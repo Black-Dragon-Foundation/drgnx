@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Whether this user may read and write P.
-fn usable(p: &Path) -> bool {
+fn usable(_b: &saman::Blocking, p: &Path) -> bool {
     rustix::fs::access(
         p,
         rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK,
@@ -22,8 +22,8 @@ fn usable(p: &Path) -> bool {
 }
 
 /// The names in DIR that start with PREFIX, sorted.
-fn named(dir: &Path, prefix: &str) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(dir)
+fn named(b: &saman::Blocking, dir: &Path, prefix: &str) -> Vec<String> {
+    let mut v: Vec<String> = eitri::fs::read_dir(b, dir)
         .map(|d| {
             d.flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -65,6 +65,7 @@ pub struct Probe {
 impl Probe {
     /// The real machine, for scheduler SCHEDULER with its slices under SLICE_ROOT and its jobs' disk at FOLDER.
     pub fn system(
+        b: &saman::Blocking,
         name: &str,
         scheduler: &str,
         slice_root: &str,
@@ -73,6 +74,7 @@ impl Probe {
     ) -> io::Result<Probe> {
         let uid = rustix::process::getuid().as_raw();
         let own = eitri::read_string(
+            b,
             std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
             eitri::SMALL_FILE,
         )
@@ -101,26 +103,31 @@ impl Probe {
     /// The machine at NOW, under LIMITS (which say whether the user's apps' pressure is read apart). What runs is the
     /// scheduler's to fill in (`running`, `last_start`, `features`); `others` holds the live reservations of the other
     /// schedulers: this boot, process alive.
-    pub fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState> {
-        let mem = self.memory()?;
-        let disk = self.disk()?;
-        let boot_id = self.boot_id()?;
-        let some = |what: &str| self.pressure(what).map(|p| p.some.avg10);
+    pub fn machine(
+        &self,
+        b: &saman::Blocking,
+        now: u64,
+        limits: &Limits,
+    ) -> io::Result<MachineState> {
+        let mem = self.memory(b)?;
+        let disk = self.disk(b)?;
+        let boot_id = self.boot_id(b)?;
+        let some = |what: &str| self.pressure(b, what).map(|p| p.some.avg10);
         let psi = Psi {
             mem_some10: some("memory")?,
             cpu_some10: some("cpu")?,
-            io_full10: self.pressure("io")?.full.map(|f| f.avg10).unwrap_or(0.0),
+            io_full10: self.pressure(b, "io")?.full.map(|f| f.avg10).unwrap_or(0.0),
             app_mem_some10: match limits.psi.app_mem_some10 {
-                Some(_) => self.app_pressure()?.map(|p| p.some.avg10),
+                Some(_) => self.app_pressure(b)?.map(|p| p.some.avg10),
                 None => None,
             },
         };
         let others = self
             .reservations()
-            .read_others(&self.scheduler)
+            .read_others(b, &self.scheduler)
             .into_iter()
             .filter(|r| {
-                r.boot_id == boot_id && reserve::alive_in(&self.proc_root, r.pid, r.start_time)
+                r.boot_id == boot_id && reserve::alive_in(b, &self.proc_root, r.pid, r.start_time)
             })
             .collect();
         let m = MachineState {
@@ -135,7 +142,7 @@ impl Probe {
             disk_total_gb: disk.size_gb,
             disk_unused_gib: 0,
             disk_health: Default::default(),
-            on_ac: self.power().on_ac,
+            on_ac: self.power(b).on_ac,
             last_start: None,
             last_start_small: false,
             running: vec![],
@@ -145,17 +152,17 @@ impl Probe {
             island: None,
         };
         #[cfg(feature = "test-hooks")]
-        let m = self.test_machine(m)?;
+        let m = self.test_machine(b, m)?;
         Ok(m)
     }
 
     /// The runner folder's disk as [`Probe::machine`] sees it: [`Probe::disk`], or in a test build the
     /// [`TEST_MACHINE`] file's figures when there is one.
-    pub fn disk_seen(&self) -> io::Result<Disk> {
+    pub fn disk_seen(&self, b: &saman::Blocking) -> io::Result<Disk> {
         #[allow(unused_mut)]
-        let mut d = self.disk()?;
+        let mut d = self.disk(b)?;
         #[cfg(feature = "test-hooks")]
-        if self.folder.join(TEST_MACHINE).exists() {
+        if eitri::fs::present(b, self.folder.join(TEST_MACHINE)) {
             let mut m = MachineState {
                 name: String::new(),
                 profile: self.profile,
@@ -177,7 +184,7 @@ impl Probe {
                 others: vec![],
                 island: None,
             };
-            m = self.test_machine(m)?;
+            m = self.test_machine(b, m)?;
             d.free_gb = m.disk_free_gb;
             d.size_gb = m.disk_total_gb;
         }
@@ -189,7 +196,7 @@ impl Probe {
     /// pressure, disk, available memory and mains power. A file that can't be read as one is an error, never the
     /// host's figures.
     #[cfg(feature = "test-hooks")]
-    fn test_machine(&self, mut m: MachineState) -> io::Result<MachineState> {
+    fn test_machine(&self, b: &saman::Blocking, mut m: MachineState) -> io::Result<MachineState> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Facts {
@@ -200,7 +207,7 @@ impl Probe {
             on_ac: Option<bool>,
         }
         let path = self.folder.join(TEST_MACHINE);
-        let text = match eitri::read_string(std::path::Path::new(&path), eitri::SMALL_FILE) {
+        let text = match eitri::read_string(b, std::path::Path::new(&path), eitri::SMALL_FILE) {
             Ok(t) => t,
             Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(m),
             Err(e) => return Err(e.into()),
@@ -225,21 +232,23 @@ impl Probe {
     }
 
     /// Memory, CPU and pressure of SLICE.
-    pub fn cgroup(&self, slice: &str) -> io::Result<CgroupStat> {
-        CgroupStat::read(&self.slice_dir(slice))
+    pub fn cgroup(&self, b: &saman::Blocking, slice: &str) -> io::Result<CgroupStat> {
+        CgroupStat::read(b, &self.slice_dir(slice))
     }
 
     /// `/proc/meminfo`.
-    pub fn memory(&self) -> io::Result<Mem> {
+    pub fn memory(&self, b: &saman::Blocking) -> io::Result<Mem> {
         Ok(parse_meminfo(&eitri::read_string(
+            b,
             std::path::Path::new(&self.proc_root.join("meminfo")),
             eitri::SMALL_FILE,
         )?))
     }
 
     /// `/proc/pressure/WHAT` (`cpu`, `memory`, `io`).
-    pub fn pressure(&self, what: &str) -> io::Result<Pressure> {
+    pub fn pressure(&self, b: &saman::Blocking, what: &str) -> io::Result<Pressure> {
         parse_pressure(&eitri::read_string(
+            b,
             std::path::Path::new(&self.proc_root.join("pressure").join(what)),
             eitri::SMALL_FILE,
         )?)
@@ -247,8 +256,9 @@ impl Probe {
 
     /// The pressure of the user's own work: `app.slice` under the user manager (a workstation's yardstick). None: this
     /// host has no such slice (no user systemd, a container): there is no yardstick, which is no error.
-    pub fn app_pressure(&self) -> io::Result<Option<Pressure>> {
+    pub fn app_pressure(&self, b: &saman::Blocking) -> io::Result<Option<Pressure>> {
         match eitri::read_string(
+            b,
             std::path::Path::new(&self.manager.join("app.slice/memory.pressure")),
             eitri::SMALL_FILE,
         )
@@ -261,8 +271,9 @@ impl Probe {
     }
 
     /// `/proc/sys/kernel/random/boot_id`.
-    pub fn boot_id(&self) -> io::Result<String> {
+    pub fn boot_id(&self, b: &saman::Blocking) -> io::Result<String> {
         Ok(eitri::read_string(
+            b,
             std::path::Path::new(&self.proc_root.join("sys/kernel/random/boot_id")),
             eitri::SMALL_FILE,
         )?
@@ -272,13 +283,14 @@ impl Probe {
 
     /// The power supplies: whether one is a battery, and whether the machine is on mains power (true with no supply
     /// at all, as a desktop is).
-    pub fn power(&self) -> Power {
-        power_at(&self.sys_root)
+    pub fn power(&self, b: &saman::Blocking) -> Power {
+        power_at(b, &self.sys_root)
     }
 
     /// The CPUs online, as the kernel lists them (`0-7,16`).
-    pub fn cpus_online(&self) -> io::Result<Vec<u32>> {
+    pub fn cpus_online(&self, b: &saman::Blocking) -> io::Result<Vec<u32>> {
         parse_cpu_list(&eitri::read_string(
+            b,
             std::path::Path::new(&self.sys_root.join("devices/system/cpu/online")),
             eitri::SMALL_FILE,
         )?)
@@ -286,18 +298,19 @@ impl Probe {
 
     /// The CPUs our jobs may use: the user manager's `cpuset.cpus.effective`, which is narrower than the CPUs online
     /// when the machine (a container, a pinned session) is itself confined; the CPUs online when it can't be read.
-    pub fn cpus_usable(&self) -> io::Result<Vec<u32>> {
+    pub fn cpus_usable(&self, b: &saman::Blocking) -> io::Result<Vec<u32>> {
         match eitri::read_string(
+            b,
             std::path::Path::new(&self.manager.join("cpuset.cpus.effective")),
             eitri::SMALL_FILE,
         ) {
             Ok(s) if !s.trim().is_empty() => parse_cpu_list(&s),
-            _ => self.cpus_online(),
+            _ => self.cpus_online(b),
         }
     }
 
     /// Free space of the runner folder's filesystem, in whole GB (10⁹ bytes), and its size.
-    pub fn disk(&self) -> io::Result<Disk> {
+    pub fn disk(&self, _b: &saman::Blocking) -> io::Result<Disk> {
         let s = rustix::fs::statvfs(&self.folder)?;
         let free = s.f_bavail.saturating_mul(s.f_frsize);
         let size = s.f_blocks.saturating_mul(s.f_frsize);
@@ -308,9 +321,9 @@ impl Probe {
     }
 
     /// A graphical session of this user: a Wayland socket in the runtime dir, or an X display.
-    pub fn graphical(&self) -> bool {
+    pub fn graphical(&self, b: &saman::Blocking) -> bool {
         let has = |dir: &Path, prefix: &str| {
-            fs::read_dir(dir).is_ok_and(|d| {
+            eitri::fs::read_dir(b, dir).is_ok_and(|d| {
                 d.flatten().any(|e| {
                     e.file_name().to_string_lossy().starts_with(prefix)
                         && !e.file_name().to_string_lossy().ends_with(".lock")
@@ -325,28 +338,29 @@ impl Probe {
     /// only share buffers or draw in memory) or NVIDIA's `nvidiactl` with a `nvidiaN`. Names and permissions only:
     /// nothing is opened, so the probe stays cheap and offline. A job gets one only when the user opted in
     /// ([`super::podman::Feature`]).
-    pub fn devices(&self, dev: &Path) -> Vec<String> {
-        let nvidia = usable(&dev.join("nvidiactl"))
-            && named(dev, "nvidia")
+    pub fn devices(&self, b: &saman::Blocking, dev: &Path) -> Vec<String> {
+        let nvidia = usable(b, &dev.join("nvidiactl"))
+            && named(b, dev, "nvidia")
                 .into_iter()
-                .any(|n| n[6..].parse::<u32>().is_ok() && usable(&dev.join(&n)));
+                .any(|n| n[6..].parse::<u32>().is_ok() && usable(b, &dev.join(&n)));
         let mut features = vec![];
-        if self.render_node(dev).is_some() || nvidia {
+        if self.render_node(b, dev).is_some() || nvidia {
             features.push("gpu".to_string());
         }
-        if usable(&dev.join("kvm")) {
+        if usable(b, &dev.join("kvm")) {
             features.push("kvm".to_string());
         }
-        if usable(&dev.join("udmabuf")) {
+        if usable(b, &dev.join("udmabuf")) {
             features.push("udmabuf".to_string());
         }
         features
     }
 
     /// The render node of a real driver this user can open (`/dev/dri/renderD128`): the one a `render` job is given.
-    pub fn render_node(&self, dev: &Path) -> Option<String> {
+    pub fn render_node(&self, b: &saman::Blocking, dev: &Path) -> Option<String> {
         let shares_only = |node: &str| {
-            fs::read_link(
+            eitri::fs::read_link(
+                b,
                 self.sys_root
                     .join("class/drm")
                     .join(node)
@@ -354,26 +368,26 @@ impl Probe {
             )
             .is_ok_and(|d| d.file_name().is_some_and(|n| n == "vgem" || n == "vkms"))
         };
-        named(&dev.join("dri"), "renderD")
+        named(b, &dev.join("dri"), "renderD")
             .into_iter()
-            .find(|n| !shares_only(n) && usable(&dev.join("dri").join(n)))
+            .find(|n| !shares_only(n) && usable(b, &dev.join("dri").join(n)))
             .map(|n| format!("/dev/dri/{n}"))
     }
 
     /// Whether a unit of ours can be given `memory.swap.max` (swap accounting on the user manager's tree).
-    pub fn swap_max_settable(&self) -> bool {
-        self.manager.join("memory.swap.max").exists()
+    pub fn swap_max_settable(&self, b: &saman::Blocking) -> bool {
+        eitri::fs::present(b, self.manager.join("memory.swap.max"))
     }
 
     /// The other schedulers holding a live reservation on this machine (this boot, process alive), by name.
-    pub fn others_present(&self) -> Vec<String> {
-        let boot = self.boot_id().unwrap_or_default();
+    pub fn others_present(&self, b: &saman::Blocking) -> Vec<String> {
+        let boot = self.boot_id(b).unwrap_or_default();
         let mut names: Vec<String> = self
             .reservations()
-            .read_others(&self.scheduler)
+            .read_others(b, &self.scheduler)
             .into_iter()
             .filter(|r| {
-                r.boot_id == boot && reserve::alive_in(&self.proc_root, r.pid, r.start_time)
+                r.boot_id == boot && reserve::alive_in(b, &self.proc_root, r.pid, r.start_time)
             })
             .map(|r| r.scheduler)
             .collect();
@@ -383,29 +397,34 @@ impl Probe {
     }
 
     /// The facts the contract reports, read from the files (no tools run).
-    pub fn file_facts(&self) -> FileFacts {
-        let mem = self.memory().unwrap_or_default();
+    pub fn file_facts(&self, b: &saman::Blocking) -> FileFacts {
+        let mem = self.memory(b).unwrap_or_default();
         FileFacts {
             arch: std::env::consts::ARCH.to_string(),
             os: os_release(
-                &eitri::read_string(std::path::Path::new("/etc/os-release"), eitri::SMALL_FILE)
-                    .unwrap_or_default(),
+                &eitri::read_string(
+                    b,
+                    std::path::Path::new("/etc/os-release"),
+                    eitri::SMALL_FILE,
+                )
+                .unwrap_or_default(),
             ),
-            cores: self.cpus_usable().map(|c| c.len() as u32).unwrap_or(0),
+            cores: self.cpus_usable(b).map(|c| c.len() as u32).unwrap_or(0),
             mem_mib: mem.total_mib,
-            disk_free_gb: self.disk().map(|d| d.free_gb).unwrap_or(0),
+            disk_free_gb: self.disk(b).map(|d| d.free_gb).unwrap_or(0),
             landlock_abi: landlock_abi(),
-            graphical: self.graphical(),
-            battery: self.power().battery,
-            swap_max_settable: self.swap_max_settable(),
-            others_present: self.others_present(),
+            graphical: self.graphical(b),
+            battery: self.power(b).battery,
+            swap_max_settable: self.swap_max_settable(b),
+            others_present: self.others_present(b),
         }
     }
 
     /// The timing lane needs the cpuset controller in the user's slice: refused with the reason when the manager's
     /// `cgroup.controllers` lacks it, so an island job never runs on the whole machine unasked.
-    pub fn island_cpuset(&self) -> villa::Result<()> {
+    pub fn island_cpuset(&self, b: &saman::Blocking) -> villa::Result<()> {
         let have = eitri::read_string(
+            b,
             std::path::Path::new(&self.manager.join("cgroup.controllers")),
             eitri::SMALL_FILE,
         )
@@ -421,22 +440,26 @@ impl Probe {
     /// Whether systemd applies `AllowedCPUs` on our slices: set it on our own probe slice and read `cpuset.cpus`
     /// back. A user manager started before cpuset was delegated accepts the property and never writes the file (and
     /// `user@.service`'s `cgroup.subtree_control` still says `cpuset`), so only the read-back tells.
-    pub fn cpuset_by_systemd(&self) -> villa::Result<bool> {
+    pub fn cpuset_by_systemd(&self, b: &saman::Blocking) -> villa::Result<bool> {
         let first = self
-            .cpus_usable()
+            .cpus_usable(b)
             .map_err(|e| villa::Error::io(format!("the CPUs usable: {e}")))?
             .first()
             .copied()
             .ok_or_else(|| villa::Error::unavailable("no CPU usable"))?;
         let slice = format!("{}-probe.slice", self.slice_root);
-        run::systemctl_ok(&["start", &slice])?;
-        let set = run::systemctl_ok(&[
-            "set-property",
-            "--runtime",
-            &slice,
-            &format!("AllowedCPUs={first}"),
-        ]);
+        run::systemctl_ok(b, &["start", &slice])?;
+        let set = run::systemctl_ok(
+            b,
+            &[
+                "set-property",
+                "--runtime",
+                &slice,
+                &format!("AllowedCPUs={first}"),
+            ],
+        );
         let read = eitri::read_string(
+            b,
             std::path::Path::new(&self.slice_dir(&slice).join("cpuset.cpus")),
             eitri::SMALL_FILE,
         )
@@ -446,7 +469,7 @@ impl Probe {
             &["set-property", "--runtime", &slice, "AllowedCPUs="][..],
             &["stop", &slice][..],
         ] {
-            if let Err(e) = run::systemctl(undo) {
+            if let Err(e) = run::systemctl(b, undo) {
                 tracing::debug!(error = %e, "undoing the cpuset probe");
             }
         }
@@ -614,9 +637,9 @@ pub struct CgroupStat {
 
 impl CgroupStat {
     /// Reads the cgroup at DIR.
-    pub fn read(dir: &Path) -> io::Result<CgroupStat> {
+    pub fn read(b: &saman::Blocking, dir: &Path) -> io::Result<CgroupStat> {
         let read =
-            |f: &str| eitri::read_string(std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE);
+            |f: &str| eitri::read_string(b, std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE);
         let num = |s: &str| s.trim().parse::<u64>().unwrap_or(0);
         let key = |text: &str, k: &str| {
             text.lines()
@@ -668,9 +691,9 @@ pub struct PsiTrigger {
 
 /// Arms a trigger on PATH (`/proc/pressure/memory`, a cgroup's `memory.pressure`) with SPEC, the kernel's
 /// `some|full <stall µs> <window µs>` (`some 150000 1000000`).
-pub fn psi_trigger(path: &Path, spec: &str) -> io::Result<PsiTrigger> {
+pub fn psi_trigger(b: &saman::Blocking, path: &Path, spec: &str) -> io::Result<PsiTrigger> {
     use std::io::Write;
-    let mut file = eitri::open_existing(std::path::Path::new(&path))?;
+    let mut file = eitri::open_existing(b, std::path::Path::new(&path))?;
     let mut bytes = spec.as_bytes().to_vec();
     bytes.push(0);
     file.write_all(&bytes)?;
@@ -708,13 +731,13 @@ pub struct Power {
 
 /// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
 /// (true with no supply at all, as a desktop is).
-pub fn power_at(sys_root: &std::path::Path) -> Power {
+pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
     let mut p = Power {
         battery: false,
         on_ac: true,
     };
     let mut mains_online = false;
-    let Ok(dir) = fs::read_dir(sys_root.join("class/power_supply")) else {
+    let Ok(dir) = eitri::fs::read_dir(b, sys_root.join("class/power_supply")) else {
         return p;
     };
     for e in dir.flatten() {
@@ -817,6 +840,9 @@ pub struct Observed {
     pub selinux: Option<String>,
     /// The login's uid: root is never a runner.
     pub uid: u32,
+    /// The tools ([`SYSTEMCTL`], [`PODMAN`], [`GIT`]) that did not answer in time: their items are not known to be
+    /// lacking, and `judge` marks them [`Missing::late`].
+    pub late: Vec<&'static str>,
 }
 
 /// The controllers the caps need delegated: `--memory`, `--pids-limit`, `--cpus`.
@@ -832,8 +858,8 @@ pub fn is_admin(groups: &str) -> bool {
 }
 
 /// The login's group names (`id -Gn`), empty when `id` fails.
-pub fn own_groups() -> String {
-    run::limited(Path::new("id"), &["-Gn"], &[], TOOL_LIMIT)
+pub fn own_groups(b: &saman::Blocking) -> String {
+    run::limited(b, Path::new("id"), &["-Gn"], &[], TOOL_LIMIT)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -842,10 +868,21 @@ pub fn own_groups() -> String {
 
 pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
     let mut missing = vec![];
+    // what the host lacks: it answered, and the answer is no
     let mut miss = |what: String, fix: &str| {
         missing.push(Missing {
             what,
             fix: fix.to_string(),
+            late: false,
+        })
+    };
+    // an item whose tool did not answer in time: the host is not known to lack it
+    let mut unanswered: Vec<Missing> = vec![];
+    let mut late = |what: String, fix: &str| {
+        unanswered.push(Missing {
+            what,
+            fix: fix.to_string(),
+            late: true,
         })
     };
     if o.uid == 0 {
@@ -865,17 +902,25 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         );
     }
     if let Err(e) = &o.systemd_user {
-        miss(
-            format!("a systemd user manager ({e})"),
-            "log in on the machine as this user, or run `loginctl enable-linger` there so the manager runs without a login",
-        );
+        let what = format!("a systemd user manager ({e})");
+        let fix = "log in on the machine as this user, or run `loginctl enable-linger` there so the manager runs without a login";
+        if o.late.contains(&SYSTEMCTL) {
+            late(what, fix);
+        } else {
+            miss(what, fix);
+        }
     }
     let mut podman_version = String::new();
     match &o.podman_info {
-        Err(e) => miss(
-            format!("rootless podman 5 or newer ({e})"),
-            "install podman 5 or newer (`dnf install podman`, `apt install podman`) and check that `podman info` works as this user",
-        ),
+        Err(e) => {
+            let what = format!("rootless podman 5 or newer ({e})");
+            let fix = "install podman 5 or newer (`dnf install podman`, `apt install podman`) and check that `podman info` works as this user";
+            if o.late.contains(&PODMAN) {
+                late(what, fix);
+            } else {
+                miss(what, fix);
+            }
+        }
         Ok(info) => {
             let host = &info["host"];
             podman_version = info["version"]["Version"]
@@ -943,11 +988,15 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         }
     }
     if let Err(e) = &o.git {
-        miss(
-            format!("git ({e})"),
-            "install git (`dnf install git`, `apt install git`)",
-        );
+        let what = format!("git ({e})");
+        let fix = "install git (`dnf install git`, `apt install git`)";
+        if o.late.contains(&GIT) {
+            late(what, fix);
+        } else {
+            miss(what, fix);
+        }
     }
+    missing.extend(unanswered);
     if !missing.is_empty() {
         return Err(missing);
     }
@@ -972,40 +1021,72 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
 /// How long the contract's tools may take, each.
 const TOOL_LIMIT: Duration = Duration::from_secs(30);
 
-/// Runs the contract on this host with PODMAN: [`judge`] over what the tools answer.
-pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
-    let text = |out: villa::Result<run::Output>| -> Result<String, String> {
-        let out = out.map_err(|e| e.message().to_string())?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+/// The tools of the contract, as [`Observed::late`] names them.
+pub const SYSTEMCTL: &str = "systemctl";
+pub const PODMAN: &str = "podman";
+pub const GIT: &str = "git";
+
+/// What the tool TOOL printed (OUT), or why it did not: its stderr, or that it could not run. A tool that did not answer
+/// in time (killed at its bound) is added to LATE: it is not known to fail, only not to have answered.
+pub fn answered(
+    tool: &'static str,
+    out: villa::Result<run::Output>,
+    late: &mut Vec<&'static str>,
+) -> villa::Result<String> {
+    let out = out.inspect_err(|e| {
+        if e.kind() == villa::Kind::Timeout {
+            late.push(tool);
         }
-    };
-    let systemd_user = run::systemctl_ok(&["show", "--property=Version", "--value"])
-        .map_err(|e| e.message().to_string());
-    let podman_info = text(run::limited(
-        podman,
-        &["info", "--format", "json"],
-        &[],
-        TOOL_LIMIT,
-    ))
-    .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("podman info is not JSON: {e}")));
-    let git = text(run::limited(
-        Path::new("git"),
-        &["--version"],
-        &[],
-        TOOL_LIMIT,
-    ));
+    })?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(villa::Error::unavailable(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
+}
+
+/// Runs the contract on this host with PODMAN: [`judge`] over what the tools answer.
+pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
+    let mut late = vec![];
+    let systemd_user =
+        run::systemctl_ok(b, &["show", "--property=Version", "--value"]).map_err(|e| {
+            if e.kind() == villa::Kind::Timeout {
+                late.push(SYSTEMCTL);
+            }
+            e.message().to_string()
+        });
+    let podman_info = answered(
+        PODMAN,
+        run::limited(b, podman, &["info", "--format", "json"], &[], TOOL_LIMIT),
+        &mut late,
+    )
+    .and_then(|s| {
+        serde_json::from_str(&s)
+            .map_err(|e| villa::Error::invalid(format!("podman info is not JSON: {e}")))
+    })
+    .map_err(|e| e.message().to_string());
+    let git = answered(
+        GIT,
+        run::limited(b, Path::new("git"), &["--version"], &[], TOOL_LIMIT),
+        &mut late,
+    )
+    .map_err(|e| e.message().to_string());
     let uid = rustix::process::getuid().as_raw().to_string();
-    let linger = text(run::limited(
-        Path::new("loginctl"),
-        &["show-user", &uid, "--property=Linger", "--value"],
-        &[],
-        TOOL_LIMIT,
-    ))
+    let linger = answered(
+        "loginctl",
+        run::limited(
+            b,
+            Path::new("loginctl"),
+            &["show-user", &uid, "--property=Linger", "--value"],
+            &[],
+            TOOL_LIMIT,
+        ),
+        &mut late,
+    )
     .is_ok_and(|s| s == "yes");
-    let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd().unwrap_or(false);
+    let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd(b).unwrap_or(false);
     judge(&Observed {
         uid: rustix::process::getuid().as_raw(),
         systemd_user,
@@ -1013,8 +1094,9 @@ pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
         git,
         linger,
         cpuset_by_systemd,
-        files: probe.file_facts(),
-        selinux: super::confined::context(),
+        files: probe.file_facts(b),
+        selinux: super::confined::context(b),
+        late,
     })
 }
 
@@ -1045,6 +1127,7 @@ mod tests {
             cpuset_by_systemd: true,
             selinux: None,
             uid: 1000,
+            late: vec![],
             files: FileFacts {
                 arch: "x86_64".into(),
                 os: "fedora 45".into(),
@@ -1052,6 +1135,35 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    // [D] pure (the false bench of 2026-12-09, "podman took longer than 30s"): a tool that did not answer in time is
+    // named as late, a tool that answered with a failure is not, and an answer is its stdout
+    #[test]
+    fn a_tool_that_did_not_answer_in_time_is_late_and_one_that_failed_is_not() {
+        let mut late = vec![];
+        let slow = villa::Error::timeout("podman took longer than 30s");
+        let e = answered(PODMAN, Err(slow), &mut late).unwrap_err();
+        assert!(e.message().contains("took longer than 30s"), "{e:?}");
+        assert_eq!(late, vec![PODMAN]);
+        let broke = villa::Error::unavailable("no such file");
+        assert!(answered(GIT, Err(broke), &mut late).is_err());
+        assert_eq!(late, vec![PODMAN], "a failure is not a late answer");
+    }
+
+    // [D] pure: an item whose tool was late is marked late, never a lack; the tools that answered keep theirs
+    #[test]
+    fn a_late_podman_info_is_a_late_item_and_a_real_lack_is_not() {
+        let mut o = observed(Err("podman took longer than 30s".into()));
+        o.late = vec![PODMAN];
+        let m = judge(&o).unwrap_err();
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!(m[0].what.contains("took longer than 30s"), "{m:?}");
+        assert!(m[0].late, "{m:?}");
+        // the same words from a podman that answered an error are a lack
+        o.late = vec![];
+        let m = judge(&o).unwrap_err();
+        assert!(!m[0].late, "{m:?}");
     }
 
     /// [D] Root is refused (no allowance takes it); an administrator's login (wheel, sudo) is taken as any other, and
@@ -1219,9 +1331,10 @@ mod tests {
     /// [D] A cgroup's files, and the power supplies, from fixture trees.
     #[test]
     fn cgroup_and_power_read_from_fixtures() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let cg = d.path().join("cg");
-        fs::create_dir_all(&cg).unwrap();
+        eitri::fs::create_dir_all(b, &cg).unwrap();
         for (f, s) in [
             ("memory.current", "3145728\n"),
             ("memory.stat", "anon 1048576\nfile 1048576\n"),
@@ -1240,10 +1353,10 @@ mod tests {
                 "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=60.00 avg60=0.00 avg300=0.00 total=5\n",
             ),
         ] {
-            eitri::replace_file(std::path::Path::new(&cg.join(f)), AsRef::<[u8]>::as_ref(&s))
+            eitri::replace_file(b, std::path::Path::new(&cg.join(f)), AsRef::<[u8]>::as_ref(&s))
                 .unwrap();
         }
-        let s = CgroupStat::read(&cg).unwrap();
+        let s = CgroupStat::read(b, &cg).unwrap();
         assert_eq!(
             (
                 s.current,
@@ -1273,14 +1386,14 @@ mod tests {
         };
         let supply = |sys: &Path, name: &str, kind: &str, online: Option<&str>| {
             let p = sys.join("class/power_supply").join(name);
-            fs::create_dir_all(&p).unwrap();
-            eitri::replace_file(
+            eitri::fs::create_dir_all(b, &p).unwrap();
+            eitri::replace_file(b,
                 std::path::Path::new(&p.join("type")),
                 format!("{kind}\n").as_bytes(),
             )
             .unwrap();
             if let Some(o) = online {
-                eitri::replace_file(
+                eitri::replace_file(b,
                     std::path::Path::new(&p.join("online")),
                     format!("{o}\n").as_bytes(),
                 )
@@ -1288,9 +1401,9 @@ mod tests {
             }
         };
         let desktop = d.path().join("sys-desktop");
-        fs::create_dir_all(&desktop).unwrap();
+        eitri::fs::create_dir_all(b, &desktop).unwrap();
         assert_eq!(
-            probe(&desktop).power(),
+            probe(&desktop).power(b),
             Power {
                 battery: false,
                 on_ac: true
@@ -1300,19 +1413,19 @@ mod tests {
         supply(&laptop, "BAT0", "Battery", None);
         supply(&laptop, "AC", "Mains", Some("0"));
         assert_eq!(
-            probe(&laptop).power(),
+            probe(&laptop).power(b),
             Power {
                 battery: true,
                 on_ac: false
             }
         );
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&laptop.join("class/power_supply/AC/online")),
             "1\n".as_bytes(),
         )
         .unwrap();
         assert_eq!(
-            probe(&laptop).power(),
+            probe(&laptop).power(b),
             Power {
                 battery: true,
                 on_ac: true
@@ -1321,31 +1434,31 @@ mod tests {
 
         // the machine state: memory, pressure (the user's apps' only when the limits read them), boot, others
         let pr = d.path().join("proc");
-        fs::create_dir_all(pr.join("pressure")).unwrap();
-        fs::create_dir_all(pr.join("sys/kernel/random")).unwrap();
-        eitri::replace_file(
+        eitri::fs::create_dir_all(b, pr.join("pressure")).unwrap();
+        eitri::fs::create_dir_all(b, pr.join("sys/kernel/random")).unwrap();
+        eitri::replace_file(b,
             std::path::Path::new(&pr.join("meminfo")),
             "MemTotal: 8388608 kB\nMemAvailable: 4194304 kB\n".as_bytes(),
         )
         .unwrap();
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&pr.join("sys/kernel/random/boot_id")),
             "b1\n".as_bytes(),
         )
         .unwrap();
         for (f, s) in [("memory", "3.00"), ("cpu", "12.50"), ("io", "1.00")] {
-            eitri::replace_file(std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
+            eitri::replace_file(b, std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
             .unwrap();
         }
-        fs::create_dir_all(d.path().join("mgr/app.slice")).unwrap();
-        eitri::replace_file(
+        eitri::fs::create_dir_all(b, d.path().join("mgr/app.slice")).unwrap();
+        eitri::replace_file(b,
             std::path::Path::new(&d.path().join("mgr/app.slice/memory.pressure")),
             "some avg10=7.00 avg60=0 avg300=0 total=0\n".as_bytes(),
         )
         .unwrap();
         let p = probe(&laptop);
         let m = p
-            .machine(1000, &Limits::for_profile(Profile::Dedicated, 8192, 4))
+            .machine(b, 1000, &Limits::for_profile(Profile::Dedicated, 8192, 4))
             .unwrap();
         assert_eq!(
             (
@@ -1367,10 +1480,11 @@ mod tests {
             (3.0, 12.5, 0.5, None)
         );
         let m = p
-            .machine(1000, &Limits::for_profile(Profile::Workstation, 8192, 4))
+            .machine(b, 1000, &Limits::for_profile(Profile::Workstation, 8192, 4))
             .unwrap();
         assert_eq!(m.psi.app_mem_some10, Some(7.0));
         assert!(m.others.is_empty() && m.running.is_empty());
+    }).unwrap();
     }
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
@@ -1379,93 +1493,105 @@ mod tests {
     /// fix; one with it is fine.
     #[test]
     fn an_island_without_cpuset_is_refused() {
-        let d = tempfile::tempdir().unwrap();
-        let mgr = d.path().join("mgr");
-        fs::create_dir_all(&mgr).unwrap();
-        let p = Probe {
-            name: "m".into(),
-            proc_root: d.path().join("proc"),
-            sys_root: d.path().join("sys"),
-            manager: mgr.clone(),
-            runtime_dir: d.path().join("run"),
-            folder: d.path().to_path_buf(),
-            slice_root: "t".into(),
-            scheduler: "me".into(),
-            profile: Profile::Dedicated,
-        };
-        eitri::replace_file(
-            std::path::Path::new(&mgr.join("cgroup.controllers")),
-            "cpu memory pids io\n".as_bytes(),
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mgr = d.path().join("mgr");
+            eitri::fs::create_dir_all(b, &mgr).unwrap();
+            let p = Probe {
+                name: "m".into(),
+                proc_root: d.path().join("proc"),
+                sys_root: d.path().join("sys"),
+                manager: mgr.clone(),
+                runtime_dir: d.path().join("run"),
+                folder: d.path().to_path_buf(),
+                slice_root: "t".into(),
+                scheduler: "me".into(),
+                profile: Profile::Dedicated,
+            };
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&mgr.join("cgroup.controllers")),
+                "cpu memory pids io\n".as_bytes(),
+            )
+            .unwrap();
+            let e = p.island_cpuset(b).unwrap_err().to_string();
+            assert!(
+                e.contains("cpuset") && e.contains("Delegate=") && e.contains("whole machine"),
+                "{e}"
+            );
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&mgr.join("cgroup.controllers")),
+                "cpuset cpu io memory pids\n".as_bytes(),
+            )
+            .unwrap();
+            p.island_cpuset(b).unwrap();
+            // a manager that can't be read is no cpuset either
+            eitri::fs::remove_file(b, mgr.join("cgroup.controllers")).unwrap();
+            assert!(p.island_cpuset(b).is_err());
+        })
         .unwrap();
-        let e = p.island_cpuset().unwrap_err().to_string();
-        assert!(
-            e.contains("cpuset") && e.contains("Delegate=") && e.contains("whole machine"),
-            "{e}"
-        );
-        eitri::replace_file(
-            std::path::Path::new(&mgr.join("cgroup.controllers")),
-            "cpuset cpu io memory pids\n".as_bytes(),
-        )
-        .unwrap();
-        p.island_cpuset().unwrap();
-        // a manager that can't be read is no cpuset either
-        fs::remove_file(mgr.join("cgroup.controllers")).unwrap();
-        assert!(p.island_cpuset().is_err());
     }
 
     #[test]
     fn devices_are_the_gpu_and_kvm_this_user_can_open() {
-        let d = tempfile::tempdir().unwrap();
-        let (dev, sys) = (d.path().join("dev"), d.path().join("sys"));
-        fs::create_dir_all(dev.join("dri")).unwrap();
-        let p = Probe {
-            name: "m".into(),
-            proc_root: d.path().join("proc"),
-            sys_root: sys.clone(),
-            manager: d.path().join("mgr"),
-            runtime_dir: d.path().join("run"),
-            folder: d.path().to_path_buf(),
-            slice_root: "t".into(),
-            scheduler: "me".into(),
-            profile: Profile::Dedicated,
-        };
-        let node = |path: &Path| eitri::replace_file(std::path::Path::new(&path), b"").unwrap();
-        let driver = |n: &str, name: &str| {
-            let at = sys.join("class/drm").join(n).join("device");
-            fs::create_dir_all(&at).unwrap();
-            std::os::unix::fs::symlink(format!("../../../bus/drivers/{name}"), at.join("driver"))
-                .unwrap();
-        };
-        assert!(p.devices(&dev).is_empty());
-        assert!(p.devices(&d.path().join("missing")).is_empty());
-        node(&dev.join("dri/card0"));
-        node(&dev.join("dri/renderD128"));
-        driver("renderD128", "vgem");
-        node(&dev.join("nvidiactl"));
-        assert!(
-            p.devices(&dev).is_empty(),
-            "vgem, a card node, nvidiactl alone"
-        );
-        node(&dev.join("nvidia-uvm"));
-        assert!(p.devices(&dev).is_empty(), "nvidia-uvm is no card");
-        node(&dev.join("nvidia0"));
-        assert_eq!(p.devices(&dev), ["gpu"]);
-        fs::remove_file(dev.join("nvidia0")).unwrap();
-        node(&dev.join("dri/renderD129"));
-        driver("renderD129", "amdgpu");
-        assert_eq!(p.devices(&dev), ["gpu"]);
-        node(&dev.join("kvm"));
-        assert_eq!(p.devices(&dev), ["gpu", "kvm"]);
-        for n in ["dri/renderD129", "nvidiactl"] {
-            fs::remove_file(dev.join(n)).unwrap();
-        }
-        assert_eq!(p.devices(&dev), ["kvm"]);
-        node(&dev.join("udmabuf"));
-        assert_eq!(p.devices(&dev), ["kvm", "udmabuf"]);
-        assert_eq!(p.render_node(&dev), None);
-        node(&dev.join("dri/renderD130"));
-        driver("renderD130", "i915");
-        assert_eq!(p.render_node(&dev).as_deref(), Some("/dev/dri/renderD130"));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (dev, sys) = (d.path().join("dev"), d.path().join("sys"));
+            eitri::fs::create_dir_all(b, dev.join("dri")).unwrap();
+            let p = Probe {
+                name: "m".into(),
+                proc_root: d.path().join("proc"),
+                sys_root: sys.clone(),
+                manager: d.path().join("mgr"),
+                runtime_dir: d.path().join("run"),
+                folder: d.path().to_path_buf(),
+                slice_root: "t".into(),
+                scheduler: "me".into(),
+                profile: Profile::Dedicated,
+            };
+            let node =
+                |path: &Path| eitri::replace_file(b, std::path::Path::new(&path), b"").unwrap();
+            let driver = |n: &str, name: &str| {
+                let at = sys.join("class/drm").join(n).join("device");
+                eitri::fs::create_dir_all(b, &at).unwrap();
+                eitri::fs::symlink(b, format!("../../../bus/drivers/{name}"), at.join("driver"))
+                    .unwrap();
+            };
+            assert!(p.devices(b, &dev).is_empty());
+            assert!(p.devices(b, &d.path().join("missing")).is_empty());
+            node(&dev.join("dri/card0"));
+            node(&dev.join("dri/renderD128"));
+            driver("renderD128", "vgem");
+            node(&dev.join("nvidiactl"));
+            assert!(
+                p.devices(b, &dev).is_empty(),
+                "vgem, a card node, nvidiactl alone"
+            );
+            node(&dev.join("nvidia-uvm"));
+            assert!(p.devices(b, &dev).is_empty(), "nvidia-uvm is no card");
+            node(&dev.join("nvidia0"));
+            assert_eq!(p.devices(b, &dev), ["gpu"]);
+            eitri::fs::remove_file(b, dev.join("nvidia0")).unwrap();
+            node(&dev.join("dri/renderD129"));
+            driver("renderD129", "amdgpu");
+            assert_eq!(p.devices(b, &dev), ["gpu"]);
+            node(&dev.join("kvm"));
+            assert_eq!(p.devices(b, &dev), ["gpu", "kvm"]);
+            for n in ["dri/renderD129", "nvidiactl"] {
+                eitri::fs::remove_file(b, dev.join(n)).unwrap();
+            }
+            assert_eq!(p.devices(b, &dev), ["kvm"]);
+            node(&dev.join("udmabuf"));
+            assert_eq!(p.devices(b, &dev), ["kvm", "udmabuf"]);
+            assert_eq!(p.render_node(b, &dev), None);
+            node(&dev.join("dri/renderD130"));
+            driver("renderD130", "i915");
+            assert_eq!(
+                p.render_node(b, &dev).as_deref(),
+                Some("/dev/dri/renderD130")
+            );
+        })
+        .unwrap();
     }
 }

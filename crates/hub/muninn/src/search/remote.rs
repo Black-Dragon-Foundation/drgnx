@@ -4,7 +4,7 @@
 //! - **Lookup-only unless trusted.** [`RemoteVectors::kind`] is `Lookup`, so the chain asks it for keys and never sends
 //!   it a text; with `trusted: true` in its provider entry it is `Embed`, and the keys it misses go to it as texts.
 //! - **Its identity** is the first fingerprint its `/v1/info` serves.
-//! - **The certificate is pinned on first use** ([`Pins`]: the hub's `runtime.db` `kv`, `vectors.pin.<provider>`): a
+//! - **The certificate is pinned on first use** ([`Pins`]: the hub's `search.db`, a `pin` row for the provider): a
 //!   later handshake with another certificate fails with [`CHANGED_CERT`] until the user forgets the pin
 //!   (`search/forget-pin`). Plain `http://` URLs (a Tailscale address) have no certificate.
 //! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged.
@@ -25,13 +25,8 @@ use urdr::graph::search::{BoxFuture, EmbedError};
 pub const CHANGED_CERT: &str =
     "the server's certificate changed; check it and run Search: forget server pin";
 
-/// The `runtime.db` `kv` key of provider ID's pinned certificate sha256.
 /// The spend row's agent for the index's embeds by a remote vector server (the provider is the remote's id).
 pub const SPEND_AGENT: &str = "hrafn";
-
-pub fn pin_key(id: &str) -> String {
-    format!("vectors.pin.{id}")
-}
 
 /// Where a provider's pinned certificate sha256 is kept.
 pub trait Pins: Send + Sync {
@@ -62,18 +57,18 @@ impl Pins for MemPins {
     }
 }
 
-/// Pins in the hub's `runtime.db` `kv`.
+/// Pins in the hub's `search.db` ([`super::kept`]): the provider's `pin` row.
 pub struct KvPins {
     pub db: urdr::Handle,
-    pub key: String,
+    pub provider: String,
 }
 
 impl Pins for KvPins {
     fn get(&self) -> BoxFuture<'_, Option<String>> {
-        Box::pin(crate::gateway::kv_get(&self.db, &self.key))
+        Box::pin(super::kept::pin(&self.db, &self.provider))
     }
     fn set<'a>(&'a self, sha256: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(crate::gateway::kv_set(&self.db, &self.key, sha256))
+        Box::pin(super::kept::put_pin(&self.db, &self.provider, sha256))
     }
 }
 
@@ -129,10 +124,13 @@ impl RemoteVectors {
         body: Option<Value>,
     ) -> Result<Value, EmbedError> {
         let id = &self.spec.id;
-        crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body))
-            .await
-            .unwrap_or_else(|_| Err("timed out".to_owned()))
-            .map_err(|e| EmbedError(format!("{id}: {e}")))
+        let answer =
+            match crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body)).await
+            {
+                Ok(answer) => answer,
+                Err(stund::Elapsed) => Err("gave up waiting for the answer".to_owned()),
+            };
+        answer.map_err(|e| EmbedError(format!("{id}: {e}")))
     }
 
     async fn call_inner(

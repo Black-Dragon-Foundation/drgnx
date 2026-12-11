@@ -26,7 +26,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Wake, Waker};
-use std::thread::{JoinHandle, ThreadId};
+use std::thread::ThreadId;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_keyboard::{self, KeyState, WlKeyboard};
@@ -304,10 +304,11 @@ pub fn spawn(
     conn: Connection,
     queue: EventQueue<ReaderState>,
     mut state: ReaderState,
-) -> villa::Result<JoinHandle<()>> {
+) -> villa::Result<saman::owner::ThreadEnd> {
     // events dispatched during setup may have posted records before the loop could wake the host
     state.wake_host();
     let shared = state.shared.clone();
+    let asked = state.shared.clone();
     // SAFETY: plain libc calls on stack-local sigset_t values; `pthread_sigmask` changes only this thread's mask,
     // which is restored right after the spawn (the new thread inherits the full mask).
     let old = unsafe {
@@ -317,35 +318,43 @@ pub fn spawn(
         libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
         old
     };
-    let spawned = saman::spawn_thread("nhshell-reader", move || {
-        READER_THREAD.set(true);
-        let outcome = catch_unwind(AssertUnwindSafe(move || {
-            let waker = Waker::from(Arc::new(ReaderWaker {
-                shared: Arc::downgrade(&state.shared),
-                me: std::thread::current().id(),
-            }));
-            let mut reader = Reader {
-                conn,
-                queue,
-                state,
-                waker,
-            };
-            match reader.run() {
-                Ok(()) => End::Stopped,
-                Err(Lost) if reader.reconnectable() => {
-                    reader.post_reconnecting();
-                    End::Reconnecting
+    let spawned = saman::owner::ThreadEnd::start(
+        "nhshell-reader",
+        move || {
+            // the loop reads the stop flag after each wake
+            asked.stop.store(true, std::sync::atomic::Ordering::Release);
+            asked.reader_wake.signal();
+        },
+        move |_b| {
+            READER_THREAD.set(true);
+            let outcome = catch_unwind(AssertUnwindSafe(move || {
+                let waker = Waker::from(Arc::new(ReaderWaker {
+                    shared: Arc::downgrade(&state.shared),
+                    me: std::thread::current().id(),
+                }));
+                let mut reader = Reader {
+                    conn,
+                    queue,
+                    state,
+                    waker,
+                };
+                match reader.run() {
+                    Ok(()) => End::Stopped,
+                    Err(Lost) if reader.reconnectable() => {
+                        reader.post_reconnecting();
+                        End::Reconnecting
+                    }
+                    Err(Lost) => End::Lost,
                 }
-                Err(Lost) => End::Lost,
+                // the reader, its queue and its clone of the connection go here, before `reader_done`
+            }));
+            // a lost connection or a panic: the host hears DISCONNECTED once
+            if !matches!(outcome, Ok(End::Stopped | End::Reconnecting)) {
+                shared.close();
             }
-            // the reader, its queue and its clone of the connection go here, before `reader_done`
-        }));
-        // a lost connection or a panic: the host hears DISCONNECTED once
-        if !matches!(outcome, Ok(End::Stopped | End::Reconnecting)) {
-            shared.close();
-        }
-        shared.reader_done.set();
-    });
+            shared.reader_done.set();
+        },
+    );
     // SAFETY: restores the mask saved above.
     unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
     spawned
@@ -501,15 +510,20 @@ mod tests {
     /// The marker belongs to the thread that set it, as the reader sets it at its start.
     #[test]
     fn reader_marker_is_per_thread() {
-        assert!(!is_reader_thread() && !crate::is_reader_thread());
-        let on_reader = saman::spawn_thread("skel-thread", || {
-            READER_THREAD.set(true);
-            crate::is_reader_thread()
+        saman::entry(|b2| {
+            assert!(!is_reader_thread() && !crate::is_reader_thread());
+            let on_reader = saman::join(
+                b2,
+                saman::spawn_thread("skel-thread", |_b| {
+                    READER_THREAD.set(true);
+                    crate::is_reader_thread()
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(on_reader);
+            assert!(!crate::is_reader_thread());
         })
-        .unwrap()
-        .join()
         .unwrap();
-        assert!(on_reader);
-        assert!(!crate::is_reader_thread());
     }
 }

@@ -124,3 +124,84 @@ fn files_bullets_and_owns_become_fields() {
     assert_eq!(p.waves[5].estimate_days, Some(7.0));
     assert_eq!(p.waves[1].tasks, ["8", "9", "10", "11", "12", "13", "14"]);
 }
+
+const PROCESS_PLAN: &str = "# A plan\n\nIntro.\n\n## Wave 1 — gates\n\n### Task 3: a thing\n\n**Status:** open\n\n**Kind:** bugfix\n**Tier:** capable\n\n- [ ] **Tests:**\n  - `a_gate_names_its_rows`;\n  - `a_new_api_row` (red: compile);\n  - `third_row`.\n- [ ] **Mutation m3:** a change → `a_gate_names_its_rows`.\n\n### Task 4: another\n\n**Status:** open\n\n- [ ] do it\n\n## Mutations\n\n| m | Task | Mutation | Row that goes red |\n|---|---|---|---|\n| 3 | 3 | the row list dropped | `a_gate_names_its_rows` |\n| 4 | 4 | the cap off by one | `another_row` |\n";
+
+/// A task's kind, tier and red rows, and the plan's mutations table, are facts of the record; the render stays
+/// byte for byte the text.
+#[test]
+fn red_rows_and_the_mutations_table_parse_and_render_byte_identical() {
+    use saga::record::{MutationRow, RedRow, Tier, WorkKind};
+    let p = parse_plan(PROCESS_PLAN, VIEW).unwrap();
+    let t = &p.tasks[0];
+    assert_eq!(t.kind, Some(WorkKind::Bugfix));
+    assert_eq!(t.model_tier, Some(Tier::Capable));
+    assert_eq!(
+        t.red_rows,
+        [
+            RedRow {
+                name: "a_gate_names_its_rows".into(),
+                compile: false
+            },
+            RedRow {
+                name: "a_new_api_row".into(),
+                compile: true
+            },
+            RedRow {
+                name: "third_row".into(),
+                compile: false
+            },
+        ]
+    );
+    assert_eq!(p.tasks[1].kind, None);
+    assert!(p.tasks[1].red_rows.is_empty());
+    assert_eq!(
+        p.mutations,
+        [
+            MutationRow {
+                m: "m3".into(),
+                task: "3".into(),
+                mutation: "the row list dropped".into(),
+                row: "a_gate_names_its_rows".into()
+            },
+            MutationRow {
+                m: "m4".into(),
+                task: "4".into(),
+                mutation: "the cap off by one".into(),
+                row: "another_row".into()
+            },
+        ]
+    );
+    assert_eq!(render_plan(&p), PROCESS_PLAN);
+}
+
+/// The controller's rulings are listed at the end of the plan's view, each with its reason and what it costs if wrong;
+/// a plan with none is its text.
+#[test]
+fn a_plans_rulings_are_listed_at_its_end() {
+    use saga::record::{RulingLine, render_plan_with_rulings};
+    let p = parse_plan(PROCESS_PLAN, VIEW).unwrap();
+    assert_eq!(render_plan_with_rulings(&p, &[]), PROCESS_PLAN);
+    let r = [
+        RulingLine {
+            what: "split task 3".into(),
+            why: "five rounds did not close it".into(),
+            cost_if_wrong: "one more round".into(),
+        },
+        RulingLine {
+            what: "keep the cap".into(),
+            why: "the rounds are the cap".into(),
+            cost_if_wrong: "a loop".into(),
+        },
+    ];
+    let text = render_plan_with_rulings(&p, &r);
+    assert!(
+        text.starts_with(PROCESS_PLAN),
+        "the plan's text stays whole"
+    );
+    let tail = &text[PROCESS_PLAN.len()..];
+    assert_eq!(
+        tail,
+        "\n## Rulings\n\n- **split task 3** — five rounds did not close it. Cost if wrong: one more round.\n- **keep the cap** — the rounds are the cap. Cost if wrong: a loop.\n"
+    );
+}

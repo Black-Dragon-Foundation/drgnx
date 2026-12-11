@@ -88,3 +88,30 @@ fn the_lane_reaches_the_spec() {
         forseti::Lane::Timing { pinned: None }
     );
 }
+
+/// [D] (the escape rows `image-not-on-the-list` and `image-by-tag-not-digest`) a container job whose image is not on the
+/// allow-list, or is on it by a tag and not a digest, is refused by the start itself, before the queue holds it: the
+/// start answers the refusal, no job is left, and nothing waits to fail later.
+#[test]
+fn a_container_image_off_the_list_or_by_tag_is_refused_at_submit() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let mut off = container_spec(d.path());
+            off.container.as_mut().unwrap().image = "evil".into();
+            let mut by_tag = container_spec(d.path());
+            by_tag.container.as_mut().unwrap().caps.images[0].image =
+                "registry.example/tools:1".into();
+            for (what, spec) in [("off the list", off), ("by tag", by_tag)] {
+                let e = r.start(spec).await.expect_err(what);
+                assert!(!e.message.is_empty(), "{what}: the refusal says why");
+            }
+            assert!(
+                r.list(None, false).await.unwrap().is_empty(),
+                "a refused image leaves no job"
+            );
+        })
+    })
+    .unwrap();
+}

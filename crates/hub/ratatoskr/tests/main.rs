@@ -5,13 +5,20 @@
 
 mod agents_hook;
 mod agents_setup;
+mod control;
 mod debug_lsp_command;
+mod editor_link;
 mod embed_serve;
 mod gated;
 mod gated_exit;
 mod hrafn_parse;
 mod hub_reads_its_clock;
+mod idle_restart;
+mod memory_cli;
+mod memory_hook;
+mod no_old_history;
 mod packs_sync;
+mod proc_record;
 mod runners_orders;
 mod sandbox_check;
 mod search_cache;
@@ -24,15 +31,21 @@ mod search_history;
 mod search_manage;
 mod search_packs;
 mod search_prefer;
+mod search_project_end;
 mod search_query;
 mod search_rerank;
 mod search_sources;
 mod search_state;
+mod search_states;
 mod search_tei_support;
 mod search_tools;
 mod server;
 mod session_life;
+mod skills;
+mod stall_file;
+mod streams_real_path;
 mod support;
+mod update;
 mod wheel;
 
 /// The test files that are binaries of their own (Cargo.toml says why).
@@ -70,16 +83,17 @@ const APART: &[&str] = &[
 /// line above, or (process of its own) a `[[test]]` in Cargo.toml and a name in `APART`.
 #[test]
 fn every_test_file_is_a_module_here_or_a_declared_binary() {
+    saman::entry(|b| {
     let main = include_str!("main.rs");
     let manifest = include_str!("../Cargo.toml");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     // the group binaries' roots (tests/groups/*.rs) name their member files by `#[path = "../<file>.rs"]`
-    let groups: String = std::fs::read_dir(dir.join("groups"))
+    let groups: String = eitri::fs::read_dir(b, dir.join("groups"))
         .unwrap()
-        .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap())
+        .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
         .collect();
     let mut unlisted = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
+    for entry in eitri::fs::read_dir(b, dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_none_or(|e| e != "rs") {
             continue;
@@ -103,4 +117,5 @@ fn every_test_file_is_a_module_here_or_a_declared_binary() {
         unlisted.is_empty(),
         "no `mod` line in tests/main.rs (or no [[test]] or groups/ root for an APART file): {unlisted:?}"
     );
+}).unwrap();
 }

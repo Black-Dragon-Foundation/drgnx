@@ -7,10 +7,13 @@
 
 pub mod adopt;
 pub mod disk;
+mod gitlog;
 mod ignore;
+pub mod memories;
 pub mod mirror;
 pub mod moves;
 mod paths;
+pub mod process_gates;
 pub mod read;
 pub mod render;
 pub mod runs;
@@ -21,6 +24,8 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+pub(crate) use gitlog::git_out;
+use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
 use norn::deny::{DenyList, RootVerdict, Verdict};
@@ -68,15 +73,52 @@ pub type Reanchor = Arc<
 /// The records' bindings: what an imported file's read runs after it, and the settings `records.adopt` lives in.  It
 /// holds no file's state: an imported file is read from disk each time, a mirror's state is its row
 /// ([`mirror`]).  Cheap to clone.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Mirrors {
     reanchor: Arc<std::sync::OnceLock<Reanchor>>,
     /// The hub's settings, for `records.adopt` (the hub binds them once; unbound, every folder is adopted).
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
-    /// One imported file read at a time (tokio's mutex is fair): two reads of one file never land out of order.
-    read_queue: Arc<tokio::sync::Mutex<()>>,
+    /// One imported file read at a time, in the order the reads came: two reads of one file never land out of order.
+    /// Each read is one job of this owner ([`Mirrors::start`] starts it; before that a read is refused).
+    read_queue: Arc<Reads>,
     /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
     lane: Arc<mirror::MirrorLane>,
+}
+
+impl Default for Mirrors {
+    fn default() -> Mirrors {
+        Mirrors {
+            reanchor: Arc::default(),
+            settings: Arc::default(),
+            read_queue: Arc::new(Reads(saman::ordered::Ordered::new("records-reads"))),
+            lane: Arc::default(),
+        }
+    }
+}
+
+/// The owner of the reads. The last handle of the bindings ends it by asking: its drop never waits.
+struct Reads(saman::ordered::Ordered);
+
+impl std::ops::Deref for Reads {
+    type Target = saman::ordered::Ordered;
+    fn deref(&self) -> &saman::ordered::Ordered {
+        &self.0
+    }
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+impl Mirrors {
+    /// The owners of the reads and of the mirror moves started in TREE, on the runtime the caller runs in, before the
+    /// first read or move.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.read_queue.start(tree);
+        self.lane.start(tree);
+    }
 }
 
 fn now() -> f64 {
@@ -93,6 +135,14 @@ fn err(msg: impl ToString) -> Error {
 
 fn meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "records")
+}
+
+/// F, a blocking step of an async caller, on a blocking thread with that thread's token; the class's refusal as the
+/// wire's internal error.
+async fn on_fs<R: Send + 'static>(
+    f: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+) -> Result<R, Error> {
+    crate::clock::blocking(f).await.map_err(err)
 }
 
 fn kind_name(k: RecordKind) -> String {
@@ -113,14 +163,14 @@ struct Found {
     parse: &'static str,
 }
 
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn walk(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
-            walk(&p, out);
+        if eitri::fs::is_dir(b, &p) {
+            walk(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "md") {
             out.push(p);
         }
@@ -165,12 +215,12 @@ impl Rules<'_> {
 
     /// Why the file P is skipped: over [`MAX_RECORD_BYTES`] (by its size, never read), or git-ignored (a file outside
     /// the root, a spec a plan names elsewhere, only by its size).
-    fn limit(&self, p: &Path) -> Option<SkipWhy> {
-        if std::fs::metadata(p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
+    fn limit(&self, b: &saman::Blocking, p: &Path) -> Option<SkipWhy> {
+        if eitri::fs::metadata(b, p).is_ok_and(|m| m.len() > MAX_RECORD_BYTES) {
             return Some(SkipWhy::TooBig);
         }
         p.strip_prefix(self.root)
-            .is_ok_and(|rel| self.git.ignored(rel, false))
+            .is_ok_and(|rel| self.git.ignored(b, rel, false))
             .then_some(SkipWhy::GitIgnored)
     }
 }
@@ -186,6 +236,7 @@ fn skipped(p: &Path, why: SkipWhy) -> Skipped {
 /// `docs/decisions/` and `docs/adr/`, `DEFERRED.md`, `BUILD-BOARD.md`; `board.org` only when ONLY names it.  And the
 /// record files left out: over the size limit or git-ignored.
 fn discover(
+    b2: &saman::Blocking,
     root: &Path,
     only: Option<RecordKind>,
     ign: &Ignore,
@@ -194,7 +245,7 @@ fn discover(
     let rules = Rules { root, ign, git };
     let mut out = Vec::new();
     let mut skips = Vec::new();
-    let mut take = |p: PathBuf, kind: RecordKind, out: &mut Vec<Found>| match rules.limit(&p) {
+    let mut take = |p: PathBuf, kind: RecordKind, out: &mut Vec<Found>| match rules.limit(b2, &p) {
         Some(why) => skips.push(skipped(&p, why)),
         None => out.push(found(p, kind)),
     };
@@ -205,7 +256,7 @@ fn discover(
         ("docs/adr", RecordKind::Decisions),
     ] {
         let mut md = Vec::new();
-        walk(&root.join(dir), &mut md);
+        walk(b2, &root.join(dir), &mut md);
         md.sort();
         for p in md.into_iter().filter(|p| !rules.ignored(p, false)) {
             let ledger = kind == RecordKind::Plans && p.to_string_lossy().ends_with(".ledger.md");
@@ -218,14 +269,16 @@ fn discover(
         ("board.org", RecordKind::Board),
     ] {
         let p = root.join(name);
-        if p.is_file() && (kind != RecordKind::Board || only == Some(RecordKind::Board)) {
+        if eitri::fs::is_file(b2, &p)
+            && (kind != RecordKind::Board || only == Some(RecordKind::Board))
+        {
             take(p, kind, &mut out);
         }
     }
     // what the Lisp scan's walk met: plans, specs and ledgers anywhere under the root (see [`walk_scan`])
     let mut met = Vec::new();
     let mut met_skips = Vec::new();
-    walk_scan(&rules, root, 7, false, &mut met, &mut met_skips);
+    walk_scan(b2, &rules, root, 7, false, &mut met, &mut met_skips);
     met.sort_by(|a, b| a.0.cmp(&b.0));
     for (p, kind) in met {
         if !out.iter().any(|f| f.path == p) {
@@ -239,7 +292,7 @@ fn discover(
         .map(|f| f.path.clone())
         .collect();
     for plan in plans {
-        if let Some(spec) = plan_spec_of(&plan)
+        if let Some(spec) = plan_spec_of(b2, &plan)
             && spec.extension().is_some_and(|e| e == "md" || e == "org")
             && !rules.ignored(&spec, false)
             && !out.iter().any(|f| f.path == spec)
@@ -295,10 +348,10 @@ fn has_tasks(text: &str) -> bool {
 /// The kind of record FILE is under ROOT, by its path under ROOT alone: `*.ledger.md` and
 /// `.superpowers/sdd/*/progress.md` are ledgers, a markdown under a `plans/` folder with task headings a plan, one under
 /// a `specs/` folder a spec (`drgnx-work--classify`).
-fn classify(file: &Path, root: &Path) -> Option<RecordKind> {
+fn classify(b: &saman::Blocking, file: &Path, root: &Path) -> Option<RecordKind> {
     match candidate(file, root)? {
         RecordKind::Plans => {
-            let text = eitri::fs::read_to_string(file).ok()?;
+            let text = eitri::fs::read_to_string(b, file).ok()?;
             has_tasks(&text).then_some(RecordKind::Plans)
         }
         kind => Some(kind),
@@ -339,6 +392,7 @@ fn candidate(file: &Path, root: &Path) -> Option<RecordKind> {
 /// (`drgnx-work--walk`).  `.claude/tmp` is not entered, nor a git-ignored folder; a record file over the size limit or
 /// git-ignored goes to SKIPS.
 fn walk_scan(
+    b: &saman::Blocking,
     rules: &Rules<'_>,
     dir: &Path,
     depth: u32,
@@ -347,12 +401,12 @@ fn walk_scan(
     skips: &mut Vec<Skipped>,
 ) {
     let root = rules.root;
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+        let Ok(meta) = eitri::fs::symlink_metadata(b, &p) else {
             continue;
         };
         let name = e.file_name().to_string_lossy().into_owned();
@@ -363,23 +417,24 @@ fn walk_scan(
             let in_claude = dir.file_name().is_some_and(|n| n == ".claude");
             let ignored = rules.ignored(&p, true)
                 || p.strip_prefix(root)
-                    .is_ok_and(|rel| rules.git.ignored(rel, true));
+                    .is_ok_and(|rel| rules.git.ignored(b, rel, true));
             if depth > 0
                 && !ignored
                 && !SKIP.contains(&name.as_str())
                 && !(name == "tmp" && in_claude)
             {
-                let linked = std::fs::symlink_metadata(p.join(".git")).is_ok_and(|m| m.is_file());
-                walk_scan(rules, &p, depth - 1, ledgers_only || linked, out, skips);
+                let linked =
+                    eitri::fs::symlink_metadata(b, p.join(".git")).is_ok_and(|m| m.is_file());
+                walk_scan(b, rules, &p, depth - 1, ledgers_only || linked, out, skips);
             }
         } else if meta.is_file()
             && !rules.ignored(&p, false)
             && let Some(cand) = candidate(&p, root)
             && (!ledgers_only || cand == RecordKind::Ledgers)
         {
-            if let Some(why) = rules.limit(&p) {
+            if let Some(why) = rules.limit(b, &p) {
                 skips.push(skipped(&p, why));
-            } else if let Some(kind) = classify(&p, root) {
+            } else if let Some(kind) = classify(b, &p, root) {
                 out.push((p, kind));
             }
         }
@@ -409,11 +464,11 @@ fn lexical(p: &Path) -> PathBuf {
 }
 
 /// P with its longest existing head resolved through links (`canonicalize`) and the rest, which does not exist yet, kept.
-fn canonical_beyond(p: &Path) -> PathBuf {
+fn canonical_beyond(b: &saman::Blocking, p: &Path) -> PathBuf {
     let mut head = p;
     let mut tail = Vec::new();
     loop {
-        if let Ok(mut c) = head.canonicalize() {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, head) {
             c.extend(tail.iter().rev());
             return c;
         }
@@ -430,16 +485,22 @@ fn canonical_beyond(p: &Path) -> PathBuf {
 /// Copy every file in FOUND to a new `<hub>/records-backup/<date>[-n]/` (the path relative to ROOT kept; a file outside
 /// ROOT under `outside/` by its absolute path).  Every target is checked before anything is written: one that is not
 /// inside the backup folder, or is its own source (by its text or through links), stops the import with an error.
-fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, Error> {
+fn backup(
+    b: &saman::Blocking,
+    hub: &Path,
+    root: &Path,
+    found: &[Found],
+    at: f64,
+) -> Result<PathBuf, Error> {
     let base = hub.join("records-backup");
     let date = today(at);
     let mut dir = base.join(&date);
     let mut n = 1;
-    while dir.exists() {
+    while eitri::fs::present(b, &dir) {
         n += 1;
         dir = base.join(format!("{date}-{n}"));
     }
-    let real_dir = canonical_beyond(&dir);
+    let real_dir = canonical_beyond(b, &dir);
     let mut copies = Vec::new();
     for f in found {
         // a file outside the root (a spec a plan names elsewhere) goes under `outside/` by its absolute path: joined
@@ -449,12 +510,10 @@ fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, 
             Err(_) => Path::new("outside").join(f.path.strip_prefix("/").unwrap_or(&f.path)),
         };
         let to = lexical(&dir.join(&rel));
-        let real_to = canonical_beyond(&to);
+        let real_to = canonical_beyond(b, &to);
         let inside = to.starts_with(&dir) && to != dir && real_to.starts_with(&real_dir);
         let itself = to == lexical(&f.path)
-            || f.path
-                .canonicalize()
-                .is_ok_and(|real_from| real_from == real_to);
+            || eitri::fs::canonicalize(b, &f.path).is_ok_and(|real_from| real_from == real_to);
         if !inside || itself {
             return Err(err(format!(
                 "backup: {} would be copied {}; nothing imported",
@@ -470,9 +529,10 @@ fn backup(hub: &Path, root: &Path, found: &[Found], at: f64) -> Result<PathBuf, 
     }
     for (from, to, rel) in copies {
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| err(format!("backup: {e}")))?;
+            eitri::fs::create_dir_all(b, parent).map_err(|e| err(format!("backup: {e}")))?;
         }
-        std::fs::copy(from, &to).map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
+        eitri::fs::copy(b, from, &to)
+            .map_err(|e| err(format!("backup of {}: {e}", rel.display())))?;
     }
     Ok(dir)
 }
@@ -507,7 +567,20 @@ pub(super) fn data_of(op: &GraphOp, file: &Path, kind: RecordKind) -> Value {
         }
         if !t.files.is_empty() {
             d["files"] = json!(owned_files(&t.files));
+            d["owned"] = json!(owned_files(&t.files));
         }
+        d["wave"] = json!(op.wave);
+        if let Some(tier) = saga::record::tier_of_text(&op.body) {
+            d["model_tier"] = json!(tier.word());
+        }
+    }
+    if !op.mutations.is_empty() {
+        d["mutations"] = json!(
+            op.mutations
+                .iter()
+                .map(|m| json!({"m": m.m, "task": m.task, "mutation": m.mutation, "row": m.row}))
+                .collect::<Vec<_>>()
+        );
     }
     if !op.owns.is_empty() {
         let lanes: serde_json::Map<String, Value> = op
@@ -538,7 +611,8 @@ async fn import_one(
     back: bool,
     meta: TxMeta,
 ) -> Result<ImportedFile, Error> {
-    let text = eitri::fs::read_to_string(&f.path)
+    let text = eitri::fs::read_to_string_async(&f.path)
+        .await
         .map_err(|e| err(format!("{}: {e}", f.path.display())))?;
     let doc: AnyDoc = import::parse(f.parse, view::strip_header(&text))
         .ok_or_else(|| err("unknown record kind"))?;
@@ -725,7 +799,7 @@ async fn adopt_on(mirrors: &Mirrors, root: &Path) -> Result<bool, Error> {
         return Ok(true);
     };
     let root = lexical(root);
-    crate::clock::blocking(move || !settings.adopt_off(&root))
+    crate::clock::blocking(move |b| !settings.adopt_off(b, &root))
         .await
         .map_err(|e| err(format!("records.adopt: {e}")))
 }
@@ -736,9 +810,9 @@ async fn forgotten_below(mirrors: &Mirrors, root: &Path) -> Result<Vec<PathBuf>,
         return Ok(Vec::new());
     };
     let root = lexical(root);
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         settings
-            .forgotten_roots()
+            .forgotten_roots(b)
             .into_iter()
             .filter(|f| f != &root && f.starts_with(&root))
             .collect()
@@ -821,7 +895,7 @@ async fn forget_gone(
                 .map_err(structure::wire_of)?;
         }
         let kind = kind_in(&pieces(db, &path).await?);
-        let leaves = !path.exists()
+        let leaves = !eitri::fs::present_async(&path).await
             || skip.is_some()
             || matches!(
                 kind,
@@ -832,9 +906,10 @@ async fn forget_gone(
         }
         forget_file(lane, db, &path).await?;
         // the plan beside a ledger that went is read again
-        if let Some((plan, ledger)) = plan_and_ledger(&path)
+        let at = path.clone();
+        if let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await?
             && ledger == path
-            && !path.exists()
+            && !eitri::fs::present_async(&path).await
         {
             clear_ledger_marks(db, &plan).await?;
         }
@@ -847,7 +922,8 @@ async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
     let root = mirror::root_of(db, path)
         .await
         .map_err(structure::wire_of)?;
-    Ok(ignore::git_ignored(root.as_deref(), path))
+    let at = path.to_path_buf();
+    on_fs(move |b| ignore::git_ignored(b, root.as_deref(), &at)).await
 }
 
 impl Mirrors {
@@ -892,10 +968,20 @@ impl Mirrors {
 
     /// [`Mirrors::sync`]'s read of the file into its records, one read at a time.
     async fn read_one(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
-        let _q = self.read_queue.lock().await;
+        let (db, path) = (db.clone(), path.to_path_buf());
+        self.read_queue
+            .run(async move { read_file(&db, &path).await })
+            .await
+            .map_err(err)?
+    }
+}
+
+/// The read of the imported file at PATH into its records: a job of [`Mirrors`]' read owner.
+async fn read_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    {
         let at = path.to_path_buf();
-        let too_big = crate::clock::blocking(move || {
-            std::fs::metadata(&at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
+        let too_big = crate::clock::blocking(move |b| {
+            eitri::fs::metadata(b, &at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
         })
         .await
         .map_err(err)?;
@@ -912,7 +998,7 @@ impl Mirrors {
             return Ok(0);
         };
         // a missing file retires nothing: its records stay until the project forgets them
-        let Ok(raw) = eitri::fs::read_to_string(path) else {
+        let Ok(raw) = eitri::fs::read_to_string_async(path).await else {
             return Ok(0);
         };
         let a = structure::apply_text_as(db, path, kind, &raw, meta())
@@ -920,7 +1006,9 @@ impl Mirrors {
             .map_err(structure::wire_of)?;
         Ok((a.created.len() + a.updated.len() + a.retired.len()) as u64)
     }
+}
 
+impl Mirrors {
     /// Every imported file the graph knows, read now.
     pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
         for path in record_files(db).await? {
@@ -947,33 +1035,35 @@ fn is_sdd_progress(path: &Path) -> bool {
 /// The plan file the sdd ledger LEDGER names on its first line: absolute, or relative to the ledger's folder or one of
 /// its ancestors (the repository, or the nearest folder holding `docs/`: the first that exists), never to the scanning
 /// process's folder.  None when it names none that exists.
-fn sdd_plan_named_by(ledger: &Path) -> Option<PathBuf> {
-    let text = eitri::fs::read_to_string(ledger).ok()?;
+fn sdd_plan_named_by(b: &saman::Blocking, ledger: &Path) -> Option<PathBuf> {
+    let text = eitri::fs::read_to_string(b, ledger).ok()?;
     let name = text.lines().next()?.strip_prefix(SDD_FIRST)?.trim();
     if name.is_empty() {
         return None;
     }
     let named = Path::new(name);
     if named.is_absolute() {
-        return named.is_file().then(|| named.to_path_buf());
+        return eitri::fs::is_file(b, named).then(|| named.to_path_buf());
     }
     ledger
         .parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| c.is_file())
+        .find(|c| eitri::fs::is_file(b, c))
 }
 
 /// The sdd ledger that names the plan PLAN: `.superpowers/sdd/*/progress.md` of the plan's folder or an ancestor.
-fn sdd_ledger_of(plan: &Path) -> Option<PathBuf> {
+fn sdd_ledger_of(b: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
     for a in plan.parent()?.ancestors() {
-        let Ok(dirs) = std::fs::read_dir(a.join(".superpowers/sdd")) else {
+        let Ok(dirs) = eitri::fs::read_dir(b, a.join(".superpowers/sdd")) else {
             continue;
         };
         let mut found: Vec<PathBuf> = dirs
             .flatten()
             .map(|d| d.path().join("progress.md"))
-            .filter(|p| p.is_file() && sdd_plan_named_by(p).as_deref() == Some(plan))
+            .filter(|p| {
+                eitri::fs::is_file(b, p) && sdd_plan_named_by(b, p).as_deref() == Some(plan)
+            })
             .collect();
         found.sort();
         if let Some(l) = found.into_iter().next() {
@@ -1015,23 +1105,21 @@ async fn clear_ledger_marks(db: &CoordDb, path: &Path) -> Result<(), Error> {
 
 /// The plan file and its ledger when PATH is either (`X.md` and `X.ledger.md`, or a plan and the
 /// `.superpowers/sdd/*/progress.md` that names it, or such a ledger).
-fn plan_and_ledger(path: &Path) -> Option<(PathBuf, PathBuf)> {
+fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf)> {
     if is_sdd_progress(path) {
-        return Some((sdd_plan_named_by(path)?, path.to_path_buf()));
+        return Some((sdd_plan_named_by(b, path)?, path.to_path_buf()));
     }
     let name = path.file_name()?.to_str()?;
     let beside = name.strip_suffix(".ledger.md").or_else(|| {
         let s = name.strip_suffix(".md")?;
-        path.with_file_name(format!("{s}.ledger.md"))
-            .is_file()
-            .then_some(s)
+        eitri::fs::is_file(b, path.with_file_name(format!("{s}.ledger.md"))).then_some(s)
     });
     match beside {
         Some(stem) => Some((
             path.with_file_name(format!("{stem}.md")),
             path.with_file_name(format!("{stem}.ledger.md")),
         )),
-        None => Some((path.to_path_buf(), sdd_ledger_of(path)?)),
+        None => Some((path.to_path_buf(), sdd_ledger_of(b, path)?)),
     }
 }
 
@@ -1040,11 +1128,13 @@ fn plan_and_ledger(path: &Path) -> Option<(PathBuf, PathBuf)> {
 /// ledger does not mark has none.  It is data beside the task, never its status: the status is the plan's steps, which
 /// the sync writes back into the plan's text, and a ledger must not tick a plan's boxes.  The map reads both.
 async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<(), Error> {
-    let Some((plan, ledger)) = plan_and_ledger(path) else {
+    let at = path.to_path_buf();
+    let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await? else {
         // a plan with no ledger now: what a ledger that went said of its tasks goes with it
         return clear_ledger_marks(db, path).await;
     };
-    let marks = eitri::fs::read_to_string(&ledger)
+    let marks = eitri::fs::read_to_string_async(&ledger)
+        .await
         .map(|t| saga::ledger::done_marks(&t))
         .unwrap_or_default();
     let file = ledger.to_string_lossy().into_owned();
@@ -1090,7 +1180,9 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     ledger_rulings(db, &plan, &ledger, &tasks).await?;
     // git is asked again only when the ledger or the plan's task numbers changed since the last time
     let stamp = {
-        let text = eitri::fs::read_to_string(&ledger).unwrap_or_default();
+        let text = eitri::fs::read_to_string_async(&ledger)
+            .await
+            .unwrap_or_default();
         let ids: Vec<String> = tasks
             .iter()
             .map(|t| format!("{}:{}", t.n, t.data["number"].as_str().unwrap_or("")))
@@ -1125,30 +1217,36 @@ async fn ledger_commit_links(
     ledger_commits(db, plan, ledger, marks, tasks).await?;
     // a link has one source: when this ledger stopped naming a commit another ledger of the plan still names, that
     // ledger's link is made again (a commit two ledgers name stays when either goes)
-    for other in other_ledgers(plan, ledger) {
-        let text = eitri::fs::read_to_string(&other).unwrap_or_default();
+    let (p, l) = (plan.to_path_buf(), ledger.to_path_buf());
+    for other in on_fs(move |b| other_ledgers(b, &p, &l)).await? {
+        let text = eitri::fs::read_to_string_async(&other)
+            .await
+            .unwrap_or_default();
         ledger_commits(db, plan, &other, &saga::ledger::done_marks(&text), tasks).await?;
     }
     kv_put(db, vec![(key, Some(stamp))]).await
 }
 
 /// The ledgers of PLAN other than LEDGER: the one beside it and the sdd one that names it.
-fn other_ledgers(plan: &Path, ledger: &Path) -> Vec<PathBuf> {
+fn other_ledgers(b: &saman::Blocking, plan: &Path, ledger: &Path) -> Vec<PathBuf> {
     let name = plan.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let beside = name
         .strip_suffix(".md")
         .map(|s| plan.with_file_name(format!("{s}.ledger.md")));
-    [beside.filter(|p| p.is_file()), sdd_ledger_of(plan)]
-        .into_iter()
-        .flatten()
-        .filter(|p| p != ledger)
-        .collect()
+    [
+        beside.filter(|p| eitri::fs::is_file(b, p)),
+        sdd_ledger_of(b, plan),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p != ledger)
+    .collect()
 }
 
 /// The spec a plan's `**Spec:** \`path\`` line names: the file `path` is, seen from the plan's folder or one of its
 /// ancestors (the root, a repository, the folder holding `docs/`): the first that exists (`drgnx-work--resolve`).
-fn plan_spec_of(plan: &Path) -> Option<PathBuf> {
-    let text = eitri::fs::read_to_string(plan).ok()?;
+fn plan_spec_of(b2: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
+    let text = eitri::fs::read_to_string(b2, plan).ok()?;
     let line = text
         .lines()
         .find(|l| l.trim_start().starts_with("**Spec:**"))?;
@@ -1159,34 +1257,45 @@ fn plan_spec_of(plan: &Path) -> Option<PathBuf> {
     // `..` makes the plain path another file
     let plain = |p: PathBuf| {
         let l = lexical(&p);
-        match (l.canonicalize(), p.canonicalize()) {
+        match (
+            eitri::fs::canonicalize(b2, &l),
+            eitri::fs::canonicalize(b2, &p),
+        ) {
             (Ok(a), Ok(b)) if a == b => l,
             _ => p,
         }
     };
     if named.is_absolute() {
-        return named.is_file().then(|| plain(named.to_path_buf()));
+        return eitri::fs::is_file(b2, named).then(|| plain(named.to_path_buf()));
     }
     plan.parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| c.is_file())
+        .find(|c| eitri::fs::is_file(b2, c))
         .map(plain)
 }
 
 /// A plan is `derives`-linked to its spec (plan head to spec head, source: the plan's file); a spec that is gone, or no
 /// longer named, takes its link with it.  Nothing is written while the link is what the plan says.
 async fn plan_spec_links(db: &CoordDb, path: &Path) -> Result<(), Error> {
-    if !path.to_string_lossy().contains("/plans/")
-        || plan_and_ledger(path).is_some_and(|(_, l)| l == path)
-    {
+    if !path.to_string_lossy().contains("/plans/") {
+        return Ok(());
+    }
+    // one hop to the files: whether PATH is a ledger, and the spec it names
+    let at = path.to_path_buf();
+    let (ledger, spec) = on_fs(move |b| {
+        let ledger = plan_and_ledger(b, &at).is_some_and(|(_, l)| l == at);
+        (ledger, plan_spec_of(b, &at))
+    })
+    .await?;
+    if ledger {
         return Ok(());
     }
     let head = |ps: Vec<Piece>| ps.into_iter().find(|p| p.role == "head").map(|p| p.n);
     let Some(plan_n) = head(pieces(db, path).await?) else {
         return Ok(());
     };
-    let spec_n = match plan_spec_of(path) {
+    let spec_n = match spec {
         Some(spec) => head(pieces(db, &spec).await?),
         None => None,
     };
@@ -1229,7 +1338,7 @@ async fn board_plan_links(db: &CoordDb, path: &Path) -> Result<(), Error> {
     if path.extension().and_then(|e| e.to_str()) != Some("org") {
         return Ok(());
     }
-    let Ok(text) = eitri::fs::read_to_string(path) else {
+    let Ok(text) = eitri::fs::read_to_string_async(path).await else {
         return Ok(());
     };
     let doc = saga::org::parse(&text);
@@ -1342,14 +1451,14 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
         .await
         .map_err(fail)?;
     let probe = rows.clone();
-    let gone: Vec<(i64, bool)> = crate::clock::blocking(move || {
+    let gone: Vec<(i64, bool)> = crate::clock::blocking(move |b| {
         let mut out = Vec::new();
         let mut repos: Vec<String> = probe.iter().map(|r| r.3.clone()).collect();
         repos.sort();
         repos.dedup();
         for repo in repos {
             let dir = PathBuf::from(&repo);
-            if repo.is_empty() || !dir.is_dir() {
+            if repo.is_empty() || !eitri::fs::is_dir(b, &dir) {
                 continue;
             }
             let shas: Vec<&str> = probe
@@ -1357,7 +1466,7 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
                 .filter(|r| r.3 == repo)
                 .map(|r| r.2.as_str())
                 .collect();
-            let missing: Vec<String> = git_batch_missing(&dir, &shas);
+            let missing: Vec<String> = git_batch_missing(b, &dir, &shas);
             let present: Vec<&str> = shas
                 .iter()
                 .copied()
@@ -1369,7 +1478,7 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
             let unreachable: Vec<String> = if present.is_empty() {
                 Vec::new()
             } else {
-                git_out(&dir, &args)
+                git_out(b, &dir, &args)
                     .map(|t| t.lines().map(str::to_owned).collect())
                     .unwrap_or_default()
             };
@@ -1435,13 +1544,14 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
 }
 
 /// The shas of SHAS that REPO does not have (`git cat-file --batch-check`).
-fn git_batch_missing(repo: &Path, shas: &[&str]) -> Vec<String> {
+fn git_batch_missing(b: &saman::Blocking, repo: &Path, shas: &[&str]) -> Vec<String> {
     use std::io::Write;
     let Ok(mut child) = crate::proc::Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(["cat-file", "--batch-check"])
         .spawn(
+            b,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,
             crate::proc::Io::Null,
@@ -1476,7 +1586,9 @@ async fn ledger_rulings(
     tasks: &[Piece],
 ) -> Result<(), Error> {
     let file = ledger.to_string_lossy().into_owned();
-    let text = eitri::fs::read_to_string(ledger).unwrap_or_default();
+    let text = eitri::fs::read_to_string_async(ledger)
+        .await
+        .unwrap_or_default();
     let re =
         regex::Regex::new(r"^(?:Task ([0-9]+)[^:]*: )?Ruling: (.*)$").expect("a fixed pattern");
     let wanted: Vec<(usize, Option<String>, String)> = text
@@ -1629,24 +1741,27 @@ async fn ledger_branch(
             t.status.as_deref() == Some("done")
                 || marks.iter().any(|m| m.tasks.iter().any(|n| n == number))
         });
-    let facts = crate::clock::blocking(move || {
-        let git_dir = git_out(&dir, &["rev-parse", "--absolute-git-dir"])?;
+    let facts = crate::clock::blocking(move |b| {
+        let git_dir = git_out(b, &dir, &["rev-parse", "--absolute-git-dir"])?;
         let common = git_out(
+            b,
             &dir,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?;
-        let same =
-            |a: &str, b: &str| std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok();
+        let same = |x: &str, y: &str| {
+            eitri::fs::canonicalize(b, x).ok() == eitri::fs::canonicalize(b, y).ok()
+        };
         if same(&git_dir, &common) {
             return None;
         }
-        let top = git_out(&dir, &["rev-parse", "--show-toplevel"])?;
-        let name = git_out(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-        let repo = main_repo(&dir)?;
+        let top = git_out(b, &dir, &["rev-parse", "--show-toplevel"])?;
+        let name = git_out(b, &dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+        let repo = main_repo(b, &dir)?;
         let targets: Vec<&String> = branches
             .iter()
             .filter(|m| {
                 git_out(
+                    b,
                     &repo,
                     &["rev-parse", "--verify", "-q", &format!("refs/heads/{m}")],
                 )
@@ -1654,6 +1769,7 @@ async fn ledger_branch(
             })
             .collect();
         let exists = git_out(
+            b,
             &repo,
             &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")],
         )
@@ -1661,9 +1777,9 @@ async fn ledger_branch(
         let merged = all_done
             && !targets.is_empty()
             && (!exists
-                || targets
-                    .iter()
-                    .any(|m| git_out(&repo, &["merge-base", "--is-ancestor", &name, m]).is_some()));
+                || targets.iter().any(|m| {
+                    git_out(b, &repo, &["merge-base", "--is-ancestor", &name, m]).is_some()
+                }));
         Some((common, top, name, repo, merged))
     })
     .await
@@ -1678,7 +1794,9 @@ async fn ledger_branch(
     else {
         return Ok(());
     };
-    let worktree = Path::new(&top).is_dir().then(|| top.clone());
+    let worktree = eitri::fs::is_dir_async(&Path::new(&top))
+        .await
+        .then(|| top.clone());
     let want = json!({
         "branch": name,
         "worktree": worktree,
@@ -1728,75 +1846,6 @@ async fn ledger_branch(
     .map_err(fail)
 }
 
-/// A commit a ledger names: its full sha, its time and its subject.
-struct GitCommit {
-    sha: String,
-    date: i64,
-    subject: String,
-}
-
-/// What `git ARGS` prints in REPO, or none when it fails.
-pub(crate) fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::proc::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-/// The main checkout of the repository DIR is in (never a linked worktree, which may go).
-fn main_repo(dir: &Path) -> Option<PathBuf> {
-    let common = git_out(
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let common = PathBuf::from(common);
-    Some(if common.file_name().is_some_and(|n| n == ".git") {
-        common.parent()?.to_path_buf()
-    } else {
-        common
-    })
-}
-
-fn git_log(repo: &Path, args: &[&str]) -> Vec<GitCommit> {
-    let mut a = vec!["log", "--format=%H%x09%ct%x09%s"];
-    a.extend_from_slice(args);
-    git_out(repo, &a)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut p = l.splitn(3, '\t');
-            Some(GitCommit {
-                sha: p.next()?.to_owned(),
-                date: p.next()?.parse().ok()?,
-                subject: p.next().unwrap_or("").to_owned(),
-            })
-        })
-        .collect()
-}
-
-/// The commits a mark names (`A..B`: the commits after A up to B; one sha: that commit) in the first of REPOS that has
-/// them: (the repo, the commits).  None when no repository has them (the range is stale).
-fn resolve_commits(repos: &[PathBuf], named: &[String]) -> Option<(PathBuf, Vec<GitCommit>)> {
-    repos.iter().find_map(|repo| {
-        let has =
-            |sha: &str| git_out(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some();
-        match named {
-            [a, b] if has(a) && has(b) => {
-                Some((repo.clone(), git_log(repo, &[&format!("{a}..{b}")])))
-            }
-            [one] if has(one) => Some((repo.clone(), git_log(repo, &["-1", one]))),
-            _ => None,
-        }
-    })
-}
-
 /// A ledger's commits as links: for each mark that names commits, the commits (entities `commit:SHA`) `implements` the
 /// mark's first task, inferred, with the ledger as the link's source; a link this ledger made before and no mark makes now
 /// is retired.  The range is read in the repository of the plan, so git runs here, in the hub.
@@ -1820,15 +1869,15 @@ async fn ledger_commits(
         })
         .collect();
     let task_ns: Vec<i64> = tasks.iter().map(|t| t.n).collect();
-    let resolved = crate::clock::blocking(move || {
-        let repos: Vec<PathBuf> = main_repo(&dir).into_iter().collect();
+    let resolved = crate::clock::blocking(move |b| {
+        let repos: Vec<PathBuf> = main_repo(b, &dir).into_iter().collect();
         wants
             .into_iter()
             .map(|(n, named)| {
                 let r = if named.is_empty() {
                     None
                 } else {
-                    resolve_commits(&repos, &named)
+                    resolve_commits(b, &repos, &named)
                 };
                 // a range or commit the ledger names that git does not have: the task is stale, never wrong
                 let lost = !named.is_empty() && r.is_none();
@@ -1960,6 +2009,10 @@ pub async fn pass(front: &dyn Host) {
     if let Err(e) = render::render_decisions(front.records().lane(), db).await {
         tracing::warn!("records: decisions not rendered: {}", e.message());
     }
+    // the memories' and the research's mirrors, and `MEMORY.md` (work tracking §5.12, §5.15)
+    if let Err(e) = memories::render_all(front.records().lane(), db).await {
+        tracing::warn!("records: memories not rendered: {}", e.message());
+    }
     let live = match mirror::live(db).await {
         Ok(l) => l,
         Err(e) => {
@@ -1978,7 +2031,7 @@ pub async fn pass(front: &dyn Host) {
 /// A copy of the graph store (`work.db`) beside the backed-up files.
 async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
     let at = dir.to_path_buf();
-    crate::clock::blocking(move || std::fs::create_dir_all(&at))
+    crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &at))
         .await
         .map_err(err)?
         .map_err(|e| err(format!("backup: {e}")))?;
@@ -2001,30 +2054,49 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
 #[derive(Clone, Copy)]
 pub struct Ears<'a> {
     pub emit: &'a (dyn Fn(ViewEvent) + Send + Sync),
-    pub deny: &'a DenyList,
+    pub deny: &'a Arc<DenyList>,
 }
 
 /// Why a root inside `~/org` is refused.
 pub const PERSONAL_NOTES_REFUSAL: &str =
     "the work tracker never reads a project inside ~/org (personal notes)";
 
-#[allow(clippy::too_many_arguments)] // the plan's signature: ROOT, the kind filter, the one file, the flags
+/// What an import reads: ONLY one kind, ONE file of the root, or a DRY run that reads and counts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pick<'a> {
+    pub only: Option<RecordKind>,
+    pub one: Option<&'a Path>,
+    pub dry: bool,
+    /// The rotation of the older backups after a new one (`disk.kinds.store-backup`); none: the built-in numbers.
+    pub rotation: Option<urdr::graph::backup::Policy>,
+}
+
 pub async fn import_core(
     db: &CoordDb,
     mirrors: &Mirrors,
     hub: &Path,
     root: &Path,
-    only: Option<RecordKind>,
-    one: Option<&Path>,
-    dry: bool,
+    pick: Pick<'_>,
     ears: Ears<'_>,
 ) -> Result<ImportReport, Error> {
     let Ears { emit, deny } = ears;
+    let Pick {
+        only,
+        one,
+        dry,
+        rotation,
+    } = pick;
     // the user's personal notes (`~/org`) are never read: the hard tier, whatever the user opted in; the one
     // exception is exactly `~/org/board.org`, which the product reads (`only: board` names it, nothing else of the root)
-    let board_only =
-        only == Some(RecordKind::Board) && deny.check(&root.join("board.org")) == Verdict::Board;
-    if !board_only && let RootVerdict::Denied { .. } = deny.check_root(root) {
+    let (d, at) = (deny.clone(), root.to_path_buf());
+    let (board_only, denied) = on_fs(move |b| {
+        let board_only =
+            only == Some(RecordKind::Board) && d.check(b, &at.join("board.org")) == Verdict::Board;
+        let denied = !board_only && matches!(d.check_root(b, &at), RootVerdict::Denied { .. });
+        (board_only, denied)
+    })
+    .await?;
+    if denied {
         return Err(err(PERSONAL_NOTES_REFUSAL));
     }
     // "not for this project": a root (or a folder of one) whose `records.adopt` is off adopts nothing
@@ -2036,9 +2108,15 @@ pub async fn import_core(
     }
     // a file the hard tier denies (a spec a plan names inside `~/org`, even through a link) is never read; one the user
     // opted in (`personal-notes-allow.json`) is
-    let ign = Ignore::load(root).map_err(err)?;
-    let git = GitIgnore::load(root).map_err(err)?;
-    let (mut found, mut skips) = discover(root, only, &ign, &git);
+    let at = root.to_path_buf();
+    let (ign, mut found, mut skips) = on_fs(move |b| {
+        let ign = Ignore::load(b, &at)?;
+        let git = GitIgnore::load(b, &at)?;
+        let (found, skips) = discover(b, &at, only, &ign, &git);
+        Ok::<_, villa::Error>((ign, found, skips))
+    })
+    .await?
+    .map_err(err)?;
     // a folder below the root that was forgotten stays forgotten: nothing under it is adopted or listed as skipped
     let forgotten = forgotten_below(mirrors, root).await?;
     found.retain(|f| !forgotten.iter().any(|g| f.path.starts_with(g)));
@@ -2046,8 +2124,11 @@ pub async fn import_core(
     if let Some(one) = one {
         let shown = one.display();
         let (lex, root_lex) = (lexical(one), lexical(root));
-        let under = lex.strip_prefix(&root_lex).is_ok()
-            && canonical_beyond(&lex).starts_with(canonical_beyond(&root_lex));
+        let under = lex.strip_prefix(&root_lex).is_ok() && {
+            let (lex, root_lex) = (lex.clone(), root_lex.clone());
+            on_fs(move |b| canonical_beyond(b, &lex).starts_with(canonical_beyond(b, &root_lex)))
+                .await?
+        };
         if !under {
             return Err(err(format!("{shown} is not under {}", root.display())));
         }
@@ -2071,12 +2152,18 @@ pub async fn import_core(
             )));
         }
     }
-    found.retain(|f| {
-        let v = deny.check(&f.path);
-        v == Verdict::Allowed
-            || v == Verdict::OptedIn
-            || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
-    });
+    let (d, listed) = (deny.clone(), std::mem::take(&mut found));
+    found = on_fs(move |b| {
+        let mut listed = listed;
+        listed.retain(|f| {
+            let v = d.check(b, &f.path);
+            v == Verdict::Allowed
+                || v == Verdict::OptedIn
+                || (board_only && f.kind == RecordKind::Board && v == Verdict::Board)
+        });
+        listed
+    })
+    .await?;
     // a file the graph holds no records of yet is new: the import backs up and tells of it
     let mut fresh = Vec::new();
     for f in &found {
@@ -2088,7 +2175,27 @@ pub async fn import_core(
     let backup_dir = if dry || fresh.is_empty() {
         None
     } else {
-        let dir = backup(hub, root, &found, now())?;
+        let (hub_dir, root_dir, files) = (
+            hub.to_path_buf(),
+            root.to_path_buf(),
+            found
+                .iter()
+                .map(|f| Found {
+                    path: f.path.clone(),
+                    kind: f.kind,
+                    parse: f.parse,
+                })
+                .collect::<Vec<_>>(),
+        );
+        let dir = on_fs(move |b| backup(b, &hub_dir, &root_dir, &files, now())).await??;
+        // the older backups go by urdr's one policy (the newest days and Sundays stay), never by the disk engine
+        let base = hub.join("records-backup");
+        let rotation =
+            rotation.unwrap_or_else(leidangr::runners::disk_policy::builtin_backup_policy);
+        let rotated = on_fs(move |b| urdr::graph::backup::rotate_dated(b, &base, rotation)).await?;
+        if let Err(e) = rotated {
+            tracing::warn!("backup: the older backups were not rotated: {e}");
+        }
         if !fresh.is_empty() {
             backup_store(db, &dir).await?;
         }
@@ -2122,7 +2229,12 @@ pub async fn import_core(
             });
         }
     }
-    let warnings = status_warnings(&found);
+    let plans: Vec<PathBuf> = found
+        .iter()
+        .filter(|f| f.kind == RecordKind::Plans)
+        .map(|f| f.path.clone())
+        .collect();
+    let warnings = on_fs(move |b| status_warnings(b, &plans)).await?;
     if dry {
         return Ok(ImportReport {
             dry_run: true,
@@ -2165,16 +2277,16 @@ pub async fn import_core(
 }
 
 /// A plan task's status line with a word that is no status: the file, the task and the word, so it is never silent.
-fn status_warnings(found: &[Found]) -> Vec<String> {
+fn status_warnings(b: &saman::Blocking, plans: &[PathBuf]) -> Vec<String> {
     let mut out = Vec::new();
-    for f in found.iter().filter(|f| f.kind == RecordKind::Plans) {
-        let Ok(text) = eitri::fs::read_to_string(&f.path) else {
+    for path in plans {
+        let Ok(text) = eitri::fs::read_to_string(b, path) else {
             continue;
         };
         for (task, word) in status::unknown_status_words(&text) {
             out.push(format!(
                 "{}: task {task}: status line word {word:?} is no status; kept as text, the ticks decide",
-                f.path.display()
+                path.display()
             ));
         }
     }
@@ -2217,7 +2329,8 @@ pub async fn status_core(
     }
     let mut out = Vec::new();
     for (path, kind, entity) in by_file {
-        let now = eitri::fs::read_to_string(&path)
+        let now = eitri::fs::read_to_string_async(&path)
+            .await
             .ok()
             .map(|t| view::digest(&t));
         let (hash, changed, conflicts) =
@@ -2276,7 +2389,7 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move || DenyList::load(&home, &config))
+    let deny = crate::clock::blocking(move |b| Arc::new(DenyList::load(b, &home, &config)))
         .await
         .map_err(|e| err(format!("deny-list: {e}")))?;
     let emit = |e: ViewEvent| {
@@ -2291,9 +2404,12 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         f.records(),
         &hub,
         Path::new(p.root.as_str()),
-        p.only,
-        p.path.as_ref().map(|a| Path::new(a.as_str())),
-        p.dry_run.unwrap_or(false),
+        Pick {
+            only: p.only,
+            one: p.path.as_ref().map(|a| Path::new(a.as_str())),
+            dry: p.dry_run.unwrap_or(false),
+            rotation: Some(crate::graph::backup_policy(f.settings())),
+        },
         Ears {
             emit: &emit,
             deny: &deny,
@@ -2315,15 +2431,28 @@ pub async fn adopt_files(
         .get()
         .ok_or_else(|| err("the graph store is not open"))?;
     let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move || DenyList::load(&home, &config))
-        .await
-        .map_err(|e| err(format!("deny-list: {e}")))?;
     let root = lexical(Path::new(p.root.as_str()));
+    let asked: Vec<PathBuf> = p
+        .paths
+        .iter()
+        .map(|a| lexical(Path::new(a.as_str())))
+        .collect();
+    let verdicts = crate::clock::blocking(move |b| {
+        let deny = DenyList::load(b, &home, &config);
+        asked
+            .into_iter()
+            .map(|path| {
+                let allowed = matches!(deny.check(b, &path), Verdict::Allowed | Verdict::OptedIn);
+                (path, allowed)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| err(format!("deny-list: {e}")))?;
     let mut problems = Vec::new();
     let mut paths = Vec::new();
-    for a in &p.paths {
-        let path = lexical(Path::new(a.as_str()));
-        if matches!(deny.check(&path), Verdict::Allowed | Verdict::OptedIn) {
+    for (path, allowed) in verdicts {
+        if allowed {
             paths.push(path);
         } else {
             problems.push(AdoptProblem {
@@ -2627,8 +2756,8 @@ pub async fn set_adopt(mirrors: &Mirrors, root: &Path, on: bool) -> Result<(), E
         return Err(refuse("the hub's settings are not bound to the records"));
     };
     let root = lexical(root);
-    crate::clock::blocking(move || {
-        settings.set_project_local_for_root(&root, "records.adopt", serde_json::json!(on))
+    crate::clock::blocking(move |b| {
+        settings.set_project_local_for_root(b, &root, "records.adopt", serde_json::json!(on))
     })
     .await
     .map_err(|e| err(format!("records.adopt: {e}")))?
@@ -2694,16 +2823,35 @@ async fn tool_call(
     let db = &f.writer().db;
     // an agent reads and resolves the conflicts in its own project's files only; a session the hub does not hold (or
     // one outside any project) reaches none
-    let scope = match session.as_deref() {
-        Some(s) => crate::runner::effects::scope_of_session(f, s).await.ok(),
-        None => None,
-    }
-    .unwrap_or(crate::runner::effects::Scope::Project {
-        id: None,
-        root: None,
-        jobs: Vec::new(),
-        sessions: Vec::new(),
-    });
+    // A bound outside agent (`ext:…`): its binding is read now (an id no bridge holds is refused), its scope is its
+    // project's records, its column and caps are the outside ones.
+    let (outside_scope, outside) = match session.as_deref().filter(|s| crate::outside::is_ext(s)) {
+        Some(e) => {
+            let caller = crate::dispatch::Caller {
+                class: runstav::registry::Class::Agent,
+                sid: Some(e.to_owned()),
+                job: None,
+                conn_id: 0,
+            };
+            let scope = crate::outside::scope_of(f, e).await?;
+            let (who, base) = crate::outside::who_for(f, &caller).await?;
+            (Some(scope), Some((who, base)))
+        }
+        None => (None, None),
+    };
+    let scope = match outside_scope {
+        Some(scope) => scope,
+        None => match session.as_deref() {
+            Some(s) => crate::runner::effects::scope_of_session(f, s).await.ok(),
+            None => None,
+        }
+        .unwrap_or(crate::runner::effects::Scope::Project {
+            id: None,
+            root: None,
+            jobs: Vec::new(),
+            sessions: Vec::new(),
+        }),
+    };
     let c = conflict_of(db, &id).await?;
     scope
         .allows_path(Path::new(&c.path))
@@ -2715,17 +2863,36 @@ async fn tool_call(
     let gate = f.matrix().clone();
     // the session's own column; a caller the hub does not hold gets the worker column, the more restrictive of the two
     // that may change the graph
-    let who = session
-        .as_deref()
-        .and_then(|s| f.agents().who(s))
-        .unwrap_or(norn::matrix::Who {
-            role: Some(runstav::methods::matrix::Role::Worker),
-            agent: None,
-            provider: None,
-        });
-    let ctx = ActionCtx {
-        session,
-        ..Default::default()
+    let (who, ctx) = match outside {
+        // the user's yes to its card lets exactly this resolve through, once
+        Some((who, base)) => {
+            let change = norn::grants::Change::of(
+                "records/resolve",
+                &id,
+                &json!({"id": id, "keep_file": keep_file}),
+            );
+            (
+                who,
+                ActionCtx {
+                    change: Some(change),
+                    ..base
+                },
+            )
+        }
+        None => (
+            session
+                .as_deref()
+                .and_then(|s| f.agents().who(s))
+                .unwrap_or(norn::matrix::Who {
+                    role: Some(runstav::methods::matrix::Role::Worker),
+                    agent: None,
+                    provider: None,
+                }),
+            ActionCtx {
+                session,
+                ..Default::default()
+            },
+        ),
     };
     let verdict = db
         .write(meta(), move |tx| {
@@ -2760,118 +2927,8 @@ async fn tool_call(
     Ok(json!(r).to_string())
 }
 
-/// The records' fixture: an org folder of saga's fixture files, a work db and the records' bindings (for stjorn's
-/// tests and ratatoskr's, which build a hub front).
 #[cfg(any(test, feature = "test-support"))]
-pub mod fixture {
-    use super::*;
-
-    pub const FILES: [(&str, &str); 5] = [
-        (
-            "docs/plans/drgnx/p.md",
-            include_str!("../../saga/tests/fixtures/plan-h2.md"),
-        ),
-        (
-            "docs/plans/drgnx/p.ledger.md",
-            include_str!("../../saga/tests/fixtures/ledger-a.md"),
-        ),
-        (
-            "DEFERRED.md",
-            include_str!("../../saga/tests/fixtures/deferred-a.md"),
-        ),
-        (
-            "BUILD-BOARD.md",
-            include_str!("../../saga/tests/fixtures/board-a.md"),
-        ),
-        (
-            "board.org",
-            include_str!("../../saga/tests/fixtures/board-a.org"),
-        ),
-    ];
-
-    pub struct Fix {
-        pub _dir: tempfile::TempDir,
-        pub root: PathBuf,
-        pub hub: PathBuf,
-        pub db: CoordDb,
-        pub mirrors: Mirrors,
-        pub deny: DenyList,
-        /// The settings the records read `records.adopt` from, over `<dir>/config`.
-        pub settings: Arc<hattr::Settings>,
-        pub _store: urdr::Store,
-    }
-
-    pub fn fix() -> Fix {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("org");
-        for (rel, text) in FILES {
-            let p = root.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::fs::write(p, text).unwrap();
-        }
-        let db = CoordDb::spawn(dir.path().join(urdr::graph::WORK_DB));
-        let config = dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
-        let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
-        let settings = Arc::new(hattr::Settings::new());
-        settings.bind_projects(norn::project::Door::new(db.clone()));
-        settings.open(config.clone(), runtime);
-        let mirrors = Mirrors::default();
-        mirrors.bind_settings(settings.clone());
-        Fix {
-            hub: dir.path().join("hub"),
-            root,
-            db,
-            mirrors,
-            deny: DenyList::load(&dir.path().join("home"), &config),
-            settings,
-            _store,
-            _dir: dir,
-        }
-    }
-
-    impl Fix {
-        pub async fn import(&self, only: Option<RecordKind>, dry: bool) -> ImportReport {
-            self.import_heard(only, dry).await.0
-        }
-        pub async fn import_heard(
-            &self,
-            only: Option<RecordKind>,
-            dry: bool,
-        ) -> (ImportReport, Vec<ViewEvent>) {
-            let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let h = heard.clone();
-            let emit = move |e: ViewEvent| saman::lock(&h).push(e);
-            let r = import_core(
-                &self.db,
-                &self.mirrors,
-                &self.hub,
-                &self.root,
-                only,
-                None,
-                dry,
-                Ears {
-                    emit: &emit,
-                    deny: &self.deny,
-                },
-            )
-            .await
-            .unwrap();
-            let heard = saman::lock(&heard).clone();
-            (r, heard)
-        }
-        /// The imported file at P read again; how many graph changes it made.
-        pub async fn sync(&self, p: &Path) -> u64 {
-            self.mirrors.sync(&self.db, p).await.unwrap()
-        }
-        pub async fn count(&self, sql: &'static str) -> i64 {
-            self.db
-                .read(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?))
-                .await
-                .unwrap()
-        }
-    }
-}
+pub mod fixture;
 
 #[cfg(test)]
 mod births_tests;

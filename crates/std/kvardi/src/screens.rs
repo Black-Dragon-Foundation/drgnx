@@ -108,6 +108,11 @@ impl Screens {
         self.displays.remove(&id);
     }
 
+    /// The display ID, if it is known.
+    pub fn display(&self, id: DisplayId) -> Option<&Display> {
+        self.displays.get(&id)
+    }
+
     pub fn set_app_zoom(&mut self, zoom: f32) {
         self.app = Some(clamp_zoom(zoom));
     }

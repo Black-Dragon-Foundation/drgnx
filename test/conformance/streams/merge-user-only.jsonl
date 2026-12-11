@@ -1,0 +1,13 @@
+{"scenario": "streams/merge-user-only", "requires": ["v1", "test-hooks"], "doc": "A merge of one stream into another is the user's act: the agent class is refused with not-allowed (and the other stream-changing methods that are not an agent's: undo, resolve, journal, open); the user's own call is answered by the method (here an error for a stream that is not there, never not-allowed)."}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "hello", "conn": "a", "proof": "valid", "expect_class": "agent"}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "streams/merge", "params": {"into": 1, "from": 2, "req": "r1"}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "streams/undo", "params": {"stream": 1, "req": "r1"}}}
+{"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 3, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
+{"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "connect", "conn": "u", "hub": "h"}
+{"do": "send", "conn": "u", "json": {"id": 4, "method": "streams/merge", "params": {"into": 1, "from": 2, "req": "r1"}}}
+{"do": "expect", "conn": "u", "json": {"id": 4, "error": {"code": "invalid-params"}}}

@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 eitri.workspace = true
+# the `&Blocking` token that the write, the copy and their wait for other writers take
+saman.workspace = true
 stund.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -16,7 +18,6 @@ libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-saman.workspace = true
 
 [lints]
 workspace = true

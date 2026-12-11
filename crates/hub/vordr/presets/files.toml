@@ -1,0 +1,7 @@
+# files: a list of `URL SHA256 NAME` lines (the artifact's `pins` name the list files). The runner downloads each file
+# itself through its proxy, checks its SHA-256 and writes it as NAME in the artifact: no steps, and the hosts are the
+# list's own. A stage reads the folder as `{art:NAME}`.
+[fetch]
+shape = "vendor"
+use = { mode = "ro" }
+pinned = "sha256"

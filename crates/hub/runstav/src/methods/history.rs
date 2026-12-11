@@ -1,38 +1,14 @@
-//! The edit history's methods for the editor (agent system part 4; `docs/develop/history.md`, "The hub"): the editor
-//! tells the hub which buffers it tracks and what changed in them, so the history holds the user's keystrokes beside
-//! the agents' and the outside world's.  User only: no agent tool and no manager tool reaches them.
-//! It also names what a revert or a fork of an agent's work restores (`docs/develop/hub.md`, "Rewind and fork").
+//! The history methods for the editor, read from the streams (`docs/develop/streams.md`, "What replaced the edit history"):
+//! who wrote a range, what a branch changed, the hunks of a take, and what a revert or a fork of an agent's work restores
+//! (`docs/develop/hub.md`, "Rewind and fork").  The editor's keystrokes reach the hub through its journal, not through a
+//! method.  User only: no agent tool and no manager tool reaches them.
 
 use super::method;
 use crate::registry::Method;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// A buffer the editor starts tracking.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RegisterParams {
-    /// The file's path, relative to the worktree.
-    pub path: String,
-    /// The worktree's folder.
-    pub worktree_root: String,
-    /// The editor's name for the buffer, used by every later call.
-    pub buffer_id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Registered {
-    /// The file's document (0 when untracked).
-    pub doc: i64,
-    /// False for a gitignored file, a credentials file and the personal-notes deny-list: the editor sends no batches.
-    pub tracked: bool,
-    /// Why not: `ignored`, `secret`, `personal` or `agent-tree`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-/// One change of a batch: OLD_LEN characters at START (offsets in the document's LF text) replaced by INSERTED.
+/// One change of a text: OLD_LEN characters at START (offsets in the document's LF text) replaced by INSERTED.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BatchChange {
@@ -46,73 +22,12 @@ pub struct BatchChange {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct BatchParams {
-    pub buffer_id: String,
-    /// At most 1 MiB of inserted text; more is refused as `split-required` and the editor splits it.
-    pub changes: Vec<BatchChange>,
-    /// SHA-256 in hex of the buffer's whole text after the batch, sent only for a text of at most 256 KiB; without it
-    /// the hub checks nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub region_hash: Option<String>,
-    /// The buffer's version once the batch is in: the editor's count of its drains (a resync is one of them). The
-    /// frames of its file name it as `doc_version`.
-    pub version: u64,
-}
-
-/// `{ok: true}`, or `{resync: true}` when the buffer and the document disagree (send `history/resync`).
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BatchResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ok: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resync: Option<bool>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ResyncParams {
-    pub buffer_id: String,
-    /// The buffer's whole text (LF line ends).
-    pub text: String,
-    /// The buffer's version once the text is in, as for `history/batch`.
-    pub version: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UnregisterParams {
-    pub buffer_id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct Done {
     pub ok: bool,
 }
 
 pub(crate) fn methods() -> Vec<Method> {
     vec![
-        method!(
-            "history/register", HistoryRegister(RegisterParams) -> Registered,
-            classes: [User], writes: true,
-            doc: "the editor tracks a buffer's file: its document, or why it is not tracked (ignored, secret, personal)",
-        ),
-        method!(
-            "history/batch", HistoryBatch(BatchParams) -> BatchResult,
-            classes: [User], writes: true,
-            doc: "the changes of a tracked buffer as the user's (or a merged-in agent's) operations; resync when the hash differs",
-        ),
-        method!(
-            "history/resync", HistoryResync(ResyncParams) -> Done,
-            classes: [User], writes: true,
-            doc: "a tracked buffer's whole text, as the user's change to its document",
-        ),
-        method!(
-            "history/unregister", HistoryUnregister(UnregisterParams) -> Done,
-            classes: [User], writes: true,
-            doc: "the editor stops tracking a buffer",
-        ),
         method!(
             "history/revert/preview", HistoryRevertPreview(RevertPreviewParams) -> RevertCard,
             classes: [User], writes: false,
@@ -332,7 +247,8 @@ pub struct RevertHunkParams {
 pub enum HunkRevertState {
     /// The hub applied it and wrote the file.
     Applied,
-    /// An editor buffer holds the file: it applies EDITS, as the origin `revert:<op>`, when its text hashes to VERSION.
+    /// An editor holds the file with unsaved text: the hub made the undo in the stream (the `revert` record is OP), the
+    /// editor shows it and saves; the hub wrote no file. EDITS is empty (the editor reads the stream).
     InBuffer,
     /// The old text has no place to go back to: nothing changed.
     Conflict,
@@ -962,20 +878,37 @@ pub struct Blocked {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     // pattern: D
     #[test]
-    fn batch_params_hash_is_optional() {
-        let without = serde_json::json!({"buffer_id": "b1", "changes": [], "version": 1});
-        let p: BatchParams = serde_json::from_value(without.clone()).unwrap();
-        assert_eq!(p.region_hash, None);
-        assert_eq!(serde_json::to_value(&p).unwrap(), without);
-        let with = serde_json::json!({"buffer_id": "b1", "changes": [], "region_hash": "ab", "version": 1});
-        let p: BatchParams = serde_json::from_value(with.clone()).unwrap();
-        assert_eq!(p.region_hash.as_deref(), Some("ab"));
-        assert_eq!(serde_json::to_value(&p).unwrap(), with);
-        let typo = serde_json::json!({"buffer_id": "b1", "changes": [], "region_hashh": "ab", "version": 1});
-        assert!(serde_json::from_value::<BatchParams>(typo).is_err());
+    fn the_editor_buffer_methods_are_gone_and_the_rest_stay() {
+        for gone in [
+            "history/register",
+            "history/batch",
+            "history/resync",
+            "history/unregister",
+        ] {
+            assert!(
+                crate::registry::find(gone).is_none(),
+                "{gone} is still a method: the editor's journal replaced it"
+            );
+        }
+        for kept in [
+            "history/revert/preview",
+            "history/revert/apply",
+            "history/fork",
+            "history/fork/drop",
+            "history/compare",
+            "history/take",
+            "history/redo",
+            "history/blame",
+            "history/hunks",
+            "history/op/hunks",
+            "history/provenance",
+            "history/revert/hunk",
+            "git/blame",
+            "git/stage-hunk",
+        ] {
+            assert!(crate::registry::find(kept).is_some(), "{kept} is gone");
+        }
     }
 }

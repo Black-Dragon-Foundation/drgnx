@@ -13,7 +13,6 @@
 use crate::proto::{AttemptInfo, AttemptState, JobRef};
 use forseti::{Expected, Grant, JobSpec, Priority};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +29,12 @@ pub struct Meta {
     pub spec: JobSpec,
     pub priority: Priority,
     pub grant: Grant,
+    /// The `{jobs}` of the grant: the units the attempt's command runs at once (0: an attempt from before sizing: one).
+    #[serde(default)]
+    pub jobs: u32,
+    /// The attempt holds the probe slot: its whole cap is reserved, and at most `probes` such attempts run at once.
+    #[serde(default)]
+    pub probe: bool,
     #[serde(default)]
     pub expected: Option<Expected>,
     /// The `bin/<name>` folder whose `sleipnir` runs the attempt's job-exec.
@@ -58,18 +63,20 @@ pub fn dir(root: &Path, id: &str, attempt: u32) -> PathBuf {
     jobs(root).join(format!("{id}.{attempt}"))
 }
 
-pub fn read_meta(dir: &Path) -> io::Result<Meta> {
-    serde_json::from_slice(&fs::read(dir.join(META))?).map_err(io::Error::other)
+pub fn read_meta(b: &saman::Blocking, dir: &Path) -> io::Result<Meta> {
+    serde_json::from_slice(&eitri::fs::read(b, dir.join(META))?).map_err(io::Error::other)
 }
 
 /// Writes META by rename, so a reader sees the old record or the new one.
-pub fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
+pub fn write_meta(b: &saman::Blocking, dir: &Path, meta: &Meta) -> io::Result<()> {
     let tmp = dir.join(format!(".{META}.tmp"));
     eitri::replace_file(
+        b,
         std::path::Path::new(&tmp),
         AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(meta).map_err(io::Error::other)?),
     )?;
     eitri::rename_file(
+        b,
         std::path::Path::new(&tmp),
         std::path::Path::new(&dir.join(META)),
     )
@@ -99,11 +106,22 @@ impl Found {
 }
 
 /// The state of the attempt in DIR with META: finished once its `result.json` is there, running while its unit is
-/// active (ACTIVE asks systemd), lost otherwise.
-pub fn state(dir: &Path, meta: &Meta, active: &dyn Fn(&str) -> bool) -> AttemptState {
-    if dir.join(crate::linux::result::RESULT).exists() {
+/// active (ACTIVE asks systemd), and, before it has a unit, while this `serve` holds it (HELD: admitted here, not yet
+/// launched; a restarted `serve` holds nothing, so such an attempt is lost), lost otherwise.
+pub fn state(
+    b: &saman::Blocking,
+    dir: &Path,
+    meta: &Meta,
+    active: &dyn Fn(&str) -> bool,
+    held: bool,
+) -> AttemptState {
+    let alive = match meta.unit.as_deref() {
+        Some(unit) => active(unit),
+        None => held,
+    };
+    if eitri::fs::present(b, dir.join(crate::linux::result::RESULT)) {
         AttemptState::Finished
-    } else if meta.unit.as_deref().is_some_and(active) {
+    } else if alive {
         AttemptState::Running
     } else {
         AttemptState::Lost
@@ -111,8 +129,19 @@ pub fn state(dir: &Path, meta: &Meta, active: &dyn Fn(&str) -> bool) -> AttemptS
 }
 
 /// Every attempt folder under ROOT with a readable record, of any hub.
-pub fn scan(root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
-    let Ok(rd) = fs::read_dir(jobs(root)) else {
+pub fn scan(b: &saman::Blocking, root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
+    scan_held(b, root, active, &|_| false)
+}
+
+/// [`scan`] by the `serve` that holds the attempts HELD says (its own memory of what it admitted): one of those with
+/// no unit yet is running ([`state`]).
+pub fn scan_held(
+    b2: &saman::Blocking,
+    root: &Path,
+    active: &dyn Fn(&str) -> bool,
+    held: &dyn Fn(&JobRef) -> bool,
+) -> Vec<Found> {
+    let Ok(rd) = eitri::fs::read_dir(b2, jobs(root)) else {
         return vec![];
     };
     let now = stund::wall();
@@ -120,17 +149,19 @@ pub fn scan(root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
         .flatten()
         .filter_map(|e| {
             let dir = e.path();
-            let meta = read_meta(&dir).ok()?;
-            let age_s = fs::metadata(dir.join(META))
+            let meta = read_meta(b2, &dir).ok()?;
+            let age_s = eitri::fs::metadata(b2, dir.join(META))
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| now.duration_since(t).ok())
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             Some(Found {
-                state: state(&dir, &meta, active),
-                log_len: fs::metadata(dir.join(LOG)).map(|m| m.len()).unwrap_or(0),
-                collected: dir.join(COLLECTED).exists(),
+                state: state(b2, &dir, &meta, active, held(&meta.r)),
+                log_len: eitri::fs::metadata(b2, dir.join(LOG))
+                    .map(|m| m.len())
+                    .unwrap_or(0),
+                collected: eitri::fs::present(b2, dir.join(COLLECTED)),
                 age_s,
                 dir,
                 meta,

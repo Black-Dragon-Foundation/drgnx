@@ -12,9 +12,9 @@ use runstav::methods::jobs_q::{
 };
 use runstav::methods::runners::{
     AddParams, Audit, AuditParams, ByName, DiskBtrfs, DiskClass, DiskEntry, DiskFs, DiskNote,
-    DiskParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk, PinParams, ProbeParams,
-    Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner, Runners, SetParams,
-    TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
+    DiskParams, DiskWhy, DiskWhyParams, Disks, FeatureParams, KeyNames, KeysParams, MachineDisk,
+    PinParams, ProbeParams, Probed, ReclaimParams, Reclaimed, RemoveParams, Removed, Runner,
+    Runners, SetParams, TelemetryHistory, TelemetryRange, TelemetrySubscribe, TelemetryWatching,
 };
 use runstav::wire::{Error, ErrorCode};
 #[cfg(all(unix, not(target_os = "android")))]
@@ -70,28 +70,53 @@ pub async fn project_list(f: &Front, _: &Caller, _: Empty) -> Result<Projects, E
 /// `host` included.
 pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Error> {
     let queue = crate::exec::queue(f)?;
-    let project = forseti::ProjectId(p.project.into_inner());
+    // the queue keys a list by the project's id: a name is turned into it, and a text no project has is refused
+    let projects = crate::exec::projects(f).await?;
+    let project = projects
+        .find(p.project.as_str())
+        .await
+        .map_err(|e| invalid_at(e, "project"))?;
     let class = p.class.into_inner();
+    let mut replaced = Vec::new();
     let values = match p.value {
-        Some(v) => queue
-            .set_allow(&project, &class, v.as_str(), p.on)
-            .map_err(|e| invalid_at(e, "class"))?,
+        Some(v) => {
+            // an added `NAME@HASH` takes the older hashes of its NAME out of the list in the same write: what left it
+            // is what it replaced
+            let before = if p.on && class == "net" {
+                queue
+                    .allow_list(&project, &class)
+                    .await
+                    .map_err(super::jobs::owner_error)?
+            } else {
+                Vec::new()
+            };
+            let after = queue
+                .set_allow(&project, &class, v.as_str(), p.on)
+                .await
+                .map_err(|e| invalid_at(e, "class"))?;
+            replaced = before.into_iter().filter(|e| !after.contains(e)).collect();
+            after
+        }
         None => {
             if !crate::runners::allow::CLASSES.contains(&class.as_str()) {
                 return Err(invalid_at(
                     villa::Error::invalid(format!(
-                        "{class:?} is not an allow class: image, tool, host or fetch"
+                        "{class:?} is not an allow class: image, tool, host, net or build-net"
                     )),
                     "class",
                 ));
             }
-            queue.allow_list(&project, &class)
+            queue
+                .allow_list(&project, &class)
+                .await
+                .map_err(super::jobs::owner_error)?
         }
     };
     Ok(Allowed {
         project: project.0,
         class,
         values,
+        replaced,
     })
 }
 
@@ -105,14 +130,15 @@ pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Re
 
 /// Where the built bundles are: `DRGNX_RUNNER_BUNDLES`, else `bundle/` beside the hub's own build folder
 /// (`runtime/target/bundle`, where `drgnx build runner-bundle` puts them).
-pub(crate) fn bundles() -> std::path::PathBuf {
+pub(crate) fn bundles(b: &saman::Blocking) -> std::path::PathBuf {
     if let Some(p) = std::env::var_os("DRGNX_RUNNER_BUNDLES") {
         return p.into();
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent()?.parent().map(|d| d.join("bundle")))
-        .unwrap_or_else(|| std::path::PathBuf::from("bundle"))
+    // the link is followed: the install's stable path leads into `versions/<id>/bin/`, so the bundle is the version's
+    std::env::current_exe().map_or_else(
+        |_| std::path::PathBuf::from("bundle"),
+        |e| crate::update::manifest::own_bundle_set(b, &e).dir,
+    )
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
@@ -127,7 +153,7 @@ mod on {
     /// Linux's `/proc/sys/kernel/random/boot_id`; a Mac's `kern.bootsessionuuid`. Empty when unreadable (no refusal).
     /// A test-hooks build takes `DRGNX_TEST_HUB_BOOT_ID` first: a fleet's hub and runners are containers on one kernel,
     /// so they share its boot id, and the real-path row's hub stands for another machine.
-    pub(crate) fn hub_boot_id() -> String {
+    pub(crate) fn hub_boot_id(b: &saman::Blocking) -> String {
         #[cfg(feature = "test-hooks")]
         if let Ok(id) = std::env::var("DRGNX_TEST_HUB_BOOT_ID") {
             return id;
@@ -156,7 +182,7 @@ mod on {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            eitri::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            eitri::fs::read_to_string(b, "/proc/sys/kernel/random/boot_id")
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default()
         }
@@ -165,35 +191,68 @@ mod on {
     #[cfg(test)]
     #[test]
     fn the_hub_boot_id_is_read() {
-        let id = hub_boot_id();
-        assert!(id.len() >= 32 && id.contains('-'), "{id:?}");
+        saman::entry(|b| {
+            let id = hub_boot_id(b);
+            assert!(id.len() >= 32 && id.contains('-'), "{id:?}");
+        })
+        .unwrap();
     }
 
-    /// The hub's registry, made on first use.
+    /// The folder of the runners a test plays (a test-hooks build with `DRGNX_TEST_RUNNER_LINK` set): the hub reaches
+    /// them by Unix sockets there, not by ssh.
+    #[cfg(feature = "test-hooks")]
+    fn played_dir() -> Option<PathBuf> {
+        std::env::var_os(crate::runners::played::LINK_VAR).map(PathBuf::from)
+    }
+
+    #[cfg(not(feature = "test-hooks"))]
+    fn played_dir() -> Option<PathBuf> {
+        None
+    }
+
+    /// The hub's registry, made once at the hub's start ([`start`]).
     #[derive(Default)]
     pub struct Hub {
         reg: OnceLock<Arc<Registry>>,
     }
 
     impl Hub {
-        pub(super) fn get(&self, f: &Front) -> Result<Arc<Registry>, Error> {
+        /// The registry, once [`start`] has made it; never made here.
+        pub(super) fn get(&self, _f: &Front) -> Result<Arc<Registry>, Error> {
+            self.reg
+                .get()
+                .cloned()
+                .ok_or_else(|| error(ErrorCode::Internal, "runners: the registry is not open yet"))
+        }
+
+        /// Makes the registry (the link folder made and checked, the boot id, the executable's path read); a made one
+        /// is kept.
+        fn open(&self, b: &saman::Blocking, f: &Front) -> Result<Arc<Registry>, Error> {
             if let Some(r) = self.reg.get() {
                 return Ok(r.clone());
             }
             let queue = crate::exec::queue(f)?;
-            let runtime_dir =
-                link_dir(std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from))?;
-            let boot_id = hub_boot_id();
+            let runtime_dir = link_dir(
+                b,
+                std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
+            )?;
+            let boot_id = hub_boot_id(b);
             let settings = f.settings.clone();
             let pins = f.settings.clone();
+            let transport: Arc<dyn crate::runners::transport::Transport> = match played_dir() {
+                #[cfg(feature = "test-hooks")]
+                Some(dir) => Arc::new(crate::runners::played::Played::new(dir)),
+                _ => Arc::new(OpensshTransport::new(runtime_dir.clone())),
+            };
             let cfg = Cfg {
-                transport: Arc::new(OpensshTransport::new(runtime_dir.clone())),
+                transport,
                 store: Arc::new(UrdrStore(f.writer.db.clone())),
                 queue,
                 hub_id: "hub".into(),
                 hub_boot_id: boot_id,
                 runtime_dir,
-                bundles: bundles(),
+                bundles: bundles(b),
+                bundle_foreign: crate::update::manifest::own_bundle_reason(b),
                 images: Arc::new(move || {
                     settings
                         .effective("runners.image", None)
@@ -225,12 +284,16 @@ mod on {
     /// socket's 108 bytes with the runner's name and ssh's own suffix (~65 bytes) after them. A longer one (or none)
     /// gives a private folder under the temporary one, as the hub's own socket does; under `/tmp` when the temporary
     /// one is long too (macOS's `/var/folders/…/T/`).
-    pub(super) fn link_dir(run: Option<PathBuf>) -> Result<PathBuf, Error> {
-        link_dir_in(run, &std::env::temp_dir())
+    pub(super) fn link_dir(b: &saman::Blocking, run: Option<PathBuf>) -> Result<PathBuf, Error> {
+        link_dir_in(b, run, &std::env::temp_dir())
     }
 
     /// [`link_dir`] with TMP as the temporary folder.
-    pub(super) fn link_dir_in(run: Option<PathBuf>, tmp: &Path) -> Result<PathBuf, Error> {
+    pub(super) fn link_dir_in(
+        b: &saman::Blocking,
+        run: Option<PathBuf>,
+        tmp: &Path,
+    ) -> Result<PathBuf, Error> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         if let Some(r) = run.filter(|r| r.as_os_str().len() <= 24) {
             return Ok(r);
@@ -250,7 +313,7 @@ mod on {
             .recursive(true)
             .create(&dir)
             .map_err(fail)?;
-        let m = std::fs::symlink_metadata(&dir).map_err(fail)?;
+        let m = eitri::fs::symlink_metadata(b, &dir).map_err(fail)?;
         if !m.is_dir() || m.uid() != rustix::process::getuid().as_raw() || m.mode() & 0o077 != 0 {
             return Err(error(
                 ErrorCode::Internal,
@@ -270,13 +333,22 @@ mod on {
     /// The runners linked at the hub's start, in the background: a slow or unreachable runner never delays serving.
     pub fn start(f: &Arc<Front>) {
         let f = f.clone();
-        crate::clock::spawn("runners:connect", async move {
+        // an owner of the hub's tree: its stop ends the dials, which hold sessions of the queue
+        let tree = f.tree.clone();
+        crate::clock::spawn_in(&tree, "runners:connect", async move {
             // the registry's first making reads the disk (the link folder made and checked, the boot id, the
             // executable's path): off the hub's workers, before any method asks for it
             let g = f.clone();
-            let Ok(Ok(reg)) = crate::clock::blocking(move || g.core.runners.get(&g)).await else {
+            let Ok(Ok(reg)) = crate::clock::blocking(move |b| g.core.runners.open(b, &g)).await
+            else {
                 return;
             };
+            // the owner of the registry's changes, before the first one: a call from a method waits for no one
+            reg.start(&f.tree);
+            #[cfg(feature = "test-hooks")]
+            if let Some(dir) = played_dir() {
+                reg.seed_played(&dir).await;
+            }
             reg.connect_all().await;
             super::changed(&f).await;
             reg.redial_lost().await;
@@ -292,22 +364,28 @@ mod link_dir_tests {
     // [D] pure
     #[test]
     fn a_long_runtime_folder_gets_a_short_private_one_and_a_short_one_stays() {
-        assert_eq!(
-            link_dir(Some("/run/user/1000".into())).unwrap(),
-            PathBuf::from("/run/user/1000")
-        );
-        let long = PathBuf::from("/tmp/a-runtime-folder-far-too-long-for-ssh-sockets");
-        let d = link_dir(Some(long.clone())).unwrap();
-        assert_ne!(d, long);
-        assert!(d.as_os_str().len() <= 24, "{d:?}");
+        saman::entry(|b| {
+            assert_eq!(
+                link_dir(b, Some("/run/user/1000".into())).unwrap(),
+                PathBuf::from("/run/user/1000")
+            );
+            let long = PathBuf::from("/tmp/a-runtime-folder-far-too-long-for-ssh-sockets");
+            let d = link_dir(b, Some(long.clone())).unwrap();
+            assert_ne!(d, long);
+            assert!(d.as_os_str().len() <= 24, "{d:?}");
+        })
+        .unwrap();
     }
 
     // [D] pure: a long temporary folder (macOS's /var/folders/…/T/) is passed over for /tmp
     #[test]
     fn a_long_temporary_folder_gives_one_under_tmp() {
-        let long = std::path::Path::new("/var/folders/5n/5t77mfb93jd7q8v9s6f0dn0m0000gn/T");
-        let d = link_dir_in(None, long).unwrap();
-        assert!(d.starts_with("/tmp") && d.as_os_str().len() <= 24, "{d:?}");
+        saman::entry(|b| {
+            let long = std::path::Path::new("/var/folders/5n/5t77mfb93jd7q8v9s6f0dn0m0000gn/T");
+            let d = link_dir_in(b, None, long).unwrap();
+            assert!(d.starts_with("/tmp") && d.as_os_str().len() <= 24, "{d:?}");
+        })
+        .unwrap();
     }
 }
 
@@ -346,9 +424,25 @@ fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
         (Trust::Mine, Profile::Dedicated) => ("mine", "server"),
         (Trust::Shared, Profile::Dedicated) => ("shared", "server"),
     };
+    use runstav::methods::runners::RunnerStatus as S;
+    use vegvisir::RunnerLook as L;
+    // the dot follows the typed state; its words are for a person
+    let look = match &r.state {
+        S::Ready => L::Ready,
+        S::NeedsLogin { .. } | S::NeedsKeys | S::AwaitingConfirm => L::Attention,
+        S::Unreachable => L::Error,
+        S::Draining | S::DrainingForUpgrade | S::Preempting | S::Sleeping => L::Subtle,
+        S::NotConnected
+        | S::Unproven { .. }
+        | S::Unanswered { .. }
+        | S::OldProtocol { .. }
+        | S::Benched { .. }
+        | S::Copying { .. } => L::Out,
+    };
     vegvisir::RunnerFact {
         trust: trust.into(),
-        state: r.state.clone(),
+        state: r.state.text(),
+        look,
         jobs: r.jobs,
         icon: icon.into(),
         cost: None,
@@ -383,8 +477,21 @@ macro_rules! reg {
 
 #[cfg(all(unix, not(target_os = "android")))]
 pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<Runners, Error> {
-    let runners = reg!(f).list().await.map_err(on::map)?;
-    Ok(Runners { runners })
+    // the store's place first: a change after the rows are read comes to a client that follows from it
+    let at = f.bus.runners.cursor();
+    let mut runners = reg!(f).list().await.map_err(on::map)?;
+    // the link is the queue's fact, not the registry's
+    if let Ok(q) = crate::exec::queue(f)
+        && let Ok(links) = q.link_health().await
+    {
+        for r in &mut runners {
+            r.link = links.get(&r.name).cloned();
+        }
+    }
+    Ok(Runners {
+        runners,
+        at: Some(at),
+    })
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
@@ -523,6 +630,8 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
     let now = crate::clock::wall_secs() as u64;
     let machines = q
         .disk_view(p.name.as_ref().map(|n| n.as_str()), now)
+        .await
+        .map_err(super::jobs::owner_error)?
         .into_iter()
         .map(|v| MachineDisk {
             name: v.machine,
@@ -533,6 +642,10 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
             btrfs_unallocated: v.btrfs_unallocated,
             fs: v.fs.iter().map(|r| disk_fs(r, v.reclaim_still_s)).collect(),
             ephemeral: v.ephemeral,
+            stop_floor: v.policy.as_ref().map(|p| p.stop_floor),
+            clean_below: v.policy.as_ref().map(|p| p.clean_below),
+            clean_to: v.policy.as_ref().map(|p| p.clean_to),
+            budget: v.policy.as_ref().map(|p| p.total),
             classes: v
                 .classes
                 .iter()
@@ -541,18 +654,35 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
                     items: c.items,
                     bytes: c.bytes,
                     evictable_bytes: c.evictable_bytes,
+                    budget: v.policy.as_ref().map(|p| p.budget(c.kind)),
                 })
                 .collect(),
             items: v
                 .items
                 .iter()
-                .map(|(i, s)| DiskEntry {
-                    id: i.id.clone(),
-                    kind: i.kind.name().into(),
-                    owner: i.owner.clone(),
-                    bytes: i.bytes,
-                    last_used: i.last_used,
-                    state: crate::runners::disk::state_word(*s).into(),
+                .map(|(i, s)| {
+                    let value = v.values.get(&i.id);
+                    DiskEntry {
+                        id: i.id.clone(),
+                        kind: i.kind.name().into(),
+                        owner: i.owner.clone(),
+                        bytes: i.bytes,
+                        last_used: i.last_used,
+                        // an item the runner refused to remove says why, until the runner reports it changed
+                        state: match v.refused.get(&i.id) {
+                            Some(why) => format!("refused: {why}"),
+                            None => crate::runners::disk::state_word(*s).into(),
+                        },
+                        reason: v.reasons.get(&i.id).cloned(),
+                        value: value.map(|x| x.per_gb),
+                        prior: value.is_some_and(|x| x.prior),
+                        cost_s: value.and_then(|x| x.cost_s),
+                        uses: value.map(|x| x.uses),
+                        style: v
+                            .policy
+                            .as_ref()
+                            .map(|p| format!("{:?}", p.kind(i.kind).style).to_lowercase()),
+                    }
                 })
                 .collect(),
         })
@@ -560,12 +690,26 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
     Ok(Disks { machines })
 }
 
+/// `runners/disk/why`: why one item is in its state.
+pub async fn disk_why(f: &Front, _: &Caller, p: DiskWhyParams) -> Result<DiskWhy, Error> {
+    let q = crate::exec::queue(f)?;
+    let lines = q
+        .disk_why(
+            p.name.as_str(),
+            p.id.as_str(),
+            crate::clock::wall_secs() as u64,
+        )
+        .await
+        .map_err(disk_error)?;
+    Ok(DiskWhy { lines })
+}
+
 /// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry).
 pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaimed, Error> {
     let q = crate::exec::queue(f)?;
-    let now = crate::clock::wall_secs() as u64;
     let plan = q
-        .disk_reclaim(p.name.as_str(), p.dry_run, now)
+        .disk_reclaim(p.name.as_str(), p.dry_run)
+        .await
         .map_err(disk_error)?;
     Ok(Reclaimed {
         ids: plan.into_iter().map(|e| e.id).collect(),
@@ -577,6 +721,7 @@ pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaime
 pub async fn pin(f: &Front, _: &Caller, p: PinParams) -> Result<bool, Error> {
     let q = crate::exec::queue(f)?;
     q.disk_pin(p.name.as_str(), p.id.as_str(), p.on)
+        .await
         .map_err(disk_error)?;
     Ok(true)
 }
@@ -602,6 +747,7 @@ pub async fn telemetry_subscribe(
         Box::new(move |data| editors.send_to(conn, "runners-telemetry", data));
     let watch = q
         .telemetry_watch(p.runner.as_str(), level, p.ids.clone(), p.every_ms, sink)
+        .await
         .map_err(disk_error)?;
     Ok(TelemetryWatching {
         watch,
@@ -633,6 +779,7 @@ pub async fn telemetry_range(
                 step_ms: p.step_ms,
             },
         )
+        .await
         .map_err(disk_error)?;
     match stund::timeout(RANGE_WITHIN, rx).await {
         Ok(Ok(h)) => Ok(h),
@@ -652,7 +799,9 @@ pub async fn telemetry_range(
 pub async fn keys(f: &Front, _: &Caller, p: KeysParams) -> Result<bool, Error> {
     f.gate.protects_keys()?;
     let q = crate::exec::queue(f)?;
-    q.take_keys(p.keys.into_pairs(), crate::clock::wall_secs() as u64);
+    q.take_keys(p.keys.into_pairs(), crate::clock::wall_secs() as u64)
+        .await
+        .map_err(super::jobs::owner_error)?;
     Ok(true)
 }
 

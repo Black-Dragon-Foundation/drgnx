@@ -13,13 +13,6 @@ use super::guard::{CoordTool, guarded};
 use super::plan::actor;
 use super::{Coord, Ctx, Identity};
 
-fn session(who: &Identity) -> Option<String> {
-    match who {
-        Identity::Session { sid, .. } => Some(sid.clone()),
-        _ => None,
-    }
-}
-
 pub struct RecordsRead;
 
 impl CoordTool for RecordsRead {
@@ -73,9 +66,13 @@ impl CoordTool for ConflictRead {
         who: &'a Identity,
         args: ById,
     ) -> BoxFuture<'a, Result<String, String>> {
-        coord
-            .hub()
-            .proposal(args.id.as_str().to_owned(), None, session(who))
+        Box::pin(async move {
+            let who = actor(who, Self::NAME)?.to_owned();
+            coord
+                .hub()
+                .proposal(args.id.as_str().to_owned(), None, Some(who))
+                .await
+        })
     }
 }
 
@@ -91,23 +88,31 @@ impl CoordTool for ConflictResolve {
         who: &'a Identity,
         args: ResolveParams,
     ) -> BoxFuture<'a, Result<String, String>> {
-        coord.hub().proposal(
-            args.id.as_str().to_owned(),
-            Some(args.keep == Keep::File),
-            session(who),
-        )
+        Box::pin(async move {
+            let who = actor(who, Self::NAME)?.to_owned();
+            coord
+                .hub()
+                .proposal(
+                    args.id.as_str().to_owned(),
+                    Some(args.keep == Keep::File),
+                    Some(who),
+                )
+                .await
+        })
     }
 }
 
 /// This file's tools: the conflict tools, then `records_read` and `records_write` (the order of
 /// [`super::CORE_TOOLS`]).
 pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
-    vec![
-        guarded(ConflictRead),
-        guarded(ConflictResolve),
-        guarded(RecordsRead),
-        guarded(RecordsWrite),
-    ]
+    let mut all = conflict_tools();
+    all.extend(rw_tools());
+    all
+}
+
+/// `record_conflict_read` and `record_conflict_resolve`.
+pub fn conflict_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+    vec![guarded(ConflictRead), guarded(ConflictResolve)]
 }
 
 /// `records_read` and `records_write`, which every session gets.
@@ -115,18 +120,170 @@ pub fn rw_tools() -> Vec<Box<dyn Tool<Ctx>>> {
     vec![guarded(RecordsRead), guarded(RecordsWrite)]
 }
 
-/// The tools of [`super::outside_tool_names`], in that order: what a bound outside agent gets on top of
-/// [`super::tools`]. Each area's tools are in the pool below, and a name on the list picks its tool.
-pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+/// Every tool an outside agent can be served on top of [`super::tools`], at any tier: each area's tools, once.
+pub fn outside_pool() -> Vec<Box<dyn Tool<Ctx>>> {
     let mut pool = super::plan::tools();
     pool.extend(rw_tools());
     pool.extend(super::queue::tools());
     pool.extend(super::lanes::tools());
-    super::outside_tool_names()
+    pool.extend(super::memory::tools());
+    pool.extend(super::research::tools());
+    pool.extend(super::process::tools());
+    pool.extend(conflict_tools());
+    pool.extend(super::streams::tools());
+    pool.extend(super::debug::tools());
+    pool
+}
+
+/// The tools of NAMES from the pool, in that order (a name that is no pool tool, a tool of [`super::tools`], is skipped).
+pub fn pick<S: AsRef<str>>(names: impl IntoIterator<Item = S>) -> Vec<Box<dyn Tool<Ctx>>> {
+    let mut pool = outside_pool();
+    names
         .into_iter()
         .filter_map(|name| {
-            let at = pool.iter().position(|t| t.name() == name)?;
+            let at = pool.iter().position(|t| t.name() == name.as_ref())?;
             Some(pool.swap_remove(at))
         })
         .collect()
+}
+
+/// The tools of [`super::outside_tool_names`], in that order: what a bound outside agent gets on top of
+/// [`super::tools`] at the process tier.
+pub fn outside_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+    pick(super::outside_tool_names())
+}
+
+/// The process rows a hub session gets too (work, memory, process and streams; the plan and record tools it has
+/// already).
+pub fn session_area_tools() -> Vec<Box<dyn Tool<Ctx>>> {
+    let has: Vec<String> = super::plan::tools()
+        .iter()
+        .chain(rw_tools().iter())
+        .map(|t| t.name().to_owned())
+        .collect();
+    pick(
+        super::outside_tool_names()
+            .into_iter()
+            .filter(|n| !has.iter().any(|h| h == n)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::SessionRow;
+    use mimir::ToolResult;
+    use std::sync::{Arc, Mutex};
+
+    /// A hub that keeps each conflict call it gets: the record, the keep (none for a read) and the caller.
+    type Call = (String, Option<bool>, Option<String>);
+
+    #[derive(Default)]
+    struct Proposals(Mutex<Vec<Call>>);
+    impl crate::tools::Hub for Proposals {
+        fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+            Box::pin(async { None })
+        }
+        fn notify(&self) {}
+        fn proposal(
+            &self,
+            id: String,
+            accept: Option<bool>,
+            session: Option<String>,
+        ) -> BoxFuture<'_, Result<String, String>> {
+            saman::lock(&self.0).push((id, accept, session));
+            Box::pin(async { Ok("done".to_string()) })
+        }
+    }
+
+    /// The conflict tools name their caller to the hub: a session by its sid, a bound outside agent by its `ext:` id; an
+    /// outside agent with no binding is refused before the hub.
+    #[test]
+    fn the_conflict_tools_name_their_caller_to_the_hub() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = Arc::new(Proposals::default());
+            let coord = Arc::new(Coord::new(
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                hub.clone(),
+            ));
+            let session = Identity::Session {
+                agent: "ada".into(),
+                sid: "s1".into(),
+                profile: None,
+                job: None,
+                task: None,
+                home: dir.path().to_path_buf(),
+            };
+            let outside = |role| Identity::Outside {
+                id: "ext:claude:7-abcdef".into(),
+                kind: "claude".into(),
+                home: Some(dir.path().to_path_buf()),
+                role,
+            };
+            let all = tools();
+            let read = all
+                .iter()
+                .find(|t| t.name() == "record_conflict_read")
+                .unwrap();
+            let resolve = all
+                .iter()
+                .find(|t| t.name() == "record_conflict_resolve")
+                .unwrap();
+            let read_args = serde_json::json!({"id": "record:1"});
+            let resolve_args = serde_json::json!({"id": "record:1", "keep": "graph"});
+            // the user binds claude agents in the folder: the guard reads the role from that binding at each call
+            let root = dir.path().to_path_buf();
+            coord
+                .db()
+                .write(
+                    urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
+                    move |tx| {
+                        Ok(crate::bindings::bind(
+                            tx,
+                            "claude",
+                            &root,
+                            crate::matrix::Role::Worker,
+                        )?)
+                    },
+                )
+                .await
+                .unwrap();
+            for who in [session, outside(Some(crate::matrix::Role::Worker))] {
+                for (tool, args) in [(read, &read_args), (resolve, &resolve_args)] {
+                    match tool.call(&(coord.clone(), who.clone()), args.clone()).await {
+                        ToolResult::Ok { .. } => {}
+                        _ => panic!("{} refused {who:?}", tool.name()),
+                    }
+                }
+            }
+            let kept = saman::lock(&hub.0).clone();
+            let call =
+                |keep: Option<bool>, who: &str| ("record:1".to_owned(), keep, Some(who.to_owned()));
+            assert_eq!(
+                kept,
+                [
+                    call(None, "s1"),
+                    call(Some(false), "s1"),
+                    call(None, "ext:claude:7-abcdef"),
+                    call(Some(false), "ext:claude:7-abcdef"),
+                ]
+            );
+            // a kind the user did not bind in the folder
+            let unbound = Identity::Outside {
+                id: "ext:codex:8-abcdef".into(),
+                kind: "codex".into(),
+                home: Some(dir.path().to_path_buf()),
+                role: None,
+            };
+            match read.call(&(coord, unbound), read_args).await {
+                ToolResult::Err(t) => assert!(
+                    t.contains("record_conflict_read needs the user's binding for codex agents"),
+                    "{t}"
+                ),
+                _ => panic!("an unbound outside agent read a conflict"),
+            }
+            assert_eq!(saman::lock(&hub.0).len(), 4, "the hub was not asked again");
+        })
+    }
 }

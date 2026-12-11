@@ -74,6 +74,7 @@ unsafe extern "C" {
     fn CTFontCopyTable(font: *const c_void, tag: u32, options: u32) -> *const c_void;
     fn CTFontCopyAttribute(font: *const c_void, attribute: *const c_void) -> *const c_void;
     static kCTFontURLAttribute: *const c_void;
+    fn CTFontManagerCreateFontDescriptorsFromURL(url: *const c_void) -> *const c_void;
     #[cfg(feature = "test-hooks")]
     fn CTFontManagerRegisterFontsForURL(
         url: *const c_void,
@@ -91,6 +92,7 @@ unsafe extern "C" {
         valid: *mut u8,
     ) -> isize;
     fn CFDataGetLength(d: *const c_void) -> isize;
+    fn CFArrayGetCount(a: *const c_void) -> isize;
     fn CFURLGetFileSystemRepresentation(
         url: *const c_void,
         resolve: u8,
@@ -307,23 +309,21 @@ pub fn file(handle: u64) -> Option<String> {
             }
             let mut buf = [0u8; 4096];
             let ok = CFURLGetFileSystemRepresentation(url, 1, buf.as_mut_ptr(), buf.len() as isize);
+            // the faces the file holds, asked of Core Text (this code reads no file on the UI thread, which holds no
+            // token): more than one is a collection, whose face's index is not known here, and a reader taking the
+            // first face would read another face's advances, so no file is named for it; a file Core Text cannot read
+            // is no font to name either
+            let faces = CTFontManagerCreateFontDescriptorsFromURL(url);
+            let single = !faces.is_null() && CFArrayGetCount(faces) == 1;
+            if !faces.is_null() {
+                CFRelease(faces);
+            }
             CFRelease(url);
             let n = buf.iter().position(|&b| b == 0)?;
-            (ok != 0 && n > 0).then(|| String::from_utf8_lossy(&buf[..n]).into_owned())
+            (ok != 0 && n > 0 && single).then(|| String::from_utf8_lossy(&buf[..n]).into_owned())
         }
     })
     .flatten()
-    .filter(|path| !collection(path))
-}
-
-/// Whether the font file at `path` is a collection (`ttcf`): its face's index is not known here, and a reader taking
-/// the first face would read another face's advances, so no file is named for it.
-fn collection(path: &str) -> bool {
-    use std::io::Read;
-    let mut tag = [0u8; 4];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut tag))
-        .map_or(true, |()| &tag == b"ttcf")
 }
 
 /// `f` on the open font `handle`'s `cmap` table (`CTFontCopyTable`, read once; empty when it has none); `None`: not

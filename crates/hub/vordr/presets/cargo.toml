@@ -3,6 +3,9 @@ tools = ["cargo", "rustc", "jq"]
 # the memory peaks name a rustc by its crate and kind: `hrafn:lib`
 unit-from-argv = '--crate-name (\S+)(?:.* --crate-type (\S+))?'
 jobs-env = "CARGO_BUILD_JOBS"
+# one rustc peaks near this (the cold build of a large crate: 2.3 to 4.7 GiB; the typical one lower), MiB, until a
+# job of the key measured its own units
+unit-mib = 2560
 
 [outputs.target]
 path = "target"
@@ -18,6 +21,8 @@ env = { CARGO_HOME = "{cache:cargo-home}" }
 [caches.sccache]
 kind = "compiler"
 env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "{cache:sccache}" }
+# sccache keeps itself at the cache's share (the runner sets it, `<MiB>M`) and trims at write time
+size-env = "SCCACHE_CACHE_SIZE"
 
 [units]
 # the workspace members, one unit a line: NAME DIR DEP… (the deps are the members it names by path, of any kind)
@@ -36,3 +41,19 @@ parser = "junit"
 report = "target/nextest/ci/junit.xml"
 pass-exits = [4]
 unit = "suite"
+
+# The crates a stage builds with, offline (`deps = true`): `cargo vendor` writes every locked crate unpacked beside a
+# `vendor-config.toml`; a stage reads them as a `cow` CARGO_HOME, whose `config.toml` (written by `prepare`, with the
+# path where the stage sees the folder) replaces the crates.io source with the vendored one.
+[fetch]
+shape = "vendor"
+pins = ["Cargo.lock", "**/Cargo.toml"]
+config = [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
+# cargo reads which targets a package has from its files: they must exist, and need no content
+tree = ["**/src/lib.rs", "**/src/main.rs", "**/build.rs", "**/src/bin/*.rs"]
+hosts = ["index.crates.io:443", "static.crates.io:443"]
+steps = [["sh", "-c", 'CARGO_HOME="$0/.home" cargo vendor --locked --versioned-dirs "$0/vendor" > "$0/vendor-config.toml" && rm -r "$0/.home"', "{out}"]]
+use = { mode = "cow" }
+use-env = { CARGO_HOME = "{art}", CARGO_NET_OFFLINE = "true" }
+prepare = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml"', "{art}"]]
+pinned = "cargo"

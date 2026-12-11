@@ -6,21 +6,21 @@ use std::path::{Path, PathBuf};
 
 use skald::job::{JobError, Options, Query, Unit, load, run, tree_hash, verify_lib};
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
+fn copy_dir(b: &saman::Blocking, from: &Path, to: &Path) {
+    eitri::fs::create_dir_all(b, to).unwrap();
+    for e in eitri::fs::read_dir(b, from).unwrap() {
         let e = e.unwrap();
         let (src, dst) = (e.path(), to.join(e.file_name()));
         if e.file_type().unwrap().is_dir() {
-            copy_dir(&src, &dst);
+            copy_dir(b, &src, &dst);
         } else {
-            std::fs::copy(&src, &dst).unwrap();
+            eitri::fs::copy(b, &src, &dst).unwrap();
         }
     }
 }
 
 /// git in DIR with a fixed identity and no user or system config.
-fn run_git(dir: &Path, args: &[&str]) -> draugr::Output {
+fn run_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> draugr::Output {
     let off = std::ffi::OsStr::new("/dev/null");
     let mut all: Vec<std::ffi::OsString> = [
         "-c",
@@ -35,6 +35,7 @@ fn run_git(dir: &Path, args: &[&str]) -> draugr::Output {
     .collect();
     all.extend(args.iter().map(std::ffi::OsString::from));
     draugr::run(
+        b,
         draugr::Spec {
             program: "git".into(),
             args: all,
@@ -53,24 +54,25 @@ fn run_git(dir: &Path, args: &[&str]) -> draugr::Output {
     .unwrap()
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = run_git(dir, args);
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    let out = run_git(b, dir, args);
     assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 /// A repository holding the fixture grammar in `src/`: (its folder, its commit, its tree hash).
-fn fixture_repo(root: &Path) -> (PathBuf, String, String) {
+fn fixture_repo(b: &saman::Blocking, root: &Path) -> (PathBuf, String, String) {
     let repo = root.join("repo");
     copy_dir(
+        b,
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/json-grammar"),
         &repo.join("src"),
     );
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "json"]);
-    let commit = git(&repo, &["rev-parse", "HEAD"]);
-    let tree = tree_hash(&repo).unwrap();
+    git(b, &repo, &["init", "-q"]);
+    git(b, &repo, &["add", "."]);
+    git(b, &repo, &["commit", "-q", "-m", "json"]);
+    let commit = git(b, &repo, &["rev-parse", "HEAD"]);
+    let tree = tree_hash(b, &repo).unwrap();
     (repo, commit, tree)
 }
 
@@ -98,231 +100,333 @@ fn tags(text: &str) -> Vec<Query> {
 
 #[test]
 fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
-    let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(d.path().join("a")).unwrap();
-    eitri::replace_file(&d.path().join("a/b.txt"), b"hi\n").unwrap();
-    eitri::replace_file(&d.path().join("c.sh"), b"x\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        d.path().join("c.sh"),
-        std::fs::Permissions::from_mode(0o755),
-    )
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        eitri::fs::create_dir_all(b, d.path().join("a")).unwrap();
+        eitri::replace_file(b, &d.path().join("a/b.txt"), b"hi\n").unwrap();
+        eitri::replace_file(b, &d.path().join("c.sh"), b"x\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        eitri::fs::set_permissions(
+            b,
+            d.path().join("c.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        // a .git folder is not part of the tree
+        eitri::fs::create_dir_all(b, d.path().join(".git")).unwrap();
+        eitri::replace_file(b, &d.path().join(".git/HEAD"), b"ref").unwrap();
+        assert_eq!(
+            tree_hash(b, d.path()).unwrap(),
+            "516c92587f97152e1089d58248b0bac1062d8b2203d1d64e2e51bb98d208facf"
+        );
+    })
     .unwrap();
-    // a .git folder is not part of the tree
-    std::fs::create_dir_all(d.path().join(".git")).unwrap();
-    eitri::replace_file(&d.path().join(".git/HEAD"), b"ref").unwrap();
-    assert_eq!(
-        tree_hash(d.path()).unwrap(),
-        "516c92587f97152e1089d58248b0bac1062d8b2203d1d64e2e51bb98d208facf"
-    );
 }
 
 #[test]
 fn a_symlink_in_the_tree_is_refused() {
-    let d = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink("/etc/passwd", d.path().join("x")).unwrap();
-    assert!(matches!(tree_hash(d.path()), Err(JobError::Tree(_))));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        eitri::fs::symlink(b, "/etc/passwd", d.path().join("x")).unwrap();
+        assert!(matches!(tree_hash(b, d.path()), Err(JobError::Tree(_))));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_fixture_grammar_builds_loads_and_stages() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
-    let staged = run(
-        &[unit(&repo, &commit, &tree)],
-        &tags("(object) @definition.module\n(pair key: (string) @name)"),
-        &opts(d.path(), 14),
-    )
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let staged = run(
+            b,
+            &[unit(&repo, &commit, &tree)],
+            &tags("(object) @definition.module\n(pair key: (string) @name)"),
+            &opts(d.path(), 14),
+        )
+        .unwrap();
+        let s = &staged[0];
+        assert_eq!(
+            (s.name.as_str(), s.commit.as_str(), s.abi),
+            ("json", commit.as_str(), 14)
+        );
+        assert_eq!(s.tree_sha256, tree);
+        assert_eq!(
+            s.lib,
+            d.path().join(format!(
+                "staging/grammars/json/{commit}/libtree-sitter-json.{}",
+                skald::job::LIB_EXT
+            ))
+        );
+        // the library hash is its file's, and the local load check passes on it and refuses any other
+        assert_eq!(s.lib_sha256, skald::job::file_sha256(b, &s.lib).unwrap());
+        assert_eq!(
+            verify_lib(b, &s.lib, "json", &s.lib_sha256, 14).unwrap(),
+            14
+        );
+        assert!(matches!(
+            verify_lib(b, &s.lib, "json", &"0".repeat(64), 14),
+            Err(JobError::LibHash { .. })
+        ));
+        // it parses
+        let (_lib, language) = load(&s.lib, "json").unwrap();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let t = parser.parse("{\"a\": [1, 2]}", None).unwrap();
+        assert_eq!(t.root_node().kind(), "document");
+        assert!(!t.root_node().has_error());
+    })
     .unwrap();
-    let s = &staged[0];
-    assert_eq!(
-        (s.name.as_str(), s.commit.as_str(), s.abi),
-        ("json", commit.as_str(), 14)
-    );
-    assert_eq!(s.tree_sha256, tree);
-    assert_eq!(
-        s.lib,
-        d.path().join(format!(
-            "staging/grammars/json/{commit}/libtree-sitter-json.{}",
-            skald::job::LIB_EXT
-        ))
-    );
-    // the library hash is its file's, and the local load check passes on it and refuses any other
-    assert_eq!(s.lib_sha256, skald::job::file_sha256(&s.lib).unwrap());
-    assert_eq!(verify_lib(&s.lib, "json", &s.lib_sha256, 14).unwrap(), 14);
-    assert!(matches!(
-        verify_lib(&s.lib, "json", &"0".repeat(64), 14),
-        Err(JobError::LibHash { .. })
-    ));
-    // it parses
-    let (_lib, language) = load(&s.lib, "json").unwrap();
-    let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&language).unwrap();
-    let t = parser.parse("{\"a\": [1, 2]}", None).unwrap();
-    assert_eq!(t.root_node().kind(), "document");
-    assert!(!t.root_node().has_error());
 }
 
 #[test]
 fn a_wrong_tree_hash_changes_nothing() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, _) = fixture_repo(d.path());
-    let e = run(
-        &[unit(&repo, &commit, &"0".repeat(64))],
-        &[],
-        &opts(d.path(), 14),
-    )
-    .unwrap_err();
-    assert!(matches!(e, JobError::TreeHash { .. }), "{e}");
-    assert!(!d.path().join("staging/grammars").exists());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, _) = fixture_repo(b, d.path());
+        let e = run(
+            b,
+            &[unit(&repo, &commit, &"0".repeat(64))],
+            &[],
+            &opts(d.path(), 14),
+        )
+        .unwrap_err();
+        assert!(matches!(e, JobError::TreeHash { .. }), "{e}");
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_commit_the_repository_lacks_is_a_fetch_failure() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, _, tree) = fixture_repo(d.path());
-    let e = run(
-        &[unit(&repo, &"1".repeat(40), &tree)],
-        &[],
-        &opts(d.path(), 14),
-    )
-    .unwrap_err();
-    assert!(matches!(e, JobError::Fetch(_)), "{e}");
-    assert!(!d.path().join("staging/grammars").exists());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, _, tree) = fixture_repo(b, d.path());
+        let e = run(
+            b,
+            &[unit(&repo, &"1".repeat(40), &tree)],
+            &[],
+            &opts(d.path(), 14),
+        )
+        .unwrap_err();
+        assert!(matches!(e, JobError::Fetch(_)), "{e}");
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_query_naming_a_missing_node_fails_the_job() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
-    let e = run(
-        &[unit(&repo, &commit, &tree)],
-        &tags("(no_such_node) @x"),
-        &opts(d.path(), 14),
-    )
-    .unwrap_err();
-    match e {
-        JobError::Query { file, message } => {
-            assert_eq!(file, "queries/tags.scm");
-            assert!(message.contains("no_such_node"), "{message}");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let e = run(
+            b,
+            &[unit(&repo, &commit, &tree)],
+            &tags("(no_such_node) @x"),
+            &opts(d.path(), 14),
+        )
+        .unwrap_err();
+        match e {
+            JobError::Query { file, message } => {
+                assert_eq!(file, "queries/tags.scm");
+                assert!(message.contains("no_such_node"), "{message}");
+            }
+            other => panic!("{other}"),
         }
-        other => panic!("{other}"),
-    }
-    assert!(
-        !d.path().join("staging/grammars").exists(),
-        "a failed query stages nothing"
-    );
+        assert!(
+            !eitri::fs::present(b, d.path().join("staging/grammars")),
+            "a failed query stages nothing"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_grammar_below_the_abi_floor_is_refused() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
-    let e = run(&[unit(&repo, &commit, &tree)], &[], &opts(d.path(), 15)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            JobError::Abi {
-                found: 14,
-                min: 15,
-                ..
-            }
-        ),
-        "{e}"
-    );
-    assert!(!d.path().join("staging/grammars").exists());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &opts(d.path(), 15)).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                JobError::Abi {
+                    found: 14,
+                    min: 15,
+                    ..
+                }
+            ),
+            "{e}"
+        );
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_source_folder_without_a_parser_is_refused() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
-    let mut u = unit(&repo, &commit, &tree);
-    u.src = "nowhere".into();
-    let e = run(&[u], &[], &opts(d.path(), 14)).unwrap_err();
-    assert!(matches!(e, JobError::Build(_)), "{e}");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut u = unit(&repo, &commit, &tree);
+        u.src = "nowhere".into();
+        let e = run(b, &[u], &[], &opts(d.path(), 14)).unwrap_err();
+        assert!(matches!(e, JobError::Build(_)), "{e}");
+    })
+    .unwrap();
 }
 
 /// A checker program that is a script: `PROG packs load-check …` runs BODY.
-fn checker(root: &Path, body: &str) -> PathBuf {
+fn checker(b: &saman::Blocking, root: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = root.join("checker.sh");
-    eitri::replace_file(&p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::replace_file(b, &p, format!("#!/bin/sh\n{body}\n").as_bytes()).unwrap();
+    eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p
 }
 
 #[test]
 fn a_checker_that_crashes_fails_the_job_and_not_the_caller() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
-    let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(d.path(), "kill -SEGV $$"));
-    let e = run(&[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
-    match e {
-        JobError::Load(m) => assert!(m.contains("crashed") && m.contains("11"), "{m}"),
-        other => panic!("{other}"),
-    }
-    assert!(!d.path().join("staging/grammars").exists());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.checker = Some(checker(b, d.path(), "kill -SEGV $$"));
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        match e {
+            JobError::Load(m) => assert!(m.contains("crashed") && m.contains("11"), "{m}"),
+            other => panic!("{other}"),
+        }
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_checker_that_never_returns_is_killed_at_the_deadline() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
-    let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(d.path(), "sleep 60"));
-    o.check_timeout = std::time::Duration::from_millis(300);
-    let e = run(&[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
-    assert!(
-        matches!(&e, JobError::Load(m) if m.contains("did not finish")),
-        "{e}"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.checker = Some(checker(b, d.path(), "sleep 60"));
+        o.check_timeout = std::time::Duration::from_millis(300);
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        // the deadline says only that we stopped waiting: the library is neither loaded nor refused as unloadable
+        assert!(
+            matches!(&e, JobError::Late(m) if m.contains("did not finish") && m.contains("was killed")),
+            "{e}"
+        );
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_checker_that_reports_an_abi_is_believed_only_in_its_protocol() {
+    saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
+    let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(d.path(), "echo ok 14"));
-    let staged = run(&[unit(&repo, &commit, &tree)], &[], &o).unwrap();
+    o.checker = Some(checker(b, d.path(), "echo ok 14"));
+    let staged = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap();
     assert_eq!(staged[0].abi, 14);
     let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
+    let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 15);
-    o.checker = Some(checker(d.path(), "echo ok 14"));
+    o.checker = Some(checker(b, d.path(), "echo ok 14"));
     assert!(matches!(
-        run(&[unit(&repo, &commit, &tree)], &[], &o),
+        run(b, &[unit(&repo, &commit, &tree)], &[], &o),
         Err(JobError::Abi { .. })
     ));
     let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
+    let (repo, commit, tree) = fixture_repo(b, d.path());
     let mut o = opts(d.path(), 14);
-    o.checker = Some(checker(
+    o.checker = Some(checker(b,
         d.path(),
         "echo query queries/tags.scm Invalid node type x; exit 3",
     ));
-    let e = run(&[unit(&repo, &commit, &tree)], &tags("(object) @x"), &o).unwrap_err();
+    let e = run(b, &[unit(&repo, &commit, &tree)], &tags("(object) @x"), &o).unwrap_err();
     assert!(
         matches!(&e, JobError::Query { file, message } if file == "queries/tags.scm" && message.contains("Invalid node type")),
         "{e}"
     );
+}).unwrap();
 }
 
 #[test]
 fn the_child_check_function_gives_the_same_answers_in_process() {
-    let d = tempfile::tempdir().unwrap();
-    let (repo, commit, tree) = fixture_repo(d.path());
-    let staged = run(&[unit(&repo, &commit, &tree)], &[], &opts(d.path(), 14)).unwrap();
-    let q = vec![("queries/tags.scm".to_string(), "(object) @x".to_string())];
-    assert_eq!(
-        skald::job::check_library(&staged[0].lib, "json", 14, &q).unwrap(),
-        14
-    );
-    let bad = vec![("queries/tags.scm".to_string(), "(nope) @x".to_string())];
-    assert!(matches!(
-        skald::job::check_library(&staged[0].lib, "json", 14, &bad),
-        Err(JobError::Query { .. })
-    ));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let staged = run(b, &[unit(&repo, &commit, &tree)], &[], &opts(d.path(), 14)).unwrap();
+        let q = vec![("queries/tags.scm".to_string(), "(object) @x".to_string())];
+        assert_eq!(
+            skald::job::check_library(&staged[0].lib, "json", 14, &q).unwrap(),
+            14
+        );
+        let bad = vec![("queries/tags.scm".to_string(), "(nope) @x".to_string())];
+        assert!(matches!(
+            skald::job::check_library(&staged[0].lib, "json", 14, &bad),
+            Err(JobError::Query { .. })
+        ));
+    })
+    .unwrap();
+}
+
+/// A sources folder holding the fixture grammar's checkout as `SOURCES/json/COMMIT/` (no `.git`, as a fetch step keeps
+/// it); the unit names a repository that does not exist, so a job that tried to fetch would fail.
+fn sources_for(b: &saman::Blocking, root: &Path, repo: &Path, commit: &str) -> PathBuf {
+    let sources = root.join("sources");
+    let at = sources.join("json").join(commit);
+    copy_dir(b, &repo.join("src"), &at.join("src"));
+    sources
+}
+
+/// [D] The pack job reads the pinned sources from a folder and needs no network: the unit's repository does not exist,
+/// the checkout in the folder is the one the tree hash names, and the grammar builds, loads and stages as it does from a
+/// fetch.
+#[test]
+fn sync_from_sources_needs_no_network() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let sources = sources_for(b, d.path(), &repo, &commit);
+        let mut o = opts(d.path(), 14);
+        o.sources = Some(sources);
+        let nowhere = d.path().join("no-such-repository");
+        let staged = run(b, &[unit(&nowhere, &commit, &tree)], &[], &o).unwrap();
+        assert_eq!(staged[0].tree_sha256, tree);
+        assert_eq!(staged[0].abi, 14);
+        assert!(eitri::fs::present(b, &staged[0].lib));
+    })
+    .unwrap();
+}
+
+/// [D] A source whose tree is not the pinned one is refused naming the grammar, as a fetched one is; a grammar with no
+/// folder in SOURCES is refused naming the folder it looked in.
+#[test]
+fn a_source_whose_tree_differs_is_refused() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let sources = sources_for(b, d.path(), &repo, &commit);
+        let mut o = opts(d.path(), 14);
+        o.sources = Some(sources.clone());
+        let at = sources.join("json").join(&commit).join("src");
+        eitri::replace_file(b, &at.join("extra.txt"), b"not in the pin\n").unwrap();
+        let nowhere = d.path().join("no-such-repository");
+        let e = run(b, &[unit(&nowhere, &commit, &tree)], &[], &o).unwrap_err();
+        assert!(
+            matches!(&e, JobError::TreeHash { name, .. } if name == "json"),
+            "{e}"
+        );
+        let other = "f".repeat(40);
+        let e = run(b, &[unit(&nowhere, &other, &tree)], &[], &o).unwrap_err();
+        assert!(
+            matches!(&e, JobError::Fetch(m) if m.contains("json") && m.contains(&other)),
+            "{e}"
+        );
+    })
+    .unwrap();
 }

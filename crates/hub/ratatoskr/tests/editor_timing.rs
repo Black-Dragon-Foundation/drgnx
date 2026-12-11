@@ -96,78 +96,30 @@ fn range_update_per_op_within_100_us() {
     assert!(p95 <= 100_000, "range update: p95 {p95} ns");
 }
 
-/// Reported (off the tick): the line authors of a 5,000-line document made again from the history's blame, after a
+/// Reported (off the tick): the line authors of a 5,000-line document made again from the streams' blame, after a
 /// restart.  An agent wrote every tenth line and the user typed on every seventh.
 #[test]
 #[ignore = "timing: blame_rebuild_5000_lines"]
 fn blame_rebuild_5000_lines() {
     use ratatoskr::editor::ranges::AgentRanges;
-    use verdandi::{BranchKind, Cause, Change, History, Kind, Record};
-    let dir = tempfile::tempdir().unwrap();
-    let mut h = History::open(dir.path()).unwrap();
-    let doc = h.doc_for("big.rs").unwrap();
-    let br = h.branch("wt/t", BranchKind::Worktree, Some("c1")).unwrap();
-    let base: String = (1..=5000)
-        .map(|n| format!("fn line_{n}() {{}}\n"))
-        .collect();
-    h.activate(doc, br, || Ok(base.clone())).unwrap();
-    let agent = h
-        .peer(
-            &serde_json::json!({"kind": "agent", "session": "a"}),
-            Some(br),
-        )
-        .unwrap();
-    let user = h
-        .peer(&serde_json::json!({"kind": "user"}), Some(br))
-        .unwrap();
-    // one record per author, many lines each: line starts read from the text as it grows
-    for (peer, every, ins) in [(agent, 10, "agent();"), (user, 7, "u")] {
-        let mut spans = Vec::new();
-        let text = h.text(doc, br).unwrap();
-        let starts: Vec<usize> = std::iter::once(0)
-            .chain(
-                text.char_indices()
-                    .filter(|(_, c)| *c == '\n')
-                    .map(|(i, _)| i + 1),
-            )
-            .collect();
-        // from the end, so the earlier offsets hold
-        for (n, s) in starts.iter().enumerate().rev() {
-            if n % every != 0 || *s >= text.len() {
-                continue;
+    // the text and its blame as the streams give them: a line's own characters are the base's (no span)
+    let mut text = String::new();
+    let mut blame: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut chars = 0usize;
+    for n in 0..5000usize {
+        for (every, ins, who) in [(7, "u", "user"), (10, "agent();", "agent:a")] {
+            if n % every == 0 {
+                let len = ins.chars().count();
+                blame.push((chars..chars + len, who.to_string()));
+                text.push_str(ins);
+                chars += len;
             }
-            let mut ad = h.activate(doc, br, || unreachable!()).unwrap();
-            let ch = Change {
-                start: *s,
-                old_len: 0,
-                inserted: ins.into(),
-            };
-            spans.extend(ad.apply(peer, &ch).unwrap().into_iter().map(|sp| (doc, sp)));
         }
-        h.record(Record {
-            kind: Kind::Edits,
-            author: peer,
-            cause: Cause::default(),
-            spans,
-            parents: vec![],
-            git: None,
-            summary: String::new(),
-            at: 0.0,
-        })
-        .unwrap();
+        let line = format!("fn line_{}() {{}}\n", n + 1);
+        chars += line.chars().count();
+        text.push_str(&line);
     }
-    let text = h.text(doc, br).unwrap();
-    let n = text.chars().count();
     let t = stund::real::instant();
-    let blame: Vec<(std::ops::Range<usize>, String)> = h
-        .blame(doc, br, 0..n)
-        .unwrap()
-        .into_iter()
-        .map(|b| {
-            let who = if b.peer == agent { "agent:a" } else { "user" };
-            (b.range, who.to_string())
-        })
-        .collect();
     let g = AgentRanges::rebuild(&text, &blame);
     let took = t.elapsed();
     // the agent's lines, less those the user typed on too

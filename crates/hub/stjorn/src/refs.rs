@@ -47,7 +47,7 @@ pub async fn on_git_event(
     }
     let queue = db.read(|c| Ok(merges::list(c)?)).await.map_err(internal)?;
     let (repo, branches) = (repo.to_path_buf(), branches.to_vec());
-    let acts = crate::clock::blocking(move || acts(&repo, &branches, &queue))
+    let acts = crate::clock::blocking(move |b| acts(b, &repo, &branches, &queue))
         .await
         .map_err(|e| villa::Error::internal(format!("git: {e}")))?;
     if acts.is_empty() {
@@ -110,8 +110,8 @@ fn watch_repo(
     // The watcher's own events are the wake: one thread owns the blocking read and hands each event on, so the task
     // waits on a channel (parked, never inside a real wait that a barrier would wait out).
     let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
-    if let Err(e) = saman::spawn_thread("refs:tap", move || {
-        while let Ok(ev) = rx.recv() {
+    if let Err(e) = saman::spawn_thread("refs:tap", move |b| {
+        while let Ok(ev) = saman::recv(b, &rx) {
             if tx.send(ev).is_err() {
                 return;
             }
@@ -171,21 +171,22 @@ enum Act {
 }
 
 /// The repository DIR is in ([`norn::project::repo_of`]); `None` outside one or when git cannot say (logged).
-pub fn repo_of(dir: &Path) -> Option<String> {
-    norn::project::repo_of(dir).unwrap_or_else(|e| {
+pub fn repo_of(b: &saman::Blocking, dir: &Path) -> Option<String> {
+    norn::project::repo_of(b, dir).unwrap_or_else(|e| {
         tracing::warn!("refs: the repository of {}: {e}", dir.display());
         None
     })
 }
 
 /// Whether commit A is in B's history in REPO.
-fn in_history(repo: &Path, a: &str, b: &str) -> bool {
-    git_out(repo, &["merge-base", "--is-ancestor", a, b]).is_some()
+fn in_history(b2: &saman::Blocking, repo: &Path, a: &str, b: &str) -> bool {
+    git_out(b2, repo, &["merge-base", "--is-ancestor", a, b]).is_some()
 }
 
 /// The commit the branch NAME points at in REPO, if it is one.
-fn head_of(repo: &Path, name: &str) -> Option<String> {
+fn head_of(b: &saman::Blocking, repo: &Path, name: &str) -> Option<String> {
     git_out(
+        b,
         repo,
         &[
             "rev-parse",
@@ -199,9 +200,14 @@ fn head_of(repo: &Path, name: &str) -> Option<String> {
 
 /// What the refs of REPO mean for each merge of QUEUE of this repository, BRANCHES the integration branches. A git
 /// that cannot say where a ref is gives no act (never a refusal on a failed read).
-fn acts(repo: &Path, branches: &[String], queue: &[merges::Merge]) -> Vec<Act> {
+fn acts(
+    b: &saman::Blocking,
+    repo: &Path,
+    branches: &[String],
+    queue: &[merges::Merge],
+) -> Vec<Act> {
     let mut out = Vec::new();
-    let Some(this) = repo_of(repo) else {
+    let Some(this) = repo_of(b, repo) else {
         return out;
     };
     for m in queue.iter().filter(|m| m.repo == this) {
@@ -212,26 +218,26 @@ fn acts(repo: &Path, branches: &[String], queue: &[merges::Merge]) -> Vec<Act> {
             });
             continue;
         }
-        let Some(target) = head_of(repo, &m.target) else {
+        let Some(target) = head_of(b, repo, &m.target) else {
             continue;
         };
         match (&m.state, m.head.as_deref()) {
             (s, Some(head)) if s.open() => {
-                if in_history(repo, head, &target) {
+                if in_history(b, repo, head, &target) {
                     out.push(Act::Land(Landed {
                         merge: m.id.clone(),
                         target: m.target.clone(),
                         sha: target,
                         tasks: m.tasks.clone(),
                     }));
-                } else if let Some(h) = head_of(repo, &m.branch) {
+                } else if let Some(h) = head_of(b, repo, &m.branch) {
                     if h != head {
                         out.push(Act::Head {
                             merge: m.id.clone(),
                             head: h,
                         });
                     }
-                } else if branch_gone(repo, &m.branch) {
+                } else if branch_gone(b, repo, &m.branch) {
                     out.push(Act::Refuse {
                         merge: m.id.clone(),
                         why: RefuseWhy::BranchGone,
@@ -240,8 +246,8 @@ fn acts(repo: &Path, branches: &[String], queue: &[merges::Merge]) -> Vec<Act> {
             }
             (MergeState::Landed { sha, .. }, _) if branches.contains(&m.target) => {
                 let known =
-                    git_out(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some();
-                if known && !in_history(repo, sha, &target) {
+                    git_out(b, repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some();
+                if known && !in_history(b, repo, sha, &target) {
                     out.push(Act::Warn {
                         merge: m.id.clone(),
                         target: m.target.clone(),
@@ -255,8 +261,9 @@ fn acts(repo: &Path, branches: &[String], queue: &[merges::Merge]) -> Vec<Act> {
 }
 
 /// Whether git says BRANCH is not a branch of REPO (it answered, and the ref is not there): a failed git is not "gone".
-fn branch_gone(repo: &Path, branch: &str) -> bool {
+fn branch_gone(b: &saman::Blocking, repo: &Path, branch: &str) -> bool {
     git_out(
+        b,
         repo,
         &["for-each-ref", "--format=%(refname)", "refs/heads/"],
     )

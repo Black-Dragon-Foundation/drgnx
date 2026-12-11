@@ -9,7 +9,7 @@ pub const RING: usize = 1024;
 /// `backfill_rate` when no entry knows whether its paint back-filled (`backfill` 2 everywhere).
 pub const UNKNOWN_RATE: f64 = -1.0;
 
-/// One paint, as the glue measures it.  Mirrors `GlitnirStatsEntry` in `include/glitnir.h`.
+/// One paint, as the host measures it.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct StatsEntry {
@@ -317,28 +317,6 @@ mod tests {
         }
         assert!(!ring.buf.contains(&all[0]) || all[0] == all[77]);
         drop(rs);
-        forget(root);
-    }
-
-    #[test]
-    fn record_without_state_lock() {
-        let root = 9006;
-        // the host holds the global state; a compose thread records and reads its summary meanwhile
-        let held = crate::state();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let compose = saman::spawn_thread("glitnir-test", move || {
-            crate::mark_compose_thread();
-            let mut rng = Rng(seed());
-            for _ in 0..10 {
-                record(root, random_entry(&mut rng));
-            }
-            tx.send(summary(root, false).count).unwrap();
-        })
-        .unwrap();
-        let got = rx.recv_timeout(std::time::Duration::from_secs(10));
-        drop(held);
-        compose.join().unwrap();
-        assert_eq!(got, Ok(10));
         forget(root);
     }
 

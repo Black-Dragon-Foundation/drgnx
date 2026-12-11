@@ -5,7 +5,7 @@ use smidja::*;
 
 #[test]
 fn declare_is_idempotent_and_bumps_version() {
-    let mut wb = Workbench::new();
+    let mut wb = Draft::new();
     let v0 = wb.version();
     let d = Decl::PageKind {
         kind: "x".into(),
@@ -52,7 +52,7 @@ fn a_page_kind_names_its_place() {
 
 #[test]
 fn places_keep_layout_a_order() {
-    let mut wb = Workbench::new();
+    let mut wb = Draft::new();
     // declared out of order: a foot place early, Work again later with a new icon
     let mut ds = decls();
     let settings = ds
@@ -133,5 +133,5 @@ fn builds_for_android() {
     // check.sh --android builds the crate for aarch64-linux-android; this row pins what makes that possible: the model
     // is plain data with no OS handles, so it is Send + Sync and depends on std alone.
     fn plain<T: Send + Sync + Clone>() {}
-    plain::<Workbench>();
+    plain::<Draft>();
 }

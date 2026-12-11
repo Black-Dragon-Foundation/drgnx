@@ -24,7 +24,10 @@ pub async fn serve(
     caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
-    let d = front.debug.debug(front);
+    let d = match front.debug.debug(front) {
+        Ok(d) => d,
+        Err(e) => return Ok(Err(err(e))),
+    };
     Ok(match p {
         Params::DebugHeap(p) => d
             .heaps()

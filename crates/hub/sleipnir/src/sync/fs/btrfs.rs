@@ -10,21 +10,21 @@ use super::{Ctx, Mount};
 
 /// The allocation of the btrfs whose device is DEV (a name under `/sys/class/block`), read under SYS_BTRFS
 /// (`/sys/fs/btrfs`). None when no btrfs there lists the device. A file the kernel lacks reads as unknown.
-pub fn allocation(sys_btrfs: &Path, dev: &str) -> Option<Btrfs> {
-    let fs = std::fs::read_dir(sys_btrfs)
+pub fn allocation(b: &saman::Blocking, sys_btrfs: &Path, dev: &str) -> Option<Btrfs> {
+    let fs = eitri::fs::read_dir(b, sys_btrfs)
         .ok()?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .find(|p| p.join("devices").join(dev).exists())?;
+        .find(|p| eitri::fs::present(b, p.join("devices").join(dev)))?;
     let num = |p: PathBuf| -> Option<u64> {
-        eitri::read_string(std::path::Path::new(&p), eitri::SMALL_FILE)
+        eitri::read_string(b, std::path::Path::new(&p), eitri::SMALL_FILE)
             .ok()?
             .trim()
             .parse()
             .ok()
     };
     // the devices' sizes (512-byte sectors) less what every class holds on disk
-    let devices: u64 = std::fs::read_dir(fs.join("devices"))
+    let devices: u64 = eitri::fs::read_dir(b, fs.join("devices"))
         .ok()?
         .filter_map(|e| e.ok())
         .filter_map(|e| num(e.path().join("size")))
@@ -51,15 +51,15 @@ pub fn allocation(sys_btrfs: &Path, dev: &str) -> Option<Btrfs> {
 
 /// Adds btrfs's readings and findings to R. The notice's reclaim stillness is the hub's to measure (it sees the
 /// counters over time), so the adapter's notes are the state of the moment: unallocated space only.
-pub fn read(m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
-    let Some(dev) = super::block_name(&m.source).or_else(|| {
+pub fn read(b2: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
+    let Some(dev) = super::block_name(b2, &m.source).or_else(|| {
         Path::new(&m.source)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
     }) else {
         return;
     };
-    let Some(b) = allocation(&ctx.roots.sys.join("fs/btrfs"), &dev) else {
+    let Some(b) = allocation(b2, &ctx.roots.sys.join("fs/btrfs"), &dev) else {
         return;
     };
     if let Some(note) = forseti::disk::btrfs_notice(&b, &m.point, 0) {
@@ -76,9 +76,10 @@ mod tests {
 
     /// A fixture btrfs on `dm-0`: a 1000 GiB device, 600 GiB of data chunks (200 used), 8 GiB of metadata (7 used),
     /// one GiB of system.
-    fn tree(dir: &Path, reclaim: bool) {
+    fn tree(b: &saman::Blocking, dir: &Path, reclaim: bool) {
         let fsd = "sys/fs/btrfs/0f1e-uuid";
         put(
+            b,
             dir,
             &format!("{fsd}/devices/dm-0/size"),
             &format!("{}\n", 1000 * GIB / 512),
@@ -90,16 +91,19 @@ mod tests {
         ] {
             let c = format!("{fsd}/allocation/{class}");
             put(
+                b,
                 dir,
                 &format!("{c}/total_bytes"),
                 &format!("{}\n", total * GIB),
             );
             put(
+                b,
                 dir,
                 &format!("{c}/bytes_used"),
                 &format!("{}\n", used * GIB),
             );
             put(
+                b,
                 dir,
                 &format!("{c}/disk_total"),
                 &format!("{}\n", disk * GIB),
@@ -107,9 +111,9 @@ mod tests {
         }
         if reclaim {
             let c = format!("{fsd}/allocation/data");
-            put(dir, &format!("{c}/reclaim_count"), "12\n");
-            put(dir, &format!("{c}/reclaim_bytes"), "4096\n");
-            put(dir, &format!("{c}/dynamic_reclaim"), "0\n");
+            put(b, dir, &format!("{c}/reclaim_count"), "12\n");
+            put(b, dir, &format!("{c}/reclaim_bytes"), "4096\n");
+            put(b, dir, &format!("{c}/dynamic_reclaim"), "0\n");
         }
     }
 
@@ -117,73 +121,85 @@ mod tests {
     /// `disk_total`; data and metadata sizes; the reclaim counters and the `dynamic_reclaim` switch.
     #[test]
     fn btrfs_readings_come_from_sysfs_without_root() {
-        let d = tempfile::tempdir().unwrap();
-        tree(d.path(), true);
-        let b = allocation(&d.path().join("sys/fs/btrfs"), "dm-0").expect("the btrfs on dm-0");
-        assert_eq!(b.uuid, "0f1e-uuid");
-        assert_eq!(b.unallocated, (1000 - 600 - 16 - 2) * GIB);
-        assert_eq!((b.data_total, b.data_used), (600 * GIB, 200 * GIB));
-        assert_eq!((b.meta_total, b.meta_used), (8 * GIB, 7 * GIB));
-        assert_eq!(
-            (b.reclaim_count, b.reclaim_bytes, b.dynamic_reclaim),
-            (Some(12), Some(4096), Some(false))
-        );
-        assert!(allocation(&d.path().join("sys/fs/btrfs"), "sdb").is_none());
+        saman::entry(|b2| {
+            let d = tempfile::tempdir().unwrap();
+            tree(b2, d.path(), true);
+            let b =
+                allocation(b2, &d.path().join("sys/fs/btrfs"), "dm-0").expect("the btrfs on dm-0");
+            assert_eq!(b.uuid, "0f1e-uuid");
+            assert_eq!(b.unallocated, (1000 - 600 - 16 - 2) * GIB);
+            assert_eq!((b.data_total, b.data_used), (600 * GIB, 200 * GIB));
+            assert_eq!((b.meta_total, b.meta_used), (8 * GIB, 7 * GIB));
+            assert_eq!(
+                (b.reclaim_count, b.reclaim_bytes, b.dynamic_reclaim),
+                (Some(12), Some(4096), Some(false))
+            );
+            assert!(allocation(b2, &d.path().join("sys/fs/btrfs"), "sdb").is_none());
+        })
+        .unwrap();
     }
 
     /// [D] a reclaim file the kernel lacks reads as unknown, never an error: the rest is still read.
     #[test]
     fn a_missing_reclaim_file_reads_unknown() {
-        let d = tempfile::tempdir().unwrap();
-        tree(d.path(), false);
-        let b = allocation(&d.path().join("sys/fs/btrfs"), "dm-0").unwrap();
-        assert_eq!(
-            (b.reclaim_count, b.reclaim_bytes, b.dynamic_reclaim),
-            (None, None, None)
-        );
-        assert_eq!(b.data_total, 600 * GIB);
+        saman::entry(|b2| {
+            let d = tempfile::tempdir().unwrap();
+            tree(b2, d.path(), false);
+            let b = allocation(b2, &d.path().join("sys/fs/btrfs"), "dm-0").unwrap();
+            assert_eq!(
+                (b.reclaim_count, b.reclaim_bytes, b.dynamic_reclaim),
+                (None, None, None)
+            );
+            assert_eq!(b.data_total, 600 * GIB);
+        })
+        .unwrap();
     }
 
     /// [D] the adapter reads the mount's device, fills `btrfs` and notes what is wrong, with the user's command and
     /// never one for the runner: 382 GiB unallocated is fine, a small disk's 6 GiB is an alarm.
     #[test]
     fn the_adapter_fills_the_btrfs_block_and_notes_a_low_disk() {
-        let d = tempfile::tempdir().unwrap();
-        tree(d.path(), true);
-        let roots = roots(d.path());
-        let mounts = super::super::parse_mountinfo("40 22 0:35 / /srv rw - btrfs /dev/dm-0 rw\n");
-        let mut m = Machine::new();
-        m.statv = vec![("/srv".into(), statv(1000, 500))];
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/srv/runner"), &mounts, ctx).unwrap();
-            assert!(r.adapter);
-            assert_eq!(r.btrfs.as_ref().unwrap().unallocated, 382 * GIB);
-            assert!(
-                r.notes.iter().all(|n| n.level == FsLevel::Ok) || r.notes.is_empty(),
-                "{:?}",
-                r.notes
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            tree(b, d.path(), true);
+            let roots = roots(d.path());
+            let mounts =
+                super::super::parse_mountinfo("40 22 0:35 / /srv rw - btrfs /dev/dm-0 rw\n");
+            let mut m = Machine::new();
+            m.statv = vec![("/srv".into(), statv(1000, 500))];
+            m.ctx(&roots, |ctx| {
+                let r = super::super::read(b, Path::new("/srv/runner"), &mounts, ctx).unwrap();
+                assert!(r.adapter);
+                assert_eq!(r.btrfs.as_ref().unwrap().unallocated, 382 * GIB);
+                assert!(
+                    r.notes.iter().all(|n| n.level == FsLevel::Ok) || r.notes.is_empty(),
+                    "{:?}",
+                    r.notes
+                );
+            });
+            // shrink the device: 6 GiB unallocated
+            put(
+                b,
+                d.path(),
+                "sys/fs/btrfs/0f1e-uuid/devices/dm-0/size",
+                &format!("{}\n", 624 * GIB / 512),
             );
-        });
-        // shrink the device: 6 GiB unallocated
-        put(
-            d.path(),
-            "sys/fs/btrfs/0f1e-uuid/devices/dm-0/size",
-            &format!("{}\n", 624 * GIB / 512),
-        );
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/srv/runner"), &mounts, ctx).unwrap();
-            let n = r
-                .notes
-                .iter()
-                .find(|n| n.level == FsLevel::Alarm)
-                .expect("an alarm note");
-            assert!(n.text.contains("unallocated"), "{}", n.text);
-            assert!(
-                r.notes
+            m.ctx(&roots, |ctx| {
+                let r = super::super::read(b, Path::new("/srv/runner"), &mounts, ctx).unwrap();
+                let n = r
+                    .notes
                     .iter()
-                    .filter_map(|n| n.command.as_deref())
-                    .all(|c| c.starts_with("sudo "))
-            );
-        });
+                    .find(|n| n.level == FsLevel::Alarm)
+                    .expect("an alarm note");
+                assert!(n.text.contains("unallocated"), "{}", n.text);
+                assert!(
+                    r.notes
+                        .iter()
+                        .filter_map(|n| n.command.as_deref())
+                        .all(|c| c.starts_with("sudo "))
+                );
+            });
+        })
+        .unwrap();
     }
 }

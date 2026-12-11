@@ -7,41 +7,108 @@ impl Inner {
 
     /// What job ID is, from the job store: its `pending` (what it starts from) and its process; none for a job the store
     /// doesn't hold, or that has no start request (an artifact's build).
-    pub(super) fn meta(&self, id: &str) -> Option<Meta> {
-        let j = self.queue.job(id)?;
+    pub(super) async fn meta(&self, id: &str) -> Option<Meta> {
+        Self::meta_from(&self.queue.job(id).await.ok()??)
+    }
+
+    /// [`Inner::meta`] of job J, as the store holds it.
+    pub(super) fn meta_from(j: &crate::runners::job::Job) -> Option<Meta> {
         let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-        Some(meta_of(&j, &p))
+        Some(meta_of(j, &p))
+    }
+
+    /// What job J's row says it needs of the hub that starts it, beside its process: a relay (a container job granted a
+    /// network or keys: its sidecar), and keys. Read from its `pending`, never from what the OS shows; none when the row
+    /// has no start request.
+    pub(super) fn kind_from(j: &crate::runners::job::Job) -> Option<(bool, bool)> {
+        let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
+        let keyed = !p.place.keys.is_empty();
+        let relay = p
+            .container
+            .as_ref()
+            .is_some_and(|c| c.net.is_some() || keyed);
+        Some((relay, keyed))
     }
 
     /// How job ID ended, once the job layer recorded it: the job store's end (its status, its exit, when), and the
     /// summary and rows of its log that [`Inner::finish`] wrote beside it ([`Recorded`], an output). None while it runs,
     /// and between the store's end and that record, so a reader never sees an end without its summary.
-    pub(super) fn end(&self, id: &str) -> Option<End> {
-        let text = eitri::fs::read_to_string(self.dir(id).join(RECORDED)).ok()?;
-        let rec: Recorded = serde_json::from_str(&text).ok()?;
-        let j = self.queue.job(id)?;
+    pub(super) async fn end(&self, id: &str) -> Option<End> {
+        let j = self.queue.job(id).await.ok()??;
+        self.end_from_async(&j).await
+    }
+
+    /// [`Inner::end`] of job J, as the store holds it.
+    pub(super) fn end_from(
+        &self,
+        b: &saman::Blocking,
+        j: &crate::runners::job::Job,
+    ) -> Option<End> {
+        let text = eitri::fs::read_to_string(b, self.dir(&j.id).join(RECORDED)).ok()?;
+        Self::end_of(j, &text)
+    }
+
+    /// [`Inner::end_from`] for an async caller.
+    pub(super) async fn end_from_async(&self, j: &crate::runners::job::Job) -> Option<End> {
+        let text = eitri::fs::read_to_string_async(self.dir(&j.id).join(RECORDED))
+            .await
+            .ok()?;
+        Self::end_of(j, &text)
+    }
+
+    /// The end of job J with the record TEXT ([`Recorded`]).
+    fn end_of(j: &crate::runners::job::Job, text: &str) -> Option<End> {
+        let rec: Recorded = serde_json::from_str(text).ok()?;
         let e = j.phase.ended()?;
         Some(End {
             status: status_of(e),
-            exit: exit_of(&j),
+            exit: exit_of(j),
             ended: rec.ended,
             summary: rec.summary,
             rows: rec.rows,
         })
     }
 
+    /// The jobs SESSION started that run or wait, with what each is, read straight from the job store with no ask (the
+    /// session code reads them where it holds a lock and cannot wait): a job is one of them until the store ends it.
+    /// The same set as [`Inner::list`] with RUNNING. Read from the job store's file by a connection of its own
+    /// ([`Queue::read_jobs`]): no ask, no cache, no lock of the queue's.
+    pub(super) fn live_of(&self, session: &str) -> Vec<(crate::runners::job::Job, Meta)> {
+        self.queue
+            .read_jobs()
+            .into_iter()
+            .filter_map(|j| {
+                let m = Self::meta_from(&j)?;
+                (m.session.as_deref() == Some(session) && j.phase.ended().is_none())
+                    .then_some((j, m))
+            })
+            .collect()
+    }
+
     /// The files [`MOVED`] names, when job ID's tree moved while it ran.
-    pub(super) fn moved(&self, id: &str) -> Option<Vec<String>> {
-        let text = eitri::fs::read_to_string(self.dir(id).join(MOVED)).ok()?;
+    pub(super) fn moved(&self, b: &saman::Blocking, id: &str) -> Option<Vec<String>> {
+        let text = eitri::fs::read_to_string(b, self.dir(id).join(MOVED)).ok()?;
+        Some(text.lines().map(String::from).collect())
+    }
+
+    /// [`Inner::moved`] for an async caller.
+    pub(super) async fn moved_async(&self, id: &str) -> Option<Vec<String>> {
+        let text = eitri::fs::read_to_string_async(self.dir(id).join(MOVED))
+            .await
+            .ok()?;
         Some(text.lines().map(String::from).collect())
     }
 
     /// Job ID's facts, with the machine it ran on: only while the job store holds the job (an older job's machine is
     /// not known, so it is no one's evidence).
-    pub(super) fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
-        let text = std::fs::read(self.dir(id).join(FACTS)).ok()?;
+    pub(super) async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
+        let path = self.dir(id).join(FACTS);
+        let text = crate::clock::blocking(move |b| eitri::fs::read(b, path))
+            .await
+            .ok()?
+            .ok()?;
         let mut f: vordr::facts::Facts = serde_json::from_slice(&text).ok()?;
-        let job = self.queue.job(id)?;
+        let job = self.queue.job(id).await.ok()??;
         if let Some(m) = job.phase.site().map(|s| s.name().to_string())
             && m != queue::LOCAL
         {
@@ -53,22 +120,55 @@ impl Inner {
 
     /// Job ID's row: what it is, where it is, its priority and why it waits, all from the job store, and its end once the
     /// job layer recorded it ([`Inner::end`]). Until then it runs, or is queued while the store holds it unplaced.
-    pub(super) fn row(&self, id: &str) -> Option<ExecRow> {
-        self.row_of(self.queue.job(id)?)
+    pub(super) async fn row(&self, id: &str) -> Option<ExecRow> {
+        self.row_of(self.queue.job(id).await.ok()??).await
     }
 
     /// The row of job J as the store holds it ([`Inner::row`]).
-    fn row_of(&self, j: crate::runners::job::Job) -> Option<ExecRow> {
+    async fn row_of(&self, j: crate::runners::job::Job) -> Option<ExecRow> {
+        use crate::runners::job::Kind;
         let id = j.id.clone();
-        let m = {
-            let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-            meta_of(&j, &p)
+        // a job with a start request is a command or a stage; one with none is an artifact's build (an input job), which
+        // the hub makes for a stage and the store alone describes
+        let input = j.kind == Kind::Build && matches!(j.pending, serde_json::Value::Null);
+        let m = match serde_json::from_value::<Pending>(j.pending.clone()) {
+            Ok(p) => meta_of(&j, &p),
+            Err(_) if input => input_meta_of(&j),
+            Err(_) => return None,
         };
-        let end = self.end(&id);
+        // the status is the store's phase, never whether the job layer wrote its record: the record only gives the
+        // summary and the rows
+        let store_end = j.phase.ended().cloned();
+        let end = self.end_from_async(&j).await;
+        let status = match &store_end {
+            Some(e) => status_of(e),
+            None if j.phase.queued() => ExecStatus::Queued,
+            None => ExecStatus::Running,
+        };
+        let ended = store_end
+            .as_ref()
+            .map(|e| end.as_ref().map_or(e.at as f64, |r| r.ended));
+        let artifact = if input {
+            j.spec.derived.build.as_ref().map(|b| b.name.clone())
+        } else {
+            None
+        };
         let job = Some(j);
-        let q = self.queue.row(&id);
-        let queued = job.as_ref().is_some_and(|j| j.phase.queued());
-        let kind = kind::exec_kind(&m.kind);
+        let q = self.queue.row(&id).await.ok().flatten();
+        // what a running job shows of itself: its tests, and since when it has been quiet
+        let live = if matches!(status, ExecStatus::Running) {
+            self.queue
+                .live_row(&id, now() as u64)
+                .await
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        let kind = if input {
+            runstav::methods::exec::ExecKind::Input
+        } else {
+            kind::exec_kind(&m.kind)
+        };
         Some(ExecRow {
             id: m.id,
             session: m.session,
@@ -78,16 +178,9 @@ impl Inner {
             cwd: m.cwd,
             image: m.image,
             name: m.name,
-            status: end.as_ref().map_or(
-                if queued {
-                    ExecStatus::Queued
-                } else {
-                    ExecStatus::Running
-                },
-                |e| e.status,
-            ),
+            status,
             started: m.started,
-            ended: end.as_ref().map(|e| e.ended),
+            ended,
             timebox_s: m.timebox_s,
             unit: m.unit,
             summary: end.map(|e| e.summary),
@@ -99,41 +192,47 @@ impl Inner {
             waiting: q.as_ref().and_then(|q| q.waiting.clone()),
             priority: job.as_ref().map(|j| j.own.number()),
             placed_why: q.as_ref().and_then(|q| q.placed_why.clone()),
+            end_reason: store_end.as_ref().map(crate::runners::job::end_reason),
+            artifact,
+            unreachable: job.as_ref().and_then(unreachable_of),
+            tests: live.tests,
+            quiet_since: live.quiet_since,
+            cache: store_end.as_ref().and_then(crate::runners::job::cache_hits),
         })
     }
 
-    /// The jobs, newest first, as the job store holds them: RUNNING only those the job layer has not recorded the end of
-    /// (the store's live jobs, and the ones it ended whose record is not written yet).
-    pub(super) fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
-        let mut jobs = self.queue.jobs(running);
-        if running {
-            // ended in the store, not recorded yet: its folder has no record
-            for e in std::fs::read_dir(&self.root)
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let id = e.file_name().to_string_lossy().into_owned();
-                if !e.path().join(RECORDED).exists()
-                    && !jobs.iter().any(|j| j.id == id)
-                    && let Some(j) = self.queue.job(&id)
-                {
-                    jobs.push(j);
-                }
-            }
-        }
+    /// The jobs, newest first, as the job store holds them: RUNNING only those the store has not ended.
+    pub(super) async fn list(
+        &self,
+        session: Option<&str>,
+        running: bool,
+    ) -> Result<Vec<ExecRow>, Error> {
+        // the store's phase is the only truth of a job's status: a job it ended is no running row, whether or not its record
+        // (the summary) is written ([`Inner::finish_unrecorded`] writes the ones a restart left)
+        let jobs = self.queue.jobs(running).await.map_err(|e| {
+            error(
+                ErrorCode::Internal,
+                format!("the job store could not be read: {e}"),
+            )
+        })?;
         // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
         // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
-        let mut rows: Vec<(u64, ExecRow)> = jobs
+        let mut all: Vec<(u64, ExecRow)> = vec![];
+        for j in jobs {
+            let submitted = j.submitted;
+            if let Some(r) = self.row_of(j).await {
+                all.push((submitted, r));
+            }
+        }
+        let mut rows: Vec<(u64, ExecRow)> = all
             .into_iter()
-            .filter_map(|j| Some((j.submitted, self.row_of(j)?)))
             .filter(|(_, r)| session.is_none_or(|s| r.session.as_deref() == Some(s)))
             .filter(|(_, r)| {
                 !running || matches!(r.status, ExecStatus::Running | ExecStatus::Queued)
             })
             .collect();
         rows.sort_by(|a, b| (b.0, &b.1.id).cmp(&(a.0, &a.1.id)));
-        rows.into_iter().map(|(_, r)| r).collect()
+        Ok(rows.into_iter().map(|(_, r)| r).collect())
     }
 
     /// A new job id (`x` + the ms + a counter); a check's id is one with `c` for `j`.
@@ -144,14 +243,14 @@ impl Inner {
 
     /// The spec with its folders made true names, and a session's job confined: its CWD is the session's worktree or
     /// inside it (a link out of it is resolved first), else refused.  A user's job works in the CWD it names.
-    fn confine(mut spec: ExecSpec) -> Result<ExecSpec, Refusal> {
-        let cwd = std::fs::canonicalize(&spec.cwd)
+    fn confine(b: &saman::Blocking, mut spec: ExecSpec) -> Result<ExecSpec, Refusal> {
+        let cwd = eitri::fs::canonicalize(b, &spec.cwd)
             .ok()
-            .filter(|c| c.is_dir())
+            .filter(|c| eitri::fs::is_dir(b, c))
             .ok_or_else(|| refusal(format!("{} is not a folder", spec.cwd.display())))?;
         match (&spec.starter, spec.worktree.take()) {
             (Starter::Session(_) | Starter::Sealed(_), Some(wt)) => {
-                let wt = std::fs::canonicalize(&wt)
+                let wt = eitri::fs::canonicalize(b, &wt)
                     .map_err(|_| refusal(format!("{} is not a folder", wt.display())))?;
                 if !cwd.starts_with(&wt) {
                     return Err(refusal(format!(
@@ -188,10 +287,25 @@ impl Inner {
     /// SPEC's project, by the clone its tree is in: the registry's id, or none and why.
     pub async fn who(&self, spec: &ExecSpec) -> Who {
         let tree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
-        let p = self.projects().await;
-        let r = p.resolve(&tree).await;
-        let known = p.list().await;
-        r.for_job(&tree, &|i| {
+        let r = self.projects().await.resolve(&tree).await;
+        self.who_of(&tree, &r).await
+    }
+
+    /// [`Inner::who`] for a start: a tree git did not answer for is refused (the words say to ask again), never put in
+    /// no project, which a job that may not leave this machine would wait on for good.
+    async fn who_for_start(&self, spec: &ExecSpec) -> Result<Who, Refusal> {
+        let tree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
+        let r = self.projects().await.resolve(&tree).await;
+        if let crate::runners::projects::Resolved::GitUnanswered(_) = &r {
+            let (_, why) = r.for_job(&tree, &|i| i.0.clone());
+            return Err(refusal(why.unwrap_or_default()));
+        }
+        Ok(self.who_of(&tree, &r).await)
+    }
+
+    async fn who_of(&self, tree: &std::path::Path, r: &crate::runners::projects::Resolved) -> Who {
+        let known = self.projects().await.list().await;
+        r.for_job(tree, &|i| {
             known
                 .iter()
                 .find(|x| x.id == *i)
@@ -217,8 +331,8 @@ impl Inner {
         self.start_gap(spec, facts, |_| {}).await
     }
 
-    /// [`Inner::start_with`], calling GAP once the job is in the queue and before this start's own tick: where the
-    /// queue's own tick may run, which a test makes it do.
+    /// [`Inner::start_with`], calling GAP once the job is made and before it is sent to the queue's owner: where the
+    /// queue's own tick may run, which a test makes it do (the job's start is its own reply's either way).
     pub(super) async fn start_gap(
         self: Arc<Self>,
         spec: ExecSpec,
@@ -235,34 +349,55 @@ impl Inner {
             restored.wait_for(|done| *done).await.map(|_| ()),
             "restored",
         );
-        let spec = Self::confine(spec)?;
+        let spec = saman::blocking::FS
+            .run("leidangr-confine", move |b| Self::confine(b, spec))
+            .await
+            .map_err(|e| setup(format!("the job's folders are not read: {e}")))??;
         let id = self.new_id();
         let dir = self.dir(&id);
         crate::disk::make_dirs(&dir)
             .await
             .map_err(|e| setup(format!("{}: {e}", dir.display())))?;
-        if let Some((f, snap)) = &facts {
-            annall::done(
-                eitri::fs::write(dir.join(FACTS), serde_json::to_vec(f).unwrap_or_default()),
-                "eitri::fs::write",
-            );
-            annall::done(
-                eitri::fs::write(dir.join(SNAP), serde_json::to_vec(snap).unwrap_or_default()),
-                "eitri::fs::write",
-            );
+        if let Some((f, snap)) = facts {
+            // the snapshot lists the whole tree: written off the runtime's threads
+            let (facts_file, snap_file) = (dir.join(FACTS), dir.join(SNAP));
+            let blocking = crate::clock::blocking(move |b| {
+                annall::done(
+                    eitri::fs::write(b, facts_file, serde_json::to_vec(&f).unwrap_or_default()),
+                    "eitri::fs::write",
+                );
+                annall::done(
+                    eitri::fs::write(b, snap_file, serde_json::to_vec(&snap).unwrap_or_default()),
+                    "eitri::fs::write",
+                );
+            });
+            annall::done(blocking.await, "facts written");
         }
         // The user's servers (no time box: the editor's, which run for days) never queue: they enter the job store
         // running here, start at once and count only in the memory the machine shows.  Every other job enters the
         // queue.
         if spec.starter == Starter::User && spec.user.no_timebox {
-            let who = self.who(&spec).await;
+            let who = match self.who_for_start(&spec).await {
+                Ok(w) => w,
+                Err(e) => {
+                    annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                    return Err(e);
+                }
+            };
             // it runs here only: nothing is frozen for a runner
             let mut here = spec.clone();
             here.place.local_only = true;
-            let entered = self
-                .queue
-                .serve(self.submit_of(&id, &here, &who), now() as u64)
-                .map_err(|e| refusal(e.message()));
+            let entered = match self
+                .placed(&id, &here, &who)
+                .and_then(|place| self.submit_of(&id, &here, &who, place, None))
+            {
+                Ok(s) => self
+                    .queue
+                    .serve(s, now() as u64)
+                    .await
+                    .map_err(|e| refusal(e.message())),
+                Err(e) => Err(e),
+            };
             let r = match entered {
                 Ok(()) => self.clone().launch(&id, &dir, spec, None).await,
                 Err(e) => Err(e),
@@ -275,40 +410,60 @@ impl Inner {
                 return Ok(id);
             }
             if r.is_err() {
-                self.queue.release(&id);
+                annall::done(self.queue.release(&id).await, "release");
                 annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
             }
             return r.map(|()| id);
         }
-        // this start owns the job until its own tick: a tick of the queue's in between (its first, before this start
-        // runs) leaves it claimed for this start rather than launching it on another task
-        saman::lock(&self.admit).owned.insert(id.clone());
-        let who = self.who(&spec).await;
-        if let Err(e) = self.enqueue(&id, &spec, &who) {
-            saman::lock(&self.admit).owned.remove(&id);
-            annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
-            return Err(e);
-        }
-        gap(&self);
-        // admitted at once: started here, so a refused launch is the start's answer (one that waits is the queue's)
-        let (t, claimed) = {
-            let mut a = saman::lock(&self.admit);
-            let t = self.queue.tick(now() as u64);
-            a.owned.remove(&id);
-            (t, a.claimed.remove(&id))
-        };
-        self.queue.wake_tick();
-        self.evict(t.evict);
-        let mut mine = claimed.then(|| self.queue.slot(&id));
-        for s in t.starts {
-            if s == id {
-                mine = Some(self.queue.slot(&s));
-            } else {
-                self.spawn_queued(s);
+        let who = match self.who_for_start(&spec).await {
+            Ok(w) => w,
+            Err(e) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(e);
             }
-        }
-        self.outcomes(t.outcomes);
-        let Some(slot) = mine else {
+        };
+        // the placement and the freeze of its inputs first: blocking work, never under the queue's locks
+        let (place, inputs) = match self.placed_frozen(&id, &spec, &who).await {
+            Ok(p) => p,
+            Err(e) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(e);
+            }
+        };
+        let submit = match self.submit_of(&id, &spec, &who, place, inputs) {
+            Ok(s) => s,
+            Err(e) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(e);
+            }
+        };
+        gap(&self);
+        // the queue's owner takes the job (its needs checked there) and ticks with its batch: the reply carries this
+        // job's own start when it was admitted at once, so a refused launch is the start's answer (one that waits is the
+        // queue's). A reply nobody awaits leaves the start to the queue's output task, which launches it once.
+        let entered = match self.queue.submit_owned(submit).await {
+            Ok(Ok(slot)) => slot,
+            Ok(Err(why)) => {
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(refusal(why));
+            }
+            Err(e) => {
+                // the owner went down with this submit in a batch: the job may be in the store all the same (a stop,
+                // or a rebuild that kept it). It is then entered: its start, if it had one, goes to the queue's output
+                let q = self.queue.clone();
+                let jid = id.clone();
+                let kept =
+                    crate::clock::blocking(move |_b| q.read_jobs().iter().any(|j| j.id == jid))
+                        .await
+                        .unwrap_or(false);
+                if kept {
+                    return Ok(id);
+                }
+                annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
+                return Err(refusal(e.message()));
+            }
+        };
+        let Some(slot) = entered else {
             return Ok(id);
         };
         let r = self.clone().launch(&id, &dir, spec, Some(slot)).await;
@@ -327,70 +482,18 @@ impl Inner {
         r.map(|()| id)
     }
 
-    /// Enter job ID in the queue: what it is, and what to start it from, are the job store's row (whether it waits is the
-    /// store's too). WHO is its project and, when its tree is in none, why
-    /// ([`crate::runners::projects::Resolved::for_job`]).
-    fn enqueue(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<(), Refusal> {
-        // a job may need only jobs the queue knows, never one that waits on it
-        self.queue
-            .check_needs(&spec.forseti_spec(id, &self.hooks.memory, &who.0))
-            .map_err(|e| refusal(e.message()))?;
-        // the tick wakes after start's own: a job admitted at once is start's to launch
-        self.queue
-            .enter(self.submit_of(id, spec, who), now() as u64);
-        Ok(())
-    }
-
-    /// Job ID with SPEC, of project WHO, as the queue takes it.
-    fn submit_of(&self, id: &str, spec: &ExecSpec, who: &Who) -> Submit {
-        let mut place = spec.place.clone();
-        place.unregistered = who.1.clone();
-        if place.image.is_none() {
-            place.image = spec.container.as_ref().and_then(|c| {
-                container::resolve(&c.caps, &c.image)
-                    .ok()
-                    .map(|r| r.to_string())
-            });
-        }
-        // a runner's proxy reaches what the job's grant reaches here, pins aside: it gets none (a pin names an address
-        // on this machine's network), so a job that reaches a pinned name stays here
-        place.net_hosts = net_hosts_of(spec.container.as_ref());
-        if let Some(c) = &spec.container
-            && let Some(h) = pinned_host(&place.net_hosts, &c.caps.pins)
-        {
-            tracing::info!("job {id} runs on this machine only: it reaches {h}, a pinned name");
-            place.local_only = true;
-        }
+    /// Job ID with SPEC, of project WHO, as the queue takes it: its placement ([`Inner::placed`]) and its frozen inputs
+    /// ([`Inner::inputs_for`]) made before, off the runtime's threads.
+    fn submit_of(
+        &self,
+        id: &str,
+        spec: &ExecSpec,
+        who: &Who,
+        place: Placement,
+        inputs: Option<sync::Frozen>,
+    ) -> Result<Submit, Refusal> {
         let fspec = spec.forseti_spec(id, &self.hooks.memory, &who.0);
-        // inputs frozen at submit, for a job a runner could take: what it syncs, whatever the worktree holds later.
-        // One that can't be frozen (not a git worktree, a submodule's change) stays on this machine.
-        let mut inputs = None;
-        if self.queue.remote_runners() > 0 && place.may_leave() && place.unregistered.is_none() {
-            let store = self.root.with_file_name("runner-store");
-            // a stage of a check: the check's own freeze, made once for all its jobs
-            let shared = place
-                .pack
-                .as_ref()
-                .and_then(|p| saman::lock(&self.frozen).get(&p.check).cloned());
-            if let Some(f) = shared {
-                inputs = Some((*f).clone());
-            } else {
-                match sync::freeze(
-                    &fspec.tree,
-                    &[],
-                    place.visibility,
-                    place.shared_overlay,
-                    &store,
-                ) {
-                    Ok(f) => inputs = Some(f),
-                    Err(why) => {
-                        tracing::info!("job {id} runs on this machine only: {why}");
-                        place.local_only = true;
-                    }
-                }
-            }
-        }
-        Submit {
+        Ok(Submit {
             id: id.to_string(),
             session: spec.starter.session(),
             own: spec.priority(),
@@ -398,51 +501,188 @@ impl Inner {
             place,
             pending: serde_json::to_value(Pending::of(spec)).unwrap_or_default(),
             inputs,
+        })
+    }
+
+    /// The inputs of job ID, frozen for the runners that may take it, and its placement with the machine it stays on
+    /// when they can't be (not a git worktree, a submodule's change). The freeze is blocking work ([`Inner::freeze_inputs`]):
+    /// it never runs on a thread of the runtime.
+    async fn placed_frozen(
+        &self,
+        id: &str,
+        spec: &ExecSpec,
+        who: &Who,
+    ) -> Result<(Placement, Option<sync::Frozen>), Refusal> {
+        let mut place = self.placed(id, spec, who)?;
+        let remote = self.queue.remote_runners().await.unwrap_or(0);
+        if remote == 0 || !place.may_leave() || place.unregistered.is_some() {
+            return Ok((place, None));
+        }
+        let tree = spec.forseti_spec(id, &self.hooks.memory, &who.0).tree;
+        match self.freeze_inputs(&tree, &place).await {
+            Ok(f) => Ok((place, Some(f))),
+            Err(why) => {
+                tracing::info!("job {id} runs on this machine only: {why}");
+                place.local_only = true;
+                Ok((place, None))
+            }
         }
     }
 
-    /// The queue's restart story, read from the job store (`runtime.db`'s `job` table): the jobs that waited wait
+    /// The tree TREE frozen for a job of PLACE: the check's own freeze when PLACE is a stage of a check (made once for
+    /// all its jobs, [`Inner::frozen`]), else a freeze of its own, one at a time ([`Inner::freezing`]) on a blocking thread:
+    /// it walks the tree and copies its uncommitted bytes into the blob store.
+    pub(super) async fn freeze_inputs(
+        &self,
+        tree: &Path,
+        place: &Placement,
+    ) -> Result<sync::Frozen, String> {
+        let shared = place
+            .pack
+            .as_ref()
+            .and_then(|p| saman::lock(&self.frozen).get(&p.check).cloned());
+        if let Some(f) = shared {
+            return Ok((*f).clone());
+        }
+        let store = self.root.with_file_name("runner-store");
+        let (tree, visibility, overlay) =
+            (tree.to_path_buf(), place.visibility, place.shared_overlay);
+        #[cfg(any(test, feature = "test-support"))]
+        let freezer = self.hooks.freezer.clone();
+        let freeze = move |b: &saman::Blocking| {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(f) = freezer {
+                return f(&tree);
+            }
+            sync::freeze(b, &tree, &[], visibility, overlay, &store)
+        };
+        // one walk at a time: the walk is a job of the owner `freezing`, run on a blocking thread
+        let walked = self
+            .freezing
+            .run(async move { crate::clock::blocking(freeze).await })
+            .await;
+        match walked {
+            Ok(Ok(r)) => r.map_err(|e| e.to_string()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Job ID's placement as submit takes it from SPEC, of project WHO.
+    ///
+    /// An image the allow-list does not hold by digest ([`container::resolve`]) refuses the job here, at submit: the
+    /// start's answer, never a job that waits and fails later.
+    fn placed(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<Placement, Refusal> {
+        let mut place = spec.place.clone();
+        place.unregistered = who.1.clone();
+        // a pack job's image is its toolchain's (an artifact the runner builds), never a name of the allow-list
+        if place.image.is_none()
+            && place.pack.is_none()
+            && let Some(c) = &spec.container
+        {
+            place.image = Some(container::resolve(&c.caps, &c.image)?.to_string());
+        }
+        // a runner's proxy reaches what the job's grant reaches here, pins aside: it gets none (a pin names an address
+        // on this machine's network), so a job that reaches a pinned name stays here
+        // A pack job reaches exactly what its entry declares (`hosts`, the base pack's for a gate), never a grant's
+        place.net_hosts = place_net_hosts(&place, spec.container.as_ref());
+        if let Some(c) = &spec.container
+            && let Some(h) = pinned_host(&place.net_hosts, &c.caps.pins)
+        {
+            tracing::info!("job {id} runs on this machine only: it reaches {h}, a pinned name");
+            place.local_only = true;
+        }
+        Ok(place)
+    }
+
+    /// The queue's restart story, read from the job store (`jobs.db`'s `job` table): the jobs that waited wait
     /// again, those on runners keep their attempts, detached until their runner's `hello`, and those that ran here
     /// end unless their unit was adopted (RUNNING).
     pub(super) async fn restore(self: Arc<Self>, running: HashSet<String>) {
-        if let Some(db) = &self.hooks.runtime {
-            self.queue.restore_kept(queue::kept(db).await);
+        let kept = queue::kept(&self.queue, self.hooks.runtime.as_ref()).await;
+        // the owner holds every other message until this has run; its effects come back through the queue's output
+        if let Err(e) = self.queue.restore_owned(kept, running).await {
+            tracing::warn!("runners: the queue was not restored: {}", e.message());
         }
-        let outs = self.queue.restart(&|id| running.contains(id), now() as u64);
-        self.outcomes(outs);
-        self.pump();
     }
 
-    /// A tick of the queue: start what this machine admits, carry out what ended on runners.
-    pub(super) fn pump(self: &Arc<Self>) {
-        let t = {
-            let mut a = saman::lock(&self.admit);
-            let mut t = self.queue.tick(now() as u64);
-            // a job whose start is on its way is that start's to launch
-            t.starts.retain(|id| {
-                if a.owned.contains(id) {
-                    a.claimed.insert(id.clone());
-                    false
-                } else {
-                    true
+    /// The queue's owner built its state again from the job store (it panicked): its restart story runs again, with the
+    /// jobs whose units live as `alive`, so no running job ends. The owner holds every other message until it has run.
+    fn rebuilt(self: &Arc<Self>) {
+        let me = self.clone();
+        self.tasks.spawn("exec:queue-rebuilt", async move {
+            // the writes the old state decided reach `jobs.db` first: the restart reads rows from there
+            me.queue.flush().await;
+            // a launch in flight has not stored its process yet: the units that live are read when none is
+            me.queue.launches_settled().await;
+            let me2 = me.clone();
+            match crate::clock::blocking(move |b| me2.live_units(b)).await {
+                Ok(alive) => me.clone().restore(alive).await,
+                Err(e) => {
+                    tracing::error!("runners: the queue is not restored after its rebuild: {e}")
                 }
-            });
-            t
-        };
-        for id in t.starts {
-            self.spawn_queued(id);
+            }
+            // the ends the store settled before the panic and that no folder records: carried out now
+            let me2 = me.clone();
+            match crate::clock::blocking(move |b| me2.unrecorded_ends(b)).await {
+                Ok(ids) => {
+                    for id in ids {
+                        let me = me.clone();
+                        let held = me.clone();
+                        me.tasks.spawn("exec:end-recorded", async move {
+                            held.finish(&id).await;
+                        });
+                    }
+                }
+                Err(e) => tracing::error!("runners: the ends after the rebuild are not read: {e}"),
+            }
+        });
+    }
+
+    /// A tick of the queue soon: the owner starts what this machine admits and takes in what ended on runners, and the
+    /// queue's output task carries it out. Ticks asked for while one waits are one.
+    pub(super) fn pump(self: &Arc<Self>) {
+        self.queue.tick_soon();
+    }
+
+    /// What one batch of the queue's owner gave ([`Queue::take_out`]), carried out in order: the ends of checks, the
+    /// starts, the evictions, the outcomes.
+    fn carry_out(self: &Arc<Self>, b: &saman::Blocking, out: queue::Out) {
+        let queue::Out {
+            fx,
+            ends,
+            holds,
+            mut pending,
+            rebuilt,
+        } = out;
+        if rebuilt {
+            self.rebuilt();
         }
-        self.evict(t.evict);
-        self.outcomes(t.outcomes);
+        if !ends.is_empty() {
+            self.queue.fire_check_ends(&ends);
+            self.queue
+                .told(ends.iter().map(|e| e.check.clone()).collect());
+        }
+        for id in fx.starts {
+            let start = pending.remove(&id);
+            self.spawn_queued(id, start);
+        }
+        self.evict(fx.evict, &mut pending);
+        self.outcomes(b, fx.outcomes);
+        // the batch's follow-on work is done: a test clock's barrier may go on
+        drop(holds);
     }
 
     /// The jobs here a whole-machine run's drain evicted (design §5.6): each is stopped and its request started
     /// again, so it waits in the queue until the run is done.
-    fn evict(self: &Arc<Self>, ids: Vec<String>) {
+    fn evict(
+        self: &Arc<Self>,
+        ids: Vec<String>,
+        pending: &mut std::collections::HashMap<String, serde_json::Value>,
+    ) {
         for id in ids {
-            let Some(spec) = self
-                .queue
-                .pending(&id)
+            let Some(spec) = pending
+                .remove(&id)
                 .and_then(|v| serde_json::from_value::<Pending>(v).ok())
             else {
                 tracing::warn!(
@@ -451,7 +691,7 @@ impl Inner {
                 continue;
             };
             let me = self.clone();
-            crate::clock::spawn("exec:evict-restart", async move {
+            self.tasks.spawn("exec:evict-restart", async move {
                 if let Err(e) = me.clone().stop(&id).await {
                     tracing::warn!(
                         "job {id}: evicted for a whole-machine run, but not stopped: {}",
@@ -469,41 +709,59 @@ impl Inner {
         }
     }
 
-    fn spawn_queued(self: &Arc<Self>, id: String) {
+    fn spawn_queued(self: &Arc<Self>, id: String, pending: Option<serde_json::Value>) {
         let me = self.clone();
         let slot = self.queue.slot(&id);
-        crate::clock::spawn("exec:queued", async move { me.run_queued(id, slot).await });
+        self.tasks.spawn("exec:queued", async move {
+            me.run_queued(id, slot, pending).await
+        });
     }
 
     /// The queue's tick every 2 s and its runners' events, for as long as the jobs are open.
     pub(super) fn run_queue(
-        inner: std::sync::Weak<Inner>,
+        owner: &Arc<Inner>,
         mut links: tokio::sync::mpsc::UnboundedReceiver<crate::runners::link::LinkEvent>,
     ) {
+        let inner = Arc::downgrade(owner);
         let ticks = inner.clone();
-        crate::clock::spawn("exec:queue-tick", async move {
+        owner.tasks.spawn("exec:queue-tick", async move {
             let mut every = crate::clock::interval(queue::TICK);
             loop {
                 // an idle queue sets no timer: it waits for a job (or an attempt) to wait for
                 let Some(q) = ticks.upgrade().map(|i| i.queue.clone()) else {
                     return;
                 };
-                if q.busy() {
+                if q.busy().await.unwrap_or(false) {
                     every.tick().await;
                 } else {
                     q.woken().await;
                     continue;
                 }
-                let Some(i) = ticks.upgrade() else { return };
-                i.pump();
+                q.tick_soon();
             }
         });
-        crate::clock::spawn("exec:queue-links", async move {
+        // the runners' events go to the queue's owner in the order they came; a frame that changes a state causes a tick
+        // there (a log position or a clock reading never does)
+        let fed = inner.clone();
+        owner.tasks.spawn("exec:queue-links", async move {
             while let Some(ev) = links.recv().await {
+                let Some(q) = fed.upgrade().map(|i| i.queue.clone()) else {
+                    return;
+                };
+                q.send_link(ev).await;
+            }
+        });
+        // what each batch of the owner gave, carried out in the batch's order
+        owner.tasks.spawn("exec:queue-out", async move {
+            let Some(mut out) = inner.upgrade().and_then(|i| i.queue.take_out()) else {
+                return;
+            };
+            while let Some(o) = out.recv().await {
                 let Some(i) = inner.upgrade() else { return };
-                let out = i.queue.on_link(ev, now() as u64);
-                i.outcomes(out);
-                i.pump();
+                // in the batch's order: each is carried out before the next is taken
+                if let Err(e) = crate::clock::blocking(move |b| i.carry_out(b, o)).await {
+                    tracing::warn!("exec: a batch of the queue was not carried out: {e}");
+                }
             }
         });
     }
@@ -512,7 +770,7 @@ impl Inner {
     /// recorded ([`Inner::finish`], its status the store's end), a command's verdict kept as its `exit`; a late result
     /// stays in the folder as that attempt's. A `shared` runner's name goes to the job's
     /// [`SHARED`] file: its summary is labelled, and it never counts for a gate.
-    pub(super) fn outcomes(self: &Arc<Self>, outs: Vec<Outcome>) {
+    pub(super) fn outcomes(self: &Arc<Self>, b: &saman::Blocking, outs: Vec<Outcome>) {
         for o in outs {
             let (id, shared, split, back, peaks) = match o {
                 Outcome::Done {
@@ -540,7 +798,7 @@ impl Inner {
             };
             let dir = self.dir(&id);
             let write = |name: &str, text: &str| {
-                if let Err(e) = eitri::fs::write(dir.join(name), text) {
+                if let Err(e) = eitri::fs::write(b, dir.join(name), text) {
                     tracing::warn!("job {id}: {name} not written: {e}");
                 }
             };
@@ -555,7 +813,7 @@ impl Inner {
                 write(PEAKS, &text);
             }
             let me = self.clone();
-            crate::clock::spawn("exec:remote-end", async move {
+            self.tasks.spawn("exec:remote-end", async move {
                 if let Some(back) = back {
                     me.take_back(&id, back).await;
                 }
@@ -569,29 +827,31 @@ impl Inner {
     /// the starting session's (or the runner's, for the user's job).
     async fn take_back(&self, id: &str, back: crate::runners::returned::Back) {
         let dir = self.dir(id);
-        let session = self.meta(id).and_then(|m| m.session);
+        let session = self.meta(id).await.and_then(|m| m.session);
         let history = self.hooks.history.clone();
         let (runner, id) = (back.runner.clone(), id.to_owned());
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |b| {
                 let record = |tree: &Path, writes: &crate::runners::returned::Writes| {
                     let Some(history) = &history else {
                         return Ok(());
                     };
-                    history.record(tree, writes, session.as_deref(), &runner, now())
+                    history.record(b, tree, writes, session.as_deref(), &runner, now())
                 };
                 // a patch that comes while its session's revert runs is kept, and the revert lists it
                 let patch = crate::runners::queue::returned_file(&dir, "patch", "");
                 let held = match (&history, &session) {
-                    (Some(history), Some(sid)) if patch.metadata().is_ok_and(|m| m.len() > 0) => {
-                        history.patch_returned(sid, &id)
+                    (Some(history), Some(sid))
+                        if eitri::fs::metadata(b, &patch).is_ok_and(|m| m.len() > 0) =>
+                    {
+                        history.patch_returned(b, sid, &id)
                     }
                     _ => false,
                 };
-                let lines = crate::runners::returned::take_back(&dir, &back, held, &record);
+                let lines = crate::runners::returned::take_back(b, &dir, &back, held, &record);
                 if !lines.is_empty() {
                     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-                    if let Err(e) = eitri::fs::write(dir.join(RETURNED), text) {
+                    if let Err(e) = eitri::fs::write(b, dir.join(RETURNED), text) {
                         tracing::warn!("{}: {e}", dir.join(RETURNED).display());
                     }
                 }
@@ -603,18 +863,24 @@ impl Inner {
 
     /// A queued job was admitted here: start it, or end it when it cannot start (stopped while it waited, its spec
     /// gone, the launch refused); the reason is in its log and its end is the usual `exec-done`.
-    async fn run_queued(self: Arc<Self>, id: String, slot: queue::Slot) {
+    async fn run_queued(
+        self: Arc<Self>,
+        id: String,
+        slot: queue::Slot,
+        pending: Option<serde_json::Value>,
+    ) {
         let dir = self.dir(&id);
-        let pending = self
-            .queue
-            .pending(&id)
-            .and_then(|v| serde_json::from_value::<Pending>(v).ok());
+        let pending = pending.and_then(|v| serde_json::from_value::<Pending>(v).ok());
         let mut permit = Some(slot);
-        // stopped since the tick placed it (the store holds it stopping, or ended): it never starts
-        let stopped = !self
-            .queue
-            .job(&id)
-            .is_some_and(|j| matches!(j.phase, crate::runners::job::Phase::Running { .. }));
+        // stopped since the tick placed it (the store holds it stopping, or ended): it never starts. Placed here, it is
+        // starting until its launch is out ([`queue::Slot::to_process`])
+        let stopped = !self.queue.job(&id).await.ok().flatten().is_some_and(|j| {
+            matches!(
+                j.phase,
+                crate::runners::job::Phase::Starting { .. }
+                    | crate::runners::job::Phase::Running { .. }
+            )
+        });
         let failed = if stopped {
             None
         } else {
@@ -647,12 +913,18 @@ impl Inner {
     /// slot's drop ended it cancelled) is taken in.
     async fn end_unstarted(self: &Arc<Self>, id: &str, dir: &Path, why: &str) {
         annall::done(
-            eitri::fs::write(dir.join("log"), format!("could not start: {why}\n")),
+            eitri::fs::write_async(dir.join("log"), format!("could not start: {why}\n")).await,
             "eitri::fs::write",
         );
         self.finish(id).await;
         self.pump();
     }
+}
+
+/// The hosts a runner's proxy gets for the job PLACE places (`start.net_hosts`): a pack job's are its entry's, any other
+/// job's are its container's grant ([`super::net::hosts_for`]).
+fn place_net_hosts(place: &Placement, container: Option<&ContainerJob>) -> Vec<String> {
+    super::net::hosts_for(place.pack.as_ref(), net_hosts_of(container))
 }
 
 /// Job J as `Meta` has it, from the store's row: its `pending` P (what it starts from) and its process.
@@ -675,6 +947,46 @@ fn meta_of(j: &crate::runners::job::Job, p: &Pending) -> Meta {
         entity: proc.and_then(|p| p.entity.clone()),
         image: p.container.as_ref().map(|c| c.image.clone()),
         name: p.user.name.clone(),
+        relay: proc.and_then(|p| p.relay.clone()),
+        keyed: proc.is_some_and(|p| p.keyed),
+    }
+}
+
+/// Job J's runner when it cannot be heard (detached: the attempt keeps running there until the grace ends), and since
+/// when.
+pub(super) fn unreachable_of(
+    j: &crate::runners::job::Job,
+) -> Option<runstav::methods::exec::Unreachable> {
+    match &j.phase {
+        crate::runners::job::Phase::Detached { runner, since, .. } => {
+            Some(runstav::methods::exec::Unreachable {
+                runner: runner.clone(),
+                since: *since,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Job J, an artifact's build, as `Meta` has it: the store's row alone (it has no start request).
+fn input_meta_of(j: &crate::runners::job::Job) -> Meta {
+    let proc = j.proc.as_ref();
+    let started = proc.map_or(j.submitted as f64, |p| p.at);
+    Meta {
+        id: j.id.clone(),
+        session: j.session.clone(),
+        kind: "input".into(),
+        argv: j.spec.command.clone(),
+        cwd: j.spec.tree.display().to_string(),
+        started,
+        timebox_s: Some(j.spec.timeout_s),
+        deadline: None,
+        unit: proc.and_then(|p| p.unit.clone()),
+        pid: proc.map(|p| p.pid),
+        start_time: proc.map(|p| p.start_time),
+        entity: proc.and_then(|p| p.entity.clone()),
+        image: None,
+        name: j.spec.derived.build.as_ref().map(|b| b.name.clone()),
         relay: proc.and_then(|p| p.relay.clone()),
         keyed: proc.is_some_and(|p| p.keyed),
     }
@@ -715,6 +1027,49 @@ pub(super) fn status_of(end: &crate::runners::job::End) -> ExecStatus {
         | How::NoMachine(_)
         | How::WaitedPast { .. }
         | How::Denied(_)
+        | How::Oom(_)
         | How::HubRestarted => ExecStatus::Infra,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant() -> ContainerJob {
+        let v = crate::settings::RuntimeValues {
+            agents_net_hosts: vec![("packages".into(), vec!["docs.rs:443".into()])],
+            ..Default::default()
+        };
+        ContainerJob {
+            image: "img".into(),
+            caps: crate::settings::containers::caps(&v),
+            net: Some(NetCell::ProviderAndPackages),
+        }
+    }
+
+    /// [D] a pack job's entry hosts reach `place.net_hosts` at submit, whatever its container's grant says; an agent's
+    /// container job (no pack) keeps its grant's hosts
+    #[test]
+    fn a_submitted_pack_jobs_hosts_are_its_entrys_and_an_agents_are_its_grants() {
+        let mut pack = crate::runners::check::PackJob::default();
+        pack.derived.hosts = vec!["crates.io:443".to_string()];
+        let place = Placement {
+            pack: Some(pack),
+            ..Placement::default()
+        };
+        assert_eq!(
+            place_net_hosts(&place, Some(&grant())),
+            vec!["crates.io:443".to_string()]
+        );
+        assert_eq!(
+            place_net_hosts(&place, None),
+            vec!["crates.io:443".to_string()]
+        );
+        let agent = Placement::default();
+        assert_eq!(
+            place_net_hosts(&agent, Some(&grant())),
+            vec!["docs.rs:443".to_string()]
+        );
     }
 }

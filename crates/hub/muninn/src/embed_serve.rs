@@ -271,7 +271,10 @@ impl CacheServe {
 impl Serve for CacheServe {
     fn fingerprints(&self) -> BoxFuture<'_, Vec<Identity>> {
         Box::pin(async move {
-            let mut out = self.caches.stored();
+            let mut out = self.caches.stored_async().await.unwrap_or_else(|e| {
+                tracing::warn!("embed serve: the cache files were not listed: {e}");
+                Vec::new()
+            });
             for e in &self.embedders {
                 if let Some(id) = Self::identity_of(e).await
                     && !out.iter().any(|o| o.fp == id.fp)
@@ -429,15 +432,50 @@ impl Running {
     }
 
     /// A new token, shown once: the old one is refused from the next request.
-    pub fn new_token(&self) -> std::io::Result<String> {
-        let (token, sha) = mint_token(&self.dir)?;
+    pub fn new_token(&self, b: &saman::Blocking) -> std::io::Result<String> {
+        let (token, sha) = mint_token(b, &self.dir)?;
         *saman::lock(&self.token_sha) = sha;
         Ok(token)
+    }
+
+    /// [`Running::new_token`] for a task: the token's file is written on a blocking thread.
+    pub async fn new_token_async(&self) -> std::io::Result<String> {
+        self.minter().new_token_async().await
+    }
+
+    /// What mints this server's tokens, owned: it outlives a borrow of the server, so a task holds none across an await.
+    pub fn minter(&self) -> Minter {
+        Minter {
+            dir: self.dir.clone(),
+            token_sha: self.token_sha.clone(),
+        }
     }
 
     /// Stops listening; requests in flight end with their connections.
     pub fn stop(self) {
         self.task.abort();
+    }
+}
+
+/// What mints the tokens of a running server ([`Running::minter`]).
+#[derive(Clone)]
+pub struct Minter {
+    dir: PathBuf,
+    token_sha: Arc<Mutex<[u8; 32]>>,
+}
+
+impl Minter {
+    /// A new token, shown once: the old one is refused from the next request. The token's file is written on a blocking
+    /// thread.
+    pub async fn new_token_async(&self) -> std::io::Result<String> {
+        let (dir, token_sha) = (self.dir.clone(), self.token_sha.clone());
+        crate::clock::blocking(move |b| {
+            let (token, sha) = mint_token(b, &dir)?;
+            *saman::lock(&token_sha) = sha;
+            Ok(token)
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
     }
 }
 
@@ -452,12 +490,12 @@ fn sha256(b: &[u8]) -> [u8; 32] {
 }
 
 /// BYTES written to DIR/NAME, 0600, replacing it whole (a new file renamed over the old).
-fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    eitri::fs::write_mode(dir.join(name), bytes, 0o600)
+fn write_private(b: &saman::Blocking, dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    eitri::fs::write_mode(b, dir.join(name), bytes, 0o600)
 }
 
 /// A new token (32 random bytes, hex), its sha256 kept in DIR.
-fn mint_token(dir: &Path) -> std::io::Result<(String, [u8; 32])> {
+fn mint_token(b: &saman::Blocking, dir: &Path) -> std::io::Result<(String, [u8; 32])> {
     use ring::rand::SecureRandom as _;
     let mut raw = [0u8; 32];
     ring::rand::SystemRandom::new()
@@ -465,12 +503,18 @@ fn mint_token(dir: &Path) -> std::io::Result<(String, [u8; 32])> {
         .map_err(|_| std::io::Error::other("no random bytes"))?;
     let token = key_hex(&raw);
     let sha = sha256(token.as_bytes());
-    write_private(dir, TOKEN_FILE, format!("{}\n", key_hex(&sha)).as_bytes())?;
+    write_private(
+        b,
+        dir,
+        TOKEN_FILE,
+        format!("{}\n", key_hex(&sha)).as_bytes(),
+    )?;
     Ok((token, sha))
 }
 
 /// The certificate and key in DIR, made once (self-signed, for the names `localhost` and the address served).
 fn certificate(
+    b: &saman::Blocking,
     dir: &Path,
     ip: IpAddr,
 ) -> Result<
@@ -482,14 +526,14 @@ fn certificate(
 > {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let (cert, key) = (dir.join("cert.der"), dir.join("key.der"));
-    if !(cert.exists() && key.exists()) {
+    if !(eitri::fs::present(b, &cert) && eitri::fs::present(b, &key)) {
         let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned(), ip.to_string()])
             .map_err(|e| format!("the certificate: {e}"))?;
-        write_private(dir, "key.der", &made.signing_key.serialize_der())
-            .and_then(|()| write_private(dir, "cert.der", made.cert.der()))
+        write_private(b, dir, "key.der", &made.signing_key.serialize_der())
+            .and_then(|()| write_private(b, dir, "cert.der", made.cert.der()))
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let read = |p: &Path| eitri::fs::read(b, p).map_err(|e| format!("{}: {e}", p.display()));
     Ok((
         CertificateDer::from(read(&cert)?),
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(read(&key)?)),
@@ -523,7 +567,7 @@ pub async fn start(
     {
         use std::os::unix::fs::DirBuilderExt as _;
         let dir = spec.dir.clone();
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -532,13 +576,16 @@ pub async fn start(
         .await?
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.dir.display())))?;
     }
-    let kept = eitri::fs::read_to_string(spec.dir.join(TOKEN_FILE))
+    let kept = eitri::fs::read_to_string_async(spec.dir.join(TOKEN_FILE))
+        .await
         .ok()
         .and_then(|t| key_of(t.trim()));
     let (token_sha, token) = match kept {
         Some(sha) => (sha, None),
         None => {
-            let (t, sha) = mint_token(&spec.dir)
+            let dir = spec.dir.clone();
+            let (t, sha) = crate::clock::blocking(move |b| mint_token(b, &dir))
+                .await?
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", spec.dir.display())))?;
             (sha, Some(t))
         }
@@ -546,8 +593,10 @@ pub async fn start(
     let (acceptor, cert_sha256) = if spec.plain {
         (None, None)
     } else {
-        let (cert, key) =
-            certificate(&spec.dir, addr.ip()).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let (dir, ip) = (spec.dir.clone(), addr.ip());
+        let (cert, key) = crate::clock::blocking(move |b| certificate(b, &dir, ip))
+            .await?
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let fp = key_hex(&sha256(cert.as_ref()));
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),

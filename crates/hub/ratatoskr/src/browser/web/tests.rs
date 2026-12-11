@@ -21,13 +21,19 @@ const WAIT: Duration = Duration::from_secs(10);
 /// A front whose work.db writer publishes on the front's bus, as the hub's does, and is open (its store registered).
 async fn front(dir: &Path) -> Front {
     let bus = straumr::Bus::new(straumr::Limits::default());
-    let coord = CoordDb::spawn_with(
-        dir.join("work.db"),
-        urdr::graph::WriterOpts {
-            bus: Some(bus.clone()),
-            ..urdr::graph::WriterOpts::default()
-        },
-    );
+    let (path, b2) = (dir.join("work.db"), bus.clone());
+    let coord = crate::clock::blocking(move |b| {
+        CoordDb::spawn_with(
+            b,
+            path,
+            urdr::graph::WriterOpts {
+                bus: Some(b2),
+                ..urdr::graph::WriterOpts::default()
+            },
+        )
+    })
+    .await
+    .unwrap();
     let f = Front::with_graph(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
@@ -35,7 +41,10 @@ async fn front(dir: &Path) -> Front {
         coord,
         None,
         bus,
+        // strict: each test ends its front (`end_now`)
+        saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder),
     );
+    f.start_owners();
     f.writer
         .write(&user(), "coord/open", |_| Ok(()))
         .await
@@ -67,7 +76,7 @@ fn worker() -> Who {
 /// Session SID's web proxy in its own dir under DIR, upstreams sent to REDIRECT when given.
 async fn web(f: &Front, dir: &Path, sid: &str, redirect: Option<SocketAddr>) -> WebProxy {
     let sdir = dir.join(sid);
-    std::fs::create_dir_all(&sdir).unwrap();
+    eitri::fs::create_dir_all_async(&sdir).await.unwrap();
     start(
         sid,
         &sdir,
@@ -241,6 +250,8 @@ fn thirty_hosts_make_one_card() {
         assert_eq!(code, 403);
         steps(&mut w, 31).await;
         assert_eq!(cards(&f, "browser.web").await.len(), 1);
+        w.end().await;
+        f.end_now().await;
     })
 }
 
@@ -263,7 +274,7 @@ fn refuse_stops_further_cards() {
         steps(&mut w, 2).await;
         assert_eq!(cards(&f, "browser.web").await.len(), 1);
         // and so for the session's next web proxy (a hub restart): the refusal is read from the store
-        drop(w);
+        w.end().await;
         let mut again = web(&f, dir.path(), "s1", None).await;
 
         connect_to(again.socket(), "93.184.215.3:443").await;
@@ -277,6 +288,9 @@ fn refuse_stops_further_cards() {
         let c = cards(&f, "browser.web").await;
         assert_eq!(c.len(), 2, "{c:?}");
         assert_eq!(c[1].2["session"], "s2");
+        again.end().await;
+        other.end().await;
+        f.end_now().await;
     })
 }
 
@@ -313,6 +327,8 @@ fn web_allow_at_launch_needs_no_card() {
         // the hard nevers stay refused with the web on
         let (_s, code) = connect_to(w.socket(), "169.254.169.254:80").await;
         assert_eq!(code, 403);
+        w.end().await;
+        f.end_now().await;
     })
 }
 
@@ -352,6 +368,8 @@ fn a_once_yes_opens_its_host_and_the_next_host_asks_again() {
         let c = cards(&f, "browser.web").await;
         assert_eq!(c.len(), 2, "{c:?}");
         assert_eq!(c[1].2["facts"]["host"], "93.184.215.2:443");
+        w.end().await;
+        f.end_now().await;
     })
 }
 
@@ -407,6 +425,8 @@ fn private_card_then_grant_reaches_the_target() {
         // its events: the target asked, the target reached, the neighbour asked
         steps(&mut w, 3).await;
         assert_eq!(cards(&f, "browser.private").await.len(), 2);
+        w.end().await;
+        f.end_now().await;
     })
 }
 
@@ -469,6 +489,8 @@ fn a_narrowed_cell_refuses_the_next_request() {
         f.config_settings(p).await.unwrap();
         read_through(&f, &mut w).await;
         assert_eq!(net_events(&f, "s1").await.len(), 2);
+        w.end().await;
+        f.end_now().await;
     })
 }
 
@@ -492,6 +514,9 @@ fn one_sessions_flood_does_not_block_another() {
         let (_s, code) = ask(two.socket(), b"GET / HTTP/1.1\r\n\r\n").await;
         assert_eq!(code, 400);
         drop(held);
+        one.end().await;
+        two.end().await;
+        f.end_now().await;
     })
 }
 
@@ -504,9 +529,15 @@ fn the_socket_is_0600_and_goes_with_the_proxy() {
         let w = web(&f, dir.path(), "s1", None).await;
         let path = w.socket().to_path_buf();
         assert_eq!(path, dir.path().join("s1").join("web.sock"));
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let mode = eitri::fs::metadata_async(&path)
+            .await
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600);
-        drop(w);
-        assert!(!path.exists());
+        w.end().await;
+        assert!(!eitri::fs::present_async(&path).await);
+        f.end_now().await;
     })
 }

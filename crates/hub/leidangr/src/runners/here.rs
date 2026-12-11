@@ -1,29 +1,35 @@
-//! This machine as a runner: sleipnir `serve` in the hub's own process, behind the same session and frames as any
+//! This machine as a runner: `sleipnir serve` as a child process of the hub, behind the same session and frames as any
 //! runner (`docs/develop/hub.md`, "Runners: the queue"). A pack job (a check stage, an artifact build, a canary) placed
 //! here runs through it: units, rows, artifacts and the end are the runner path's, with no second implementation.
 //!
 //! - The hub's bundle (`sleipnir`, `drgnx-key`, the relay) is installed under `<root>/bin/<version>/`, so `bundle` and
-//!   `job-exec` resolve as they do on a runner.
-//! - `serve` runs on its own thread and talks to the hub over a socket pair; the hub's end is the control channel of
-//!   a [`Session`]. The bulk channels stay idle: the tree is already here.
+//!   `job-exec` resolve as they do on a runner. The installed `sleipnir` is the process that runs.
+//! - `serve` is a process of its own (`sleipnir serve` with the flags of [`Config::to_args`]); its stdin and stdout are the
+//!   control channel of a [`Session`]. The hub holds no runner thread and no GPU-probe library. The bulk channels stay
+//!   idle: the tree is already here.
 //! - Its scheduler is `drgnx-hub-runner`, apart from the in-place jobs' (`runners::local`), so the two never share a
 //!   reservation file. Both admit by the light runner's rules ([`forseti::Limits::light_runner`]); the hub's live
 //!   switches reach this one as `rules` frames.
-//! - When `serve` ends, the supervisor waits [`Redial::delay`] and starts it again on a new pair; attempts keep running
-//!   in their units and come back through its `hello-ok`.
+//! - The process runs under [`saman::supervise`] as a permanent child: after an end it is started again on a new
+//!   session after the supervisor's backoff (1 s, 2 s, 4 s), and past 3 restarts in 60 s it stays down, with a WARN and
+//!   a notice. Attempts keep running in their units and come back through its `hello-ok`.
+//! - Test builds only (`test`, the `test-support` feature): a test that gives a double of the OS (`Spec::platform`) runs
+//!   `serve` on a thread of the test's process instead (the `double` module). The hub has the one path above.
 
 use super::link::Session;
 use super::queue::{LOCAL, Queue, RemoteRunner};
-use super::transport::{Channel, Channels, Redial};
+use super::transport::{Channel, Channels};
 use forseti::{Accept, Os, Profile, RunnerTrust};
-use sleipnir::serve::platform::Platform;
-use sleipnir::serve::{self, Config};
-use std::os::unix::net::UnixStream;
+use sleipnir::serve::Config;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-/// How `serve` gets its platform: the machine's own (none), or a double of the OS (tests).
-pub type Platforms = Arc<dyn Fn(&Config) -> villa::Result<Box<dyn Platform>> + Send + Sync>;
+#[cfg(any(test, feature = "test-support"))]
+mod double;
+#[cfg(any(test, feature = "test-support"))]
+pub use double::Platforms;
+#[cfg(test)]
+pub(crate) use double::link;
 
 /// The scheduler of the in-process runner's reservations.
 pub const SCHEDULER: &str = "drgnx-hub-runner";
@@ -32,21 +38,23 @@ pub const SCHEDULER: &str = "drgnx-hub-runner";
 pub struct Spec {
     /// `<state>/hub/runner`: its folder (jobs, slots, caches, the installed bundle).
     pub root: PathBuf,
-    /// The hub's built bundles (`<bundles>/<arch>/sleipnir`); none: it runs the hub's own binary (tests).
+    /// The hub's built bundles (`<bundles>/<arch>/sleipnir`); none: no process to run (only a test with a `platform`).
     pub bundles: Option<PathBuf>,
-    /// The platform `serve` runs on; none: this machine's.
+    /// A double of the OS for a test: `serve` then runs on a thread of this process on it. None: `serve` is a process
+    /// of the machine's own. Test builds only (`test`, the `test-support` feature): the hub has the one path.
+    #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<Platforms>,
 }
 
 /// The hub's bundle copied to `<root>/bin/<version>/`, each file whole before it takes its name; the installed
 /// `sleipnir`. None when the spec names no bundles.
-fn install(spec: &Spec) -> villa::Result<Option<PathBuf>> {
+fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> {
     let Some(bundles) = &spec.bundles else {
         return Ok(None);
     };
     let arch = std::env::consts::ARCH;
     let from = bundles.join(arch);
-    let sleipnir = std::fs::read(from.join("sleipnir")).map_err(|e| {
+    let sleipnir = eitri::fs::read(b2, from.join("sleipnir")).map_err(|e| {
         villa::Error::unavailable(format!(
             "no runner bundle for {arch} in {}: build it with `bin/drgnx build runner-bundle --arch {arch}` ({e})",
             bundles.display()
@@ -56,79 +64,159 @@ fn install(spec: &Spec) -> villa::Result<Option<PathBuf>> {
         .root
         .join("bin")
         .join(super::registry::bundle_version(&sleipnir));
-    std::fs::create_dir_all(&dir)
+    eitri::fs::create_dir_all(b2, &dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())).with_source(e))?;
     let px = format!("drgnx-px-{arch}-linux-musl");
     for file in ["sleipnir", "drgnx-key", px.as_str()] {
         let to = dir.join(file);
-        if to.exists() {
+        if eitri::fs::present(b2, &to) {
             continue;
         }
         let bytes = if file == "sleipnir" {
             sleipnir.clone()
         } else {
-            match std::fs::read(from.join(file)) {
+            match eitri::fs::read(b2, from.join(file)) {
                 Ok(b) => b,
                 Err(_) => continue,
             }
         };
-        put(&to, &bytes)?;
+        put(b2, &to, &bytes)?;
     }
     Ok(Some(dir.join("sleipnir")))
 }
 
 /// BYTES at TO, executable, whole or not at all.
-fn put(to: &Path, bytes: &[u8]) -> villa::Result<()> {
+fn put(b: &saman::Blocking, to: &Path, bytes: &[u8]) -> villa::Result<()> {
     let part = to.with_extension("part");
-    hlaup::write(&part, bytes)
+    hlaup::write(b, &part, bytes)
         .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())).with_source(e))?;
-    eitri::rename_file(&part, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
+    eitri::rename_file(b, &part, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
 }
 
-/// A started `serve`: the hub's channels to it, and the signal that it ended.
-pub(crate) struct Link {
-    pub channels: Channels,
-    pub ended: tokio::sync::oneshot::Receiver<i32>,
+/// The variables the runner process gets from the hub: what `systemd-run --user`, podman and the jobs' tools need to find
+/// the user's session. Nothing else of the hub's environment reaches it.
+const CHILD_ENV: &[&str] = &[
+    "PATH",
+    stig::HOME_VAR,
+    stig::SYSTEM_RUNTIME_VAR,
+    "DBUS_SESSION_BUS_ADDRESS",
+    "LANG",
+    "LC_ALL",
+    "TMPDIR",
+];
+
+/// A started `sleipnir serve` process and the channels the hub's session takes.
+struct Proc {
+    child: draugr::Child,
+    channels: Channels,
 }
 
-/// `serve` on CFG in a thread of its own, over a socket pair; the channels the hub's session takes.
-pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
-    let (hub, there) = UnixStream::pair().map_err(|e| villa::Error::io(e.to_string()))?;
-    hub.set_nonblocking(true)
-        .map_err(|e| villa::Error::io(e.to_string()))?;
-    let hub = tokio::net::UnixStream::from_std(hub).map_err(|e| villa::Error::io(e.to_string()))?;
-    let input = there
-        .try_clone()
-        .map_err(|e| villa::Error::io(e.to_string()))?;
-    let (done, ended) = tokio::sync::oneshot::channel();
-    let (cfg, platform) = (cfg.clone(), platform.clone());
-    saman::spawn_thread("local-runner", move || {
-        let rc = serve::run_on(cfg, input, there, |c| platform(c));
-        annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
-    })?;
-    let (r, w) = hub.into_split();
+/// `sleipnir serve` on CFG as a process of its own (`cfg.exe`, with the flags [`Config::to_args`] gives): its stdin and
+/// stdout are the control channel, its stderr is kept as a tail. The bulk channels stay idle: the tree is already here.
+/// The spawn itself waits for nothing, so it runs to its end at once: the runner is registered at the hub's start, before
+/// the queue's restore, with a session that already has its process.
+fn child_spec(cfg: &Config) -> villa::Result<draugr::Spec> {
+    let exe = cfg
+        .exe
+        .clone()
+        .ok_or_else(|| villa::Error::unavailable("the local runner has no installed sleipnir"))?;
+    let mut args: Vec<std::ffi::OsString> = vec!["serve".into()];
+    args.extend(cfg.to_args().into_iter().map(Into::into));
+    Ok(draugr::Spec {
+        program: exe,
+        args,
+        env: draugr::env::build(CHILD_ENV, &[], &[]),
+        cwd: Some(cfg.root.clone()),
+        stdin_null: false,
+        pass_fds: Vec::new(),
+        new_session: false,
+    })
+}
+
+/// The runner process started for CFG at the hub's start (a setup message, which cannot await).
+fn spawn_child(b: &saman::Blocking, cfg: &Config) -> villa::Result<Proc> {
+    let started = draugr::spawn_now(b, child_spec(cfg)?);
+    proc_of(started)
+}
+
+/// The runner process started again for CFG by the supervisor.
+async fn spawn_child_again(cfg: &Config) -> villa::Result<Proc> {
+    let started = draugr::spawn(child_spec(cfg)?).await;
+    proc_of(started)
+}
+
+/// The pipes of the started runner process, as the link's channels.
+fn proc_of(started: std::io::Result<draugr::Child>) -> villa::Result<Proc> {
+    let mut child =
+        started.map_err(|e| villa::Error::io(format!("sleipnir serve did not start: {e}")))?;
+    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+        return Err(villa::Error::internal("sleipnir serve has no pipes"));
+    };
     let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
-    Ok(Link {
+    Ok(Proc {
+        child,
         channels: Channels {
-            control: Channel::new(Box::new(w), Box::new(r)),
+            control: Channel::new(Box::new(stdin), Box::new(stdout)),
             bulk_in: idle(),
             bulk_out: idle(),
         },
-        ended,
     })
 }
 
 /// The in-process runner started for QUEUE: installed, linked and registered as the runner [`LOCAL`]. A supervisor
 /// starts it again when `serve` ends. Runs inside a tokio runtime.
-pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
+///
+/// A runner of this machine is a process (`sleipnir serve`, under [`saman::supervise`], permanent): the hub holds no
+/// runner thread and no GPU-probe library.
+pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     // the runner's folder exists whatever the spec says of bundles: its probe reads the disk it stands on
-    std::fs::create_dir_all(&spec.root)
+    eitri::fs::create_dir_all(b, &spec.root)
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.root.display())).with_source(e))?;
-    let exe = install(&spec)?;
-    let cfg = Config {
-        root: spec.root,
+    let exe = install(b, &spec)?;
+    let cfg = local_cfg(spec.root, queue.hub_id(), exe);
+    let weak = Arc::downgrade(queue);
+    let runner = RemoteRunner {
+        name: LOCAL.into(),
+        trust: RunnerTrust::Mine,
+        accept: Accept::All,
+        os: Os::Linux,
+        arch: std::env::consts::ARCH.into(),
+        grace_s: 600,
+        image: None,
+    };
+    // a registration made at the hub's start, before the owner takes any other message (it holds them all until the
+    // queue is restored): a setup message, which the owner runs at once
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        if let Some(platform) = spec.platform {
+            return double::start(queue, cfg, platform, runner);
+        }
+    }
+    let first = spawn_child(b, &cfg)?;
+    let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
+    queue.register_runner(runner, session);
+    let mut first = Some(first.child);
+    let child =
+        saman::supervise::Supervised::new("local-runner", saman::supervise::Policy::Permanent);
+    let beat = child.beat().clone();
+    // the queue keeps the task: its stop ends it ([`Queue::stop`]), and with it the process's pipes
+    queue.keep_runner(crate::clock::spawn("runners:local-runner", async move {
+        child
+            .run(move || run_child(weak.clone(), cfg.clone(), first.take()))
+            .await;
+        // the runner is down for good (or the queue is gone): its beat stays, saying `down`, for the hub's end
+        let _beat = beat;
+        std::future::pending::<()>().await;
+    }));
+    Ok(())
+}
+
+/// The `serve` config of this machine's runner, in ROOT, for the hub HUB_ID, from the installed EXE.
+fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
+    Config {
+        root,
         prefix: LOCAL.into(),
-        hub_id: queue.hub_id().into(),
+        hub_id: hub_id.into(),
         profile: Profile::Workstation,
         name: LOCAL.into(),
         watchdog: None,
@@ -136,75 +224,65 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
         reserve_mib: None,
         io_pct: None,
         island: None,
-        features: vec![],
+        // this machine is the user's own: its image builds from the tree may reach the network when the hub sends them,
+        // which it does only with the project's consent or this machine's grant (placement spec decision 2)
+        features: vec!["*:build-net".into()],
         exe,
         scheduler: Some(SCHEDULER.into()),
         light: true,
-    };
-    let platform: Platforms = spec
-        .platform
-        .unwrap_or_else(|| Arc::new(serve::platform::native));
-    let first = link(&cfg, &platform)?;
-    let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
-    queue.add_runner(
-        RemoteRunner {
-            name: LOCAL.into(),
-            trust: RunnerTrust::Mine,
-            accept: Accept::All,
-            os: Os::Linux,
-            arch: std::env::consts::ARCH.into(),
-            grace_s: 600,
-            image: None,
-        },
-        session,
-    );
-    let weak = Arc::downgrade(queue);
-    crate::clock::spawn(
-        "runners:local-runner",
-        supervise(weak, cfg, platform, first.ended),
-    );
-    Ok(())
+    }
 }
 
-/// Starts `serve` again after each end of it, [`Redial::delay`] later (longer after each end that came soon after the
-/// last start), for as long as the queue lives.
-async fn supervise(
+/// One run of the runner process under the supervisor: the process FIRST started at the hub's start, or a new one on
+/// a new session of the queue's runner [`LOCAL`]. Ends with the process; the queue's end is the loop's (`stop`).
+async fn run_child(
     queue: Weak<Queue>,
     cfg: Config,
-    platform: Platforms,
-    mut ended: tokio::sync::oneshot::Receiver<i32>,
-) {
-    let mut lost = 0u32;
-    let mut started = crate::clock::wall_secs();
-    loop {
-        let rc = (&mut ended).await;
-        tracing::warn!("runners: the local runner's serve ended ({rc:?})");
-        // a serve that ran for longer than the longest wait starts over on the shortest
-        if crate::clock::wall_secs() - started > Redial::delay(u32::MAX).as_secs_f64() {
-            lost = 0;
-        }
-        loop {
-            // the backoff before dialling again: a schedule by its nature, longer after each end that came soon
-            stund::Schedule::every(
-                "the local runner's serve ended: dial again",
-                Redial::delay(lost),
-            )
-            .next()
-            .await;
-            lost = lost.saturating_add(1);
-            let Some(q) = queue.upgrade() else {
-                return;
+    first: Option<draugr::Child>,
+) -> villa::Result<saman::supervise::Ended> {
+    let gone = saman::supervise::Ended {
+        normal: true,
+        stop: true,
+    };
+    let mut child = match first {
+        Some(c) => c,
+        None => {
+            let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
+                return Ok(gone);
             };
-            match link(&cfg, &platform) {
-                Ok(next) => {
-                    let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
-                    q.set_session(LOCAL, session);
-                    ended = next.ended;
-                    started = crate::clock::wall_secs();
-                    break;
-                }
-                Err(e) => tracing::warn!("runners: the local runner is not started again: {e}"),
-            }
+            let next = spawn_child_again(&cfg).await?;
+            let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
+            annall::done(q.set_session(LOCAL, session).await, "the local runner");
+            next.child
         }
+    };
+    let status = child.wait().await;
+    tracing::warn!(
+        "runners: the local runner's serve ended ({status:?}): {}",
+        child.stderr_tail()
+    );
+    if queue.upgrade().is_none_or(|q| q.is_stopped()) {
+        return Ok(gone);
+    }
+    Ok(saman::supervise::Ended {
+        normal: matches!(status, Ok(Some(s)) if s.success()),
+        stop: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] (placement spec decision 2): this machine's runner serves with `*:build-net`, so an image build the hub sends
+    // it (only with the project's consent or this machine's grant) reaches the network
+    #[test]
+    fn the_local_runner_serves_with_build_net() {
+        let cfg = local_cfg(PathBuf::from("/r"), "hub", None);
+        assert!(
+            cfg.features.iter().any(|f| f == "*:build-net"),
+            "{:?}",
+            cfg.features
+        );
     }
 }

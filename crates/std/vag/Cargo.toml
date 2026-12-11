@@ -9,12 +9,11 @@ publish = false
 
 [dependencies]
 eitri.workspace = true
+# the `&Blocking` token the `/proc` reads and the report's file calls take
+saman.workspace = true
 stund.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-saman.workspace = true
 
 [lints]
 workspace = true

@@ -33,10 +33,10 @@ pub struct Secret(pub [u8; 32]);
 
 impl Secret {
     /// 32 fresh bytes from the kernel.
-    pub fn new() -> std::io::Result<Secret> {
+    pub fn new(b2: &saman::Blocking) -> std::io::Result<Secret> {
         use std::io::Read;
         let mut b = [0u8; 32];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+        eitri::fs::open(b2, "/dev/urandom")?.read_exact(&mut b)?;
         Ok(Secret(b))
     }
 
@@ -192,10 +192,10 @@ pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool
 use std::ffi::OsString;
 
 /// `ratatoskr browser-host …` ([`host::main`]); its exit code. Not Linux: 1, as there is no browser host there.
-pub fn host_main(args: Vec<OsString>) -> i32 {
+pub fn host_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     #[cfg(target_os = "linux")]
     {
-        host::main(args)
+        host::main(b, args)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -262,10 +262,16 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<BrowserC
 }
 
 /// Run the command; the exit code.
-pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
     let data = data_dir(env);
     match cmd.sub {
         Sub::Install { version } => {
+            let log = |line: &str| {
+                if !cmd.json {
+                    annall::err_line(line);
+                }
+            };
+            // the command's own pool, driven on this thread (the log callback stays here: it is not `Sync`)
             let runtime = match saman::Executor::new(1) {
                 Ok(r) => r,
                 Err(e) => {
@@ -273,12 +279,7 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
                     return 1;
                 }
             };
-            let log = |line: &str| {
-                if !cmd.json {
-                    annall::err_line(line);
-                }
-            };
-            match runtime.block_on(install::install(&data, version.as_deref(), &log)) {
+            match runtime.drive(install::install(&data, version.as_deref(), &log)) {
                 Ok(done) if cmd.json => {
                     annall::out_line(&(json!({"ok": true, "installed": done})).to_string());
                     0
@@ -310,10 +311,10 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
             }
         }
         Sub::List => {
-            let values = Settings::load(&config_dir(env), &Kv::default()).values;
-            let found = resolve::resolve(&values, &data);
-            let downloads = resolve::installed(&data);
-            let pins = install::pins();
+            let values = Settings::load(b, &config_dir(env), &Kv::default()).values;
+            let found = resolve::resolve(b, &values, &data);
+            let downloads = resolve::installed(b, &data);
+            let pins = install::pins(b);
             let platform = install::platform_key();
             if cmd.json {
                 let pinned: Vec<_> = pins
@@ -408,27 +409,30 @@ mod tests {
 
     #[test]
     fn the_secret_is_never_shown_and_the_memory_mark_is_a_share_of_the_cap() {
-        let s = Secret([0xab; 32]);
-        assert_eq!(format!("{s:?}"), "Secret(…)");
-        assert!(!format!("{:?}", Some(&s)).contains("ab"));
-        assert_eq!(
-            s.endpoint(9222),
-            format!("ws://127.0.0.1:9222/devtools/browser/{}", "ab".repeat(32))
-        );
-        assert_ne!(Secret::new().unwrap(), Secret::new().unwrap());
-        assert_eq!(memory_bytes("4G"), Some(4 << 30));
-        assert_eq!(memory_bytes("512M"), Some(512 << 20));
-        assert_eq!(memory_bytes("1000"), Some(1000));
-        for bad in ["", "0", "4 G", "G", "4X", "-1G"] {
-            assert_eq!(memory_bytes(bad), None, "{bad}");
-        }
-        assert_eq!(high_mark(4 << 30, 75), 3 << 30);
-        assert_eq!(high_mark(u64::MAX, 100), u64::MAX);
-        assert_eq!(
-            high_events("low 0\nhigh 7\nmax 2\noom 0\noom_kill 0\n"),
-            Some(7)
-        );
-        assert_eq!(high_events("max 2\n"), None);
+        saman::entry(|b| {
+            let s = Secret([0xab; 32]);
+            assert_eq!(format!("{s:?}"), "Secret(…)");
+            assert!(!format!("{:?}", Some(&s)).contains("ab"));
+            assert_eq!(
+                s.endpoint(9222),
+                format!("ws://127.0.0.1:9222/devtools/browser/{}", "ab".repeat(32))
+            );
+            assert_ne!(Secret::new(b).unwrap(), Secret::new(b).unwrap());
+            assert_eq!(memory_bytes("4G"), Some(4 << 30));
+            assert_eq!(memory_bytes("512M"), Some(512 << 20));
+            assert_eq!(memory_bytes("1000"), Some(1000));
+            for bad in ["", "0", "4 G", "G", "4X", "-1G"] {
+                assert_eq!(memory_bytes(bad), None, "{bad}");
+            }
+            assert_eq!(high_mark(4 << 30, 75), 3 << 30);
+            assert_eq!(high_mark(u64::MAX, 100), u64::MAX);
+            assert_eq!(
+                high_events("low 0\nhigh 7\nmax 2\noom 0\noom_kill 0\n"),
+                Some(7)
+            );
+            assert_eq!(high_events("max 2\n"), None);
+        })
+        .unwrap();
     }
 
     /// The watch stops the browser each time the cgroup's `high` count rises, and ends with its cgroup.
@@ -442,16 +446,29 @@ mod tests {
             let file = dir.path().join("memory.events");
             // the whole file, as the kernel gives it: made again by a rename
             let count = Arc::new(AtomicU64::new(0));
+            // the file is written on the blocking class, never on the test's runtime thread
             let set = {
                 let (dir, count) = (dir.path().to_path_buf(), count.clone());
                 move |high: u64| {
                     count.store(high, Ordering::SeqCst);
-                    let tmp = dir.join("memory.tmp");
-                    eitri::fs::write(&tmp, format!("low 0\nhigh {high}\nmax 0\noom 0\n")).unwrap();
-                    eitri::fs::rename(&tmp, dir.join("memory.events")).unwrap();
+                    let dir = dir.clone();
+                    async move {
+                        crate::clock::blocking(move |b| {
+                            let tmp = dir.join("memory.tmp");
+                            eitri::fs::write(
+                                b,
+                                &tmp,
+                                format!("low 0\nhigh {high}\nmax 0\noom 0\n"),
+                            )
+                            .unwrap();
+                            eitri::fs::rename(b, &tmp, dir.join("memory.events")).unwrap();
+                        })
+                        .await
+                        .unwrap();
+                    }
                 }
             };
-            set(0);
+            set(0).await;
             let stops = Arc::new(AtomicUsize::new(0));
             let seen = stops.clone();
             let watch = crate::clock::spawn_untracked(module_path!(), {
@@ -475,7 +492,7 @@ mod tests {
                             if stops.load(Ordering::SeqCst) >= n {
                                 return Some(());
                             }
-                            set(count.load(Ordering::SeqCst) + 1);
+                            set(count.load(Ordering::SeqCst) + 1).await;
                             None
                         }
                     })
@@ -485,7 +502,7 @@ mod tests {
             until(1).await;
             // nothing written, nothing stopped
             let after_first = stops.load(Ordering::SeqCst);
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 skuld::window(Duration::from_millis(200), "no stop while the count stays")
             })
             .await
@@ -493,7 +510,7 @@ mod tests {
             assert_eq!(stops.load(Ordering::SeqCst), after_first);
             until(after_first + 1).await;
             // the cgroup goes: the watch ends
-            std::fs::remove_file(&file).unwrap();
+            eitri::fs::remove_file_async(&file).await.unwrap();
             stund::real::timeout(Duration::from_secs(10), watch)
                 .await
                 .expect("the watch ended")

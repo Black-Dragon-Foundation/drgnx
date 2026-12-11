@@ -18,7 +18,6 @@
 //! itself, out of scope here).  Test code is out of scope too (`tests/`, `tests.rs`, `*_tests.rs`, `#[cfg(test)]`
 //! items and the files their `mod NAME;` names).
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/hub/`.
@@ -320,32 +319,34 @@ fn problems(rel: &str, src: &str) -> Vec<String> {
     out
 }
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
-            rust_files(&p, out);
+        if eitri::fs::is_dir(b, &p) {
+            rust_files(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
     }
 }
 
-fn read_text(path: &Path) -> String {
-    eitri::read_string(path, 16 << 20).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+fn read_text(b: &saman::Blocking, path: &Path) -> String {
+    eitri::read_string(b, path, 16 << 20).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// The production files of the scanned crates, as (path under `crates/hub/`, text).
-fn sources(hub: &Path) -> Vec<(String, String)> {
+fn sources(b: &saman::Blocking, hub: &Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
     for c in CRATES {
-        rust_files(&hub.join(c).join("src"), &mut files);
+        rust_files(b, &hub.join(c).join("src"), &mut files);
     }
     files.sort();
     let mut test_files = Vec::new();
     for f in &files {
-        let (_, mods) = production(&uncomment(&read_text(f)));
+        let (_, mods) = production(&uncomment(&read_text(b, f)));
         let dir = f.parent().unwrap();
         let own = f.file_stem().unwrap().to_string_lossy().into_owned();
         let base = if own == "mod" || own == "lib" || own == "main" {
@@ -375,55 +376,58 @@ fn sources(hub: &Path) -> Vec<(String, String)> {
         .filter(|(rel, _)| {
             !(rel.ends_with("/tests.rs") || rel.ends_with("_tests.rs") || rel.contains("/tests/"))
         })
-        .map(|(rel, f)| (rel, read_text(f)))
+        .map(|(rel, f)| (rel, read_text(b, f)))
         .collect()
 }
 
 #[test]
 fn a_task_is_born_and_a_plan_made_in_one_place() {
-    let hub = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let files = sources(hub);
-    let mut found: Vec<String> = files
-        .iter()
-        .flat_map(|(rel, src)| problems(rel, src))
-        .collect();
-    // the variable sites only shrink: each listed one still exists
-    for (f, func, why) in VARIABLE {
-        let here = files
+    saman::entry(|b| {
+        let hub = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let files = sources(b, hub);
+        let mut found: Vec<String> = files
             .iter()
-            .find(|(rel, _)| rel == f)
-            .map(|(_, s)| sites(s))
-            .unwrap_or_default();
-        if !here
-            .iter()
-            .any(|s| s.func == *func && matches!(s.kind, Kind::Variable(_)))
-        {
-            found.push(format!(
-                "{f}: fn {func} is in VARIABLE ({why}) but builds no such row: drop it"
-            ));
+            .flat_map(|(rel, src)| problems(rel, src))
+            .collect();
+        // the variable sites only shrink: each listed one still exists
+        for (f, func, why) in VARIABLE {
+            let here = files
+                .iter()
+                .find(|(rel, _)| rel == f)
+                .map(|(_, s)| sites(s))
+                .unwrap_or_default();
+            if !here
+                .iter()
+                .any(|s| s.func == *func && matches!(s.kind, Kind::Variable(_)))
+            {
+                found.push(format!(
+                    "{f}: fn {func} is in VARIABLE ({why}) but builds no such row: drop it"
+                ));
+            }
         }
-    }
-    // each writer still is one
-    for (k, f, func) in WRITERS {
-        let here = files
-            .iter()
-            .find(|(rel, _)| rel == f)
-            .map(|(_, s)| sites(s))
-            .unwrap_or_default();
-        if !here
-            .iter()
-            .any(|s| s.func == *func && s.kind == Kind::Literal((*k).into()))
-        {
-            found.push(format!(
-                "{f}: fn {func} is the `{k}` writer but makes no `{k}` row"
-            ));
+        // each writer still is one
+        for (k, f, func) in WRITERS {
+            let here = files
+                .iter()
+                .find(|(rel, _)| rel == f)
+                .map(|(_, s)| sites(s))
+                .unwrap_or_default();
+            if !here
+                .iter()
+                .any(|s| s.func == *func && s.kind == Kind::Literal((*k).into()))
+            {
+                found.push(format!(
+                    "{f}: fn {func} is the `{k}` writer but makes no `{k}` row"
+                ));
+            }
         }
-    }
-    assert!(
-        found.is_empty(),
-        "task and plan rows made outside their writers:\n{}",
-        found.join("\n")
-    );
+        assert!(
+            found.is_empty(),
+            "task and plan rows made outside their writers:\n{}",
+            found.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 #[test]

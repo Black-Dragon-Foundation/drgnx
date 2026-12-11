@@ -10,15 +10,23 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+pub mod fixture;
+pub mod hold;
 pub mod proc;
+pub mod stall;
 
+pub use hold::{Hold, hold, wait_for};
+pub use stall::StallCheck;
 pub use stund::Manual as VirtualClock;
 
 /// One sandbox at a time per process: the paths and the clock are process-wide.
 static ONE: Mutex<()> = Mutex::new(());
 
-/// A test's sandbox: a temp HOME holding the test profile's directories, and a virtual clock.
+/// A test's sandbox: a temp HOME holding the test profile's directories, a virtual clock and a [`StallCheck`] (the test
+/// fails, at the sandbox's end, when a task held a thread of the runtime for [`stall::HELD`] at two looks in a row).
 pub struct Sandbox {
+    // first: it ends the check (and may fail the test) before the paths and the clock are given back
+    _stall: StallCheck,
     home: tempfile::TempDir,
     clock: VirtualClock,
     _one: MutexGuard<'static, ()>,
@@ -37,6 +45,7 @@ impl Sandbox {
         let clock = VirtualClock::default();
         stund::install(Arc::new(clock.clone()));
         Sandbox {
+            _stall: StallCheck::start(stall::HELD),
             home,
             clock,
             _one: one,

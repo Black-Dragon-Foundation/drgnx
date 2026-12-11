@@ -127,18 +127,19 @@ fn job_of(task: Option<&str>) -> Option<String> {
 }
 
 /// The branch a session's work is integrated on in STORE: its job's, else the branch the store's `HEAD` names.
-fn integration_branch(store: &Path, job: Option<&str>) -> Option<String> {
+fn integration_branch(b2: &saman::Blocking, store: &Path, job: Option<&str>) -> Option<String> {
     match job {
         Some(j) => Some(format!("job/{j}")),
-        None => git(store, &["symbolic-ref", "--short", "-q", "HEAD"])
+        None => git(b2, store, &["symbolic-ref", "--short", "-q", "HEAD"])
             .ok()
             .map(|b| b.trim().to_owned())
             .filter(|b| !b.is_empty()),
     }
 }
 
-fn is_ancestor(store: &Path, commit: &str, branch: &str) -> bool {
+fn is_ancestor(b: &saman::Blocking, store: &Path, commit: &str, branch: &str) -> bool {
     git(
+        b,
         store,
         &[
             "merge-base",
@@ -151,8 +152,9 @@ fn is_ancestor(store: &Path, commit: &str, branch: &str) -> bool {
 }
 
 /// The remote-tracking refs of STORE that contain COMMIT.
-fn remote_refs(store: &Path, commit: &str) -> Vec<String> {
+fn remote_refs(b: &saman::Blocking, store: &Path, commit: &str) -> Vec<String> {
     git(
+        b,
         store,
         &[
             "for-each-ref",
@@ -212,10 +214,10 @@ pub async fn of(front: &dyn Host, t: &Target) -> Result<RevertEffects, Error> {
             found.push((sha.clone(), store));
         }
     }
-    let (pushed, merges) = crate::clock::blocking(move || {
+    let (pushed, merges) = crate::clock::blocking(move |b| {
         let (mut pushed, mut merges) = (Vec::new(), Vec::new());
         for (sha, store) in &found {
-            let refs = remote_refs(store, sha);
+            let refs = remote_refs(b, store, sha);
             if !refs.is_empty() {
                 pushed.push(Pushed {
                     commit: sha.clone(),
@@ -224,7 +226,7 @@ pub async fn of(front: &dyn Host, t: &Target) -> Result<RevertEffects, Error> {
             }
             // a session with a job merges into the job's branch; one without works on the branch itself
             if let Some(j) = job.as_deref()
-                && is_ancestor(store, sha, &format!("job/{j}"))
+                && is_ancestor(b, store, sha, &format!("job/{j}"))
             {
                 merges.push(format!("{sha} into job/{j}"));
             }
@@ -308,12 +310,12 @@ pub async fn blocked(
         };
         found.push((sha, store, session, decision));
     }
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         found
             .into_iter()
             .filter_map(|(commit, store, session, decision)| {
-                let branch = integration_branch(&store, job.as_deref())?;
-                is_ancestor(&store, &commit, &branch).then_some(Blocked {
+                let branch = integration_branch(b, &store, job.as_deref())?;
+                is_ancestor(b, &store, &commit, &branch).then_some(Blocked {
                     decision,
                     commit,
                     session,

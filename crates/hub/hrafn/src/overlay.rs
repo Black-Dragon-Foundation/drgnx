@@ -28,33 +28,39 @@
 //! Reading, hashing and chunking run in the caller's task, as tier 1's do; only the batch writes are store jobs.
 
 use crate::door::{Blob, TreeGit};
+use crate::exact::blob_id;
 use crate::files::{Config, Probe, listed, listed_unparsed, probe, read_admitted};
 use crate::index::{Built, META_BUILT_FROM, build_fitted, known_blobs, row_of};
-use crate::rules::{Admit, RuleSet, Rules, builtin_rules};
+use crate::rules::{Admit, Allow, RuleSet, Rules, builtin_rules};
 use crate::snapshot::{Applied, Change, Content, content_ids};
 use crate::store::{CodeStore, FileRow, StoreError};
 use crate::tree::{SeedWhy, TreeId, TreeState, View};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Times a file read for a hash is hashed and read again while it keeps changing under the hash.
 const HASH_ROUNDS: usize = 3;
+
+/// Times a diff is made again because the base moved a path it found equal.
+pub const BASE_ROUNDS: usize = 8;
 
 /// A committed link's mode.
 const LINK: u32 = 0o120000;
 
 /// One tree's overlay work: its store and id, its root and git door, and the base's rules (`config` and the hub's
-/// deny-list check `allow`).
+/// deny-list check `allow`). The door and `allow` are owned: the git and file work runs on the `GIT` blocking class,
+/// which takes them with copies of the rules.
 pub struct Cx<'a> {
     pub store: &'a CodeStore,
     pub tree: TreeId,
     pub root: &'a Path,
-    pub door: &'a (dyn TreeGit + Sync),
+    pub door: Arc<dyn TreeGit + Send + Sync>,
     pub config: &'a Config,
     /// The base's `.drgnx/search.toml` ([`crate::files::read_repo`]), read for this run.
     pub repo: &'a RuleSet,
-    pub allow: &'a (dyn Fn(&str) -> bool + Sync),
+    pub allow: Arc<Allow<'static>>,
 }
 
 /// What one seed, re-diff or re-check did.
@@ -88,7 +94,16 @@ pub async fn seed(cx: &Cx<'_>) -> Result<Seed, StoreError> {
             .tree_mark(t, TreeState::Seeding(SeedWhy::Again))
             .await?;
     }
-    diff(cx, None).await
+    match diff(cx, None).await? {
+        Some(done) => Ok(done),
+        None => {
+            // the tree stays `seeding`, now with the reason: its answers say so until the next seed ends
+            cx.store
+                .tree_mark(t, TreeState::Seeding(SeedWhy::BaseMoved))
+                .await?;
+            Err(gave_up())
+        }
+    }
 }
 
 /// Re-diff T after a git event, a lost event or a restart: the seed's candidates, without leaving `live` meanwhile. A
@@ -109,13 +124,13 @@ pub async fn rediff(cx: &Cx<'_>) -> Result<Seed, StoreError> {
     if !seeded {
         return seed(cx).await;
     }
-    diff(cx, None).await
+    diff(cx, None).await?.ok_or_else(gave_up)
 }
 
 /// Re-check PATHS of T (feed and watcher hints): each is read and compared with the base. The tree's state is left as
 /// it is.
 pub async fn recheck(cx: &Cx<'_>, paths: &[String]) -> Result<Seed, StoreError> {
-    diff(cx, Some(paths)).await
+    diff(cx, Some(paths)).await?.ok_or_else(gave_up)
 }
 
 /// T's wanted row of one candidate.
@@ -134,8 +149,28 @@ enum Want {
     },
 }
 
-/// The seed or re-diff (ONLY none), or the re-check of ONLY.
-async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> {
+/// The seed or re-diff (ONLY none), or the re-check of ONLY. A base that moves a path the diff found equal, between its
+/// read and its write, makes the diff run again against the base as it is (a version-checked refusal by the one writer,
+/// [`Change::Equal`]; the writer has no bytes to put the old content back, so the diff decides again). The bound keeps a
+/// base that never rests from holding the caller: none is the answer then, and the caller says so.
+async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Option<Seed>, StoreError> {
+    for _ in 0..BASE_ROUNDS {
+        if let Some(done) = diff_once(cx, only).await? {
+            return Ok(Some(done));
+        }
+    }
+    Ok(None)
+}
+
+/// The error of a diff that gave up after [`BASE_ROUNDS`] rounds.
+fn gave_up() -> StoreError {
+    StoreError::Io(std::io::Error::other(format!(
+        "the base kept moving under the diff, {BASE_ROUNDS} rounds"
+    )))
+}
+
+/// One round of [`diff`]; none when the base moved under it.
+async fn diff_once(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Option<Seed>, StoreError> {
     let t = cx.tree.0;
     let (base, rows, built_from) = cx
         .store
@@ -148,29 +183,92 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             Ok((known_blobs(c)?, rows, urdr::meta(c, META_BUILT_FROM)?))
         })
         .await?;
-    let root_fd = eitri::open_path(cx.root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path_async(cx.root, eitri::Kind::Dir)
+        .await
         .map_err(|e| std::io::Error::other(format!("worktree root: {e}")))?;
-    let git = cx.door.as_git();
+    let seeding = only.is_none();
+    // git's answers and the reads block: they run on the GIT class, with the door, the rules and the rows owned
+    let s = Settle {
+        door: cx.door.clone(),
+        root: cx.root.to_path_buf(),
+        config: cx.config.clone(),
+        repo: cx.repo.clone(),
+        allow: cx.allow.clone(),
+        root_fd,
+        base,
+        rows,
+        only: only.map(<[String]>::to_vec),
+    };
+    let settled = saman::blocking::GIT
+        .run("hrafn-overlay-diff", move |b| settle(b, s))
+        .await??;
+    write(cx, seeding, built_from, settled).await
+}
+
+/// What `diff`'s blocking part takes, owned: T's door, root and pinned root, the base's rules and the hub's deny-list
+/// check, the base's blobs and T's current rows, and the paths to re-check (none: the seed's candidates).
+struct Settle {
+    door: Arc<dyn TreeGit + Send + Sync>,
+    root: std::path::PathBuf,
+    config: Config,
+    repo: RuleSet,
+    allow: Arc<Allow<'static>>,
+    root_fd: eitri::Pinned,
+    base: HashMap<String, String>,
+    rows: HashMap<String, Option<String>>,
+    only: Option<Vec<String>>,
+}
+
+/// What `diff`'s blocking part settled: T's HEAD and the status of its index file read before anything else of the tree
+/// (the view stamp), the counts so far, each path whose row changes with its want (sorted), whether each new row's chunks
+/// are embedded, and the base's blobs the wants were decided against.
+struct Settled {
+    head: crate::door::Head,
+    index_stat: Option<String>,
+    out: Seed,
+    want: Vec<(String, Want)>,
+    facts: HashMap<String, bool>,
+    base: HashMap<String, String>,
+}
+
+/// `diff`'s blocking part, on a blocking thread: the candidates, each one's T blob (decided from its committed entry,
+/// or read and hashed), and the wants that change a row.
+fn settle(b: &saman::Blocking, s: Settle) -> Result<Settled, StoreError> {
+    let Settle {
+        door,
+        root,
+        config,
+        repo,
+        allow,
+        root_fd,
+        base,
+        rows,
+        only,
+    } = s;
+    let git = door.as_git();
     let rules = Rules::new(
         &builtin_rules(),
-        cx.repo,
-        &cx.config.user,
-        &git.nested(cx.root)?,
+        &repo,
+        &config.user,
+        &git.nested(b, &root)?,
     );
-    let head = cx.door.head(cx.root)?;
+    // the stamp is read before anything of the tree is: a change made while the diff runs moves it, and the next query
+    // checks the tree again
+    let stamp = crate::stamp::of_root(b, &root);
+    let head = door.head(b, &root)?;
 
     // the candidates, and the committed entries of those that are stat-clean
     let mut clean: HashMap<String, (u32, String)> = HashMap::new();
     let candidates: BTreeSet<String> = match only {
         Some(paths) => paths.iter().cloned().collect(),
         None => {
-            let status = cx.door.stat_status(cx.root)?;
+            let status = door.stat_status(b, &root)?;
             let mut c: BTreeSet<String> = rows.keys().cloned().collect();
             c.extend(status.dirty.iter().cloned());
             c.extend(status.untracked.iter().cloned());
             let unclean: HashSet<&String> = status.dirty.iter().chain(&status.untracked).collect();
             let committed = match &head.id {
-                Some(h) => cx.door.ls_tree(cx.root, h)?,
+                Some(h) => door.ls_tree(b, &root, h)?,
                 None => vec![],
             };
             let mut in_head = HashSet::new();
@@ -198,8 +296,8 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
     // what the one admission lets in; what `.gitattributes` marks generated or vendored is listed unparsed
     let admit: HashMap<&String, Admit> = candidates
         .iter()
-        .filter(|_| !cx.config.off)
-        .filter_map(|p| match rules.admit(p, cx.allow) {
+        .filter(|_| !config.off)
+        .filter_map(|p| match rules.admit(b, p, &*allow) {
             Admit::Out => None,
             a => Some((p, a)),
         })
@@ -209,7 +307,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         .filter(|(_, a)| **a != Admit::Unparsed)
         .map(|(p, _)| (*p).clone())
         .collect();
-    let attr: HashSet<String> = git.generated(cx.root, &names)?.into_iter().collect();
+    let attr: HashSet<String> = git.generated(b, &root, &names)?.into_iter().collect();
     // per admitted path: whether its chunks are embedded when it is parsed (none: listed unparsed)
     let parses: HashMap<String, Option<bool>> = admit
         .iter()
@@ -246,7 +344,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             }
         }
         out.read += 1;
-        match (parse, probe(&root_fd, &p)) {
+        match (parse, probe(b, &root_fd, &p)) {
             (_, Probe::Unreadable) => want.push((p.clone(), absent(in_base))),
             (Some(embed), Probe::Text(bytes)) => {
                 embeds.insert(p.clone(), embed);
@@ -255,32 +353,66 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             _ => unparsed.push(p),
         }
     }
-    let blobs = if unparsed.is_empty() {
-        vec![]
-    } else {
-        cx.door.blobs(cx.root, &unparsed)?
-    };
-    for (p, b) in unparsed.into_iter().zip(blobs) {
-        if base.get(&p) == Some(&b.id) && !b.uncertain {
+    for (p, blob) in door_blobs(b, &*door, &root, &root_fd, unparsed)? {
+        let Some(blob) = blob else {
+            want.push((p.clone(), absent(base.get(&p))));
+            continue;
+        };
+        if base.get(&p) == Some(&blob.id) && !blob.uncertain {
             want.push((p, Want::None));
         } else {
-            let size = eitri::stat_beneath(root_fd.fd.as_fd(), Path::new(&p)).map_or(0, |m| m.size);
-            want.push((p, Want::Unparsed { blob: b.id, size }));
+            let size =
+                eitri::stat_beneath(b, root_fd.fd.as_fd(), Path::new(&p)).map_or(0, |m| m.size);
+            want.push((
+                p,
+                Want::Unparsed {
+                    blob: blob.id,
+                    size,
+                },
+            ));
         }
     }
-    // the door hashes the file as it is when it runs: a hash is kept only when the file still holds the bytes read, so
-    // a row never names a blob over chunks of other bytes; a file that keeps moving is left to the hint its write sends
+    // a file git does not convert has the blob of the bytes read, hashed here: it names exactly the bytes chunked, and no
+    // later change or removal of the file can fail it
+    let texts: Vec<String> = to_hash.iter().map(|h| h.0.clone()).collect();
+    let converting: HashSet<String> = if texts.is_empty() {
+        HashSet::new()
+    } else {
+        door.filtered(b, &root, &texts)?.into_iter().collect()
+    };
     let mut hashed: Vec<(String, Vec<u8>, Blob)> = Vec::new();
+    let (converted, plain): (Vec<_>, Vec<_>) = to_hash
+        .into_iter()
+        .partition(|(p, _)| converting.contains(p));
+    for (p, bytes) in plain {
+        let id = blob_id(&bytes);
+        hashed.push((
+            p,
+            bytes,
+            Blob {
+                id,
+                uncertain: false,
+            },
+        ));
+    }
+    // a converted file is hashed by the door as it is when it runs: a hash is kept only when the file still holds the
+    // bytes read, so a row never names a blob over chunks of other bytes; a file that keeps moving is left to the hint
+    // its write sends
+    let mut to_hash = converted;
     for _ in 0..HASH_ROUNDS {
         if to_hash.is_empty() {
             break;
         }
         let paths: Vec<String> = to_hash.iter().map(|h| h.0.clone()).collect();
-        let blobs = cx.door.blobs(cx.root, &paths)?;
+        let blobs = door_blobs(b, &*door, &root, &root_fd, paths)?;
         let mut again = Vec::new();
-        for ((p, bytes), b) in to_hash.into_iter().zip(blobs) {
-            match read_admitted(&root_fd, &p) {
-                Some(now) if now == bytes => hashed.push((p, bytes, b)),
+        for ((p, bytes), (_, blob)) in to_hash.into_iter().zip(blobs) {
+            let Some(blob) = blob else {
+                want.push((p.clone(), absent(base.get(&p))));
+                continue;
+            };
+            match read_admitted(b, &root_fd, &p) {
+                Some(now) if now == bytes => hashed.push((p, bytes, blob)),
                 Some(now) => again.push((p, now)),
                 None => want.push((p.clone(), absent(base.get(&p)))),
             }
@@ -288,12 +420,18 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         to_hash = again;
     }
     let mut facts: HashMap<String, bool> = HashMap::new();
-    for (p, bytes, b) in hashed {
-        if base.get(&p) == Some(&b.id) && !b.uncertain {
+    for (p, bytes, blob) in hashed {
+        if base.get(&p) == Some(&blob.id) && !blob.uncertain {
             want.push((p, Want::None));
         } else {
             facts.insert(p.clone(), embeds[&p]);
-            want.push((p, Want::Row { blob: b.id, bytes }));
+            want.push((
+                p,
+                Want::Row {
+                    blob: blob.id,
+                    bytes,
+                },
+            ));
         }
     }
     // only what changes is written
@@ -307,8 +445,34 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             }
         }
     });
-    want.sort_by(|a, b| a.0.cmp(&b.0));
+    want.sort_by(|x, y| x.0.cmp(&y.0));
+    Ok(Settled {
+        head,
+        index_stat: stamp.index,
+        out,
+        want,
+        facts,
+        base,
+    })
+}
 
+/// `diff`'s writes: the settled WANT as one batch of the one writer, with the tree's seed mark when SEEDING (HEAD, the
+/// view stamp's INDEX_STAT and the base's BUILT_FROM), its content chunked for the pairs not stored yet. A row dropped as
+/// equal to the base is dropped only while the base still holds the blob of BASE; none is the answer when it moved.
+async fn write(
+    cx: &Cx<'_>,
+    seeding: bool,
+    built_from: Option<String>,
+    settled: Settled,
+) -> Result<Option<Seed>, StoreError> {
+    let Settled {
+        head,
+        index_stat,
+        mut out,
+        want,
+        facts,
+        base,
+    } = settled;
     // the whole diff is one batch of the one writer, published at once with the tree's `live` (a seed or re-diff)
     let keys: Vec<(String, String)> = want
         .iter()
@@ -342,7 +506,8 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         writes.push(match w {
             Want::None => {
                 out.dropped += 1;
-                Write::Drop(p)
+                let blob = base.get(&p).cloned();
+                Write::Drop(p, blob)
             }
             Want::Tombstone => {
                 out.rows += 1;
@@ -360,16 +525,17 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                     Write::Row(row_of(&l), Some(bytes))
                 } else {
                     out.chunked += 1;
-                    Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await)
+                    Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await?)
                 }
             }
         });
     }
-    let seeded = only.is_none().then(|| Change::TreeSeeded {
+    let seeded = seeding.then(|| Change::TreeSeeded {
         tree: cx.tree,
         head: head.id.clone(),
         branch: head.symref.clone(),
         seeded_from: built_from,
+        index_stat,
     });
     // a stored pair swept since it was looked up refuses the batch: it is chunked from the bytes kept for it, and the
     // batch is applied again (each round chunks more, so this ends)
@@ -377,9 +543,10 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         let mut changes: Vec<Change> = writes
             .iter()
             .map(|w| match w {
-                Write::Drop(p) => Change::Remove {
-                    view,
+                Write::Drop(p, blob) => Change::Equal {
+                    tree: cx.tree,
                     path: p.clone(),
+                    blob: blob.clone(),
                 },
                 Write::Built(b) => Change::Put {
                     view,
@@ -408,6 +575,13 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             Applied::NeedsContent(missed) => missed,
         };
         let missed: HashSet<String> = missed.into_iter().collect();
+        // the base moved a path this diff found equal: what the diff decided is old, so it is made again
+        if writes
+            .iter()
+            .any(|w| matches!(w, Write::Drop(p, _) if missed.contains(p)))
+        {
+            return Ok(None);
+        }
         for w in &mut writes {
             if let Write::Row(row, bytes) = w
                 && missed.contains(&row.path)
@@ -420,7 +594,38 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
                     &bytes,
                     !row.generated,
                 );
-                *w = Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await);
+                *w = Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await?);
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The door's blob of each of PATHS, in order. A path that is gone when the door asks (an editor's temporary name
+/// renamed after the read) has none: it is a gone path, not a failed batch. A batch the door refuses is asked again one
+/// path at a time; a failure of a path that still exists is the door's.
+fn door_blobs(
+    b: &saman::Blocking,
+    door: &dyn TreeGit,
+    root: &Path,
+    root_fd: &eitri::Pinned,
+    paths: Vec<String>,
+) -> Result<Vec<(String, Option<Blob>)>, StoreError> {
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    if let Ok(blobs) = door.blobs(b, root, &paths) {
+        return Ok(paths.into_iter().zip(blobs.into_iter().map(Some)).collect());
+    }
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        match door.blobs(b, root, std::slice::from_ref(&p)) {
+            Ok(mut b) => out.push((p, b.pop())),
+            Err(e) => {
+                if eitri::stat_beneath(b, root_fd.fd.as_fd(), Path::new(&p)).is_ok() {
+                    return Err(e.into());
+                }
+                out.push((p, None));
             }
         }
     }
@@ -429,7 +634,8 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
 
 /// One write of a diff.
 enum Write {
-    Drop(String),
+    /// The row goes: the tree equals the base there, which held the blob (none: no row) when the diff read it.
+    Drop(String, Option<String>),
     /// A row whose content is stored (or a tombstone, with no bytes); the bytes, in case it was swept meanwhile.
     Row(FileRow, Option<Vec<u8>>),
     Built(Built),

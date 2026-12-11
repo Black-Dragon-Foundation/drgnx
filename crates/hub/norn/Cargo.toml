@@ -26,6 +26,8 @@ villa.workspace = true
 brokkr = { path = "../brokkr", version = "0.1.0" }
 # the orchestration records (evidence, the rule pack, batches, followups): their shapes
 vordr = { path = "../vordr", version = "0.1.0" }
+# the kinds of work and the model tiers a plan names (`**Kind:**`, `**Tier:**`)
+saga = { path = "../saga", version = "0.1.0" }
 regex.workspace = true
 serde_path_to_error.workspace = true
 serde.workspace = true
@@ -34,6 +36,7 @@ schemars.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 sha1.workspace = true
+inventory.workspace = true  # work.db's `Schema` in urdr's registry
 
 [dev-dependencies]
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)

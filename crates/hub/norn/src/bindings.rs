@@ -19,6 +19,10 @@ use crate::matrix::Role;
 /// The refusal of a binding write by any class but the user's.
 pub const BINDINGS_ARE_THE_USERS: &str = "bindings are the user's";
 
+/// The kind of a binding for every outside agent of its project, whatever kind its bridge says (`--kind any`).  No
+/// bridge has this kind ([`crate::tools::Identity::outside`] refuses it).
+pub const ANY_KIND: &str = "any";
+
 /// One live binding.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Binding {
@@ -186,13 +190,12 @@ pub fn list(conn: &Connection) -> Result<Vec<Binding>, urdr::SqliteError> {
     Ok(out)
 }
 
-/// The role outside agents of KIND in ROOT act as: the live binding's, counted only when the user's txs alone wrote
-/// it; `None` when there is none.
-pub fn role_for(
+/// The binding of exactly KIND in ROOT, when it is a live one the user alone wrote.
+fn counted(
     conn: &Connection,
     kind: &str,
     root: &Path,
-) -> Result<Option<Role>, urdr::SqliteError> {
+) -> Result<Option<Binding>, urdr::SqliteError> {
     let Some(e) = entity::by_id(conn, &binding_id(kind, root))? else {
         return Ok(None);
     };
@@ -202,7 +205,48 @@ pub fn role_for(
     if b.kind != kind || b.root != root || !by_the_user(conn, &e)? {
         return Ok(None);
     }
-    Ok(Some(b.role))
+    Ok(Some(b))
+}
+
+/// The binding outside agents of KIND in ROOT act under: the live binding of KIND, else the live [`ANY_KIND`] binding
+/// of ROOT (a binding for one kind wins over the `any` binding of the same project); counted only when the user's txs
+/// alone wrote it.  `None` when there is none.
+pub fn binding_for(
+    conn: &Connection,
+    kind: &str,
+    root: &Path,
+) -> Result<Option<Binding>, urdr::SqliteError> {
+    if let Some(b) = counted(conn, kind, root)? {
+        return Ok(Some(b));
+    }
+    if kind == ANY_KIND {
+        return Ok(None);
+    }
+    counted(conn, ANY_KIND, root)
+}
+
+/// The role outside agents of KIND in ROOT act as ([`binding_for`]'s); `None` when there is no binding.
+pub fn role_for(
+    conn: &Connection,
+    kind: &str,
+    root: &Path,
+) -> Result<Option<Role>, urdr::SqliteError> {
+    Ok(binding_for(conn, kind, root)?.map(|b| b.role))
+}
+
+/// The role outside agents of KIND working in HOME act as: the binding of HOME or of the nearest folder above it that
+/// has one ([`role_for`] of each, nearest first); `None` when none has one.
+pub fn role_at(
+    conn: &Connection,
+    kind: &str,
+    home: &Path,
+) -> Result<Option<Role>, urdr::SqliteError> {
+    for dir in home.ancestors() {
+        if let Some(r) = role_for(conn, kind, dir)? {
+            return Ok(Some(r));
+        }
+    }
+    Ok(None)
 }
 
 /// Put the class rule of `binding` into GUARD: only the user writes it.

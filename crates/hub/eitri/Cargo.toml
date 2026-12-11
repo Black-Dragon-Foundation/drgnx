@@ -15,13 +15,16 @@ test-support = []
 rustix.workspace = true
 villa.workspace = true
 tracing.workspace = true
+# the `&Blocking` token every blocking call takes, and the `FS` class the async forms run on
+saman.workspace = true
 
 [dev-dependencies]
 libc.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
-saman.workspace = true
 stund.workspace = true
+# the token's call rule: a crate-root call without the token does not compile (tests/ui.rs)
+trybuild.workspace = true
 
 [lints]
 workspace = true

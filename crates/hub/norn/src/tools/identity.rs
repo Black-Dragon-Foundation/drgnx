@@ -49,10 +49,6 @@ pub fn start_hash(start: f64) -> String {
 /// for its kind in its folder.
 pub(crate) fn outside_refusal(tool: &str, who: &Identity) -> String {
     match tool {
-        "claim_task" | "update_task" | "complete_task" => format!(
-            "{tool} is for drgnx's own job agents: the user starts jobs; report your work with report_edit and \
-             report_test"
-        ),
         "report_submit" => {
             "report_submit ends a drgnx job's task: report your work with report_edit and report_test".into()
         }
@@ -85,7 +81,7 @@ impl Identity {
         start: Option<f64>,
         home: Option<PathBuf>,
     ) -> villa::Result<Identity> {
-        if !valid_kind(kind) {
+        if !valid_kind(kind) || kind == crate::bindings::ANY_KIND {
             return Err(villa::Error::invalid(format!(
                 "An agent kind is a short lower-case name (claude, codex, zed…), not {kind:?}"
             )));
@@ -299,11 +295,11 @@ mod tests {
     }
 
     #[test]
-    fn only_outside_agents_are_refused_the_job_tools() {
+    fn only_unbound_outside_agents_are_refused_the_task_tools() {
         let out = Identity::outside("zed", 9, Some(1.0), None).unwrap();
         assert_eq!(
             out.not_outside("claim_task").unwrap_err(),
-            "claim_task is for drgnx's own job agents: the user starts jobs; report your work with report_edit and report_test"
+            "claim_task needs the user's binding for zed agents in this folder (ratatoskr outside bind --kind zed --root DIR --role worker); until then report with report_edit and note_add"
         );
         assert_eq!(session("s-1").not_outside("claim_task"), Ok(()));
         assert_eq!(Identity::None.not_outside("claim_task"), Ok(()));
@@ -314,20 +310,15 @@ mod tests {
     #[test]
     fn each_refusal_names_the_tool_why_and_what_instead() {
         let out = Identity::outside("claude", 9, Some(1.0), Some(PathBuf::from("/w/org"))).unwrap();
-        let jobs = |t: &str| {
-            format!(
-                "{t} is for drgnx's own job agents: the user starts jobs; report your work with report_edit and report_test"
-            )
-        };
         let bind = |t: &str| {
             format!(
                 "{t} needs the user's binding for claude agents in this folder (ratatoskr outside bind --kind claude --root /w/org --role worker); until then report with report_edit and note_add"
             )
         };
         let table: [(&str, String); 10] = [
-            ("claim_task", jobs("claim_task")),
-            ("update_task", jobs("update_task")),
-            ("complete_task", jobs("complete_task")),
+            ("claim_task", bind("claim_task")),
+            ("update_task", bind("update_task")),
+            ("complete_task", bind("complete_task")),
             (
                 "report_submit",
                 "report_submit ends a drgnx job's task: report your work with report_edit and report_test".into(),

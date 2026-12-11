@@ -4,6 +4,7 @@
 //! `domr connect-as --socket PATH` (the connection of another uid, relayed over stdio).
 
 mod container_escape;
+mod evidence;
 mod exec;
 mod http;
 mod hub;
@@ -26,7 +27,8 @@ const USAGE: &str = "usage: domr --hub-bin PATH --scenarios DIR [--only GLOB] [-
 struct Args {
     hub_bin: PathBuf,
     scenarios: PathBuf,
-    only: Option<String>,
+    /// Every `--only GLOB` (or `--only=GLOB`): a row runs when any of them matches its name.
+    only: Vec<String>,
     only_tag: Option<String>,
     require_all: bool,
     perf: Option<PathBuf>,
@@ -45,9 +47,9 @@ fn parse_shard(v: &str) -> Result<(usize, usize), String> {
     Ok((k, n))
 }
 
-fn parse_args(argv: &[String]) -> Result<Args, String> {
-    let (mut hub_bin, mut scenarios, mut only, mut only_tag, mut perf) =
-        (None, None, None, None, None);
+fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
+    let (mut hub_bin, mut scenarios, mut only_tag, mut perf) = (None, None, None, None);
+    let mut only: Vec<String> = Vec::new();
     let mut require_all = false;
     let mut shard = None;
     let mut it = argv.iter();
@@ -60,16 +62,19 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         match a.as_str() {
             "--hub-bin" => hub_bin = Some(PathBuf::from(value("--hub-bin")?)),
             "--scenarios" => scenarios = Some(PathBuf::from(value("--scenarios")?)),
-            "--only" => only = Some(value("--only")?),
+            "--only" => only.push(value("--only")?),
             "--only-tag" => only_tag = Some(value("--only-tag")?),
             "--perf" => perf = Some(PathBuf::from(value("--perf")?)),
             "--require-all" => require_all = true,
             "--shard" => shard = Some(parse_shard(&value("--shard")?)?),
-            other => return Err(format!("unknown argument {other}")),
+            other => match other.strip_prefix("--only=") {
+                Some(glob) => only.push(glob.to_owned()),
+                None => return Err(format!("unknown argument {other}")),
+            },
         }
     }
     // hubs run with their root as the working directory: paths must not be relative to this one
-    let absolute = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let absolute = |p: PathBuf| eitri::fs::canonicalize(b, &p).unwrap_or(p);
     Ok(Args {
         hub_bin: absolute(hub_bin.ok_or("--hub-bin is required")?),
         scenarios: scenarios.ok_or("--scenarios is required")?,
@@ -82,10 +87,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 }
 
 /// Does the binary say `"test_hooks": true` in `version --json`?
-fn test_hooks(bin: &std::path::Path) -> bool {
+fn test_hooks(b: &saman::Blocking, bin: &std::path::Path) -> bool {
     Command::new(bin)
         .args(["version", "--json"])
-        .output()
+        .output(b)
         .ok()
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
         .is_some_and(|v| v["test_hooks"] == true)
@@ -93,13 +98,13 @@ fn test_hooks(bin: &std::path::Path) -> bool {
 
 /// Why a `real-sandbox` row cannot run against `bin`: a test-hooks hub starts its sessions unsandboxed, and a hub
 /// whose `sandbox check --json` does not say `ok` has no sandbox here.  `None`: it can.
-fn no_real_sandbox(bin: &std::path::Path) -> Option<String> {
-    if test_hooks(bin) {
+fn no_real_sandbox(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
+    if test_hooks(b, bin) {
         return Some("the hub binary has test-hooks: its sessions start unsandboxed".into());
     }
     let out = Command::new(bin)
         .args(["sandbox", "check", "--json"])
-        .output();
+        .output(b);
     let check = out
         .ok()
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
@@ -114,21 +119,25 @@ fn no_real_sandbox(bin: &std::path::Path) -> Option<String> {
 }
 
 /// The JSON `bin ARGS` prints, run in a fresh root (nothing of `~` is read).
-fn hub_json(bin: &std::path::Path, args: &[&str]) -> Option<serde_json::Value> {
-    let root = hub::Root::new().ok()?;
+fn hub_json(
+    b: &saman::Blocking,
+    bin: &std::path::Path,
+    args: &[&str],
+) -> Option<serde_json::Value> {
+    let root = hub::Root::new(b).ok()?;
     let out = Command::new(bin)
         .args(args)
         .env_clear()
-        .envs(root.base_env(vec![]))
-        .output()
+        .envs(root.base_env(b, vec![]))
+        .output(b)
         .ok()?;
     serde_json::from_slice(&out.stdout).ok()
 }
 
 /// Why the hub `bin` gives sessions no browser here, for a `chromium` row: its kernel's Landlock ABI (from its
 /// `sandbox check`) is below the browser's 9, or it resolves no Chromium (`browser list`).  `None`: it does.
-fn no_browser(bin: &std::path::Path) -> Option<String> {
-    let abi = hub_json(bin, &["sandbox", "check", "--json"])
+fn no_browser(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
+    let abi = hub_json(b, bin, &["sandbox", "check", "--json"])
         .and_then(|c| c["landlock_abi"].as_u64())
         .unwrap_or(0);
     if abi < 9 {
@@ -136,7 +145,7 @@ fn no_browser(bin: &std::path::Path) -> Option<String> {
             "Landlock ABI {abi} is below 9: the hub gives sessions no browser here"
         ));
     }
-    match hub_json(bin, &["browser", "list", "--json"]) {
+    match hub_json(b, bin, &["browser", "list", "--json"]) {
         Some(l) if !l["browser"].is_null() => None,
         Some(l) => Some(format!(
             "no Chromium for sessions here: {}",
@@ -148,11 +157,11 @@ fn no_browser(bin: &std::path::Path) -> Option<String> {
 
 /// Why `ratatoskr-mock cdp-drive` cannot run Playwright MCP here: no `node` on the PATH, or no Playwright MCP in
 /// `/opt/pw-mcp` (the browser test image's).  `None`: it can.
-fn no_playwright() -> Option<String> {
+fn no_playwright(b: &saman::Blocking) -> Option<String> {
     let node = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("node").is_file()));
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("node"))));
     let cli = std::path::Path::new("/opt/pw-mcp/node_modules/@playwright/mcp/cli.js");
-    match (node, cli.is_file()) {
+    match (node, eitri::fs::is_file(b, cli)) {
         (false, _) => Some("needs node on the PATH (the browser test image)".into()),
         (_, false) => Some(format!(
             "needs Playwright MCP at {} (the browser test image)",
@@ -162,16 +171,16 @@ fn no_playwright() -> Option<String> {
     }
 }
 
-fn connect_as(argv: &[String]) -> Result<(), String> {
+fn connect_as(b2: &saman::Blocking, argv: &[String]) -> Result<(), String> {
     let path = match argv {
         [flag, p] if flag == "--socket" => p,
         _ => return Err("connect-as --socket PATH".into()),
     };
-    let sock = std::os::unix::net::UnixStream::connect(path)
+    let sock = eitri::socket::connect_unix(b2, path)
         .map_err(|e| format!("cannot connect to {path}: {e}"))?;
     let mut to_hub = sock.try_clone().map_err(|e| e.to_string())?;
     // detached: it ends with stdin
-    saman::spawn_thread("domr-relay", move || {
+    saman::spawn_thread("domr-relay", move |_b| {
         let mut buf = [0u8; 8192];
         let mut stdin = std::io::stdin();
         while let Ok(n) = stdin.read(&mut buf) {
@@ -197,10 +206,40 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// A row runs when no `--only` was given, or any of the globs matches its name.
+fn selected_by(only: &[String], name: &str) -> bool {
+    only.is_empty() || only.iter().any(|g| scenario::glob(g, name))
+}
+
+/// A run whose filters (`--only`, `--only-tag`) select no row proves nothing, and a gate that reads its exit code must
+/// not take it for a pass: the reason to refuse it, or None when a row was selected or no filter was given.
+fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> Option<String> {
+    if selected > 0 || (only.is_empty() && only_tag.is_none()) {
+        return None;
+    }
+    let mut filters: Vec<String> = only.iter().map(|g| format!("--only {g}")).collect();
+    filters.extend(only_tag.map(|t| format!("--only-tag {t}")));
+    Some(format!(
+        "{} selects no row: a run of 0 rows proves nothing (check the group's name under the scenarios folder)",
+        filters.join(" ")
+    ))
+}
+
 fn main() -> ExitCode {
+    match saman::entry(run) {
+        Ok(code) => code,
+        Err(e) => {
+            err_line(&format!("domr: {e}"));
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The run, on the main thread's token.
+fn run(b: &saman::Blocking) -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "connect-as") {
-        return match connect_as(&argv[1..]) {
+        return match connect_as(b, &argv[1..]) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 err_line(&format!("connect-as: {e}"));
@@ -213,7 +252,7 @@ fn main() -> ExitCode {
     // parent is PID 1 and `mcp/an-outside-bridge-is-ext-and-unverified` is refused there only. Then it runs as its own
     // child, whose parent is this one, as under a desktop's or CI's shell.
     if std::os::unix::process::parent_id() == 1 {
-        let status = std::env::current_exe().and_then(|me| Command::new(me).args(&argv).status());
+        let status = std::env::current_exe().and_then(|me| Command::new(me).args(&argv).status(b));
         return match status {
             Ok(s) => ExitCode::from(s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1))),
             Err(e) => {
@@ -222,14 +261,14 @@ fn main() -> ExitCode {
             }
         };
     }
-    let args = match parse_args(&argv) {
+    let args = match parse_args(b, &argv) {
         Ok(a) => a,
         Err(e) => {
             err_line(&format!("domr: {e}\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
-    let scenarios = match scenario::load_dir(&args.scenarios) {
+    let scenarios = match scenario::load_dir(b, &args.scenarios) {
         Ok(s) => s,
         Err(e) => {
             err_line(&format!("domr: {e}"));
@@ -243,11 +282,7 @@ fn main() -> ExitCode {
     let selected_need = |tag: &str| {
         scenarios
             .iter()
-            .filter(|s| {
-                args.only
-                    .as_deref()
-                    .is_none_or(|g| scenario::glob(g, &s.name))
-            })
+            .filter(|s| selected_by(&args.only, &s.name))
             .any(|s| s.requires.iter().any(|t| t == tag))
     };
     let on = |name: &str| std::env::var(name).as_deref() == Ok("1");
@@ -255,41 +290,42 @@ fn main() -> ExitCode {
         sudo: scenarios
             .iter()
             .any(|s| s.requires.iter().any(|t| t == "sudo"))
-            && scenario::sudo_available(),
+            && scenario::sudo_available(b),
         linux: cfg!(target_os = "linux"),
         macos: cfg!(target_os = "macos"),
-        test_hooks: hooks_needed && test_hooks(&args.hub_bin),
+        test_hooks: hooks_needed && test_hooks(b, &args.hub_bin),
         perf: args.perf.is_some(),
-        podman: scenario::podman_available(),
+        podman: scenario::podman_available(b),
         no_rootless: selected_need("rootless")
-            .then(scenario::no_rootless)
+            .then(|| scenario::no_rootless(b))
             .flatten(),
-        user_t: scenario::selinux_user_t(),
-        ptrace_stays: scenario::ptrace_effective() && !scenario::setpriv_available(),
+        user_t: scenario::selinux_user_t(b),
+        ptrace_stays: scenario::ptrace_effective(b) && !scenario::setpriv_available(b),
         no_real_sandbox: selected_need("real-sandbox")
-            .then(|| no_real_sandbox(&args.hub_bin))
+            .then(|| no_real_sandbox(b, &args.hub_bin))
             .flatten(),
         no_browser: selected_need("chromium")
-            .then(|| no_browser(&args.hub_bin))
+            .then(|| no_browser(b, &args.hub_bin))
             .flatten(),
         no_playwright: selected_need("playwright-mcp")
-            .then(no_playwright)
+            .then(|| no_playwright(b))
             .flatten(),
         browsers_required: on("DRGNX_TEST_REAL_BROWSER"),
         internet: on("DRGNX_TEST_INTERNET"),
     };
     let cfg = exec::Config {
         hub_bin: args.hub_bin.clone(),
-        scenarios: std::fs::canonicalize(&args.scenarios)
+        scenarios: eitri::fs::canonicalize(b, &args.scenarios)
             .unwrap_or_else(|_| args.scenarios.clone()),
+        evidence: std::env::var_os("DRGNX_CONFORMANCE_EVIDENCE").map_or_else(
+            || PathBuf::from("target/conformance-evidence"),
+            PathBuf::from,
+        ),
     };
     let mut report = Report::default();
     let mut selected = 0usize;
     for s in &scenarios {
-        if args
-            .only
-            .as_deref()
-            .is_some_and(|g| !scenario::glob(g, &s.name))
+        if !selected_by(&args.only, &s.name)
             || args
                 .only_tag
                 .as_deref()
@@ -306,7 +342,7 @@ fn main() -> ExitCode {
         let outcome = match scenario::gate(s, &host) {
             Gate::Skip { reason, excused } => Outcome::Skip { reason, excused },
             Gate::Run => {
-                let ran = exec::run_scenario(&cfg, s, &mut report.perf);
+                let ran = exec::run_scenario(b, &cfg, s, &mut report.perf);
                 report::judge(ran, s.pending.as_deref())
             }
         };
@@ -314,8 +350,12 @@ fn main() -> ExitCode {
         // out_line flushes each line already
     }
     out_line(&report.summary());
+    if let Some(why) = empty_selection(&args.only, args.only_tag.as_deref(), selected) {
+        err_line(&format!("domr: {why}"));
+        return ExitCode::from(2);
+    }
     if let Some(path) = &args.perf
-        && let Err(e) = report.write_perf(path)
+        && let Err(e) = report.write_perf(b, path)
     {
         err_line(&format!("domr: {e}"));
         return ExitCode::from(2);
@@ -326,6 +366,51 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn words(a: &[&str]) -> Vec<String> {
+        a.iter().map(ToString::to_string).collect()
+    }
+
+    /// [D] the stage's selector gives one `--only=GLOB` item a unit (`args:--only={name}/*`), and a run of several units
+    /// gives several: all of them select, in either spelling.
+    #[test]
+    fn only_takes_the_equals_form_and_may_repeat() {
+        saman::entry(|b| {
+            let a = parse_args(
+                b,
+                &words(&[
+                    "--hub-bin",
+                    "/bin/true",
+                    "--scenarios",
+                    "/tmp",
+                    "--only=records/*",
+                    "--only",
+                    "hooks/*",
+                ]),
+            )
+            .unwrap_or_else(|e| panic!("refused: {e}"));
+            assert_eq!(a.only, ["records/*", "hooks/*"]);
+            assert!(selected_by(&a.only, "hooks/x"));
+            assert!(selected_by(&a.only, "records/y"));
+            assert!(!selected_by(&a.only, "mcp/z"));
+            assert!(selected_by(&[], "mcp/z"));
+        })
+        .unwrap();
+    }
+
+    /// A filter that selects no row is refused with the filter named (a gate's `conformance=GROUP/*` with a wrong
+    /// group ran 0 cases and passed, 2026-12-08); a filter that selects a row, or no filter, is not.
+    #[test]
+    fn a_filter_that_selects_no_row_is_refused() {
+        let why = empty_selection(&words(&["runners-artifacts/*"]), None, 0)
+            .unwrap_or_else(|| panic!("an --only that selects no row is refused"));
+        assert!(why.contains("runners-artifacts/*"), "{why}");
+        let why = empty_selection(&[], Some("sudo"), 0)
+            .unwrap_or_else(|| panic!("an --only-tag that selects no row is refused"));
+        assert!(why.contains("sudo"), "{why}");
+        assert_eq!(empty_selection(&words(&["mcp/*"]), None, 3), None);
+        assert_eq!(empty_selection(&[], None, 0), None);
+    }
 
     #[test]
     fn a_shard_is_k_of_n() {

@@ -737,31 +737,34 @@ fn settings_are_parsed_and_refused_by_name() {
 
 #[test]
 fn the_pin_holds_until_the_devices_the_driver_or_the_engine_change() {
-    let d = vec![dev("ROCm0", "AMD Radeon RX 7900 XTX", 24560)];
-    let k = pin_key(&d, None, "b12200");
-    assert_eq!(k, pin_key(&d, None, "b12200"));
-    assert_ne!(k, pin_key(&d, Some(580), "b12200"), "a driver");
-    assert_ne!(k, pin_key(&d, None, "b12300"), "an engine release");
-    assert_ne!(
-        k,
-        pin_key(
-            &[dev("ROCm0", "AMD Radeon RX 7900 XTX", 20000)],
-            None,
-            "b12200"
-        ),
-        "a device"
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("pin.json");
-    let mut pin = Pin::load(&path, &k);
-    assert!(pin.rates.is_empty());
-    pin.rates.insert("ROCm0".into(), 56.0);
-    pin.save(&path).unwrap();
-    assert_eq!(Pin::load(&path, &k).rates["ROCm0"], 56.0);
-    assert!(
-        Pin::load(&path, "another key").rates.is_empty(),
-        "a changed list measures again"
-    );
+    saman::entry(|b| {
+        let d = vec![dev("ROCm0", "AMD Radeon RX 7900 XTX", 24560)];
+        let k = pin_key(&d, None, "b12200");
+        assert_eq!(k, pin_key(&d, None, "b12200"));
+        assert_ne!(k, pin_key(&d, Some(580), "b12200"), "a driver");
+        assert_ne!(k, pin_key(&d, None, "b12300"), "an engine release");
+        assert_ne!(
+            k,
+            pin_key(
+                &[dev("ROCm0", "AMD Radeon RX 7900 XTX", 20000)],
+                None,
+                "b12200"
+            ),
+            "a device"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pin.json");
+        let mut pin = Pin::load(b, &path, &k);
+        assert!(pin.rates.is_empty());
+        pin.rates.insert("ROCm0".into(), 56.0);
+        pin.save(b, &path).unwrap();
+        assert_eq!(Pin::load(b, &path, &k).rates["ROCm0"], 56.0);
+        assert!(
+            Pin::load(b, &path, "another key").rates.is_empty(),
+            "a changed list measures again"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -933,17 +936,18 @@ fn the_consent_names_every_asset_the_total_and_the_command() {
     assert!(none.contains("--consent-bytes 675033530"));
 }
 
-fn fake_engine(cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
+fn fake_engine(b: &saman::Blocking, cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
     let dir = ratatoskr::search::engine_install::dir_for(cache, asset);
     let exe = dir.join("bin").join(asset.binary);
-    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    eitri::fs::write(
+    eitri::fs::create_dir_all(b, exe.parent().unwrap()).unwrap();
+    eitri::fs::write(b,
         &exe,
         format!("#!/bin/sh\nif [ \"$1\" = --list-devices ]; then\ncat <<'EOF'\nAvailable devices:\n{devices}EOF\nfi\n"),
     )
     .unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    eitri::fs::set_permissions(b, &exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     eitri::fs::write(
+        b,
         dir.join(ratatoskr::search::engine_install::MARKER),
         asset.sha256,
     )
@@ -952,10 +956,11 @@ fn fake_engine(cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
 
 #[test]
 fn resolve_pins_rocm_on_an_amd_machine_and_asks_for_the_download_without_it() {
+    saman::entry(|b| {
     let cache = tempfile::tempdir().unwrap();
     let m = machine("x86_64", vec![amd()], None, true);
     let st = EngineSettings::default();
-    let none = resolve(cache.path(), &m, &no_vis(), &st, false, &[]);
+    let none = resolve(b, cache.path(), &m, &no_vis(), &st, false, &[]);
     assert!(
         matches!(none.plan, Plan::Wait { .. }),
         "nothing installed: nothing runs"
@@ -964,70 +969,79 @@ fn resolve_pins_rocm_on_an_amd_machine_and_asks_for_the_download_without_it() {
     assert_eq!(none.to_download()[0].backend, "rocm");
 
     let rocm = engine_of("linux", "x86_64", "rocm", 0).unwrap();
-    fake_engine(
+    fake_engine(b,
         cache.path(),
         rocm,
         "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 22212 MiB free)\n  ROCm1: AMD Ryzen 9 7900X (512 MiB, 400 MiB free)\n",
     );
     // the assets the install row names run; the files alone are no install
-    let r = resolve(cache.path(), &m, &no_vis(), &st, false, &[]);
+    let r = resolve(b, cache.path(), &m, &no_vis(), &st, false, &[]);
     assert_eq!(r.to_download().len(), 1, "planted but not in the row");
-    let r = resolve(cache.path(), &m, &no_vis(), &st, false, &[rocm.id()]);
+    let r = resolve(b, cache.path(), &m, &no_vis(), &st, false, &[rocm.id()]);
     assert_eq!(members(&r.plan), ["ROCm0"]);
     assert!(r.to_download().is_empty());
     assert_eq!(r.assets[0].asset.backend, "rocm");
+}).unwrap();
 }
 
 #[test]
 fn resolve_without_a_gpu_waits_for_the_users_choice_and_never_picks_the_cpu() {
-    let cache = tempfile::tempdir().unwrap();
-    let m = machine("x86_64", vec![], None, false);
-    let r = resolve(
-        cache.path(),
-        &m,
-        &no_vis(),
-        &EngineSettings::default(),
-        false,
-        &[],
-    );
-    let Plan::Wait { why, options, .. } = &r.plan else {
-        panic!("{:?}", r.plan)
-    };
-    assert!(why.contains("your choice") && options.len() == 3);
-    assert!(
-        r.assets.is_empty(),
-        "nothing to download for a machine without a GPU"
-    );
+    saman::entry(|b| {
+        let cache = tempfile::tempdir().unwrap();
+        let m = machine("x86_64", vec![], None, false);
+        let r = resolve(
+            b,
+            cache.path(),
+            &m,
+            &no_vis(),
+            &EngineSettings::default(),
+            false,
+            &[],
+        );
+        let Plan::Wait { why, options, .. } = &r.plan else {
+            panic!("{:?}", r.plan)
+        };
+        assert!(why.contains("your choice") && options.len() == 3);
+        assert!(
+            r.assets.is_empty(),
+            "nothing to download for a machine without a GPU"
+        );
+    })
+    .unwrap();
 }
 
 /// The user guide's table states each download total: its numbers are the pinned sizes' sums.
 #[test]
 fn the_user_guide_states_the_totals() {
-    let guide = eitri::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/guide/search.md"),
-    )
-    .expect("docs/guide/search.md");
-    let gguf = hrafn_embed::default_gguf().bytes;
-    let group = |n: u64| {
-        let s = n.to_string();
-        let mut out = String::new();
-        for (i, c) in s.chars().enumerate() {
-            if i > 0 && (s.len() - i).is_multiple_of(3) {
-                out.push(',');
+    saman::entry(|b| {
+        let guide = eitri::fs::read_to_string(
+            b,
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/guide/search.md"),
+        )
+        .expect("docs/guide/search.md");
+        let gguf = hrafn_embed::default_gguf().bytes;
+        let group = |n: u64| {
+            let s = n.to_string();
+            let mut out = String::new();
+            for (i, c) in s.chars().enumerate() {
+                if i > 0 && (s.len() - i).is_multiple_of(3) {
+                    out.push(',');
+                }
+                out.push(c);
             }
-            out.push(c);
+            out
+        };
+        let rerank = hrafn_embed::RERANK_MODEL.bytes;
+        assert!(guide.contains(&group(gguf)), "the model's bytes");
+        assert!(guide.contains(&group(rerank)), "the reranker's bytes");
+        for e in ENGINES.iter().filter(|e| e.os != "windows") {
+            let total = group(gguf + rerank + e.total_bytes());
+            assert!(
+                guide.contains(&total),
+                "{} costs {total} bytes with the model",
+                e.id()
+            );
         }
-        out
-    };
-    let rerank = hrafn_embed::RERANK_MODEL.bytes;
-    assert!(guide.contains(&group(gguf)), "the model's bytes");
-    assert!(guide.contains(&group(rerank)), "the reranker's bytes");
-    for e in ENGINES.iter().filter(|e| e.os != "windows") {
-        let total = group(gguf + rerank + e.total_bytes());
-        assert!(
-            guide.contains(&total),
-            "{} costs {total} bytes with the model",
-            e.id()
-        );
-    }
+    })
+    .unwrap();
 }

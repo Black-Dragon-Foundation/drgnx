@@ -12,34 +12,37 @@ const PROBE: &str = env!("CARGO_BIN_EXE_gleipnir-probe");
 
 #[test]
 fn web_proxy_rows_hold_without_the_sandbox() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("rows/linux/web-proxy.jsonl");
-    let rows = row::parse_file(&file, Platform::Linux).unwrap();
-    assert_eq!(rows.len(), 10, "the web proxy's rows");
-    let opts = Opts {
-        ratatoskr: PathBuf::from("/nonexistent/ratatoskr"),
-        probe: PathBuf::from(PROBE),
-    };
-    let host = Host {
-        in_container: false,
-        root: false,
-        landlock_abi: 0,
-        x32: false,
-        host_open: false,
-    };
-    let mut failed = Vec::new();
-    for mut r in rows {
-        assert!(
-            r.web.is_some() && r.control,
-            "{}: a web row with a control run",
-            r.row
-        );
-        r.needs.clear();
-        r.unsandboxed = true;
-        r.control = false;
-        r.control_expect = None;
-        if let Outcome::Fail(e) | Outcome::Skip(e) = run::run_row(&opts, &host, &r) {
-            failed.push(format!("{}: {e}", r.row));
+    saman::entry(|b| {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("rows/linux/web-proxy.jsonl");
+        let rows = row::parse_file(b, &file, Platform::Linux).unwrap();
+        assert_eq!(rows.len(), 10, "the web proxy's rows");
+        let opts = Opts {
+            ratatoskr: PathBuf::from("/nonexistent/ratatoskr"),
+            probe: PathBuf::from(PROBE),
+        };
+        let host = Host {
+            in_container: false,
+            root: false,
+            landlock_abi: 0,
+            x32: false,
+            host_open: false,
+        };
+        let mut failed = Vec::new();
+        for mut r in rows {
+            assert!(
+                r.web.is_some() && r.control,
+                "{}: a web row with a control run",
+                r.row
+            );
+            r.needs.clear();
+            r.unsandboxed = true;
+            r.control = false;
+            r.control_expect = None;
+            if let Outcome::Fail(e) | Outcome::Skip(e) = run::run_row(b, &opts, &host, &r) {
+                failed.push(format!("{}: {e}", r.row));
+            }
         }
-    }
-    assert!(failed.is_empty(), "{failed:#?}");
+        assert!(failed.is_empty(), "{failed:#?}");
+    })
+    .unwrap();
 }

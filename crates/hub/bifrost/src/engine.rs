@@ -54,7 +54,7 @@ use crate::keys::Keys;
 use crate::rewrite;
 use crate::upstream::Upstream;
 use crate::usage::Scanner;
-use crate::{ListenerId, Provider, Registration, Step};
+use crate::{ListenerId, Provider, Registration, Step, Wire};
 
 /// A boxed, sendable future (the [`Ledger`]'s calls).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -196,6 +196,33 @@ pub struct Gateway {
     in_flight: InFlight,
     /// The spend rows being committed, by job ([`Pending`]).
     pending: Arc<Pending>,
+    /// A recording's cap over every registration ([`Gateway::set_run_budget`]).
+    run_budget: Arc<RunBudget>,
+}
+
+/// A run-wide cap and what the requests sent have cost: one writer of the sum ([`Spend`]'s drop), added at once and not
+/// in the commit task, so the next request finds it.
+#[derive(Default)]
+struct RunBudget {
+    limit: std::sync::OnceLock<f64>,
+    /// The sum, in millionths of a USD.
+    spent_micro: AtomicU64,
+}
+
+impl RunBudget {
+    fn add(&self, usd: f64) {
+        if self.limit.get().is_some() && usd > 0.0 {
+            self.spent_micro
+                .fetch_add((usd * 1e6).round() as u64, Ordering::SeqCst);
+        }
+    }
+
+    /// The cap and the sum, when the cap is reached.
+    fn reached(&self) -> Option<f64> {
+        let limit = *self.limit.get()?;
+        let spent = self.spent_micro.load(Ordering::SeqCst) as f64 / 1e6;
+        budget::over(spent, limit).then_some(limit)
+    }
 }
 
 /// How many requests the gateway sent whose [`GatewayEvent::Request`] (and [`GatewayEvent::Budget`]) is not sent yet
@@ -311,12 +338,21 @@ impl Gateway {
             upstream,
             told: Mutex::new(HashMap::new()),
             pending: Arc::new(Pending::default()),
+            run_budget: Arc::new(RunBudget::default()),
             bytes_in: AtomicU64::new(0),
             bytes_out: Arc::new(AtomicU64::new(0)),
             tap: std::sync::OnceLock::new(),
             #[cfg(feature = "test-hooks")]
             in_flight: InFlight::default(),
         })
+    }
+
+    /// A run-wide budget of USD: every registration's spend counts against it, and a request once the sum is at or past it
+    /// is refused with the reason `recording cap`.
+    pub fn set_run_budget(&self, usd: f64) {
+        if self.run_budget.limit.set(usd).is_err() {
+            tracing::warn!("gateway: the run budget is set already; the second is ignored");
+        }
     }
 
     /// How many budget checks wait for a spend row of their job to commit now.
@@ -409,6 +445,15 @@ impl Gateway {
         };
         let reg = admitted.registration;
 
+        if let Some(limit) = self.run_budget.reached() {
+            let r = Refusal::new(
+                429,
+                "budget_exceeded",
+                format!("the recording cap ({limit} USD) is spent"),
+            );
+            return refuse(&r, &parts, incoming);
+        }
+
         if let (Some(job), Some(limit)) = (&reg.job, reg.budget) {
             // a row of this job still being committed counts: the request that comes between an answer and its row
             // is judged with that spend
@@ -465,19 +510,57 @@ impl Gateway {
         };
 
         match admitted.route {
-            Route::Chain => self.chain(&parts, body, &reg).await,
+            Route::Chain(wire) => self.chain(&parts, body, &reg, wire).await,
             Route::Provider { id, rest } => self.editor(&parts, body, &reg, &id, &rest).await,
         }
     }
 
-    /// An agent's request along its chain.
-    async fn chain(&self, parts: &Parts, body: Bytes, reg: &Registration) -> Response<ReplyBody> {
+    /// An agent's request of WIRE along its chain.  A Responses request goes only to the steps whose provider speaks
+    /// it (a Messages-only step is passed over, not tried); none: 400 with the reason, before any provider is asked.
+    async fn chain(
+        &self,
+        parts: &Parts,
+        body: Bytes,
+        reg: &Registration,
+        wire: Wire,
+    ) -> Response<ReplyBody> {
         let target = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
+        let steps: Vec<&Step> = match wire {
+            Wire::Messages => reg.chain.iter().collect(),
+            Wire::Responses => {
+                let providers = read(&self.providers);
+                reg.chain
+                    .iter()
+                    .filter(|s| {
+                        providers
+                            .get(&s.provider)
+                            .is_some_and(|p| p.wires.responses)
+                    })
+                    .collect()
+            }
+        };
+        if steps.is_empty() {
+            return answer(
+                &Refusal::new(
+                    400,
+                    "invalid_request_error",
+                    "no provider of this agent's chain speaks the Responses API",
+                ),
+                false,
+            );
+        }
         let mut reasons = Vec::new();
-        for (i, step) in reg.chain.iter().enumerate() {
-            let next = reg.chain.get(i + 1);
+        for (i, step) in steps.iter().copied().enumerate() {
+            let next = steps.get(i + 1);
             match self
-                .attempt(parts, &body, reg, step, target, (i + 1, reg.chain.len()))
+                .attempt(
+                    parts,
+                    &body,
+                    reg,
+                    step,
+                    (target, wire),
+                    (i + 1, steps.len()),
+                )
                 .await
             {
                 Attempt::Answer(answer) => return answer,
@@ -511,7 +594,7 @@ impl Gateway {
         body: &Bytes,
         reg: &Registration,
         step: &Step,
-        target: &str,
+        (target, wire): (&str, Wire),
         n: (usize, usize),
     ) -> Attempt {
         let last = n.0 == n.1;
@@ -519,7 +602,7 @@ impl Gateway {
         let Some(provider) = read(&self.providers).get(id).cloned() else {
             return Attempt::Next("not configured".into());
         };
-        if !provider.messages {
+        if !provider.wires.has(wire) {
             return Attempt::Next("the gateway cannot carry it".into());
         }
         let request = {
@@ -545,7 +628,7 @@ impl Gateway {
                 Err(r) => return Attempt::Answer(answer(&r, false)),
             };
             let sent = body.clone();
-            match upstream_request(parts, &provider, key, uri, body) {
+            match upstream_request(parts, &provider, key, uri, body, Some(wire)) {
                 Ok(request) => (request, sent),
                 Err(why) => return Attempt::Next(why),
             }
@@ -632,7 +715,7 @@ impl Gateway {
                 Ok(uri) => uri,
                 Err(e) => return failed(format!("cannot send ({})", e.message())),
             };
-            match upstream_request(parts, &provider, key, uri, body.clone()) {
+            match upstream_request(parts, &provider, key, uri, body.clone(), None) {
                 Ok(request) => request,
                 Err(why) => return failed(why),
             }
@@ -683,6 +766,7 @@ impl Gateway {
             ledger: self.ledger.clone(),
             events: self.events.clone(),
             pending: self.pending.clone(),
+            run_budget: self.run_budget.clone(),
             armed: true,
             #[cfg(feature = "test-hooks")]
             counted: Some(self.in_flight.count()),
@@ -719,20 +803,22 @@ fn falls_back(status: u16) -> bool {
     status >= 500 || FALLBACK_STATUSES.contains(&status)
 }
 
-/// The upstream request: the client's method, `uri`, the forwarded headers with `key`, `body`.
+/// The upstream request: the client's method, `uri`, the forwarded headers of WIRE (an agent's; none: the editor's)
+/// with `key`, `body`.
 fn upstream_request(
     parts: &Parts,
     provider: &Provider,
     key: Option<&SecretString>,
     uri: Uri,
     body: Bytes,
+    wire: Option<Wire>,
 ) -> Result<Request<Full<Bytes>>, String> {
     let mut request = Request::builder()
         .method(parts.method.clone())
         .uri(uri)
         .body(Full::new(body))
         .map_err(|e| format!("cannot send ({e})"))?;
-    *request.headers_mut() = rewrite::headers(parts, provider, key);
+    *request.headers_mut() = rewrite::headers(parts, provider, key, wire);
     Ok(request)
 }
 
@@ -943,6 +1029,7 @@ struct Spend {
     ledger: Arc<dyn Ledger>,
     events: mpsc::UnboundedSender<GatewayEvent>,
     pending: Arc<Pending>,
+    run_budget: Arc<RunBudget>,
     armed: bool,
     /// Counted in flight until its events are sent, or until it is dropped disarmed (test-hooks).
     #[cfg(feature = "test-hooks")]
@@ -962,10 +1049,12 @@ impl Drop for Spend {
             return;
         }
         let usage = self.scanner.usage();
+        let cost = budget::cost(&usage, self.price.as_ref());
+        self.run_budget.add(cost);
         let row = SpendRow {
             input: usage.input,
             output: usage.output,
-            cost: budget::cost(&usage, self.price.as_ref()),
+            cost,
             status: self.status,
             ..std::mem::take(&mut self.row)
         };

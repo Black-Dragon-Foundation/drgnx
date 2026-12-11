@@ -1,4 +1,4 @@
-# cargo-fuzz target for Glitnir's image C ABI (PNG, GIF and WebP through `glitnir_img_decode`).  Its own workspace, and a
+# cargo-fuzz target for Glitnir's image decoders (PNG, GIF and WebP through `glitnir_img_decode`).  Its own workspace, and a
 # sibling of the crate rather than a subdirectory: the crate's `.cargo/config.toml` (from the vendor tarball) points crates.io at its vendored
 # directory, which holds no fuzzer.  Builds on nightly only (README.md, "Fuzzing the image decoders").
 [package]
@@ -28,6 +28,7 @@ print_stderr = "deny"
 dbg_macro = "deny"
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
 
 [lints]
 workspace = true

@@ -12,12 +12,12 @@ use super::*;
 use crate::spec::{Transport, private_folder};
 
 /// The python of the pinned kernel venv.
-fn kernel_python() -> String {
+fn kernel_python(b: &saman::Blocking) -> String {
     let python = std::env::var("DRGNX_NB_KERNEL_PYTHON")
         .unwrap_or_else(|_| "/opt/nb-kernel/bin/python3".into());
     let ok = stofn::proc::Command::new(&python)
         .args(["-c", "import ipykernel_launcher"])
-        .output()
+        .output(b)
         .is_ok_and(|o| o.status.success());
     assert!(
         ok,
@@ -26,13 +26,13 @@ fn kernel_python() -> String {
     python
 }
 
-fn live_spec(transport: Transport) -> Kernelspec {
+fn live_spec(b: &saman::Blocking, transport: Transport) -> Kernelspec {
     Kernelspec {
         name: "python3-live".into(),
         display_name: "Python (live test)".into(),
         language: "python".into(),
         argv: vec![
-            kernel_python(),
+            kernel_python(b),
             "-m".into(),
             "ipykernel_launcher".into(),
             "-f".into(),
@@ -133,15 +133,23 @@ async fn run(k: &mut Kernel, code: &str, input: Option<&str>) -> Run {
 
 /// The whole life of one real kernel on TRANSPORT: ready, code, an error, `input()` through the stdin socket, an interrupt, an
 /// orderly shutdown, and nothing left behind.
-async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBuf) {
+async fn a_real_kernel_lives(
+    b2: &saman::Blocking,
+    transport: Transport,
+) -> (tempfile::TempDir, PathBuf) {
     let d = tmp();
-    let folder = private_folder(&d.path().join("s")).unwrap();
-    let mut k = Kernel::start(&live_spec(transport), &folder, "live", d.path(), timeouts())
+    let folder = private_folder(b2, &d.path().join("s")).unwrap();
+    // the spec runs the kernel's python once to check it: on a blocking thread
+    let spec = crate::clock::blocking(move |b| live_spec(b, transport))
+        .await
+        .unwrap();
+    let mut k = Kernel::start(&spec, &folder, "live", d.path(), timeouts())
         .await
         .unwrap_or_else(|e| panic!("the kernel did not start: {e}"));
     let pid = k.pid();
     let file = folder.join("kernel-live.json");
-    let body: Value = serde_json::from_str(&eitri::fs::read_to_string(&file).unwrap()).unwrap();
+    let body: Value =
+        serde_json::from_str(&eitri::fs::read_to_string_async(&file).await.unwrap()).unwrap();
     assert_eq!(
         body["transport"],
         if transport == Transport::Tcp {
@@ -154,7 +162,12 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata_async(&file)
+                .await
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o600
         );
     }
@@ -164,11 +177,11 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
         // hub made before it connected, and that this run proves can say yes)
         for ch in ["shell", "iopub", "stdin", "control"] {
             let port = u16::try_from(body[format!("{ch}_port")].as_u64().unwrap()).unwrap();
-            assert_eq!(
-                stofn::ports::exclusively_owned(port, &[pid]),
-                Ok(true),
-                "{ch} port {port}"
-            );
+            let owned =
+                crate::clock::blocking(move |b| stofn::ports::exclusively_owned(b, port, &[pid]))
+                    .await
+                    .unwrap();
+            assert_eq!(owned, Ok(true), "{ch} port {port}");
         }
         assert_eq!(body["ip"], "127.0.0.1");
     }
@@ -231,7 +244,10 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
         exit.signal != Some(libc::SIGKILL) && exit.code.is_none_or(|c| c == 0),
         "an orderly shutdown ends the kernel by itself: {exit:?}"
     );
-    assert!(!file.exists(), "the connection file goes with the kernel");
+    assert!(
+        !eitri::fs::present_async(&file).await,
+        "the connection file goes with the kernel"
+    );
     // SAFETY: signal 0 only tests for existence
     assert!(
         unsafe { libc::kill(-pid, 0) } != 0,
@@ -243,16 +259,20 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
 #[test]
 #[ignore = "live: a real ipykernel (the adapter image: test/container/Containerfile.debug)"]
 fn a_real_ipykernel_lives_over_ipc() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_keep, folder) = a_real_kernel_lives(Transport::Ipc).await;
-        // the sockets were files in the 0700 folder, and went with the kernel
-        assert!(
-            std::fs::read_dir(&folder)
-                .unwrap()
-                .flatten()
-                .all(|e| !e.file_name().to_string_lossy().starts_with("k-live-"))
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (_keep, folder) = a_real_kernel_lives(b, Transport::Ipc).await;
+            // the sockets were files in the 0700 folder, and went with the kernel
+            assert!(
+                eitri::fs::read_dir_async(&folder)
+                    .await
+                    .unwrap()
+                    .flatten()
+                    .all(|e| !e.file_name().to_string_lossy().starts_with("k-live-"))
+            );
+        })
     })
+    .unwrap();
 }
 
 /// The positive path of the tcp transport and of `debug::ports::owned` over a kernel's group: a kernelspec that says it cannot
@@ -260,14 +280,18 @@ fn a_real_ipykernel_lives_over_ipc() {
 #[test]
 #[ignore = "live: a real ipykernel (the adapter image: test/container/Containerfile.debug)"]
 fn a_real_ipykernel_lives_over_tcp() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_keep, folder) = a_real_kernel_lives(Transport::Tcp).await;
-        // no socket files in the folder: the sockets were loopback ports, released with the kernel
-        assert!(
-            std::fs::read_dir(&folder)
-                .unwrap()
-                .flatten()
-                .all(|e| !e.file_name().to_string_lossy().starts_with("k-live"))
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (_keep, folder) = a_real_kernel_lives(b, Transport::Tcp).await;
+            // no socket files in the folder: the sockets were loopback ports, released with the kernel
+            assert!(
+                eitri::fs::read_dir_async(&folder)
+                    .await
+                    .unwrap()
+                    .flatten()
+                    .all(|e| !e.file_name().to_string_lossy().starts_with("k-live"))
+            );
+        })
     })
+    .unwrap();
 }

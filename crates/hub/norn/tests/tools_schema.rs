@@ -97,12 +97,13 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// `report_edit` took `claim` (work tracking, Tasks 0, 5 and 7: 124 bytes); 17,945 when `task_write`'s link took
 /// `wait` (work tracking, Task 8: 135 bytes); 18,071 when `graph_read` took `op=overlap` (Task 13: 126 bytes); 18,622
 /// when `report_edit` took `tool` (listed as a string) and the sources of `record_decision` and the notes took the
-/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut).
-const BUDGET_BYTES: usize = 18_622;
+/// user's words (Tasks 16 and 17: 551 bytes, measured in run wt-w3-mut); 18,900 when `report_test` took `run` and
+/// `plan_write` took `spec` (Wave 5: 187 bytes over; the gate measured 18,809).
+const BUDGET_BYTES: usize = 18_900;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
 /// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
-const BUDGET_BYTES_16: usize = 10_489;
+const BUDGET_BYTES_16: usize = 10_700; // 10,676 measured (10,489 before `report_test` took `run`, Wave 5)
 /// The four job tools (agent system part 1, Task 15) on top of the 18; the whole list stays under 40,000 bytes.
 const BUDGET_JOBS: usize = 6_000;
 /// The three tools the rest of part 1 added for every worker (Task 21): `report_submit`, `plan_read`, `plan_write`.
@@ -111,8 +112,10 @@ const BUDGET_JOBS: usize = 6_000;
 /// since a plan's task names its role, profile and body (161 bytes, no descriptions); 4,448 since `plan_write` takes
 /// a new plan's view file, `path` (182 bytes with its description); 6,868 since every session also gets
 /// `records_read` and `records_write` (norn outside agents, Task 11: 2,420 bytes, their schemas the record methods').; 6,920 since a plan task takes a
-/// status `reason` (user doors, Task 3b: 20 bytes, no description).
-const BUDGET_PART1: usize = 6_950;
+/// status `reason` (user doors, Task 3b: 20 bytes, no description); 7,085 since `plan_write` names its spec (Wave 5);
+/// 7,573 since `plan_write` carries each task's `model_tier` and the plan's `mutations` table (parity P1, gap 5: 488
+/// bytes, the row type with no description).
+const BUDGET_PART1: usize = 7_700; // 7,573 measured in run par-p1-fix
 /// `extensions_suggest`, which every agent has (the Extensions view: an agent suggests, the user installs).
 const BUDGET_EXTENSIONS: usize = 800;
 /// `huddle_reply`, which every agent has (a huddle's position).
@@ -138,8 +141,25 @@ const _: () = assert!(
 /// What a bound outside agent's list adds to every outside agent's (`records::outside_tools`: the plan and record
 /// tools, MP-3).  6,083 since `queue_read` and `queue_write` joined it (work tracking, Task 9: 1,183 bytes over 4,900);
 /// 7,559 since `lane_read`, `lane_write` and `flake_read` did (Tasks 14 and 15: 1,476 bytes more); 8,069 since the
-/// lifecycles (w5: `queue_write`'s `repo`, `lane_write`'s states and `reason`, 510 bytes more).
-const BUDGET_OUTSIDE: usize = 8_069;
+/// lifecycles (w5: `queue_write`'s `repo`, `lane_write`'s states and `reason`, 510 bytes more); 17,500 since the
+/// memory and research tools joined it (work tracking, Wave 4: nine write tools and the recall tools; the gate
+/// measured 17,229 bytes, in the line `the outside tools: N bytes`); 21,500 since the loop tools joined it (Wave 5:
+/// `work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done` and `ruling_add`; the gate measured
+/// 20,853 bytes); 23,500 since the stream tools joined it (editing model Task 14: `stream_read`, `stream_edit` and
+/// `stream_write`, 2,004 bytes more; the gate measured 22,857 bytes, 2.8 % under).
+const BUDGET_OUTSIDE: usize = 23_500;
+
+/// What a bound outside agent's whole list (the base tools and the outside tools) may weigh: 40,000 up to Wave 5; 42,900
+/// since the stream tools joined it (editing model Task 14: measured 41,666 bytes, 18,809 base and 22,857 outside, in
+/// the line `the base tools: N bytes; ...`; 3 % over).
+const BUDGET_OUTSIDE_LIST: usize = 42_900;
+
+/// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
+/// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
+/// gate prints the figure in the line `the full tier's list: N bytes`.
+///
+/// 47,500 since the stream tools joined the process tier (Task 14; measured 46,119 bytes, 3 % over; 46,000 before).
+const BUDGET_FULL: usize = 47_500;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
@@ -186,7 +206,30 @@ fn the_tool_list_fits_the_budget() {
         outside <= BUDGET_OUTSIDE,
         "the outside tools are {outside} bytes, over {BUDGET_OUTSIDE}"
     );
-    assert!(bytes + outside <= 40_000, "a bound outside agent's list");
+    annall::cli_err(&format!(
+        "the base tools: {bytes} bytes; a bound outside agent's whole list: {} bytes (budget {BUDGET_OUTSIDE_LIST})",
+        bytes + outside
+    ))
+    .unwrap();
+    // the full tier: the process tier's list, the debugger's six and the two record-conflict tools
+    let full =
+        json!({"tools": listing(norn::tools::outside_tools_for_tier(norn::tools::ToolTier::Full))})
+            .to_string()
+            .len();
+    annall::cli_err(&format!(
+        "the full tier's list: {full} bytes (budget {BUDGET_FULL})"
+    ))
+    .unwrap();
+    // both figures are printed before either assert, so one failing run shows every number
+    assert!(
+        bytes + outside <= BUDGET_OUTSIDE_LIST,
+        "a bound outside agent's list is {} bytes ({bytes} base and {outside} outside), over {BUDGET_OUTSIDE_LIST}",
+        bytes + outside
+    );
+    assert!(
+        full <= BUDGET_FULL,
+        "the full tier's list is {full} bytes, over {BUDGET_FULL}"
+    );
     let debug = json!({"tools": listing(norn::tools::debug::tools())})
         .to_string()
         .len();

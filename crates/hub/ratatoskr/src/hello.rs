@@ -42,6 +42,17 @@ pub struct Session {
     /// Set by `mcp/attach` once answered: the connection carries MCP from its next byte, as this identity, holding
     /// its place among the attached bridges ([`crate::outside::Bound`]).
     pub attach: Option<crate::outside::Attached>,
+    /// Set by `mcp/search-attach` once answered: the connection carries the search tools from its next byte, pinned to
+    /// this root.
+    pub search_root: Option<PathBuf>,
+}
+
+/// What a connection is handed on as, once an attach has been answered ([`Session::take_handoff`]).
+pub enum Handoff {
+    /// An outside agent's bridge (`mcp/attach`).
+    Agent(crate::outside::Attached),
+    /// The search tools of the user's `ratatoskr search mcp` (`mcp/search-attach`), pinned to the root.
+    Search(PathBuf),
 }
 
 impl Session {
@@ -60,6 +71,16 @@ impl Session {
             peer_pid: None,
             cwd: None,
             attach: None,
+            search_root: None,
+        }
+    }
+
+    /// The attach this connection was answered, taken: the rest of its bytes are MCP's.
+    pub fn take_handoff(&mut self) -> Option<Handoff> {
+        match (self.attach.take(), self.search_root.take()) {
+            (Some(a), _) => Some(Handoff::Agent(a)),
+            (None, Some(root)) => Some(Handoff::Search(root)),
+            (None, None) => None,
         }
     }
 

@@ -181,6 +181,104 @@ pub struct Probed {
     pub missing: Vec<Missing>,
 }
 
+/// Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are
+/// [`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum RunnerStatus {
+    /// The hub has no link to it (not linked yet).
+    NotConnected,
+    /// In rotation: it gets jobs.
+    Ready,
+    /// Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.
+    Unproven {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
+    },
+    /// It speaks protocol THEIRS; the hub speaks OURS.
+    OldProtocol {
+        theirs: u32,
+        ours: u32,
+    },
+    /// Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two
+    /// strikes.
+    Benched {
+        reason: String,
+        strikes_at: Vec<u64>,
+    },
+    /// It needs a login: COMMAND is what the user runs there.
+    NeedsLogin {
+        command: String,
+    },
+    NeedsKeys,
+    /// Waits for the user's confirm.
+    AwaitingConfirm,
+    /// Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last
+    /// one. Its health is not known; it is no failure and no bench, and the next check that answers ends it.
+    Unanswered {
+        since: u64,
+        why: String,
+    },
+    Unreachable,
+    Sleeping,
+    /// Its jobs end, and it gets no new one.
+    Draining,
+    /// Its jobs end, then its bundle is upgraded.
+    DrainingForUpgrade,
+    Preempting,
+    /// A bundle copy runs: DETAIL says how far.
+    Copying {
+        detail: String,
+    },
+}
+
+impl RunnerStatus {
+    /// The runner list's words: `ready`, `benched: REASON (HH:MM, HH:MM)` (UTC), `needs a login: CMD`, ...
+    pub fn text(&self) -> String {
+        match self {
+            RunnerStatus::NotConnected => "not connected".into(),
+            RunnerStatus::Ready => "ready".into(),
+            RunnerStatus::Unproven { failed: None } => "unproven: its health check runs".into(),
+            RunnerStatus::Unproven { failed: Some(why) } => {
+                format!("unproven: its health check failed: {why}")
+            }
+            RunnerStatus::OldProtocol { theirs, ours } => {
+                format!("old protocol {theirs} (hub {ours}): drgnx runner upgrade NAME")
+            }
+            RunnerStatus::Benched { reason, strikes_at } => {
+                let times: Vec<String> = strikes_at
+                    .iter()
+                    .map(|t| format!("{:02}:{:02}", (t / 3600) % 24, (t / 60) % 60))
+                    .collect();
+                if times.is_empty() {
+                    format!("benched: {reason}")
+                } else {
+                    format!("benched: {reason} ({})", times.join(", "))
+                }
+            }
+            RunnerStatus::NeedsLogin { command } => format!("needs a login: {command}"),
+            RunnerStatus::NeedsKeys => "needs keys".into(),
+            RunnerStatus::AwaitingConfirm => "waits for your confirm".into(),
+            RunnerStatus::Unanswered { why, .. } => {
+                format!("health not known: its checks got no answer: {why}")
+            }
+            RunnerStatus::Unreachable => "unreachable".into(),
+            RunnerStatus::Sleeping => "sleeping".into(),
+            RunnerStatus::Draining => "draining".into(),
+            RunnerStatus::DrainingForUpgrade => {
+                "draining: its bundle is upgraded once its jobs end".into()
+            }
+            RunnerStatus::Preempting => "preempting".into(),
+            RunnerStatus::Copying { detail } => detail.clone(),
+        }
+    }
+
+    /// Whether it is in rotation.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, RunnerStatus::Ready)
+    }
+}
+
 /// A runner as the registry lists it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -206,9 +304,9 @@ pub struct Runner {
     /// Its bench: how many times the reference workload's speed (absent: not benched).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
-    /// `ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of
-    /// rotation is the state itself.
-    pub state: String,
+    /// Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for
+    /// a person are [`RunnerStatus::text`].
+    pub state: RunnerStatus,
     pub strikes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_strike: Option<String>,
@@ -228,6 +326,42 @@ pub struct Runner {
     /// it runs the hub's own. `runners/upgrade` tries again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_bundle: Option<String>,
+    /// How its link is now: always written, `null` until the hub heard the runner and read its clock.
+    #[serde(default)]
+    pub link: Option<LinkHealth>,
+}
+
+/// A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the
+/// attempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SlowCall {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    pub age_ms: u64,
+}
+
+/// A runner's link as the hub last saw it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LinkHealth {
+    /// The round trip of its last `ping`, in milliseconds.
+    pub ping_ms: u64,
+    /// Its clock minus the hub's, in milliseconds, as its last `pong` read it.
+    pub skew_ms: i64,
+    /// How sure `skew_ms` is: it is right within this many milliseconds.
+    pub skew_within_ms: u64,
+    /// When any frame of it last came (seconds since the epoch, the hub's clock).
+    pub heard_at: u64,
+    /// When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);
+    /// absent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at_ms: Option<u64>,
+    /// The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner
+    /// answers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow: Option<SlowCall>,
 }
 
 /// `runners/list`'s answer.
@@ -236,6 +370,10 @@ pub struct Runner {
 pub struct Runners {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub runners: Vec<Runner>,
+    /// The `runners` store's place on the change bus, read before the rows: a client that follows the store from
+    /// here misses nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<straumr::Cursor>,
 }
 
 /// `runners/remove`'s answer.
@@ -323,6 +461,9 @@ pub struct DiskClass {
     pub bytes: u64,
     /// What may go now (past its age, not pinned or in use).
     pub evictable_bytes: u64,
+    /// The kind's soft budget there (its share of `budget`; none: the hub has no policy for the machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
 }
 
 /// One item on a machine's disk.
@@ -335,8 +476,26 @@ pub struct DiskEntry {
     pub bytes: u64,
     /// Seconds since the epoch.
     pub last_used: u64,
-    /// `active`, `idle`, `evictable` or `pinned`.
+    /// `active`, `idle`, `evictable` or `pinned`; `refused: REASON` for an item the runner refused to remove.
     pub state: String,
+    /// What the runner says of the state (`in budget`, `held by a job`, `planned: past max-age`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// CPU-seconds saved per gigabyte it holds (none: the runner has not said).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    /// The value rests on the kind's prior cost: nothing was measured.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prior: bool,
+    /// What it costs to make the item again, seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_s: Option<f64>,
+    /// Its decayed use count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<f64>,
+    /// The style of its kind there: `value`, `lru` or `never`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// One machine's disk, as its runner last reported it (bytes; GB is 10⁹).
@@ -360,6 +519,18 @@ pub struct MachineDisk {
     /// The storage may vanish (an instance store, a hosted runner's work disk): nothing is pinned there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ephemeral: bool,
+    /// The policy's stop floor `S`: below it running jobs stop (none: the hub has no policy for the machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_floor: Option<u64>,
+    /// `F_low`: below it cleanup starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_below: Option<u64>,
+    /// `F_high`: cleanup goes on until this much is free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_to: Option<u64>,
+    /// What drgnx may keep there, all kinds (`disk.total`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub classes: Vec<DiskClass>,
     #[serde(default, deserialize_with = "null_as_empty")]
@@ -465,6 +636,23 @@ pub struct Reclaimed {
     pub dry_run: bool,
 }
 
+/// `runners/disk/why`'s params: item ID on runner NAME.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskWhyParams {
+    pub name: Id,
+    pub id: Bounded<String, 512>,
+}
+
+/// `runners/disk/why`'s answer: the lines that say why the item is in its state (its state with the reason, the step and
+/// rule that planned it, a refusal, the settings that matter).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiskWhy {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub lines: Vec<String>,
+}
+
 /// `runners/pin`'s params: item ID on runner NAME kept (ON) or let go.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -495,6 +683,24 @@ pub enum CheckRole {
     Gate,
 }
 
+/// How one test row ended (`pass`, `fail`, `skip`, or `crash`: its process died).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum TestVerdict {
+    Pass,
+    Fail,
+    Skip,
+    Crash,
+}
+
+/// One test of a stage, by name: what a process gate reads (a red row ran and failed).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestRow {
+    pub name: String,
+    pub verdict: TestVerdict,
+}
+
 /// One stage's end, as `runners/check-ended` carries it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -513,6 +719,18 @@ pub struct StageEnded {
     /// Its log's path on the hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// Each test it ran, by name and verdict (a gate's red and green are read from these).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<TestRow>,
+    /// The command it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The selector of a filtered run (`STAGE=SELECTOR`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// The hash of the names of the tests it listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_set: Option<String>,
 }
 
 /// A finished check, once its rows are final in `runtime.db` (the event `runners/check-ended`; in process,
@@ -618,6 +836,91 @@ pub struct CheckState {
     pub ended: Option<CheckEnded>,
 }
 
+/// `jobs/checks`' params: how many ended checks to list besides the open ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChecksParams {
+    /// 1 to 200; none: the `jobs.checks-shown` setting.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// How a stage stands in a check's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageWord {
+    /// It ended and passed.
+    Pass,
+    /// It ended red (a failed test or step, a timeout, a stop).
+    Red,
+    /// It ended for a reason of the machine or the hub, not of the job.
+    RedInfra,
+    /// It runs.
+    Running,
+    /// It waits for a machine or for a stage it needs.
+    Waiting,
+    /// An earlier pass answered it: it did not run.
+    Cached,
+    /// The check did not ask for it (a stage of the pipeline that it left out, or one a failed stage stopped).
+    NotAsked,
+}
+
+/// One stage in a check's line (`jobs/checks`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StageCell {
+    pub stage: String,
+    /// Its job; none for a stage not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    pub word: StageWord,
+    /// How far a running stage is, whole percent (0 to 99), when its units or tests say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    /// Seconds it ran, or has run; for a waiting stage, the seconds its history expects; none when nothing says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secs: Option<u64>,
+    /// It is on the check's critical path: the chain of stages that sets the time the check takes.
+    #[serde(default)]
+    pub critical: bool,
+}
+
+/// One check in `jobs/checks`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckLine {
+    pub check: String,
+    /// Who asked for it: the session's id, or `user`.
+    pub submitter: String,
+    pub project: String,
+    /// Seconds since the epoch.
+    pub started: u64,
+    /// When its last stage ended; none while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    /// The pipeline's stages in order, each with how it stands.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub stages: Vec<StageCell>,
+}
+
+/// `jobs/checks`' answer: the open checks, then the last ended ones, newest first.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Checks {
+    /// The `jobs` store's place when the lines were read: a client that applies bus changes drops each change at or
+    /// below `at.version`.
+    pub at: straumr::Cursor,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub checks: Vec<CheckLine>,
+}
+
+fn check_checks(p: &ChecksParams) -> Result<(), Error> {
+    match p.limit {
+        Some(n) if !(1..=200).contains(&n) => Err(invalid("limit", "1 to 200")),
+        _ => Ok(()),
+    }
+}
+
 /// One machine's line in `jobs/status`: what `slot-status.sh` showed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -639,6 +942,9 @@ pub struct MachineLine {
     /// Extra lines under the machine: the filesystem's allocation and its alarm, the guard's and the ladder's state.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub notes: Vec<String>,
+    /// Set while the machine admits jobs by count because its probe is down or missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<super::hub::Degraded>,
 }
 
 /// A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.
@@ -665,6 +971,9 @@ pub struct JobsStatus {
     /// Each waiting job's place.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub waiters: Vec<WaiterLine>,
+    /// The `jobs` store's place when the rows were read: a client that applies bus changes drops each change at or
+    /// below `at.version`.
+    pub at: straumr::Cursor,
 }
 
 /// `runners/graph`'s params: the resource graph now, or as it was at a time; or the subgraph around a node.
@@ -785,12 +1094,189 @@ pub struct WhyStep {
     pub eta_s: Option<u64>,
 }
 
-/// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain.
+/// Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job
+/// store's end is `leidangr::runners::job::end_reason`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum EndReason {
+    /// It ran to its end and passed.
+    Passed,
+    /// Step STEP of STEPS ended with EXIT (or SIGNAL).
+    StepFailed {
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+        signal: Option<i32>,
+    },
+    /// The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.
+    FetchFailed {
+        hosts: Vec<String>,
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+    },
+    /// Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.
+    TestsFailed {
+        ran: u32,
+        failed: u32,
+        first: Vec<String>,
+    },
+    /// The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.
+    Infra { class: String, detail: String },
+    /// It ran past its time box of LIMIT_S seconds.
+    TimedOut { limit_s: u64 },
+    /// BY stopped it.
+    Stopped { by: String },
+    /// A job it needs ended VERDICT, not passed.
+    NeedFailed { job: String, verdict: String },
+    /// No machine can take it.
+    NoMachine,
+    /// It waited past its limit of LIMIT_S seconds.
+    WaitedPast { limit_s: u64 },
+    /// The user denied its card.
+    Denied,
+    /// Its runner went, and it could not run again.
+    RunnerLost { runner: String },
+    /// The hub restarted while it ran here, and its unit was gone.
+    HubRestarted,
+    /// It ran out of memory, and no larger attempt was left.
+    Oom,
+}
+
+/// How an ended job ended: the typed reason, when, and the last lines of its log.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobEnd {
+    pub reason: EndReason,
+    /// Seconds since the epoch.
+    pub at: u64,
+    /// The last lines of its log (at most 20, at most 4 KiB).
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub log_tail: Vec<String>,
+    /// What the job's compiler cache did for it; none: the job has no cache with stats, or the cache did nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheHits>,
+}
+
+/// What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CacheHits {
+    /// The compile steps the cache answered.
+    pub hits: u64,
+    /// The compile steps it did not have.
+    pub misses: u64,
+    /// `hits` of both, in whole percent (0 to 100, rounded).
+    pub rate_pct: u8,
+}
+
+/// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain; for a job that ended, its end.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Why {
     #[serde(default, deserialize_with = "null_as_empty")]
     pub steps: Vec<WhyStep>,
+    /// How the job ended; none while it waits or runs, and for a job the hub does not know.
+    #[serde(default)]
+    pub end: Option<JobEnd>,
+    /// Since when a running job has been quiet: no CPU, no output and no test progress for `jobs.quiet-minutes`
+    /// (seconds since the epoch); none: it is not quiet, or it does not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<u64>,
+}
+
+/// How far a test run is (`jobs/tests`, and the `jobs/tests` event): what the job's runner read from the tool's output.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestProgress {
+    /// The tests that ended.
+    #[serde(default)]
+    pub ran: u32,
+    /// How many the run will start; none until the tool says it.
+    #[serde(default)]
+    pub total: Option<u32>,
+    /// The ended tests that did not pass.
+    #[serde(default)]
+    pub failed: u32,
+    /// The tests the run left out.
+    #[serde(default)]
+    pub skipped: u32,
+    /// The tests started and not ended, that the tool names.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub running: Vec<RunningTest>,
+}
+
+/// A test that has started and not ended.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunningTest {
+    pub name: String,
+    /// When it was first seen running, milliseconds since the epoch on the runner's clock.
+    pub since_ms: u64,
+    /// The tool calls it slow.
+    #[serde(default)]
+    pub slow: bool,
+    /// The attempt it is on, when it is a retry (2 is the first retry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u32>,
+}
+
+/// A running job's test counts, in its row (`jobs/status`, `exec/get`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestCounts {
+    pub ran: u32,
+    /// None until the tool says how many tests there are.
+    #[serde(default)]
+    pub total: Option<u32>,
+    pub failed: u32,
+    pub skipped: u32,
+}
+
+/// `jobs/tests/subscribe`'s and `jobs/tests/unsubscribe`'s params: the jobs whose test progress the connection hears
+/// (`jobs/tests` events); none: every running job.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsSubscribe {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub ids: Vec<Bounded<String, 64>>,
+}
+
+/// `jobs/tests`' params: the job to read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsParams {
+    pub id: Bounded<String, 64>,
+}
+
+/// `jobs/tests`' answer: the job's test progress as its runner last told it; none when the job does not run, or its
+/// stage names no test-output reader.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsAnswer {
+    pub progress: Option<TestProgress>,
+}
+
+/// `jobs/tests/subscribe`'s answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsSubscribed {
+    pub subscribed: bool,
+}
+
+/// `jobs/tests/unsubscribe`'s answer: whether the connection had a subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsUnsubscribed {
+    pub was: bool,
+}
+
+/// The `jobs/tests` event: job's test progress, after each change.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestsEvent {
+    pub job: String,
+    pub progress: TestProgress,
 }
 
 /// `jobs/history`'s params: a job name (a stage's), as its history key says it.
@@ -810,6 +1296,10 @@ pub struct HistoryLine {
     /// The p95 of its peak memory, MiB, the figure admission uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_p95_mib: Option<u64>,
+    /// The median wall time of its last 10 ended runs, minutes: the usual time an alert rule compares a run with; none
+    /// with fewer than 3 runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_minutes: Option<f64>,
 }
 
 /// `jobs/history`'s answer.
@@ -1187,6 +1677,11 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "each runner's disk as it last reported it: free, total, what drgnx keeps, the owner's quota, btrfs's unallocated, the use per kind and every item with its state",
         ),
         method!(
+            "runners/disk/why", RunnersDiskWhy(DiskWhyParams) -> DiskWhy,
+            classes: [User, Agent], writes: false,
+            doc: "why one item on a runner's disk is in its state: the state with its reason, the step and the setting that planned it, a refusal, and the settings that name it",
+        ),
+        method!(
             "runners/reclaim", RunnersReclaim(ReclaimParams) -> Reclaimed,
             classes: [User], writes: false,
             doc: "a runner's items past their age and not pinned or in use ordered removed (dry_run: only listed); each is re-checked on the runner first",
@@ -1245,6 +1740,12 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "where a check stands: each stage's state and, once every stage ended, the check's end",
         ),
         method!(
+            "jobs/checks", JobsChecks(ChecksParams) -> Checks,
+            classes: [User, Agent], writes: false,
+            doc: "the open checks and the last ended ones (limit 1 to 200, default the jobs.checks-shown setting), newest first: each with its stages in order, how each stands (pass, red, red-infra, running with its percent, waiting, cached, not asked), the seconds, and the critical path",
+            check: check_checks,
+        ),
+        method!(
             "jobs/status", JobsStatus(Empty) -> JobsStatus,
             classes: [User, Agent], writes: false,
             doc: "the live jobs with what each waits for, and each machine's free memory, pressure, reservations, island holder and disk classes",
@@ -1253,6 +1754,21 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/why", JobsWhy(super::exec::ById) -> Why,
             classes: [User, Agent], writes: false,
             doc: "what a job waits for, followed through the jobs it needs to the end of the chain, with the expected time of each",
+        ),
+        method!(
+            "jobs/tests", JobsTests(TestsParams) -> TestsAnswer,
+            classes: [User, Agent], writes: false,
+            doc: "how far a running job's tests are, as its runner last told it: the counts, the total when the tool says it, and the running tests that the tool names (slow ones, retries); none for a job that does not run or whose stage names no test-output reader",
+        ),
+        method!(
+            "jobs/tests/subscribe", JobsTestsSubscribe(TestsSubscribe) -> TestsSubscribed,
+            classes: [User], writes: false,
+            doc: "the connection hears the test progress of the named jobs (none named: every running job) as `jobs/tests` events, each change once, at most one a second for a job; a slow connection gets the latest state of each job, never an old one",
+        ),
+        method!(
+            "jobs/tests/unsubscribe", JobsTestsUnsubscribe(TestsSubscribe) -> TestsUnsubscribed,
+            classes: [User], writes: false,
+            doc: "the connection no longer hears the test progress of the named jobs (none named: of any); the answer says whether it had a subscription",
         ),
         method!(
             "jobs/history", JobsHistory(HistoryParams) -> History,
@@ -1382,5 +1898,54 @@ mod telemetry_tests {
             assert!(check_add(&add(Some(bad))).is_err(), "{bad}");
             assert!(check_set(&set(Some(bad))).is_err(), "{bad}");
         }
+    }
+
+    /// [D] a runner's state on the wire is one tagged object (`kind`), with its data in named fields, and the list's words
+    /// are made from it: a client never parses the words, a bench says its reason and strike times as fields.
+    #[test]
+    fn a_runner_state_is_a_tagged_object_and_the_words_come_from_it() {
+        let benched = RunnerStatus::Benched {
+            reason: "infra: setup".into(),
+            strikes_at: vec![0, 7200],
+        };
+        assert_eq!(
+            serde_json::to_value(&benched).unwrap(),
+            serde_json::json!({"kind": "benched", "reason": "infra: setup", "strikes_at": [0, 7200]})
+        );
+        assert_eq!(benched.text(), "benched: infra: setup (00:00, 02:00)");
+        assert_eq!(
+            serde_json::to_value(RunnerStatus::NeedsLogin {
+                command: "ssh r1 true".into()
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "needs-login", "command": "ssh r1 true"})
+        );
+        for s in [
+            RunnerStatus::NotConnected,
+            RunnerStatus::Ready,
+            RunnerStatus::Unproven { failed: None },
+            RunnerStatus::Unproven {
+                failed: Some("no canary".into()),
+            },
+            RunnerStatus::OldProtocol { theirs: 3, ours: 4 },
+            benched,
+            RunnerStatus::NeedsKeys,
+            RunnerStatus::AwaitingConfirm,
+            RunnerStatus::Unreachable,
+            RunnerStatus::Sleeping,
+            RunnerStatus::Draining,
+            RunnerStatus::DrainingForUpgrade,
+            RunnerStatus::Preempting,
+            RunnerStatus::Copying {
+                detail: "copying the bundle (1 of 3)".into(),
+            },
+        ] {
+            let back: RunnerStatus =
+                serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+            assert_eq!(back, s);
+            assert!(!s.text().is_empty());
+        }
+        assert!(RunnerStatus::Ready.is_ready());
+        assert!(!RunnerStatus::Sleeping.is_ready());
     }
 }

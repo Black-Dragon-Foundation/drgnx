@@ -15,6 +15,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use stund::Instant;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use saman::owner::ThreadEnd;
+use saman::tree::End;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
@@ -73,8 +75,10 @@ pub enum OpenOutcome {
 /// the writer thread with the write connection and the file's path, before the first request, again at each tick
 /// while `NotReady`, and again after the file at the path was replaced (`(dev, inode)` changed). The writer makes a
 /// missing file (0600, WAL, the options' `synchronous`, `secure_delete=ON`) before it calls the rule, so the rule sees
-/// an empty database for a new file.
-pub type OpenRule = Arc<dyn Fn(&mut Connection, &Path) -> OpenOutcome + Send + Sync>;
+/// an empty database for a new file. The rule gets the writer thread's [`saman::Blocking`] token: it may block (the
+/// schema manager reads and writes the file).
+pub type OpenRule =
+    Arc<dyn Fn(&saman::Blocking, &mut Connection, &Path) -> OpenOutcome + Send + Sync>;
 
 /// Why a write was not done.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,15 +124,6 @@ pub struct Written<R> {
     pub replayed: bool,
 }
 
-/// Work the writer thread runs between batches, outside a transaction (never a second write connection).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Maintenance {
-    /// `VACUUM`, then `wal_checkpoint(TRUNCATE)` (Task 8's `scrub`).
-    Scrub,
-    /// `wal_checkpoint(TRUNCATE)` only.
-    Checkpoint,
-}
-
 /// What kept a `TRUNCATE` checkpoint from completing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -137,10 +132,10 @@ pub enum Blocker {
     Writer,
 }
 
-/// What a [`Maintenance`] run did.
+/// What a [`WriterHandle::checkpoint`] did. A deleted cell is zeroed when it is deleted (`secure_delete=ON`), so a
+/// truncated WAL leaves no deleted text in the file or beside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrubReport {
-    pub vacuumed: bool,
     pub wal_truncated: bool,
     pub blocked_by: Option<Blocker>,
 }
@@ -161,12 +156,25 @@ pub struct WriterStatus {
     pub last_commit_ms: Option<f64>,
     /// The opening rule's last answer (`failed` and `not_ready` texts come from here).
     pub last_open: Option<OpenOutcome>,
+    /// What the start's give-back of free space did (none: it had nothing to give back, or it failed).
+    pub gave_back: Option<GaveBack>,
 }
 
-/// Owns the writer thread; [`Writer::shutdown`] (or drop) stops it, and pending requests answer [`WriteError::Closed`].
+/// The start's give-back of free space (`VACUUM`, a step of the open): the free bytes the file held, and how long the step
+/// took, in milliseconds. `hub_status` shows it, so that a slow start says why.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GaveBack {
+    pub bytes: u64,
+    pub ms: f64,
+}
+
+/// Owns the writer thread; [`Writer::shutdown`] ends it and waits (a drop without it only reports and asks the thread to
+/// end), and pending requests answer [`WriteError::Closed`].
 pub struct Writer {
-    thread: Option<std::thread::JoinHandle<()>>,
-    stop: mpsc::Sender<Msg>,
+    /// The thread and its end: the ask, the thread's own end signal, the join.
+    thread: ThreadEnd,
+    /// The thread's heartbeat (see [`Writer::beat`]).
+    beat: Arc<saman::beat::Beat>,
 }
 
 /// A cheap, cloneable way to send writes to the writer thread.
@@ -182,6 +190,9 @@ pub struct WriterHandle {
 /// A clock answering unix seconds.
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
+/// A hook the writer thread runs with its own blocking token.
+pub type ThreadHook = Arc<dyn Fn(&saman::Blocking) + Send + Sync>;
+
 /// Test seams of the writer thread ([`Writer::spawn_with_hooks`]); the binary runs with none.
 #[derive(Clone, Default)]
 pub struct Hooks {
@@ -189,12 +200,21 @@ pub struct Hooks {
     pub clock: Option<Clock>,
     /// Runs on the writer thread right before a batch's `COMMIT`, with the batch's request count.
     pub before_commit: Option<Arc<dyn Fn(usize) + Send + Sync>>,
-    /// Runs on the writer thread right after `COMMIT` returned, before any answer is sent.
-    pub after_commit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Runs on the writer thread right after `COMMIT` returned, before any answer is sent, with the thread's token.
+    pub after_commit: Option<ThreadHook>,
+    /// Runs on the writer thread when a checkpoint or the start's `VACUUM` is about to begin, with the beat's state as
+    /// it is then.
+    pub before_maintain: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Replaces [`VACUUM_FREE_MIN`]: the free bytes from which a start gives the space back.
+    pub vacuum_free_min: Option<u64>,
 }
 
 /// The bounded channel's size.
 const QUEUE: usize = 256;
+/// A start runs `VACUUM` when the file holds at least this many free bytes and they are a fifth of the file or more: the
+/// space goes back before the writer serves, never while it serves. Deleted text is not in the free pages: it was zeroed
+/// when it was deleted (`secure_delete=ON`).
+pub const VACUUM_FREE_MIN: u64 = 256 << 20;
 /// SQLite's busy timeout on the write connection.
 const BUSY: Duration = Duration::from_secs(5);
 /// A stored answer above this many bytes is kept as [`TRUNCATED`] (call 3).
@@ -205,44 +225,48 @@ const TRUNCATED: &str = r#"{"truncated":true}"#;
 impl Writer {
     /// Start the writer thread on PATH; it opens the file and runs OPEN before the first request.
     pub fn spawn(
+        b: &saman::Blocking,
         path: impl Into<PathBuf>,
         opts: WriterOpts,
         open: OpenRule,
     ) -> crate::Result<(Writer, WriterHandle)> {
-        spawn(path.into(), opts, open, Hooks::default())
+        spawn(b, path.into(), opts, open, Hooks::default())
     }
 
     /// [`Writer::spawn`] with test seams.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn spawn_with_hooks(
+        b: &saman::Blocking,
         path: impl Into<PathBuf>,
         opts: WriterOpts,
         open: OpenRule,
         hooks: Hooks,
     ) -> crate::Result<(Writer, WriterHandle)> {
-        spawn(path.into(), opts, open, hooks)
+        spawn(b, path.into(), opts, open, hooks)
+    }
+
+    /// A handle that asks the thread to stop, and says when it has, with no runtime ([`crate::Stopper`]): the hub's
+    /// forced end. The stop is queued behind the writes already queued.
+    pub fn stopper(&self) -> crate::Stopper {
+        self.thread.stopper()
+    }
+
+    /// The thread's heartbeat: `Busy` with label `request` while a batch runs, `Idle` between batches, `Dead` when the
+    /// thread panics. The hub's control thread reads it (`saman::beat`).
+    pub fn beat(&self) -> Arc<saman::beat::Beat> {
+        self.beat.clone()
     }
 
     /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.
     pub fn shutdown(mut self) {
-        saman::delivered(self.stop.send(Msg::Stop), "urdr writer stop");
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
+        if self.thread.end_unbounded() == End::Panicked {
             tracing::warn!("the urdr writer thread panicked outside a request");
         }
     }
 }
 
-impl Drop for Writer {
-    fn drop(&mut self) {
-        if self.thread.is_some() {
-            saman::delivered(self.stop.send(Msg::Stop), "urdr writer stop");
-        }
-    }
-}
-
 fn spawn(
+    b2: &saman::Blocking,
     path: PathBuf,
     opts: WriterOpts,
     rule: OpenRule,
@@ -257,8 +281,10 @@ fn spawn(
         replays: 0,
         last_commit_ms: None,
         last_open: None,
+        gave_back: None,
     }));
     let (tx, rx) = mpsc::channel::<Msg>();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
     let mut state = State {
         path: path.clone(),
         opts,
@@ -270,25 +296,43 @@ fn spawn(
         last_at: 0.0,
         status: status.clone(),
         touched: Arc::default(),
+        hooked: false,
     };
-    let thread = saman::spawn_thread("urdr-writer", move || {
-        state.open();
-        state.serve(rx);
-    })
+    let beat = crate::thread::beat_of("urdr-writer");
+    let mine = beat.clone();
+    let asker = tx.clone();
+    let thread = ThreadEnd::start(
+        "urdr-writer",
+        move || {
+            // a thread that ended is no one to stop
+            saman::delivered(asker.send(Msg::Stop), "urdr writer stop");
+        },
+        move |b| {
+            // a panic reads as `Dead`
+            let _alive = mine.guard();
+            state.open(b);
+            state.give_back_space(&mine);
+            // the open is whole: `spawn` hands the store out only now (a `VACUUM` holds every reader for its whole run)
+            saman::delivered(ready_tx.send(()), "the writer's open");
+            state.serve(b, rx, &mine);
+            // the connection closes with the state; the thread's end signal comes only after that
+            drop(state);
+        },
+    )
     .map_err(|e| crate::Error::Io(std::io::Error::other(e.to_string())))?;
+    // the open and the start's give-back are one step of the start: the caller is on a blocking thread (the hub's
+    // `open_store`, a test's own thread), never on a runtime worker. A thread that ended before it said so (a panic) leaves
+    // nothing to wait for
+    if saman::recv(b2, &ready_rx).is_err() {
+        tracing::warn!("the urdr writer thread ended during its open");
+    }
     let handle = WriterHandle {
         path: Arc::new(path),
         tx: tx.clone(),
         permits: Arc::new(Semaphore::new(QUEUE)),
         status,
     };
-    Ok((
-        Writer {
-            thread: Some(thread),
-            stop: tx,
-        },
-        handle,
-    ))
+    Ok((Writer { thread, beat }, handle))
 }
 
 impl WriterHandle {
@@ -329,13 +373,14 @@ impl WriterHandle {
         answer.await.map_err(|_| WriteError::Closed)?
     }
 
-    /// Run M on the writer thread between batches, outside a transaction.
-    pub async fn maintain(&self, m: Maintenance) -> Result<ScrubReport, WriteError> {
+    /// `wal_checkpoint(TRUNCATE)` on the writer thread between batches, outside a transaction. Never a `VACUUM`: that
+    /// rewrites the whole file and holds every queued write ([`VACUUM_FREE_MIN`]).
+    pub async fn checkpoint(&self) -> Result<ScrubReport, WriteError> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
         let (reply, answer) = oneshot::channel();
         self.tx
-            .send(Msg::Maintain(m, reply))
+            .send(Msg::Checkpoint(reply))
             .map_err(|_| WriteError::Closed)?;
         answer.await.map_err(|_| WriteError::Closed)?
     }
@@ -369,10 +414,7 @@ enum Msg {
         /// Released when the writer thread takes the request off the channel.
         _permit: OwnedSemaphorePermit,
     },
-    Maintain(
-        Maintenance,
-        oneshot::Sender<Result<ScrubReport, WriteError>>,
-    ),
+    Checkpoint(oneshot::Sender<Result<ScrubReport, WriteError>>),
     Tick(oneshot::Sender<()>),
     Stop,
 }
@@ -476,6 +518,8 @@ struct Ran {
     text: bool,
     /// The rows it touched, for its change on the bus.
     touched: Touched,
+    /// It changed no row and kept no `tx` row: no version, nothing on the bus.
+    noop: bool,
 }
 
 /// The writer thread's state; only the thread touches it.
@@ -493,16 +537,24 @@ struct State {
     status: Arc<Mutex<WriterStatus>>,
     /// The rows the running request touches, filled by the connection's update hook and taken after each request.
     touched: Arc<Mutex<Touched>>,
+    /// The open connection's update hook fills `touched`, so an empty `touched` means the write changed no row.
+    hooked: bool,
 }
 
-fn file_id(path: &Path) -> Option<(u64, u64)> {
-    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+fn file_id(b: &saman::Blocking, path: &Path) -> Option<(u64, u64)> {
+    eitri::fs::metadata(b, path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
 }
 
 /// The write connection: a missing file is made 0600 first; WAL, `synchronous`, `secure_delete=ON`, busy timeout.
-fn open_conn(path: &Path, synchronous_full: bool) -> Result<Connection, String> {
+fn open_conn(
+    b: &saman::Blocking,
+    path: &Path,
+    synchronous_full: bool,
+) -> Result<Connection, String> {
     // a taken name is fine: the file exists already
-    eitri::create_new(path, 0o600).map_err(|e| e.to_string())?;
+    eitri::create_new(b, path, 0o600).map_err(|e| e.to_string())?;
     let s = |e: rusqlite::Error| e.to_string();
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(s)?;
@@ -525,11 +577,6 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic without a message".into())
 }
 
-fn is_busy(e: &rusqlite::Error) -> bool {
-    matches!(e, rusqlite::Error::SqliteFailure(f, _)
-        if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))
-}
-
 /// `max(now, previous at)`: a clock stepping back never reorders time.
 pub(super) fn next_at(last_at: &mut f64, clock: Option<&Clock>) -> f64 {
     let now = match clock {
@@ -542,8 +589,37 @@ pub(super) fn next_at(last_at: &mut f64, clock: Option<&Clock>) -> f64 {
     *last_at
 }
 
+/// What [`one`] did with a request.
+struct One {
+    /// `(tx, replayed)`, or the error.
+    out: Result<(i64, bool), WriteError>,
+    /// Answered from a stored answer.
+    replay: bool,
+    /// It changed no row and kept nothing (see [`one`]).
+    noop: bool,
+    /// It put an entity's text.
+    text: bool,
+}
+
+impl One {
+    fn of(out: Result<(i64, bool), WriteError>) -> One {
+        One {
+            out,
+            replay: false,
+            noop: false,
+            text: false,
+        }
+    }
+
+    fn err(e: WriteError) -> One {
+        One::of(Err(e))
+    }
+}
+
 /// One request inside the open batch: a stored answer for a repeated `(actor, req)`, else the closure in its own
-/// savepoint after its `tx` row. Answers the outcome and whether it was a replay.
+/// savepoint after its `tx` row. CHANGED (when the connection's update hook reports rows) says whether the closure
+/// changed a row: a write without a `req` that changed none is no version of the store, so its savepoint is rolled
+/// back, `tx` row and all, and it answers the store's head. A keyed one keeps its row, whose answer a repeat replays.
 fn one(
     conn: &mut Connection,
     guard: &Arc<Guard>,
@@ -551,8 +627,8 @@ fn one(
     clock: Option<&Clock>,
     meta: TxMeta,
     job: &mut dyn Job,
-    text: &mut bool,
-) -> (Result<(i64, bool), WriteError>, bool) {
+    changed: Option<&dyn Fn() -> bool>,
+) -> One {
     if let Some(req) = &meta.req {
         let hit = conn
             .query_row(
@@ -562,9 +638,12 @@ fn one(
             )
             .optional();
         match hit {
-            Err(e) => return (Err(e.into()), false),
+            Err(e) => return One::err(e.into()),
             Ok(Some((id, answer))) => {
-                return (job.replay(answer.as_deref()).map(|()| (id, true)), true);
+                return One {
+                    replay: true,
+                    ..One::of(job.replay(answer.as_deref()).map(|()| (id, true)))
+                };
             }
             Ok(None) => {}
         }
@@ -573,33 +652,47 @@ fn one(
     let keyed = meta.req.is_some();
     let mut tx = match Tx::begin(conn, meta, at, guard.clone()) {
         Ok(tx) => tx,
-        Err(e) => return (Err(e.into()), false),
+        Err(e) => return One::err(e.into()),
     };
     let id = tx.id();
     // An `Err` or a panic drops `tx`, which rolls its savepoint back: the batch's other requests stay.
     let answer = match catch_unwind(AssertUnwindSafe(|| job.run(&mut tx, keyed))) {
         Ok(Ok(answer)) => answer,
-        Ok(Err(e)) => return (Err(e), false),
+        Ok(Err(e)) => return One::err(e),
         Err(p) => {
             let text = panic_text(&*p);
-            return (
-                Err(WriteError::Sql(format!("the write panicked: {text}"))),
-                false,
-            );
+            return One::err(WriteError::Sql(format!("the write panicked: {text}")));
         }
     };
+    if !keyed && changed.is_some_and(|f| !f()) {
+        // no row changed: dropping `tx` rolls its savepoint back, the `tx` row with it, so the store has no new version
+        drop(tx);
+        let head = conn.query_row("select coalesce(max(id), 0) from tx", [], |r| {
+            r.get::<_, i64>(0)
+        });
+        return match head {
+            Ok(head) => One {
+                noop: true,
+                ..One::of(Ok((head, false)))
+            },
+            Err(e) => One::err(e.into()),
+        };
+    }
     if let Some(answer) = answer
         && let Err(e) = tx.sql().execute(
             "update tx set answer = ?1 where id = ?2",
             params![answer, id],
         )
     {
-        return (Err(e.into()), false);
+        return One::err(e.into());
     }
-    *text = tx.wrote_text();
+    let text = tx.wrote_text();
     match tx.release() {
-        Ok(()) => (Ok((id, false)), false),
-        Err(e) => (Err(e.into()), false),
+        Ok(()) => One {
+            text,
+            ..One::of(Ok((id, false)))
+        },
+        Err(e) => One::err(e.into()),
     }
 }
 
@@ -621,19 +714,20 @@ impl State {
     }
 
     /// Open the file at the path and run the rule; keep the connection only when it answers `Ready`.
-    fn open(&mut self) {
+    fn open(&mut self, b: &saman::Blocking) {
         self.conn = None;
-        let outcome = match open_conn(&self.path, self.opts.synchronous_full) {
+        self.hooked = false;
+        let outcome = match open_conn(b, &self.path, self.opts.synchronous_full) {
             Err(e) => {
                 self.id = None;
                 OpenOutcome::NotReady(format!("{}: cannot open: {e}", self.path.display()))
             }
             Ok(mut conn) => {
-                self.id = file_id(&self.path);
+                self.id = file_id(b, &self.path);
                 let rule = self.rule.clone();
                 let path = self.path.clone();
-                let out =
-                    catch_unwind(AssertUnwindSafe(|| rule(&mut conn, &path))).unwrap_or_else(|p| {
+                let out = catch_unwind(AssertUnwindSafe(|| rule(b, &mut conn, &path)))
+                    .unwrap_or_else(|p| {
                         OpenOutcome::Failed(format!(
                             "the opening rule panicked: {}",
                             panic_text(&*p)
@@ -646,7 +740,7 @@ impl State {
                     {
                         self.last_at = self.last_at.max(max);
                     }
-                    self.watch_rows(&mut conn);
+                    self.hooked = self.watch_rows(&mut conn);
                     self.conn = Some(conn);
                 }
                 out
@@ -667,10 +761,10 @@ impl State {
     }
 
     /// The file is open: its owner is registered on the bus at the instance and the newest `tx` it holds, and the
-    /// connection reports the rows each write touches ([`super::publish`]).
-    fn watch_rows(&self, conn: &mut Connection) {
+    /// connection reports the rows each write touches ([`super::publish`]). Answers whether it does.
+    fn watch_rows(&self, conn: &mut Connection) -> bool {
         let Some(bus) = &self.opts.bus else {
-            return;
+            return false;
         };
         let touched = self.touched.clone();
         let hook = conn.update_hook(Some(
@@ -680,9 +774,13 @@ impl State {
                 }
             },
         ));
-        if let Err(e) = hook {
-            tracing::warn!("work.db's writes are not published on the bus: {e}");
-        }
+        let hooked = match hook {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("work.db's writes are not published on the bus: {e}");
+                false
+            }
+        };
         if let Some(instance) = super::publish::instance(conn) {
             bus.register(
                 straumr::StoreId::from(super::publish::STORE),
@@ -690,19 +788,20 @@ impl State {
                 super::publish::head(conn),
             );
         }
+        hooked
     }
 
     /// The schema tick: re-run the rule while not ready (never after `Failed`), re-open a replaced file.
-    fn tick(&mut self) {
+    fn tick(&mut self, b: &saman::Blocking) {
         match &self.outcome {
             Some(OpenOutcome::Failed(_)) => {}
             Some(OpenOutcome::Ready { .. }) => {
-                let now = file_id(&self.path);
+                let now = file_id(b, &self.path);
                 if now.is_none() || now != self.id {
-                    self.open();
+                    self.open(b);
                 }
             }
-            Some(OpenOutcome::NotReady(_)) | None => self.open(),
+            Some(OpenOutcome::NotReady(_)) | None => self.open(b),
         }
     }
 
@@ -719,25 +818,30 @@ impl State {
 
     /// The thread's loop: a batch per first write (drained up to `max_batch`, or until `max_wait` after it), and
     /// ticks and maintenance between batches. A non-write message that arrives mid-batch closes the batch first.
-    fn serve(&mut self, rx: mpsc::Receiver<Msg>) {
+    fn serve(&mut self, b: &saman::Blocking, rx: mpsc::Receiver<Msg>, beat: &saman::beat::Beat) {
         let max_batch = self.opts.max_batch.max(1);
         let mut pending: Option<Msg> = None;
         loop {
             let first = match pending.take() {
                 Some(m) => m,
-                None => match rx.recv() {
-                    Ok(m) => m,
-                    Err(_) => return,
-                },
+                None => {
+                    beat.idle();
+                    match saman::recv(b, &rx) {
+                        Ok(m) => m,
+                        Err(_) => return,
+                    }
+                }
             };
+            // a batch runs: the beat says so until the thread waits for the next one
+            beat.busy(0);
             match first {
                 Msg::Stop => return,
                 Msg::Tick(reply) => {
-                    self.tick();
+                    self.tick(b);
                     saman::delivered(reply.send(()), "urdr writer reply");
                 }
-                Msg::Maintain(m, reply) => {
-                    saman::delivered(reply.send(self.maintain(m)), "urdr maintenance reply");
+                Msg::Checkpoint(reply) => {
+                    saman::delivered(reply.send(self.checkpoint(beat)), "urdr checkpoint reply");
                 }
                 Msg::Write {
                     meta,
@@ -755,7 +859,7 @@ impl State {
                                 TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
                             })
                         } else {
-                            rx.recv_timeout(left)
+                            saman::recv_timeout(b, &rx, left)
                         };
                         match next {
                             Ok(Msg::Write {
@@ -773,14 +877,14 @@ impl State {
                             Err(_) => break,
                         }
                     }
-                    self.batch(batch);
+                    self.batch(b, batch, beat);
                 }
             }
         }
     }
 
     /// One `BEGIN IMMEDIATE … COMMIT` over the batch, a savepoint per request; every answer after `COMMIT`.
-    fn batch(&mut self, items: Vec<Item>) {
+    fn batch(&mut self, b: &saman::Blocking, items: Vec<Item>, beat: &saman::beat::Beat) {
         if let Err(e) = self.writable() {
             for it in items {
                 it.job.finish(Err(e.clone()));
@@ -802,20 +906,26 @@ impl State {
         let mut ran: Vec<Ran> = Vec::with_capacity(n);
         let mut items = items.into_iter();
         for Item { meta, mut job } in items.by_ref() {
-            let mut text = false;
             saman::lock(&self.touched).rows.clear();
-            let (out, replay) = one(
+            let touched_now = || !saman::lock(&self.touched).rows.is_empty();
+            let changed: Option<&dyn Fn() -> bool> = self.hooked.then_some(&touched_now);
+            let One {
+                out,
+                replay,
+                noop,
+                text,
+            } = one(
                 conn,
                 &guard,
                 &mut self.last_at,
                 clock.as_ref(),
                 meta,
                 &mut *job,
-                &mut text,
+                changed,
             );
             // what a failed request touched was rolled back with its savepoint: it publishes nothing
             let touched = match out {
-                Ok((_, false)) => std::mem::take(&mut *saman::lock(&self.touched)),
+                Ok((_, false)) if !noop => std::mem::take(&mut *saman::lock(&self.touched)),
                 _ => Touched::default(),
             };
             ran.push(Ran {
@@ -824,6 +934,7 @@ impl State {
                 replay,
                 text,
                 touched,
+                noop,
             });
             if conn.is_autocommit() {
                 // SQLite rolled the whole transaction back (a full disk, an I/O error): nothing of the batch stays.
@@ -834,6 +945,7 @@ impl State {
                         replay: true,
                         text: false,
                         touched: Touched::default(),
+                        noop: false,
                     });
                 }
                 fail(ran, "SQLite rolled the batch back");
@@ -844,7 +956,8 @@ impl State {
             h(n);
         }
         let started = Instant::now();
-        if let Err(e) = conn.execute_batch("COMMIT") {
+        // the beat says `Slow` for the commit: no stall, however long the disk takes
+        if let Err(e) = crate::thread::commit(conn, beat) {
             // A failed COMMIT can leave the transaction open (a deferred constraint): end it.
             crate::thread::rollback(conn);
             fail(ran, &e.to_string());
@@ -852,11 +965,11 @@ impl State {
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         if let Some(h) = &self.hooks.after_commit {
-            h();
+            h(b);
         }
         let writes = ran
             .iter()
-            .filter(|r| matches!(r.out, Ok((_, false))))
+            .filter(|r| !r.noop && matches!(r.out, Ok((_, false))))
             .count() as u64;
         let texts = ran
             .iter()
@@ -878,7 +991,7 @@ impl State {
         if let Some(bus) = &self.opts.bus
             && let Some(conn) = self.conn.as_ref()
         {
-            for r in &ran {
+            for r in ran.iter().filter(|r| !r.noop) {
                 if let Ok((tx, false)) = r.out {
                     super::publish::transition(bus, conn, tx, &r.touched);
                 }
@@ -889,32 +1002,67 @@ impl State {
         }
     }
 
-    /// `VACUUM` (Scrub only), then `wal_checkpoint(TRUNCATE)`, outside any transaction.
-    fn maintain(&mut self, m: Maintenance) -> Result<ScrubReport, WriteError> {
+    /// `wal_checkpoint(TRUNCATE)`, outside any transaction.
+    fn checkpoint(&mut self, beat: &saman::beat::Beat) -> Result<ScrubReport, WriteError> {
         self.writable()?;
+        // the checkpoint takes as long as the disk and the readers take: no stall, whatever its age; the serve loop sets
+        // the beat again when the thread takes its next message
+        beat.slow(crate::thread::MAINTAIN);
+        if let Some(h) = &self.hooks.before_maintain {
+            h();
+        }
         let Some(conn) = self.conn.as_ref() else {
             return Err(WriteError::NotReady("the store is not open".into()));
         };
-        let mut vacuumed = false;
-        let mut blocked_by = None;
-        if m == Maintenance::Scrub {
-            match conn.execute_batch("VACUUM") {
-                Ok(()) => vacuumed = true,
-                // VACUUM needs the write lock: another process's writer holds it.
-                Err(e) if is_busy(&e) => blocked_by = Some(Blocker::Writer),
-                Err(e) => return Err(e.into()),
-            }
-        }
         let busy: i64 = conn.query_row("pragma wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
         let wal_truncated = busy == 0;
-        if !wal_truncated && blocked_by.is_none() {
-            blocked_by = Some(Blocker::Readers);
-        }
         Ok(ScrubReport {
-            vacuumed,
             wal_truncated,
-            blocked_by,
+            blocked_by: (!wal_truncated).then_some(Blocker::Readers),
         })
+    }
+
+    /// The space of a file with many free pages goes back to the disk: `VACUUM`, once, at the writer's start before it
+    /// serves its first request ([`VACUUM_FREE_MIN`]); never on a serving writer, where it would hold every queued write.
+    /// A refusal (another process's writer, a full disk) leaves the file as it was and is logged: the next start asks again.
+    fn give_back_space(&mut self, beat: &saman::beat::Beat) {
+        let Some(conn) = self.conn.as_ref() else {
+            return;
+        };
+        let min = self.hooks.vacuum_free_min.unwrap_or(VACUUM_FREE_MIN);
+        let pages = |name: &str| -> i64 {
+            conn.query_row(&format!("pragma {name}"), [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        let (free, total, size) = (
+            pages("freelist_count"),
+            pages("page_count"),
+            pages("page_size"),
+        );
+        let free_bytes = u64::try_from(free.saturating_mul(size)).unwrap_or(0);
+        if free_bytes == 0 || free_bytes < min || free.saturating_mul(5) < total {
+            return;
+        }
+        beat.slow(crate::thread::MAINTAIN);
+        if let Some(h) = &self.hooks.before_maintain {
+            h();
+        }
+        let began = stund::real::instant();
+        match conn.execute_batch("VACUUM") {
+            Ok(()) => {
+                let ms = began.elapsed().as_secs_f64() * 1000.0;
+                tracing::info!(
+                    free_bytes,
+                    ms,
+                    "the store gave back its free space at its start"
+                );
+                saman::lock(&self.status).gave_back = Some(GaveBack {
+                    bytes: free_bytes,
+                    ms,
+                });
+            }
+            Err(e) => tracing::warn!("the start's VACUUM did not run: {e}"),
+        }
     }
 }
 
@@ -934,7 +1082,7 @@ pub(crate) mod tests {
 
     /// The tests' opening rule: an empty file gets the graph tables and the test tables; foreign keys on.
     pub(crate) fn rule() -> OpenRule {
-        Arc::new(|c: &mut Connection, _: &Path| {
+        Arc::new(|_b: &saman::Blocking, c: &mut Connection, _: &Path| {
             let v: i64 = c
                 .query_row("pragma user_version", [], |r| r.get(0))
                 .unwrap();
@@ -996,7 +1144,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn stop(w: Writer) {
-        saman::spawn_blocking("urdr-test", move || w.shutdown())
+        saman::spawn_blocking("urdr-test", move |_b| w.shutdown())
             .await
             .unwrap();
     }
@@ -1025,7 +1173,10 @@ pub(crate) mod tests {
                 saman::lock(&h.sizes).push(n);
                 if h.armed.swap(false, Ordering::SeqCst) {
                     saman::lock(&h.reached).send(()).unwrap();
-                    saman::lock(&h.release).recv().unwrap();
+                    // the writer's own thread: no runtime owns it, so it takes a token of its own
+                    saman::entry(|b| saman::recv(b, &saman::lock(&h.release)))
+                        .unwrap()
+                        .unwrap();
                 }
             })),
             ..Hooks::default()
@@ -1035,7 +1186,7 @@ pub(crate) mod tests {
 
     /// Wait on a std channel without blocking the test's runtime (spawned writes still get to run).
     async fn reached(rx: mpsc::Receiver<()>) {
-        saman::spawn_blocking("urdr-test", move || rx.recv().unwrap())
+        saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &rx).unwrap())
             .await
             .unwrap();
     }
@@ -1048,143 +1199,254 @@ pub(crate) mod tests {
     }
 
     fn spawn_at(
+        b: &saman::Blocking,
         dir: &tempfile::TempDir,
         opts: WriterOpts,
         hooks: Hooks,
     ) -> (Writer, WriterHandle, PathBuf) {
         let path = dir.path().join("work.db");
-        let (w, h) = Writer::spawn_with_hooks(&path, opts, rule(), hooks).unwrap();
+        let (w, h) = Writer::spawn_with_hooks(b, &path, opts, rule(), hooks).unwrap();
         (w, h, path)
+    }
+
+    // the writer's own `COMMIT`, held by the disk (a SQLite commit hook that waits), reads `Slow` with the label
+    // `commit` in the writer's beat: no stall, whatever its age
+    #[test]
+    fn the_writers_commit_reads_slow_in_its_beat() {
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (held_tx, held) = mpsc::channel::<()>();
+                let (release, released) = mpsc::channel::<()>();
+                let seam = Arc::new(Mutex::new(Some((held_tx, released))));
+                let inner = rule();
+                // the hook is set after the opening rule: its DDL commits at once
+                let hooked: OpenRule =
+                    Arc::new(move |b: &saman::Blocking, c: &mut Connection, p: &Path| {
+                        let out = inner(b, c, p);
+                        if let Some((held_tx, released)) = saman::lock(&seam).take() {
+                            c.commit_hook(Some(move || {
+                                saman::delivered(held_tx.send(()), "test: the commit started");
+                                // a bound on a failure only: the test releases the hook as soon as it has looked
+                                // the writer's own thread: no runtime owns it, so it takes a token of its own
+                                saman::delivered(
+                                    saman::entry(|b| {
+                                        saman::recv_timeout(b, &released, Duration::from_secs(30))
+                                    })
+                                    .unwrap(),
+                                    "test: the release",
+                                );
+                                false
+                            }))
+                            .unwrap();
+                        }
+                        out
+                    });
+                let path = dir.path().join("work.db");
+                let (w, h) = Writer::spawn(b2, &path, opts(256, 5), hooked).unwrap();
+                let write = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(1)).await }
+                });
+                reached(held).await;
+                let now = w.beat().now();
+                release.send(()).unwrap();
+                let state = (now.state, now.label);
+                assert_eq!(state, (saman::beat::State::Slow, "commit"));
+                write.await.unwrap().unwrap();
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    // maintenance (`VACUUM`, the checkpoint) takes as long as the disk takes: the writer's beat reads `Slow` with the
+    // label `maintain` while it runs, and `Busy` again after it
+    #[test]
+    fn the_writers_maintenance_reads_slow_in_its_beat() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (held_tx, held) = mpsc::channel::<()>();
+                let (release, released) = mpsc::channel::<()>();
+                let seam = Arc::new(Mutex::new(Some((held_tx, released))));
+                let hooks = Hooks {
+                    before_maintain: Some(Arc::new(move || {
+                        if let Some((held_tx, released)) = saman::lock(&seam).take() {
+                            saman::delivered(held_tx.send(()), "test: the maintenance began");
+                            // a bound on a failure only: the test releases the hook as soon as it has looked
+                            // the writer's own thread: no runtime owns it, so it takes a token of its own
+                            saman::delivered(
+                                saman::entry(|b| {
+                                    saman::recv_timeout(b, &released, Duration::from_secs(30))
+                                })
+                                .unwrap(),
+                                "test: the release",
+                            );
+                        }
+                    })),
+                    ..Hooks::default()
+                };
+                let (w, h, _) = spawn_at(b, &dir, opts(256, 5), hooks);
+                h.write(meta(), put(1)).await.unwrap();
+                let run = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.checkpoint().await }
+                });
+                reached(held).await;
+                let now = w.beat().now();
+                release.send(()).unwrap();
+                let state = (now.state, now.label);
+                run.await.unwrap().unwrap();
+                assert_eq!(state, (saman::beat::State::Slow, "maintain"));
+                // a write after it: the beat is `Busy` for a request again
+                h.write(meta(), put(2)).await.unwrap();
+                stop(w).await;
+            })
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_answer_before_commit() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (_g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(&dir, opts(256, 5), hooks);
-            let write = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(1)).await }
-            });
-            reached(at_commit).await;
-            settle().await;
-            assert!(!write.is_finished(), "answered before COMMIT");
-            assert_eq!(
-                count(&path, "select count(*) from t"),
-                0,
-                "not committed yet"
-            );
-            release.send(()).unwrap();
-            let done = write.await.unwrap().unwrap();
-            assert_eq!(done.value, 1);
-            assert!(!done.replayed);
-            assert_eq!(count(&path, "select count(*) from t"), 1);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (_g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 5), hooks);
+                let write = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(1)).await }
+                });
+                reached(at_commit).await;
+                settle().await;
+                assert!(!write.is_finished(), "answered before COMMIT");
+                assert_eq!(
+                    count(&path, "select count(*) from t"),
+                    0,
+                    "not committed yet"
+                );
+                release.send(()).unwrap();
+                let done = write.await.unwrap().unwrap();
+                assert_eq!(done.value, 1);
+                assert!(!done.replayed);
+                assert_eq!(count(&path, "select count(*) from t"), 1);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_failed_request_rolls_back_only_its_savepoint() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(&dir, opts(3, 2000), hooks);
-            // Hold a first batch so the next three share one.
-            let first = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(0)).await }
-            });
-            reached(at_commit).await;
-            let a = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(1)).await }
-            });
-            let b = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move {
-                    h.write(meta(), |tx: &mut Tx<'_>| {
-                        tx.sql()
-                            .execute("insert into t (v, tx) values (2, ?1)", [tx.id()])?;
-                        Err::<i64, _>(WriteError::Refused("no".into()))
-                    })
-                    .await
-                }
-            });
-            let c = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(3)).await }
-            });
-            settle().await;
-            release.send(()).unwrap();
-            first.await.unwrap().unwrap();
-            assert_eq!(a.await.unwrap().unwrap().value, 1);
-            assert_eq!(b.await.unwrap(), Err(WriteError::Refused("no".into())));
-            assert_eq!(c.await.unwrap().unwrap().value, 3);
-            assert_eq!(*saman::lock(&g.sizes), vec![1, 3], "one batch of three");
-            assert_eq!(values(&path), vec![0, 1, 3]);
-            assert_eq!(
-                count(&path, "select count(*) from tx"),
-                3,
-                "the failed request's tx row is gone too"
-            );
-            stop(w).await;
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b2, &dir, opts(3, 2000), hooks);
+                // Hold a first batch so the next three share one.
+                let first = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(0)).await }
+                });
+                reached(at_commit).await;
+                let a = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(1)).await }
+                });
+                let b = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move {
+                        h.write(meta(), |tx: &mut Tx<'_>| {
+                            tx.sql()
+                                .execute("insert into t (v, tx) values (2, ?1)", [tx.id()])?;
+                            Err::<i64, _>(WriteError::Refused("no".into()))
+                        })
+                        .await
+                    }
+                });
+                let c = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(3)).await }
+                });
+                settle().await;
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                assert_eq!(a.await.unwrap().unwrap().value, 1);
+                assert_eq!(b.await.unwrap(), Err(WriteError::Refused("no".into())));
+                assert_eq!(c.await.unwrap().unwrap().value, 3);
+                assert_eq!(*saman::lock(&g.sizes), vec![1, 3], "one batch of three");
+                assert_eq!(values(&path), vec![0, 1, 3]);
+                assert_eq!(
+                    count(&path, "select count(*) from tx"),
+                    3,
+                    "the failed request's tx row is gone too"
+                );
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_panicking_request_is_its_own_error() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(&dir, opts(3, 2000), hooks);
-            let first = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(0)).await }
-            });
-            reached(at_commit).await;
-            let a = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(1)).await }
-            });
-            let b = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move {
-                    h.write(meta(), |tx: &mut Tx<'_>| -> Result<i64, WriteError> {
-                        tx.sql()
-                            .execute("insert into t (v, tx) values (2, ?1)", [tx.id()])?;
-                        panic!("boom")
-                    })
-                    .await
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b2, &dir, opts(3, 2000), hooks);
+                let first = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(0)).await }
+                });
+                reached(at_commit).await;
+                let a = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(1)).await }
+                });
+                let b = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move {
+                        h.write(meta(), |tx: &mut Tx<'_>| -> Result<i64, WriteError> {
+                            tx.sql()
+                                .execute("insert into t (v, tx) values (2, ?1)", [tx.id()])?;
+                            panic!("boom")
+                        })
+                        .await
+                    }
+                });
+                let c = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(3)).await }
+                });
+                settle().await;
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                assert_eq!(a.await.unwrap().unwrap().value, 1);
+                match b.await.unwrap() {
+                    Err(WriteError::Sql(text)) => {
+                        assert!(text.contains("panicked: boom"), "{text}")
+                    }
+                    other => panic!("{other:?}"),
                 }
-            });
-            let c = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(3)).await }
-            });
-            settle().await;
-            release.send(()).unwrap();
-            first.await.unwrap().unwrap();
-            assert_eq!(a.await.unwrap().unwrap().value, 1);
-            match b.await.unwrap() {
-                Err(WriteError::Sql(text)) => assert!(text.contains("panicked: boom"), "{text}"),
-                other => panic!("{other:?}"),
-            }
-            assert_eq!(c.await.unwrap().unwrap().value, 3);
-            assert_eq!(*saman::lock(&g.sizes), vec![1, 3]);
-            assert_eq!(values(&path), vec![0, 1, 3]);
-            // The writer thread survived the panic.
-            assert_eq!(h.write(meta(), put(4)).await.unwrap().value, 4);
-            stop(w).await;
+                assert_eq!(c.await.unwrap().unwrap().value, 3);
+                assert_eq!(*saman::lock(&g.sizes), vec![1, 3]);
+                assert_eq!(values(&path), vec![0, 1, 3]);
+                // The writer thread survived the panic.
+                assert_eq!(h.write(meta(), put(4)).await.unwrap().value, 4);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_failed_commit_fails_the_whole_batch_retryable() {
+        saman::entry(|b| {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let (g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(&dir, opts(4, 2000), hooks);
+            let (w, h, path) = spawn_at(b, &dir, opts(4, 2000), hooks);
             let first = saman::spawn("urdr-test", {
                 let h = h.clone();
                 async move { h.write(meta(), put(0)).await }
@@ -1229,42 +1491,46 @@ pub(crate) mod tests {
             assert_eq!(values(&path), vec![0, 5]);
             stop(w).await;
         })
+    }).unwrap();
     }
 
     #[test]
     fn batches_are_bounded_by_size_and_time() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(&dir, opts(4, 300), hooks);
-            let first = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(0)).await }
-            });
-            reached(at_commit).await;
-            let mut writes = Vec::new();
-            for v in 1..=10 {
-                let h = h.clone();
-                writes.push(saman::spawn("urdr-test", async move {
-                    h.write(meta(), put(v)).await
-                }));
-            }
-            settle().await;
-            release.send(()).unwrap();
-            first.await.unwrap().unwrap();
-            for j in writes {
-                j.await.unwrap().unwrap();
-            }
-            // Size: ten queued requests go in batches of at most four.
-            assert_eq!(*saman::lock(&g.sizes), vec![1, 4, 4, 2]);
-            // Time: a lone request waits for company at most max_wait, then commits alone.
-            h.write(meta(), put(11)).await.unwrap();
-            assert_eq!(saman::lock(&g.sizes).last(), Some(&1));
-            assert_eq!(count(&path, "select count(*) from t"), 12);
-            assert_eq!(h.status().batches, 5);
-            assert_eq!(h.status().writes, 12);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b, &dir, opts(4, 300), hooks);
+                let first = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(0)).await }
+                });
+                reached(at_commit).await;
+                let mut writes = Vec::new();
+                for v in 1..=10 {
+                    let h = h.clone();
+                    writes.push(saman::spawn("urdr-test", async move {
+                        h.write(meta(), put(v)).await
+                    }));
+                }
+                settle().await;
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                for j in writes {
+                    j.await.unwrap().unwrap();
+                }
+                // Size: ten queued requests go in batches of at most four.
+                assert_eq!(*saman::lock(&g.sizes), vec![1, 4, 4, 2]);
+                // Time: a lone request waits for company at most max_wait, then commits alone.
+                h.write(meta(), put(11)).await.unwrap();
+                assert_eq!(saman::lock(&g.sizes).last(), Some(&1));
+                assert_eq!(count(&path, "select count(*) from t"), 12);
+                assert_eq!(h.status().batches, 5);
+                assert_eq!(h.status().writes, 12);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     /// A lone request waits for company for max_wait, then commits alone: a timing test (the elapsed time is the
@@ -1272,416 +1538,692 @@ pub(crate) mod tests {
     #[ignore = "timing: a lone write waits max_wait for company"]
     #[test]
     fn a_lone_write_waits_max_wait_for_company() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, _path) = spawn_at(&dir, opts(4, 300), Hooks::default());
-            let started = Instant::now();
-            h.write(meta(), put(1)).await.unwrap();
-            let took = started.elapsed();
-            assert!(took >= Duration::from_millis(300), "{took:?}");
-            assert!(took < Duration::from_secs(5), "{took:?}");
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, opts(4, 300), Hooks::default());
+                let started = Instant::now();
+                h.write(meta(), put(1)).await.unwrap();
+                let took = started.elapsed();
+                assert!(took >= Duration::from_millis(300), "{took:?}");
+                assert!(took < Duration::from_secs(5), "{took:?}");
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn tx_at_is_monotonic_under_a_clock_step_back() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let times = Arc::new(Mutex::new(vec![100.0, 200.0, 150.0, 50.0, 300.0]));
-            let t = times.clone();
-            let hooks = Hooks {
-                clock: Some(Arc::new(move || saman::lock(&t).remove(0))),
-                ..Hooks::default()
-            };
-            let (w, h, path) = spawn_at(&dir, opts(1, 0), hooks);
-            for v in 0..5 {
-                h.write(meta(), put(v)).await.unwrap();
-            }
-            let c = crate::open_readonly(&path).unwrap();
-            let ats: Vec<f64> = c
-                .prepare("select at from tx order by id")
-                .unwrap()
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .map(|v| v.unwrap())
-                .collect();
-            assert_eq!(ats, vec![100.0, 200.0, 200.0, 200.0, 300.0]);
-            drop(c);
-            stop(w).await;
-            // A new writer reads the file's last time once at open: a clock behind it never goes back.
-            let hooks = Hooks {
-                clock: Some(Arc::new(|| 10.0)),
-                ..Hooks::default()
-            };
-            let (w, h, path) = spawn_at(&dir, opts(1, 0), hooks);
-            let done = h.write(meta(), put(5)).await.unwrap();
-            let at: f64 = crate::open_readonly(&path)
-                .unwrap()
-                .query_row("select at from tx where id = ?1", [done.tx], |r| r.get(0))
-                .unwrap();
-            assert_eq!(at, 300.0);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let times = Arc::new(Mutex::new(vec![100.0, 200.0, 150.0, 50.0, 300.0]));
+                let t = times.clone();
+                let hooks = Hooks {
+                    clock: Some(Arc::new(move || saman::lock(&t).remove(0))),
+                    ..Hooks::default()
+                };
+                let (w, h, path) = spawn_at(b, &dir, opts(1, 0), hooks);
+                for v in 0..5 {
+                    h.write(meta(), put(v)).await.unwrap();
+                }
+                let c = crate::open_readonly(&path).unwrap();
+                let ats: Vec<f64> = c
+                    .prepare("select at from tx order by id")
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .map(|v| v.unwrap())
+                    .collect();
+                assert_eq!(ats, vec![100.0, 200.0, 200.0, 200.0, 300.0]);
+                drop(c);
+                stop(w).await;
+                // A new writer reads the file's last time once at open: a clock behind it never goes back.
+                let hooks = Hooks {
+                    clock: Some(Arc::new(|| 10.0)),
+                    ..Hooks::default()
+                };
+                let (w, h, path) = spawn_at(b, &dir, opts(1, 0), hooks);
+                let done = h.write(meta(), put(5)).await.unwrap();
+                let at: f64 = crate::open_readonly(&path)
+                    .unwrap()
+                    .query_row("select at from tx where id = ?1", [done.tx], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(at, 300.0);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_repeated_req_returns_the_first_answer() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn_at(&dir, opts(256, 1), Hooks::default());
-            let first = h.write(keyed("agent:s1", "r-1"), put(1)).await.unwrap();
-            assert!(!first.replayed);
-            let again = h.write(keyed("agent:s1", "r-1"), put(2)).await.unwrap();
-            assert_eq!(
-                again,
-                Written {
-                    tx: first.tx,
-                    value: 1,
-                    replayed: true
-                }
-            );
-            assert_eq!(values(&path), vec![1], "the repeat ran nothing");
-            // The key is the actor's: another actor's same key is its own request.
-            let other = h.write(keyed("agent:s2", "r-1"), put(3)).await.unwrap();
-            assert!(!other.replayed);
-            assert_ne!(other.tx, first.tx);
-            // A failed request leaves no answer: its repeat runs.
-            let failed = h
-                .write(keyed("agent:s1", "r-2"), |_: &mut Tx<'_>| {
-                    Err::<i64, _>(WriteError::Refused("not now".into()))
-                })
-                .await;
-            assert!(failed.is_err());
-            let retried = h.write(keyed("agent:s1", "r-2"), put(4)).await.unwrap();
-            assert!(!retried.replayed);
-            assert_eq!(values(&path), vec![1, 3, 4]);
-            assert_eq!(h.status().replays, 1);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let first = h.write(keyed("agent:s1", "r-1"), put(1)).await.unwrap();
+                assert!(!first.replayed);
+                let again = h.write(keyed("agent:s1", "r-1"), put(2)).await.unwrap();
+                assert_eq!(
+                    again,
+                    Written {
+                        tx: first.tx,
+                        value: 1,
+                        replayed: true
+                    }
+                );
+                assert_eq!(values(&path), vec![1], "the repeat ran nothing");
+                // The key is the actor's: another actor's same key is its own request.
+                let other = h.write(keyed("agent:s2", "r-1"), put(3)).await.unwrap();
+                assert!(!other.replayed);
+                assert_ne!(other.tx, first.tx);
+                // A failed request leaves no answer: its repeat runs.
+                let failed = h
+                    .write(keyed("agent:s1", "r-2"), |_: &mut Tx<'_>| {
+                        Err::<i64, _>(WriteError::Refused("not now".into()))
+                    })
+                    .await;
+                assert!(failed.is_err());
+                let retried = h.write(keyed("agent:s1", "r-2"), put(4)).await.unwrap();
+                assert!(!retried.replayed);
+                assert_eq!(values(&path), vec![1, 3, 4]);
+                assert_eq!(h.status().replays, 1);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn the_same_req_twice_in_one_batch_writes_once() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(&dir, opts(256, 200), hooks);
-            let first = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(0)).await }
-            });
-            reached(at_commit).await;
-            let a = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(keyed("agent:s1", "r-1"), put(1)).await }
-            });
-            let b = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(keyed("agent:s1", "r-1"), put(2)).await }
-            });
-            settle().await;
-            release.send(()).unwrap();
-            first.await.unwrap().unwrap();
-            let (a, b) = (a.await.unwrap().unwrap(), b.await.unwrap().unwrap());
-            assert_eq!(*saman::lock(&g.sizes), vec![1, 2], "both in one batch");
-            assert_eq!(a.tx, b.tx);
-            assert_eq!(a.value, b.value);
-            assert!(
-                a.replayed != b.replayed,
-                "one ran, one was answered from it"
-            );
-            assert_eq!(count(&path, "select count(*) from t where v in (1, 2)"), 1);
-            assert_eq!(count(&path, "select count(*) from tx where req = 'r-1'"), 1);
-            stop(w).await;
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b2, &dir, opts(256, 200), hooks);
+                let first = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(0)).await }
+                });
+                reached(at_commit).await;
+                let a = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(keyed("agent:s1", "r-1"), put(1)).await }
+                });
+                let b = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(keyed("agent:s1", "r-1"), put(2)).await }
+                });
+                settle().await;
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                let (a, b) = (a.await.unwrap().unwrap(), b.await.unwrap().unwrap());
+                assert_eq!(*saman::lock(&g.sizes), vec![1, 2], "both in one batch");
+                assert_eq!(a.tx, b.tx);
+                assert_eq!(a.value, b.value);
+                assert!(
+                    a.replayed != b.replayed,
+                    "one ran, one was answered from it"
+                );
+                assert_eq!(count(&path, "select count(*) from t where v in (1, 2)"), 1);
+                assert_eq!(count(&path, "select count(*) from tx where req = 'r-1'"), 1);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn an_answer_over_64k_replays_as_refused() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn_at(&dir, opts(256, 1), Hooks::default());
-            let big = "x".repeat(70_000);
-            let first = h
-                .write(keyed("agent:s1", "big"), {
-                    let big = big.clone();
-                    move |_: &mut Tx<'_>| Ok(big)
-                })
-                .await
-                .unwrap();
-            assert_eq!(first.value, big, "the first answer is whole");
-            let stored: String = crate::open_readonly(&path)
-                .unwrap()
-                .query_row("select answer from tx where req = 'big'", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(stored, TRUNCATED);
-            let again = h
-                .write(keyed("agent:s1", "big"), |_: &mut Tx<'_>| {
-                    Ok("ran again".to_string())
-                })
-                .await;
-            assert_eq!(
-                again,
-                Err(WriteError::Refused(
-                    "the first answer was too large to replay; read the entity".into()
-                ))
-            );
-            assert_eq!(count(&path, "select count(*) from tx"), 1);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let big = "x".repeat(70_000);
+                let first = h
+                    .write(keyed("agent:s1", "big"), {
+                        let big = big.clone();
+                        move |_: &mut Tx<'_>| Ok(big)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(first.value, big, "the first answer is whole");
+                let stored: String = crate::open_readonly(&path)
+                    .unwrap()
+                    .query_row("select answer from tx where req = 'big'", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(stored, TRUNCATED);
+                let again = h
+                    .write(keyed("agent:s1", "big"), |_: &mut Tx<'_>| {
+                        Ok("ran again".to_string())
+                    })
+                    .await;
+                assert_eq!(
+                    again,
+                    Err(WriteError::Refused(
+                        "the first answer was too large to replay; read the entity".into()
+                    ))
+                );
+                assert_eq!(count(&path, "select count(*) from tx"), 1);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn writes_never_run_on_the_callers_thread() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, _path) = spawn_at(&dir, opts(256, 1), Hooks::default());
-            let me = std::thread::current().id();
-            let seen = Arc::new(Mutex::new(None));
-            let s = seen.clone();
-            let name = h
-                .write(meta(), move |_: &mut Tx<'_>| {
-                    *saman::lock(&s) = Some(std::thread::current().id());
-                    Ok(std::thread::current().name().map(str::to_string))
-                })
-                .await
-                .unwrap();
-            assert_eq!(name.value.as_deref(), Some("urdr-writer"));
-            assert_ne!(saman::lock(&seen).unwrap(), me);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let me = std::thread::current().id();
+                let seen = Arc::new(Mutex::new(None));
+                let s = seen.clone();
+                let name = h
+                    .write(meta(), move |_: &mut Tx<'_>| {
+                        *saman::lock(&s) = Some(std::thread::current().id());
+                        Ok(std::thread::current().name().map(str::to_string))
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(name.value.as_deref(), Some("urdr-writer"));
+                assert_ne!(saman::lock(&seen).unwrap(), me);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn no_req_stores_no_answer() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn_at(&dir, opts(256, 1), Hooks::default());
-            let done = h.write(meta(), put(1)).await.unwrap();
-            let (req, answer): (Option<String>, Option<String>) = crate::open_readonly(&path)
-                .unwrap()
-                .query_row("select req, answer from tx where id = ?1", [done.tx], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
-                .unwrap();
-            assert_eq!((req, answer), (None, None));
-            let keyed_done = h.write(keyed("agent:s1", "k"), put(2)).await.unwrap();
-            let answer: Option<String> = crate::open_readonly(&path)
-                .unwrap()
-                .query_row(
-                    "select answer from tx where id = ?1",
-                    [keyed_done.tx],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(answer.as_deref(), Some("2"));
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                let done = h.write(meta(), put(1)).await.unwrap();
+                let (req, answer): (Option<String>, Option<String>) = crate::open_readonly(&path)
+                    .unwrap()
+                    .query_row("select req, answer from tx where id = ?1", [done.tx], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .unwrap();
+                assert_eq!((req, answer), (None, None));
+                let keyed_done = h.write(keyed("agent:s1", "k"), put(2)).await.unwrap();
+                let answer: Option<String> = crate::open_readonly(&path)
+                    .unwrap()
+                    .query_row(
+                        "select answer from tx where id = ?1",
+                        [keyed_done.tx],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(answer.as_deref(), Some("2"));
+                stop(w).await;
+            })
         })
+        .unwrap();
+    }
+
+    /// A write that changes no row is no version of the store: no `tx` row stays, nothing goes on the bus (a subscriber
+    /// reads a change as "the store moved", so an empty one made a new subscriber see a change nobody made), and its
+    /// answer names the store's head. A keyed write keeps its row: its stored answer is what a repeat replays.
+    #[test]
+    fn a_write_that_changes_nothing_is_no_version() {
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("work.db");
+                let base = rule();
+                let with_instance: OpenRule =
+                    Arc::new(move |b: &saman::Blocking, c: &mut Connection, p: &Path| {
+                        let out = base(b, c, p);
+                        c.execute_batch(
+                            "create table if not exists kv (key text primary key, value text);
+                     insert or ignore into kv (key, value) values ('instance', 'i1');",
+                        )
+                        .unwrap();
+                        out
+                    });
+                let bus = straumr::Bus::new(straumr::Limits::default());
+                let mut o = opts(256, 1);
+                o.bus = Some(bus.clone());
+                let (w, h) =
+                    Writer::spawn_with_hooks(b2, &path, o, with_instance, Hooks::default())
+                        .unwrap();
+                let first = h.write(meta(), put(1)).await.unwrap();
+                let mut sub = bus.subscribe(bus.heads());
+                let none = h
+                    .write(meta(), |_: &mut Tx<'_>| Ok::<_, WriteError>(()))
+                    .await
+                    .unwrap();
+                assert_eq!(none.tx, first.tx, "the answer names the head");
+                assert_eq!(
+                    count(&path, "select count(*) from tx"),
+                    1,
+                    "no tx row stays"
+                );
+                assert!(sub.try_next().is_none(), "nothing goes on the bus");
+                let keyed_none = h
+                    .write(keyed("agent:s1", "k"), |_: &mut Tx<'_>| {
+                        Ok::<_, WriteError>(())
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(keyed_none.tx, first.tx + 1, "a keyed write keeps its row");
+                assert_eq!(count(&path, "select count(*) from tx"), 2);
+                stop(w).await;
+            })
+        })
+        .unwrap();
     }
 
     #[test]
     fn secure_delete_is_on() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn_at(&dir, WriterOpts::default(), Hooks::default());
-            let pragmas = h
-                .write(meta(), |tx: &mut Tx<'_>| {
-                    let q = |p: &str| -> Result<String, WriteError> {
-                        Ok(tx
-                            .sql()
-                            .query_row(&format!("pragma {p}"), [], |r| {
-                                r.get::<_, rusqlite::types::Value>(0)
-                            })
-                            .map(|v| match v {
-                                rusqlite::types::Value::Integer(i) => i.to_string(),
-                                rusqlite::types::Value::Text(t) => t,
-                                other => format!("{other:?}"),
-                            })?)
-                    };
-                    Ok((q("secure_delete")?, q("journal_mode")?, q("synchronous")?))
-                })
-                .await
-                .unwrap()
-                .value;
-            // secure_delete on; WAL; synchronous FULL (2) by default.
-            assert_eq!(pragmas, ("1".into(), "wal".into(), "2".into()));
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "a file the writer makes is the user's only");
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, WriterOpts::default(), Hooks::default());
+                let pragmas = h
+                    .write(meta(), |tx: &mut Tx<'_>| {
+                        let q = |p: &str| -> Result<String, WriteError> {
+                            Ok(tx
+                                .sql()
+                                .query_row(&format!("pragma {p}"), [], |r| {
+                                    r.get::<_, rusqlite::types::Value>(0)
+                                })
+                                .map(|v| match v {
+                                    rusqlite::types::Value::Integer(i) => i.to_string(),
+                                    rusqlite::types::Value::Text(t) => t,
+                                    other => format!("{other:?}"),
+                                })?)
+                        };
+                        Ok((q("secure_delete")?, q("journal_mode")?, q("synchronous")?))
+                    })
+                    .await
+                    .unwrap()
+                    .value;
+                // secure_delete on; WAL; synchronous FULL (2) by default.
+                assert_eq!(pragmas, ("1".into(), "wal".into(), "2".into()));
+                let mode = eitri::fs::metadata_async(&path)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o600, "a file the writer makes is the user's only");
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn maintain_runs_between_batches() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (_g, hooks, at_commit, release) = gate();
-            let (w, h, path) = spawn_at(&dir, opts(256, 50), hooks);
-            let first = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.write(meta(), put(0)).await }
-            });
-            reached(at_commit).await;
-            let scrub = saman::spawn("urdr-test", {
-                let h = h.clone();
-                async move { h.maintain(Maintenance::Scrub).await }
-            });
-            settle().await;
-            assert!(!scrub.is_finished(), "maintenance waits for the open batch");
-            release.send(()).unwrap();
-            first.await.unwrap().unwrap();
-            // VACUUM fails inside a transaction: vacuumed means it ran between batches.
-            assert_eq!(
-                scrub.await.unwrap().unwrap(),
-                ScrubReport {
-                    vacuumed: true,
-                    wal_truncated: true,
-                    blocked_by: None
-                }
-            );
-            assert_eq!(values(&path), vec![0]);
-            // A checkpoint alone vacuums nothing. (A reader blocking TRUNCATE is Task 8's
-            // `a_reader_blocks_truncate_and_the_report_says_so`: it waits out the 5 s busy timeout.)
-            h.write(meta(), put(1)).await.unwrap();
-            assert_eq!(
-                h.maintain(Maintenance::Checkpoint).await.unwrap(),
-                ScrubReport {
-                    vacuumed: false,
-                    wal_truncated: true,
-                    blocked_by: None
-                }
-            );
-            assert_eq!(values(&path), vec![0, 1]);
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (_g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 50), hooks);
+                let first = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.write(meta(), put(0)).await }
+                });
+                reached(at_commit).await;
+                let scrub = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.checkpoint().await }
+                });
+                settle().await;
+                assert!(!scrub.is_finished(), "maintenance waits for the open batch");
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                // a TRUNCATE checkpoint fails inside a transaction: truncated means it ran between batches
+                assert_eq!(
+                    scrub.await.unwrap().unwrap(),
+                    ScrubReport {
+                        wal_truncated: true,
+                        blocked_by: None
+                    }
+                );
+                assert_eq!(values(&path), vec![0]);
+                // (A reader blocking TRUNCATE is Task 8's `a_reader_blocks_truncate_and_the_report_says_so`: it waits out the
+                // 5 s busy timeout.)
+                h.write(meta(), put(1)).await.unwrap();
+                assert_eq!(
+                    h.checkpoint().await.unwrap(),
+                    ScrubReport {
+                        wal_truncated: true,
+                        blocked_by: None
+                    }
+                );
+                assert_eq!(values(&path), vec![0, 1]);
+                stop(w).await;
+            })
         })
+        .unwrap();
+    }
+
+    /// `ROWS` rows into `t` in one request.
+    fn fill(
+        rows: i64,
+    ) -> impl for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<i64, WriteError> + Send + 'static {
+        move |tx: &mut Tx<'_>| {
+            tx.sql().execute(
+                "with recursive c(x) as (select 1 union all select x + 1 from c where x < ?1) \
+                 insert into t (v, tx) select x, 0 from c",
+                params![rows],
+            )?;
+            Ok(rows)
+        }
+    }
+
+    fn drop_all()
+    -> impl for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<i64, WriteError> + Send + 'static {
+        |tx: &mut Tx<'_>| {
+            tx.sql().execute("delete from t", [])?;
+            Ok(0)
+        }
+    }
+
+    /// A file whose rows were all deleted: many free pages. Its writer is stopped. The file's size and free pages.
+    async fn file_with_free_pages(
+        b: &saman::Blocking,
+        dir: &tempfile::TempDir,
+    ) -> (PathBuf, u64, i64) {
+        let (w, h, path) = spawn_at(b, dir, opts(256, 5), Hooks::default());
+        h.write(meta(), fill(200_000)).await.unwrap();
+        h.write(meta(), drop_all()).await.unwrap();
+        assert_eq!(h.checkpoint().await.unwrap().blocked_by, None);
+        stop(w).await;
+        let size = eitri::fs::metadata_async(&path).await.unwrap().len();
+        (path.clone(), size, count(&path, "pragma freelist_count"))
+    }
+
+    /// A scrub (a checkpoint) on a serving writer never runs `VACUUM`: the file keeps its size and its free pages.
+    #[test]
+    fn a_checkpoint_on_a_serving_writer_never_vacuums() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 5), Hooks::default());
+                h.write(meta(), fill(200_000)).await.unwrap();
+                h.checkpoint().await.unwrap();
+                let big = eitri::fs::metadata_async(&path).await.unwrap().len();
+                h.write(meta(), drop_all()).await.unwrap();
+                h.checkpoint().await.unwrap();
+                assert_eq!(
+                    eitri::fs::metadata_async(&path).await.unwrap().len(),
+                    big,
+                    "the file did not shrink: no VACUUM ran"
+                );
+                assert!(count(&path, "pragma freelist_count") > 0);
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// A start gives the space of a file with many free pages back, before the writer serves.
+    #[test]
+    fn a_start_gives_back_the_space_of_many_free_pages() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (path, big, free) = file_with_free_pages(b, &dir).await;
+                assert!(free > 0);
+                let hooks = Hooks {
+                    vacuum_free_min: Some(64 << 10),
+                    ..Hooks::default()
+                };
+                let (w, _h, _) = spawn_at(b, &dir, opts(256, 5), hooks);
+                // the stop is queued behind the thread's start, and joined: the start's work is done when it returns
+                stop(w).await;
+                assert_eq!(count(&path, "pragma freelist_count"), 0);
+                assert!(eitri::fs::metadata_async(&path).await.unwrap().len() < big);
+            })
+        })
+        .unwrap();
+    }
+
+    /// The start's give-back is a step of the open: `spawn` returns only after it, so a reader that opens a connection
+    /// when it has the handle is never handed a store that is still in the `VACUUM` (whose exclusive lock would hold the
+    /// reader for the whole run). The status then says what was given back and how long it took.
+    #[test]
+    fn a_start_hands_out_no_store_while_it_gives_space_back() {
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (path, big, free) = file_with_free_pages(b2, &dir).await;
+                assert!(free > 0);
+                let (in_tx, in_rx) = mpsc::channel::<()>();
+                let (go_tx, go_rx) = mpsc::channel::<()>();
+                let go_rx = Mutex::new(go_rx);
+                let hooks = Hooks {
+                    vacuum_free_min: Some(64 << 10),
+                    before_maintain: Some(Arc::new(move || {
+                        saman::delivered(in_tx.send(()), "the test's give-back signal");
+                        // bounded: a start that never goes on fails the test in seconds
+                        // the writer's own thread: no runtime owns it, so it takes a token of its own
+                        saman::entry(|b| {
+                            saman::recv_timeout(b, &saman::lock(&go_rx), Duration::from_secs(10))
+                        })
+                        .unwrap()
+                        .expect("the test released the give-back");
+                    })),
+                    ..Hooks::default()
+                };
+                let (out_tx, out_rx) = mpsc::channel();
+                let at = path.clone();
+                let starter = saman::spawn_thread("urdr-test-start", move |b| {
+                    let started = Writer::spawn_with_hooks(b, &at, opts(256, 5), rule(), hooks);
+                    saman::delivered(out_tx.send(started), "the test's start");
+                })
+                .unwrap();
+                // the give-back began (the hook ran inside it) ...
+                saman::recv_timeout(b2, &in_rx, Duration::from_secs(10))
+                    .expect("the start gave space back");
+                // ... and the start has not handed out its store: no handle yet, while the file is still unvacuumed
+                assert!(
+                    matches!(
+                        saman::recv_timeout(b2, &out_rx, Duration::from_millis(300)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ),
+                    "the start returned its handle while it was still giving space back"
+                );
+                go_tx.send(()).unwrap();
+                let (w, h) = saman::recv_timeout(b2, &out_rx, Duration::from_secs(10))
+                    .expect("the start ended after the give-back")
+                    .unwrap();
+                saman::join(b2, starter).unwrap();
+                // when the handle is there the give-back is done, and the status says what it did
+                assert_eq!(count(&path, "pragma freelist_count"), 0);
+                let gave = h
+                    .status()
+                    .gave_back
+                    .expect("the status names the give-back");
+                assert!(gave.bytes > 0, "{gave:?}");
+                // the file shrinks in its own file once the writer's close has checkpointed the VACUUM's pages
+                stop(w).await;
+                assert!(eitri::fs::metadata_async(&path).await.unwrap().len() < big);
+            })
+        })
+        .unwrap();
+    }
+
+    /// A start with nothing to give back says so: no give-back in the status.
+    #[test]
+    fn a_start_with_few_free_pages_has_no_give_back_in_its_status() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _) = spawn_at(b, &dir, opts(256, 5), Hooks::default());
+                assert_eq!(h.status().gave_back, None);
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// A file with few free pages is left as it is at the start.
+    #[test]
+    fn a_start_leaves_a_file_with_few_free_pages() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (path, big, free) = file_with_free_pages(b, &dir).await;
+                let (w, _h, _) = spawn_at(b, &dir, opts(256, 5), Hooks::default());
+                stop(w).await;
+                assert_eq!(count(&path, "pragma freelist_count"), free);
+                assert_eq!(eitri::fs::metadata_async(&path).await.unwrap().len(), big);
+            })
+        })
+        .unwrap();
     }
 
     #[test]
     fn failed_open_is_not_retried() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let c = calls.clone();
-            let rule: OpenRule = Arc::new(move |_: &mut Connection, _: &Path| {
-                c.fetch_add(1, Ordering::SeqCst);
-                OpenOutcome::Failed("the migration failed: disk full".into())
-            });
-            let (w, h) = Writer::spawn(dir.path().join("work.db"), opts(256, 1), rule).unwrap();
-            let e = h.write(meta(), put(1)).await;
-            assert_eq!(
-                e,
-                Err(WriteError::NotReady(
-                    "the migration failed: disk full".into()
-                ))
-            );
-            for _ in 0..3 {
-                h.tick().await;
-            }
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "Failed is never re-tried");
-            assert!(matches!(
-                h.maintain(Maintenance::Checkpoint).await,
-                Err(WriteError::NotReady(_))
-            ));
-            let st = h.status();
-            assert!(!st.open);
-            assert_eq!(
-                st.last_open,
-                Some(OpenOutcome::Failed(
-                    "the migration failed: disk full".into()
-                ))
-            );
-            stop(w).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let calls = Arc::new(AtomicUsize::new(0));
+                let c = calls.clone();
+                let rule: OpenRule =
+                    Arc::new(move |_: &saman::Blocking, _: &mut Connection, _: &Path| {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        OpenOutcome::Failed("the migration failed: disk full".into())
+                    });
+                let (w, h) =
+                    Writer::spawn(b, dir.path().join("work.db"), opts(256, 1), rule).unwrap();
+                let e = h.write(meta(), put(1)).await;
+                assert_eq!(
+                    e,
+                    Err(WriteError::NotReady(
+                        "the migration failed: disk full".into()
+                    ))
+                );
+                for _ in 0..3 {
+                    h.tick().await;
+                }
+                assert_eq!(calls.load(Ordering::SeqCst), 1, "Failed is never re-tried");
+                assert!(matches!(h.checkpoint().await, Err(WriteError::NotReady(_))));
+                let st = h.status();
+                assert!(!st.open);
+                assert_eq!(
+                    st.last_open,
+                    Some(OpenOutcome::Failed(
+                        "the migration failed: disk full".into()
+                    ))
+                );
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn not_ready_is_retried_at_each_tick() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let c = calls.clone();
-            let inner = rule();
-            let rule: OpenRule = Arc::new(move |conn: &mut Connection, p: &Path| {
-                if c.fetch_add(1, Ordering::SeqCst) < 2 {
-                    OpenOutcome::NotReady("not yet".into())
-                } else {
-                    inner(conn, p)
-                }
-            });
-            let (w, h) = Writer::spawn(dir.path().join("work.db"), opts(256, 1), rule).unwrap();
-            assert_eq!(
-                h.write(meta(), put(1)).await,
-                Err(WriteError::NotReady("not yet".into()))
-            );
-            h.tick().await;
-            assert!(!h.status().open);
-            h.tick().await;
-            assert!(h.status().open);
-            assert_eq!(h.status().schema, 7);
-            assert_eq!(calls.load(Ordering::SeqCst), 3);
-            // Ready and unchanged: the tick runs nothing.
-            h.tick().await;
-            assert_eq!(calls.load(Ordering::SeqCst), 3);
-            assert_eq!(h.write(meta(), put(1)).await.unwrap().value, 1);
-            stop(w).await;
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let calls = Arc::new(AtomicUsize::new(0));
+                let c = calls.clone();
+                let inner = rule();
+                let rule: OpenRule = Arc::new(
+                    move |b: &saman::Blocking, conn: &mut Connection, p: &Path| {
+                        if c.fetch_add(1, Ordering::SeqCst) < 2 {
+                            OpenOutcome::NotReady("not yet".into())
+                        } else {
+                            inner(b, conn, p)
+                        }
+                    },
+                );
+                let (w, h) =
+                    Writer::spawn(b2, dir.path().join("work.db"), opts(256, 1), rule).unwrap();
+                assert_eq!(
+                    h.write(meta(), put(1)).await,
+                    Err(WriteError::NotReady("not yet".into()))
+                );
+                h.tick().await;
+                assert!(!h.status().open);
+                h.tick().await;
+                assert!(h.status().open);
+                assert_eq!(h.status().schema, 7);
+                assert_eq!(calls.load(Ordering::SeqCst), 3);
+                // Ready and unchanged: the tick runs nothing.
+                h.tick().await;
+                assert_eq!(calls.load(Ordering::SeqCst), 3);
+                assert_eq!(h.write(meta(), put(1)).await.unwrap().value, 1);
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     /// Dropping the writer stops its thread even while a handle lives: the handle's writes then fail as closed.
     #[test]
     fn dropping_the_writer_closes_it_for_the_handles() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, _path) = spawn_at(&dir, opts(256, 1), Hooks::default());
-            h.write(meta(), put(1)).await.unwrap();
-            drop(w);
-            let e = h.write(meta(), put(2)).await;
-            assert!(matches!(e, Err(WriteError::Closed)), "{e:?}");
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                drop(w);
+                let e = h.write(meta(), put(2)).await;
+                assert!(matches!(e, Err(WriteError::Closed)), "{e:?}");
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_replaced_file_is_opened_again_at_the_tick() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, path) = spawn_at(&dir, opts(256, 1), Hooks::default());
-            h.write(meta(), put(1)).await.unwrap();
-            // Moved aside together, as `restore-pre7` does: a WAL never meets another file's database.
-            for suffix in ["", "-wal", "-shm"] {
-                // a suffix with no file (no -wal after a checkpoint) is not an error here
-                if dir.path().join(format!("work.db{suffix}")).exists() {
-                    eitri::rename_file(
-                        &dir.path().join(format!("work.db{suffix}")),
-                        &dir.path().join(format!("old.db{suffix}")),
-                    )
-                    .unwrap();
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                // Moved aside together, as `restore-pre7` does: a WAL never meets another file's database.
+                for suffix in ["", "-wal", "-shm"] {
+                    // a suffix with no file (no -wal after a checkpoint) is not an error here
+                    if eitri::fs::present_async(&dir.path().join(format!("work.db{suffix}"))).await
+                    {
+                        eitri::rename_file_async(
+                            &dir.path().join(format!("work.db{suffix}")),
+                            &dir.path().join(format!("old.db{suffix}")),
+                        )
+                        .await
+                        .unwrap();
+                    }
                 }
-            }
-            h.tick().await;
-            assert!(h.status().open);
-            h.write(meta(), put(2)).await.unwrap();
-            assert_eq!(
-                values(&path),
-                vec![2],
-                "the new file at the path is written"
-            );
-            stop(w).await;
+                h.tick().await;
+                assert!(h.status().open);
+                h.write(meta(), put(2)).await.unwrap();
+                assert_eq!(
+                    values(&path),
+                    vec![2],
+                    "the new file at the path is written"
+                );
+                stop(w).await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_stopped_writer_answers_closed() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (w, h, _path) = spawn_at(&dir, opts(256, 1), Hooks::default());
-            stop(w).await;
-            assert_eq!(h.write(meta(), put(1)).await, Err(WriteError::Closed));
-            assert_eq!(
-                h.maintain(Maintenance::Checkpoint).await,
-                Err(WriteError::Closed)
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, opts(256, 1), Hooks::default());
+                stop(w).await;
+                assert_eq!(h.write(meta(), put(1)).await, Err(WriteError::Closed));
+                assert_eq!(h.checkpoint().await, Err(WriteError::Closed));
+            })
         })
+        .unwrap();
     }
 
     /// xorshift64: the random cases without a dependency.
@@ -1694,61 +2236,64 @@ pub(crate) mod tests {
 
     #[test]
     fn random_batches_commit_exactly_the_ok_requests() {
-        saman::block_on_current(async {
-            for seed in 1..=24u64 {
-                let dir = tempfile::tempdir().unwrap();
-                let (w, h, path) = spawn_at(&dir, opts(8, 20), Hooks::default());
-                let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-                let n = 1 + next(&mut rng) % 40;
-                let mut ok = Vec::new();
-                let mut writes = Vec::new();
-                for v in 0..n as i64 {
-                    let kind = next(&mut rng) % 3;
-                    if kind == 0 {
-                        ok.push(v);
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                for seed in 1..=24u64 {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (w, h, path) = spawn_at(b, &dir, opts(8, 20), Hooks::default());
+                    let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                    let n = 1 + next(&mut rng) % 40;
+                    let mut ok = Vec::new();
+                    let mut writes = Vec::new();
+                    for v in 0..n as i64 {
+                        let kind = next(&mut rng) % 3;
+                        if kind == 0 {
+                            ok.push(v);
+                        }
+                        let h = h.clone();
+                        writes.push((
+                            kind,
+                            saman::spawn("urdr-test", async move {
+                                h.write(meta(), move |tx: &mut Tx<'_>| {
+                                    tx.sql().execute(
+                                        "insert into t (v, tx) values (?1, ?2)",
+                                        params![v, tx.id()],
+                                    )?;
+                                    match kind {
+                                        0 => Ok(v),
+                                        1 => Err(WriteError::Refused("refused".into())),
+                                        _ => panic!("random panic"),
+                                    }
+                                })
+                                .await
+                            }),
+                        ));
+                        if next(&mut rng).is_multiple_of(4) {
+                            tokio::task::yield_now().await;
+                        }
                     }
-                    let h = h.clone();
-                    writes.push((
-                        kind,
-                        saman::spawn("urdr-test", async move {
-                            h.write(meta(), move |tx: &mut Tx<'_>| {
-                                tx.sql().execute(
-                                    "insert into t (v, tx) values (?1, ?2)",
-                                    params![v, tx.id()],
-                                )?;
-                                match kind {
-                                    0 => Ok(v),
-                                    1 => Err(WriteError::Refused("refused".into())),
-                                    _ => panic!("random panic"),
-                                }
-                            })
-                            .await
-                        }),
-                    ));
-                    if next(&mut rng).is_multiple_of(4) {
-                        tokio::task::yield_now().await;
+                    for (kind, j) in writes {
+                        assert_eq!(j.await.unwrap().is_ok(), kind == 0, "seed {seed}");
                     }
+                    assert_eq!(values(&path), ok, "seed {seed}");
+                    assert_eq!(
+                        count(&path, "select count(*) from tx") as usize,
+                        ok.len(),
+                        "seed {seed}: one tx row per ok request"
+                    );
+                    assert_eq!(
+                        count(
+                            &path,
+                            "select count(distinct t.tx) from t join tx on tx.id = t.tx"
+                        ) as usize,
+                        ok.len(),
+                        "seed {seed}"
+                    );
+                    stop(w).await;
                 }
-                for (kind, j) in writes {
-                    assert_eq!(j.await.unwrap().is_ok(), kind == 0, "seed {seed}");
-                }
-                assert_eq!(values(&path), ok, "seed {seed}");
-                assert_eq!(
-                    count(&path, "select count(*) from tx") as usize,
-                    ok.len(),
-                    "seed {seed}: one tx row per ok request"
-                );
-                assert_eq!(
-                    count(
-                        &path,
-                        "select count(distinct t.tx) from t join tx on tx.id = t.tx"
-                    ) as usize,
-                    ok.len(),
-                    "seed {seed}"
-                );
-                stop(w).await;
-            }
+            })
         })
+        .unwrap();
     }
 }
 
@@ -1799,71 +2344,78 @@ mod crash {
 
     #[test]
     fn kill_between_commit_and_answer() {
-        if let Some(dir) = std::env::var_os(CHILD) {
-            child(PathBuf::from(dir));
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let status = draugr::run(
-            spec(
-                std::env::current_exe().unwrap(),
-                &[NAME, "--exact", "--test-threads=1"],
-                vec![(CHILD.into(), dir.path().into())],
-            ),
-            Duration::from_secs(120),
-        )
-        .unwrap()
-        .status;
-        assert_eq!(
-            status.signal(),
-            Some(9),
-            "the child is killed after COMMIT, before it answers ({status:?})"
-        );
-        let path = dir.path().join("work.db");
-        assert_eq!(count(&path), 1, "the write committed");
-        saman::block_on_current(async {
-            let (w, h) = Writer::spawn(&path, opts(256, 1), rule()).unwrap();
-            let again = h
-                .write(keyed("agent:s1", "r-1"), |tx: &mut Tx<'_>| {
-                    first(tx, "second")
-                })
-                .await
-                .unwrap();
-            assert!(again.replayed);
-            assert_eq!(again.value, "first");
-            stop(w).await;
-        });
-        assert_eq!(count(&path), 1, "the repeat wrote nothing");
-    }
-
-    /// The child: one keyed write; the after-COMMIT hook kills this process before any answer is sent.
-    fn child(dir: PathBuf) -> ! {
-        saman::block_on_current(async {
-            let hooks = Hooks {
-                after_commit: Some(Arc::new(|| {
-                    let killed = draugr::run(
-                        spec(
-                            "/bin/sh",
-                            &["-c", &format!("kill -KILL {}", std::process::id())],
-                            Vec::new(),
-                        ),
-                        Duration::from_secs(30),
+        saman::entry(|b| {
+            if let Some(dir) = std::env::var_os(CHILD) {
+                // the child: one keyed write; the after-COMMIT hook kills this process before any answer is sent
+                saman::block_on_current(async {
+                    let hooks = Hooks {
+                        after_commit: Some(Arc::new(|b: &saman::Blocking| {
+                            let killed = draugr::run(
+                                b,
+                                spec(
+                                    "/bin/sh",
+                                    &["-c", &format!("kill -KILL {}", std::process::id())],
+                                    Vec::new(),
+                                ),
+                                Duration::from_secs(30),
+                            );
+                            drop(killed);
+                            // Not killed: exit plainly, so the parent's signal check fails instead of hanging.
+                            std::process::exit(3);
+                        })),
+                        ..Hooks::default()
+                    };
+                    let (_w, h) = Writer::spawn_with_hooks(
+                        b,
+                        PathBuf::from(dir).join("work.db"),
+                        opts(256, 1),
+                        rule(),
+                        hooks,
+                    )
+                    .unwrap();
+                    // never answered: the hook ends this process first
+                    drop(
+                        h.write(keyed("agent:s1", "r-1"), |tx: &mut Tx<'_>| {
+                            first(tx, "first")
+                        })
+                        .await,
                     );
-                    drop(killed);
-                    // Not killed: exit plainly, so the parent's signal check fails instead of hanging.
-                    std::process::exit(3);
-                })),
-                ..Hooks::default()
-            };
-            let (_w, h) =
-                Writer::spawn_with_hooks(dir.join("work.db"), opts(256, 1), rule(), hooks).unwrap();
-            // never answered: the hook ends this process first
-            drop(
-                h.write(keyed("agent:s1", "r-1"), |tx: &mut Tx<'_>| {
-                    first(tx, "first")
-                })
-                .await,
+                });
+                std::process::exit(4)
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let status = draugr::run(
+                b,
+                spec(
+                    std::env::current_exe().unwrap(),
+                    &[NAME, "--exact", "--test-threads=1"],
+                    vec![(CHILD.into(), dir.path().into())],
+                ),
+                Duration::from_secs(120),
+            )
+            .unwrap()
+            .status;
+            assert_eq!(
+                status.signal(),
+                Some(9),
+                "the child is killed after COMMIT, before it answers ({status:?})"
             );
-        });
-        std::process::exit(4)
+            let path = dir.path().join("work.db");
+            assert_eq!(count(&path), 1, "the write committed");
+            saman::block_on_current(async {
+                let (w, h) = Writer::spawn(b, &path, opts(256, 1), rule()).unwrap();
+                let again = h
+                    .write(keyed("agent:s1", "r-1"), |tx: &mut Tx<'_>| {
+                        first(tx, "second")
+                    })
+                    .await
+                    .unwrap();
+                assert!(again.replayed);
+                assert_eq!(again.value, "first");
+                stop(w).await;
+            });
+            assert_eq!(count(&path), 1, "the repeat wrote nothing");
+        })
+        .unwrap();
     }
 }

@@ -60,6 +60,7 @@ impl Refusal {
                     | WaitReason::Threads
                     | WaitReason::IoBandwidth { .. }
                     | WaitReason::OutputBusy { .. }
+                    | WaitReason::StoreBehind { .. }
             )
     }
 }
@@ -72,6 +73,11 @@ pub enum Requeue {
     Refused,
     Moved,
     Evicted,
+    /// The hub restarted while its launch here was starting, and no process of it lived: it never ran.
+    NotStarted,
+    /// Its attempt ended `oom` and the re-run rule gives a strictly larger next attempt ([`forseti::rerun`]); counted
+    /// apart from evictions and from the attempt count.
+    Oom,
 }
 
 /// Why a job is held before it may be placed.
@@ -81,6 +87,9 @@ pub enum Held {
     Needs(Vec<String>),
     /// A path it holds exclusively is held by HOLDER.
     StatePath { path: PathBuf, holder: String },
+    /// Placement chose MACHINE for it; the artifacts it uses named in WAITS are made present there first (artifact
+    /// placement spec §5.3): a copy or a build of each runs.
+    Inputs { machine: String, waits: Vec<String> },
 }
 
 /// Why a job that may be placed is not placed yet.
@@ -147,6 +156,60 @@ pub enum How {
     Lost(String),
     /// The hub restarted while it ran here, and its unit was gone.
     HubRestarted,
+    /// It ended `oom` and no larger attempt is left to run ([`forseti::OomEnd`]): the machine cannot give more, or the
+    /// mode's re-runs are used.
+    Oom(forseti::OomEnd),
+}
+
+/// What a job that ran and did not pass failed with, as data: the step, the exit, the words it left. Kept in its [`End`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Failure {
+    /// Step STEP of STEPS ended with EXIT (none: a signal, or none left), or SIGNAL. TAIL: the last lines of its output.
+    Step {
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+        signal: Option<i32>,
+        tail: Vec<String>,
+    },
+    /// The same for a fetch artifact's download; HOSTS are the hosts its network reaches.
+    Fetch {
+        hosts: Vec<String>,
+        step: u32,
+        steps: u32,
+        exit: Option<i32>,
+        tail: Vec<String>,
+    },
+    /// Its tests ran: RAN of them, FAILED did not pass, FIRST names the first failing ones.
+    Tests {
+        ran: u32,
+        failed: u32,
+        first: Vec<String>,
+    },
+    /// The machine or the hub failed it: a short CLASS (`setup`, `proxy`, `stuck`) and the DETAIL in words.
+    Infra { class: String, detail: String },
+    /// It ran past its time box.
+    TimedOut { limit_s: u64 },
+}
+
+/// The most lines, and the most bytes, of output a [`Failure`] keeps.
+pub const TAIL_LINES: usize = 20;
+pub const TAIL_BYTES: usize = 4096;
+
+/// The last [`TAIL_LINES`] lines of LINES that fit in [`TAIL_BYTES`] together (the first line that does not fit ends the
+/// tail, so a line is never cut).
+pub fn tail_of(lines: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = vec![];
+    let mut bytes = 0;
+    for l in lines.iter().rev().take(TAIL_LINES) {
+        if bytes + l.len() > TAIL_BYTES {
+            break;
+        }
+        bytes += l.len();
+        kept.push(l.clone());
+    }
+    kept.reverse();
+    kept
 }
 
 /// A job's end: kept in the store for `jobs.ended-days`, never changed.
@@ -155,7 +218,19 @@ pub struct End {
     pub verdict: Verdict,
     pub at: u64,
     pub how: How,
+    /// What a job that ran and did not pass failed with. Always set for `How::Ran` and a verdict that is not a pass (the
+    /// store's transition fills a missing one from the verdict); none for every other end, and for a row an older hub
+    /// wrote.
+    #[serde(default)]
+    pub failure: Option<Failure>,
+    /// What the job's compiler cache did for it (hits and misses), as its runner read them after the job: written in the
+    /// verdict's transition with the rest of the end; none for a job with no cache stats, and for a row an older hub wrote.
+    #[serde(default)]
+    pub cache: Option<CacheStats>,
 }
+
+/// What a job's compiler cache did for it ([`End::cache`]); the runner's own type, as its `result.json` carries it.
+pub use sleipnir::linux::cachestats::CacheStats;
 
 /// A job's phase: the only state a job has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -166,6 +241,15 @@ pub enum Phase {
         why: Why,
         since: u64,
         deadline: Option<u64>,
+    },
+    /// Placed on SITE as ATTEMPT at SINCE, and stored before its launch here or its offer to a runner: the start may have
+    /// left or not. UNIT is the id of its start row (`<job>.<attempt>`), which a launch here carries in its unit's name. The
+    /// launch or the offer, once out, makes it [`super::Event::Started`] (running here, offered there).
+    Starting {
+        site: Site,
+        attempt: u32,
+        since: u64,
+        unit: String,
     },
     /// Offered to RUNNER as ATTEMPT; not admitted yet.
     Offered {
@@ -181,6 +265,9 @@ pub enum Phase {
         runner: String,
         attempt: u32,
         grace_until: u64,
+        /// When it could not be heard any more (seconds since the epoch; 0 in a row an older hub wrote).
+        #[serde(default)]
+        since: u64,
     },
     /// Stopped on SITE; the attempt's end is awaited until SINCE + the stop wait.
     Stopping {
@@ -198,6 +285,7 @@ impl Phase {
         match self {
             Phase::Held(_) => "held",
             Phase::Ready { .. } => "ready",
+            Phase::Starting { .. } => "starting",
             Phase::Offered { .. } => "offered",
             Phase::Running { .. } => "running",
             Phase::Detached { .. } => "detached",
@@ -219,7 +307,9 @@ impl Phase {
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => {
                 Some(Site::Runner(runner.clone()))
             }
-            Phase::Running { site, .. } | Phase::Stopping { site, .. } => Some(site.clone()),
+            Phase::Starting { site, .. }
+            | Phase::Running { site, .. }
+            | Phase::Stopping { site, .. } => Some(site.clone()),
             Phase::Ended(End {
                 how: How::Ran(site),
                 ..
@@ -238,6 +328,9 @@ pub enum Kind {
     Stage,
     /// The build of an artifact (its key in [`Job::builds`]).
     Build,
+    /// The copy of an artifact from one machine to another, relayed by the hub (artifact placement spec §6): its
+    /// state is the artifact store's `Copying` row, its relay [`crate::runners::artifact::copy::Relay`].
+    Copy,
     /// A runner's health check or canary.
     Canary,
     /// The user's server (no time box: the editor's, which run for days): it runs here from its start, is never
@@ -298,6 +391,10 @@ pub struct Job {
     /// The exit code of the process that ran here (a runner's verdict has none): written before the job's end.
     #[serde(default)]
     pub exit: Option<i32>,
+    /// The grant of each attempt that ended `oom`, oldest first: the re-run rule's memory, so a restart neither repeats
+    /// an attempt nor resets the count (job-sizing design §5.6). Not the attempt counter: that is `attempt`.
+    #[serde(default)]
+    pub oom_grants: Vec<forseti::OomGrant>,
     pub attempt: u32,
     pub phase: Phase,
 }
@@ -329,7 +426,11 @@ impl Phase {
     pub fn runner(&self) -> Option<&str> {
         match self {
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => Some(runner),
-            Phase::Running {
+            Phase::Starting {
+                site: Site::Runner(r),
+                ..
+            }
+            | Phase::Running {
                 site: Site::Runner(r),
                 ..
             }
@@ -341,11 +442,14 @@ impl Phase {
         }
     }
 
-    /// Its attempt runs here now (running or stopping).
+    /// Its attempt runs here now (starting, running or stopping).
     pub fn here(&self) -> bool {
         matches!(
             self,
-            Phase::Running {
+            Phase::Starting {
+                site: Site::Local,
+                ..
+            } | Phase::Running {
                 site: Site::Local,
                 ..
             } | Phase::Stopping {

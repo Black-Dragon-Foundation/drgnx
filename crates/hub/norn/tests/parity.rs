@@ -355,7 +355,7 @@ struct Replayed {
 }
 
 /// A schema-6 database with the case's setup, opened by the graph writer, and every call as one write of it.
-async fn run(input: &Value) -> Replayed {
+async fn run(b: &saman::Blocking, input: &Value) -> Replayed {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("work.db");
     let setup: Vec<&str> = input["setup"]
@@ -364,8 +364,8 @@ async fn run(input: &Value) -> Replayed {
         .iter()
         .map(|s| s.as_str().unwrap())
         .collect();
-    crate::seeded_work_db(&file, &setup);
-    let db = CoordDb::spawn(&file);
+    crate::seeded_work_db(b, &file, &setup);
+    let db = CoordDb::spawn(b, &file);
     let count_txs = |db: &CoordDb| {
         let db = db.clone();
         async move {
@@ -429,9 +429,9 @@ fn tables_of(r: &Replayed) -> Value {
     Value::Object(tables)
 }
 
-fn cases() -> Vec<(String, Value, Value)> {
-    let dir = fixtures().join("coord-parity");
-    let mut inputs: Vec<PathBuf> = std::fs::read_dir(&dir)
+fn cases(b: &saman::Blocking) -> Vec<(String, Value, Value)> {
+    let dir = fixtures(b).join("coord-parity");
+    let mut inputs: Vec<PathBuf> = eitri::fs::read_dir(b, &dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.to_string_lossy().ends_with(".input.json"))
@@ -453,10 +453,11 @@ fn cases() -> Vec<(String, Value, Value)> {
                 .unwrap()
                 .to_string_lossy()
                 .replace(".input.json", "");
-            let input = expand(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
+            let input =
+                expand(serde_json::from_slice(&eitri::fs::read(b, &path).unwrap()).unwrap());
             let expect_path = dir.join(format!("{name}.expect.json"));
             let expect: Value =
-                serde_json::from_slice(&std::fs::read(&expect_path).unwrap()).unwrap();
+                serde_json::from_slice(&eitri::fs::read(b, &expect_path).unwrap()).unwrap();
             (name, input, expect)
         })
         .collect()
@@ -464,41 +465,44 @@ fn cases() -> Vec<(String, Value, Value)> {
 
 #[test]
 fn every_writer_fixture_replays() {
-    saman::block_on_current(async {
-        for (name, input, expect) in cases() {
-            let replayed = run(&input).await;
-            let mut tables = tables_of(&replayed);
-            // Only the tables the case expects are compared.
-            let wanted: Vec<String> = expect["tables"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
-            tables
-                .as_object_mut()
-                .unwrap()
-                .retain(|k, _| wanted.contains(k));
-            let got = json!({"results": replayed.results, "tables": tidy(tables)});
-            let mut expect = expand(expect);
-            expect["tables"] = tidy(expect["tables"].take());
-            assert_eq!(norm(got), norm(expect), "case {name}");
-        }
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            for (name, input, expect) in cases(b) {
+                let replayed = run(b, &input).await;
+                let mut tables = tables_of(&replayed);
+                // Only the tables the case expects are compared.
+                let wanted: Vec<String> = expect["tables"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect();
+                tables
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|k, _| wanted.contains(k));
+                let got = json!({"results": replayed.results, "tables": tidy(tables)});
+                let mut expect = expand(expect);
+                expect["tables"] = tidy(expect["tables"].take());
+                assert_eq!(norm(got), norm(expect), "case {name}");
+            }
+        })
     })
+    .unwrap()
 }
 
 /// Every call of a case is one write of the graph writer: one `tx` row each (the migration's own apart), and every row
 /// a writer made in a kept table names a tx.
 #[test]
 fn every_write_has_one_tx_row() {
-    saman::block_on_current(async {
+    saman::entry(|b| saman::block_on_current(async {
         let mut checked = 0;
-        for (name, input, _) in cases() {
+        for (name, input, _) in cases(b) {
             // the cases whose setup inserts kept rows by hand leave rows with no tx
             if !input["setup"].as_array().unwrap().is_empty() {
                 continue;
             }
-            let replayed = run(&input).await;
+            let replayed = run(b, &input).await;
             let calls = input["calls"].as_array().unwrap().len() as i64;
             assert_eq!(
                 replayed.txs.1 - replayed.txs.0,
@@ -524,7 +528,7 @@ fn every_write_has_one_tx_row() {
             checked += 1;
         }
         assert!(checked >= 5, "only {checked} cases were looked at");
-    })
+    })).unwrap()
 }
 
 /// Task 5's writers: messages, cards, review marks and agents.  The clock is one reading per call (the cases give

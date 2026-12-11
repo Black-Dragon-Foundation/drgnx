@@ -8,7 +8,7 @@ recorded in place of running it.
 
 This page covers the file format, the normalizers and the match key, the secret scrub and its lint, the gateway's tap
 and the LLM replayer, the ACP side (the outside agents' pipe, their MCP calls, their worktree effects and the ACP
-replayer), the `bin/drgnx record` / `replay` commands, the smoke row and the host-session smoke run.
+replayer), the `ratatoskr recording` commands, the smoke row and the host-session smoke run.
 
 ## Turning it on
 
@@ -19,7 +19,7 @@ recording is one run on a fresh state root.
 |---|---|
 | `DRGNX_RECORD=DIR` | record this run into DIR (made; a DIR that holds a recording already is refused) |
 | `DRGNX_RECORD_PROVENANCE` | `mock` (made from the scripted mocks) or `live` (the default) |
-| `DRGNX_RECORD_CAPS` | a JSON object (`{"usd":5,"weekly_pct":3,"minutes":20}`) the manifest keeps as `caps`; `record start` sets it |
+| `DRGNX_RECORD_CAPS` | a JSON object (`{"usd":5,"weekly_pct":3,"minutes":20}`) the manifest keeps as `caps`; `recording start` sets it. The hub enforces `usd` (the gateway refuses a request once the spend of every registration together is at the cap: HTTP 429, `budget_exceeded`, "the recording cap") and `minutes` (the hub stops itself, exit 0, on its clock). `weekly_pct` is a note for a subscription run, read by hand with `pace/get` before and after |
 | `DRGNX_REPLAY=DIR` | replay the run in DIR |
 | `DRGNX_REPLAY_SPEED` | the chunks' and the agents' recorded gaps times this (default `0`: no waits; `1`: live pace) |
 | `DRGNX_REPLAY_STRICT` | `1`: an agent replay that leaves recorded lines unused when it ends is a miss |
@@ -191,7 +191,8 @@ gateway run for real; only the agent's process is the recording. The scratch dir
   unclaimed connection opens with, and (with `--strict`) recorded lines left unused when stdin closes are misses too.
   A SIGTERM ends the replay the same way: the hub ends a session by its process group (`draugr::kill_group`), stdin
   still open, so the strict check runs at a session's kill as well (SIGTERM is blocked and taken by one thread with
-  `sigwait`).
+  `sigwait`). One difference: at a SIGTERM, a hub notification left unread is not a miss. `agents/kill` queues
+  `session/cancel` on the connection and signals the group at once, so the notification can arrive after the signal.
 
 ## The scrub
 
@@ -199,7 +200,9 @@ At write time, in the recorder; nothing is written and removed later.
 
 1. **Headers by allowlist** (`HEADERS`): `content-type`, `accept`, `anthropic-version`, `anthropic-beta`,
    `retry-after`, `x-request-id`, `x-generation-id`. No `authorization`, `x-api-key`, cookie or proxy header is ever
-   stored, and the gateway hands the tap no sensitive header at all.
+   stored, and the gateway hands the tap no sensitive header at all. A `headers` object anywhere in a stored value (a
+   gateway Codex session's `authenticate` carries its token in one) drops a name of the lint's never list
+   (`Authorization`, …) and keeps any other name, with a value not in `HEADERS` → `$SECRET` (`Scrub::value`).
 2. **Environment values by name** (`ENV_NAMES`: `PATH`, `HOME`, `LANG`, `TERM`, `NO_PROXY`, the `XDG_*` dirs, …)
    wherever an `env` appears (an object of names, or ACP's list of `{name, value}`), and `NAME=VALUE` words of an argv
    (`Scrub::argv`). Other values → `$SECRET`.
@@ -235,24 +238,46 @@ disk register removes keeps its run, with the replay marked gone. An `incomplete
 
 ## The commands
 
-`bin/drgnx record` and `replay` set the hub's variables for a command; the rest is `core/drgnx-record.el` in a batch
-Emacs (`stop`, `lint`, `export`, `path`, `root`) and `ratatoskr recording lint DIR…` (the lint, `runstav`'s; exit 1 and
-a line `FILE:OFFSET: KIND (HEAD…)` per finding).
+The commands are `ratatoskr recording …`: native, no Emacs. A recording is a hub of its own on a fresh root, so it
+never reads or writes the user's own hub.
 
-- `record start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] -- drgnx-ARGS…` makes `DATE-NAME` under
-  `$DRGNX_RECORDINGS` (default `recordings/` in the state dir) and runs `drgnx ARGS` with `DRGNX_RECORD` set (the hub
-  that command starts records; one hub per run: a second hub in the same environment is refused, so the selected tests
-  start one), `DRGNX_RECORD_PROVENANCE` (`mock` only when `DRGNX_SMOKE_PROFILES=mock`, else `live`) and the caps. The
-  tests default to the smoke script: its tests (`DRGNX_TEST_SELECTOR`) and, unless the caller set a selector, its file
-  (`DRGNX_TEST_ONLY=test/ui/drgnx-agents-smoke-test.el`, which the batch suite does not read otherwise).
-  `--max-minutes` is a `timeout` around the command.
-  Afterwards `bundle/run.json` holds its exit code. The command's own exit code is `record start`'s.
-- `record stop NAME` ends the record: `status`, `ended`, `lint` in the manifest, `report.md` (counts of exchanges,
-  connections and lines, caps, the worst reader-thread stall, the lint), and exits 1 when the lint found anything.
-- `record lint DIR-OR-NAME…`: the lint alone. `record export NAME --to DIR`: the run as a repository fixture, below.
-- `replay NAME-OR-DIR [--speed 0|1|N] [--strict] [-- drgnx-ARGS…]`: runs `drgnx ARGS` (default `test --ui`) with
-  `DRGNX_REPLAY`, `DRGNX_REPLAY_SPEED` and, for `--strict`, `DRGNX_REPLAY_STRICT=1`. The test row reads the misses file
-  of the replay's scratch directory and fails on any line.
+- `recording start NAME [--cap-usd N] [--cap-weekly P] [--max-minutes M] [--root DIR] [--mock]` makes `DATE-NAME`
+  under `$DRGNX_RECORDINGS` (default `recordings/` in the state folder; a NAME that starts with a date is taken as it
+  is) and starts a hub in record mode on a fresh root: `DRGNX_RECORD` is the run, `DRGNX_RECORD_PROVENANCE` is `mock`
+  with `--mock` (else `live`), and `DRGNX_RECORD_CAPS` holds the caps. The hub's folders (runtime, state, cache, data,
+  config, temp) are all under the root, and no supervisor starts it (`runstav::paths::rooted`). The default root is
+  `<TMPDIR>/drgnx-rec-UID-NAME`: short, because a socket path must fit in 103 bytes, and outside the run, because the
+  lint reads every file under the run. `--root DIR` names another (an absolute path that is empty or does not exist).
+  The root is in the run's `root.txt` and the hub's pid in `hub.pid`. A second start with the same NAME, or on a root
+  that is not empty, is refused at once and leaves the first hub as it is. The command ends when the hub answers.
+  The profiles of the run are the root's `config/settings.toml` (the hub reads it again at each session start).
+- `recording stop NAME` asks the hub for its spend, stops it, and ends the record: `status`, `ended` and `lint` in the
+  manifest, and `report.md` (counts of exchanges, connections and lines, the caps, the spend, the worst reader-thread
+  stall, the `agents run` lines of `runs.jsonl`, the lint). `status` is `complete` only when the hub answered before the
+  stop and stopped clean, and every `agents run` line has exit 0; a killed hub (the laptop's OOM kill) gives
+  `incomplete`, from the prefix the streams hold. It exits 1 when the lint found anything.
+- `recording lint DIR…`: the lint alone. `recording export NAME --to DIR [--hooks SRC]`: the run as a repository
+  fixture, or a folder of hook payloads, below.
+- `replay` is the hub's own mode (`DRGNX_REPLAY`, `DRGNX_REPLAY_SPEED`, `DRGNX_REPLAY_STRICT`); the test rows read the
+  misses file of the replay's scratch directory and fail on any line.
+- `agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` drives a hub (the recording hub's
+  root, or the user's own) through one session, and is the driver of a recording; see `docs/guide/agents.md`, "Running a
+  scripted session". With `--root` of a run's hub, its exit goes into the run's `runs.jsonl` (`script`, `exit`,
+  `session`), which `recording stop` reads. The turns file is TOML: `profile`, `cwd` (relative to the file), `role`,
+  `[limits]` (`turn_s`, `usd`), `[session] config`, one `[[turn]]` each (`name`; `send` or `compact`; `answers`
+  (`allow`, `allow-always`, `reject`, `reject-always`, in the order the requests come); `cancel_after_s`;
+  `wait_after_s`; `expect` with `tool`, `permissions`, `stop`) and `[end] close`. A key it does not know is an error. The
+  standard script is `test/recordings/turns/standard.toml` (eight turns, one rejected permission, one cancel, one
+  compaction); `test/conformance/fixtures/turns/` holds the same shape in the words of the mock agent.
+
+**Hook payloads.** The agents' hooks hand the payload of each event to a command. `ratatoskr agents hook EVENT --record
+DIR` writes that payload to `DIR/KIND/NNNNNN-EVENT.json` before it judges the event, with the secret scrub of this
+page (the JSON is written pretty; an `env` object keeps only the names of the list). `NNNNNN` is the first number whose
+marker file `DIR/KIND/.NNNNNN` the call could create, so two hooks at once never share a name. If the write fails, one
+line goes to the log and the hook goes on and exits 0. In a recording hub, the config files the hub writes for Kimi Code
+and Codex run `ratatoskr agents hook record-only --kind kimi|codex --record RUN/hooks` on each of their events (12 for
+Kimi Code, 6 for Codex); `record-only` judges nothing. Outside a recording hub those files hold no such hook. Claude's
+hooks are not changed: the user's own settings call `agents hook EVENT --record DIR` if they want its payloads.
 
 `ratatoskr recording list --root DIR [--sizes] [--json]` shows the recordings under DIR as the disk register counts
 them: directory, manifest `status`, `provenance`, `started`, the size (`--sizes`; `st_blocks`, so what the disk really
@@ -281,12 +306,18 @@ still up, because the hub dies with the test: `transcript.json` (the sessions' n
 (`graph/backup`'s copy). The hub log, the screenshots and the jank reports are not collected yet (the smoke script runs
 in a batch Emacs, which makes none).
 
-**Export** (`drgnx-record-export`) refuses a run whose manifest is not `provenance: "mock"`, one over 256 KiB, a
-non-empty destination, and (running the lint over what it made) one with findings, leaving nothing made. It copies the
-manifest (roots kept), `llm.jsonl`, `acp/`, `effects/` and `bundle/transcript.json` (as `transcript.json`), never
-`bundle/`; in the streams the manifest's roots become `$STATE`-style names and `127.0.0.1:PORT` `$PORT`. The lint
-refuses any run under `test/fixtures/recordings/` that is not mock-made, and a test of the unit suite lints every
-fixture there, so `bin/drgnx check` does too.
+**Export** (`recording export NAME --to DIR`) refuses a run whose manifest is not `provenance: "mock"` when DIR is under
+`test/fixtures/recordings/`, one over 256 KiB, a non-empty destination, and (running the lint over the run) one with
+findings, leaving nothing made. It copies the manifest (roots kept), `llm.jsonl`, `acp/`, `effects/` and
+`bundle/transcript.json` (as `transcript.json`), never `bundle/`; in the streams the manifest's roots become
+`$STATE`-style names and `127.0.0.1:PORT` `$PORT`. The lint refuses any run under `test/fixtures/recordings/` that is
+not mock-made, and a test of the unit suite lints every fixture there, so `bin/drgnx check` does too.
+
+**Export of hook payloads** (`recording export NAME --to DIR --hooks SRC`) copies each `*.json` of SRC to DIR with the
+run's roots, the `cwd` of the first payload (`$WT`) and the user's home (`$HOME`) replaced by their names. A payload
+that still names a path in the parent folder of the home (another user's folder) is refused, and nothing is made.
+Live recordings stay in the org folder; only payloads made neutral this way, and exports of mock runs, go into the
+repository.
 
 ## The smoke row
 
@@ -404,7 +435,7 @@ milliseconds, the look moves off the reader thread.
   `agents::launch::tests::a_replayed_launch_sees_the_recording_and_its_scratch_dir`, `recording_cli::tests`.
 - `cargo test -p domr --test replay_strict` (pattern C: the test is the hub): `strict_fails_a_replay_that_left_recorded_lines_unused`,
   `without_strict_the_same_replay_ends_clean`, `a_sigterm_ends_the_replay_as_stdin_closing_does`,
-  `a_replay_under_another_root_sends_its_own_paths`.
+  `a_sigterm_does_not_count_the_hubs_notification_it_raced`, `a_replay_under_another_root_sends_its_own_paths`.
 - `test/unit/drgnx-record-cli-test.el` (`drgnx-record-cli/`): the lint fails on a planted key without printing it (needs
   `DRGNX_RATATOSKR_BIN`), `export-never-copies-the-bundle`, `export-keeps-the-manifests-roots-and-normalizes-the-streams`,
   `export-refuses-over-256-kib`, a live run, a refusing lint; `stop` and a failing lint; the repository's fixtures lint

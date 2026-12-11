@@ -1,0 +1,267 @@
+//! The display map and the visible layout: folds, tabs, wrap, a huge line, a sync after an edit, an inlay and the version
+//! rule. The rows need the fonts the check image carries (DejaVu): a missing font fails them, as it must.
+//!
+//! test-pattern: pure (D) over a `vefr::Buffer` and a `skjal::View`; shaping counted by the one line cache's misses.
+
+use kvardi::{Lp, Scale};
+use proptest::prelude::*;
+use skjal::{Scroll, View, Wrap};
+use skra::DocId;
+use skuggsja::{
+    DisplayCfg, DisplayMap, DisplayPoint, NoHighlights, Window, layout_visible, tabs, wrap,
+};
+use stafr::{FontSettings, Fonts, LineCache, Role, RoleFont};
+use vefr::{Buffer, Edit, Stamp, WriterKey};
+
+fn fonts() -> Fonts {
+    let mut s = FontSettings::default();
+    s.set(
+        Role::Code,
+        RoleFont::new("DejaVu Sans Mono", 13.5, 400, 21.0),
+    );
+    Fonts::open(&s).expect("the fonts of the check image")
+}
+
+/// 80 columns of 8 lp.
+fn cfg() -> DisplayCfg {
+    DisplayCfg {
+        tab_width: 4,
+        width: Lp(640.0),
+        cell: Lp(8.0),
+    }
+}
+
+/// 40 rows of 21 lp.
+fn window<'a>(scroll: &'a Scroll, scale: &'a Scale) -> Window<'a> {
+    Window {
+        scroll,
+        height: Lp(840.0),
+        scale,
+    }
+}
+
+fn lines(n: usize) -> Buffer {
+    let mut t = String::new();
+    for i in 0..n {
+        t.push_str(&format!("line {i}\n"));
+    }
+    Buffer::from_bytes(t.as_bytes())
+}
+
+fn edit(b: &mut Buffer, seq: u64, at: usize, ins: &str) {
+    b.apply(
+        Edit {
+            at,
+            del: 0,
+            ins: ins.into(),
+        },
+        Stamp {
+            writer: WriterKey([1; 16]),
+            seq,
+        },
+    )
+    .expect("an edit inside the text");
+}
+
+fn view() -> View {
+    View::new(DocId(1))
+}
+
+#[test]
+fn only_visible_lines_are_shaped() {
+    saman::entry(|b2| {
+        let b = lines(100_000);
+        let v = view();
+        let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+        let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(512));
+        let scroll = Scroll {
+            top_line: 50_000,
+            left_col: 0,
+        };
+        let vis = layout_visible(
+            b2,
+            &m,
+            &b,
+            &window(&scroll, &scale),
+            &f,
+            &mut cache,
+            &NoHighlights,
+        )
+        .expect("layout");
+        assert_eq!(vis.first, 50_000 - u64::from(vis.overscan.min(50_000)));
+        assert!(vis.lines.len() >= 40, "{} rows", vis.lines.len());
+        assert!(vis.lines.len() < 100, "{} rows", vis.lines.len());
+        assert_eq!(
+            cache.misses(),
+            vis.lines.len() as u64,
+            "one shaping per row"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_fold_hides_its_lines_and_shows_the_summary() {
+    let b = lines(10);
+    let mut v = view();
+    // from the end of line 2 to the end of line 5: lines 3, 4 and 5 are hidden
+    let from = b.line_chars(2).expect("line").end;
+    let to = b.line_chars(5).expect("line").end;
+    v.folds.fold(&b, from, to);
+    let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+    assert_eq!(m.display_lines(), 7);
+    let head = m.line(&b, 2);
+    assert_eq!(head.buffer_line, 2);
+    assert_eq!(head.text, "line 2 ⋯ 3 lines");
+    assert_eq!(head.fold.as_ref().map(|f| f.hidden), Some(3));
+    assert_eq!(
+        m.line(&b, 3).buffer_line,
+        6,
+        "the row after the fold is line 6"
+    );
+}
+
+#[test]
+fn tabs_expand_to_the_next_stop() {
+    assert_eq!(tabs::expand("a\tb", 4), "a   b");
+    assert_eq!(tabs::expand("\tx", 4), "    x");
+    assert_eq!(tabs::expand("abcd\te", 4), "abcd    e");
+    assert_eq!(
+        tabs::expand("日\tx", 4),
+        "日  x",
+        "a wide char is two columns"
+    );
+}
+
+fn sample() -> impl Strategy<Value = String> {
+    proptest::collection::vec(
+        prop_oneof![
+            Just('a'),
+            Just(' '),
+            Just('\n'),
+            Just('\t'),
+            Just('日'),
+            Just('é'),
+            Just('😀'),
+        ],
+        0..300,
+    )
+    .prop_map(|v| v.into_iter().collect())
+}
+
+proptest! {
+    #[test]
+    fn wrap_round_trips_char_and_display_points(t in sample()) {
+        let b = Buffer::from_bytes(t.as_bytes());
+        let mut v = view();
+        v.wrap = Wrap::Soft;
+        let m = DisplayMap::new(&b, &v, DisplayCfg { width: Lp(40.0), ..cfg() }).expect("map");
+        for c in 0..=b.len_chars() {
+            let p = m.to_display(&b, c);
+            prop_assert!(p.row < m.display_lines().max(1), "row {} of {}", p.row, m.display_lines());
+            prop_assert_eq!(m.to_buffer(&b, p), c, "char {} at {:?}", c, p);
+        }
+    }
+}
+
+#[test]
+fn a_10mb_line_shapes_only_its_visible_slice() {
+    saman::entry(|b2| {
+        let b = Buffer::from_bytes(&vec![b'x'; 10 * 1024 * 1024]);
+        let v = view();
+        let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+        let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(16));
+        let scroll = Scroll {
+            top_line: 0,
+            left_col: 5_000_000,
+        };
+        let vis = layout_visible(
+            b2,
+            &m,
+            &b,
+            &window(&scroll, &scale),
+            &f,
+            &mut cache,
+            &NoHighlights,
+        )
+        .expect("layout");
+        assert_eq!(vis.lines.len(), 1);
+        let (line, _) = &vis.lines[0];
+        assert!(
+            line.text.chars().count() < 1000,
+            "{} chars",
+            line.text.chars().count()
+        );
+        assert!(
+            line.chars.start >= 4_999_000 && line.chars.end <= 5_001_000,
+            "{:?}",
+            line.chars
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn cjk_and_emoji_wrap_on_clusters() {
+    assert_eq!(wrap::breaks("日本語日本語", 4, 8), vec![2, 4]);
+    let family = "ab👨\u{200d}👩\u{200d}👧cd";
+    let at = wrap::breaks(family, 3, 8);
+    assert!(!at.is_empty(), "the line is wider than 3 columns");
+    assert!(
+        at.iter().all(|i| !(3..=6).contains(i)),
+        "no break inside the family cluster: {at:?}"
+    );
+}
+
+#[test]
+fn sync_after_a_reload_touches_only_changed_chunks() {
+    let mut b = lines(100_000);
+    let v = view();
+    let mut m = DisplayMap::new(&b, &v, cfg()).expect("map");
+    let before = m.measured();
+    let at = b.line_chars(50_000).expect("line").start;
+    edit(&mut b, 0, at, "changed ");
+    m.sync(&b, &v).expect("sync");
+    let touched = m.measured() - before;
+    assert!((1..=3).contains(&touched), "{touched} lines measured");
+    assert_eq!(m.version(), b.local_version());
+}
+
+#[test]
+fn an_inlay_shows_in_its_line_and_maps_no_buffer_chars() {
+    let b = Buffer::from_bytes(b"hello\nworld\n");
+    let v = view();
+    let mut m = DisplayMap::new(&b, &v, cfg()).expect("map");
+    m.set_inlay(2, "XY");
+    let l = m.line(&b, 0);
+    assert_eq!(l.text, "heXYllo");
+    assert_eq!(l.chars, 0..5, "the inlay is no buffer char");
+    assert_eq!(m.to_display(&b, 2), DisplayPoint { row: 0, col: 4 });
+    assert_eq!(m.to_buffer(&b, DisplayPoint { row: 0, col: 3 }), 2);
+    m.clear_inlay();
+    assert_eq!(m.line(&b, 0).text, "hello");
+}
+
+#[test]
+fn a_map_older_than_its_buffer_refuses_to_lay_out() {
+    saman::entry(|b2| {
+        let mut b = lines(10);
+        let v = view();
+        let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+        edit(&mut b, 0, 0, "x");
+        let (f, scale, mut cache) = (fonts(), Scale::default(), LineCache::new(16));
+        let scroll = Scroll::default();
+        let r = layout_visible(
+            b2,
+            &m,
+            &b,
+            &window(&scroll, &scale),
+            &f,
+            &mut cache,
+            &NoHighlights,
+        );
+        assert!(r.is_err(), "an older map must not lay out");
+        assert_eq!(cache.misses(), 0, "nothing was shaped");
+    })
+    .unwrap();
+}

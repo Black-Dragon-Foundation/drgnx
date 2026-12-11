@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -30,21 +30,36 @@ fn git(dir: &Path, args: &[&str]) {
         ])
         .args(args)
         .current_dir(dir)
-        .status()
+        .status(b)
         .unwrap()
         .success();
     assert!(ok, "git {args:?}");
 }
 
+/// [`git`] from async code: one blocking hop.
+async fn git_on(dir: &Path, args: &[&str]) {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        git(
+            b,
+            &dir,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .unwrap();
+}
+
 /// A repository NAME under DIR with one commit: its truename.
-fn repo(dir: &Path, name: &str) -> PathBuf {
+fn repo(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
     let r = dir.join(name);
-    std::fs::create_dir_all(&r).unwrap();
-    git(&r, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(r.join("README"), name).unwrap();
-    git(&r, &["add", "."]);
-    git(&r, &["commit", "-q", "-m", "first"]);
-    std::fs::canonicalize(r).unwrap()
+    eitri::fs::create_dir_all(b, &r).unwrap();
+    git(b, &r, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, r.join("README"), name).unwrap();
+    git(b, &r, &["add", "."]);
+    git(b, &r, &["commit", "-q", "-m", "first"]);
+    eitri::fs::canonicalize(b, r).unwrap()
 }
 
 struct World {
@@ -71,19 +86,31 @@ impl Drop for World {
     }
 }
 
-fn world() -> World {
+/// [`world_in`] from async code: one blocking hop.
+async fn world() -> World {
+    let w = crate::clock::blocking(world_in).await.unwrap();
+    w.f.start_owners();
+    w
+}
+
+fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
-    std::fs::create_dir_all(&hub).unwrap();
-    let f = Arc::new(front_in(&hub));
+    eitri::fs::create_dir_all(b, &hub).unwrap();
+    let f = Arc::new(front_in(b, &hub));
     f.tool_hub.bind(&f);
+    // the debugger is made by its bind, as at the server's start
+    f.debug.bind(&f);
     let config = dir.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+    eitri::fs::create_dir_all(b, &config).unwrap();
+    let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
-    let root = repo(dir.path(), "org");
-    let other = repo(dir.path(), "other");
-    let mine = format!("project:{}", f.door().identify_blocking(&root).unwrap().id);
+    let root = repo(b, dir.path(), "org");
+    let other = repo(b, dir.path(), "other");
+    let mine = format!(
+        "project:{}",
+        f.door().identify_blocking(b, &root).unwrap().id
+    );
     World {
         _runtime: store,
         dir,
@@ -125,8 +152,8 @@ impl World {
     }
 
     /// A claude bridge started in CWD, attached.
-    async fn attach(&self, cwd: &Path) -> Attached {
-        let peer = self.bridge_in(cwd);
+    async fn attach(&self, b: &saman::Blocking, cwd: &Path) -> Attached {
+        let peer = self.bridge_in(b, cwd);
         self.attach_as(cwd, peer).await
     }
 
@@ -137,12 +164,20 @@ impl World {
         attach(&self.f, who, peer).await
     }
 
+    /// A bridge of KIND (agent process PID) started in CWD, attached.
+    async fn attach_kind(&self, b: &saman::Blocking, kind: &str, pid: u32, cwd: &Path) -> Attached {
+        let peer = self.bridge_in(b, cwd);
+        let who = Identity::outside(kind, pid, Some(1_700_000_000.0), Some(cwd.into())).unwrap();
+        attach(&self.f, who, peer).await
+    }
+
     /// A process working in DIR (a bridge's stand-in, killed with the world): its pid.
-    fn bridge_in(&self, dir: &Path) -> i32 {
+    fn bridge_in(&self, b: &saman::Blocking, dir: &Path) -> i32 {
         let kid = crate::proc::Command::new("sleep")
             .arg("600")
             .current_dir(dir)
             .spawn(
+                b,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
                 crate::proc::Io::Inherit,
@@ -207,7 +242,7 @@ impl World {
 
     /// Call the tool NAME as WHO's connection would (WHO's list, the hub's tools state).
     async fn tool(&self, who: &Identity, name: &str, args: Value) -> Result<String, String> {
-        let list = self.f.mcp.outside_list_for(who);
+        let list = self.list_for(who).await;
         let t = list
             .iter()
             .find(|t| t.name() == name)
@@ -217,6 +252,38 @@ impl World {
             mimir::ToolResult::Ok { text, .. } | mimir::ToolResult::Rich { text, .. } => Ok(text),
             mimir::ToolResult::Err(text) => Err(text),
         }
+    }
+
+    /// The tools WHO's bridge is served at its default tier (one blocking hop: the list reads the project's files).
+    async fn list_for(&self, who: &Identity) -> crate::sessions::ToolList {
+        let (f, who) = (self.f.clone(), who.clone());
+        crate::clock::blocking(move |b| f.mcp.outside_list_for(b, &who))
+            .await
+            .unwrap()
+    }
+
+    /// The tools WHO's bridge is served at TIER.
+    async fn list_at(
+        &self,
+        who: &Identity,
+        tier: norn::tools::ToolTier,
+    ) -> crate::sessions::ToolList {
+        let (f, who) = (self.f.clone(), who.clone());
+        crate::clock::blocking(move |b| f.mcp.outside_list_at(b, &who, tier))
+            .await
+            .unwrap()
+    }
+
+    /// A live seat for WHO's bridge at TIER, and its list's channel.
+    async fn watch(
+        &self,
+        who: &Identity,
+        tier: norn::tools::ToolTier,
+    ) -> (
+        crate::sessions::OutsideSeat,
+        tokio::sync::watch::Receiver<crate::sessions::ToolList>,
+    ) {
+        self.f.mcp.outside_watch(who, tier).await
     }
 }
 
@@ -234,10 +301,10 @@ impl World {
 #[test]
 fn bind_resolves_the_root_to_its_project_top_level() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        git(&w.root, &["worktree", "add", "-q", "../wt", "-b", "x"]);
+        let w = world().await;
+        git_on(&w.root, &["worktree", "add", "-q", "../wt", "-b", "x"]).await;
         let sub = w.dir.path().join("wt").join("deep");
-        std::fs::create_dir_all(&sub).unwrap();
+        eitri::fs::create_dir_all_async(&sub).await.unwrap();
         let row = w.bind("claude", &sub, "worker").await;
         assert_eq!(row.root, w.root.to_string_lossy());
         assert_eq!((row.kind.as_str(), row.role), ("claude", Role::Worker));
@@ -251,6 +318,7 @@ fn bind_resolves_the_root_to_its_project_top_level() {
         assert_eq!(role, Some(Role::Worker));
         let listed = list(&w.f, &user(), Empty {}).await.unwrap();
         assert_eq!(listed.bindings, vec![row]);
+        w.f.end_now().await;
     })
 }
 
@@ -258,9 +326,9 @@ fn bind_resolves_the_root_to_its_project_top_level() {
 #[test]
 fn bind_refuses_home_and_a_non_project() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
         let plain = w.dir.path().join("plain");
-        std::fs::create_dir_all(&plain).unwrap();
+        eitri::fs::create_dir_all_async(&plain).await.unwrap();
         for (root, home) in [
             (w.root.clone(), Some(w.root.clone())),
             (PathBuf::from("/"), None),
@@ -272,7 +340,7 @@ fn bind_refuses_home_and_a_non_project() {
         }
         // a folder whose repository's top-level is the home folder is refused too
         let deep = w.root.join("deep");
-        std::fs::create_dir_all(&deep).unwrap();
+        eitri::fs::create_dir_all_async(&deep).await.unwrap();
         let r = bind_in(
             &w.f,
             &user(),
@@ -288,6 +356,7 @@ fn bind_refuses_home_and_a_non_project() {
                 .bindings
                 .is_empty()
         );
+        w.f.end_now().await;
     })
 }
 
@@ -296,7 +365,7 @@ fn bind_refuses_home_and_a_non_project() {
 #[test]
 fn an_agent_connection_cannot_bind() {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let w = world();
+    let w = world().await;
     for line in [
         json!({"id": 1, "method": "outside/bind", "params": {"kind": "claude", "root": w.root, "role": "manager"}}),
         json!({"id": 2, "method": "outside/unbind", "params": {"id": "binding:claude-0123456789ab"}}),
@@ -326,6 +395,7 @@ fn an_agent_connection_cannot_bind() {
             .bindings
             .is_empty()
     );
+    w.f.end_now().await;
 })
 }
 
@@ -334,121 +404,141 @@ fn an_agent_connection_cannot_bind() {
 /// [MP-1] A bridge attached from a linked worktree of a bound project has the binding's role.
 #[test]
 fn attach_fills_the_role_from_a_user_binding() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        git(&w.root, &["worktree", "add", "-q", "../wt", "-b", "x"]);
-        let a = w.attach(&w.dir.path().join("wt")).await;
-        assert_eq!(a.who.outside_role(), Some(Role::Worker));
-        assert!(a.guard.is_some());
-        let id = a.who.id().unwrap();
-        let held = w.f.core.outside.get(id).unwrap();
-        assert_eq!(
-            (held.kind.as_str(), held.root.clone()),
-            ("claude", w.root.clone())
-        );
-        let (who, ctx) = who_for(&w.f, &agent(id)).await.unwrap();
-        assert_eq!(
-            (
-                who.role,
-                who.agent.as_deref(),
-                ctx.session.as_deref(),
-                ctx.plan
-            ),
-            (Some(Role::Worker), Some("ext:claude"), Some(id), None)
-        );
-        assert!(ctx.project.is_some());
-        // the guard's drop detaches the bridge
-        drop(a.guard);
-        assert!(w.f.core.outside.get(id).is_none());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            git_on(&w.root, &["worktree", "add", "-q", "../wt", "-b", "x"]).await;
+            let a = w.attach(b, &w.dir.path().join("wt")).await;
+            assert_eq!(a.who.outside_role(), Some(Role::Worker));
+            assert!(a.guard.is_some());
+            let id = a.who.id().unwrap();
+            let held = w.f.core.outside.get(id).unwrap();
+            assert_eq!(
+                (held.kind.as_str(), held.root.clone()),
+                ("claude", w.root.clone())
+            );
+            let (who, ctx) = who_for(&w.f, &agent(id)).await.unwrap();
+            assert_eq!(
+                (
+                    who.role,
+                    who.agent.as_deref(),
+                    ctx.session.as_deref(),
+                    ctx.plan
+                ),
+                (Some(Role::Worker), Some("ext:claude"), Some(id), None)
+            );
+            assert!(ctx.project.is_some());
+            // the guard's drop detaches the bridge
+            drop(a.guard);
+            assert!(w.f.core.outside.get(id).is_none());
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [MP-1] Without a binding the bridge has no role, and the gate refuses it.
 #[test]
 fn attach_without_a_binding_has_no_role() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let a = w.attach(&w.root).await;
-        assert_eq!(a.who.outside_role(), None);
-        let id = a.who.id().unwrap();
-        let e = who_for(&w.f, &agent(id)).await.unwrap_err();
-        assert_eq!(
-            (e.code, e.message.as_str()),
-            (ErrorCode::NotAllowed, NOT_BOUND)
-        );
-        // nothing is open to it, the tools' list is today's
-        let names = |l: crate::sessions::ToolList| {
-            l.iter().map(|t| t.name().to_owned()).collect::<Vec<_>>()
-        };
-        let today: Vec<String> = norn::tools::tools()
-            .iter()
-            .map(|t| t.name().to_owned())
-            .collect();
-        assert_eq!(names(w.f.mcp.outside_list_for(&a.who)), today);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let a = w.attach(b, &w.root).await;
+            assert_eq!(a.who.outside_role(), None);
+            let id = a.who.id().unwrap();
+            let e = who_for(&w.f, &agent(id)).await.unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (ErrorCode::NotAllowed, NOT_BOUND)
+            );
+            // nothing is open to it, the tools' list is today's
+            let names = |l: crate::sessions::ToolList| {
+                l.iter().map(|t| t.name().to_owned()).collect::<Vec<_>>()
+            };
+            let today: Vec<String> = norn::tools::tools()
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect();
+            assert_eq!(names(w.list_for(&a.who).await), today);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [MP-1] A binding for another kind, or for another project, gives nothing.
 #[test]
 fn a_binding_for_another_kind_or_root_gives_nothing() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("codex", &w.root, "manager").await;
-        w.bind("claude", &w.other, "manager").await;
-        let a = w.attach(&w.root).await;
-        assert_eq!(a.who.outside_role(), None);
-        assert!(who_for(&w.f, &agent(a.who.id().unwrap())).await.is_err());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("codex", &w.root, "manager").await;
+            w.bind("claude", &w.other, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            assert_eq!(a.who.outside_role(), None);
+            assert!(who_for(&w.f, &agent(a.who.id().unwrap())).await.is_err());
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Review Focus 2] An unbind reaches a bridge that is open: its next call is refused.
 #[test]
 fn an_unbind_applies_to_a_live_bridge_at_its_next_call() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let row = w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        assert_eq!(a.who.outside_role(), Some(Role::Worker));
-        let id = a.who.id().unwrap().to_owned();
-        let written = w
-            .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap();
-        let plan = written["plan"].as_str().unwrap().to_owned();
-        assert!(
-            w.exec(&id, "plans/get", json!({"plan": plan}))
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let row = w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            assert_eq!(a.who.outside_role(), Some(Role::Worker));
+            let id = a.who.id().unwrap().to_owned();
+            let written = w
+                .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
                 .await
-                .is_ok()
-        );
-        let p: UnbindParams = serde_json::from_value(json!({"id": row.id})).unwrap();
-        assert!(unbind(&w.f, &user(), p).await.unwrap());
-        // the bridge still holds the role it was attached with; the hub reads the binding again
-        assert_eq!(a.who.outside_role(), Some(Role::Worker));
-        for (method, p) in [
-            ("plans/get", json!({"plan": plan})),
-            (
-                "plans/write",
-                json!({"plan": plan, "tasks": [{"number": "2", "title": "two"}]}),
-            ),
-            ("records/read", json!({"record": plan})),
-        ] {
-            let e = w.exec(&id, method, p).await.unwrap_err();
-            assert_eq!(e, NOT_BOUND, "{method}");
-        }
-        let e = w
-            .tool(&a.who, "plan_read", json!({"plan": plan}))
-            .await
-            .unwrap_err();
-        assert_eq!(e, NOT_BOUND);
+                .unwrap();
+            let plan = written["plan"].as_str().unwrap().to_owned();
+            assert!(
+                w.exec(&id, "plans/get", json!({"plan": plan}))
+                    .await
+                    .is_ok()
+            );
+            let p: UnbindParams = serde_json::from_value(json!({"id": row.id})).unwrap();
+            assert!(unbind(&w.f, &user(), p).await.unwrap());
+            // the bridge still holds the role it was attached with; the hub reads the binding again
+            assert_eq!(a.who.outside_role(), Some(Role::Worker));
+            for (method, p) in [
+                ("plans/get", json!({"plan": plan})),
+                (
+                    "plans/write",
+                    json!({"plan": plan, "tasks": [{"number": "2", "title": "two"}]}),
+                ),
+                ("records/read", json!({"record": plan})),
+            ] {
+                let e = w.exec(&id, method, p).await.unwrap_err();
+                assert_eq!(e, NOT_BOUND, "{method}");
+            }
+            let e = w
+                .tool(&a.who, "plan_read", json!({"plan": plan}))
+                .await
+                .unwrap_err();
+            // the tool's guard reads the binding first (Doc A F1) and names the bind command
+            assert!(
+                e.contains("plan_read needs the user's binding for claude agents"),
+                "{e}"
+            );
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Review Focus 5] An `ext:` id no bridge holds is refused, never taken for a worker.
 #[test]
 fn an_unknown_ext_id_is_refused_not_a_worker() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
         w.bind("claude", &w.root, "worker").await;
         let ghost = "ext:claude:9-abcdef";
         let e = who_for(&w.f, &agent(ghost)).await.unwrap_err();
@@ -467,103 +557,115 @@ fn an_unknown_ext_id_is_refused_not_a_worker() {
                 "{method}"
             );
         }
-        assert!(!w.root.join("docs/plans/org/ghost.md").exists());
+        assert!(!eitri::fs::present_async(&w.root.join("docs/plans/org/ghost.md")).await);
         // a session id the hub does not hold keeps today's worker column
         let (who, _) = who_for(&w.f, &agent("s-gone")).await.unwrap();
         assert_eq!(who.role, Some(Role::Worker));
+        w.f.end_now().await;
     })
 }
 
 /// [MP-1] An outside agent's write is a tx with its own actor, of class `ext`, and `graph revert --tx` undoes it.
 #[test]
 fn an_outside_write_is_a_tx_with_its_ext_actor() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        let id = a.who.id().unwrap().to_owned();
-        let written = w
-            .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap();
-        let tx = written["tx"].as_i64().unwrap();
-        let plan = written["plan"].as_str().unwrap().to_owned();
-        let row =
-            w.f.writer
-                .db
-                .read(move |c| {
-                    Ok(c.query_row(
-                        "select actor, class, session from tx where id = ?1",
-                        [tx],
-                        |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, Option<String>>(2)?,
-                            ))
-                        },
-                    )?)
-                })
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let id = a.who.id().unwrap().to_owned();
+            let written = w
+                .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
                 .await
                 .unwrap();
-        assert_eq!(row, (id.clone(), "ext".to_owned(), Some(id.clone())));
-        let revert: Params =
-            Params::GraphRevert(serde_json::from_value(json!({"tx": tx})).unwrap());
-        let coord = w.f.mcp.coord();
-        let r = crate::graph::serve(
-            &w.f.writer,
-            &coord,
-            stjorn::graph::Moves::default(),
-            None,
-            &w.f.settings,
-            &user(),
-            revert,
-        )
-        .await;
-        match r {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => panic!("the revert: {}", e.message),
-            Err(_) => panic!("graph/revert is not graph::serve's"),
-        }
-        let gone = w
-            .f
-            .writer
-            .db
-            .read(move |c| {
-                Ok(urdr::graph::entity::by_id(c, &plan)?.is_none_or(|e| e.retired_tx.is_some()))
-            })
-            .await
-            .unwrap();
-        assert!(gone, "the revert retired the plan");
+            let tx = written["tx"].as_i64().unwrap();
+            let plan = written["plan"].as_str().unwrap().to_owned();
+            let row =
+                w.f.writer
+                    .db
+                    .read(move |c| {
+                        Ok(c.query_row(
+                            "select actor, class, session from tx where id = ?1",
+                            [tx],
+                            |r| {
+                                Ok((
+                                    r.get::<_, String>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))
+                            },
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+            assert_eq!(row, (id.clone(), "ext".to_owned(), Some(id.clone())));
+            let revert: Params =
+                Params::GraphRevert(serde_json::from_value(json!({"tx": tx})).unwrap());
+            let coord = w.f.mcp.coord();
+            let r = crate::graph::serve(
+                &w.f.writer,
+                &coord,
+                stjorn::graph::Moves::default(),
+                None,
+                &w.f.settings,
+                &user(),
+                revert,
+            )
+            .await;
+            match r {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => panic!("the revert: {}", e.message),
+                Err(_) => panic!("graph/revert is not graph::serve's"),
+            }
+            let gone =
+                w.f.writer
+                    .db
+                    .read(move |c| {
+                        Ok(urdr::graph::entity::by_id(c, &plan)?
+                            .is_none_or(|e| e.retired_tx.is_some()))
+                    })
+                    .await
+                    .unwrap();
+            assert!(gone, "the revert retired the plan");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
-/// The outside methods and tools are the concatenation of each area's slice (the record area's today), and the
-/// tool and method lists name the same four things.
+/// The outside methods are the concatenation of each area's slice (the record area's and the streams'), and the outside
+/// tool names are the tool table's `process` rows.
 #[test]
 fn the_outside_list_is_the_concatenation_of_the_area_slices() {
-    assert_eq!(outside_methods(), OUTSIDE_RECORD_METHODS);
+    assert_eq!(
+        outside_methods(),
+        [OUTSIDE_RECORD_METHODS, OUTSIDE_STREAM_METHODS].concat()
+    );
     assert_eq!(
         norn::tools::outside_tool_names(),
-        [
-            norn::tools::OUTSIDE_RECORD_TOOLS,
-            norn::tools::OUTSIDE_WORK_TOOLS
-        ]
-        .concat()
+        norn::tools::table::names_of(norn::tools::ToolTier::Process)
     );
     assert_eq!(
         outside_methods(),
-        ["plans/get", "plans/write", "records/read", "records/write"]
+        [
+            "plans/get",
+            "plans/write",
+            "records/read",
+            "records/write",
+            "streams/text",
+            "streams/edit"
+        ]
     );
 }
 
 /// [Review Focus 5] Through the tools' `exec` an outside actor reaches only the listed methods.
 #[test]
 fn an_outside_actor_reaches_only_the_listed_methods_through_exec() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
         w.bind("claude", &w.root, "manager").await;
-        let a = w.attach(&w.root).await;
+        let a = w.attach(b, &w.root).await;
         let id = a.who.id().unwrap();
         for (method, p) in [
             ("exec/start", json!({"argv": ["true"], "cwd": w.root})),
@@ -614,88 +716,98 @@ fn an_outside_actor_reaches_only_the_listed_methods_through_exec() {
                 assert!(!e.contains("not open to an outside agent"), "{method}: {e}");
             }
         }
+        w.f.end_now().await;
     })
+}).unwrap();
 }
 
 /// [Review Focus 3] A record of no project whose file lies under the agent's project root is its project's (for a
 /// bound outside agent and for a session alike); one under another project's root is not.
 #[test]
 fn an_imported_record_of_the_project_is_the_agents_and_one_outside_is_not() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let mine = w.project(&w.root).await;
-        let theirs = w.project(&w.other).await;
-        let here = w.user_plan(&mine, "docs/plans/org/users.md").await;
-        let there = w.user_plan(&theirs, "docs/plans/other/users.md").await;
-        w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        let id = a.who.id().unwrap();
-        let got = w
-            .exec(id, "plans/get", json!({"plan": here}))
-            .await
-            .unwrap();
-        assert_eq!(got["tasks"].as_array().map(Vec::len), Some(1), "{got}");
-        assert!(
-            w.exec(id, "plans/get", json!({"plan": there}))
-                .await
-                .is_err()
-        );
-        // a session of the project reaches it the same way
-        let session = Scope::Project {
-            id: Some(mine),
-            root: Some(w.root.clone()),
-            jobs: Vec::new(),
-            sessions: vec!["s-1".into()],
-        };
-        let r =
-            w.f.writer
-                .db
-                .read(move |c| {
-                    let e = |id: &str| urdr::graph::entity::by_id(c, id).unwrap().unwrap();
-                    Ok((
-                        session.allows_ent(c, &e(&here)).is_ok(),
-                        session.allows_ent(c, &e(&there)).is_ok(),
-                    ))
-                })
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let mine = w.project(&w.root).await;
+            let theirs = w.project(&w.other).await;
+            let here = w.user_plan(&mine, "docs/plans/org/users.md").await;
+            let there = w.user_plan(&theirs, "docs/plans/other/users.md").await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let id = a.who.id().unwrap();
+            let got = w
+                .exec(id, "plans/get", json!({"plan": here}))
                 .await
                 .unwrap();
-        assert_eq!(r, (true, false));
+            assert_eq!(got["tasks"].as_array().map(Vec::len), Some(1), "{got}");
+            assert!(
+                w.exec(id, "plans/get", json!({"plan": there}))
+                    .await
+                    .is_err()
+            );
+            // a session of the project reaches it the same way
+            let session = Scope::Project {
+                id: Some(mine),
+                root: Some(w.root.clone()),
+                jobs: Vec::new(),
+                sessions: vec!["s-1".into()],
+            };
+            let r =
+                w.f.writer
+                    .db
+                    .read(move |c| {
+                        let e = |id: &str| urdr::graph::entity::by_id(c, id).unwrap().unwrap();
+                        Ok((
+                            session.allows_ent(c, &e(&here)).is_ok(),
+                            session.allows_ent(c, &e(&there)).is_ok(),
+                        ))
+                    })
+                    .await
+                    .unwrap();
+            assert_eq!(r, (true, false));
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Review Focus 3] Another project's plan is refused to a bound agent before the matrix is asked (no card).
 #[test]
 fn another_projects_plan_is_refused_to_a_bound_agent() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let theirs = w.project(&w.other).await;
-        let there = w.user_plan(&theirs, "docs/plans/other/users.md").await;
-        w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        let id = a.who.id().unwrap();
-        let e = w
-            .exec(
-                id,
-                "plans/write",
-                json!({"plan": there, "tasks": [{"number": "2", "title": "x"}]}),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            e.contains("another") || e.contains("outside your project"),
-            "{e}"
-        );
-        assert!(
-            w.exec(id, "plans/get", json!({"plan": there}))
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let theirs = w.project(&w.other).await;
+            let there = w.user_plan(&theirs, "docs/plans/other/users.md").await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let id = a.who.id().unwrap();
+            let e = w
+                .exec(
+                    id,
+                    "plans/write",
+                    json!({"plan": there, "tasks": [{"number": "2", "title": "x"}]}),
+                )
                 .await
-                .is_err()
-        );
-        // nor may its new plan name the other project
-        let mut p = w.new_plan("docs/plans/org/mine.md");
-        p["project"] = json!(theirs);
-        assert!(w.exec(id, "plans/write", p).await.is_err());
-        assert_eq!(w.cards().await, 0);
+                .unwrap_err();
+            assert!(
+                e.contains("another") || e.contains("outside your project"),
+                "{e}"
+            );
+            assert!(
+                w.exec(id, "plans/get", json!({"plan": there}))
+                    .await
+                    .is_err()
+            );
+            // nor may its new plan name the other project
+            let mut p = w.new_plan("docs/plans/org/mine.md");
+            p["project"] = json!(theirs);
+            assert!(w.exec(id, "plans/write", p).await.is_err());
+            assert_eq!(w.cards().await, 0);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 // ---- Task 11: the tools opened ----
@@ -703,150 +815,271 @@ fn another_projects_plan_is_refused_to_a_bound_agent() {
 /// [MP-3] A bound outside agent's list is every outside agent's and the four plan and record tools.
 #[test]
 fn a_bound_outside_agent_lists_the_four_tools() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        let names: Vec<String> =
-            w.f.mcp
-                .outside_list_for(&a.who)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let names = tool_names(&w.list_for(&a.who).await);
+            let mut want: Vec<String> = norn::tools::tools()
                 .iter()
                 .map(|t| t.name().to_owned())
                 .collect();
-        let mut want: Vec<String> = norn::tools::tools()
-            .iter()
-            .map(|t| t.name().to_owned())
-            .collect();
-        want.extend(
-            norn::tools::outside_tool_names()
-                .iter()
-                .map(|s| (*s).to_owned()),
-        );
-        assert_eq!(names, want);
+            want.extend(
+                norn::tools::outside_tool_names()
+                    .iter()
+                    .map(|s| (*s).to_owned()),
+            );
+            assert_eq!(names, want);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [MP-3] An unbound one keeps today's list.
 #[test]
 fn an_unbound_one_lists_todays_tools() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let a = w.attach(&w.other).await;
-        let names: Vec<String> =
-            w.f.mcp
-                .outside_list_for(&a.who)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let a = w.attach(b, &w.other).await;
+            let names = tool_names(&w.list_for(&a.who).await);
+            let today: Vec<String> = norn::tools::tools()
                 .iter()
                 .map(|t| t.name().to_owned())
                 .collect();
-        let today: Vec<String> = norn::tools::tools()
-            .iter()
-            .map(|t| t.name().to_owned())
-            .collect();
-        assert_eq!(names, today);
-        assert!(
-            !names
-                .iter()
-                .any(|n| norn::tools::outside_tool_names().contains(&n.as_str()))
-        );
+            assert_eq!(names, today);
+            assert!(
+                !names
+                    .iter()
+                    .any(|n| norn::tools::outside_tool_names().contains(&n.as_str()))
+            );
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
+}
+
+/// An `any` binding binds every kind in its project; a binding for one kind wins over it for that kind.
+#[test]
+fn an_any_binding_binds_every_kind_and_a_kind_binding_wins() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let row = w.bind("any", &w.root, "manager").await;
+            assert_eq!(row.id, bindings::binding_id("any", &w.root));
+            assert!(row.id.starts_with("binding:any-"), "{}", row.id);
+            for (kind, pid) in [("claude", 11), ("codex", 12), ("zed", 13)] {
+                let a = w.attach_kind(b, kind, pid, &w.root).await;
+                assert_eq!(a.who.outside_role(), Some(Role::Manager), "{kind}");
+            }
+            // a binding for claude wins for claude, and codex still has the any binding's role
+            w.bind("claude", &w.root, "worker").await;
+            let claude = w.attach_kind(b, "claude", 21, &w.root).await;
+            let codex = w.attach_kind(b, "codex", 22, &w.root).await;
+            assert_eq!(claude.who.outside_role(), Some(Role::Worker));
+            assert_eq!(codex.who.outside_role(), Some(Role::Manager));
+            // another project has no binding at all
+            let other = w.attach_kind(b, "claude", 23, &w.other).await;
+            assert_eq!(other.who.outside_role(), None);
+            // no bridge is of the kind `any`
+            assert!(Identity::outside("any", 1, Some(1.0), None).is_err());
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A record counts as own for every outside agent under the same binding (another process, another kind), and a
+/// record of the user, or of an agent under another binding, still asks.
+#[test]
+fn a_record_is_own_for_every_agent_under_the_same_binding() {
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("any", &w.root, "worker").await;
+            let a = w.attach_kind(b2, "claude", 31, &w.root).await;
+            let b = w.attach_kind(b2, "codex", 32, &w.root).await;
+            let made = w
+                .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
+                .await
+                .unwrap();
+            let plan = serde_json::from_str::<Value>(&made).unwrap()["plan"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            // bridge B (another kind, another process) changes it: no card
+            let change = json!({"plan": plan, "tasks": [{"number": "1", "title": "one, by B"}]});
+            let r = w.tool(&b.who, "plan_write", change).await;
+            assert!(r.is_ok(), "{r:?}");
+            assert_eq!(w.cards().await, 0);
+            // the user's plan still asks, for either
+            let project = w.project(&w.root).await;
+            let users = w.user_plan(&project, "docs/plans/org/users.md").await;
+            let touch = json!({"plan": users, "tasks": [{"number": "1", "title": "one, by B"}]});
+            let r = w.tool(&b.who, "plan_write", touch).await;
+            assert!(r.is_err(), "{r:?}");
+            assert!(w.cards().await > 0);
+            // a plan of an agent under another binding (a binding for codex) is not B's own either
+            w.bind("codex", &w.root, "worker").await;
+            let c = w.attach_kind(b2, "codex", 33, &w.root).await;
+            let before = w.cards().await;
+            let again = json!({"plan": plan, "tasks": [{"number": "1", "title": "one, by C"}]});
+            let r = w.tool(&c.who, "plan_write", again).await;
+            assert!(r.is_err(), "{r:?}");
+            assert!(w.cards().await > before);
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A bound agent is served the tier its bridge asked for: `core` has no plan or process tool, `process` (the default)
+/// has them, `full` has all of `process`'s; an unbound one has today's tools at every tier.
+#[test]
+fn a_bound_agent_is_served_the_tier_its_bridge_asked_for() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use norn::tools::ToolTier;
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let (core, process, full) = (
+                tool_names(&w.list_at(&a.who, ToolTier::Core).await),
+                tool_names(&w.list_at(&a.who, ToolTier::Process).await),
+                tool_names(&w.list_at(&a.who, ToolTier::Full).await),
+            );
+            assert!(!core.iter().any(|n| n == "plan_write" || n == "work_next"));
+            assert!(process.iter().any(|n| n == "plan_write"));
+            assert!(process.iter().any(|n| n == "work_next"));
+            assert_eq!(process, tool_names(&w.list_for(&a.who).await));
+            assert!(process.iter().all(|n| full.contains(n)));
+            let other = w.attach(b, &w.other).await;
+            let today = tool_names(&w.list_at(&other.who, ToolTier::Core).await);
+            let at_full = tool_names(&w.list_at(&other.who, ToolTier::Full).await);
+            assert_eq!(today, at_full);
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
 }
 
 /// [MP-3] A bound worker's `plan_write` makes its plan and its view file, as its own tx.
 #[test]
 fn plan_write_by_a_bound_worker_outside_agent_creates_its_plan() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        let text = w
-            .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&text).unwrap();
-        assert!(w.root.join("docs/plans/org/mine.md").is_file());
-        let tx = v["tx"].as_i64().unwrap();
-        let actor: String =
-            w.f.writer
-                .db
-                .read(move |c| {
-                    Ok(c.query_row("select actor from tx where id = ?1", [tx], |r| r.get(0))?)
-                })
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let text = w
+                .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
                 .await
                 .unwrap();
-        assert_eq!(actor, a.who.id().unwrap());
-        // its own plan: a later change needs no card
-        let plan = v["plan"].as_str().unwrap();
-        let r = w
-            .tool(
-                &a.who,
-                "plan_write",
-                json!({"plan": plan, "tasks": [{"number": "1", "title": "one, again"}]}),
-            )
-            .await;
-        assert!(r.is_ok(), "{r:?}");
-        assert_eq!(w.cards().await, 0);
-        let read = w
-            .tool(&a.who, "plan_read", json!({"plan": plan}))
-            .await
-            .unwrap();
-        assert!(read.contains("one, again"), "{read}");
+            let v: Value = serde_json::from_str(&text).unwrap();
+            assert!(eitri::fs::is_file_async(&w.root.join("docs/plans/org/mine.md")).await);
+            let tx = v["tx"].as_i64().unwrap();
+            let actor: String =
+                w.f.writer
+                    .db
+                    .read(move |c| {
+                        Ok(c.query_row("select actor from tx where id = ?1", [tx], |r| r.get(0))?)
+                    })
+                    .await
+                    .unwrap();
+            assert_eq!(actor, a.who.id().unwrap());
+            // its own plan: a later change needs no card
+            let plan = v["plan"].as_str().unwrap();
+            let r = w
+                .tool(
+                    &a.who,
+                    "plan_write",
+                    json!({"plan": plan, "tasks": [{"number": "1", "title": "one, again"}]}),
+                )
+                .await;
+            assert!(r.is_ok(), "{r:?}");
+            assert_eq!(w.cards().await, 0);
+            let read = w
+                .tool(&a.who, "plan_read", json!({"plan": plan}))
+                .await
+                .unwrap();
+            assert!(read.contains("one, again"), "{read}");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [MP-3] A bound chat never changes the graph (the chat column's `graph.change` is Never).
 #[test]
 fn a_bound_chat_outside_agent_cannot_change_the_graph() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "chat").await;
-        let a = w.attach(&w.root).await;
-        let e = w
-            .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap_err();
-        assert_eq!(e, "graph.change is never allowed here");
-        assert!(!w.root.join("docs/plans/org/mine.md").exists());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "chat").await;
+            let a = w.attach(b, &w.root).await;
+            let e = w
+                .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
+                .await
+                .unwrap_err();
+            // the guard refuses it by the tool's row, before the matrix (Doc A F1)
+            assert!(
+                e.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
+                "{e}"
+            );
+            assert!(!eitri::fs::present_async(&w.root.join("docs/plans/org/mine.md")).await);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [MP-2] Rewriting the user's own spec asks the user (one card) and writes nothing.
 #[test]
 fn records_write_on_a_users_spec_asks_and_writes_nothing() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let mine = w.project(&w.root).await;
-        let (spec, version) = w.user_spec(&mine, "docs/specs/org/users.md").await;
-        let file = w.root.join("docs/specs/org/users.md");
-        let before = eitri::fs::read_to_string(&file).unwrap();
-        w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        let read = w
-            .tool(&a.who, "records_read", json!({"record": spec}))
-            .await
-            .unwrap();
-        assert!(read.contains("Because."), "{read}");
-        let e = w
-            .tool(
-                &a.who,
-                "records_write",
-                json!({"record": spec, "kind": "spec", "base_version": version,
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let mine = w.project(&w.root).await;
+            let (spec, version) = w.user_spec(&mine, "docs/specs/org/users.md").await;
+            let file = w.root.join("docs/specs/org/users.md");
+            let before = eitri::fs::read_to_string_async(&file).await.unwrap();
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let read = w
+                .tool(&a.who, "records_read", json!({"record": spec}))
+                .await
+                .unwrap();
+            assert!(read.contains("Because."), "{read}");
+            let e = w
+                .tool(
+                    &a.who,
+                    "records_write",
+                    json!({"record": spec, "kind": "spec", "base_version": version,
                    "sections": [{"heading": "Why", "body": "Rewritten.\n"}]}),
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            e.starts_with("the matrix asks the user first (card "),
-            "{e}"
-        );
-        assert_eq!(w.cards().await, 1);
-        assert_eq!(eitri::fs::read_to_string(&file).unwrap(), before);
-        let again = w
-            .tool(&a.who, "records_read", json!({"record": spec}))
-            .await
-            .unwrap();
-        let v: Value = serde_json::from_str(&again).unwrap();
-        assert_eq!(v["version"], json!(version));
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                e.starts_with("the matrix asks the user first (card "),
+                "{e}"
+            );
+            assert_eq!(w.cards().await, 1);
+            assert_eq!(
+                eitri::fs::read_to_string_async(&file).await.unwrap(),
+                before
+            );
+            let again = w
+                .tool(&a.who, "records_read", json!({"record": spec}))
+                .await
+                .unwrap();
+            let v: Value = serde_json::from_str(&again).unwrap();
+            assert_eq!(v["version"], json!(version));
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 impl World {
@@ -866,7 +1099,11 @@ impl World {
     }
 
     async fn only_user_closes(&self, on: bool) {
-        self.f.settings.set_only_user_closes(on, None).unwrap();
+        let settings = self.f.settings.clone();
+        crate::clock::blocking(move |b| settings.set_only_user_closes(b, on, None))
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -874,10 +1111,11 @@ impl World {
 /// "only I close my tasks" makes it inert; with no grant the answer is the matrix's, as before.
 #[test]
 fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let w = world();
+    let w = world().await;
     w.bind("claude", &w.root, "manager").await;
-    let a = w.attach(&w.root).await;
+    let a = w.attach(b, &w.root).await;
     let mut plans = Vec::new();
     for rel in ["docs/plans/org/one.md", "docs/plans/org/two.md"] {
         let written = w.tool(&a.who, "plan_write", w.new_plan(rel)).await.unwrap();
@@ -893,7 +1131,7 @@ fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
         .tool(&a.who, "plan_write", done(&plans[0]))
         .await
         .unwrap_err();
-    assert_eq!(e, "task.done is never allowed here");
+    assert!(e.contains("marking a task done asks the user first"), "{e}");
     let id = plans[0].clone();
     w.write_grant("claude", norn::grants::What::Plan(id), &["status.done"])
         .await;
@@ -903,7 +1141,7 @@ fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
         .tool(&a.who, "plan_write", done(&plans[1]))
         .await
         .unwrap_err();
-    assert_eq!(e, "task.done is never allowed here");
+    assert!(e.contains("marking a task done asks the user first"), "{e}");
     let status: String = {
         let p = plans[0].clone();
         w.f.writer
@@ -926,132 +1164,149 @@ fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
         .tool(&a.who, "plan_write", done(&plans[0]))
         .await
         .unwrap_err();
-    assert_eq!(e, "task.done is never allowed here");
+    assert!(e.contains("marking a task done asks the user first"), "{e}");
+    w.f.end_now().await;
 })
+}).unwrap();
 }
 
 /// `my_grants` answers an outside agent the active grants that apply to it (its kind's, any outside agent's) and no
 /// other: not another kind's, not a session's, not a revoked one.
 #[test]
 fn my_grants_lists_only_the_callers_own() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        use norn::grants::{self, What, Who};
-        let w = world();
-        w.bind("claude", &w.root, "manager").await;
-        let a = w.attach(&w.root).await;
-        let none = w.tool(&a.who, "my_grants", json!({})).await.unwrap();
-        assert!(none.contains("no grants apply"), "{none}");
-        let written = w
-            .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/one.md"))
-            .await
-            .unwrap();
-        let plan = serde_json::from_str::<Value>(&written).unwrap()["plan"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let make = |who: Who, ops: &[&str]| {
-            let (what, ops) = (
-                What::Plan(plan.clone()),
-                ops.iter().map(|o| (*o).to_owned()).collect::<Vec<_>>(),
-            );
-            let writer = w.f.writer.clone();
-            async move {
-                writer
-                    .write(&user(), "graph/grants", move |tx| {
-                        Ok(grants::create_task_write(tx, who, what, ops, None)?)
-                    })
-                    .await
-                    .unwrap()
-                    .id
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use norn::grants::{self, What, Who};
+            let w = world().await;
+            w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            let none = w.tool(&a.who, "my_grants", json!({})).await.unwrap();
+            assert!(none.contains("no grants apply"), "{none}");
+            let written = w
+                .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/one.md"))
+                .await
+                .unwrap();
+            let plan = serde_json::from_str::<Value>(&written).unwrap()["plan"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let make = |who: Who, ops: &[&str]| {
+                let (what, ops) = (
+                    What::Plan(plan.clone()),
+                    ops.iter().map(|o| (*o).to_owned()).collect::<Vec<_>>(),
+                );
+                let writer = w.f.writer.clone();
+                async move {
+                    writer
+                        .write(&user(), "graph/grants", move |tx| {
+                            Ok(grants::create_task_write(tx, who, what, ops, None)?)
+                        })
+                        .await
+                        .unwrap()
+                        .id
+                }
+            };
+            let mine = make(Who::Kind("claude".into()), &["note"]).await;
+            let anyone = make(Who::AnyOutside, &["status.done"]).await;
+            let other_kind = make(Who::Kind("codex".into()), &["note"]).await;
+            let a_session = make(Who::Session("s-other".into()), &["note"]).await;
+            let revoked = make(Who::Kind("claude".into()), &["claim"]).await;
+            let id = revoked.clone();
+            w.f.writer
+                .write(&user(), "graph/grants", move |tx| {
+                    Ok(grants::revoke(tx, &id)?)
+                })
+                .await
+                .unwrap();
+            let text = w.tool(&a.who, "my_grants", json!({})).await.unwrap();
+            for own in [&mine, &anyone] {
+                assert!(text.contains(own.as_str()), "{own} in {text}");
             }
-        };
-        let mine = make(Who::Kind("claude".into()), &["note"]).await;
-        let anyone = make(Who::AnyOutside, &["status.done"]).await;
-        let other_kind = make(Who::Kind("codex".into()), &["note"]).await;
-        let a_session = make(Who::Session("s-other".into()), &["note"]).await;
-        let revoked = make(Who::Kind("claude".into()), &["claim"]).await;
-        let id = revoked.clone();
-        w.f.writer
-            .write(&user(), "graph/grants", move |tx| {
-                Ok(grants::revoke(tx, &id)?)
-            })
-            .await
-            .unwrap();
-        let text = w.tool(&a.who, "my_grants", json!({})).await.unwrap();
-        for own in [&mine, &anyone] {
-            assert!(text.contains(own.as_str()), "{own} in {text}");
-        }
-        for not in [&other_kind, &a_session, &revoked] {
-            assert!(!text.contains(not.as_str()), "{not} in {text}");
-        }
-        assert!(text.starts_with("2 grants apply to you"), "{text}");
+            for not in [&other_kind, &a_session, &revoked] {
+                assert!(!text.contains(not.as_str()), "{not} in {text}");
+            }
+            assert!(text.starts_with("2 grants apply to you"), "{text}");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
-/// [MP-2] An outside agent never marks a task done nor approves a record, whatever its role.
+/// [MP-2] An outside agent's done is a card, never a write, and it never approves a record, whatever its role.
 #[test]
-fn an_outside_agent_never_marks_done() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "manager").await;
-        let a = w.attach(&w.root).await;
-        let written = w
-            .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap();
-        let plan = serde_json::from_str::<Value>(&written).unwrap()["plan"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let e = w
-            .tool(
-                &a.who,
-                "plan_write",
-                json!({"plan": plan, "tasks": [{"number": "1", "status": "done"}]}),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(e, "task.done is never allowed here");
-        let e = w
-            .tool(
-                &a.who,
-                "records_write",
-                json!({"kind": "spec", "path": "docs/specs/org/mine.md", "title": "Mine",
+fn an_outside_agent_only_asks_to_mark_done() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            let written = w
+                .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
+                .await
+                .unwrap();
+            let plan = serde_json::from_str::<Value>(&written).unwrap()["plan"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let e = w
+                .tool(
+                    &a.who,
+                    "plan_write",
+                    json!({"plan": plan, "tasks": [{"number": "1", "status": "done"}]}),
+                )
+                .await
+                .unwrap_err();
+            // a done is an Ask at most for an outside agent: a card, and nothing is written until the user answers
+            assert!(e.contains("asks the user first"), "{e}");
+            let cards = w.cards().await;
+            assert_eq!(cards, 1);
+            let e = w
+                .tool(
+                    &a.who,
+                    "records_write",
+                    json!({"kind": "spec", "path": "docs/specs/org/mine.md", "title": "Mine",
                    "status": "approved", "sections": [], "base_version": 0}),
-            )
-            .await
-            .unwrap_err();
-        assert!(e.starts_with("an agent may not approve a record"), "{e}");
-        assert!(!w.root.join("docs/specs/org/mine.md").exists());
-        assert_eq!(w.cards().await, 0);
+                )
+                .await
+                .unwrap_err();
+            assert!(e.starts_with("an agent may not approve a record"), "{e}");
+            assert!(!eitri::fs::present_async(&w.root.join("docs/specs/org/mine.md")).await);
+            assert_eq!(w.cards().await, cards, "the approval made no card");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// Agents never defer: `parked` is the user's, through plan_write too.
 #[test]
 fn an_outside_agent_never_parks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "manager").await;
-        let a = w.attach(&w.root).await;
-        let written = w
-            .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap();
-        let plan = serde_json::from_str::<Value>(&written).unwrap()["plan"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let e = w
-            .tool(
-                &a.who,
-                "plan_write",
-                json!({"plan": plan, "tasks": [{"number": "1", "status": "parked"}]}),
-            )
-            .await
-            .unwrap_err();
-        assert!(e.contains("agents never defer"), "{e}");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            let written = w
+                .tool(&a.who, "plan_write", w.new_plan("docs/plans/org/mine.md"))
+                .await
+                .unwrap();
+            let plan = serde_json::from_str::<Value>(&written).unwrap()["plan"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let e = w
+                .tool(
+                    &a.who,
+                    "plan_write",
+                    json!({"plan": plan, "tasks": [{"number": "1", "status": "parked"}]}),
+                )
+                .await
+                .unwrap_err();
+            assert!(e.contains("agents never defer"), "{e}");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// An entity ID written by ACTOR (class CLASS) with DATA: its `n`.
@@ -1094,7 +1349,12 @@ async fn entity_by(
 #[test]
 fn a_pid_alone_id_owns_nothing() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
+        w.bind("claude", &w.root, "worker").await;
+        let me = Ownership {
+            binding: bindings::binding_id("claude", &w.root),
+            root: w.root.clone(),
+        };
         let ext = urdr::graph::Class::Ext;
         let alone = entity_by(&w, "ext:claude:42", ext, "note:a", "note", json!({})).await;
         let hashed = entity_by(&w, "ext:claude:42-abcdef", ext, "note:b", "note", json!({})).await;
@@ -1103,15 +1363,83 @@ fn a_pid_alone_id_owns_nothing() {
                 .db
                 .read(move |c| {
                     Ok((
-                        own_record(c, &[alone], "ext:claude:42")?,
-                        own_record(c, &[hashed], "ext:claude:42-abcdef")?,
-                        own_record(c, &[hashed], "ext:claude:43-abcdef")?,
-                        own_record(c, &[], "ext:claude:42-abcdef")?,
+                        own_record(c, &[alone], &me)?,
+                        own_record(c, &[hashed], &me)?,
+                        own_record(c, &[], &me)?,
                     ))
                 })
                 .await
                 .unwrap();
-        assert_eq!(r, (false, true, false, false));
+        assert_eq!(r, (false, true, false));
+        w.f.end_now().await;
+    })
+}
+
+/// A record counts as own for every outside agent under the same binding, whatever its process or kind, and for no one
+/// else: the user's, a hub agent's, an agent under another binding's, and (once the binding is gone) none.
+#[test]
+fn ownership_is_per_binding_not_per_process_or_kind() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        w.bind("any", &w.root, "worker").await;
+        let me = Ownership {
+            binding: bindings::binding_id("any", &w.root),
+            root: w.root.clone(),
+        };
+        let ext = urdr::graph::Class::Ext;
+        let by_claude =
+            entity_by(&w, "ext:claude:42-aaaaaa", ext, "note:a", "note", json!({})).await;
+        let by_codex = entity_by(&w, "ext:codex:77-bbbbbb", ext, "note:b", "note", json!({})).await;
+        let by_user = entity_by(
+            &w,
+            "user",
+            urdr::graph::Class::User,
+            "note:c",
+            "note",
+            json!({}),
+        )
+        .await;
+        let by_hub = entity_by(
+            &w,
+            "agent:s-1",
+            urdr::graph::Class::Agent,
+            "note:d",
+            "note",
+            json!({}),
+        )
+        .await;
+        // codex has a binding of its own: its records are no longer the any binding's
+        w.bind("codex", &w.root, "worker").await;
+        let (a, b, u, h) = {
+            let me = me.clone();
+            w.f.writer
+                .db
+                .read(move |c| {
+                    Ok((
+                        own_record(c, &[by_claude], &me)?,
+                        own_record(c, &[by_codex], &me)?,
+                        own_record(c, &[by_user], &me)?,
+                        own_record(c, &[by_hub], &me)?,
+                    ))
+                })
+                .await
+                .unwrap()
+        };
+        assert_eq!((a, b, u, h), (true, false, false, false));
+        // the kind binding wins over the any binding for its kind
+        let codex = bindings::binding_id("codex", &w.root);
+        let codex_me = Ownership {
+            binding: codex,
+            root: w.root.clone(),
+        };
+        let c =
+            w.f.writer
+                .db
+                .read(move |c| own_record(c, &[by_codex], &codex_me))
+                .await
+                .unwrap();
+        assert!(c);
+        w.f.end_now().await;
     })
 }
 
@@ -1119,8 +1447,9 @@ fn a_pid_alone_id_owns_nothing() {
 /// binding that gives nothing.
 #[test]
 fn bind_refuses_a_binding_another_writer_made() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let w = world();
+    let w = world().await;
     // the hub's guard refuses any other writer of a binding ...
     let id = bindings::binding_id("claude", &w.root);
     let (bid, root) = (id.clone(), w.root.clone());
@@ -1172,9 +1501,11 @@ fn bind_refuses_a_binding_another_writer_made() {
     .await
     .unwrap_err();
     assert!(e.message.contains("never counts"), "{}", e.message);
-    let a = w.attach(&w.root).await;
+    let a = w.attach(b, &w.root).await;
     assert_eq!(a.who.outside_role(), None);
+    w.f.end_now().await;
 })
+}).unwrap();
 }
 
 // ---- Task 14: the hub checks the folder a bridge claims ----
@@ -1191,81 +1522,94 @@ fn names_both(msg: &str, claimed: &Path, real: &Path) {
 /// with both folders named.
 #[test]
 fn a_claimed_folder_other_than_the_bridges_is_refused() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        let peer = w.bridge_in(&w.other);
-        let a = w.attach_as(&w.root, peer).await;
-        assert_eq!(a.who.outside_role(), None);
-        let id = a.who.id().unwrap().to_owned();
-        let e = who_for(&w.f, &agent(&id)).await.unwrap_err();
-        assert_eq!(e.code, ErrorCode::NotAllowed);
-        names_both(&e.message, &w.root, &w.other);
-        let e = w
-            .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap_err();
-        names_both(&e, &w.root, &w.other);
-        assert!(!w.root.join("docs/plans/org/mine.md").exists());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let peer = w.bridge_in(b, &w.other);
+            let a = w.attach_as(&w.root, peer).await;
+            assert_eq!(a.who.outside_role(), None);
+            let id = a.who.id().unwrap().to_owned();
+            let e = who_for(&w.f, &agent(&id)).await.unwrap_err();
+            assert_eq!(e.code, ErrorCode::NotAllowed);
+            names_both(&e.message, &w.root, &w.other);
+            let e = w
+                .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
+                .await
+                .unwrap_err();
+            names_both(&e, &w.root, &w.other);
+            assert!(!eitri::fs::present_async(&w.root.join("docs/plans/org/mine.md")).await);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Task 14] A claimed folder that is a symlink to the bridge's own folder is that folder.
 #[test]
 fn a_symlink_to_the_bridges_folder_is_accepted() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        let link = w.dir.path().join("link");
-        std::os::unix::fs::symlink(&w.root, &link).unwrap();
-        let peer = w.bridge_in(&w.root);
-        let a = w.attach_as(&link, peer).await;
-        assert_eq!(a.who.outside_role(), Some(Role::Worker));
-        let (who, _) = who_for(&w.f, &agent(a.who.id().unwrap())).await.unwrap();
-        assert_eq!(who.role, Some(Role::Worker));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let link = w.dir.path().join("link");
+            eitri::fs::symlink_async(&w.root, &link).await.unwrap();
+            let peer = w.bridge_in(b, &w.root);
+            let a = w.attach_as(&link, peer).await;
+            assert_eq!(a.who.outside_role(), Some(Role::Worker));
+            let (who, _) = who_for(&w.f, &agent(a.who.id().unwrap())).await.unwrap();
+            assert_eq!(who.role, Some(Role::Worker));
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Task 14] A bridge that moves to another folder after its hello is refused at its next bound call.
 #[test]
 fn a_bridge_that_changes_folder_is_refused_at_its_next_call() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        use std::io::{BufRead, Write};
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        // it moves when told, and says so once it has
-        let mut kid = crate::proc::Command::new("sh")
-            .args([
-                "-c",
-                r#"read go; cd "$1" && echo moved && exec sleep 600"#,
-                "sh",
-            ])
-            .arg(&w.other)
-            .current_dir(&w.root)
-            .spawn(
-                crate::proc::Io::Pipe,
-                crate::proc::Io::Pipe,
-                crate::proc::Io::Inherit,
-            )
-            .unwrap();
-        let (mut go, out) = (kid.stdin.take().unwrap(), kid.stdout.take().unwrap());
-        let peer = w.keep(kid);
-        let a = w.attach_as(&w.root, peer).await;
-        assert_eq!(a.who.outside_role(), Some(Role::Worker));
-        let id = a.who.id().unwrap().to_owned();
-        assert!(who_for(&w.f, &agent(&id)).await.is_ok());
-        writeln!(go, "go").unwrap();
-        let mut line = String::new();
-        std::io::BufReader::new(out).read_line(&mut line).unwrap();
-        assert_eq!(line.trim(), "moved");
-        let e = who_for(&w.f, &agent(&id)).await.unwrap_err();
-        names_both(&e.message, &w.root, &w.other);
-        let e = w
-            .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
-            .await
-            .unwrap_err();
-        names_both(&e, &w.root, &w.other);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use std::io::{BufRead, Write};
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            // it moves when told, and says so once it has
+            let mut kid = crate::proc::Command::new("sh")
+                .args([
+                    "-c",
+                    r#"read go; cd "$1" && echo moved && exec sleep 600"#,
+                    "sh",
+                ])
+                .arg(&w.other)
+                .current_dir(&w.root)
+                .spawn(
+                    b,
+                    crate::proc::Io::Pipe,
+                    crate::proc::Io::Pipe,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let (mut go, out) = (kid.stdin.take().unwrap(), kid.stdout.take().unwrap());
+            let peer = w.keep(kid);
+            let a = w.attach_as(&w.root, peer).await;
+            assert_eq!(a.who.outside_role(), Some(Role::Worker));
+            let id = a.who.id().unwrap().to_owned();
+            assert!(who_for(&w.f, &agent(&id)).await.is_ok());
+            writeln!(go, "go").unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(out).read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "moved");
+            let e = who_for(&w.f, &agent(&id)).await.unwrap_err();
+            names_both(&e.message, &w.root, &w.other);
+            let e = w
+                .exec(&id, "plans/write", w.new_plan("docs/plans/org/mine.md"))
+                .await
+                .unwrap_err();
+            names_both(&e, &w.root, &w.other);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 // ---- Task 15: the user's yes lets the retry through ----
@@ -1304,11 +1648,11 @@ impl World {
     }
 
     /// A bound worker agent attached in the project, and a plan of the user's there: (its id, the plan).
-    async fn agent_and_users_plan(&self) -> (Attached, String, String) {
+    async fn agent_and_users_plan(&self, b: &saman::Blocking) -> (Attached, String, String) {
         let mine = self.project(&self.root).await;
         let plan = self.user_plan(&mine, "docs/plans/org/users.md").await;
         self.bind("claude", &self.root, "worker").await;
-        let a = self.attach(&self.root).await;
+        let a = self.attach(b, &self.root).await;
         let id = a.who.id().unwrap().to_owned();
         (a, id, plan)
     }
@@ -1340,201 +1684,229 @@ fn retitle(plan: &str, title: &str) -> Value {
 /// again asks again.
 #[test]
 fn a_yes_lets_the_retry_through_once() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let (_a, id, plan) = w.agent_and_users_plan().await;
-        let p = retitle(&plan, "changed");
-        let e = w.exec(&id, "plans/write", p.clone()).await.unwrap_err();
-        let n = card_in(&e);
-        assert_eq!(w.cards().await, 1);
-        w.settle(n, "allow").await;
-        let r = w.exec(&id, "plans/write", p.clone()).await;
-        assert!(r.is_ok(), "{r:?}");
-        assert!(w.task_title(&plan).await.contains("changed"));
-        assert!(w.card_data(n).await.get("spent").is_some());
-        let e = w.exec(&id, "plans/write", p).await.unwrap_err();
-        let m = card_in(&e);
-        assert_ne!(m, n, "a spent yes asks again with a new card");
-        assert_eq!(w.cards().await, 2);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let (_a, id, plan) = w.agent_and_users_plan(b).await;
+            let p = retitle(&plan, "changed");
+            let e = w.exec(&id, "plans/write", p.clone()).await.unwrap_err();
+            let n = card_in(&e);
+            assert_eq!(w.cards().await, 1);
+            w.settle(n, "allow").await;
+            let r = w.exec(&id, "plans/write", p.clone()).await;
+            assert!(r.is_ok(), "{r:?}");
+            assert!(w.task_title(&plan).await.contains("changed"));
+            assert!(w.card_data(n).await.get("spent").is_some());
+            let e = w.exec(&id, "plans/write", p).await.unwrap_err();
+            let m = card_in(&e);
+            assert_ne!(m, n, "a spent yes asks again with a new card");
+            assert_eq!(w.cards().await, 2);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Task 15] A retry with other arguments is another change: it asks again, and the yes still covers the first.
 #[test]
 fn changed_arguments_ask_again() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let (_a, id, plan) = w.agent_and_users_plan().await;
-        let first = retitle(&plan, "changed");
-        let n = card_in(&w.exec(&id, "plans/write", first.clone()).await.unwrap_err());
-        w.settle(n, "allow").await;
-        let e = w
-            .exec(&id, "plans/write", retitle(&plan, "something else"))
-            .await
-            .unwrap_err();
-        assert_ne!(card_in(&e), n);
-        assert!(w.card_data(n).await.get("spent").is_none());
-        let r = w.exec(&id, "plans/write", first).await;
-        assert!(r.is_ok(), "{r:?}");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let (_a, id, plan) = w.agent_and_users_plan(b).await;
+            let first = retitle(&plan, "changed");
+            let n = card_in(&w.exec(&id, "plans/write", first.clone()).await.unwrap_err());
+            w.settle(n, "allow").await;
+            let e = w
+                .exec(&id, "plans/write", retitle(&plan, "something else"))
+                .await
+                .unwrap_err();
+            assert_ne!(card_in(&e), n);
+            assert!(w.card_data(n).await.get("spent").is_none());
+            let r = w.exec(&id, "plans/write", first).await;
+            assert!(r.is_ok(), "{r:?}");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Task 15] The user's no refuses the retry: no new card, nothing written.
 #[test]
 fn a_no_refuses_the_retry() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let (_a, id, plan) = w.agent_and_users_plan().await;
-        let p = retitle(&plan, "changed");
-        let n = card_in(&w.exec(&id, "plans/write", p.clone()).await.unwrap_err());
-        w.settle(n, "deny").await;
-        let e = w.exec(&id, "plans/write", p).await.unwrap_err();
-        assert!(
-            e.contains("refused") && e.contains(&format!("card {n}")),
-            "{e}"
-        );
-        assert_eq!(w.cards().await, 1);
-        assert!(!w.task_title(&plan).await.contains("changed"));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let (_a, id, plan) = w.agent_and_users_plan(b).await;
+            let p = retitle(&plan, "changed");
+            let n = card_in(&w.exec(&id, "plans/write", p.clone()).await.unwrap_err());
+            w.settle(n, "deny").await;
+            let e = w.exec(&id, "plans/write", p).await.unwrap_err();
+            assert!(
+                e.contains("refused") && e.contains(&format!("card {n}")),
+                "{e}"
+            );
+            assert_eq!(w.cards().await, 1);
+            assert!(!w.task_title(&plan).await.contains("changed"));
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Task 15] A yes to a change never opens a Never cap: marking the user's task done stays refused.
 #[test]
 fn a_yes_never_opens_a_never_cap() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let (_a, id, plan) = w.agent_and_users_plan().await;
-        let p = json!({"plan": plan, "tasks": [{"number": "1", "status": "done"}]});
-        let n = card_in(&w.exec(&id, "plans/write", p.clone()).await.unwrap_err());
-        w.settle(n, "allow").await;
-        let e = w.exec(&id, "plans/write", p).await.unwrap_err();
-        assert_eq!(e, "task.done is never allowed here");
-        assert_ne!(w.task_of(&plan).await.1, "done");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let (_a, id, plan) = w.agent_and_users_plan(b).await;
+            let p = json!({"plan": plan, "tasks": [{"number": "1", "status": "done"}]});
+            let n = card_in(&w.exec(&id, "plans/write", p.clone()).await.unwrap_err());
+            w.settle(n, "allow").await;
+            let e = w.exec(&id, "plans/write", p).await.unwrap_err();
+            assert_eq!(e, "task.done is never allowed here");
+            assert_ne!(w.task_of(&plan).await.1, "done");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Task 15] A yes lasts the card's window: after it the same change asks again; within it, it goes through.
 #[test]
 fn a_yes_ends_with_its_window() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        use crate::matrix_gate::Gate;
-        let w = world();
-        let (_a, id, plan) = w.agent_and_users_plan().await;
-        let (who, base) = who_for(&w.f, &agent(&id)).await.unwrap();
-        let ctx = crate::matrix_gate::ActionCtx {
-            change: Some(norn::grants::Change::of(
-                "plans/write",
-                &plan,
-                &retitle(&plan, "x"),
-            )),
-            ..base
-        };
-        let check = |now: f64| {
-            let (g, who, ctx) = (w.f.core.matrix.clone(), who.clone(), ctx.clone());
-            let c = agent(&id);
-            let f = w.f.clone();
-            async move {
-                f.writer
-                    .write(&c, "test", move |tx| {
-                        g.check(tx, &who, norn::matrix::Action::GraphChange, &ctx, now)
-                    })
-                    .await
-                    .unwrap()
-            }
-        };
-        let now = crate::clock::wall_secs();
-        let Gate::Ask(n) = check(now).await else {
-            panic!("the change asks first")
-        };
-        w.settle_at(n, "allow", now).await;
-        let window = crate::matrix_gate::DEFAULT_ONCE_WINDOW as f64;
-        let Gate::Ask(m) = check(now + window + 1.0).await else {
-            panic!("an ended yes asks again")
-        };
-        assert_ne!(m, n);
-        assert_eq!(check(now + 1.0).await, Gate::Allow);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use crate::matrix_gate::Gate;
+            let w = world().await;
+            let (_a, id, plan) = w.agent_and_users_plan(b).await;
+            let (who, base) = who_for(&w.f, &agent(&id)).await.unwrap();
+            let ctx = crate::matrix_gate::ActionCtx {
+                change: Some(norn::grants::Change::of(
+                    "plans/write",
+                    &plan,
+                    &retitle(&plan, "x"),
+                )),
+                ..base
+            };
+            let check = |now: f64| {
+                let (g, who, ctx) = (w.f.core.matrix.clone(), who.clone(), ctx.clone());
+                let c = agent(&id);
+                let f = w.f.clone();
+                async move {
+                    f.writer
+                        .write(&c, "test", move |tx| {
+                            g.check(tx, &who, norn::matrix::Action::GraphChange, &ctx, now)
+                        })
+                        .await
+                        .unwrap()
+                }
+            };
+            let now = crate::clock::wall_secs();
+            let Gate::Ask(n) = check(now).await else {
+                panic!("the change asks first")
+            };
+            w.settle_at(n, "allow", now).await;
+            let window = crate::matrix_gate::DEFAULT_ONCE_WINDOW as f64;
+            let Gate::Ask(m) = check(now + window + 1.0).await else {
+                panic!("an ended yes asks again")
+            };
+            assert_ne!(m, n);
+            assert_eq!(check(now + 1.0).await, Gate::Allow);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Wave 3, the user's call] A no lasts the once window: within it the same change is refused with no card; after it
 /// the retry makes a new card the user can answer again.
 #[test]
 fn a_no_lasts_the_once_window() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        use crate::matrix_gate::Gate;
-        let w = world();
-        let (_a, id, plan) = w.agent_and_users_plan().await;
-        let (who, base) = who_for(&w.f, &agent(&id)).await.unwrap();
-        let ctx = crate::matrix_gate::ActionCtx {
-            change: Some(norn::grants::Change::of(
-                "plans/write",
-                &plan,
-                &retitle(&plan, "x"),
-            )),
-            ..base
-        };
-        let check = |now: f64| {
-            let (g, who, ctx) = (w.f.core.matrix.clone(), who.clone(), ctx.clone());
-            let c = agent(&id);
-            let f = w.f.clone();
-            async move {
-                f.writer
-                    .write(&c, "test", move |tx| {
-                        g.check(tx, &who, norn::matrix::Action::GraphChange, &ctx, now)
-                    })
-                    .await
-                    .unwrap()
-            }
-        };
-        let now = crate::clock::wall_secs();
-        let Gate::Ask(n) = check(now).await else {
-            panic!("the change asks first")
-        };
-        w.settle_at(n, "deny", now).await;
-        let window = crate::matrix_gate::DEFAULT_ONCE_WINDOW as f64;
-        let within = check(now + window - 1.0).await;
-        assert!(
-            matches!(&within, Gate::Never(why) if why.contains(&format!("card {n}"))),
-            "{within:?}"
-        );
-        assert_eq!(w.cards().await, 1);
-        let Gate::Ask(m) = check(now + window + 1.0).await else {
-            panic!("an ended no asks again")
-        };
-        assert_ne!(m, n);
-        // the user answers the new card: a yes now lets the change through
-        w.settle_at(m, "allow", now + window + 2.0).await;
-        assert_eq!(check(now + window + 3.0).await, Gate::Allow);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use crate::matrix_gate::Gate;
+            let w = world().await;
+            let (_a, id, plan) = w.agent_and_users_plan(b).await;
+            let (who, base) = who_for(&w.f, &agent(&id)).await.unwrap();
+            let ctx = crate::matrix_gate::ActionCtx {
+                change: Some(norn::grants::Change::of(
+                    "plans/write",
+                    &plan,
+                    &retitle(&plan, "x"),
+                )),
+                ..base
+            };
+            let check = |now: f64| {
+                let (g, who, ctx) = (w.f.core.matrix.clone(), who.clone(), ctx.clone());
+                let c = agent(&id);
+                let f = w.f.clone();
+                async move {
+                    f.writer
+                        .write(&c, "test", move |tx| {
+                            g.check(tx, &who, norn::matrix::Action::GraphChange, &ctx, now)
+                        })
+                        .await
+                        .unwrap()
+                }
+            };
+            let now = crate::clock::wall_secs();
+            let Gate::Ask(n) = check(now).await else {
+                panic!("the change asks first")
+            };
+            w.settle_at(n, "deny", now).await;
+            let window = crate::matrix_gate::DEFAULT_ONCE_WINDOW as f64;
+            let within = check(now + window - 1.0).await;
+            assert!(
+                matches!(&within, Gate::Never(why) if why.contains(&format!("card {n}"))),
+                "{within:?}"
+            );
+            assert_eq!(w.cards().await, 1);
+            let Gate::Ask(m) = check(now + window + 1.0).await else {
+                panic!("an ended no asks again")
+            };
+            assert_ne!(m, n);
+            // the user answers the new card: a yes now lets the change through
+            w.settle_at(m, "allow", now + window + 2.0).await;
+            assert_eq!(check(now + window + 3.0).await, Gate::Allow);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [Wave 3 review] Only the user answers an outside agent's change card: another caller's yes or no is refused and
 /// the card stays open.
 #[test]
 fn only_the_user_answers_a_change_card() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let (_a, id, plan) = w.agent_and_users_plan().await;
-        let p = retitle(&plan, "changed");
-        let n = card_in(&w.exec(&id, "plans/write", p.clone()).await.unwrap_err());
-        for choice in ["deny", "allow"] {
-            let now = crate::clock::wall_secs();
-            let e = crate::graph::settle(&w.f.writer, &agent("s-other"), n, choice.into(), now)
-                .await
-                .unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed, "{choice}: {}", e.message);
-        }
-        let state: String =
-            w.f.writer
-                .db
-                .read(move |c| Ok(norn::write::cards::matrix_card_get(c, n)?.unwrap().state))
-                .await
-                .unwrap();
-        assert_eq!(state, "open");
-        // the agent's retry still asks on the same card
-        let e = w.exec(&id, "plans/write", p).await.unwrap_err();
-        assert_eq!(card_in(&e), n);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let (_a, id, plan) = w.agent_and_users_plan(b).await;
+            let p = retitle(&plan, "changed");
+            let n = card_in(&w.exec(&id, "plans/write", p.clone()).await.unwrap_err());
+            for choice in ["deny", "allow"] {
+                let now = crate::clock::wall_secs();
+                let e = crate::graph::settle(&w.f.writer, &agent("s-other"), n, choice.into(), now)
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.code, ErrorCode::NotAllowed, "{choice}: {}", e.message);
+            }
+            let state: String =
+                w.f.writer
+                    .db
+                    .read(move |c| Ok(norn::write::cards::matrix_card_get(c, n)?.unwrap().state))
+                    .await
+                    .unwrap();
+            assert_eq!(state, "open");
+            // the agent's retry still asks on the same card
+            let e = w.exec(&id, "plans/write", p).await.unwrap_err();
+            assert_eq!(card_in(&e), n);
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 // ---- ask_user, answered by the user ----
@@ -1544,69 +1916,73 @@ fn only_the_user_answers_a_change_card() {
 /// is for cards (an `ask` card's settling writes an `answer` event, not a message), so it is not this path.
 #[test]
 fn an_outside_agents_question_is_answered_through_message_reply() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        w.bind("claude", &w.root, "worker").await;
-        let a = w.attach(&w.root).await;
-        let asked = w
-            .tool(
-                &a.who,
-                "ask_user",
-                json!({"question": "Which one?", "options": ["red", "blue"]}),
-            )
-            .await
-            .unwrap();
-        let q = serde_json::from_str::<Value>(&asked).unwrap()["id"]
-            .as_i64()
-            .unwrap();
-        // what `message reply Q TEXT` does: read the sender, send to it naming the question
-        let sender: String =
-            w.f.writer
-                .db
-                .read(move |c| {
-                    Ok(
-                        c.query_row("select sender from message where id = ?1", [q], |r| {
-                            r.get(0)
-                        })?,
-                    )
-                })
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let asked = w
+                .tool(
+                    &a.who,
+                    "ask_user",
+                    json!({"question": "Which one?", "options": ["red", "blue"]}),
+                )
                 .await
                 .unwrap();
-        assert_eq!(Some(sender.as_str()), a.who.id());
-        let p = runstav::registry::find("messages/send").unwrap();
-        let params = (p.decode)(&json!({"recipient": sender, "text": "blue", "answers": q}))
-            .unwrap()
-            .0;
-        crate::coord::serve(&w.f.writer, &user(), params)
-            .await
-            .unwrap_or_else(|_| panic!("messages/send is the coordination writer's"))
-            .unwrap();
-        let inbox = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
-        let rows = serde_json::from_str::<Value>(&inbox).unwrap();
-        let all = rows.as_array().cloned().unwrap_or_else(|| {
-            rows["messages"]
-                .as_array()
-                .unwrap_or_else(|| panic!("inbox shape: {inbox}"))
-                .clone()
-        });
-        let got: Vec<&Value> = all.iter().filter(|m| m["text"] == "blue").collect();
-        assert_eq!(got.len(), 1, "the answer is in the inbox: {inbox}");
-        // the user is no agent: its message has no sender
-        assert!(got[0]["sender"].is_null(), "{inbox}");
-        // read once: the inbox is empty the second time
-        let again = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
-        assert!(!again.contains("blue"), "{again}");
+            let q = serde_json::from_str::<Value>(&asked).unwrap()["id"]
+                .as_i64()
+                .unwrap();
+            // what `message reply Q TEXT` does: read the sender, send to it naming the question
+            let sender: String =
+                w.f.writer
+                    .db
+                    .read(move |c| {
+                        Ok(
+                            c.query_row("select sender from message where id = ?1", [q], |r| {
+                                r.get(0)
+                            })?,
+                        )
+                    })
+                    .await
+                    .unwrap();
+            assert_eq!(Some(sender.as_str()), a.who.id());
+            let p = runstav::registry::find("messages/send").unwrap();
+            let params = (p.decode)(&json!({"recipient": sender, "text": "blue", "answers": q}))
+                .unwrap()
+                .0;
+            crate::coord::serve(&w.f.writer, &user(), params)
+                .await
+                .unwrap_or_else(|_| panic!("messages/send is the coordination writer's"))
+                .unwrap();
+            let inbox = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
+            let rows = serde_json::from_str::<Value>(&inbox).unwrap();
+            let all = rows.as_array().cloned().unwrap_or_else(|| {
+                rows["messages"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("inbox shape: {inbox}"))
+                    .clone()
+            });
+            let got: Vec<&Value> = all.iter().filter(|m| m["text"] == "blue").collect();
+            assert_eq!(got.len(), 1, "the answer is in the inbox: {inbox}");
+            // the user is no agent: its message has no sender
+            assert!(got[0]["sender"].is_null(), "{inbox}");
+            // read once: the inbox is empty the second time
+            let again = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
+            assert!(!again.contains("blue"), "{again}");
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 // ---- work tracking §5.11: an outside agent's setting change is a card ----
 
 impl World {
     /// A bound worker attached in the project (registered).
-    async fn outside_worker(&self) -> Attached {
+    async fn outside_worker(&self, b: &saman::Blocking) -> Attached {
         self.project(&self.root).await;
         self.bind("claude", &self.root, "worker").await;
-        self.attach(&self.root).await
+        self.attach(b, &self.root).await
     }
 
     /// The open settings cards: (id, data).
@@ -1647,36 +2023,41 @@ fn wider() -> Value {
 /// and the new value, the agent's reason) and changes nothing.
 #[test]
 fn an_outside_settings_change_makes_a_card() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let a = w.outside_worker().await;
-        let r = w.tool(&a.who, "settings_change", wider()).await;
-        let text = r.unwrap_or_else(|e| panic!("refused: {e}"));
-        assert!(text.contains("card"), "{text}");
-        let cards = w.setting_cards().await;
-        assert_eq!(cards.len(), 1, "{cards:?}");
-        let d = &cards[0].1;
-        assert_eq!(d["class"], "ext", "{d}");
-        assert_eq!(d["session"].as_str(), a.who.id(), "{d}");
-        assert_eq!(d["setting"]["name"], "fill-column");
-        assert_eq!(d["setting"]["value"], "100");
-        assert_eq!(d["setting"]["reason"], "wider lines");
-        assert!(d.get("old").is_some(), "{d}");
-        assert_eq!(
-            w.count("select count(*) from entity where kind = 'option'")
-                .await,
-            0
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let a = w.outside_worker(b).await;
+            let r = w.tool(&a.who, "settings_change", wider()).await;
+            let text = r.unwrap_or_else(|e| panic!("refused: {e}"));
+            assert!(text.contains("card"), "{text}");
+            let cards = w.setting_cards().await;
+            assert_eq!(cards.len(), 1, "{cards:?}");
+            let d = &cards[0].1;
+            assert_eq!(d["class"], "ext", "{d}");
+            assert_eq!(d["session"].as_str(), a.who.id(), "{d}");
+            assert_eq!(d["setting"]["name"], "fill-column");
+            assert_eq!(d["setting"]["value"], "100");
+            assert_eq!(d["setting"]["reason"], "wider lines");
+            assert!(d.get("old").is_some(), "{d}");
+            assert_eq!(
+                w.count("select count(*) from entity where kind = 'option'")
+                    .await,
+                0
+            );
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [work tracking §5.11] A security setting is refused to an outside agent outright: no card asks for it.
 /// (Existing behaviour the card must not loosen: not in the red run; m20 proves the order.)
 #[test]
 fn a_security_setting_is_refused_without_a_card() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let a = w.outside_worker().await;
+        let w = world().await;
+        let a = w.outside_worker(b).await;
         let e = w
             .tool(
                 &a.who,
@@ -1687,52 +2068,59 @@ fn a_security_setting_is_refused_without_a_card() {
             .unwrap_err();
         assert!(e.contains("agents.hook-rules"), "{e}");
         assert!(w.setting_cards().await.is_empty());
+        w.f.end_now().await;
     })
+}).unwrap();
 }
 
 /// [work tracking §5.11] A grant the user made never lets an outside agent's change through on its own: it still
 /// asks on a card, and no change is proposed.
 #[test]
 fn a_grant_never_skips_the_card_for_an_outside_agent() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let a = w.outside_worker().await;
-        let who = norn::grants::Who::Session(a.who.id().unwrap().to_owned());
-        w.f.writer
-            .write(&user(), "graph/grants", move |tx| {
-                Ok(norn::grants::create_options(
-                    tx,
-                    who,
-                    norn::grants::What::OptionsGlobal,
-                    Some(vec!["fill-column".into()]),
-                    None,
-                )?)
-            })
-            .await
-            .unwrap();
-        let text = w
-            .tool(&a.who, "settings_change", wider())
-            .await
-            .unwrap_or_else(|e| panic!("refused: {e}"));
-        assert!(text.contains("card"), "{text}");
-        assert_eq!(w.setting_cards().await.len(), 1);
-        assert_eq!(
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let a = w.outside_worker(b).await;
+            let who = norn::grants::Who::Session(a.who.id().unwrap().to_owned());
+            w.f.writer
+                .write(&user(), "graph/grants", move |tx| {
+                    Ok(norn::grants::create_options(
+                        tx,
+                        who,
+                        norn::grants::What::OptionsGlobal,
+                        Some(vec!["fill-column".into()]),
+                        None,
+                    )?)
+                })
+                .await
+                .unwrap();
+            let text = w
+                .tool(&a.who, "settings_change", wider())
+                .await
+                .unwrap_or_else(|e| panic!("refused: {e}"));
+            assert!(text.contains("card"), "{text}");
+            assert_eq!(w.setting_cards().await.len(), 1);
+            assert_eq!(
             w.count(
                 "select count(*) from tx where tool = 'mcp:settings_change' and state = 'proposed'"
             )
             .await,
             0
         );
+            w.f.end_now().await;
+        })
     })
+    .unwrap();
 }
 
 /// [work tracking §5.11] The user's yes on the card proposes the change as the outside agent's (a proposed tx of
 /// class ext, its actor the agent), and the once grant is spent.
 #[test]
 fn card_settle_applies_it() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let a = w.outside_worker().await;
+        let w = world().await;
+        let a = w.outside_worker(b).await;
         w.tool(&a.who, "settings_change", wider())
             .await
             .unwrap_or_else(|e| panic!("refused: {e}"));
@@ -1773,15 +2161,18 @@ fn card_settle_applies_it() {
             .await,
             1
         );
+        w.f.end_now().await;
     })
+}).unwrap();
 }
 
 /// [work tracking §5.11] The user's no changes nothing: no option, no proposed tx, the agent told.
 #[test]
 fn a_declined_card_changes_nothing() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let a = w.outside_worker().await;
+        let w = world().await;
+        let a = w.outside_worker(b).await;
         w.tool(&a.who, "settings_change", wider())
             .await
             .unwrap_or_else(|e| panic!("refused: {e}"));
@@ -1812,5 +2203,205 @@ fn a_declined_card_changes_nothing() {
             .count("select count(*) from message where text like 'your settings request (card %): refused%'")
             .await;
         assert_eq!(told, 1);
+        w.f.end_now().await;
     })
+}).unwrap();
+}
+
+/// A bound outside agent reaches the debugger through the hub as its `ext:` id: a read passes the matrix, a probe is
+/// at most an ask (a card, never a pass), and an id no bridge holds is refused with the not-bound text.
+#[test]
+fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let id = a.who.id().unwrap().to_owned();
+            let read =
+                w.f.tool_hub
+                    .debug(&id, "debug_read", json!({"what": "sessions"}))
+                    .await
+                    .unwrap_or_else(|e| panic!("a bound agent's read was refused: {e}"));
+            assert_eq!(read, json!({"sessions": []}).to_string());
+            let probe = w
+                .f
+                .tool_hub
+                .debug(
+                    &id,
+                    "debug_probe",
+                    json!({"root": w.root, "op": "probe", "path": "a.rs", "line": 1, "expr": "x"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(probe.contains("needs the user's yes"), "{probe}");
+            let gone =
+                w.f.tool_hub
+                    .debug(
+                        "ext:claude:1-abcdef",
+                        "debug_read",
+                        json!({"what": "sessions"}),
+                    )
+                    .await
+                    .unwrap_err();
+            assert!(gone.contains(NOT_BOUND), "{gone}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A bound outside agent lists the three stream tools and reaches the stream methods through the hub as its `ext:` id: it
+/// reads a file of a stream, and its edit is refused for a path no plan names (the hub's streams, here with no task).
+#[test]
+fn a_bound_outside_agent_lists_and_reaches_the_stream_tools() {
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use norn::tools::ToolTier;
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b2, &w.root).await;
+            let names = tool_names(&w.list_at(&a.who, ToolTier::Process).await);
+            let streams: Vec<&String> = names.iter().filter(|n| n.starts_with("stream_")).collect();
+            assert_eq!(streams, ["stream_read", "stream_edit", "stream_write"]);
+            let (f, at) = (w.f.clone(), w.dir.path().join("streams"));
+            let svc = crate::clock::blocking(move |b| {
+                f.streams.start(b, &at, f.bus.bus().clone(), &f.tree)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
+            let id = a.who.id().unwrap().to_owned();
+            let read = w
+                .exec(
+                    &id,
+                    "streams/text",
+                    json!({"stream": trunk.0, "path": "a.rs"}),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("a bound agent's read was refused: {e}"));
+            assert_eq!(read["text"], json!(null), "no document at the path: {read}");
+            // an edit on the trunk has no task, so no declared path: refused, and the stream has no event
+            let refused = w
+                .exec(
+                    &id,
+                    "streams/edit",
+                    json!({"stream": trunk.0, "path": "a.rs", "text": "x\n"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(refused.contains("declared"), "{refused}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The record-conflict tools name an `ext:` id the hub holds no bridge for: refused with the not-bound text, never read
+/// as a session the hub does not know (which would give it an empty scope).
+#[test]
+fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            // the records' door the conflict tools go through (the hub opens it at start)
+            let host: Arc<dyn stjorn::host::Host> = w.f.clone();
+            stjorn::records::install_tool(&host);
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let id = a.who.id().unwrap().to_owned();
+            let own =
+                w.f.tool_hub
+                    .proposal("record:none".into(), None, Some(id))
+                    .await
+                    .unwrap_err();
+            assert!(!own.contains(NOT_BOUND), "a bound agent: {own}");
+            let gone =
+                w.f.tool_hub
+                    .proposal(
+                        "record:none".into(),
+                        None,
+                        Some("ext:claude:1-abcdef".into()),
+                    )
+                    .await
+                    .unwrap_err();
+            assert!(gone.contains(NOT_BOUND), "{gone}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The names in LIST.
+fn tool_names(list: &[Box<dyn mimir::Tool<norn::tools::Ctx>>]) -> Vec<String> {
+    list.iter().map(|t| t.name().to_owned()).collect()
+}
+
+/// A `full` bridge gets the debugger's tools only where its project has something to debug, the hub sessions' rule
+/// (the user, 2026-12-05: option (c)): none in a project without a launch configuration, all six once it has one. The
+/// conflict tools need no condition, and a `process` bridge never gets the debugger's.
+#[test]
+fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let bare = tool_names(&w.list_at(&a.who, ToolTier::Full).await);
+            assert!(bare.iter().any(|n| n == "record_conflict_read"), "{bare:?}");
+            for n in OUTSIDE_DEBUG_TOOLS {
+                assert!(!bare.iter().any(|b| b == n), "{n} with nothing to debug");
+            }
+            let vscode = w.root.join(".vscode");
+            eitri::fs::create_dir_all_async(&vscode).await.unwrap();
+            eitri::replace_file_async(&vscode.join("launch.json"), b"{\"configurations\": []}\n")
+                .await
+                .unwrap();
+            let debugging = tool_names(&w.list_at(&a.who, ToolTier::Full).await);
+            let process = tool_names(&w.list_at(&a.who, ToolTier::Process).await);
+            for n in OUTSIDE_DEBUG_TOOLS {
+                assert!(
+                    debugging.iter().any(|b| b == n),
+                    "{n} missing under a launch configuration"
+                );
+                assert!(!process.iter().any(|b| b == n), "{n} at process");
+            }
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// When a connected `full` bridge's project begins to debug, the hub adds the debugger's tools to its live list (its
+/// client is told `tools/list_changed`), as it does for its own sessions; a `process` bridge's list stays as it was.
+#[test]
+fn a_live_full_bridge_gets_the_debug_tools_when_its_project_begins_to_debug() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use norn::tools::{OUTSIDE_DEBUG_TOOLS, ToolTier};
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let (_full_seat, full) = w.watch(&a.who, ToolTier::Full).await;
+            let (_process_seat, process) = w.watch(&a.who, ToolTier::Process).await;
+            let before = tool_names(&full.borrow());
+            assert!(!before.iter().any(|n| n == "debug_read"), "{before:?}");
+            let process_before = tool_names(&process.borrow());
+            w.f.mcp
+                .debug_seen(vec![w.root.to_string_lossy().into_owned()])
+                .await;
+            let after = tool_names(&full.borrow());
+            for n in OUTSIDE_DEBUG_TOOLS {
+                assert!(
+                    after.iter().any(|b| b == n),
+                    "{n} not added to the live bridge"
+                );
+            }
+            assert_eq!(tool_names(&process.borrow()), process_before);
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
 }

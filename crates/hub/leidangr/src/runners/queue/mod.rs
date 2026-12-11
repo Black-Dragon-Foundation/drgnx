@@ -9,9 +9,9 @@
 //! [`Queue::on_link`]; its verdicts, losses and late results are the store's events, and go to the job layer as
 //! [`Outcome`]s.
 
-use super::artifacts;
+use super::artifact::store as astore;
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
-use super::health::{self, Facts, Health, StrikeCtx, Strikes};
+use super::health::{self, Facts, Health, Judged, StrikeCtx, Strikes};
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
 use super::keys::{self, Keys};
 use super::link::{LinkEvent, Route, Session};
@@ -28,6 +28,7 @@ use forseti::{
     RunningJob, WaitReason, Warmth, Weight,
 };
 use place::{jobs_of, waits};
+use runstav::methods::runners::{TestRow, TestVerdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sleipnir::linux::podman::Feature;
@@ -38,10 +39,40 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+mod asks;
+mod core;
+mod failure;
+mod files;
 mod frames;
+pub(crate) mod gate;
+#[cfg(any(test, feature = "test-support"))]
+mod hand;
+mod handle;
+mod inputs;
 mod jobs;
+mod live;
+mod owner;
 mod place;
+mod routes;
+mod tests_feed;
 mod views;
+mod watch;
+
+use self::core::{Core, Msg};
+use self::routes::{QRoute, Routes};
+pub use handle::QueueOwner;
+#[cfg(any(test, feature = "test-support"))]
+pub use handle::TestQueue;
+pub use inputs::build_id as artifact_build_id;
+pub use live::{Activity, LiveRow, quiet_since};
+pub use owner::Out;
+pub use tests_feed::{Sink as TestsSink, TestsFeed};
+pub use watch::RECENT_FRAMES;
+
+/// How many messages the owner thread's mailbox holds that took a permit (`Submit`s, `Logged` and `Clock` frames).
+const MAILBOX: usize = 1024;
+/// How many messages the owner takes in one batch.
+const BATCH: usize = 256;
 
 /// How often the queue ticks when nothing happens.
 pub const TICK: Duration = Duration::from_secs(2);
@@ -197,6 +228,10 @@ pub struct Placement {
     /// ([`forseti::stage::StageId::arch`]). Placement takes a machine of that arch and no other; none: any.
     #[serde(default)]
     pub arch: Option<String>,
+    /// The project's own `jobs.sizing` table, when its settings set one (job-sizing design §5.9): the queue lets it make
+    /// the rules safer, never looser ([`forseti::SizingSettings::only_safer`]).
+    #[serde(default)]
+    pub sizing: Option<Value>,
 }
 
 /// The argv item that stands for the selector of the rows an attempt runs: the whole item is replaced by the dialect's
@@ -269,6 +304,7 @@ impl Default for Placement {
             pack_overlay: false,
             pack: None,
             arch: None,
+            sizing: None,
         }
     }
 }
@@ -279,6 +315,10 @@ impl Placement {
         self.machine != Machine::Local && !self.local_only && self.send != SendMode::None
     }
 }
+
+/// Why a submitted job of kind canary is refused (`Queue::check_kind`).
+pub const CANARY_IS_THE_HUBS: &str =
+    "canary is the hub's own kind: only the hub's health check makes one";
 
 /// A forseti job spec with nothing declared but its name: the shape a hub job starts from.
 pub fn blank_spec(name: &str) -> JobSpec {
@@ -351,6 +391,10 @@ pub struct Exited {
     pub wall_s: f64,
     /// The rows of its log that ran (`vordr::rows`, as a runner's result carries them).
     pub rows: Vec<Value>,
+    /// What it failed with, for a verdict that is not a pass.
+    pub failure: Option<jb::Failure>,
+    /// What its compiler cache did for it, when its result says.
+    pub cache: Option<jb::CacheStats>,
 }
 
 impl Exited {
@@ -361,6 +405,8 @@ impl Exited {
             exit: None,
             wall_s,
             rows: vec![],
+            failure: None,
+            cache: None,
         }
     }
 
@@ -380,6 +426,8 @@ impl Exited {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
+            failure: None,
+            cache: cache_of(result),
         })
     }
 }
@@ -401,10 +449,11 @@ pub struct RemoteRunner {
     pub image: Option<String>,
 }
 
-/// A runner as the queue sees it: `ready`, `benched: REASON (HH:MM, HH:MM)`, …; its strikes and the last one's reason.
+/// A runner as the queue sees it: its state with its data (a bench's reason and strike times), its strikes and the last
+/// one's reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunnerRow {
-    pub state: String,
+    pub state: runstav::methods::runners::RunnerStatus,
     pub strikes: u32,
     pub last: Option<String>,
     /// When its last health check passed (wall seconds; none since the hub started).
@@ -470,9 +519,9 @@ pub enum Moved {
 }
 
 /// Submit S at NOW as the job store's job (its phase set by the store's `enter`).
-fn new_job(s: &Submit, now: u64) -> QJob {
+fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
     let shared_why = s.inputs.as_ref().and_then(|f| {
-        sync::overlay_for(f, RunnerTrust::Shared)
+        sync::overlay_for(b2, f, RunnerTrust::Shared)
             .err()
             .map(|e| e.message().to_owned())
     });
@@ -503,6 +552,7 @@ fn new_job(s: &Submit, now: u64) -> QJob {
         room: None,
         proc: None,
         exit: None,
+        oom_grants: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }
@@ -524,6 +574,7 @@ fn requeue_of(reason: &str) -> jb::Requeue {
 fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class {
     match r {
         WaitReason::Benched => Class::NeedsUser(format!("ratatoskr runner unbench {runner}")),
+        WaitReason::OldProtocol => Class::NeedsUser(format!("drgnx runner upgrade {runner}")),
         // a check that failed runs again by itself every 5 minutes; `runner check` runs it now
         WaitReason::Unproven => match state {
             Some(RunnerState::Unproven { failed: Some(_) }) => {
@@ -531,6 +582,8 @@ fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class 
             }
             _ => Class::Transient,
         },
+        // the next check that answers ends it by itself (every 5 minutes; `runner check` runs one now): a job waits
+        WaitReason::Unanswered(_) => Class::Transient,
         WaitReason::NeedsLogin => match state {
             Some(RunnerState::NeedsLogin(cmd)) => Class::NeedsUser(cmd.clone()),
             _ => Class::NeedsUser(format!("log in to {runner} as its card says")),
@@ -540,8 +593,9 @@ fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class 
         WaitReason::Features(_) => Class::NeedsUser(format!("drgnx runner check {runner}")),
         WaitReason::Trust(_)
         | WaitReason::Os(_)
-        | WaitReason::Pinned
+        | WaitReason::Pinned(_)
         | WaitReason::Mode
+        | WaitReason::LightOnly
         | WaitReason::Matrix
         | WaitReason::NotRegistered(_)
         | WaitReason::NotAllowed(_)
@@ -584,6 +638,12 @@ struct Remote {
     check: Option<Check>,
     /// The runner's clock against the hub's, from its last `pong`.
     skew: Option<health::Skew>,
+    /// The oldest call its `serve` had in flight at its last `pong` (serve frame loop design, item 5): none, none.
+    slow: Option<sleipnir::proto::SlowCall>,
+    /// The slow call last warned of ([`health::slow_warning`]): one WARN per call.
+    slow_told: Option<u64>,
+    /// The hub's time (the queue's clock, seconds) at the last event of its link, any frame: none until one came.
+    heard_at: Option<u64>,
     /// What its last `hello` said of linger: without it the runner's jobs end with its login, so an attempt there gets
     /// no grace.
     linger: bool,
@@ -599,6 +659,32 @@ struct Remote {
     enabled: BTreeSet<(Feature, ProjectId)>,
     /// `runner upgrade` drains it first: offered no job meanwhile ([`Queue::upgrade_drain`]).
     upgrade: Option<UpgradeDrain>,
+    /// It refused an offer for the gap between starts ([`WaitReason::Gap`]): no start is offered to it before this time
+    /// (seconds since the epoch; 0: none). The runner's own word, kept until it passes; a restart forgets it, and the
+    /// runner says it once more.
+    gap_until: u64,
+    /// The jobs it refused because its probe slots are full ([`WaitReason::Probe`]), each with its reason: none is
+    /// offered to it again until the count of its probes can change, which is an attempt that finished there or a new
+    /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
+    probe_held: BTreeMap<String, WaitReason>,
+    /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
+    /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
+    /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
+    never_held: BTreeMap<String, WaitReason>,
+    /// The link ([`Session::id`]) its last `hello-ok` came on (0: none yet): before it, the runner is no candidate,
+    /// no copy there is a source, and it hears no pins (artifact placement spec §12).
+    hello_link: u64,
+}
+
+impl Remote {
+    /// Whether it said hello on its current link and is heard: what it holds is known, and it may take work.
+    fn up(&self) -> bool {
+        self.hello_link == self.session.id()
+            && !matches!(
+                self.state,
+                RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
+            )
+    }
 }
 
 /// `runner upgrade`'s drain of a runner: since its first tick, and the upgrade's answer, once, when its jobs have
@@ -610,13 +696,17 @@ struct UpgradeDrain {
 }
 
 /// A linked runner's state from its STRIKES and its HEALTH: benched while a bench holds, unproven until a check
-/// passes on its bundle, else ready.
+/// passes on its bundle, unanswered while its checks (of a proven bundle) get no answer, else ready.
 fn linked_state(strikes: &Strikes, health: &Health) -> RunnerState {
-    match (strikes.benched(), health) {
-        (Some(why), _) => RunnerState::Benched(why.to_string()),
-        (None, Health::Healthy { .. }) => RunnerState::Ready,
-        (None, Health::Unproven) => RunnerState::Unproven { failed: None },
-        (None, Health::Failed(why)) => RunnerState::Unproven {
+    match (strikes.benched(), strikes.unanswered(), health) {
+        (Some(why), _, _) => RunnerState::Benched(why.to_string()),
+        (None, Some((since, why)), Health::Healthy { .. }) => RunnerState::Unanswered {
+            since,
+            why: why.to_string(),
+        },
+        (None, _, Health::Healthy { .. }) => RunnerState::Ready,
+        (None, _, Health::Unproven) => RunnerState::Unproven { failed: None },
+        (None, _, Health::Failed(why)) => RunnerState::Unproven {
             failed: Some(why.clone()),
         },
     }
@@ -640,6 +730,9 @@ struct ReadyNow {
     slots: Vec<String>,
     images: Vec<String>,
     on_battery: bool,
+    /// When the runner read its machine for it, the hub's clock in ms (the runner's time less its skew); none: it did
+    /// not say.
+    sampled_ms: Option<u64>,
 }
 
 /// A job offered to, or running on, a runner, as backfill counts it: since when (its offer, then its start), how long
@@ -663,7 +756,29 @@ struct Check {
     /// The canary's job id, once offered; none until then, and again after a refusal.
     canary: Option<String>,
     last_offer: u64,
+    /// The refusal of the last canary: the next one is offered when the runner's battery differs from what it was, or
+    /// after [`health::CANARY_HOLD_S`], never every 2 seconds (a runner on battery refuses each one for the same reason).
+    refused: Option<Refused>,
     facts: Facts,
+}
+
+/// A canary's refusal: what the runner had told of its battery then, and when.
+struct Refused {
+    on_battery: Option<bool>,
+    at: u64,
+}
+
+impl Check {
+    /// Whether a canary may be offered at NOW, the runner's battery being ON_BATTERY.
+    fn may_offer(&self, on_battery: Option<bool>, now: u64) -> bool {
+        self.canary.is_none()
+            && now >= self.last_offer + 2
+            && self.facts.canary.is_none()
+            && self
+                .refused
+                .as_ref()
+                .is_none_or(|r| r.on_battery != on_battery || now >= r.at + health::CANARY_HOLD_S)
+    }
 }
 
 /// A health check's canary job id on RUNNER: letters and digits, as a runner takes a job id, and never a job of the
@@ -677,373 +792,12 @@ fn is_canary(job: &str) -> bool {
     job.starts_with("health")
 }
 
-/// A write to `runtime.db`, in order.
-type DbOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
-
-enum Db {
-    Op(DbOp),
-    Flush(tokio::sync::oneshot::Sender<()>),
-}
-
 /// How often this machine's disk guard passes, seconds (a runner's serve does it as often).
 const LOCAL_DISK_EVERY_S: u64 = 600;
 
-/// How long an ended job stays in the job store (`jobs.ended-days`, until its setting comes): a week.
-const ENDED_KEPT_S: u64 = 7 * 24 * 3600;
 /// How long a pass is kept: it goes with its job ([`jb::Store::prune`]), so this is how old an ended job `jobs records
 /// prune` drops.
 const PASSES_KEPT_S: u64 = forseti::passkey::PRUNE_DAYS * 24 * 3600;
-
-struct St {
-    /// Every job's one truth ([`super::job::Store`]): the queue keeps no job of its own, and reads it at every look.
-    store: jb::Store,
-    /// The ends the store gave outside a tick (a release, a stop), for the job layer at the next tick.
-    outbox: Vec<Outcome>,
-    /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
-    store_pruned: u64,
-    /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
-    wait_limit: Option<WaitLimit>,
-    /// What each job here used at this tick's reading of its slice (MiB): an observation keyed by the store's jobs
-    /// here, never what runs here (that is the store's, [`St::local_running`]).
-    measured: BTreeMap<String, u64>,
-    last_local_start: forseti::LastStart,
-    /// The jobs here whose slice couldn't be read, said once each; and how many times that was said.
-    unread: BTreeSet<String>,
-    unread_said: u32,
-    drr: Drr,
-    attempts: attempts::Core,
-    runners: BTreeMap<String, Remote>,
-    syncs: BTreeMap<(String, u32), SyncSt>,
-    /// The started attempts of keyed jobs: the keys sent to each so far.
-    keyed: BTreeMap<(String, u32), Vec<String>>,
-    /// Each job's rows so far, by attempt (`rq_rows`).
-    rows: BTreeMap<String, Rows>,
-    /// Requeued attempts whose rows the next attempt reruns: cancelled when their runner lists them again, so a row
-    /// never runs to its end twice.
-    cancel_late: BTreeSet<(String, u32)>,
-    /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
-    history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
-    learned: Learned,
-    /// The jobs on runners, as backfill counts them.
-    on: BTreeMap<String, OnMachine>,
-    /// This tick's head reservation (`forseti::backfill`): the head of the highest waiting priority that fits no
-    /// machine now, and where and when it is to start.
-    reservation: Option<forseti::backfill::Reservation>,
-    /// The runner last told it holds the head (its `head` frame), with the head's start and memory need.
-    head_told: Option<(String, u64, u64)>,
-    /// The machine each session's next jobs go to, as the user moved the session (`machines/move`); kept in
-    /// `asession.machine` and restored with the rest ([`Kept`]).
-    prefs: BTreeMap<String, Machine>,
-    /// Every machine's disk as its runner reports it, the pins sent and the orders (editing-model design §4.8).
-    disk: super::disk::DiskRegister,
-    /// What each project allows its jobs to pull or run ([`super::allow`]).
-    allow: super::allow::Allow,
-    /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in the
-    /// job store's `local_feature` table ([`Queue::set_local_feature`]).
-    local_enabled: BTreeSet<(Feature, ProjectId)>,
-    /// The artifact jobs a consumer's `enter` made but has not yet put in the queue: their `Building` row is no stale one.
-    entering: BTreeSet<String>,
-    /// Who watches which runner's resource stream and who waits for its history (Task 38).
-    telemetry: super::telemetry::Relay,
-    /// When this machine's next disk pass is due (seconds since the epoch; every ten minutes).
-    local_disk_next: u64,
-    /// This tick's drains (design §5.6): each machine a whole-machine timing run has, while it waits to start there
-    /// or runs; no other job starts on it. The highest P1–P2 priority pending, while that holds every drain back.
-    drains: BTreeMap<String, String>,
-    drain_behind: Option<Priority>,
-    /// When each machine's drain began (`forseti::drain_abandon`'s and `drain_may_evict_p5`'s start); until when a
-    /// drain that gave up stays off; this tick's whole-machine runs whose drain gave up; and the jobs a drain evicted
-    /// (once each).
-    drain_since: BTreeMap<String, u64>,
-    drain_off: BTreeMap<String, u64>,
-    drain_gave_up: BTreeSet<String>,
-    drain_evicted: BTreeSet<String>,
-    /// The checks under way and the jobs in flight by identity ([`super::checks`]); the passes are the job store's.
-    checks: super::checks::Checks,
-    /// What the announcements said last of each waiting job ([`super::waits::Said`]); its waits are the store's.
-    said: super::waits::Said,
-    /// The resource graph at the last look, its events, and when they were last pruned ([`super::graph`]).
-    graph: super::graph::Graph,
-    graph_events: Vec<super::graph::Event>,
-    graph_pruned: u64,
-    /// The disk items each machine holds as last read, and when.
-    graph_stored: Vec<(String, String)>,
-    graph_disk_at: u64,
-    /// The progress guard's stops not yet said ([`Queue::guard_stop`]).
-    stops: Vec<super::checks::Notice>,
-    /// The guard's line of each local job under it (job id to line), as of its last reading.
-    guards: BTreeMap<String, String>,
-}
-
-impl St {
-    /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
-    fn new(store: jb::Store) -> St {
-        // the allow-lists and this machine's opt-in features are the store's own rows
-        let allow = super::allow::Allow::from_rows(store.allow_rows());
-        let local_enabled = store
-            .local_feature_rows()
-            .into_iter()
-            .flat_map(|(project, names)| {
-                names
-                    .into_iter()
-                    .filter_map(|n| Feature::parse(&n))
-                    .map(move |f| (f, ProjectId(project.clone())))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        St {
-            store,
-            outbox: vec![],
-            store_pruned: 0,
-            wait_limit: None,
-            measured: Default::default(),
-            last_local_start: Default::default(),
-            unread: Default::default(),
-            unread_said: 0,
-            drr: Default::default(),
-            attempts: Default::default(),
-            runners: Default::default(),
-            syncs: Default::default(),
-            keyed: Default::default(),
-            rows: Default::default(),
-            cancel_late: Default::default(),
-            history: Default::default(),
-            learned: Default::default(),
-            on: Default::default(),
-            reservation: None,
-            head_told: None,
-            prefs: Default::default(),
-            disk: Default::default(),
-            allow,
-            local_enabled,
-            entering: Default::default(),
-            telemetry: Default::default(),
-            local_disk_next: 0,
-            drains: Default::default(),
-            drain_behind: None,
-            drain_since: Default::default(),
-            drain_off: Default::default(),
-            drain_gave_up: Default::default(),
-            drain_evicted: Default::default(),
-            checks: Default::default(),
-            said: Default::default(),
-            graph: Default::default(),
-            graph_events: vec![],
-            graph_pruned: 0,
-            graph_stored: vec![],
-            graph_disk_at: 0,
-            stops: vec![],
-            guards: Default::default(),
-        }
-    }
-
-    /// Learns from ROW, then keeps it among the last [`forseti::history::MEMORY_RUNS`] of its key on its machine.
-    fn learn(&mut self, row: HistRow) {
-        let all = self.history_of(&row.key);
-        self.learned.observe_run(&row, &all);
-        let runs = self
-            .history
-            .entry(row.key.clone())
-            .or_default()
-            .entry(row.machine.clone())
-            .or_default();
-        runs.push(row);
-        if runs.len() > forseti::history::MEMORY_RUNS {
-            runs.remove(0);
-        }
-    }
-
-    /// The runs of KEY on every machine.
-    fn history_of(&self, key: &str) -> Vec<HistRow> {
-        self.history
-            .get(key)
-            .map(|m| m.values().flatten().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// This machine's room in use: the store's jobs running or stopping here, each with the room its placing kept on
-    /// it (a server takes none), lifted to its effective priority in EFF, and its use as this tick measured it. Read
-    /// at every look: a job holds its room until the transition that sees its process exit.
-    fn local_running(&self, eff: &HashMap<JobId, Priority>) -> Vec<RunningJob> {
-        self.store
-            .live()
-            .into_iter()
-            .filter(|j| j.phase.here())
-            .filter_map(|j| {
-                let room = j.room?;
-                let lifted = eff.get(&JobId(j.id.clone())).copied();
-                let mut rj = place::running(
-                    &j.id,
-                    lifted.map_or(room.priority, |p| p.max(room.priority)),
-                    room.since,
-                    room.reserve_mib,
-                    room.cores,
-                );
-                rj.expected.minutes = room.expected_s / 60.0;
-                rj.current_mib = self.measured.get(&j.id).copied().unwrap_or(0);
-                Some(rj)
-            })
-            .collect()
-    }
-
-    /// [`St::local_running`] outside a tick: each job lifted as the store's jobs lift it now.
-    fn local_running_now(&self) -> Vec<RunningJob> {
-        let all: Vec<Job> = self.store.live().iter().map(Queue::forseti_job).collect();
-        self.local_running(&forseti::effective_priorities(&all, &[], &[]))
-    }
-
-    /// Job ID, while it is live (not ended).
-    fn job(&self, id: &str) -> Option<QJob> {
-        self.store.get(id).filter(|j| j.phase.ended().is_none())
-    }
-
-    /// How many jobs are on runner NAME (offered, running, detached or stopping there).
-    fn on_runner(&self, name: &str) -> usize {
-        self.store
-            .live()
-            .iter()
-            .filter(|j| j.phase.runner() == Some(name))
-            .count()
-    }
-
-    /// The store's rule's context at NOW: `jobs.wait-limit` as the settings say now.
-    fn ctx(&self, now: u64) -> jb::Ctx {
-        jb::Ctx {
-            now,
-            wait_limit_s: self
-                .wait_limit
-                .as_ref()
-                .map_or(jb::WAIT_LIMIT_S, |read| read()),
-            stop_wait_s: jb::STOP_WAIT_S,
-        }
-    }
-
-    /// EV happens to job ID at NOW (the store's one writer): what it causes. An event the job's phase can't take (a
-    /// frame that came after its end, a requeue of a job the user stopped) changes nothing.
-    fn apply(&mut self, id: &str, ev: jb::Event, now: u64) -> Vec<(String, jb::Effect)> {
-        let ctx = self.ctx(now);
-        match self.store.apply(id, ev, &ctx) {
-            Ok(fx) => fx,
-            Err(e) => {
-                tracing::debug!("runners: job {id}: {}", e.message());
-                vec![]
-            }
-        }
-    }
-
-    /// Job ID's verdict VERDICT arrives at NOW with the units it ran that passed (EV): its end and their passes, in the
-    /// store's one transaction ([`jb::Store::apply_ended`]).
-    fn apply_ended(
-        &mut self,
-        id: &str,
-        verdict: forseti::Verdict,
-        ev: &jb::Evidence,
-        now: u64,
-    ) -> Vec<(String, jb::Effect)> {
-        let ctx = self.ctx(now);
-        match self.store.apply_ended(id, verdict, ev, &ctx) {
-            Ok(fx) => fx,
-            Err(e) => {
-                tracing::debug!("runners: job {id}: {}", e.message());
-                vec![]
-            }
-        }
-    }
-
-    /// Job ID's test rows RESULT says, kept beside the job in the store (how many ran and how many did not pass) before
-    /// its end, for its stage's row in a check: the store reads them in the transaction that ends the job.
-    fn keep_counts(&mut self, id: &str, result: &Value) {
-        let rows = result.get("rows").and_then(Value::as_array);
-        let ran = rows.map_or(0, Vec::len);
-        let failed = rows.into_iter().flatten().filter(|r| {
-            !matches!(
-                r.get("verdict").and_then(Value::as_str),
-                Some("pass" | "skip" | "skipped")
-            )
-        });
-        let failed = failed.count();
-        if ran > 0
-            && let Err(e) = self.store.put_tests(id, ran as u32, failed as u32)
-        {
-            tracing::warn!(
-                "runners: job {id}: its test rows are not kept: {}",
-                e.message()
-            );
-        }
-    }
-
-    /// The store's jobs in flight that carry a stage's identity: what a job of that identity joins.
-    pub(super) fn in_flight(&self) -> Vec<super::checks::InFlight> {
-        self.store
-            .live()
-            .into_iter()
-            .filter_map(|j| {
-                let p = j.place.pack.as_ref()?;
-                Some(super::checks::InFlight {
-                    identity: p.identity.clone(),
-                    role: p.role,
-                    job: super::checks::LiveJob {
-                        id: j.id.clone(),
-                        by: j.session.clone(),
-                        at: j.submitted,
-                    },
-                })
-            })
-            .collect()
-    }
-
-    /// The machine-local paths SPEC holds exclusively: its `state`, and the folders of its `locked` caches
-    /// ([`forseti::caches::locked_state`], from `derived.caches`).
-    fn held_paths(spec: &JobSpec) -> Vec<PathBuf> {
-        let mut paths = spec.state.clone();
-        paths.extend(forseti::caches::locked_state(
-            &spec.project.0,
-            spec.role,
-            &spec.derived.caches,
-        ));
-        paths
-    }
-
-    /// The path of SPEC that a job past the queue holds, and that job: the second job naming a path waits for the first
-    /// and holds nothing (`WaitReason::State`).
-    fn state_holder(&self, id: &str, spec: &JobSpec) -> Option<(PathBuf, JobId)> {
-        let mine = Self::held_paths(spec);
-        if mine.is_empty() {
-            return None;
-        }
-        self.store
-            .live()
-            .into_iter()
-            .filter(|j| !j.phase.queued() && j.id != id)
-            .find_map(|j| {
-                let theirs = Self::held_paths(&j.spec);
-                mine.iter()
-                    .find(|p| theirs.contains(p))
-                    .map(|p| (p.clone(), JobId(j.id.clone())))
-            })
-    }
-
-    /// What SPEC's history expects on MACHINE: its runs there, else its runs elsewhere (`forseti::expected`); unknown
-    /// without any. Admission sizes the grant and the start gap from it.
-    fn expected_on(&self, spec: &JobSpec, machine: &str) -> Expected {
-        let (here, other): (Vec<HistRow>, Vec<HistRow>) = self
-            .history_of(&forseti::history_key(spec))
-            .into_iter()
-            .partition(|r| r.machine == machine);
-        forseti::expected(&here, &other, 1.0, None)
-    }
-
-    /// The time box SPEC is offered with on MACHINE: its own, capped at three times its p95 wall time there (else
-    /// elsewhere's), design §5.7.
-    fn timeout_on(&self, spec: &JobSpec, machine: &str) -> u64 {
-        let (here, other): (Vec<HistRow>, Vec<HistRow>) = self
-            .history_of(&forseti::history_key(spec))
-            .into_iter()
-            .partition(|r| r.machine == machine);
-        let p95 = forseti::history::wall_p95_s(&here, &other, 1.0);
-        sleipnir::linux::progress::wall_limit(spec.timeout_s, p95)
-    }
-}
 
 /// The spec an attempt of a job runs. With a suite that supports row selection ([`selects_rows`]), its command's
 /// [`ROWS`] becomes the selector of the listed rows that have no result in ROWS (all of them on a first attempt), and
@@ -1076,28 +830,71 @@ pub fn selects_rows(spec: &JobSpec, suite: Option<&Suite>) -> bool {
 }
 
 /// The history row a runner's result leaves: a pass or a red, undisturbed (a disturbed run's time says little, and
-/// `rq_history` keeps no mark for it); none otherwise. `rq_history` keeps no grant either.
+/// `rq_history` keeps no mark for it), and an `oom`, a timeout or an eviction (their peak is a lower bound of the
+/// need: the row is censored, [`forseti::RowSizing`]); none otherwise.
 fn hist_row(spec: &JobSpec, machine: &str, result: &Value, now: u64) -> Option<HistRow> {
+    use forseti::Verdict;
     let verdict = verdict_of(result)?;
-    let full_run = matches!(verdict, forseti::Verdict::Pass | forseti::Verdict::Red);
-    if !full_run || result["disturbed"].as_bool() == Some(true) {
+    let ended_short = matches!(verdict, Verdict::Oom | Verdict::Timeout | Verdict::Evicted);
+    let full_run = matches!(verdict, Verdict::Pass | Verdict::Red);
+    if !(ended_short || (full_run && result["disturbed"].as_bool() != Some(true))) {
         return None;
     }
+    let peak = result["mem_peak_mib"].as_u64().unwrap_or(0);
+    let grant = forseti::Grant {
+        cores: result["grant"]["cores"].as_u64().unwrap_or(0) as u32,
+        mem_cap_mib: result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0),
+        reserve_mib: result["grant"]["reserve_mib"].as_u64().unwrap_or(0),
+    };
+    let wall_s = result["wall_s"].as_f64()?;
+    let cpu_s = result["cpu_s"].as_f64().unwrap_or(0.0);
+    let warm = result["warm"].as_bool() == Some(true);
+    // the biggest of each unit's processes, biggest first, the 20 biggest
+    let mut units: std::collections::BTreeMap<String, u64> = Default::default();
+    for p in result["peaks"].as_array().into_iter().flatten() {
+        let name = match p["unit"].as_str().filter(|u| !u.is_empty()) {
+            Some(u) => u,
+            None => p["comm"].as_str().unwrap_or_default(),
+        };
+        let mib = p["peak_mib"].as_u64().unwrap_or(0);
+        let e = units.entry(name.to_string()).or_default();
+        *e = (*e).max(mib);
+    }
+    let mut units: Vec<(String, u64)> = units.into_iter().collect();
+    units.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    units.truncate(20);
     Some(HistRow {
         key: forseti::history_key(spec),
         machine: machine.into(),
-        grant: no_grant(),
-        wall_s: result["wall_s"].as_f64()?,
-        cpu_s: result["cpu_s"].as_f64().unwrap_or(0.0),
-        mem_peak_mib: result["mem_peak_mib"].as_u64().unwrap_or(0),
-        verdict,
+        grant,
+        wall_s,
+        cpu_s,
+        mem_peak_mib: peak,
+        verdict: verdict.clone(),
         disturbed: false,
         at: now,
         // set by the queue for a runner's start it knew to be warm (its slot and image there)
-        warm: result["warm"].as_bool() == Some(true),
+        warm,
         // the runner measures the job's folder at its end (build dir and outputs)
         disk_gib: result["disk_gib"].as_u64(),
         io_mib: result["io_mib"].as_u64().unwrap_or(0),
+        sz: forseti::RowSizing {
+            // an `oom` ended at its cap; an eviction while the job used more than it reserved ended at its use then
+            censored_mem: matches!(verdict, Verdict::Oom)
+                || (matches!(verdict, Verdict::Evicted) && peak > grant.reserve_mib),
+            jobs: result["jobs"].as_u64().unwrap_or(0) as u32,
+            // a start that found its slot and images in place reused a folder; the epoch is the slot's key
+            reuse: if warm {
+                forseti::history::Reuse::SameEpoch
+            } else {
+                forseti::history::Reuse::None
+            },
+            // no output folder is borrowed and no rebuild set known when a job is offered: it runs, and is judged, cold
+            predicted: Some(forseti::Predicted::Cold),
+            warm_figure_mib: 0,
+            censored_cpu: grant.cores > 0 && cpu_s >= 0.9 * f64::from(grant.cores) * wall_s,
+            units,
+        },
     })
 }
 
@@ -1115,11 +912,63 @@ fn merged(result: &Value, rows: &Rows, spec: &JobSpec, suite: Option<&Suite>) ->
     out
 }
 
-fn no_grant() -> forseti::Grant {
-    forseti::Grant {
-        cores: 0,
-        mem_cap_mib: 0,
-        reserve_mib: 0,
+/// A row of `rq_history` as the table holds it.
+struct StoredRun {
+    key: String,
+    machine: String,
+    warm: bool,
+    wall: f64,
+    cpu: f64,
+    peak: Option<i64>,
+    verdict: String,
+    at: f64,
+    io_mib: i64,
+    censored_mem: bool,
+    cap_mib: Option<i64>,
+    reserve_mib: Option<i64>,
+    cores: Option<i64>,
+    jobs: i64,
+    reuse: String,
+    predicted: Option<String>,
+    warm_figure_mib: i64,
+    censored_cpu: bool,
+    units: String,
+}
+
+impl StoredRun {
+    /// The row the table holds; none when its verdict is not one this build knows.
+    fn row(self) -> Option<HistRow> {
+        Some(HistRow {
+            key: self.key,
+            machine: self.machine,
+            grant: forseti::Grant {
+                cores: self.cores.unwrap_or(0).max(0) as u32,
+                mem_cap_mib: self.cap_mib.unwrap_or(0).max(0) as u64,
+                reserve_mib: self.reserve_mib.unwrap_or(0).max(0) as u64,
+            },
+            wall_s: self.wall,
+            cpu_s: self.cpu,
+            mem_peak_mib: self.peak.unwrap_or(0).max(0) as u64,
+            verdict: serde_json::from_str(&self.verdict).ok()?,
+            disturbed: false,
+            at: self.at.max(0.0) as u64,
+            warm: self.warm,
+            disk_gib: None,
+            io_mib: self.io_mib.max(0) as u64,
+            sz: forseti::RowSizing {
+                censored_mem: self.censored_mem,
+                jobs: self.jobs.max(0) as u32,
+                reuse: forseti::history::Reuse::from_word(&self.reuse),
+                predicted: self.predicted.as_deref().and_then(|p| match p {
+                    "cold" => Some(forseti::Predicted::Cold),
+                    "warm" => Some(forseti::Predicted::Warm),
+                    _ => None,
+                }),
+                warm_figure_mib: self.warm_figure_mib.max(0) as u64,
+                censored_cpu: self.censored_cpu,
+                units: serde_json::from_str(&self.units).unwrap_or_default(),
+            },
+        })
     }
 }
 
@@ -1141,23 +990,63 @@ pub struct Kept {
     pub history: Vec<HistRow>,
     /// The machine the user moved each recorded session's next jobs to (`asession.machine`): (session, machine).
     pub prefs: Vec<(String, String)>,
-    /// The resource graph's events (`graph_event`), oldest first.
-    pub graph: Vec<super::graph::Event>,
+    /// The resource graph the events (`graph_event`) leave at their end, replayed row by row: the graph is held, never
+    /// the events.
+    pub graph: super::graph::Graph,
 }
 
-/// What `rq_rows` and `rq_history` hold.
-pub async fn kept(db: &urdr::Handle) -> Kept {
-    let rows = db
-        .read(|c| {
-            let mut st = c.prepare("select job, attempt, row, verdict, machine from rq_rows")?;
+/// What `rq_rows`, `rq_history` and `graph_event` of `jobs.db` hold (read on the queue's owner, over the job store's one
+/// connection, before its restore), and the machines the sessions' rows in SESSIONS (`runtime.db`, none: no sessions'
+/// file) name.
+pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
+    let rows = ask_rows(queue, |c| {
+        let mut st = c.prepare("select job, attempt, row, verdict, machine from rq_rows")?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(StoredRow {
+                    job: r.get(0)?,
+                    attempt: r.get::<_, i64>(1)?.max(0) as u32,
+                    row: r.get(2)?,
+                    verdict: r.get(3)?,
+                    machine: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("runners: the rows in jobs.db: {e}");
+        vec![]
+    });
+    let history = ask_rows(queue, |c| {
+            let mut st = c.prepare(
+                "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
+                 reserve_mib, cores, jobs, reuse, predicted, warm_figure_mib, censored_cpu, units \
+                 from rq_history order by at, rowid",
+            )?;
             let rows = st
                 .query_map([], |r| {
-                    Ok(StoredRow {
-                        job: r.get(0)?,
-                        attempt: r.get::<_, i64>(1)?.max(0) as u32,
-                        row: r.get(2)?,
-                        verdict: r.get(3)?,
-                        machine: r.get(4)?,
+                    Ok(StoredRun {
+                        key: r.get(0)?,
+                        machine: r.get(1)?,
+                        warm: r.get(2)?,
+                        wall: r.get(3)?,
+                        cpu: r.get(4)?,
+                        peak: r.get(5)?,
+                        verdict: r.get(6)?,
+                        at: r.get(7)?,
+                        io_mib: r.get(8)?,
+                        censored_mem: r.get(9)?,
+                        cap_mib: r.get(10)?,
+                        reserve_mib: r.get(11)?,
+                        cores: r.get(12)?,
+                        jobs: r.get(13)?,
+                        reuse: r.get(14)?,
+                        predicted: r.get(15)?,
+                        warm_figure_mib: r.get(16)?,
+                        censored_cpu: r.get(17)?,
+                        units: r.get(18)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1165,78 +1054,54 @@ pub async fn kept(db: &urdr::Handle) -> Kept {
         })
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("runners: the rows in runtime.db: {e}");
-            vec![]
-        });
-    let history = db
-        .read(|c| {
-            let mut st = c.prepare(
-                "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib from rq_history order by at, rowid",
-            )?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, bool>(2)?,
-                        r.get::<_, f64>(3)?,
-                        r.get::<_, f64>(4)?,
-                        r.get::<_, Option<i64>>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, f64>(7)?,
-                        r.get::<_, i64>(8)?,
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("runners: the history in runtime.db: {e}");
+            tracing::warn!("runners: the history in jobs.db: {e}");
             vec![]
         })
         .into_iter()
-        .filter_map(|(key, machine, warm, wall_s, cpu_s, peak, verdict, at, io_mib)| {
-            Some(HistRow {
-                key,
-                machine,
-                grant: no_grant(),
-                wall_s,
-                cpu_s,
-                mem_peak_mib: peak.unwrap_or(0).max(0) as u64,
-                verdict: serde_json::from_str(&verdict).ok()?,
-                disturbed: false,
-                at: at.max(0.0) as u64,
-                warm,
-                disk_gib: None,
-                io_mib: io_mib.max(0) as u64,
-            })
-        })
+        .filter_map(StoredRun::row)
         .collect();
-    let prefs = db
-        .read(|c| {
-            let mut st =
-                c.prepare("select sid, machine from asession where machine is not null")?;
-            let rows = st
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
+    let prefs = match sessions {
+        Some(sessions) => sessions
+            .read(|c| {
+                let mut st =
+                    c.prepare("select sid, machine from asession where machine is not null")?;
+                let rows = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
+                vec![]
+            }),
+        None => vec![],
+    };
+    let graph = ask_rows(queue, |c| super::graph::at_db(c, u64::MAX, None))
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
-            vec![]
+            tracing::warn!("runners: the graph's events in jobs.db: {e}");
+            Default::default()
         });
-    let graph = db.read(super::graph::load).await.unwrap_or_else(|e| {
-        tracing::warn!("runners: the graph's events in runtime.db: {e}");
-        vec![]
-    });
     Kept {
         rows,
         history,
         prefs,
         graph,
     }
+}
+
+/// F over the job store's connection, read by the writer after every batch sent before it, asked on the queue's owner
+/// before its restore has run ([`kept`]). The owner never reads the file itself.
+async fn ask_rows<R: Send + 'static>(
+    queue: &Queue,
+    f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error> + Send + 'static,
+) -> villa::Result<R> {
+    let answer = queue.setup_ask(move |_, _, st| st.store.later(f)).await?;
+    answer
+        .await
+        .map_err(|_| villa::Error::cancelled("the job store's writer ended"))?
+        .map_err(|e| villa::Error::io(format!("jobs.db: {e}")))
 }
 
 /// A keyed attempt's log as the hub writes it: every key sent masked, and how far into the runner's log it has read.
@@ -1253,20 +1118,20 @@ pub struct QueueCfg {
     /// `<state>/hub/exec`: each job's folder, where a runner's log frames go.
     pub exec_root: PathBuf,
     pub local: LocalRunner,
-    /// `runtime.db`; none: the queue's other state lives in memory only (unit tests).
-    pub db: Option<urdr::Handle>,
-    /// The `runtime.db` file the job store ([`super::job::Store`]) opens its own connection on: `<state>/hub/runtime.db`
-    /// (a test's own file when `db` is none).
+    /// The `jobs.db` file the job store ([`super::job::Store`]) opens its one connection on: `<state>/hub/jobs.db`. Every
+    /// table of the file (the jobs, and the queue's own rows) is written through that connection and no other.
     pub store: PathBuf,
 }
 
 /// The queue.
 pub struct Queue {
-    st: Mutex<St>,
     local: LocalRunner,
     hub_id: String,
     exec_root: PathBuf,
-    db: Option<mpsc::UnboundedSender<Db>>,
+    /// The connections that follow a job's log, told by each log writer ([`crate::exec::feed`]).
+    feed: crate::exec::feed::LogFeed,
+    /// The connections that follow running jobs' test progress, told by the owner at each change.
+    tests_feed: TestsFeed,
     links: mpsc::UnboundedSender<LinkEvent>,
     /// Told when a job enters the queue, so an idle tick loop wakes.
     wake: tokio::sync::Notify,
@@ -1276,26 +1141,101 @@ pub struct Queue {
     keys: Arc<Keys>,
     /// The logs of keyed attempts, redacted as they are written (by attempt).
     redact: Mutex<HashMap<(String, u32), Redacting>>,
+    /// A keyed log chunk's step (`routes.rs`): the redactor takes it and the hub's copy gets its output, one chunk at a
+    /// time. `redact` is locked for the redactor's own step, never across the copy's file.
+    redact_step: saman::Serial,
     /// What each job here uses (MiB), read at each tick ([`Queue::read_local_use`]); none: the jobs here count as
     /// using nothing beyond their reservations.
-    local_use: Mutex<Option<LocalUse>>,
+    local_use: Mutex<Option<LocalUseKept>>,
     /// Told of the machine a session was moved to, to keep it with the session's row ([`Queue::keep_machines_with`]).
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
     check_cb: Mutex<Vec<CheckEndedCb>>,
+    /// The last frames, for `debug stacks` ([`Queue::recent_frames`]).
+    watch: watch::Watch,
+    /// The owner thread `runners-queue`'s mailbox (`owner.rs`).
+    mail: saman::owner::Mailbox<Msg>,
+    /// What each batch gives the job layer, until its task takes the receiver ([`Queue::take_out`]).
+    out_rx: Mutex<Option<mpsc::UnboundedReceiver<Out>>>,
+    /// A `Tick` is in the mailbox: another is not sent ([`Queue::tick_soon`]).
+    tick_pending: std::sync::atomic::AtomicBool,
+    /// How many messages the owner holds until its restore has run.
+    held: std::sync::atomic::AtomicUsize,
+    /// Which `Core` the slots belong to: a release from an older one is ignored ([`Slot`]).
+    generation: std::sync::atomic::AtomicU64,
+    /// Where a runner's log frames go, written by the owner and read by every link's read loop (`routes.rs`). A rebuild
+    /// keeps this one table ([`Queue::rebuild`]).
+    routes: Arc<Routes>,
+    /// The thread of the queue's file work, in order, after each piece's ack ([`files`]).
+    files: files::Files,
+    /// The job store's file: the rebuild after a panic opens it again ([`Queue::rebuild`]).
+    store_file: PathBuf,
+    /// Where the job store publishes its commits, kept for a store that is opened again ([`Queue::on_job_change`]).
+    bus: Mutex<Option<straumr::Bus>>,
+    /// The owner thread, until it is joined ([`Queue::stop`]); it gives the end of the job store's writer.
+    owner: Mutex<Option<std::thread::JoinHandle<Option<jb::Ended>>>>,
+    /// The slot where the owner publishes the jobs for the readers that cannot wait for it ([`Queue::read_jobs`]): the
+    /// jobs as it decided them and as the writer last acknowledged them. A rebuild puts the fresh store's slot here.
+    views: Mutex<jb::ViewSlot>,
+    /// An `Acked` is in the mailbox: another is not sent ([`Queue::ack_wake`]).
+    ack_pending: Arc<std::sync::atomic::AtomicBool>,
+    /// The text of the owner's last panic, written by the owner when it catches one ([`owner::serve`]); read by an asker
+    /// whose ask ended with no answer, to say why ([`Queue::owner_ended`]).
+    panicked: Mutex<Option<String>>,
+    /// How many launches are in flight: the slots made and not yet passed to a process or dropped ([`Queue::launching`]).
+    launching: std::sync::atomic::AtomicUsize,
+    /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
+    launch_ended: tokio::sync::Notify,
+    /// What ends the process when the job store's writer is stuck past its close's bound ([`Queue::set_forced_end`]).
+    forced_end: std::sync::OnceLock<ForcedEnd>,
+    /// [`Queue::stop`] has run: what holds the queue weakly ends with it ([`Queue::is_stopped`]).
+    stopped: std::sync::atomic::AtomicBool,
+    /// The task that keeps this machine's runner process, until the queue's stop ends it ([`Queue::keep_runner`]).
+    runner: Mutex<Option<eykt::clock::Spawned<()>>>,
+    /// A test makes the next rebuild panic ([`Queue::rebuild`]).
+    #[cfg(test)]
+    fail_rebuild: std::sync::atomic::AtomicBool,
+    /// A test makes the owner panic after the next submit entered the store ([`Queue::panics_after_next_submit`]).
+    #[cfg(test)]
+    panic_after_submit: std::sync::atomic::AtomicBool,
+    /// How many rebuilds a minute the owner makes in a test ([`owner::REBUILDS_PER_MINUTE`] in the hub).
+    #[cfg(test)]
+    rebuild_cap: std::sync::atomic::AtomicUsize,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
 pub type MachineSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+/// The forced end of the process, asked for with the job store's writer's state (`Stuck`): the hub's ends the process
+/// through its control thread. It need not return; when it does (a test's), the owner goes on waiting for the writer.
+pub type ForcedEnd = Arc<dyn Fn(&jb::WriterState) + Send + Sync>;
+
 /// A listener of finished checks.
 type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + Sync>;
 
-/// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB.
-pub type LocalUse = Box<dyn Fn(&str) -> Option<u64> + Send + Sync>;
+/// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB. It reads files:
+/// it takes the reading thread's token.
+pub type LocalUse = Box<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
+
+/// [`LocalUse`] as the queue keeps it: shared, so a tick takes it out of its lock before it reads.
+type LocalUseKept = Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
 
 /// The reader of `jobs.wait-limit` in seconds, as the settings say now ([`Queue::read_wait_limit`]).
 pub type WaitLimit = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The reader of `jobs.quiet-minutes` in whole minutes, as the settings say now ([`Queue::read_quiet_minutes`]).
+pub type QuietRead = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// How long a job may show no life before it is called quiet, minutes, when the settings are not read (the default of
+/// `jobs.quiet-minutes`).
+pub const QUIET_MINUTES: u64 = 10;
+
+/// The reader of the job store's `retention.*` and `jobs.ended-days` bounds as the settings say now
+/// ([`Queue::read_retention`]).
+pub type RetentionRead = std::sync::Arc<dyn Fn() -> jb::retention::Bounds + Send + Sync>;
+
+/// The reader of the `jobs.sizing` table as the settings say now ([`Queue::read_sizing`]).
+pub type SizingRead = std::sync::Arc<dyn Fn() -> Value + Send + Sync>;
 
 /// The log file of attempt R of a job whose current attempt is CURRENT.
 fn log_file(root: &std::path::Path, r: &JobRef, late: bool) -> PathBuf {
@@ -1304,75 +1244,6 @@ fn log_file(root: &std::path::Path, r: &JobRef, late: bool) -> PathBuf {
         dir.join(format!("log.{}", r.attempt))
     } else {
         dir.join("log")
-    }
-}
-
-/// The queue's [`Route`]: a frame counts only for an attempt placed on that runner with that nonce.
-struct QRoute(Weak<Queue>);
-
-impl Route for QRoute {
-    fn log_path(&self, runner: &str, r: &JobRef) -> Option<PathBuf> {
-        let q = self.0.upgrade()?;
-        let late = q.lock().attempts.frame_ok(runner, r)?;
-        let path = log_file(&q.exec_root, r, late);
-        if let Some(dir) = path.parent()
-            && let Err(e) = std::fs::create_dir_all(dir)
-        {
-            tracing::warn!("runners: {}: {e}", dir.display());
-            return None;
-        }
-        Some(path)
-    }
-
-    /// A keyed job's log goes through its attempt's redactor: every key sent to it masked before the hub's copy holds
-    /// it. One with no redactor (a hub restarted before its keys came back) keeps none of it.
-    fn write_log(
-        &self,
-        runner: &str,
-        r: &JobRef,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Option<std::io::Result<u64>> {
-        let q = self.0.upgrade()?;
-        let keyed = q
-            .lock()
-            .store
-            .get(&r.job)
-            .is_some_and(|j| !j.place.keys.is_empty());
-        if !keyed {
-            let path = self.log_path(runner, r)?;
-            return Some(super::link::append_at(&path, offset, bytes));
-        }
-        // the path first: the queue's lock is never taken under the redactors' (the queue takes them in that order)
-        let path = self.log_path(runner, r)?;
-        let key = (r.job.clone(), r.attempt);
-        let mut red = saman::lock(&q.redact);
-        let Some(rd) = red.get_mut(&key) else {
-            tracing::info!(
-                "runners: {runner}: the log of keyed job {} attempt {} is not kept: its keys aren't back yet",
-                r.job,
-                r.attempt
-            );
-            return None;
-        };
-        if offset > rd.consumed {
-            return Some(Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "a log chunk at {offset}, past the copy's end at {}",
-                    rd.consumed
-                ),
-            )));
-        }
-        let skip = (rd.consumed - offset) as usize;
-        if skip < bytes.len() {
-            let out = rd.r.redact(&bytes[skip..]);
-            rd.consumed += (bytes.len() - skip) as u64;
-            if let Err(e) = append_end(&path, &out) {
-                return Some(Err(e));
-            }
-        }
-        Some(Ok(rd.consumed))
     }
 }
 
@@ -1395,18 +1266,26 @@ pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
 }
 
 /// Appends BYTES at the end of the file at PATH.
-fn append_end(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+fn append_end(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    eitri::fs::append(path, true)?.write_all(bytes)
+    eitri::fs::append(b, path, true)?.write_all(bytes)
 }
 
-fn nonce() -> Nonce {
+fn nonce(b2: &saman::Blocking) -> Nonce {
     let mut b = [0u8; 16];
     use std::io::Read;
-    if let Err(e) = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
+    if let Err(e) = eitri::fs::open(b2, "/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
         panic!("runners: no random bytes for a nonce: {e}");
     }
     Nonce(b)
+}
+
+/// Why a runner turned a health check's canary down, in the words the check's result carries ("on battery").
+pub(super) fn turned_down_words(r: &WaitReason) -> String {
+    match r {
+        WaitReason::OnBattery => "on battery".into(),
+        other => wait_text(other),
+    }
 }
 
 /// The words a waiting job shows.
@@ -1432,7 +1311,11 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::DrainWaits => "the machine is draining".into(),
         WaitReason::DesktopUnreachable { .. } => "its runner can't be reached".into(),
         WaitReason::SpillIn { minutes } => format!("may go to a runner in {minutes} min"),
-        WaitReason::DiskLow => "the disk is below its floor".into(),
+        WaitReason::DiskLow { step: 0, .. } => "the disk is below its floor".into(),
+        WaitReason::DiskLow { step, freeing } => format!(
+            "the disk is below its floor: step {step} of the disk pass is freeing {:.1} GB",
+            *freeing as f64 / 1e9
+        ),
         WaitReason::OnBattery => "this machine is on battery".into(),
         WaitReason::Pressure { what, value, limit } => {
             format!("{what} pressure is {value:.0} % (the limit is {limit:.0} %)")
@@ -1440,13 +1323,22 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::Gap { secs } => format!("the next start is in {secs} s"),
         WaitReason::Threads => "every job slot of the machine is in use".into(),
         WaitReason::Trust(why) => why.clone(),
-        WaitReason::Pinned => "its machine can't take it now".into(),
+        WaitReason::Pinned(to) => {
+            format!("fixed to {to}, which can't take it now (a pin, not a limit of the others)")
+        }
         WaitReason::NeedsLogin => "its runner needs a login".into(),
         WaitReason::NeedsKeys => "its runner needs keys".into(),
         WaitReason::CloudCap(why) => why.clone(),
         WaitReason::Benched => "its runner is benched".into(),
+        WaitReason::OldProtocol => "its runner speaks an old protocol".into(),
         WaitReason::Unproven => "its runner's health check has not passed yet".into(),
+        WaitReason::Unanswered(why) => format!(
+            "its runner's health checks got no answer, so its health is not known: {why}"
+        ),
         WaitReason::Mode => "the project's send mode keeps it on this machine".into(),
+        WaitReason::LightOnly => {
+            "the machine takes light jobs only now (its light-only mode); a heavy job waits for its window".into()
+        }
         WaitReason::Os(Os::Macos) => "needs a Mac runner".into(),
         WaitReason::Os(Os::Linux) => "needs a Linux machine".into(),
         WaitReason::Features(f) => {
@@ -1480,6 +1372,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OutputBusy { output } => {
             format!("every build folder of its `{output}` output is held by a running job")
         }
+        WaitReason::Probe { key } => format!(
+            "a heavy job with no measured cold run is running ({key}): only one runs on a machine at a time"
+        ),
         WaitReason::DiskAlloc => {
             "btrfs has under 4 GiB unallocated: a heavy job waits (`runner disk` shows the balance command)".into()
         }
@@ -1489,6 +1384,94 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::DiskReadOnly => {
             "the runner's work disk went read-only (a remount after errors): it waits".into()
         }
+        WaitReason::InputsMaking { machine, inputs } => {
+            let each: Vec<String> = inputs
+                .iter()
+                .map(|(name, w)| format!("{name} {}", way_text(w)))
+                .collect();
+            format!("held on {machine} while its inputs are made there: {}", each.join("; "))
+        }
+        WaitReason::InputUnreachable { name, why } => {
+            format!("its input {name} can't be made: {}", unreach_text(why))
+        }
+        WaitReason::InputEvicted { name, machine } => {
+            format!("its input {name} was evicted on {machine}; it is made again")
+        }
+        WaitReason::StoreBehind { depth, age_ms } => format!(
+            "the hub's job store is behind ({depth} writes wait, the oldest for {} s): no new start until it catches up",
+            age_ms / 1000
+        ),
+    }
+}
+
+/// How one input is made present, in words.
+fn way_text(w: &forseti::Way) -> String {
+    let mins = |s: f64| (s / 60.0).ceil().max(1.0);
+    match w {
+        forseti::Way::Present => "is there".into(),
+        forseti::Way::Copying {
+            from,
+            done,
+            total,
+            eta_s,
+        } => format!(
+            "is copied from {from} ({} of {} MiB, about {:.0} min)",
+            done >> 20,
+            total >> 20,
+            mins(*eta_s)
+        ),
+        forseti::Way::Building { job, eta_s } => {
+            format!("is built by job {job} (about {:.0} min)", mins(*eta_s))
+        }
+        forseti::Way::Waiting { job, on } => {
+            format!("is copied once job {job} on {on} has built it")
+        }
+    }
+}
+
+/// Why an input can't be made present, in words. The command that ends a refusal is its class's ([`unreach_class`]),
+/// which the refusal's words add once (`job::render::refusal`).
+fn unreach_text(u: &forseti::Unreach) -> String {
+    match u {
+        forseti::Unreach::NoGrant { feature, .. } => {
+            format!("its build needs {feature}, not granted")
+        }
+        forseti::Unreach::NoAllow { class, value, .. } => {
+            format!("{value} is not on the project's {class} list")
+        }
+        forseti::Unreach::TrustForbids { machine, trust } => {
+            format!("{machine} ({trust}) may not hold it")
+        }
+        forseti::Unreach::BuildFails { job, error } => {
+            format!("its build (job {job}) failed: {error}")
+        }
+        forseti::Unreach::NoRoom {
+            machine,
+            need,
+            free,
+        } => format!(
+            "{machine} has room for {} MiB more, it needs {} MiB",
+            free >> 20,
+            need >> 20
+        ),
+        forseti::Unreach::NoSource => "no machine holds it and none may build it".into(),
+        forseti::Unreach::CantStart { machine, why } => {
+            format!("{machine} can't start its build now: {}", wait_text(why))
+        }
+    }
+}
+
+/// How a machine's refusal for input reason U ends.
+fn unreach_class(u: &forseti::Unreach) -> Class {
+    match u {
+        forseti::Unreach::NoGrant { command, .. } | forseti::Unreach::NoAllow { command, .. } => {
+            Class::NeedsUser(command.clone())
+        }
+        // the light-only rule ends with the laptop's heavy mode, the battery with mains power, memory when it frees
+        forseti::Unreach::NoRoom { .. } | forseti::Unreach::CantStart { .. } => Class::Transient,
+        forseti::Unreach::TrustForbids { .. }
+        | forseti::Unreach::BuildFails { .. }
+        | forseti::Unreach::NoSource => Class::Never,
     }
 }
 
@@ -1497,6 +1480,49 @@ pub fn wait_text(r: &WaitReason) -> String {
 pub fn host_value(spec: &JobSpec) -> String {
     let hash = forseti::passkey::entry_hash(&format!("{:?}|{:?}", spec.command, spec.derived.env));
     format!("{}@{}", spec.name, &hash[..hash.len().min(12)])
+}
+
+/// What a project's `net` allow-list holds for the networked entry of SPEC when the entry is new or changed from the
+/// base's: `NAME@HASH`, the name of the stage (or of the artifact, for a fetch build) and the full SHA-256 (64 hex
+/// digits) of the entry as it is now ([`forseti::Derived::net_hash`]), so a changed entry is not the one the user
+/// allowed.
+pub fn net_value(spec: &JobSpec) -> String {
+    let name = spec
+        .derived
+        .build
+        .as_ref()
+        .map_or(spec.name.as_str(), |b| b.name.as_str());
+    super::allow::entry_value(name, &spec.derived.net_hash)
+}
+
+/// The lines (one per entry) for what a networked job's project has not allowed: each host of the job that no entry of
+/// the project's `net` list covers, and the job's own `NAME@HASH` when its entry is new or changed from the base's.
+fn net_wait(allow: &super::allow::Allow, spec: &JobSpec) -> Vec<String> {
+    let d = &spec.derived;
+    if d.hosts.is_empty() {
+        return vec![];
+    }
+    let project = &spec.project;
+    let mut lines = vec![];
+    for h in &d.hosts {
+        let covered = gleipnir::net::host::parse_allow(h)
+            .is_ok_and(|e| allow.net_entries(project).iter().any(|l| l.covers(&e)));
+        if !covered {
+            lines.push(format!(
+                "it reaches {h}, which {project} does not allow: `drgnx jobs allow {project} net {h}`"
+            ));
+        }
+    }
+    if !d.net_hash.is_empty() && d.net_base.as_deref() != Some(d.net_hash.as_str()) {
+        let value = net_value(spec);
+        if !allow.allowed(project, "net", &value) {
+            lines.push(format!(
+                "its entry `{}` is new or changed from the base's: `drgnx jobs allow {project} net {value}`",
+                spec.derived.build.as_ref().map_or(spec.name.as_str(), |b| b.name.as_str())
+            ));
+        }
+    }
+    lines
 }
 
 /// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
@@ -1514,6 +1540,10 @@ fn not_allowed(allow: &super::allow::Allow, job: &Job) -> Option<WaitReason> {
             )));
         }
     }
+    let net = net_wait(allow, &job.spec);
+    if !net.is_empty() {
+        return Some(WaitReason::NotAllowed(net.join("\n")));
+    }
     let image = job.spec.derived.build.as_ref()?.image.as_ref()?;
     let digest = image.digest.as_deref()?;
     let project = &job.spec.project;
@@ -1530,64 +1560,196 @@ pub fn verdict_of(result: &Value) -> Option<forseti::Verdict> {
     serde_json::from_value(result.get("verdict")?.clone()).ok()
 }
 
+/// What the compiler cache did for the job, in a runner's `result.json`; none when it names none (a cache with no hits and
+/// no misses did nothing the user can read).
+pub fn cache_of(result: &Value) -> Option<jb::CacheStats> {
+    serde_json::from_value::<jb::CacheStats>(result.get("cache")?.clone())
+        .ok()
+        .filter(|c| c.hits + c.misses > 0)
+}
+
 impl Queue {
-    /// The queue, and the receiver of its runners' link events (the job layer pumps them into [`Queue::on_link`]).
-    pub fn new(cfg: QueueCfg) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
-        let db = cfg.db.map(|handle| {
-            let (tx, mut rx) = mpsc::unbounded_channel::<Db>();
-            crate::clock::spawn("runners:queue-db", async move {
-                while let Some(op) = rx.recv().await {
-                    match op {
-                        Db::Op(op) => {
-                            if let Err(e) = handle.write(op).await {
-                                tracing::warn!("runners: the queue's runtime.db write: {e}");
-                            }
-                        }
-                        Db::Flush(done) => {
-                            annall::done(done.send(()), "done send");
-                        }
-                    }
-                }
+    /// [`Queue::open`] for a test: a queue that does not open fails the test. It is a [`TestQueue`]: its owner ends with
+    /// it (the way a test ends its queue earlier is [`TestQueue::end`]). The open runs on a thread of its own, which
+    /// gives it its token: a test may call this inside its own `block_on`, as it calls the hand-fed methods.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(
+        b2: &saman::Blocking,
+        cfg: QueueCfg,
+    ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+        // the open thread reads the clock its caller reads (a test's virtual one), and the owner, writer and file threads
+        // it starts read it too: `saman::spawn_thread` carries it
+        let opened = saman::spawn_thread("runners-queue-for-test", move |b| Queue::open(b, cfg))
+            .and_then(|t| {
+                saman::join(b2, t).map_err(|_| villa::Error::internal("the queue's open panicked"))
             });
-            tx
-        });
-        let (links, rx) = mpsc::unbounded_channel();
-        let store = match jb::Store::open(&cfg.store) {
-            Ok(s) => s,
-            // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
-            Err(e) => panic!(
-                "runners: the job store at {}: {}",
-                cfg.store.display(),
-                e.message()
-            ),
-        };
-        let mut st = St::new(store);
-        // the disk register writes its rows through the queue's store thread
-        if let Some(tx) = db.clone() {
-            st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
-                annall::done(tx.send(Db::Op(op)), "db send");
-            });
+        match opened {
+            Ok(Ok((owner, rx))) => (TestQueue::of(owner), rx),
+            Ok(Err(e)) | Err(e) => panic!("runners: the queue did not open: {}", e.message()),
         }
+    }
+
+    /// The queue's one owner handle, and the receiver of its runners' link events (the job layer pumps them into
+    /// [`Queue::on_link`]). A store or an owner thread that does not open is an error, never a panic: the hub's start
+    /// goes on with its runners down and says why ([`crate::exec::Runner::open`]).
+    pub fn open(
+        b: &saman::Blocking,
+        cfg: QueueCfg,
+    ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
+        // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
+        let store =
+            jb::Store::open_writer(b, &cfg.store).map_err(|e| Self::store_refused(&cfg, &e))?;
+        Self::over(cfg, store)
+    }
+
+    /// [`Queue::open`] on the file of a queue that ENDED ([`Queue::stop`]): the next queue of a file opens with the end of
+    /// the one before it (the lease rule in the types, [`jb::Store::open_writer_after`]).
+    pub fn open_after(
+        b: &saman::Blocking,
+        cfg: QueueCfg,
+        ended: &jb::Ended,
+    ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
+        let store = jb::Store::open_writer_after(b, &cfg.store, ended)
+            .map_err(|e| Self::store_refused(&cfg, &e))?;
+        Self::over(cfg, store)
+    }
+
+    fn store_refused(cfg: &QueueCfg, e: &villa::Error) -> villa::Error {
+        villa::Error::unavailable(format!(
+            "the job store at {}: {}",
+            cfg.store.display(),
+            e.message()
+        ))
+    }
+
+    /// The queue over STORE (the writer of the file CFG names), its owner thread started.
+    fn over(
+        cfg: QueueCfg,
+        store: jb::Store,
+    ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
+        let (links, rx) = mpsc::unbounded_channel();
+        let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
+        let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        store.on_ack(Self::ack_wake(&mail, &ack_pending));
+        let views = store.views();
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        // the state is the owner thread's alone: it goes into the thread, and no other thread holds it
+        let core = Self::core_over(store);
+        let routes = core.routes.clone();
         let q = Queue {
-            st: Mutex::new(st),
             local: cfg.local,
             hub_id: cfg.hub_id,
             exec_root: cfg.exec_root,
-            db,
+            feed: Default::default(),
+            tests_feed: Default::default(),
             links,
             wake: tokio::sync::Notify::new(),
             heard: tokio::sync::Notify::new(),
             keys: Arc::default(),
             redact: Mutex::default(),
+            redact_step: saman::Serial::new(),
             local_use: Mutex::default(),
             keep_machine: Mutex::default(),
             check_cb: Mutex::default(),
+            watch: watch::Watch::default(),
+            mail,
+            files: files::Files::start().map_err(|e| {
+                villa::Error::unavailable(format!("the queue's file thread: {}", e.message()))
+            })?,
+            out_rx: Mutex::new(Some(out_rx)),
+            tick_pending: Default::default(),
+            held: Default::default(),
+            generation: std::sync::atomic::AtomicU64::new(1),
+            routes,
+            store_file: cfg.store,
+            bus: Mutex::default(),
+            owner: Mutex::default(),
+            views: Mutex::new(views),
+            ack_pending,
+            panicked: Mutex::default(),
+            launching: Default::default(),
+            launch_ended: tokio::sync::Notify::new(),
+            forced_end: std::sync::OnceLock::new(),
+            stopped: Default::default(),
+            runner: Mutex::default(),
+            #[cfg(test)]
+            fail_rebuild: Default::default(),
+            #[cfg(test)]
+            panic_after_submit: Default::default(),
+            #[cfg(test)]
+            rebuild_cap: std::sync::atomic::AtomicUsize::new(owner::REBUILDS_PER_MINUTE),
         };
-        (Arc::new(q), rx)
+        let q = Arc::new(q);
+        let held = q.clone();
+        // the owner holds the queue itself (one strong handle, dropped when its thread ends): the queue ends only through
+        // [`Queue::stop`], which joins the thread and so the job store's writer; no last handle drops on the owner thread
+        // and leaves the writer's file leased. It reads the clock its maker reads (a test's virtual one: `spawn_thread`
+        // carries it).
+        #[cfg(test)]
+        let counted = OwnerCount::new();
+        let thread = saman::spawn_thread("runners-queue", move |b| {
+            #[cfg(test)]
+            let _counted = counted;
+            owner::serve(b, held, inbox, out_tx, core)
+        })
+        .map_err(|e| {
+            villa::Error::unavailable(format!("the queue's owner thread: {}", e.message()))
+        })?;
+        *saman::lock(&q.owner) = Some(thread);
+        Ok((QueueOwner { queue: Some(q) }, rx))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, St> {
-        saman::lock(&self.st)
+    /// The queue's state over STORE: its disk register collects its row writes, and the owner runs them on the store's
+    /// connection at the end of each batch ([`Queue::write_disk_rows`]).
+    fn core_over(store: jb::Store) -> Core {
+        let mut st = Core::new(store);
+        st.disk = super::disk::DiskRegister::new().queued();
+        st
+    }
+
+    /// The disk register's decided rows go to `jobs.db` through the job store's one connection.
+    pub(super) fn write_disk_rows(st: &mut Core) {
+        // staged in the open batch: the turn's end sends it
+        for op in st.disk.take_rows() {
+            if let Err(e) = st.store.write_rows(op) {
+                tracing::warn!("runners: the disk rows are not kept: {}", e.message());
+            }
+        }
+    }
+
+    /// Every job the job store holds, read from the file as it was last committed, with no ask: for the readers that hold
+    /// a lock and cannot wait for the owner (a session's running jobs). The owner is not asked and holds no lock here.
+    pub fn read_jobs(&self) -> Vec<QJob> {
+        let slot = saman::lock(&self.views).clone();
+        let views = saman::lock(&slot);
+        views.mem.values().map(|e| (*e.job).clone()).collect()
+    }
+
+    /// The jobs as the last acknowledged batch left them: what a restart reads and decides from (the file's state).
+    pub fn read_jobs_acked(&self) -> Vec<QJob> {
+        let slot = saman::lock(&self.views).clone();
+        let views = saman::lock(&slot);
+        views.acked.values().map(|e| (*e.job).clone()).collect()
+    }
+
+    /// What the writer calls at each ack and at its failure: one `Acked` in the owner's mailbox, however many acks come
+    /// before the owner takes it. A tell has no permit, so a full mailbox never drops it.
+    fn ack_wake(
+        mail: &saman::owner::Mailbox<Msg>,
+        pending: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<dyn Fn() + Send + Sync> {
+        let (mail, pending) = (mail.clone(), pending.clone());
+        Arc::new(move || {
+            if !pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                mail.tell(Msg::Acked);
+            }
+        })
+    }
+
+    /// The last [`RECENT_FRAMES`] frames the queue was given, oldest first, as lines (a `key` frame is named, never shown).
+    /// Read from a ring of its own, so it answers while the owner thread is busy.
+    pub fn recent_frames(&self) -> Vec<String> {
+        self.watch.recent()
     }
 
     fn redactors(&self) -> std::sync::MutexGuard<'_, HashMap<(String, u32), Redacting>> {
@@ -1602,7 +1764,7 @@ impl Queue {
     /// The disk notices the register decided (the balance notice, its "cleared"), told to the user's connections as the
     /// hub's `notice` event with a condition's life (the editor takes it away on the clear). A hosted runner has no
     /// user: its notice is a line in the log of the jobs there, and here only a hub-log line.
-    fn tell_disk_notices(&self, st: &mut St) {
+    fn tell_disk_notices(&self, st: &mut Core) {
         for n in st.disk.take_notices() {
             let id = format!("disk-notice:{}", n.machine);
             if n.route == crate::runners::disk::NoticeRoute::JobLog {
@@ -1626,16 +1788,17 @@ impl Queue {
     /// `runners/keys`: PAIRS held from now on. Started attempts still waiting for one get it now; a keyed attempt
     /// whose log waited for its keys (a hub restart) is attached again from where the hub's copy ends. The names now
     /// held.
-    pub fn take_keys(
+    pub(super) fn take_keys_in(
         &self,
+        b: &saman::Blocking,
+        st: &mut Core,
         pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
         now: u64,
     ) -> Vec<String> {
         let held = self.keys.take(pairs);
-        let mut st = self.lock();
         let waiting: Vec<(String, u32)> = st.keyed.keys().cloned().collect();
         for (job, attempt) in waiting {
-            self.send_keys(&mut st, &job, attempt, now);
+            self.send_keys(st, &job, attempt, now);
         }
         // the keyed attempts on runners with no redactor yet: once every key of theirs is held, their logs are taken
         // in again
@@ -1661,7 +1824,7 @@ impl Queue {
                 attempt,
                 nonce,
             };
-            let from = self.new_redactor(&st, &r, true);
+            let from = self.new_redactor(b, st, &r, true);
             if let Some(rr) = st.runners.get(&runner) {
                 rr.session.send(Frame::Attach {
                     r,
@@ -1674,7 +1837,7 @@ impl Queue {
 
     /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
     /// ends (FROM_COPY), or from the start (a new attempt). Where it starts.
-    fn new_redactor(&self, st: &St, r: &JobRef, from_copy: bool) -> u64 {
+    fn new_redactor(&self, b: &saman::Blocking, st: &Core, r: &JobRef, from_copy: bool) -> u64 {
         let names = st.job(&r.job).map(|j| j.place.keys).unwrap_or_default();
         let values: Vec<secrecy::SecretString> =
             names.iter().filter_map(|n| self.keys.value(n)).collect();
@@ -1683,7 +1846,7 @@ impl Queue {
             .current(&r.job)
             .is_some_and(|(n, _)| n != r.attempt);
         let consumed = if from_copy {
-            std::fs::metadata(log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
+            eitri::fs::metadata(b, log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
         } else {
             0
         };
@@ -1698,7 +1861,7 @@ impl Queue {
     }
 
     /// Sends JOB's started attempt ATTEMPT the keys it hasn't had yet (those the hub holds), and masks each in its log.
-    fn send_keys(&self, st: &mut St, job: &str, attempt: u32, now: u64) {
+    fn send_keys(&self, st: &mut Core, job: &str, attempt: u32, now: u64) {
         let Some(q) = st.job(job) else {
             st.keyed.remove(&(job.to_string(), attempt));
             return;
@@ -1737,7 +1900,13 @@ impl Queue {
             }
         }
         let link = |f: Frame| rr.session.send(f);
-        let out = keys::send(&link, &runner, rr.r.trust, &[], &r, &want, &self.keys, now);
+        let to = keys::KeysTo {
+            link: &link,
+            runner: &runner,
+            trust: rr.r.trust,
+            allowed: &[],
+        };
+        let out = keys::send(to, &r, &want, &self.keys, now);
         if let Some(why) = out.refused {
             tracing::warn!("runners: {job}: {why}");
         }
@@ -1747,20 +1916,35 @@ impl Queue {
             .extend(out.sent);
     }
 
-    fn persist(&self, op: DbOp) {
-        if let Some(db) = &self.db {
-            annall::done(db.send(Db::Op(op)), "db send");
+    /// Writes the queue's own rows (OP) to `jobs.db` through the job store's connection, in one transaction.
+    fn persist(st: &mut Core, op: jb::RowOp) {
+        if let Err(e) = st.store.write_rows(op) {
+            tracing::warn!("runners: the queue's rows are not kept: {}", e.message());
         }
     }
 
-    /// Waits until every write queued so far is done.
+    /// Waits until every write made so far is on the file: the disk register's rows go into the open batch, and the answer
+    /// waits in the gate for the ack of the last batch sent (a write of an earlier turn, too, which this turn's own
+    /// `touched` does not see).
     pub async fn flush(&self) {
-        if let Some(db) = &self.db {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            if db.send(Db::Flush(tx)).is_ok() {
-                annall::done(rx.await, "queue");
-            }
-        }
+        let acked = self
+            .setup_ask(|_, _, st| {
+                Queue::write_disk_rows(st);
+                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                st.gate.push(Box::new(move |_, _, _| {
+                    saman::delivered(tx.send(()), "queue flush");
+                }));
+                rx
+            })
+            .await;
+        match acked {
+            Ok(rx) => annall::done(
+                rx.await
+                    .map_err(|_| villa::Error::cancelled("the job store's writer ended")),
+                "queue flush",
+            ),
+            Err(e) => annall::done(Err::<(), _>(e), "queue flush"),
+        };
     }
 
     /// Where a runner's session sends its events.
@@ -1774,32 +1958,41 @@ impl Queue {
     }
 
     /// Whether a runner of that name is known.
-    pub fn has_runner(&self, name: &str) -> bool {
-        self.lock().runners.contains_key(name)
+    pub(super) fn has_runner_in(&self, st: &mut Core, name: &str) -> bool {
+        st.runners.contains_key(name)
     }
 
     /// Runner NAME's row.
-    pub fn runner(&self, name: &str) -> Option<RunnerRow> {
-        let st = self.lock();
+    pub(super) fn runner_in(&self, st: &mut Core, name: &str) -> Option<RunnerRow> {
         let r = st.runners.get(name)?;
+        use runstav::methods::runners::RunnerStatus as S;
         let state = match &r.state {
-            _ if r.upgrade.is_some() => "draining: its bundle is upgraded once its jobs end".into(),
-            RunnerState::Unproven { failed: None } => "unproven: its health check runs".into(),
-            RunnerState::Unproven { failed: Some(why) } => {
-                format!("unproven: its health check failed: {why}")
-            }
-            RunnerState::Ready => "ready".to_string(),
-            RunnerState::Benched(why) => r
-                .strikes
-                .text()
-                .unwrap_or_else(|| format!("benched: {why}")),
-            RunnerState::NeedsLogin(cmd) => format!("needs a login: {cmd}"),
-            RunnerState::NeedsKeys => "needs keys".into(),
-            RunnerState::AwaitingConfirm => "waits for your confirm".into(),
-            RunnerState::Unreachable { .. } => "unreachable".into(),
-            RunnerState::Sleeping { .. } => "sleeping".into(),
-            RunnerState::Draining => "draining".into(),
-            RunnerState::Preempting => "preempting".into(),
+            _ if r.upgrade.is_some() => S::DrainingForUpgrade,
+            RunnerState::Unproven { failed } => S::Unproven {
+                failed: failed.clone(),
+            },
+            RunnerState::Ready => S::Ready,
+            RunnerState::OldProtocol { theirs, ours } => S::OldProtocol {
+                theirs: *theirs,
+                ours: *ours,
+            },
+            RunnerState::Benched(why) => S::Benched {
+                reason: why.clone(),
+                strikes_at: r.strikes.last_two(),
+            },
+            RunnerState::NeedsLogin(cmd) => S::NeedsLogin {
+                command: cmd.clone(),
+            },
+            RunnerState::NeedsKeys => S::NeedsKeys,
+            RunnerState::AwaitingConfirm => S::AwaitingConfirm,
+            RunnerState::Unanswered { since, why } => S::Unanswered {
+                since: *since,
+                why: why.clone(),
+            },
+            RunnerState::Unreachable { .. } => S::Unreachable,
+            RunnerState::Sleeping { .. } => S::Sleeping,
+            RunnerState::Draining => S::Draining,
+            RunnerState::Preempting => S::Preempting,
         };
         Some(RunnerRow {
             state,
@@ -1814,8 +2007,7 @@ impl Queue {
 
     /// Runner NAME's bundle is new (it was added, or upgraded): unproven in the store, offered no job until its health
     /// check, due now, passes.
-    pub fn set_unproven(&self, name: &str) {
-        let mut st = self.lock();
+    pub(super) fn set_unproven_in(&self, st: &mut Core, name: &str) {
         if let Err(e) = st.store.set_health(name, Some(&Health::Unproven)) {
             tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
         }
@@ -1827,16 +2019,9 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).
-    #[cfg(test)]
-    pub(crate) fn proven(&self, name: &str, at: u64) {
-        let h = Health::Healthy { at };
-        self.lock().store.set_health(name, Some(&h)).unwrap();
-    }
-
     /// Runner NAME is gone: its health row goes with it.
-    pub fn forget_health(&self, name: &str) {
-        if let Err(e) = self.lock().store.set_health(name, None) {
+    pub(super) fn forget_health_in(&self, st: &mut Core, name: &str) {
+        if let Err(e) = st.store.set_health(name, None) {
             tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
         }
     }
@@ -1845,12 +2030,12 @@ impl Queue {
     /// have ended, or with the attempts still running once [`forseti::drain::DRAIN_ABANDON_S`] has passed (the drain
     /// then ends: it takes jobs again). Dropping the answer's receiver (the upgrade stopped) ends the drain too. A
     /// runner the queue doesn't know is drained at once. [`Queue::upgrade_done`] ends a drain that succeeded.
-    pub fn upgrade_drain(
+    pub(super) fn upgrade_drain_in(
         &self,
+        st: &mut Core,
         name: &str,
     ) -> tokio::sync::oneshot::Receiver<Result<(), Vec<String>>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut st = self.lock();
         match st.runners.get_mut(name) {
             Some(r) => {
                 r.upgrade = Some(UpgradeDrain {
@@ -1862,29 +2047,28 @@ impl Queue {
                 annall::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
             }
         }
-        drop(st);
         self.wake.notify_one();
         rx
     }
 
     /// Runner NAME's upgrade is over (its bundle swapped, or the swap failed): its drain ends.
-    pub fn upgrade_done(&self, name: &str) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn upgrade_done_in(&self, st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.upgrade = None;
         }
     }
 
     /// Runner NAME's health check is due at the next tick.
-    pub fn check_now(&self, name: &str) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn check_now_in(&self, st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.next_check = 1;
         }
     }
 
     /// Whether runner NAME has no link and wants one: it is out of reach, or benched with its link gone (a benched
     /// runner returns by a health check, which needs a link). One that waits on a login or on its user does not.
-    pub fn needs_redial(&self, name: &str) -> bool {
-        self.lock().runners.get(name).is_some_and(|r| {
+    pub(super) fn needs_redial_in(&self, st: &mut Core, name: &str) -> bool {
+        st.runners.get(name).is_some_and(|r| {
             matches!(
                 r.state,
                 RunnerState::Unreachable { .. }
@@ -1897,38 +2081,27 @@ impl Queue {
     }
 
     /// How many runners are known.
-    pub fn runners(&self) -> usize {
-        self.lock().runners.len()
+    pub(super) fn runners_in(&self, st: &mut Core) -> usize {
+        st.runners.len()
     }
 
     /// How many runners other than this machine's own are known: the machines a job's inputs may need freezing for.
-    pub fn remote_runners(&self) -> usize {
-        self.lock().runners.keys().filter(|n| *n != LOCAL).count()
+    pub(super) fn remote_runners_in(&self, st: &mut Core) -> usize {
+        st.runners.keys().filter(|n| *n != LOCAL).count()
     }
 
     /// This machine's job slots, `(all, free)`: what it takes at once ([`LocalRunner::slots`], never fewer than run
     /// here now) and how many of them no queued job here holds.
-    pub fn local_slots(&self) -> (usize, usize) {
-        let running = self.lock().local_running_now().len();
-        let all = self.local.slots().max(running);
+    pub(super) fn local_slots_in(&self, b: &saman::Blocking, st: &mut Core) -> (usize, usize) {
+        let running = st.local_running_now().len();
+        let all = self.local.slots(b).max(running);
         (all, all - running)
     }
 
     /// Whether a tick has work: a job waits or is stopping, an attempt is on a runner (its grace may end), or an end
     /// is still to be told.
-    pub fn busy(&self) -> bool {
-        let st = self.lock();
-        !st.runners.is_empty()
-            || !st.outbox.is_empty()
-            || st.store.live().iter().any(|j| {
-                !matches!(
-                    j.phase,
-                    Phase::Running {
-                        site: Site::Local,
-                        ..
-                    }
-                )
-            })
+    pub(super) fn busy_in(&self, st: &mut Core) -> bool {
+        !st.runners.is_empty() || !st.outbox.is_empty() || st.store.any_busy()
     }
 
     /// Returns once the queue may have become busy (a job entered it) since the last call.
@@ -1945,21 +2118,63 @@ impl Queue {
     /// The room job ID holds here until the slot is dropped (a launch that failed) or passes to its process
     /// ([`Slot::to_process`], then released at the process's exit).
     pub fn slot(self: &Arc<Self>, id: &str) -> Slot {
+        self.launching
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Slot {
             q: self.clone(),
             id: id.into(),
             armed: true,
+            counted: true,
+            generation: self.generation.load(std::sync::atomic::Ordering::SeqCst),
         }
     }
 
+    /// The connections that follow a job's log.
+    pub fn feed(&self) -> &crate::exec::feed::LogFeed {
+        &self.feed
+    }
+
+    /// The connections that follow running jobs' test progress.
+    pub fn tests_feed(&self) -> &TestsFeed {
+        &self.tests_feed
+    }
+
+    /// How many launches are in flight now: a slot made ([`Queue::slot`]) and not yet passed to its process or dropped.
+    pub fn launching(&self) -> usize {
+        self.launching.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns when no launch is in flight: the restart story after a rebuild reads the units that live only then, so
+    /// a process a launch is starting is not missed.
+    pub async fn launches_settled(&self) {
+        loop {
+            let ended = self.launch_ended.notified();
+            tokio::pin!(ended);
+            // registered before the look, so a launch that ends in between is not missed
+            ended.as_mut().enable();
+            if self.launching() == 0 {
+                return;
+            }
+            ended.await;
+        }
+    }
+
+    /// A launch is over: its slot passed to a process, was disarmed or was dropped.
+    fn launch_over(&self) {
+        self.launching
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.launch_ended.notify_waiters();
+    }
+
     /// A runner the queue may place on, over SESSION: it says `hello` now and is ready at its `hello-ok`.
-    pub fn add_runner(&self, r: RemoteRunner, session: Session) {
+    pub(super) fn add_runner_in(&self, st: &mut Core, r: RemoteRunner, session: Session) {
+        session.set_gate(st.gate.clone());
         session.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: self.hub_id.clone(),
         });
         let name = r.name.clone();
-        self.lock().runners.insert(
+        st.runners.insert(
             name,
             Remote {
                 r,
@@ -1969,6 +2184,9 @@ impl Queue {
                 next_check: 0,
                 check: None,
                 skew: None,
+                slow: None,
+                slow_told: None,
+                heard_at: None,
                 linger: true,
                 ready: None,
                 synced: vec![],
@@ -1976,14 +2194,18 @@ impl Queue {
                 probed: false,
                 enabled: BTreeSet::new(),
                 upgrade: None,
+                gap_until: 0,
+                probe_held: BTreeMap::new(),
+                never_held: BTreeMap::new(),
+                hello_link: 0,
             },
         );
     }
 
     /// Runner NAME's features as its probe offered them (the registry's record at a link; each health check's probe
     /// after).
-    pub fn set_features(&self, name: &str, features: Vec<String>) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn set_features_in(&self, st: &mut Core, name: &str, features: Vec<String>) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.features = features;
             r.probed = true;
         }
@@ -1991,33 +2213,38 @@ impl Queue {
 
     /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list, kept in the job store (`runner_allow`); the list
     /// after.
-    pub fn set_allow(
+    pub(super) fn set_allow_in(
         &self,
+        st: &mut Core,
         project: &ProjectId,
         class: &str,
         value: &str,
         on: bool,
     ) -> villa::Result<Vec<String>> {
-        let mut st = self.lock();
         let list = st.allow.set(project, class, value, on)?;
         st.store.put_allow(project.as_str(), class, &list)?;
         Ok(list)
     }
 
     /// PROJECT's CLASS allow-list.
-    pub fn allow_list(&self, project: &ProjectId, class: &str) -> Vec<String> {
-        self.lock().allow.list(project, class)
+    pub(super) fn allow_list_in(
+        &self,
+        st: &mut Core,
+        project: &ProjectId,
+        class: &str,
+    ) -> Vec<String> {
+        st.allow.list(project, class)
     }
 
     /// FEATURE switched ON or off on this machine for PROJECT's jobs, kept in the job store (`local_feature`); the set
     /// after.
-    pub fn set_local_feature(
+    pub(super) fn set_local_feature_in(
         &self,
+        st: &mut Core,
         project: &ProjectId,
         feature: Feature,
         on: bool,
     ) -> BTreeSet<(Feature, ProjectId)> {
-        let mut st = self.lock();
         let entry = (feature, project.clone());
         if on {
             st.local_enabled.insert(entry);
@@ -2041,25 +2268,33 @@ impl Queue {
     }
 
     /// This machine's opt-in features, per project.
-    pub fn local_features(&self) -> BTreeSet<(Feature, ProjectId)> {
-        self.lock().local_enabled.clone()
+    pub(super) fn local_features_in(&self, st: &mut Core) -> BTreeSet<(Feature, ProjectId)> {
+        st.local_enabled.clone()
     }
 
     /// Whether this machine has FEATURE switched on for PROJECT's jobs.
-    pub fn local_feature(&self, project: &ProjectId, feature: Feature) -> bool {
-        self.lock()
-            .local_enabled
-            .contains(&(feature, project.clone()))
+    pub(super) fn local_feature_in(
+        &self,
+        st: &mut Core,
+        project: &ProjectId,
+        feature: Feature,
+    ) -> bool {
+        st.local_enabled.contains(&(feature, project.clone()))
     }
 
     /// Job ID's spec as the queue holds it (an artifact job's, which no start request carries).
-    pub fn spec(&self, id: &str) -> Option<JobSpec> {
-        self.lock().job(id).map(|j| j.spec)
+    pub(super) fn spec_in(&self, st: &mut Core, id: &str) -> Option<JobSpec> {
+        st.job(id).map(|j| j.spec)
     }
 
     /// Runner NAME's opt-in features per project, as the registry's record has them.
-    pub fn set_enabled(&self, name: &str, enabled: BTreeSet<(Feature, ProjectId)>) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn set_enabled_in(
+        &self,
+        st: &mut Core,
+        name: &str,
+        enabled: BTreeSet<(Feature, ProjectId)>,
+    ) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.enabled = enabled;
         }
     }
@@ -2083,24 +2318,48 @@ impl Queue {
                     LinkError::NeedsLogin(l) => Some(l.clone()),
                     _ => None,
                 };
-                if let Some(l) = login
-                    && let Some(r) = self.lock().runners.get_mut(&cfg.name)
-                {
-                    r.state = RunnerState::NeedsLogin(l.command(&cfg.host));
+                if let Some(l) = login {
+                    let (name, command) = (cfg.name.clone(), l.command(&cfg.host));
+                    let told = self
+                        .ask_owner(move |_, _, st| {
+                            if let Some(r) = st.runners.get_mut(&name) {
+                                r.state = RunnerState::NeedsLogin(command);
+                            }
+                        })
+                        .await;
+                    if let Err(e) = told {
+                        tracing::warn!(
+                            "runners: {}: its login is not noted: {}",
+                            cfg.name,
+                            e.message()
+                        );
+                    }
                 }
                 return Err(e);
             }
         };
         let session = Session::start(&cfg.name, channels, self.route(), self.link_events());
-        if !self.set_session(&cfg.name, session.clone()) {
-            self.add_runner(remote, session);
+        let name = cfg.name.clone();
+        // one message: a runner the queue knows takes the new session, else the first link adds it
+        let linked = self
+            .ask_owner(move |b, q, st| {
+                if !q.set_session_in(b, st, &name, session.clone()) {
+                    q.add_runner_in(st, remote, session);
+                }
+            })
+            .await;
+        if let Err(e) = linked {
+            tracing::warn!(
+                "runners: {}: its link is not given to the queue: {}",
+                cfg.name,
+                e.message()
+            );
         }
         Ok(())
     }
 
     /// The user's `runners/unbench`: NAME back in rotation, with no strikes.
-    pub fn unbench(&self, name: &str) {
-        let mut st = self.lock();
+    pub(super) fn unbench_in(&self, st: &mut Core, name: &str) {
         let health = st.store.health(name);
         if let Some(r) = st.runners.get_mut(name) {
             r.strikes.clear();
@@ -2112,29 +2371,60 @@ impl Queue {
     }
 
     /// Runner NAME's session now (to end it before a new link is made).
-    pub fn session(&self, name: &str) -> Option<Session> {
-        self.lock().runners.get(name).map(|r| r.session.clone())
+    pub(super) fn session_in(&self, st: &mut Core, name: &str) -> Option<Session> {
+        st.runners.get(name).map(|r| r.session.clone())
+    }
+
+    /// Every runner's session now.
+    pub(super) fn sessions_in(&self, st: &mut Core) -> Vec<Session> {
+        st.runners.values().map(|r| r.session.clone()).collect()
     }
 
     /// Runner NAME on a new SESSION (a reconnect, or a changed profile): it says `hello` now and is ready at its
     /// `hello-ok`; its strikes stay. False when no runner of that name is known.
-    pub fn set_session(&self, name: &str, session: Session) -> bool {
-        let mut st = self.lock();
+    ///
+    /// The old session ends without a `Lost` (closing it stops its reader), so a health check that ran on it is dropped
+    /// here, as `link_lost` drops one, never judged: a fresh check is due at once on the new link.
+    pub(super) fn set_session_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        name: &str,
+        session: Session,
+    ) -> bool {
+        let gate = st.gate.clone();
         let Some(r) = st.runners.get_mut(name) else {
             return false;
         };
+        session.set_gate(gate);
         session.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: self.hub_id.clone(),
         });
         r.session = session;
         r.state = RunnerState::Unreachable { since: 0 };
+        let canary = r.check.take().and_then(|c| {
+            r.next_check = 1;
+            tracing::info!(
+                "runners: {name}: a new link replaced the one of the health check; it runs again"
+            );
+            c.canary
+        });
+        if let Some(job) = canary {
+            self.dropped_canary(b, st, &job, crate::clock::wall_secs() as u64);
+        }
         true
     }
 
     /// Runner NAME's trust and accept as its registry record now says.
-    pub fn set_runner(&self, name: &str, trust: RunnerTrust, accept: Accept) -> bool {
-        match self.lock().runners.get_mut(name) {
+    pub(super) fn set_runner_in(
+        &self,
+        st: &mut Core,
+        name: &str,
+        trust: RunnerTrust,
+        accept: Accept,
+    ) -> bool {
+        match st.runners.get_mut(name) {
             Some(r) => {
                 r.r.trust = trust;
                 r.r.accept = accept;
@@ -2145,19 +2435,22 @@ impl Queue {
     }
 
     /// How many jobs are offered to, or running on, runner NAME.
-    pub fn runner_jobs(&self, name: &str) -> u32 {
-        self.lock().on_runner(name) as u32
+    pub(super) fn runner_jobs_in(&self, st: &mut Core, name: &str) -> u32 {
+        st.on_runner(name) as u32
     }
 
     /// The memory runner NAME had available at its last ready, MiB: what the runner list counts its room for jobs from.
-    pub fn available_mib(&self, name: &str) -> Option<u64> {
-        let st = self.lock();
+    pub(super) fn available_mib_in(&self, st: &mut Core, name: &str) -> Option<u64> {
         Some(st.runners.get(name)?.ready.as_ref()?.available_mib)
     }
 
     /// Runner NAME forgotten (its session ends). Refused, with the reason, while a job is on it.
-    pub fn remove_runner(&self, name: &str) -> villa::Result<()> {
-        let mut st = self.lock();
+    pub(super) fn remove_runner_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        name: &str,
+    ) -> villa::Result<()> {
         let busy = st.on_runner(name);
         if busy > 0 {
             return Err(villa::Error::invalid(format!(
@@ -2165,21 +2458,28 @@ impl Queue {
             )));
         }
         st.runners.remove(name);
+        // its copies are gone with it; a copy from or to it ends
+        let now = crate::clock::wall_secs() as u64;
+        self.copies_removed(b, st, name, now);
+        self.relays_lost(b, st, name, now);
         Ok(())
     }
 
     /// Drops job ID's rows (`rq_rows`): it ended, and its result holds them.
-    fn drop_rows(&self, st: &mut St, id: &str) {
+    fn drop_rows(&self, st: &mut Core, id: &str) {
         st.rows.remove(id);
         let id = id.to_string();
-        self.persist(Box::new(move |c| {
-            c.execute("delete from rq_rows where job = ?1", [&id])?;
-            Ok(())
-        }));
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                c.execute("delete from rq_rows where job = ?1", [&id])?;
+                Ok(())
+            }),
+        );
     }
 
     /// Writes JOB's attempts through to the job store as the attempt protocol has them now (a restart reads them back).
-    fn put_attempts(st: &mut St, job: &str) {
+    fn put_attempts(st: &mut Core, job: &str) {
         let rows = st.attempts.of(job);
         if let Err(e) = st.store.put_attempts(job, &rows) {
             tracing::warn!("runners: job {job}: its attempts not kept: {}", e.message());
@@ -2187,7 +2487,7 @@ impl Queue {
     }
 
     /// Attempt R on RUNNER gave ROW the result VERDICT: kept with its job's rows, and in `rq_rows`.
-    fn record_row(&self, st: &mut St, r: &JobRef, row: &str, verdict: &str, runner: &str) {
+    fn record_row(&self, st: &mut Core, r: &JobRef, row: &str, verdict: &str, runner: &str) {
         st.rows
             .entry(r.job.clone())
             .or_default()
@@ -2199,18 +2499,22 @@ impl Queue {
             verdict.to_string(),
             runner.to_string(),
         );
-        self.persist(Box::new(move |c| {
-            c.execute(
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                c.execute(
                 "insert or replace into rq_rows(job, attempt, row, verdict, machine) values (?1, ?2, ?3, ?4, ?5)",
                 (job, attempt, row, verdict, machine),
             )?;
-            Ok(())
-        }));
+                Ok(())
+            }),
+        );
     }
 
-    /// The rows the hub's copy of attempt N's log at PATH shows, read with PARSER up to its last whole line, recorded
-    /// as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt sends none.
-    fn rows_from_log(&self, st: &mut St, job: &str, n: u32, parser: &str, path: &std::path::Path) {
+    /// The rows the hub's copy of attempt N's LOG shows (up to its last whole line, read on the queue's file thread), read
+    /// with PARSER and recorded as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt
+    /// sends none.
+    fn rows_from_log(&self, st: &mut Core, job: &str, n: u32, parser: &str, log: &[u8]) {
         use sleipnir::linux::parse;
         let Some(a) = st.attempts.attempt(job, n) else {
             return;
@@ -2226,9 +2530,7 @@ impl Queue {
         let Ok(parser) = parse::Parser::from_name(parser) else {
             return;
         };
-        let mut log = std::fs::read(path).unwrap_or_default();
-        log.truncate(log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
-        for row in parse::parse(&parser, &log).rows {
+        for row in parse::parse(&parser, log).rows {
             let verdict = serde_json::to_value(parse::RowVerdict::of(&row))
                 .ok()
                 .and_then(|v| v.as_str().map(String::from))
@@ -2239,36 +2541,74 @@ impl Queue {
 
     /// RESULT, a runner's verdict for a job of SPEC on MACHINE at NOW, as the history placement learns from
     /// (`rq_history`).
-    fn record_run(&self, st: &mut St, spec: &JobSpec, machine: &str, result: &Value, now: u64) {
+    fn record_run(&self, st: &mut Core, spec: &JobSpec, machine: &str, result: &Value, now: u64) {
         let Some(row) = hist_row(spec, machine, result, now) else {
             return;
         };
         let verdict = serde_json::to_string(&row.verdict).unwrap_or_default();
-        let (key, machine, warm, wall, cpu, peak, at, io_mib) = (
-            row.key.clone(),
-            row.machine.clone(),
-            row.warm,
-            row.wall_s,
-            row.cpu_s,
-            row.mem_peak_mib as i64,
-            row.at as f64,
-            row.io_mib as i64,
+        let (key, machine, at) = (row.key.clone(), row.machine.clone(), row.at as f64);
+        let r = row.clone();
+        let (units, predicted) = (
+            serde_json::to_string(&r.sz.units).unwrap_or_else(|_| "[]".into()),
+            r.sz.predicted.map(|p| match p {
+                forseti::Predicted::Cold => "cold",
+                forseti::Predicted::Warm => "warm",
+            }),
         );
-        self.persist(Box::new(move |c| {
-            c.execute(
+        // the row and the prune of its key on its machine are one write: the table keeps what the list keeps
+        let settings = st.settings_of(&machine, None);
+        let dropped = st.learn(row, &settings);
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                c.execute(
                 "insert into rq_history(key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib) \
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                (key, machine, warm, wall, cpu, peak, verdict, at, io_mib),
+                (
+                    &key,
+                    &machine,
+                    r.warm,
+                    r.wall_s,
+                    r.cpu_s,
+                    r.mem_peak_mib as i64,
+                    verdict,
+                    at,
+                    r.io_mib as i64,
+                ),
             )?;
-            Ok(())
-        }));
-        st.learn(row);
+                // the sizing columns of the row just inserted
+                c.execute(
+                "update rq_history set censored_mem = ?1, cap_mib = ?2, reserve_mib = ?3, cores = ?4, jobs = ?5, \
+                 reuse = ?6, predicted = ?7, warm_figure_mib = ?8, censored_cpu = ?9, units = ?10 \
+                 where rowid = last_insert_rowid()",
+                (
+                    r.sz.censored_mem,
+                    r.grant.mem_cap_mib as i64,
+                    r.grant.reserve_mib as i64,
+                    i64::from(r.grant.cores),
+                    i64::from(r.sz.jobs),
+                    r.sz.reuse.word(),
+                    predicted,
+                    r.sz.warm_figure_mib as i64,
+                    r.sz.censored_cpu,
+                    units,
+                ),
+            )?;
+                for gone in dropped {
+                    c.execute(
+                        "delete from rq_history where rowid = (select rowid from rq_history \
+                     where key = ?1 and machine = ?2 and at = ?3 order by rowid limit 1)",
+                        (&key, &machine, gone as f64),
+                    )?;
+                }
+                Ok(())
+            }),
+        );
     }
 
     /// The rows and the history the database kept (a hub restart): each job's rows come back, and placement learns
     /// again from the runs, in the order it first did.
-    pub fn restore_kept(&self, k: Kept) {
-        let mut st = self.lock();
+    pub(super) fn restore_kept_in(&self, st: &mut Core, k: Kept) {
         for r in k.rows {
             st.rows
                 .entry(r.job)
@@ -2276,87 +2616,100 @@ impl Queue {
                 .record(r.attempt, &r.row, &r.verdict, &r.machine);
         }
         for h in k.history {
-            st.learn(h);
+            let settings = st.settings_of(&h.machine, None);
+            st.learn(h, &settings);
         }
         for (sid, machine) in k.prefs {
             st.prefs.insert(sid, Machine::parse(Some(&machine)));
         }
         // the graph of the last run's end is the baseline: what the hub starts with is then a change from it
-        st.graph = super::graph::at(&k.graph, u64::MAX);
-        st.graph_events = k.graph;
+        st.graph = k.graph;
     }
 
     /// The unit list the latest job of stage ID listed at the tree TREE_KEY: the units with their dependencies. None: none
-    /// listed at this tree, so no key can be made (the passes are the job store's, [`jb::Store::unit_list`]).
-    pub fn unit_list(
+    /// listed at this tree, so no key can be made (the passes are the job store's, [`jb::Store::unit_list_later`]; the
+    /// writer reads them, the owner reads no file).
+    pub(super) fn unit_list_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-    ) -> Option<Vec<forseti::passkey::UnitDef>> {
-        self.lock().store.unit_list(&id.digest(), tree_key)
+    ) -> jb::Later<Option<Vec<forseti::passkey::UnitDef>>> {
+        st.store.unit_list_later(&id.digest(), tree_key)
     }
 
     /// The units of stage ID at TREE_KEY (its files FILES) that `jobs green` finds no pass for within MAX_AGE of NOW
-    /// ([`jb::Store::green`]); none: the stage's units were never listed at this tree.
-    pub fn green_missing(
+    /// ([`jb::Store::green_later`]); none: the stage's units were never listed at this tree.
+    pub(super) fn green_missing_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[(String, String)],
         now: u64,
         max_age: Option<u64>,
-    ) -> Option<Vec<String>> {
-        self.lock().store.green(id, tree_key, files, now, max_age)
+    ) -> jb::Later<Option<Vec<String>>> {
+        st.store.green_later(id, tree_key, files, now, max_age)
     }
 
-    /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse`]).
-    pub fn reuse(
+    /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse_later`]).
+    pub(super) fn reuse_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[(String, String)],
-    ) -> Option<(String, u64)> {
-        self.lock().store.reuse(id, tree_key, files)
+    ) -> jb::Later<Option<(String, u64)>> {
+        st.store.reuse_later(id, tree_key, files)
     }
 
     /// The pass that answers a check's job in place of a run: [`Queue::reuse`], unless the check asks for a fresh run
     /// (FRESH) or the job is a timing job (TIMING), which a pass never answers. Whose pass it is lies in the stage's
     /// identity (its role): a gate's stage is answered by a gate's passes and an author's by an author's.
-    pub fn reusable(
+    pub(super) fn reusable_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[(String, String)],
         fresh: bool,
         timing: bool,
-    ) -> Option<(String, u64)> {
+    ) -> jb::Later<Option<(String, u64)>> {
         if fresh || timing {
-            return None;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            saman::delivered(tx.send(None), "a pass that is not asked");
+            return rx;
         }
-        self.reuse(id, tree_key, files)
+        self.reuse_in(st, id, tree_key, files)
     }
 
     /// The architecture a stage is planned for: what its entry names (`arch = "…"`), else the one placement would take:
     /// a `host` stage's is this machine's, any other's is its first runner's (the runners are the fleet; none: this
     /// machine, which is then the only one to run it). The plan makes it the stage's identity and the job's placement
     /// constraint, so a pass is of the machine kind that ran it and the hub's own arch decides nothing for a runner's job.
-    pub fn target_arch(&self, declared: Option<&str>, host: bool) -> String {
-        if let Some(a) = declared.filter(|a| !a.is_empty()) {
-            return a.to_string();
-        }
-        if host {
-            return LOCAL_ARCH.to_string();
-        }
-        self.lock()
-            .runners
+    /// The architecture the fleet's first runner has: the one placement takes for a stage that names none.
+    pub(super) fn fleet_arch_in(&self, st: &mut Core) -> String {
+        st.runners
             .values()
             .map(|r| r.r.arch.clone())
             .find(|a| !a.is_empty())
             .unwrap_or_else(|| LOCAL_ARCH.to_string())
     }
 
+    /// [`Self::target_arch_on_owner`] with the fleet's architecture FLEET read before (a plan reads it once, then asks
+    /// for every stage with no wait).
+    pub fn target_arch_with(declared: Option<&str>, host: bool, fleet: &str) -> String {
+        if let Some(a) = declared.filter(|a| !a.is_empty()) {
+            return a.to_string();
+        }
+        if host {
+            return LOCAL_ARCH.to_string();
+        }
+        fleet.to_string()
+    }
+
     /// The machines that are the user's own: this one, and the runners of trust `mine`.
-    fn mine_names(st: &St) -> Vec<String> {
+    fn mine_names(st: &Core) -> Vec<String> {
         st.runners
             .iter()
             .filter(|(_, r)| r.r.trust == RunnerTrust::Mine)
@@ -2366,16 +2719,15 @@ impl Queue {
 
     /// `jobs records prune`: the passes go with their jobs, so this drops the jobs ended for [`PASSES_KEPT_S`] (14
     /// days); how many went.
-    pub fn prune_records(&self, now: u64) -> usize {
-        self.lock()
-            .store
+    pub(super) fn prune_records_in(&self, st: &mut Core, now: u64) -> usize {
+        st.store
             .prune(now.saturating_sub(PASSES_KEPT_S))
             .unwrap_or_default()
     }
 
     /// Count what each job here uses from now on, as READ says (design §0.3 R2, C1): the hub gives its jobs' slices.
     pub fn read_local_use(&self, read: LocalUse) {
-        *saman::lock(&self.local_use) = Some(read);
+        *saman::lock(&self.local_use) = Some(Arc::from(read));
     }
 
     /// The machine a session is moved to is kept with the session's row by KEEP (the sessions' store is not the
@@ -2386,20 +2738,38 @@ impl Queue {
 
     /// `jobs.wait-limit` from now on, as READ says at each transition (never kept: a change applies at once).
     pub fn read_wait_limit(&self, read: WaitLimit) {
-        self.lock().wait_limit = Some(read);
+        self.setup_tell(move |_, _, st| st.wait_limit = Some(read));
+    }
+
+    /// `jobs.quiet-minutes` from now on, as READ says at each read of a quiet mark (never kept: a change applies at
+    /// once).
+    pub fn read_quiet_minutes(&self, read: QuietRead) {
+        self.setup_tell(move |_, _, st| st.quiet_minutes = Some(read));
+    }
+
+    /// The job store's bounds from now on, as READ says at each run of the retention (never kept: a change applies at
+    /// once).
+    pub fn read_retention(&self, read: RetentionRead) {
+        self.setup_tell(move |_, _, st| st.retention = Some(read));
+    }
+
+    /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).
+    pub fn read_sizing(&self, read: SizingRead) {
+        self.setup_tell(move |_, _, st| st.sizing = Some(read));
     }
 
     /// Each job the store holds here counts what its slice uses now (this tick's reading, keyed by the store's jobs
     /// here, replacing the last): a job whose slice can't be read counts its whole reservation, and the queue says so
     /// once for it.
-    fn count_local_use(&self, st: &mut St) {
-        let read = saman::lock(&self.local_use);
-        let Some(read) = read.as_ref() else { return };
+    fn count_local_use(&self, b: &saman::Blocking, st: &mut Core) {
+        // the reader is taken out of the lock: it reads files, and nothing else waits for it
+        let read = saman::lock(&self.local_use).clone();
+        let Some(read) = read else { return };
         let here = st.local_running(&HashMap::new());
         let mut measured = BTreeMap::new();
         for rj in &here {
             let id = &rj.id.0;
-            let mib = match read(id) {
+            let mib = match read(b, id) {
                 Some(mib) => mib,
                 None => {
                     if st.unread.insert(id.clone()) {
@@ -2417,13 +2787,26 @@ impl Queue {
         st.measured = measured;
     }
 
+    /// Whether a user may submit a job of SPEC's kind: [`forseti::Kind::Canary`] is the hub's own kind, made only by the
+    /// health check (which never submits), so a submitted one is refused with [`CANARY_IS_THE_HUBS`].
+    pub(super) fn check_kind(spec: &JobSpec) -> villa::Result<()> {
+        if spec.kind == forseti::Kind::Canary {
+            return Err(villa::Error::invalid(CANARY_IS_THE_HUBS));
+        }
+        Ok(())
+    }
+
     /// Whether a job of SPEC (its name the job's id) may need what it names: each a job the queue holds or saw end,
     /// and none that waits on it (a cycle, named in order from the new job). The error is in the user's words.
-    pub fn check_needs(&self, spec: &JobSpec) -> villa::Result<()> {
+    pub(super) fn check_needs_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        spec: &JobSpec,
+    ) -> villa::Result<()> {
         if spec.needs.is_empty() {
             return Ok(());
         }
-        let st = self.lock();
         if let Some(n) = spec.needs.iter().find(|n| st.store.get(&n.0).is_none()) {
             return Err(villa::Error::invalid(format!(
                 "it needs job {n}, which the queue doesn't know"
@@ -2440,7 +2823,7 @@ impl Queue {
             pending: Value::Null,
             inputs: None,
         };
-        jobs.push(Self::forseti_job(&new_job(&new, 0)));
+        jobs.push(Self::forseti_job(&new_job(b, &new, 0)));
         forseti::check_no_cycle(&jobs, spec).map_err(|mut cycle| {
             if let Some(i) = cycle.iter().position(|j| j.0 == spec.name) {
                 cycle.rotate_left(i);
@@ -2455,24 +2838,25 @@ impl Queue {
 
     /// A job enters the queue at NOW, and the queue's tick is woken. With frozen inputs, its trust is theirs (design
     /// §6.6: from what the public origin has, and the keys it names), whatever the spec said, and they are kept in
-    /// `rq_input`.
-    pub fn submit(&self, s: Submit, now: u64) {
-        self.enter(s, now);
+    /// `rq_input`. Only the test door (`hand`) and the tests call it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn submit_in(&self, b: &saman::Blocking, st: &mut Core, s: Submit, now: u64) {
+        self.enter_in(b, st, s, now);
         self.wake_tick();
     }
 
     /// [`submit`](Self::submit) without waking the tick: a caller that ticks at once itself (`exec`'s start, so a job
     /// admitted at once is its own to launch, never the background tick's) wakes it after that tick.
-    pub fn enter(&self, mut s: Submit, now: u64) {
+    pub(super) fn enter_in(&self, b: &saman::Blocking, st: &mut Core, mut s: Submit, now: u64) {
         // the session's preference, the user's move: its job goes there when it names no machine and may go there
         if s.place.machine == Machine::Auto
             && let Some(to) = s
                 .session
                 .as_ref()
-                .and_then(|sid| self.lock().prefs.get(sid).cloned())
+                .and_then(|sid| st.prefs.get(sid).cloned())
         {
-            let probe = new_job(&s, now);
-            if Self::refusal_on(&self.lock(), &probe, &to).is_none() {
+            let probe = new_job(b, &s, now);
+            if self.refusal_on(st, &probe, &to).is_none() {
                 s.place.machine = to;
                 s.place.by_user = true;
             }
@@ -2482,139 +2866,26 @@ impl Queue {
             // the tree's size class keys the job's history (design §5.3 item 5)
             s.spec.derived.tree_bucket = Some(forseti::tree_bucket(f.tree_bytes));
         }
-        // each artifact the job uses: present, building (the job needs that job) or to make (a job of its own, which the
-        // job needs): looked up and claimed in one step under the queue's lock, so two consumers of one key make one job
-        let mut builds: Vec<Submit> = vec![];
-        let mut out = vec![];
-        {
-            let mut st = self.lock();
-            for u in s.spec.artifacts.clone() {
-                let st = &mut *st;
-                let want = artifacts::want(
-                    &mut st.store,
-                    &st.entering,
-                    &u,
-                    &s.spec.project,
-                    s.spec.role,
-                    now,
-                );
-                match want {
-                    artifacts::Want::Present { .. } => {}
-                    artifacts::Want::Building { job } => s.spec.needs.push(job),
-                    artifacts::Want::Create { job } => {
-                        s.spec.needs.push(job.clone());
-                        match u.build {
-                            Some(b) => {
-                                let mut spec = *b;
-                                spec.role = s.spec.role;
-                                spec.name = job.0.clone();
-                                // the build reads its consumer's tree (the Containerfile is in it)
-                                if spec.tree.as_os_str().is_empty() {
-                                    spec.tree.clone_from(&s.spec.tree);
-                                }
-                                if spec.project.as_str().is_empty() {
-                                    spec.project.clone_from(&s.spec.project);
-                                }
-                                // the build's id is its key's and role's: the store starts it over, a failed build's
-                                // end not this one's
-                                st.entering.insert(job.0.clone());
-                                builds.push(Submit {
-                                    id: job.0.clone(),
-                                    session: s.session.clone(),
-                                    own: s.own,
-                                    spec,
-                                    // a build is no stage of a check: nothing joins it or reuses it by a stage's identity
-                                    place: Placement {
-                                        pack: None,
-                                        ..s.place.clone()
-                                    },
-                                    pending: Value::Null,
-                                    inputs: s.inputs.clone(),
-                                });
-                            }
-                            // nothing says how to build it: its build ends at once, and the consumer as infra,
-                            // naming the artifact
-                            None => {
-                                let text = format!(
-                                    "nothing says how to build artifact {} {}",
-                                    u.kind, u.key.0
-                                );
-                                let mut b = new_job(
-                                    &Submit {
-                                        id: job.0.clone(),
-                                        session: s.session.clone(),
-                                        own: s.own,
-                                        spec: blank_spec(&job.0),
-                                        place: Placement::default(),
-                                        pending: Value::Null,
-                                        inputs: None,
-                                    },
-                                    now,
-                                );
-                                b.kind = jb::Kind::Build;
-                                b.builds = Some(u.key.0.clone());
-                                b.spec.role = s.spec.role;
-                                let end = End {
-                                    verdict: forseti::Verdict::Infra(text.clone()),
-                                    at: now,
-                                    how: How::Cancelled(jb::Stop {
-                                        by: format!("the hub: {text}"),
-                                        at: now,
-                                    }),
-                                };
-                                match st.store.submit_ended(b, end) {
-                                    Ok(fx) => self.carry(st, fx, None, now, &mut out),
-                                    Err(e) => {
-                                        tracing::warn!("runners: job {}: {}", job.0, e.message())
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            st.outbox.extend(out);
-        }
-        // the builds first: the store takes a job only once every job it needs is in it
-        for b in builds {
-            self.enter(b, now);
-        }
-        let mut st = self.lock();
-        let j = new_job(&s, now);
-        // a build its consumer claimed has its row ([`artifacts::want`]); one entered by itself claims its own
-        if let Some(key) = j.builds.clone()
-            && st.store.artifact_row(&key, j.spec.role).is_none()
-        {
-            let row = jb::ArtifactRow {
-                key,
-                role: j.spec.role,
-                project: j.spec.project.0.clone(),
-                kind: s
-                    .spec
-                    .derived
-                    .build
-                    .as_ref()
-                    .map(|b| b.kind.clone())
-                    .unwrap_or_default(),
-                use_: String::new(),
-                size: 0,
-                builder: j.id.clone(),
-                pins: BTreeSet::new(),
-                last_used: now,
-            };
-            if let Err(e) = st.store.put_artifact(&row) {
-                tracing::warn!("runners: artifact {}: {}", row.key, e.message());
-            }
-        }
+        // each artifact the job uses has its row from now on; placement makes it present where the job goes (artifact
+        // placement spec §5.3), so nothing is built at entry
+        let j = new_job(b, &s, now);
+        Self::ensure_rows(st, &j, now);
         let ctx = st.ctx(now);
         let fx = st.store.enter(j, s.inputs.as_ref(), &ctx);
-        st.entering.remove(&s.id);
         let mut out = vec![];
         match fx {
-            Ok(fx) => self.carry(&mut st, fx, None, now, &mut out),
+            Ok(fx) => {
+                // its inputs are in the store with it: kept by their key from now on
+                if let Some(f) = &s.inputs {
+                    st.keep_inputs(f);
+                }
+                self.carry(b, st, fx, None, now, &mut out)
+            }
             Err(e) => tracing::warn!("runners: job {}: {}", s.id, e.message()),
         }
         st.outbox.extend(out);
+        // what the queued job will need is kept on every runner from now on
+        Self::send_pins_all(st);
     }
 
     /// Wakes the queue's tick: a job may wait.
@@ -2629,24 +2900,79 @@ pub struct Slot {
     q: Arc<Queue>,
     id: String,
     armed: bool,
+    /// The slot counts as a launch in flight ([`Queue::launching`]) until its process runs or it is dropped.
+    counted: bool,
+    /// The queue's generation when the slot was made: the state's release after a rebuild is ignored.
+    generation: u64,
 }
 
 impl Slot {
+    /// The slot gives nothing back when dropped: its start goes to the job layer, which makes its own slot.
+    fn disarm(mut self) {
+        self.armed = false;
+        self.end_launch();
+    }
+
+    /// The launch this slot stands for is over (once).
+    fn end_launch(&mut self) {
+        if std::mem::take(&mut self.counted) {
+            self.q.launch_over();
+        }
+    }
+
     /// The job's process runs: its room is the store's until that process exits, which the job layer tells
     /// ([`Queue::release`] then). A hub that stops meanwhile (its tasks dropped) leaves the job running in the store,
     /// for the next hub's restart to adopt or end.
     pub fn to_process(mut self) {
         self.armed = false;
-        // the launch is carried out: its start is acknowledged in the store's outbox
-        Queue::started_ack(&mut self.q.lock(), &self.id, &jb::Site::Local);
+        self.end_launch();
+        // the launch is carried out: its start is acknowledged in the store's outbox, by the owner (no permit: this runs
+        // in a launch task, and in a `Drop`)
+        let id = self.id.clone();
+        self.q
+            .tell_owner(move |b, q, st| q.started_in(b, st, &id, &jb::Site::Local));
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         if self.armed {
-            self.q.release(&self.id);
+            if self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst) {
+                let id = self.id.clone();
+                self.q.tell_owner(move |b, q, st| q.release_in(b, st, &id));
+            } else {
+                // the state it belonged to is gone and the restart story took the job as it found it: only what is
+                // not the state's goes, the reservation this machine's runner holds for the job
+                // (the owner thread frees it: a drop never blocks)
+                let id = self.id.clone();
+                self.q.tell_owner(move |b, q, _| q.local.release(b, &id));
+            }
         }
+        self.end_launch();
+    }
+}
+
+/// How many owner threads run now in this process: counted by their own closures, so it is exact once `join` returned
+/// (the kernel lists a thread's task for a while after its end; a count over `/proc` is not exact).
+#[cfg(test)]
+static OWNER_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Held by an owner thread's closure from before its spawn to its end.
+#[cfg(test)]
+struct OwnerCount;
+
+#[cfg(test)]
+impl OwnerCount {
+    fn new() -> OwnerCount {
+        OWNER_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        OwnerCount
+    }
+}
+
+#[cfg(test)]
+impl Drop for OwnerCount {
+    fn drop(&mut self) {
+        OWNER_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

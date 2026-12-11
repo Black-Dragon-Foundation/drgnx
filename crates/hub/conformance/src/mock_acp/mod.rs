@@ -1,4 +1,4 @@
-//! `ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
+//! `ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL]`: a scripted ACP agent
 //! (JSON-RPC 2.0, one object per line on stdin/stdout) that stands in for the outside agents' CLIs.  Std only.
 //! The wire is `agent-client-protocol-schema =1.19.0`'s (camelCase fields, `session/*` methods).  A client that asks for
 //! `protocolVersion: 2` gets it from the Claude and Codex personalities (`v2.rs`: the turn ends at `state_update idle`,
@@ -27,6 +27,7 @@
 //! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude, Gemini) |
 //! | `ask:folded JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request itself has no `kind` (Kimi Code, DeepSeek Harness) |
 //! | `call:TOOL JSON` | calls the hub's MCP tool TOOL through the first stdio server of `mcpServers`; says `call: TEXT` (`record_decision` and `note_add` also show as a tool call named `mcp__drgnx__TOOL`, as the agents show them, so the hub can stamp the step) |
+//! | `callbg:TOOL JSON` | as `call:`, but the agent does not wait for the answer (a thread of the mock waits for it); says `call: started, not waited for`. The word of an agent that goes on while the hub holds its tool call (a `job_start` the hub answers late) |
 //! | `decide TEXT` | `call:record_decision {"text": TEXT}` |
 //! | `commit MSG` | `git add -A && git commit -m MSG` in the cwd |
 //! | `sleep-loop` | asks permission (execute) to run `sleep 30; pgrep -f ratatoskr-mock-sleep-loop`, runs it when allowed |
@@ -36,15 +37,20 @@
 //! | `crash [TEXT]` | exits 3, "mock crashed[: TEXT]" on stderr (a provider at its limit: `crash 429 rate limit`) |
 //! | `say TEXT` | says TEXT and a line break (a reviewer's `VERDICT: pass` is its last line) |
 //! | `mode MODE` (Kimi Code) | a `current_mode_update` to MODE, as Kimi Code sends for a switch |
+//! | `agy:WORD ARGS` (Antigravity CLI) | one update kind each, with every field ACP v1 has: thinking, plan, a tool call with raw input and output, usage with cost, title, commands, mode, options, an update kind of the future, an own extension, an elicitation request; the list is in `agy.rs`. `--no-resume`: loads a session (replaying its history) and does not resume it |
 //! | `error CODE TEXT` | the turn ends with the JSON-RPC error CODE, TEXT (a provider at its limit: `error 429 rate limit`) |
 //! | anything else | "You said: ..." in two chunks |
 //!
 //! `--script FILE`: its non-empty lines are programs (a literal `\n` in a line is a line break: several words); the n-th prompt of the process runs line n (a prompt after
 //! the last line runs its own words).  `--log FILE`: JSONL of `{"initialize"|"session/new"|"session/fork"|
-//! "session/load"|"session/resume"|"session/close"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"gemini"|"kimi"|"dsh"|"ran": ...}`.
+//! "session/load"|"session/resume"|"session/close"|"authenticate"|"prompt"|"permission"|"llm"|"claude_options"|"codex_config"|"gemini"|"kimi"|"dsh"|"ran": ...}`.
 //! Kimi Code's and DeepSeek Harness's `provider:WHAT ARG` tools ask or run as their locks say (`kimi.rs`, `dsh.rs`).  `--llm URL`: each turn first
 //! POSTs a small JSON body to URL (a `ratatoskr-mock llm`), so its log counts one request per turn; `--llm env` POSTs
-//! it to the agent's own gateway (`$ANTHROPIC_BASE_URL/v1/messages`, `$ANTHROPIC_AUTH_TOKEN` as its bearer).
+//! it to the agent's own gateway (`$ANTHROPIC_BASE_URL/v1/messages`, `$ANTHROPIC_AUTH_TOKEN` as its bearer); `--llm
+//! gateway` (Codex) POSTs a Responses body to `{baseUrl}/responses` with the headers of its `gateway` sign-in.
+//! Codex offers that sign-in (`authenticate` with `methodId: gateway`, logged without its headers) to a client whose
+//! capabilities say `auth._meta.gateway`, and writes the headers to `$CODEX_HOME/log/gateway.json`, as Codex may log
+//! its provider's headers (`codex.rs`).
 //!
 //! `--replay DIR` makes it the ACP replayer of a recorded run instead (`replay.rs`; docs/develop/recordings.md).
 //! `--refuse-mode MODE`: `session/set_mode` to MODE is refused (a lock that does not hold); other modes are accepted
@@ -71,6 +77,7 @@
 //! fork's `_meta.jetbrains.air.fork.messageId` cuts the history: Claude after that message, Codex after its turn.
 //! The terminal capability is never used (commands run in the agent's own process).
 
+mod agy;
 mod claude;
 mod codex;
 mod dsh;
@@ -78,6 +85,7 @@ mod gemini;
 mod kimi;
 mod panel;
 mod replay;
+mod style;
 mod v2;
 
 use serde_json::{Value, json};
@@ -92,7 +100,7 @@ use stund::Instant;
 
 /// Whether Claude Code's conversation SID is where it reads it for the session's `cwd`: `$CLAUDE_CONFIG_DIR` (else
 /// `$HOME/.claude`) `/projects/<cwd, every character that is not an ASCII letter or digit as `-`>/<SID>.jsonl`.
-fn claude_conversation_exists(sid: &str, params: &Value) -> bool {
+fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) -> bool {
     let Some(cwd) = params["cwd"].as_str() else {
         return false;
     };
@@ -109,10 +117,12 @@ fn claude_conversation_exists(sid: &str, params: &Value) -> bool {
             folder.extend(std::iter::repeat_n('-', c.len_utf16()));
         }
     }
-    dir.join("projects")
-        .join(folder)
-        .join(format!("{sid}.jsonl"))
-        .is_file()
+    eitri::fs::is_file(
+        b,
+        dir.join("projects")
+            .join(folder)
+            .join(format!("{sid}.jsonl")),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,6 +132,7 @@ enum Kind {
     Gemini,
     Kimi,
     Dsh,
+    Agy,
 }
 
 /// How a permission request carries its tool call: whole; without its `kind`, after a pending `tool_call` of its
@@ -166,6 +177,12 @@ struct Agent {
     state: Option<PathBuf>,
     /// The client asked for ACP v2 and this personality speaks it (Claude, Codex): see `v2.rs`.
     v2: bool,
+    /// Antigravity CLI's session options as the client set them (`id` → value; unset: [`agy`]'s start values).
+    agy: HashMap<String, String>,
+    /// Codex: the client said it can sign in through a gateway (`auth._meta.gateway`), so `gateway` is offered.
+    gateway_offered: bool,
+    /// Codex: the `_meta.gateway` of the `gateway` sign-in (`baseUrl`, `headers`, `providerName`), for `--llm gateway`.
+    gateway: Option<Value>,
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -176,9 +193,9 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     }
 }
 
-pub fn run(args: &[String]) -> ! {
+pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     if args.iter().any(|a| a == "--replay") {
-        replay::run(args);
+        replay::run(b, args);
     }
     let kind = match flag(args, "--as").as_deref() {
         Some("claude") => Kind::Claude,
@@ -186,19 +203,20 @@ pub fn run(args: &[String]) -> ! {
         Some("gemini") => Kind::Gemini,
         Some("kimi") => Kind::Kimi,
         Some("dsh") => Kind::Dsh,
+        Some("agy") => Kind::Agy,
         _ => crate::die(
-            "usage: ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
+            "usage: ratatoskr-mock acp --as claude|codex|gemini|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] [--refuse-mode MODE] [--state DIR]",
         ),
     };
     // DeepSeek Harness refuses an overlay that is not a patch list at boot, before it speaks ACP
     if kind == Kind::Dsh
-        && let Err(why) = dsh::check(args)
+        && let Err(why) = dsh::check(b, args)
     {
         crate::die(&format!("dsh: {why}"));
     }
     let script = flag(args, "--script")
         .map(|p| {
-            eitri::fs::read_to_string(&p)
+            eitri::fs::read_to_string(b, &p)
                 .unwrap_or_else(|e| crate::die(&format!("cannot read the script {p}: {e}")))
                 .lines()
                 .map(str::trim)
@@ -208,11 +226,11 @@ pub fn run(args: &[String]) -> ! {
         })
         .unwrap_or_default();
     let log = flag(args, "--log").map(|p| {
-        crate::append_to(&p)
+        crate::append_to(b, &p)
             .unwrap_or_else(|e| crate::die(&format!("cannot open the log {p}: {e}")))
     });
     let (tx, rx) = channel();
-    crate::go(move || {
+    crate::go(move |_b| {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)
@@ -239,8 +257,11 @@ pub fn run(args: &[String]) -> ! {
         fail: None,
         state: flag(args, "--state").map(PathBuf::from),
         v2: false,
+        agy: HashMap::new(),
+        gateway_offered: false,
+        gateway: None,
     };
-    a.serve();
+    a.serve(b);
     std::process::exit(0)
 }
 
@@ -326,13 +347,15 @@ impl Agent {
     }
 
     /// The next message: the queue first, then stdin.  `None` at end of input.
-    fn next_message(&mut self) -> Option<Value> {
-        self.queue.pop_front().or_else(|| self.rx.recv().ok())
+    fn next_message(&mut self, b: &saman::Blocking) -> Option<Value> {
+        self.queue
+            .pop_front()
+            .or_else(|| saman::recv(b, &self.rx).ok())
     }
 
-    fn serve(&mut self) {
-        while let Some(m) = self.next_message() {
-            self.handle(m);
+    fn serve(&mut self, b: &saman::Blocking) {
+        while let Some(m) = self.next_message(b) {
+            self.handle(b, m);
         }
     }
 
@@ -348,10 +371,10 @@ impl Agent {
     }
 
     /// Wait for the client's answer to our request `id`.
-    fn response(&mut self, id: u64) -> Option<Value> {
+    fn response(&mut self, b: &saman::Blocking, id: u64) -> Option<Value> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
-            match self.rx.recv_timeout(Duration::from_millis(50)) {
+            match saman::recv_timeout(b, &self.rx, Duration::from_millis(50)) {
                 Ok(m) if m["id"] == json!(id) && m.get("method").is_none() => return Some(m),
                 Ok(m) => self.stash(m),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -362,13 +385,13 @@ impl Agent {
     }
 
     /// Sleep `d`, watching for a cancel of `sid`; true when cancelled.
-    fn sleep(&mut self, sid: &str, d: Duration) -> bool {
+    fn sleep(&mut self, b: &saman::Blocking, sid: &str, d: Duration) -> bool {
         let end = Instant::now() + d;
         while Instant::now() < end {
             if self.cancelled.remove(sid) {
                 return true;
             }
-            match self.rx.recv_timeout(Duration::from_millis(50)) {
+            match saman::recv_timeout(b, &self.rx, Duration::from_millis(50)) {
                 Ok(m) => self.stash(m),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -400,6 +423,7 @@ impl Agent {
             Kind::Gemini => gemini::session_caps(),
             Kind::Kimi => kimi::session_caps(),
             Kind::Dsh => dsh::session_caps(),
+            Kind::Agy => agy::session_caps(&self.argv),
         }
     }
 
@@ -409,7 +433,7 @@ impl Agent {
     }
 
     /// Session SID's history into its state file (with `--state`).
-    fn save(&self, sid: &str) {
+    fn save(&self, b: &saman::Blocking, sid: &str) {
         let (Some(path), Some(s)) = (self.state_file(sid), self.sessions.get(sid)) else {
             return;
         };
@@ -420,20 +444,21 @@ impl Agent {
         let body = json!({"cwd": s.cwd, "turns": s.turns, "history": s.history, "bg": bg});
         // the state folder is made with the first session kept in it
         if let Some(dir) = path.parent() {
-            annall::done(std::fs::create_dir_all(dir), "make the state folder");
+            annall::done(eitri::fs::create_dir_all(b, dir), "make the state folder");
         }
         if let Ok(path) = std::path::absolute(&path) {
             annall::done(
-                eitri::replace_file(&path, body.to_string().as_bytes()),
+                eitri::replace_file(b, &path, body.to_string().as_bytes()),
                 "a session's state",
             );
         }
     }
 
     /// Session SID as its state file kept it (with `--state`), with the tools PARAMS give it now.
-    fn load(&self, sid: &str, params: &Value) -> Option<Session> {
+    fn load(&self, b: &saman::Blocking, sid: &str, params: &Value) -> Option<Session> {
         let v: Value =
-            serde_json::from_str(&eitri::fs::read_to_string(self.state_file(sid)?).ok()?).ok()?;
+            serde_json::from_str(&eitri::fs::read_to_string(b, self.state_file(sid)?).ok()?)
+                .ok()?;
         let history = v["history"]
             .as_array()?
             .iter()
@@ -463,11 +488,14 @@ impl Agent {
         })
     }
 
-    fn open(&mut self, params: &Value) -> String {
+    fn open(&mut self, b: &saman::Blocking, params: &Value) -> String {
         let mut sid = format!("s{}", self.next_session);
         self.next_session += 1;
         // another process's sessions in the state folder keep their ids
-        while self.sessions.contains_key(&sid) || self.state_file(&sid).is_some_and(|p| p.exists())
+        while self.sessions.contains_key(&sid)
+            || self
+                .state_file(&sid)
+                .is_some_and(|p| eitri::fs::present(b, &p))
         {
             sid = format!("s{}", self.next_session);
             self.next_session += 1;
@@ -483,11 +511,47 @@ impl Agent {
             bg: Vec::new(),
         };
         self.sessions.insert(sid.clone(), session);
-        self.personality_log(params);
+        self.personality_log(b, params);
         sid
     }
 
-    fn personality_log(&mut self, params: &Value) {
+    /// The standing instruction the session got, in whatever way its CLI takes one: the ACP `systemPrompt`, the Claude
+    /// adapter's `_meta.systemPrompt`, its subagents' flag, Kimi's `AGENTS.md`, DeepSeek Harness's persona suffix,
+    /// Antigravity's rule file.  Null when it got none.
+    fn style_seen(&self, b: &saman::Blocking, params: &Value) -> Value {
+        let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+        let blocks = params
+            .pointer("/systemPrompt/content")
+            .and_then(Value::as_array)
+            .map(|b| {
+                b.iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
+        let seen = json!({
+            "systemPrompt": blocks,
+            "mode": params.pointer("/systemPrompt/mode"),
+            "meta": text(params.pointer("/_meta/systemPrompt/append")),
+            "subagents": text(params.pointer(
+                "/_meta/claudeCode/options/extraArgs/append-subagent-system-prompt")),
+            "file": style::file_text(b, &self.kind, &self.argv),
+        });
+        if seen
+            .as_object()
+            .is_some_and(|o| o.values().all(Value::is_null))
+        {
+            Value::Null
+        } else {
+            seen
+        }
+    }
+
+    fn personality_log(&mut self, b: &saman::Blocking, params: &Value) {
+        let seen = self.style_seen(b, params);
+        if !seen.is_null() {
+            self.log("style", seen);
+        }
         match self.kind {
             Kind::Claude => self.log("claude_options", claude::options(params)),
             Kind::Codex => {
@@ -495,21 +559,25 @@ impl Agent {
                 self.log("codex_config", c);
             }
             Kind::Gemini => {
-                let n = gemini::note(&self.argv);
+                let n = gemini::note(b, &self.argv);
                 self.log("gemini", n);
             }
             Kind::Kimi => {
-                let n = kimi::note(&self.argv);
+                let n = kimi::note(b, &self.argv);
                 self.log("kimi", n);
             }
             Kind::Dsh => {
-                let n = dsh::note(&self.argv);
+                let n = dsh::note(b, &self.argv);
                 self.log("dsh", n);
+            }
+            Kind::Agy => {
+                let n = agy::note(&self.argv);
+                self.log("agy", n);
             }
         }
     }
 
-    fn handle(&mut self, m: Value) {
+    fn handle(&mut self, b: &saman::Blocking, m: Value) {
         let Some(method) = m["method"].as_str().map(String::from) else {
             return; // a stray response
         };
@@ -533,8 +601,9 @@ impl Agent {
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
-                    let n = eitri::fs::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
-                    if let Ok(mut f) = crate::append_to(&path) {
+                    let n =
+                        eitri::fs::read_to_string(b, &path).map_or(0, |t| t.lines().count()) + 1;
+                    if let Ok(mut f) = crate::append_to(b, &path) {
                         annall::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
                     }
                 }
@@ -561,22 +630,55 @@ impl Agent {
                     && matches!(self.kind, Kind::Claude | Kind::Codex) =>
             {
                 self.v2 = true;
+                self.gateway_offered = self.kind == Kind::Codex && codex::gateway_asked(&params);
                 self.log("initialize", params.clone());
-                reply(v2::answer_init(self));
+                let mut answer = v2::answer_init(self);
+                if self.gateway_offered {
+                    answer["authMethods"] = codex::auth_methods();
+                }
+                reply(answer);
+            }
+            "authenticate" | "auth/login"
+                if self.gateway_offered && params["methodId"] == "gateway" =>
+            {
+                let meta = params
+                    .pointer("/_meta/gateway")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                self.log(
+                    "authenticate",
+                    json!({"methodId": "gateway", "baseUrl": meta["baseUrl"],
+                        "providerName": meta["providerName"]}),
+                );
+                codex::keep_headers(b, &meta);
+                self.gateway = Some(meta);
+                reply(json!({}));
             }
             "initialize" => {
+                self.gateway_offered = self.kind == Kind::Codex && codex::gateway_asked(&params);
                 let mut answer = json!({"protocolVersion": 1, "authMethods": [],
                     "agentInfo": {"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"},
-                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi),
+                    "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Gemini | Kind::Kimi | Kind::Agy),
                         "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
                         "mcpCapabilities": {"http": false, "sse": false},
                         "sessionCapabilities": self.session_caps()}});
+                if self.kind == Kind::Agy {
+                    agy::tune_init(&mut answer);
+                }
+                if self.gateway_offered {
+                    answer["authMethods"] = codex::auth_methods();
+                }
+                // `--system-prompt`: the adapter advertises `sessionCapabilities.systemPrompt` (ACP's standing text)
+                if self.argv.iter().any(|a| a == "--system-prompt") {
+                    answer["agentCapabilities"]["sessionCapabilities"]["systemPrompt"] =
+                        json!({"mode": {"override": {}}});
+                }
                 if let Some(meta) = panel::caps_meta(&self.argv) {
                     answer["agentCapabilities"]["_meta"] = meta;
                 }
                 // Gemini's fork reports its admin policy beside the features `--panel` names
                 if self.kind == Kind::Gemini
-                    && let Some(panel) = gemini::panel(&self.argv, &params)
+                    && let Some(panel) = gemini::panel(b, &self.argv, &params)
                 {
                     match answer.pointer_mut("/agentCapabilities/_meta/_drgnx~1panel") {
                         Some(have) => have["adminPolicy"] = panel["adminPolicy"].clone(),
@@ -595,13 +697,36 @@ impl Agent {
                 {
                     return rpc_error(&id, -32603, &why);
                 }
-                let sid = self.open(&params);
-                self.save(&sid);
+                if self.kind == Kind::Codex
+                    && let Some(why) = codex::refused_mcp(b)
+                {
+                    return rpc_error(&id, -32603, &why);
+                }
+                let sid = self.open(b, &params);
+                self.save(b, &sid);
                 self.log("session/new", json!({"sessionId": sid, "mcpServers": params["mcpServers"], "cwd": params["cwd"]}));
                 if self.v2 {
                     return reply(json!({"sessionId": sid, "configOptions": v2::config_options()}));
                 }
                 reply(self.with_modes(json!({"sessionId": sid})));
+            }
+            // Antigravity CLI: the session as its state file kept it, its history replayed as updates before the answer
+            "session/load" if self.kind == Kind::Agy => {
+                let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
+                self.log(
+                    "session/load",
+                    json!({"sessionId": sid, "mcpServers": params["mcpServers"]}),
+                );
+                let kept = self.load(b, &sid, &params).unwrap_or_else(|| {
+                    let s = self.open(b, &params);
+                    self.sessions.remove(&s).unwrap()
+                });
+                let history = kept.history.clone();
+                self.sessions.insert(sid.clone(), kept);
+                for u in agy::replay(&history) {
+                    self.update(&sid, u);
+                }
+                reply(self.with_modes(json!({})));
             }
             "session/load" if matches!(self.kind, Kind::Gemini | Kind::Kimi) => {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
@@ -609,7 +734,7 @@ impl Agent {
                     "session/load",
                     json!({"sessionId": sid, "mcpServers": params["mcpServers"]}),
                 );
-                let s = self.open(&params);
+                let s = self.open(b, &params);
                 if let Some(v) = self.sessions.remove(&s) {
                     self.sessions.insert(sid, v);
                 }
@@ -624,32 +749,36 @@ impl Agent {
                     .collect();
                 reply(json!({"sessions": list}));
             }
-            "session/resume" if self.kind != Kind::Gemini => {
+            "session/resume"
+                if self.kind != Kind::Gemini
+                    && !(self.kind == Kind::Agy
+                        && self.argv.iter().any(|a| a == "--no-resume")) =>
+            {
                 let sid = params["sessionId"].as_str().unwrap_or("s0").to_string();
                 self.log(
                     "session/resume",
                     json!({"sessionId": sid, "mcpServers": params["mcpServers"], "cwd": params["cwd"]}),
                 );
                 if !self.sessions.contains_key(&sid) {
-                    let v = match self.load(&sid, &params) {
+                    let v = match self.load(b, &sid, &params) {
                         Some(v) => {
-                            self.personality_log(&params);
+                            self.personality_log(b, &params);
                             v
                         }
                         None => {
                             // claude-agent-acp resumes by Claude Code's own session id, read from
                             // `<config dir>/projects/<cwd as a folder name>/<id>.jsonl`; no file, no session
                             if self.kind == Kind::Claude
-                                && !claude_conversation_exists(&sid, &params)
+                                && !claude_conversation_exists(b, &sid, &params)
                             {
                                 return rpc_error(&id, -32002, "Resource not found");
                             }
-                            let s = self.open(&params);
+                            let s = self.open(b, &params);
                             self.sessions.remove(&s).unwrap()
                         }
                     };
                     self.sessions.insert(sid.clone(), v);
-                    self.save(&sid);
+                    self.save(b, &sid);
                 }
                 if self.v2 {
                     return self.resume_v2(&id, &sid);
@@ -670,16 +799,26 @@ impl Agent {
                 }
             }
             "session/fork" if !matches!(self.kind, Kind::Gemini | Kind::Dsh) => {
-                self.fork(&id, &params)
+                self.fork(b, &id, &params)
             }
-            "session/prompt" => self.prompt(&id, &params),
+            "session/prompt" => self.prompt(b, &id, &params),
             "session/set_config_option"
-                if self.v2 || self.argv.iter().any(|a| a == "--config-options") =>
+                if self.v2
+                    || self.kind == Kind::Agy
+                    || self.argv.iter().any(|a| a == "--config-options") =>
             {
                 self.log(
                     "config_option",
                     json!({"configId": params["configId"], "value": params["value"]}),
                 );
+                if self.kind == Kind::Agy {
+                    let (id, value) = (
+                        params["configId"].as_str().unwrap_or_default(),
+                        params["value"].as_str().unwrap_or_default(),
+                    );
+                    agy::set_option(self, id, value);
+                    return reply(json!({"configOptions": agy::config_options(self)}));
+                }
                 reply(json!({"configOptions": []}));
             }
             "session/set_model" => {
@@ -697,12 +836,17 @@ impl Agent {
                 if refused.is_some_and(|r| r == mode)
                     || (self.kind == Kind::Codex && !codex::known_mode(mode))
                     || (self.kind == Kind::Kimi && !kimi::known_mode(mode))
+                    || (self.kind == Kind::Agy && !agy::known_mode(mode))
                 {
                     rpc_error(&id, -32602, &format!("mode {mode:?} refused"));
                 } else {
                     if self.kind == Kind::Kimi {
                         let sid = params["sessionId"].as_str().unwrap_or_default();
                         self.update(sid, kimi::mode_update(mode));
+                    }
+                    if self.kind == Kind::Agy {
+                        let sid = params["sessionId"].as_str().unwrap_or_default();
+                        self.update(sid, agy::mode_update(mode));
                     }
                     reply(json!({}));
                 }
@@ -718,15 +862,16 @@ impl Agent {
             Kind::Gemini => "gemini",
             Kind::Kimi => "kimi",
             Kind::Dsh => "dsh",
+            Kind::Agy => "agy",
         }
     }
 
-    fn fork(&mut self, id: &Value, params: &Value) {
+    fn fork(&mut self, b: &saman::Blocking, id: &Value, params: &Value) {
         let src_id = params["sessionId"].as_str().unwrap_or_default();
         let loaded;
         let src = match self.sessions.get(src_id) {
             Some(s) => s,
-            None => match self.load(src_id, params) {
+            None => match self.load(b, src_id, params) {
                 Some(s) => {
                     loaded = s;
                     &loaded
@@ -760,11 +905,11 @@ impl Agent {
             cwd["cwd"] = json!(src_cwd);
         }
         let kept = history.len();
-        let sid = self.open(&cwd);
+        let sid = self.open(b, &cwd);
         let s = self.sessions.get_mut(&sid).unwrap();
         s.history = history;
         s.turns = turns;
-        self.save(&sid);
+        self.save(b, &sid);
         let options = match self.kind {
             Kind::Claude => claude::options(params),
             _ => Value::Null,
@@ -786,6 +931,11 @@ impl Agent {
         match self.kind {
             Kind::Codex => result["modes"] = codex::modes(),
             Kind::Kimi => result["modes"] = kimi::modes(&self.argv),
+            Kind::Agy => {
+                result["modes"] = agy::modes();
+                result["models"] = agy::models(&agy::model(self));
+                result["configOptions"] = agy::config_options(self);
+            }
             _ => {}
         }
         result
@@ -806,9 +956,9 @@ impl Agent {
         );
     }
 
-    fn prompt(&mut self, id: &Value, params: &Value) {
+    fn prompt(&mut self, b: &saman::Blocking, id: &Value, params: &Value) {
         if self.v2 {
-            return self.prompt_v2(id, params);
+            return self.prompt_v2(b, id, params);
         }
         let Some(sid) = params["sessionId"]
             .as_str()
@@ -840,7 +990,11 @@ impl Agent {
             json!({"sessionId": sid, "turn": turn, "text": text, "messageId": umid}),
         );
         if let Some(url) = self.llm.clone() {
-            let status = llm_call(&url, &text);
+            let status = if url == "gateway" {
+                codex::gateway_call(b, self.gateway.as_ref(), &text)
+            } else {
+                llm_call(b, &url, &text)
+            };
             self.log("llm", json!({"turn": turn, "status": status}));
         }
         let mut stop = "end_turn";
@@ -849,7 +1003,7 @@ impl Agent {
                 stop = "cancelled";
                 break;
             }
-            if self.word(&sid, turn, line) {
+            if self.word(b, &sid, turn, line) {
                 stop = "cancelled";
                 break;
             }
@@ -857,12 +1011,14 @@ impl Agent {
         let extras = match self.kind {
             Kind::Claude => claude::after_turn(&sid, turn, text.len()),
             Kind::Codex => codex::after_turn(&sid, turn, text.len()),
-            Kind::Gemini | Kind::Kimi | Kind::Dsh => gemini::after_turn(&sid, turn, text.len()),
+            Kind::Gemini | Kind::Kimi | Kind::Dsh | Kind::Agy => {
+                gemini::after_turn(&sid, turn, text.len())
+            }
         };
         for (method, p) in extras {
             send(&json!({"jsonrpc": "2.0", "method": method, "params": p}));
         }
-        self.save(&sid);
+        self.save(b, &sid);
         if let Some((code, message)) = self.fail.take() {
             return rpc_error(id, code, &message);
         }
@@ -874,7 +1030,7 @@ impl Agent {
     }
 
     /// One word-line of a turn; true when the turn was cancelled.
-    fn word(&mut self, sid: &str, turn: u64, line: &str) -> bool {
+    fn word(&mut self, b2: &saman::Blocking, sid: &str, turn: u64, line: &str) -> bool {
         let (head, rest) = line
             .split_once(char::is_whitespace)
             .map_or((line, ""), |(h, r)| (h, r.trim()));
@@ -882,7 +1038,7 @@ impl Agent {
         match head {
             "tool:read" => {
                 let path = cwd.join(rest);
-                let body = eitri::fs::read_to_string(&path)
+                let body = eitri::fs::read_to_string(b2, &path)
                     .unwrap_or_else(|e| format!("cannot read: {e}"));
                 self.tool(
                     sid,
@@ -918,7 +1074,7 @@ impl Agent {
             }
             "tool:edit" => {
                 let path = cwd.join(rest);
-                let r = crate::append_to(&path.to_string_lossy())
+                let r = crate::append_to(b2, &path.to_string_lossy())
                     .and_then(|mut f| f.write_all(b"edited by ratatoskr-mock\n"));
                 let out = match r {
                     Ok(()) => "edited".to_string(),
@@ -958,10 +1114,10 @@ impl Agent {
                     Some(prefix) => Command::new(prefix)
                         .arg(rest)
                         .current_dir(&cwd)
-                        .output()
+                        .output(b2)
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                         .unwrap_or_else(|e| format!("cannot run: {e}")),
-                    None => sh(&cwd, rest),
+                    None => sh(b2, &cwd, rest),
                 };
                 self.update(
                     sid,
@@ -969,7 +1125,11 @@ impl Agent {
                     "content": [{"type": "content", "content": {"type": "text", "text": out}}]}),
                 );
             }
-            _ if head.starts_with("panel:") => panel::word(self, sid, turn, &head[6..], rest),
+            _ if head.starts_with("panel:") => panel::word(b2, self, sid, turn, &head[6..], rest),
+            // Antigravity CLI's words: one update kind each
+            _ if head.starts_with("agy:") && self.kind == Kind::Agy => {
+                return agy::word(b2, self, sid, turn, &head[4..], rest);
+            }
             // Kimi Code switches its mode mid-turn, as its `mode` config option does (`session.ts:1138-1156`)
             "mode" if self.kind == Kind::Kimi => self.update(sid, kimi::mode_update(rest)),
             // an edit as Claude streams it: the path, then the input field by field, then the completion
@@ -980,7 +1140,7 @@ impl Agent {
                     return false;
                 };
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(path);
+                let mut fields = self.edit_fields(b2, path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1006,6 +1166,7 @@ impl Agent {
                 };
                 let diff = diff_content(path, &[(old.as_str(), new.as_str())]);
                 let answer = self.permission_with(
+                    b2,
                     sid,
                     turn,
                     "edit",
@@ -1014,7 +1175,7 @@ impl Agent {
                 );
                 if answer.starts_with("allow") {
                     let tid = self.tool_id(turn);
-                    let mut fields = self.edit_fields(path);
+                    let mut fields = self.edit_fields(b2, path);
                     fields["sessionUpdate"] = json!("tool_call");
                     fields["toolCallId"] = json!(tid);
                     fields["status"] = json!("pending");
@@ -1044,7 +1205,7 @@ impl Agent {
                     .map(|p| (p[0].as_str(), p[1].as_str()))
                     .collect();
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(&path);
+                let mut fields = self.edit_fields(b2, &path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1058,13 +1219,13 @@ impl Agent {
                 let abs = cwd.join(&path).to_string_lossy().into_owned();
                 let rid = self.request("fs/read_text_file", json!({"sessionId": sid, "path": abs}));
                 let old = self
-                    .response(rid)
+                    .response(b2, rid)
                     .and_then(|r| r["result"]["content"].as_str().map(String::from))
-                    .or_else(|| eitri::fs::read_to_string(cwd.join(&path)).ok())
+                    .or_else(|| eitri::fs::read_to_string(b2, cwd.join(&path)).ok())
                     .unwrap_or_default();
                 let new = format!("{old}edited by ratatoskr-mock\n");
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(&path);
+                let mut fields = self.edit_fields(b2, &path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1074,7 +1235,7 @@ impl Agent {
                     "fs/write_text_file",
                     json!({"sessionId": sid, "path": abs, "content": new}),
                 );
-                self.response(rid);
+                self.response(b2, rid);
                 self.update(
                     sid,
                     completed_diffs(&tid, &path, &[(old.as_str(), new.as_str())]),
@@ -1084,7 +1245,7 @@ impl Agent {
             "provider:native-edit" => {
                 let path = words(rest).into_iter().next().unwrap_or_default();
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(&path);
+                let mut fields = self.edit_fields(b2, &path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1115,7 +1276,7 @@ impl Agent {
                         json!({"sessionUpdate": "tool_call_update", "toolCallId": tid,
                         "locations": [{"path": "mock-moves.txt", "line": line}]}),
                     );
-                    if self.sleep(sid, Duration::from_secs_f64(1.0 / n)) {
+                    if self.sleep(b2, sid, Duration::from_secs_f64(1.0 / n)) {
                         return true;
                     }
                 }
@@ -1126,7 +1287,7 @@ impl Agent {
             }
             // Kimi Code's and DeepSeek Harness's tools ask or run as their locks say
             _ if head.starts_with("provider:") && matches!(self.kind, Kind::Kimi | Kind::Dsh) => {
-                self.gated_tool(sid, turn, &head[9..], rest);
+                self.gated_tool(b2, sid, turn, &head[9..], rest);
             }
             _ if head.starts_with("provider:") => {
                 self.provider_tool(sid, turn, &head[9..], rest);
@@ -1147,7 +1308,7 @@ impl Agent {
                     "fs/write_text_file",
                     json!({"sessionId": sid, "path": path, "content": content}),
                 );
-                let out = match self.response(rid) {
+                let out = match self.response(b2, rid) {
                     Some(r) if r.get("error").is_none() => "written".to_string(),
                     Some(r) => format!("refused: {}", r["error"]["message"]),
                     None => "no answer".to_string(),
@@ -1171,7 +1332,7 @@ impl Agent {
                 );
             }
             "tool:exec" => {
-                let out = sh(&cwd, rest);
+                let out = sh(b2, &cwd, rest);
                 self.tool(sid, turn, "execute", rest, json!({"command": rest}), &out);
             }
             // a call that runs as long as its command: pending first, then the command, then completed
@@ -1183,7 +1344,7 @@ impl Agent {
                     json!({"sessionUpdate": "tool_call", "toolCallId": tid, "title": rest,
                     "kind": "execute", "status": "pending", "rawInput": {"command": rest}}),
                 );
-                let out = sh(&cwd, rest);
+                let out = sh(b2, &cwd, rest);
                 self.update(
                     sid,
                     json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed",
@@ -1192,7 +1353,7 @@ impl Agent {
             }
             "ask:permission" => {
                 let kind = if rest.is_empty() { "execute" } else { rest };
-                let answer = self.permission(sid, turn, kind, &format!("{kind} request"));
+                let answer = self.permission(b2, sid, turn, kind, &format!("{kind} request"));
                 self.say(sid, turn, &format!("permission: {answer}"));
             }
             "ask:tool" | "ask:folded" | "ask:announced" => {
@@ -1202,33 +1363,33 @@ impl Agent {
                     "ask:announced" => Fold::Announced,
                     _ => Fold::No,
                 };
-                let answer = self.permission_for(sid, turn, call, fold);
+                let answer = self.permission_for(b2, sid, turn, call, fold);
                 self.say(sid, turn, &format!("permission: {answer}"));
             }
             "ask:burst" => {
                 let (n, call) = rest.split_once(char::is_whitespace).unwrap_or((rest, "{}"));
                 let n: u64 = n.parse().unwrap_or(1);
                 let call: Value = serde_json::from_str(call.trim()).unwrap_or_else(|_| json!({}));
-                let answers = self.permission_burst(sid, turn, n, &call);
+                let answers = self.permission_burst(b2, sid, turn, n, &call);
                 let allowed = answers.iter().filter(|a| a.starts_with("allow")).count();
                 self.say(sid, turn, &format!("burst: {allowed}/{n} allowed"));
             }
             "sleep-loop" => {
                 let cmd = "sleep 30; pgrep -f ratatoskr-mock-sleep-loop";
-                let answer = self.permission(sid, turn, "execute", cmd);
+                let answer = self.permission(b2, sid, turn, "execute", cmd);
                 if answer.starts_with("allow") {
                     let mut child = Command::new("sh")
                         .arg("-c")
                         .arg(cmd)
                         .current_dir(&cwd)
-                        .spawn(Io::Null, Io::Null, Io::Null)
+                        .spawn(b2, Io::Null, Io::Null, Io::Null)
                         .ok();
                     let mut cancelled = false;
                     while let Some(c) = child.as_mut() {
                         if matches!(c.try_wait(), Ok(Some(_)) | Err(_)) {
                             break;
                         }
-                        if self.sleep(sid, Duration::from_millis(100)) {
+                        if self.sleep(b2, sid, Duration::from_millis(100)) {
                             annall::done(c.kill(), "end the sleep loop");
                             annall::done(c.wait(), "reap the sleep loop");
                             cancelled = true;
@@ -1244,7 +1405,12 @@ impl Agent {
                 }
             }
             "decide" => {
-                let r = self.mcp(sid, "record_decision", &json!({"text": rest}).to_string());
+                let r = self.mcp(
+                    b2,
+                    sid,
+                    "record_decision",
+                    &json!({"text": rest}).to_string(),
+                );
                 self.say(sid, turn, &format!("call: {r}"));
             }
             "commit" => {
@@ -1259,7 +1425,7 @@ impl Agent {
                         "-A",
                     ])
                     .current_dir(&cwd)
-                    .output()
+                    .output(b2)
                     .and_then(|_| {
                         Command::new("git")
                             .args([
@@ -1273,7 +1439,7 @@ impl Agent {
                                 msg,
                             ])
                             .current_dir(&cwd)
-                            .output()
+                            .output(b2)
                     });
                 let said = match out {
                     Ok(o) if o.status.success() => format!("committed: {msg}"),
@@ -1283,12 +1449,12 @@ impl Agent {
             }
             "silent" => {
                 let n: f64 = rest.parse().unwrap_or(1.0);
-                return self.sleep(sid, Duration::from_secs_f64(n));
+                return self.sleep(b2, sid, Duration::from_secs_f64(n));
             }
             "hold" => {
                 // a handshake with the scenario, not a time: the turn goes on once the file is there
-                while !std::path::Path::new(rest).exists() {
-                    if self.sleep(sid, Duration::from_millis(50)) {
+                while !eitri::fs::present(b2, std::path::Path::new(rest)) {
+                    if self.sleep(b2, sid, Duration::from_millis(50)) {
                         return true;
                     }
                 }
@@ -1297,8 +1463,8 @@ impl Agent {
             // there, so the scenario places the late answer after what it does meanwhile
             "linger" => {
                 let mut cancelled = false;
-                while !std::path::Path::new(rest).exists() {
-                    cancelled |= self.sleep(sid, Duration::from_millis(50));
+                while !eitri::fs::present(b2, std::path::Path::new(rest)) {
+                    cancelled |= self.sleep(b2, sid, Duration::from_millis(50));
                 }
                 return cancelled;
             }
@@ -1314,9 +1480,18 @@ impl Agent {
                 ));
                 std::process::exit(3);
             }
+            _ if head.starts_with("callbg:") => {
+                let tool = head[7..].to_owned();
+                let args = if rest.is_empty() { "{}" } else { rest }.to_owned();
+                let spec = self.sessions[sid].mcp.first().cloned();
+                crate::go(move |b| {
+                    mcp_call(b, spec.as_ref(), &tool, &args);
+                });
+                self.say(sid, turn, "call: started, not waited for");
+            }
             _ if head.starts_with("call:") => {
                 let tool = &head[5..];
-                let r = self.mcp(sid, tool, if rest.is_empty() { "{}" } else { rest });
+                let r = self.mcp(b2, sid, tool, if rest.is_empty() { "{}" } else { rest });
                 // a call that records a conclusion is also a tool call of the turn, as the agents show it: the hub
                 // finds the step the conclusion was recorded in from it
                 if matches!(tool, "record_decision" | "note_add") {
@@ -1367,7 +1542,7 @@ impl Agent {
             Kind::Claude => claude::tool_shape(what, arg),
             Kind::Codex => codex::tool_shape(what, arg),
             Kind::Gemini => gemini::tool_shape(what, arg),
-            Kind::Kimi | Kind::Dsh => None,
+            Kind::Kimi | Kind::Dsh | Kind::Agy => None,
         };
         let Some(Value::Object(mut fields)) = shape else {
             self.say(sid, turn, &format!("no provider tool {what}\n"));
@@ -1394,14 +1569,15 @@ impl Agent {
 
     /// The personality's `tool_call` fields for an edit of PATH (Kimi Code's and DeepSeek Harness's: their write
     /// tool's, as `provider:write` reports it).
-    fn edit_fields(&self, path: &str) -> Value {
+    fn edit_fields(&self, b: &saman::Blocking, path: &str) -> Value {
         let own = |t: Option<(&'static str, Value, bool)>| t.map(|(_, f, _)| f).unwrap_or_default();
         match self.kind {
             Kind::Claude => claude::edit_shape(path),
             Kind::Codex => codex::edit_shape(path),
             Kind::Gemini => gemini::edit_shape(path),
-            Kind::Kimi => own(kimi::tool("write", path)),
-            Kind::Dsh => own(dsh::tool(&self.argv, "write", path)),
+            Kind::Kimi => own(kimi::tool(b, "write", path)),
+            Kind::Dsh => own(dsh::tool(b, &self.argv, "write", path)),
+            Kind::Agy => agy::edit_shape(path),
         }
     }
 
@@ -1409,6 +1585,7 @@ impl Agent {
     /// [`Agent::permission_for`] sends it (a fork's veto included).
     fn permission_with(
         &mut self,
+        b: &saman::Blocking,
         sid: &str,
         turn: u64,
         kind: &str,
@@ -1419,27 +1596,27 @@ impl Agent {
         for (k, v) in extra.as_object().cloned().unwrap_or_default() {
             call[k] = v;
         }
-        self.permission_for(sid, turn, call, Fold::No)
+        self.permission_for(b, sid, turn, call, Fold::No)
     }
 
     /// A tool of Kimi Code or DeepSeek Harness (`provider:WHAT ARG`): it asks the client when its lock says so (and
     /// runs when allowed), else it runs; a run is logged `{"ran": NAME}` and completes its `tool_call`.  An unknown
     /// WHAT says so.
-    fn gated_tool(&mut self, sid: &str, turn: u64, what: &str, arg: &str) {
+    fn gated_tool(&mut self, b: &saman::Blocking, sid: &str, turn: u64, what: &str, arg: &str) {
         let (tool, fold) = match self.kind {
-            Kind::Kimi => (kimi::tool(what, arg), Fold::NoKind),
-            _ => (dsh::tool(&self.argv, what, arg), Fold::IdOnly),
+            Kind::Kimi => (kimi::tool(b, what, arg), Fold::NoKind),
+            _ => (dsh::tool(b, &self.argv, what, arg), Fold::IdOnly),
         };
         let Some((name, fields, asks)) = tool else {
             self.say(sid, turn, &format!("no provider tool {what}\n"));
             return;
         };
-        if self.kind == Kind::Kimi && kimi::denied(name) {
+        if self.kind == Kind::Kimi && kimi::denied(b, name) {
             self.say(sid, turn, &format!("{name}: denied by the lock\n"));
             return;
         }
         if asks {
-            let answer = self.permission_for(sid, turn, fields, fold);
+            let answer = self.permission_for(b, sid, turn, fields, fold);
             if !answer.starts_with("allow") {
                 self.say(sid, turn, &format!("{name}: {answer}\n"));
                 return;
@@ -1459,7 +1636,14 @@ impl Agent {
 
     /// N permission requests for CALL, all sent before the first answer is read (Claude issues its parallel tool calls
     /// so); each one's chosen option id, or `cancelled`.
-    fn permission_burst(&mut self, sid: &str, turn: u64, n: u64, call: &Value) -> Vec<String> {
+    fn permission_burst(
+        &mut self,
+        b: &saman::Blocking,
+        sid: &str,
+        turn: u64,
+        n: u64,
+        call: &Value,
+    ) -> Vec<String> {
         let mut pending = Vec::new();
         for _ in 0..n {
             let tid = format!("tc-{turn}-{}", self.next_out_id);
@@ -1477,7 +1661,7 @@ impl Agent {
         let mut answers = std::collections::HashMap::new();
         let deadline = Instant::now() + Duration::from_secs(30);
         while answers.len() < pending.len() && Instant::now() < deadline {
-            match self.rx.recv_timeout(Duration::from_millis(50)) {
+            match saman::recv_timeout(b, &self.rx, Duration::from_millis(50)) {
                 Ok(m)
                     if m.get("method").is_none() && pending.iter().any(|p| m["id"] == json!(p)) =>
                 {
@@ -1501,15 +1685,29 @@ impl Agent {
     }
 
     /// Ask the client; the chosen option's id, or `cancelled`.
-    fn permission(&mut self, sid: &str, turn: u64, kind: &str, title: &str) -> String {
+    fn permission(
+        &mut self,
+        b: &saman::Blocking,
+        sid: &str,
+        turn: u64,
+        kind: &str,
+        title: &str,
+    ) -> String {
         let call = json!({"title": title, "kind": kind, "status": "pending", "rawInput": {"command": title}});
-        self.permission_for(sid, turn, call, Fold::No)
+        self.permission_for(b, sid, turn, call, Fold::No)
     }
 
     /// Ask the client about the tool call CALL (a `toolCall` without its id); the chosen option's id, or `cancelled`.
     /// FOLD: with `NoKind` or `IdOnly`, a pending `tool_call` of CALL's shape goes first, and the request itself carries
     /// no `kind` (Kimi Code), or nothing but the id (DeepSeek Harness).
-    fn permission_for(&mut self, sid: &str, turn: u64, call: Value, fold: Fold) -> String {
+    fn permission_for(
+        &mut self,
+        b: &saman::Blocking,
+        sid: &str,
+        turn: u64,
+        call: Value,
+        fold: Fold,
+    ) -> String {
         let tid = format!("tc-{turn}-{}", self.next_out_id);
         self.next_out_id += 1;
         let kind = call.get("kind").cloned().unwrap_or(Value::Null);
@@ -1529,7 +1727,7 @@ impl Agent {
             }
         }
         // a fork's own listener asks the hub before its confirmation, and a refusal vetoes the step there
-        if panel::offers(&self.argv, "before-tool") && panel::vetoed(self, sid, full) {
+        if panel::offers(&self.argv, "before-tool") && panel::vetoed(b, self, sid, full) {
             self.log("vetoed", kind);
             return "reject_once".to_owned();
         }
@@ -1545,7 +1743,7 @@ impl Agent {
                 {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
                 {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}]}),
         );
-        let answer = self.response(rid).map_or("cancelled".to_string(), |r| {
+        let answer = self.response(b, rid).map_or("cancelled".to_string(), |r| {
             r["result"]["outcome"]["optionId"]
                 .as_str()
                 .map(String::from)
@@ -1556,13 +1754,13 @@ impl Agent {
     }
 
     /// Call `tool` on the first stdio server of the session's `mcpServers`; its text, or why not.
-    fn mcp(&mut self, sid: &str, tool: &str, args: &str) -> String {
-        mcp_call(self.sessions[sid].mcp.first(), tool, args)
+    fn mcp(&mut self, b: &saman::Blocking, sid: &str, tool: &str, args: &str) -> String {
+        mcp_call(b, self.sessions[sid].mcp.first(), tool, args)
     }
 }
 
 /// Call `tool` with ARGS (JSON text) on the stdio MCP server SPEC (an `mcpServers` entry); its text, or why not.
-fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
+fn mcp_call(b2: &saman::Blocking, spec: Option<&Value>, tool: &str, args: &str) -> String {
     let Some(spec) = spec else {
         return "no mcpServers".into();
     };
@@ -1580,13 +1778,13 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
             cmd.env(n, v);
         }
     }
-    let Ok(mut child) = cmd.spawn(Io::Pipe, Io::Pipe, Io::Null) else {
+    let Ok(mut child) = cmd.spawn(b2, Io::Pipe, Io::Pipe, Io::Null) else {
         return "cannot start the MCP server".into();
     };
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = channel();
-    crate::go(move || {
+    crate::go(move |_b| {
         for l in std::io::BufReader::new(stdout)
             .lines()
             .map_while(Result::ok)
@@ -1608,10 +1806,11 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
     for r in requests {
         annall::done(stdin.write_all(format!("{r}\n").as_bytes()), "a request");
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // The answer, or the end of the server (its stdout closes, the channel with it): no clock decides, so a stalled hub
+    // never turns a call into a lost one.  A tool that never answers ends with the scenario's bound.
     let mut out = "no answer".to_string();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        match rx.recv_timeout(left) {
+    loop {
+        match saman::recv(b2, &rx) {
             Ok(v) if v["id"] == 2 => {
                 out = v["result"]["content"][0]["text"]
                     .as_str()
@@ -1635,12 +1834,12 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
     out
 }
 
-fn sh(cwd: &PathBuf, cmd: &str) -> String {
+fn sh(b: &saman::Blocking, cwd: &PathBuf, cmd: &str) -> String {
     match Command::new("sh")
         .arg("-c")
         .arg(cmd)
         .current_dir(cwd)
-        .output()
+        .output(b)
     {
         Ok(o) => format!(
             "{}{}",
@@ -1653,7 +1852,7 @@ fn sh(cwd: &PathBuf, cmd: &str) -> String {
 
 /// POST a small body to URL (`http://HOST:PORT/PATH`); the status line's code, or 0.  URL `env` is the agent's own
 /// gateway, as Claude Code reaches it: `$ANTHROPIC_BASE_URL/v1/messages` with `$ANTHROPIC_AUTH_TOKEN` as its bearer.
-fn llm_call(url: &str, prompt: &str) -> u16 {
+fn llm_call(b: &saman::Blocking, url: &str, prompt: &str) -> u16 {
     let (url, auth) = if url == "env" {
         let Ok(base) = std::env::var("ANTHROPIC_BASE_URL") else {
             return 0;
@@ -1666,15 +1865,20 @@ fn llm_call(url: &str, prompt: &str) -> u16 {
     } else {
         (url.to_owned(), String::new())
     };
-    let url = url.as_str();
+    let body =
+        json!({"model": "mock", "messages": [{"role": "user", "content": prompt}]}).to_string();
+    post(b, &url, &auth, &body)
+}
+
+/// POST BODY (JSON) to URL (`http://HOST:PORT/PATH`) with the extra header lines AUTH (each ending `\r\n`); the
+/// status line's code, or 0.
+fn post(b: &saman::Blocking, url: &str, auth: &str, body: &str) -> u16 {
     let rest = url.strip_prefix("http://").unwrap_or(url);
     let (hostport, path) = match rest.split_once('/') {
         Some((h, p)) => (h, format!("/{p}")),
         None => (rest, "/".to_string()),
     };
-    let body =
-        json!({"model": "mock", "messages": [{"role": "user", "content": prompt}]}).to_string();
-    let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
+    let Ok(mut s) = eitri::socket::connect_tcp(b, hostport) else {
         return 0;
     };
     annall::done(

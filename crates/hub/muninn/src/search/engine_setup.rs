@@ -88,6 +88,7 @@ pub struct Resolved {
 /// Resolves the engine for CACHE (the hub's cache folder), INSTALLED the assets the engine's install row names (their
 /// ids). It runs each installed asset's `--list-devices`.
 pub fn resolve(
+    b: &saman::Blocking,
     cache: &Path,
     machine: &Machine,
     vis: &Visible,
@@ -111,7 +112,7 @@ pub fn resolve(
             .then(|| exe_path(asset, &dir_for(cache, asset)));
         let devices = exe
             .as_deref()
-            .map(|e| engine_pick::parse_devices(&super::engine_doctor::list_devices(e)));
+            .map(|e| engine_pick::parse_devices(&super::engine_doctor::list_devices(b, e)));
         states.push(AssetState {
             asset,
             exe,
@@ -125,7 +126,7 @@ pub fn resolve(
     let driver = machine.nvidia_driver;
     let key = engine_pick::pin_key(&listed_all, driver, hrafn_embed::models::ENGINE_TAG);
     let pin_path = cache.join("engines").join("pin.json");
-    let pin = Pin::load(&pin_path, &key);
+    let pin = Pin::load(b, &pin_path, &key);
     let listed = |a: &EngineAsset| {
         states
             .iter()

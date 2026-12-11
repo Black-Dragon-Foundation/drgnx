@@ -1,0 +1,78 @@
+//! The UI's models: the stores the documents read (docs/develop/workbench.md). Each state has one store here and one
+//! writer; a document reads it through a model's field or a cell, never a copy.
+//!
+//! | State | Store | Writer |
+//! |---|---|---|
+//! | the workbench: windows, groups, tabs, focus, selection, overlays | [`workbench`]'s models | [`crate::frame::App`]'s intents, through [`workbench::Models::write`] |
+//! | the hub link | [`hub::Link`]'s cell | `App::poll_hub`, on each message of the link |
+//! | the index of the open project | [`crate::index`]'s cell | `App::poll_hub` |
+//! | the chrome's view models (title row, status bar, breadcrumb, dock headers) | [`chrome`]'s cells: views of the rows above, never a source | [`chrome::Chrome::sync`], in the transition that changes a source |
+//! | each window's view (regions, widths, the centre's tree of groups) | [`view`]'s models: a view of the workbench, never a source | [`view::Views::sync`], in the same step as the workbench write |
+//! | the notices | `tidindi::Notices` (its `version`); [`notices`] holds only the window the chrome shows | `tidindi`; [`notices::Rows::sync`] rebuilds the window at a new version |
+
+pub mod chrome;
+pub mod hub;
+pub mod notices;
+pub mod view;
+pub mod workbench;
+
+use tafl::{Dyn, IntoDyn, Key, List, Model, Obj, Splice, Wr};
+
+/// A model field that a document does not read: a value of the workbench's own types, kept whole in its model. It is
+/// the store's data, not a copy of other data: the models hold it once. A reader by name (Luau, an agent) sees nil.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Keep<T>(pub T);
+
+impl<T> IntoDyn for Keep<T> {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::Nil
+    }
+}
+
+/// Bring LIST to the objects of WANT, in that order. HAVE is what the list holds now, each item with its id; an item of
+/// HAVE that WANT lacks is removed, a new one inserted, and one out of place moved. The items' own fields are the
+/// caller's. (A list's only writer is the model that owns it; this is how it writes.)
+pub fn order<T: Model>(w: &mut Wr, list: List<T>, have: &[(u64, Obj<T>)], want: &[(u64, Obj<T>)]) {
+    let gone: Vec<Key> = have
+        .iter()
+        .filter(|(id, _)| !want.iter().any(|x| x.0 == *id))
+        .map(|(_, o)| o.key())
+        .collect();
+    if !gone.is_empty() {
+        list.splice(w, Splice::Remove { keys: gone });
+    }
+    let mut cur: Vec<(u64, Obj<T>)> = have
+        .iter()
+        .filter(|(id, _)| want.iter().any(|x| x.0 == *id))
+        .copied()
+        .collect();
+    let mut prev: Option<Key> = None;
+    for (i, (id, o)) in want.iter().enumerate() {
+        match cur.iter().position(|(c, _)| c == id) {
+            Some(p) => {
+                if p != i {
+                    list.splice(
+                        w,
+                        Splice::Move {
+                            key: o.key(),
+                            after: prev,
+                        },
+                    );
+                    let m = cur.remove(p);
+                    cur.insert(i, m);
+                }
+            }
+            None => {
+                list.splice(
+                    w,
+                    Splice::Insert {
+                        after: prev,
+                        items: vec![o.model_ref()],
+                    },
+                );
+                cur.insert(i, (*id, *o));
+            }
+        }
+        prev = Some(o.key());
+    }
+}

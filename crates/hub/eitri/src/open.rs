@@ -34,7 +34,7 @@ pub struct Pinned {
 /// Linux and Android: `openat2(O_PATH | O_CLOEXEC [| O_DIRECTORY], RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS)`.
 /// macOS: `open(O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY | O_NOFOLLOW_ANY [| O_DIRECTORY])`. A kernel without
 /// `openat2` gives `Unsupported`: there is never a fallback that resolves by path.
-pub fn open_path(abs: &Path, kind: Kind) -> Result<Pinned, FsError> {
+pub(crate) fn open_path(abs: &Path, kind: Kind) -> Result<Pinned, FsError> {
     no_nul(abs)?;
     if !abs.is_absolute() {
         return Err(invalid("open_path needs an absolute path"));
@@ -427,9 +427,9 @@ mod tests {
             for rel in ["..", "a/../b", "b/f/..", "/etc", "/"] {
                 let r = open_beneath(fd.as_fd(), Path::new(rel), Kind::Any);
                 assert!(matches!(r, Err(FsError::Escapes)), "{rel}: {r:?}");
-                let r = crate::read_regular(fd.as_fd(), Path::new(rel), 16);
+                let r = crate::read::read_regular(fd.as_fd(), Path::new(rel), 16);
                 assert!(matches!(r, Err(FsError::Escapes)), "read {rel}: {r:?}");
-                let r = crate::write_regular(fd.as_fd(), Path::new(rel), b"x", 0o644);
+                let r = crate::write::write_regular(fd.as_fd(), Path::new(rel), b"x", 0o644);
                 assert!(matches!(r, Err(FsError::Escapes)), "write {rel}: {r:?}");
             }
             assert_eq!(seam::calls(), 1, "a refused path made a syscall");
@@ -460,15 +460,15 @@ mod tests {
                     "open_beneath",
                 );
                 unsupported(
-                    crate::read_regular(fd.as_fd(), Path::new("b/f"), 16).map(drop),
+                    crate::read::read_regular(fd.as_fd(), Path::new("b/f"), 16).map(drop),
                     "read_regular",
                 );
                 unsupported(
-                    crate::write_regular(fd.as_fd(), Path::new("b/g"), b"x", 0o644),
+                    crate::write::write_regular(fd.as_fd(), Path::new("b/g"), b"x", 0o644),
                     "write_regular",
                 );
                 unsupported(
-                    crate::trusted_program(&[Path::new("/usr/bin/env")]).map(drop),
+                    crate::trusted::trusted_program(&[Path::new("/usr/bin/env")]).map(drop),
                     "trusted_program",
                 );
                 assert!(
@@ -480,7 +480,7 @@ mod tests {
             // The control: without the injected errno the same calls work.
             open_path(&root.path().join("b/f"), Kind::File).unwrap();
             assert_eq!(
-                crate::read_regular(fd.as_fd(), Path::new("b/f"), 16).unwrap(),
+                crate::read::read_regular(fd.as_fd(), Path::new("b/f"), 16).unwrap(),
                 b"x"
             );
         }

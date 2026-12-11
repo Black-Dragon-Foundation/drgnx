@@ -1,4 +1,4 @@
-{"scenario": "wheel/give-sends-only-the-users-diff", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The editor tracks a.txt in a worker's worktree; the agent's change to it reaches the edit history (a batch with its origin) and is still waiting for its record when the user takes the wheel. At held the history settles it and keeps that record as the boundary; the user then types a line (unsaved: the disk never has it). The give's message (wheel:edits) is the history's diff since the boundary: the user's line, and nothing of the agent's change."}
+{"scenario": "wheel/give-sends-only-the-users-diff", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The agent writes a.txt in a worker's worktree (its take is in the trunk stream) and the user takes the wheel. At held the hub keeps the stream's list length as the boundary; the user then types a line (the editor's journal, unsaved: the disk never has it). The give's message (wheel:edits) is the stream's diff since the boundary: the user's line, and nothing of the agent's change."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b main && echo one > a.txt && echo x > b.txt && git add a.txt b.txt && git -c user.email=t@example.invalid -c user.name=t commit -qm base"], "expect_code": 0}
@@ -10,15 +10,16 @@
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
-{"do": "send", "conn": "e", "json": {"id": 2, "method": "history/register", "params": {"path": "a.txt", "worktree_root": "$ROOT/work", "buffer_id": "b1"}}}
-{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"tracked": true}}, "within_ms": 30000}
-{"do": "send", "conn": "e", "json": {"id": 3, "method": "history/batch", "params": {"buffer_id": "b1", "changes": [{"start": 0, "old_len": 3, "inserted": "AGENT-LINE", "origin": "agent:$sid#1"}], "region_hash": "669621b0e1307438ed274708000464fe9653653867573b8be49d571b8f0773a0", "version": 1}}}
-{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"ok": true}}, "within_ms": 30000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "streams/open", "params": {"root": "$ROOT/work", "branch": "main"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"trunk": "$capture:trunk"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first\nfs:write a.txt AGENT-LINE\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 12, "method": "streams/text", "params": {"stream": "$trunk", "path": "a.txt"}}, "expect": {"id": 12, "result": {"text": "AGENT-LINE\n"}}, "within_ms": 30000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/wheel/take", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-wheel", "data": {"id": "$sid", "state": "held"}}, "within_ms": 10000}
-{"do": "send", "conn": "e", "json": {"id": 4, "method": "history/batch", "params": {"buffer_id": "b1", "changes": [{"start": 11, "old_len": 0, "inserted": "USER-LINE\n"}], "region_hash": "4bcfad7d96ffa9ece7b3961c64b88faf297edc331badcc97bb19bc7c3ca06b21", "version": 2}}}
-{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"ok": true}}, "within_ms": 30000}
+{"do": "journal", "conn": "e", "id": 4, "root": "$ROOT/work", "path": "a.txt", "at": 11, "inserted": "USER-LINE\n"}
+{"do": "poll", "conn": "c", "json": {"id": 13, "method": "streams/text", "params": {"stream": "$trunk", "path": "a.txt"}}, "expect": {"id": 13, "result": {"text": "AGENT-LINE\nUSER-LINE\n"}}, "within_ms": 30000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/wheel/give", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"event": "wheel-save", "data": {"req": "$capture:req", "id": "$sid"}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 6, "method": "agents/wheel/saved", "params": {"req": "$req", "unsaved": []}}}

@@ -25,7 +25,7 @@ pub const VERSION_DEADLINE: Duration = Duration::from_secs(5);
 /// The `notice` event's id (the editor's notices replace by id).
 pub const NOTICE_ID: &str = "restart-when-idle";
 
-pub use stofn::exe::{resolve_exe, start_exe};
+pub use kvedja::idle::{resolve_exe, stable_path, start_exe, watch_path, watch_target};
 
 /// What identifies a file's content for the watch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,13 +36,21 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn of(path: &Path) -> std::io::Result<Stamp> {
-        let m = std::fs::metadata(path)?;
-        Ok(Stamp {
+    fn of(b: &saman::Blocking, path: &Path) -> std::io::Result<Stamp> {
+        Ok(Stamp::of_meta(&eitri::fs::metadata(b, path)?))
+    }
+
+    /// [`Stamp::of`] for an async caller.
+    async fn of_async(path: &Path) -> std::io::Result<Stamp> {
+        Ok(Stamp::of_meta(&eitri::fs::metadata_async(path).await?))
+    }
+
+    fn of_meta(m: &std::fs::Metadata) -> Stamp {
+        Stamp {
             dev: m.dev(),
             ino: m.ino(),
             mtime: (m.mtime(), m.mtime_nsec()),
-        })
+        }
     }
 }
 
@@ -55,21 +63,26 @@ pub struct ExeWatch {
 
 impl ExeWatch {
     /// Watch PATH, recording its stamp now.
-    pub fn new(path: &Path) -> std::io::Result<ExeWatch> {
+    pub fn new(b: &saman::Blocking, path: &Path) -> std::io::Result<ExeWatch> {
         Ok(ExeWatch {
             path: path.to_path_buf(),
-            start: Stamp::of(path)?,
+            start: Stamp::of(b, path)?,
         })
     }
 
     /// The stamp of the path now (none while it is missing).
-    pub fn stamp(&self) -> Option<Stamp> {
-        Stamp::of(&self.path).ok()
+    pub fn stamp(&self, b: &saman::Blocking) -> Option<Stamp> {
+        Stamp::of(b, &self.path).ok()
+    }
+
+    /// [`ExeWatch::stamp`] for an async caller.
+    pub async fn stamp_async(&self) -> Option<Stamp> {
+        Stamp::of_async(&self.path).await.ok()
     }
 
     /// Does the file at the path differ from the one at start?  A missing file has not changed.
-    pub fn changed(&self) -> bool {
-        self.stamp().is_some_and(|s| s != self.start)
+    pub fn changed(&self, b: &saman::Blocking) -> bool {
+        self.stamp(b).is_some_and(|s| s != self.start)
     }
 
     /// The stamp at start.
@@ -94,7 +107,7 @@ pub enum Build {
 #[allow(async_fn_in_trait)]
 pub trait Source {
     /// The stamp of the path now.
-    fn stamp(&self) -> Option<Stamp>;
+    async fn stamp(&self) -> Option<Stamp>;
     /// What the build at the path is.
     async fn build(&self) -> Build;
     /// The turns running; none when that cannot be told.
@@ -132,7 +145,7 @@ impl Watcher {
     /// Look once.  A changed file is checked with `version` first; once it is another build, the notice goes out
     /// (again whenever the count changes) and the hub restarts the first time nothing is busy.
     pub async fn tick(&mut self, src: &impl Source) -> Tick {
-        let Some(now) = src.stamp() else {
+        let Some(now) = src.stamp().await else {
             // missing: nothing to restart into, whatever was seen before
             if self.confirmed.take().is_some() {
                 tracing::warn!("the new binary is gone again: not restarting");
@@ -244,8 +257,8 @@ struct Real {
 }
 
 impl Source for Real {
-    fn stamp(&self) -> Option<Stamp> {
-        self.watch.stamp()
+    async fn stamp(&self) -> Option<Stamp> {
+        self.watch.stamp_async().await
     }
 
     async fn build(&self) -> Build {
@@ -268,13 +281,25 @@ pub async fn run(front: Arc<Front>, tick: Duration) {
         tracing::warn!("no resolved executable path: restart-when-idle is off");
         return;
     };
-    let watch = match ExeWatch::new(path) {
-        Ok(w) => w,
-        Err(e) => {
+    let exe = path.to_path_buf();
+    let data = runstav::paths::data_dir(&runstav::paths::Env::process());
+    // the target and its first stamp: files, read on a blocking thread
+    let found = crate::clock::blocking(move |b| {
+        let path = watch_target(b, &exe, &data);
+        ExeWatch::new(b, &path).map_err(|e| (path, e))
+    })
+    .await;
+    let watch = match found {
+        Ok(Ok(w)) => w,
+        Ok(Err((path, e))) => {
             tracing::warn!(
                 "cannot stat {}: {e}: restart-when-idle is off",
                 path.display()
             );
+            return;
+        }
+        Err(e) => {
+            tracing::warn!("cannot stat the executable: {e}: restart-when-idle is off");
             return;
         }
     };
@@ -305,11 +330,15 @@ mod tests {
     use std::cell::Cell;
 
     /// A program that answers `version --json` with TEXT.
-    fn version_program(dir: &Path, text: &str) -> std::path::PathBuf {
+    async fn version_program(dir: &Path, text: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("ratatoskr");
-        eitri::fs::write(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eitri::fs::write_async(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n"))
+            .await
+            .unwrap();
+        eitri::fs::set_permissions_async(&p, std::fs::Permissions::from_mode(0o755))
+            .await
+            .unwrap();
         p
     }
 
@@ -319,12 +348,11 @@ mod tests {
     fn the_same_commit_with_another_build_id_is_another_build() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let said = |text: &str| version_program(dir.path(), text);
-            let p = said(r#"{"commit":"abc","build_id":"7"}"#);
+            let p = version_program(dir.path(), r#"{"commit":"abc","build_id":"7"}"#).await;
             assert_eq!(build_at(&p, "abc", "7").await, Build::Same);
             assert!(matches!(build_at(&p, "abc", "6").await, Build::Other(_)));
             assert!(matches!(build_at(&p, "xyz", "7").await, Build::Other(_)));
-            let p = said(r#"{"commit":"abc"}"#);
+            let p = version_program(dir.path(), r#"{"commit":"abc"}"#).await;
             assert!(matches!(build_at(&p, "abc", "7").await, Build::Other(_)));
         })
     }
@@ -338,7 +366,7 @@ mod tests {
     }
 
     impl Source for Fake {
-        fn stamp(&self) -> Option<Stamp> {
+        async fn stamp(&self) -> Option<Stamp> {
             self.stamp.get()
         }
         async fn build(&self) -> Build {
@@ -447,7 +475,7 @@ mod tests {
     fn the_same_build_again_becomes_the_baseline() {
         struct Same(Cell<u32>);
         impl Source for Same {
-            fn stamp(&self) -> Option<Stamp> {
+            async fn stamp(&self) -> Option<Stamp> {
                 Some(stamp(2))
             }
             async fn build(&self) -> Build {

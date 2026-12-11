@@ -237,6 +237,8 @@ pub(crate) struct Core {
     spare: RefCell<Vec<Vec<u32>>>,
     spare_masks: RefCell<Vec<Vec<(u32, u64)>>>,
     pub(crate) lists: RefCell<Vec<ListData>>,
+    /// Rows of `lists` whose collection was freed with its slab: the next collection takes one.
+    lists_free: RefCell<Vec<u32>>,
     pub(crate) errors: RefCell<HashMap<u32, FormulaError>>,
     pending: RefCell<Vec<(u32, u64)>>,
     tx_bumped: Cell<bool>,
@@ -251,6 +253,10 @@ pub(crate) struct Core {
     pub(crate) timing: Cell<bool>,
     pub(crate) pool: Arc<saman::Executor>,
     pub(crate) jobs: RefCell<Vec<Job>>,
+    /// Landed loads by resource cell: the load's `villa::Result<T>`, boxed, until the resource's next run.
+    pub(crate) loads: RefCell<HashMap<u32, Box<dyn Any>>>,
+    /// While a reaction runs: the cell it watches (a write to it is refused) and whether one was tried.
+    pub(crate) guard: Cell<Option<(u32, bool)>>,
     pub(crate) wire_ids: RefCell<HashMap<Arc<str>, CellId>>,
     pub(crate) slabs: RefCell<Slabs>,
     pub(crate) model_slab: Cell<u32>,
@@ -274,6 +280,7 @@ impl Core {
             spare: RefCell::new(Vec::new()),
             spare_masks: RefCell::new(Vec::new()),
             lists: RefCell::new(Vec::new()),
+            lists_free: RefCell::new(Vec::new()),
             errors: RefCell::new(HashMap::new()),
             pending: RefCell::new(Vec::new()),
             tx_bumped: Cell::new(false),
@@ -286,6 +293,8 @@ impl Core {
             timing: Cell::new(false),
             pool,
             jobs: RefCell::new(Vec::new()),
+            loads: RefCell::new(HashMap::new()),
+            guard: Cell::new(None),
             wire_ids: RefCell::new(HashMap::new()),
             slabs: RefCell::new(Slabs::default()),
             model_slab: Cell::new(0),
@@ -355,6 +364,28 @@ impl Core {
         CellId {
             idx: i,
             round: g.round[u],
+        }
+    }
+
+    /// A row of the list table for a new, empty collection: a freed one, else a new one.
+    pub(crate) fn new_list_row(&self) -> u32 {
+        let mut lists = self.lists.borrow_mut();
+        if let Some(row) = self.lists_free.borrow_mut().pop() {
+            lists[row as usize] = ListData::new();
+            return row;
+        }
+        let row = u32::try_from(lists.len()).unwrap_or_else(|_| panic!("tafl: too many lists"));
+        lists.push(ListData::new());
+        row
+    }
+
+    /// The collections of the freed NODES give their rows back (their data goes now).
+    pub(crate) fn free_list_rows(&self, nodes: &[Box<dyn Node>]) {
+        let mut lists = self.lists.borrow_mut();
+        let mut free = self.lists_free.borrow_mut();
+        for row in nodes.iter().filter_map(|n| n.list_row()) {
+            lists[row as usize] = ListData::new();
+            free.push(row);
         }
     }
 
@@ -812,6 +843,9 @@ impl Core {
 
     /// Write V into cell C; an equal value is a no-op.
     pub(crate) fn set<T: Value>(&self, c: CellId, v: T) {
+        if self.refused(c) {
+            return;
+        }
         let u = self.live(c);
         let mut g = self.g.borrow_mut();
         let slot = g.node[u]
@@ -828,6 +862,9 @@ impl Core {
 
     /// Change model object C in place with F; only the fields that differ are marked.
     pub(crate) fn patch<T: crate::model::Model>(&self, c: CellId, f: impl FnOnce(&mut T)) {
+        if self.refused(c) {
+            return;
+        }
         let u = self.live(c);
         let mut g = self.g.borrow_mut();
         let slot = g.node[u]
@@ -840,6 +877,17 @@ impl Core {
         let mask = T::diff(&old, slot);
         if mask != 0 {
             self.changed(&mut g, c.idx, mask);
+        }
+    }
+
+    /// Whether a write to C is refused: a running reaction writes the cell it watches (the refusal is noted).
+    fn refused(&self, c: CellId) -> bool {
+        match self.guard.get() {
+            Some((w, _)) if w == c.idx => {
+                self.guard.set(Some((w, true)));
+                true
+            }
+            _ => false,
         }
     }
 

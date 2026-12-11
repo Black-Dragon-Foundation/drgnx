@@ -1,0 +1,240 @@
+//! Task 7: the store: the writers' registry, the log, the index, the seals, the causes.
+
+use super::common::{Author, bus, open, seg_path, take, writer};
+use skra::{DocId, JournalPos, Version};
+use spor::{Cause, Keep, Step, TakeFrom, WriterKind, WriterSpec};
+
+#[test]
+fn writer_registry_survives_restart() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().expect("a folder");
+        let b = bus();
+        let spec = WriterSpec {
+            kind: WriterKind::Agent,
+            name: "claude".into(),
+            machine: "laptop".into(),
+        };
+        let (id, other) = {
+            let mut st = open(b2, d.path(), &b);
+            let id = st.writer(spec.clone()).expect("a writer");
+            let other = writer(&mut st, "someone");
+            assert_ne!(id, other, "two specs, two ids");
+            assert_eq!(st.writer(spec.clone()).expect("again"), id, "the same spec");
+            (id, other)
+        };
+        let mut st = open(b2, d.path(), &b);
+        assert_eq!(st.writer_of(id), Some(spec.clone()), "the spec is durable");
+        assert!(st.writer_of(other).is_some());
+        assert_eq!(st.writer(spec).expect("after restart"), id);
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_same_event_taken_twice_is_one_event() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let mut au = Author::new(w);
+        let (doc, mut evs) = au.create("a.txt", "hello");
+        evs.push(au.insert(doc, 5, " world"));
+        let first = take(b, &mut st, s, &evs);
+        assert_eq!((first.added, first.duplicates), (3, 0));
+        let again = take(b, &mut st, s, &evs);
+        assert_eq!(
+            (again.added, again.duplicates),
+            (0, 3),
+            "all are duplicates"
+        );
+        assert_eq!(
+            again.version, first.version,
+            "nothing was written, so the version stays"
+        );
+        let all = st.events(b, s, None, &Version::default()).expect("events");
+        assert_eq!(all, evs, "each event once, in order");
+    })
+    .unwrap();
+}
+
+#[test]
+fn doc_index_reads_only_its_documents() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let mut au = Author::new(w);
+        let (d1, mut evs) = au.create("one.txt", "one");
+        let (d2, more) = au.create("two.txt", "two");
+        evs.extend(more);
+        let mid = au.insert(d1, 3, "!");
+        evs.push(mid.clone());
+        evs.push(au.insert(d2, 3, "?"));
+        take(b, &mut st, s, &evs);
+        let only1 = st.events(b, s, Some(d1), &Version::default()).expect("one");
+        assert!(
+            only1.iter().all(|e| spor::doc_of(&e.op) == Some(d1)),
+            "only the first document's events"
+        );
+        assert_eq!(only1.len(), 3, "its create and its two inserts");
+        let only2 = st.events(b, s, Some(d2), &Version::default()).expect("two");
+        assert_eq!(only2.len(), 3);
+        let none = st
+            .events(b, s, Some(DocId(1)), &Version::default())
+            .expect("a document with no events");
+        assert!(none.is_empty());
+        let after = st
+            .events(b, s, Some(d1), &Version(vec![mid.id]))
+            .expect("from a version");
+        assert!(after.is_empty(), "nothing of d1 is after its last event");
+        let before = st
+            .events(b, s, Some(d1), &Version(vec![evs[1].id]))
+            .expect("from the first insert");
+        assert_eq!(before, vec![mid], "the events after that version");
+    })
+    .unwrap();
+}
+
+#[test]
+fn seal_verifies_and_a_flipped_byte_fails() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let mut au = Author::new(w);
+        let (doc, mut evs) = au.create("a.txt", "some text to seal");
+        for i in 0..5 {
+            evs.push(au.insert(doc, 0, &format!("line {i}\n")));
+        }
+        take(b, &mut st, s, &evs[..3]);
+        take(b, &mut st, s, &evs[3..]);
+        st.verify(b, s).expect("two good seals verify");
+        let path = seg_path(d.path(), s);
+        let mut bytes = eitri::fs::read(b, &path).expect("the segment");
+        let at = bytes.len() / 2;
+        bytes[at] ^= 0x01;
+        eitri::fs::write(b, &path, &bytes).expect("a flipped byte");
+        let e = st.verify(b, s).expect_err("a flipped byte");
+        assert_eq!(e.kind(), villa::Kind::Invalid, "{e:?}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn seq_continues_after_compaction() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        let mut st = open(b, d.path(), &bus());
+        st.set_segment_events(4);
+        let s = st.trunk("main").expect("a trunk");
+        let w = writer(&mut st, "a");
+        let mut au = Author::new(w);
+        let (doc, mut evs) = au.create("a.txt", "x");
+        for i in 0..30 {
+            evs.push(au.insert(doc, 1 + i, "y"));
+        }
+        for chunk in evs.chunks(4) {
+            take(b, &mut st, s, chunk);
+        }
+        assert_eq!(st.next_seq(b, s, w).expect("seq"), au.seq());
+        let head = st.stream_version(b, s).expect("a version");
+        let keep = Keep {
+            versions: vec![head],
+        };
+        while let Step::More { .. } =
+            spor::compact_step(b, &mut st, s, &keep, 65_536).expect("a step")
+        {}
+        assert_eq!(
+            st.next_seq(b, s, w).expect("seq after the fold"),
+            au.seq(),
+            "the next number is still past every number the writer used"
+        );
+        st.verify(b, s).expect("the seals of what is left verify");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_take_writes_its_cause_and_journal_position_in_one_transaction() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().expect("a folder");
+        let b = bus();
+        let cause = Cause {
+            session: Some("sess-1".into()),
+            turn: Some("t3".into()),
+            step: Some("s2".into()),
+            decision: None,
+            task: Some("task-9".into()),
+        };
+        let root = std::path::PathBuf::from("/journals/proj");
+        let upto = JournalPos {
+            segment: 2,
+            offset: 4096,
+        };
+        let (s, evs, doc) = {
+            let mut st = open(b2, d.path(), &b);
+            let s = st.trunk("main").expect("a trunk");
+            let w = writer(&mut st, "a");
+            let mut au = Author::new(w);
+            let (doc, evs) = au.create("a.txt", "abc");
+            // a crash after the segment was written and before the commit: neither row is there
+            let staged = st
+                .stage(
+                    b2,
+                    s,
+                    &evs,
+                    &cause,
+                    TakeFrom::Journal {
+                        root: root.clone(),
+                        doc,
+                        upto,
+                    },
+                )
+                .expect("staged");
+            drop(staged);
+            drop(st);
+            (s, evs, doc)
+        };
+        let mut st = open(b2, d.path(), &b);
+        assert!(
+            st.events(b2, s, None, &Version::default())
+                .expect("events")
+                .is_empty(),
+            "the segment bytes past the last commit are cut"
+        );
+        assert_eq!(st.cause_of(b2, s, evs[0].id).expect("a read"), None);
+        assert_eq!(st.journal_pos(&root, doc).expect("a read"), None);
+        // the commit: both rows are there, also after a restart
+        let staged = st
+            .stage(
+                b2,
+                s,
+                &evs,
+                &cause,
+                TakeFrom::Journal {
+                    root: root.clone(),
+                    doc,
+                    upto,
+                },
+            )
+            .expect("staged");
+        let taken = st.commit(staged).expect("committed");
+        assert_eq!(taken.added, 2);
+        drop(st);
+        let mut st = open(b2, d.path(), &b);
+        assert_eq!(
+            st.cause_of(b2, s, evs[1].id).expect("a read"),
+            Some(cause),
+            "the cause covers the whole batch"
+        );
+        assert_eq!(st.journal_pos(&root, doc).expect("a read"), Some(upto));
+        assert_eq!(
+            st.events(b2, s, None, &Version::default()).expect("events"),
+            evs
+        );
+    })
+    .unwrap();
+}

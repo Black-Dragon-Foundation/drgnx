@@ -99,8 +99,8 @@ pub fn harden() -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn say(dir: &Path, what: &str) {
-    let wrote = eitri::open_append(std::path::Path::new(&dir.join(LOG)), Some(0o644))
+pub(crate) fn say(b: &saman::Blocking, dir: &Path, what: &str) {
+    let wrote = eitri::open_append(b, std::path::Path::new(&dir.join(LOG)), Some(0o644))
         .map_err(io::Error::from)
         .and_then(|mut f| writeln!(f, "sleipnir job-helper: {what}"));
     if wrote.is_err() {
@@ -110,24 +110,24 @@ pub(crate) fn say(dir: &Path, what: &str) {
 }
 
 /// Runs the helper until its stdin ends; the exit status.
-pub fn run(a: &Args) -> i32 {
-    match serve(a) {
+pub fn run(b: &saman::Blocking, a: &Args) -> i32 {
+    match serve(b, a) {
         Ok(()) => 0,
         Err(e) => {
-            say(&a.dir, &e);
+            say(b, &a.dir, &e);
             annall::eline!("sleipnir job-helper: {e}");
             2
         }
     }
 }
 
-fn serve(a: &Args) -> Result<(), String> {
+fn serve(b: &saman::Blocking, a: &Args) -> Result<(), String> {
     harden().map_err(|e| format!("not dumpable: {e}"))?;
-    let spec = JobExec::read(&a.dir).map_err(|e| format!("job.json: {e}"))?;
+    let spec = JobExec::read(b, &a.dir).map_err(|e| format!("job.json: {e}"))?;
     let h = spec.helper.unwrap_or_default();
     let store = Arc::new(keys::KeyStore::new(h.keys.clone()));
-    let hub =
-        keys::bind(&a.dir, keys::HELPER_SOCK).map_err(|e| format!("{}: {e}", keys::HELPER_SOCK))?;
+    let hub = keys::bind(b, &a.dir, keys::HELPER_SOCK)
+        .map_err(|e| format!("{}: {e}", keys::HELPER_SOCK))?;
     let keyed = !h.keys.is_empty();
     #[cfg(feature = "runner")]
     let relay = match (a.hub_allow.is_some() || keyed, &h.net) {
@@ -136,7 +136,7 @@ fn serve(a: &Args) -> Result<(), String> {
         (true, Some(n)) => {
             let allow = match &a.hub_allow {
                 Some(f) => {
-                    let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE)
+                    let text = eitri::read_string(b, std::path::Path::new(&f), eitri::SMALL_FILE)
                         .map_err(|e| format!("{}: {e}", f.display()))?;
                     net::allow_list(&text).map_err(|e| e.message().to_string())?
                 }
@@ -171,10 +171,11 @@ fn serve(a: &Args) -> Result<(), String> {
     }
     keys::serve_hub(hub, store.clone());
     if !h.root.as_os_str().is_empty() {
-        disk::watch(h.root.clone(), a.dir.clone(), h.container.clone());
+        disk::watch(b, h.root.clone(), a.dir.clone(), h.container.clone());
     }
     let pid = std::process::id();
     eitri::replace_file(
+        b,
         std::path::Path::new(&a.dir.join(PID)),
         AsRef::<[u8]>::as_ref(&pid.to_string()),
     )
@@ -192,6 +193,6 @@ fn serve(a: &Args) -> Result<(), String> {
     }
     store.clear();
     // the socket file goes with the helper; a leftover is removed with the attempt's folder
-    drop(std::fs::remove_file(a.dir.join(keys::HELPER_SOCK)));
+    drop(eitri::fs::remove_file(b, a.dir.join(keys::HELPER_SOCK)));
     Ok(())
 }

@@ -6,43 +6,46 @@ Every piece of hub state has one store, and one module that writes it (the data-
 
 | Store | Owner | Class | Database | Schema | Tables or graph kinds | Writers | Version | Restart |
 |---|---|---|---|---|---|---|---|---|
-| `graph` | `urdr` | source | `work.db` | 20 | `entity`, `entity_hist`, `entity_fts`, `entity_vec`, `entity_vec_skip`, `link`, `link_stat`, `tx`, `excise_log`, `project_alias`, `meta` | `crates/hub/urdr/src/graph/`, `crates/hub/urdr/src/open.rs`, `crates/hub/urdr/src/migrate.rs` | tx.id, one per committed write transaction | read from the file; the writer thread starts empty |
-| `outbox` | `urdr` | live | `runtime.db and history.db` |  | `outbox` | `crates/hub/urdr/src/outbox.rs` | the row id | unsent rows are sent again, in order |
-| `versions` | `urdr` | source | `runtime.db and history.db` |  | `version` | `crates/hub/urdr/src/version.rs` | the counter itself: one more for each commit of the store it names | read from the file |
-| `commands` | `urdr` | source | `runtime.db and history.db` |  | `req` | `crates/hub/urdr/src/req.rs` | the (store, actor, req) key | read from the file; a duplicate command finds its first outcome |
-| `cards` | `norn` | source | `work.db` | 20 | `card` | `crates/hub/norn/src/lifecycle/card.rs` | tx.id of the graph write that made the card | read from the file |
-| `messages` | `norn` | source | `work.db` | 20 | `message` | `crates/hub/norn/src/write/messages.rs` | the row id | read from the file |
-| `events` | `norn` | source | `work.db` | 20 | `event` | `crates/hub/norn/src/write/event.rs` | the row id (the events feed's cursor) | read from the file; a feed resumes from its cursor |
-| `parsed-files` | `norn` | derived | `work.db` | 20 | `parsed_file` | `crates/hub/norn/src/parsed.rs` | the file's content hash | rebuilt from the files when the hash differs |
-| `held-copies` | `norn` | source | `work.db` | 20 | `held_copy` | `crates/hub/norn/src/privacy.rs` | the row id | read from the file |
-| `steps` | `norn` | source | `work.db` | 20 | `step`, `step_detail`, `worktree_base` | `crates/hub/norn/src/write/steps.rs`, `crates/hub/norn/src/write/work.rs` | the step's key | read from the file; an open step of a lost session is closed |
-| `work-jobs` | `norn` | source | `work.db` | 20 | `job` | `crates/hub/norn/src/write/jobs.rs` | the row id | read from the file |
-| `agents` | `norn` | source | `work.db` | 20 | `agent` | `crates/hub/norn/src/write/agents.rs` | the row id | read from the file |
-| `spend` | `norn` | source | `work.db` | 20 | `spend` | `crates/hub/norn/src/write/spend.rs` | the row id | read from the file |
-| `review-marks` | `norn` | source | `work.db` | 20 | `review_mark` | `crates/hub/norn/src/write/review.rs` | the row id | read from the file |
-| `forecast-samples` | `norn` | derived | `work.db` | 20 | `forecast_made`, `forecast_sample` | `crates/hub/norn/src/forecast/sample.rs` | the runs' version (the last spend row) | rebuilt from the runs and the spend |
-| `work-kv` | `norn` | source | `work.db` | 20 | `kv` | `crates/hub/norn/src/write/meta.rs` | the row's own stamp | read from the file (each key family is to become its owner's table) |
-| `mirror` | `stjorn` | derived | `work.db` | 20 | `mirror`, `mirror_claim`, `mirror_edit` | `crates/hub/stjorn/src/records/mirror.rs` | the record's version | rebuilt from the records; a hand edit comes back as a command |
+| `graph` | `urdr` | source | `work.db` | 21 | `entity`, `entity_hist`, `entity_fts`, `entity_vec`, `entity_vec_skip`, `link`, `link_stat`, `tx`, `excise_log`, `project_alias`, `meta` | `crates/hub/urdr/src/graph/`, `crates/hub/urdr/src/open.rs`, `crates/hub/urdr/src/migrate.rs`, `crates/hub/urdr/src/schema.rs`, `crates/hub/urdr/src/schema/` | tx.id, one per committed write transaction | read from the file; the writer thread starts empty |
+| `outbox` | `urdr` | live | `runtime.db, jobs.db and history.db` |  | `outbox` | `crates/hub/urdr/src/outbox.rs` | the row id | unsent rows are sent again, in order |
+| `versions` | `urdr` | source | `runtime.db, jobs.db and history.db` |  | `version` | `crates/hub/urdr/src/version.rs` | the counter itself: one more for each commit of the store it names | read from the file |
+| `commands` | `urdr` | source | `runtime.db, jobs.db and history.db` |  | `req` | `crates/hub/urdr/src/req.rs` | the (store, actor, req) key | read from the file; a duplicate command finds its first outcome |
+| `cards` | `norn` | source | `work.db` | 21 | `card` | `crates/hub/norn/src/lifecycle/card.rs` | tx.id of the graph write that made the card | read from the file |
+| `messages` | `norn` | source | `work.db` | 21 | `message` | `crates/hub/norn/src/write/messages.rs` | the row id | read from the file |
+| `events` | `norn` | source | `work.db` | 21 | `event` | `crates/hub/norn/src/write/event.rs` | the row id (the events feed's cursor) | read from the file; a feed resumes from its cursor |
+| `parsed-files` | `norn` | derived | `work.db` | 21 | `parsed_file` | `crates/hub/norn/src/parsed.rs` | the file's content hash | rebuilt from the files when the hash differs |
+| `held-copies` | `norn` | source | `work.db` | 21 | `held_copy` | `crates/hub/norn/src/privacy.rs` | the row id | read from the file |
+| `steps` | `norn` | source | `work.db` | 21 | `step`, `step_detail`, `worktree_base` | `crates/hub/norn/src/write/steps.rs`, `crates/hub/norn/src/write/work.rs` | the step's key | read from the file; an open step of a lost session is closed |
+| `work-jobs` | `norn` | source | `work.db` | 21 | `job` | `crates/hub/norn/src/write/jobs.rs` | the row id | read from the file |
+| `agents` | `norn` | source | `work.db` | 21 | `agent` | `crates/hub/norn/src/write/agents.rs` | the row id | read from the file |
+| `spend` | `norn` | source | `work.db` | 21 | `spend`, `spend_day` | `crates/hub/norn/src/write/spend.rs` | the row id | read from the file |
+| `review-marks` | `norn` | source | `work.db` | 21 | `review_mark` | `crates/hub/norn/src/write/review.rs` | the row id | read from the file |
+| `forecast-samples` | `norn` | derived | `work.db` | 21 | `forecast_made`, `forecast_sample` | `crates/hub/norn/src/forecast/sample.rs` | the runs' version (the last spend row) | rebuilt from the runs and the spend |
+| `work-kv` | `norn` | source | `work.db` | 21 | `kv` | `crates/hub/norn/src/write/meta.rs` | the row's own stamp | read from the file (each key family is to become its owner's table) |
+| `mirror` | `stjorn` | derived | `work.db` | 21 | `mirror`, `mirror_claim`, `mirror_edit` | `crates/hub/stjorn/src/records/mirror.rs` | the record's version | rebuilt from the records; a hand edit comes back as a command |
 | `task` | `norn` | source |  |  | kind `task` | `crates/hub/norn/src/lifecycle/task.rs` | the graph's tx.id | read from the graph |
 | `flake` | `norn` | source |  |  | kind `flake` | `crates/hub/norn/src/lifecycle/flake.rs` | the graph's tx.id | read from the graph |
 | `grant` | `norn` | source |  |  | kind `grant` | `crates/hub/norn/src/lifecycle/grant.rs` | the graph's tx.id | read from the graph; an expired grant stays expired |
 | `lane` | `norn` | source |  |  | kind `lane` | `crates/hub/norn/src/lifecycle/lane.rs` | the graph's tx.id | read from the graph |
 | `project` | `norn` | source |  |  | kind `project` | `crates/hub/norn/src/project.rs` | the graph's tx.id | read from the graph; a Provisional project is matched again when git answers (its place is kept) |
 | `merge` | `norn` | source |  |  | kind `merge` | `crates/hub/norn/src/lifecycle/merge.rs` | the graph's tx.id | read from the graph |
-| `runners` | `leidangr` | source | `runtime.db` | 5 | `job`, `job_event`, `job_input`, `job_units`, `job_check`, `job_tests`, `job_listing`, `job_unit_pass`, `job_artifact`, `job_presence`, `attempt`, `runner_health`, `runner_allow`, `local_feature`, `disk_fs`, `disk_items`, `disk_evictions`, `graph_event`, `rq_rows`, `rq_history` | `crates/hub/leidangr/src/runners/` | the job row's own version, bumped by transition() | queued jobs are kept; running attempts end as lost and are requeued by their rule |
-| `sessions` | `einherjar` | live | `runtime.db` | 5 | `asession`, `delegation`, `wake` | `crates/hub/einherjar/src/session/store.rs`, `crates/hub/einherjar/src/wake.rs` | the session row's epoch | a session whose process is gone ends as lost; wakes are kept and fire when due |
-| `hub-sessions` | `ratatoskr` | live | `runtime.db` | 5 | `msession` | `crates/hub/ratatoskr/src/sessions.rs` | the row id | read from the file; a session of a gone client is closed |
-| `registrations` | `ratatoskr` | live | `runtime.db` | 5 | `registration` | `crates/hub/ratatoskr/src/gateway.rs` | the row id | read from the file |
-| `hub-procs` | `ratatoskr` | live | `runtime.db` | 5 | `proc` | `crates/hub/ratatoskr/src/server.rs` | the row id | rows of processes that are gone are deleted at start |
-| `runtime-meta` | `vitni` | source | `runtime.db` | 5 | `meta` | `crates/hub/vitni/src/runtime_db.rs`, `crates/hub/ratatoskr/src/server.rs` | the schema number | read from the file |
-| `runtime-kv` | `vitni` | source | `runtime.db` | 5 | `kv` | `crates/hub/vitni/src/kv.rs` | the row's own stamp | read from the file |
-| `plugins` | `stjorn` | source | `runtime.db` | 5 | `plugin`, `plugin_kv` | `crates/hub/stjorn/src/plugins.rs`, `crates/hub/stjorn/src/plugins/io.rs` | the row id | read from the file |
-| `git-ops` | `stjorn` | live | `runtime.db` | 5 | `op` | `crates/hub/stjorn/src/runner/git.rs` | the op's id | ops not done end as failed |
-| `edit-history` | `verdandi` | source | `history/<project>/history.db` | 10 | `anchor`, `branch`, `doc`, `doc_cut`, `doc_snapshot`, `doc_update`, `op`, `op_parent`, `peer`, `pending`, `preview`, `provenance` | `crates/hub/verdandi/src/` | the op's id | read from the file; previews are dropped |
-| `past` | `fylgja` | derived | `hub/history.db` | 1 | `session`, `turn` | `crates/hub/fylgja/src/past.rs` | the transcript's mtime and size | rebuilt from the transcripts |
-| `code-index` | `hrafn` | derived | `code.db` | 14 | `file`, `tree`, `chunk`, `chunk_fts`, `symbol`, `symbol_fts`, `ref`, `path_key`, `key_state`, `dirty`, `gone`, `ngram_seg`, `ngram_blob`, `ngram_post`, `meta` | `crates/hub/hrafn/src/snapshot.rs`, `crates/hub/hrafn/src/snapshot/ngram.rs`, `crates/hub/hrafn/src/snapshot/tier1.rs` | the snapshot id | rebuilt from the files and git; dirty rows are indexed again |
+| `runners` | `leidangr` | source | `jobs.db` | 1 | `job`, `job_event`, `job_input`, `job_units`, `job_check`, `job_tests`, `job_listing`, `job_unit_pass`, `attempt`, `runner_health`, `runner_allow`, `local_feature`, `disk_fs`, `disk_items`, `disk_evictions`, `graph_event`, `rq_rows`, `rq_history` | `crates/hub/leidangr/src/runners/` | the job row's own version, bumped by transition() | queued jobs are kept; running attempts end as lost and are requeued by their rule |
+| `runner-artifacts` | `leidangr` | source | `jobs.db` | 1 | `artifact`, `artifact_copy` | `crates/hub/leidangr/src/runners/artifact/store.rs` | the copy row's state, changed by transition() in one transaction | rows are kept; a copy that waits on a job follows that job's restart story; the next hello lists the rest |
+| `sessions` | `einherjar` | live | `runtime.db` | 12 | `asession`, `delegation`, `wake` | `crates/hub/einherjar/src/session/store.rs`, `crates/hub/einherjar/src/wake.rs` | the session row's epoch | a session whose process is gone ends as lost; wakes are kept and fire when due |
+| `hub-sessions` | `ratatoskr` | live | `runtime.db` | 12 | `msession` | `crates/hub/ratatoskr/src/sessions.rs` | the row id | read from the file; a session of a gone client is closed |
+| `registrations` | `ratatoskr` | live | `runtime.db` | 12 | `registration` | `crates/hub/ratatoskr/src/gateway.rs` | the row id | read from the file |
+| `hub-procs` | `ratatoskr` | live | `runtime.db` | 12 | `proc` | `crates/hub/ratatoskr/src/proc_record.rs` | the row id | rows of processes that are gone are deleted at start |
+| `runtime-meta` | `vitni` | source | `runtime.db` | 12 | `meta` | `crates/hub/vitni/src/runtime_db.rs`, `crates/hub/ratatoskr/src/server.rs` | the schema number | read from the file |
+| `runtime-kv` | `vitni` | source | `runtime.db` | 12 | `kv` | `crates/hub/vitni/src/kv.rs` | the row's own stamp | read from the file |
+| `plugins` | `stjorn` | source | `runtime.db` | 12 | `plugin`, `plugin_kv` | `crates/hub/stjorn/src/plugins.rs`, `crates/hub/stjorn/src/plugins/io.rs` | the row id | read from the file |
+| `git-ops` | `stjorn` | live | `runtime.db` | 12 | `op` | `crates/hub/stjorn/src/runner/git.rs` | the op's id | ops not done end as failed |
+| `streams` | `spor` | source | `streams/streams.db` | 4 | `streams`, `writers`, `doc_index`, `seals`, `causes`, `journal_pos`, `stream_setting`, `stream_worktree`, `seq_floor`, `reverts`, `quarantine` | `crates/hub/spor/src/stream_state.rs`, `crates/hub/spor/src/writers.rs` | urdr::version counter `streams` | read from the file; segment bytes past the last committed offset are cut; an unacknowledged push ends lost |
+| `past` | `fylgja` | derived | `hub/history.db` | 2 | `session`, `turn` | `crates/hub/fylgja/src/past.rs` | the transcript's mtime and size | rebuilt from the transcripts |
+| `code-index` | `hrafn` | derived | `code.db` | 15 | `file`, `tree`, `chunk`, `chunk_fts`, `symbol`, `symbol_fts`, `ref`, `path_key`, `key_state`, `dirty`, `gone`, `ngram_seg`, `ngram_blob`, `ngram_post`, `meta` | `crates/hub/hrafn/src/snapshot.rs`, `crates/hub/hrafn/src/snapshot/ngram.rs`, `crates/hub/hrafn/src/snapshot/tier1.rs` | the snapshot id | rebuilt from the files and git; dirty rows are indexed again |
 | `vector-cache` | `hrafn` | derived | `vectors/<fingerprint>.db` | 1 | `chunk_vec`, `path_vec`, `held`, `holder`, `meta` | `crates/hub/hrafn/src/cache.rs` | the model's fingerprint and the chunk's content hash | read from the file; size eviction is allowed |
 | `vector-pack` | `hrafn` | derived | `vector pack` |  | `vec`, `history`, `meta` | `crates/hub/hrafn/src/vector_pack.rs` | the model's fingerprint | read from the file |
 | `commit-history` | `muninn` | derived | `history/<id>.db` | 3 | `commits`, `files`, `fts`, `hunks`, `syms`, `tip` | `crates/hub/muninn/src/search/history/store.rs` | the branch tip's commit | rebuilt from git when the tip moved |
+| `search-kept` | `muninn` | source | `search.db` | 1 | `kept` | `crates/hub/muninn/src/search/kept.rs` | the row's own body | read from the file; an install row of an earlier run that was cut off ends as failed at start |
+| `decisions` | `vitni` | source | `decisions.db` | 1 | `decision` | `crates/hub/vitni/src/decisions_db.rs` | the row's own body | read from the file |
 
 Raw graph writes (`entity::create`, `link::add`, `EntityNew`) are made only from: `crates/hub/urdr/`, `crates/hub/norn/`.

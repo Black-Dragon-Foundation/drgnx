@@ -86,7 +86,7 @@ fn err(msg: impl Into<String>) -> Value {
     crate::control::err(msg)
 }
 
-pub fn command(state: &mut State, cmd: &str, req: &Value) -> Value {
+pub fn command(b: &saman::Blocking, state: &mut State, cmd: &str, req: &Value) -> Value {
     match cmd {
         "connections" => {
             let live = saman::lock(&state.clients).len();
@@ -101,11 +101,11 @@ pub fn command(state: &mut State, cmd: &str, req: &Value) -> Value {
                 Err(e) => err(e.to_string()),
             }
         }
-        _ => restart(state, req),
+        _ => restart(b, state, req),
     }
 }
 
-fn restart(state: &mut State, req: &Value) -> Value {
+fn restart(b: &saman::Blocking, state: &mut State, req: &Value) -> Value {
     let mode = req
         .get("mode")
         .and_then(Value::as_str)
@@ -119,7 +119,7 @@ fn restart(state: &mut State, req: &Value) -> Value {
             if name.contains('/') {
                 return err("profile is a name, not a path");
             }
-            match Profile::load(&state.restart.profile_dir.join(format!("{name}.json"))) {
+            match Profile::load(b, &state.restart.profile_dir.join(format!("{name}.json"))) {
                 Ok(p) => p,
                 Err(e) => return err(format!("{e:?}")),
             }

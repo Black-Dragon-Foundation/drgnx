@@ -1,0 +1,257 @@
+# Streams: the event record (`skra`)
+
+`skra` is the record of every edit: the event format, the framing, the append-only segment log, the editor's
+per-document journal, checkpoints and the open path. It depends on no SQLite and no hub crate, so the UI side may use
+it. (The streams service itself, `spor`, builds on it; its merge engine is the last section.)
+
+## Format
+
+Format 1. A record is a payload in a frame.
+
+**Frame:** `len: u32 LE | crc32(payload): u32 LE | payload | len: u32 LE`. The trailing length lets a reader walk a
+log backwards. A frame that is cut short, whose two lengths differ or whose CRC fails ends the log: it is a torn tail.
+
+**Payload:** a varint format version (`FORMAT_VERSION = 1`), a kind byte (`1` event, `2` snapshot, `3` seal, `4` saved, `5` applied event, `6` saving, `7` end), a flags
+byte (bit 0: redacted), then the fields. Integers are LEB128 varints; strings and paths are a varint byte length and
+the bytes. A payload of another version is `Kind::Invalid`: there is never a second reader.
+
+**Event:** `id` (a 16-byte writer and a varint seq), the task (none, or the id), `time_ms`, the parents (a tag: same
+writer as the event, or another writer and its 16 bytes; then the seq), and the op:
+
+| Tag | Op | Fields |
+|---|---|---|
+| 1 | `Insert` | doc, char pos, text |
+| 2 | `Delete` | doc, char pos, char len, the deleted text (for undo) |
+| 3 | `Rename` | from, to |
+| 4 | `Create` | doc, path, bytes flag |
+| 5 | `Remove` | doc |
+| 6 | `Redact` | target event |
+| 7 | `Conflict` | doc, base version, the two sides' events, the line range |
+| 8 | `Resolve` | the conflict, the events kept |
+
+An event with no task goes to the trunk. A conflict is data in the log, kept until a `Resolve`.
+
+**Snapshot:** the version and the documents' text at it (checkpoints). **Seal:** the hub's Ed25519 signature over a run
+of events.
+
+**Redaction:** text fields carry their char count first. `redact_payload` zeroes the text bytes in place and sets the
+flag, so the frame keeps its length and the CRC is the only thing to rewrite; a redacted text decodes as that many
+U+FFFD chars.
+
+`decode` never panics: bytes that are no record are `Kind::Invalid`.
+
+## The segment log and the journal
+
+A `Segment` is one file of framed records, opened by `eitri::open_append` (a link at its path is refused). `append`
+returns the record's offset at once. The frame goes to the process's one syncer thread (`skra-syncer`), which writes
+and `fdatasync`s when `BATCH` (256) records are waiting or `BATCH_WAIT` (4 ms) after the first. It blocks on its queue
+when idle: no idle wakeups. A crash loses at most the last batch. `Segment::open` cuts a torn tail. `sync` waits until
+everything queued is on disk (shutdown, a save, tests; the editing path never calls it).
+
+The `Journal` is the editor's per-document journal: `<root>/<doc as 16 hex digits>/NNNN.seg`. **The editor is its one
+writer**: it appends, rotates (at 8 MiB) and removes. The hub only reads it (`Journal::read_from`) and keeps the
+position it took in its own store. The journal's records are `Event`, `Applied` (a remote event the buffer took),
+`Saving` and `Saved` (the save intent with the file's SHA-256, and the save point; both hold each writer's next event
+number) and `End`. `End` is the last record of a segment: a rotation queues it before the next segment is made, and
+`Journal::open` ends the segment a crash left open. `read_from` moves past a segment only at its `End`; a segment with no
+`End` is the live tail. `retire(taken)` works from the journal's newest `Saved` record: it keeps the segment that holds the
+save point's event and every later one, removes only segments before both the hub's position and that save point, and never
+the segment being written. With no save point it removes nothing. A reader that holds the file open and reads nothing never
+slows the writer. The hub's position comes from `StreamPort::taken(doc)`, asked on a save job's worker.
+
+**Compaction and redaction** write their new segment files under a temporary name (`events.NNNN.seg.new`), commit the
+store transaction (new seals, index, floors), and only then rename and remove files. `Log::load` finishes a crash anywhere
+in between: it keeps the new files if the committed seals check over their events, and removes them if not. A redaction
+processes the target's own stream last, so a repeat of the call finishes what a crash left, and it refuses a text shorter
+than 8 chars.
+
+`streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
+document is taken, **the user's writer** (`user` on machine `editor`, registered in the hub, 32 hex digits) and, for each
+path asked, **its document**: the trunk's own document when a tool made the file (with the ids of its text events now, the
+parents of the editor's next text event), else the editor's id `skra::doc_id_of(path)` (FNV-1a of the path bytes; `skjal` and
+the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
+editor does through this answer.
+
+The answer also gives `next_seq`: the user's writer's next event number in the trunk (0 when no branch is open). The
+editor's one counter for that writer, shared by all its documents (`skjal::SeqSpace`), starts at or above it, so a second
+document or a restart never draws a number the stream already has (the hub drops an event whose `(writer, seq)` it holds).
+
+**Intake skips what it cannot take, and says so.** A record that is whole but does not decode (`Journal::read_checked`)
+is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
+later from another writer) while the other events are taken; the position stays before it, so the next pass reads it
+again, and past the wait's bound (events for each document, and a time limit on `stund`'s wall clock; `Service::set_hold`)
+it is skipped as `BadWhy::MissingParent`. A skipped record is a row of the `quarantine` table (`streams.db` step 4:
+journal folder, document, segment, offset, reason, time), written by the take that moves the position past it; the same
+commit puts one notice for the document in the outbox (`quarantine:<folder>:<doc>`) and names the document in its change
+on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quarantined` is called once for each new row. A
+position that is past the end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and
+the store drops the events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
+
+**One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
+journal gets `Conflict`.
+
+## Checkpoints and the open path
+
+Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,
+for a huge document that was saved, the saved file itself (`File`, with its modification time and length). The index
+of checkpoints belongs to the stream store; the open path asks it through `IndexSource`. `open_document` reads the
+checkpoint and replays at most 127 events after it. A `File` checkpoint whose file changed since the save opens as
+`Kind::Conflict`: the git bridge ingests the change.
+
+## The merge engine (`spor::egwalker`)
+
+Two writers can edit one text at the same time, from different versions of it. The engine moves the ops of one version
+to the positions they have in another. It is our own implementation of the Eg-walker (Gentle and Kleppmann, "Collaborative
+Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
+
+- **The graph** (`Graph`) holds, for each event, its id, its parents, and the op as a position and a length. It holds no
+  text: the text of an insert, and the text a delete removed, are in the `skra` log. A version is a `Frontier` (the last
+  local version, `Lv`, of each event of its frontier). An event of n chars covers n consecutive `Lv`s; a delete of n chars
+  deletes n times at its position.
+- **`transform(from, to, from_len)`** returns the ops of `to` that `from` lacks, at the positions they have in the text of
+  `from`, which has `from_len` chars (the caller has the text). A history with no concurrency is returned as it is, with
+  no state, and its positions are checked against a running length. Otherwise the merge starts at the most recent
+  version that splits the events of both versions (not the common ancestor: that one is not always such a version), with
+  the text there as one run. It applies the events both versions share, then those of `from` only, and gives no output;
+  then it applies those of `to` only, and returns each op. To apply an event the merge moves its prepare version to the
+  event's parents: it retreats the events the version has and the parents lack (newest first), and advances the other way
+  (oldest first), over all ancestors. The events of one phase are applied down one branch at a time (among the events that
+  are ready, the child of the one applied last goes first), so a history of two long branches leaves each branch once.
+- **Placement.** Chars typed at one place at the same time are ordered by the paper's YjsMod rule: two concurrent words at
+  one place never interleave. The tie-break is the 16-byte writer key, then the event's seq; never a local version or an
+  interned index, which differ on each replica.
+- **The state** is a sum tree of runs of chars, with a prepare flag and an effect flag on each, and an index from a char's
+  id to its run through dense order keys. It is a local value of one call: nothing is kept between merges except the
+  graph, so nothing can be stale.
+- **`locate(ids, at)`** says where chars are at a version: `At(pos)`, `Deleted(pos)` (where the char would stand) or
+  `Absent`. Undo reads the log for the text and this for the positions.
+- **Limits.** More than 2^32 - 2 char ops in one graph, a char deleted by 65,536 events at once, and a position beyond the
+  text, are `villa` errors, not wraps or panics. The start text of a merge is a placeholder of 2^32 chars; the merge notes
+  the largest char of it that an op names, and the real length (`from_len` less what the events of `from` changed) must
+  be above it, so two replicas with different checkpoints refuse the same bad event. A `from_len` that leaves a real
+  length of 2^32 chars or more, or that does not fit a merge from the start of time, is an error.
+
+## A stream's life (`spor::Store`)
+
+`spor::Store` is the one owner of the streams. A stream is a trunk or a fork of a task; its events are in segment files
+(`events.NNNN.seg`), and `streams.db` holds the rest: the state, the seals, the causes, the sequence floors and the index
+of documents. `stream_state::transition` is the one writer of that state: one SQL transaction bumps the version, writes the
+effects (the outbox) and keeps the request key. The change goes on the bus after the commit.
+
+- **Fork.** A fork copies nothing: its list is its parent's events that are in the past of the fork's base, then its own.
+- **Take.** `stage` checks and seals a batch (Ed25519 over the SHA-256 of its encoded events); `commit` writes it. A batch
+  never crosses a segment. The commit is the segment number and length in the stream's row; a restart cuts the files to it.
+- **Reads.** One engine per stream and document follows the list and answers `text`, `paths` and `transform_pos`; it takes
+  the events it lacks before it answers.
+- **Merge.** `merge` joins a stream into another by its engine. A conflict is a line cluster of the base, ours and theirs
+  (over `similar`); it is an `Op::Conflict` event of the hub writer until `resolve` keeps one side. Above
+  `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so.
+- **Undo.** `undo_cause` and `undo_writer` write the inverse of a cause's or a writer's events: an insert is deleted, a
+  delete is inserted again from the event's `text`, from the end of the text to its start.
+- **Takes, hunks and reverts.** `takes` lists each batch with its first place in the list and its cause (`session`,
+  `turn`, `step`, `decision`, `task`); `version_at(len)` is the version after the first `len` events, so `fork_at` makes a
+  fork at any place and `char_authors` names the event of each char of a file. `undo_group` takes back the events it is
+  given as new events of the writer it is given, with the caller's cause (marked `step: "undo"`, with the events it took
+  back in `decision`); a take of those inverse events is the redo, and the later undo of the original events works
+  again. `undo_preview` is the same dry: the text of each file now and after, and `overlap` when another writer's later
+  change met the chars. `take_hunks(take)` gives the lines a take wrote or the text it deleted, whether they are in the
+  file, and the takes that took them back.
+- **A revert's state.** One row of `reverts` (schema step 3) for each "revert to a step": its card (`plan`), its state
+  (`Planned`, `Running { step }`, `Done`, `Failed { reason }`) and the jobs whose returned patches it held (`held`, kept on
+  the row, never applied). `revert_next` is the pure table of what each `RevertEvent` does; `Store::revert_event` is its
+  one caller, through `StreamEvent::Revert` in `transition`. A restart finds the running reverts with
+  `reverts_running` and goes on from `step`.
+- **Compaction.** `compact_step` folds whole segments from the start of the log into a snapshot, at most a limit of events
+  a step. It keeps every version to keep and the base of every fork, never folds an open conflict, and never splits what an
+  event after the fold sees of a document.
+- **Redaction.** `redact` zeroes the text of one event in every event record that holds it (the later deletes' copies, the
+  forks' logs) and replaces it in every snapshot; the touched batches are sealed again. The secret is read from a record
+  that is still in a log.
+
+A crash between the file fold and the database commit leaves seals that do not match; `verify` fails, no event is lost.
+`streams.retention-days` (90) is the age of a merged or closed stream's log before its compaction.
+
+## Views of a stream (`ratatoskr::streams::views`)
+
+The history's methods read the streams; the old per-file history is not read by them. A **record** is a take, named by the list
+index of its first event, and its cause is the take's cause. The stream a request reads is the trunk of the branch the checkout
+follows (the branch the editor opened, else the one `.git/HEAD` names), or, when a record or a session names one, the open fork
+of a task that holds it. The text the editor holds of a file is the stream's text of it.
+
+- `history/blame`: one span for each run of one take in the document's chars (`char_authors` and `takes_of`); text no take
+  wrote (the base) is left out. An author is `{kind: user}`, `{kind: agent, session}` or `{kind: external, source}`, from the
+  writer's registry row; a session's writer is named by its session id.
+- `history/hunks`: what a stream changed since its first `since` events, as `git diff --unified=0` numbers the hunks. `branch`
+  is a trunk's git branch or `stream:<id>`.
+- `history/op/hunks`, `history/provenance`: `take_hunks` of a record (or of every record of a session), each with its cause and
+  the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
+- `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
+  the stream. Refused as stale when the disk is not what the stream holds; a conflict when a later writer's change met the
+  chars. A file an editor holds open (its journal folder has the document) is reverted in the stream only, never on disk: the
+  answer is `in-buffer`, and the editor takes the new take from its journal.
+- `history/revert/preview`, `history/revert/apply`, `history/redo`: one **revert row** (`reverts` of `streams.db`) is the
+  revert's one state: planned (the card), running (what the user chose is kept on it; each step is noted), done. The row's
+  one writer is `Store::revert_event`. Keep mine is `undo_preview` over the live hunks of the session's takes after the
+  step, as the hub's user writer. The revert's takes carry the cause `{session, turn: "revert:<row id>"}` (an undo take
+  keeps the turn; its step is `undo`), so a restart
+  that finds the row running writes the same takes once; the first take's list index is the revert's record (`op`). A
+  runner's patch that returns while the row runs is held on the row (`Hold`), listed in `kept_patches`, never applied. A
+  redo puts the files kept under `refs/drgnx/undone/<row id>` back as takes with the cause `redo:<row id>`.
+- `history/fork`, `history/fork/drop`, `history/compare`, `history/take` (`streams::branches`): a fork's checkout is opened on
+  its own branch, and that branch's trunk starts with the source's texts at the cut (the source's newest take of the session at
+  or before the step), written by the `disk` outside writer, so blame leaves them out. Compare is the text of each file in the
+  trunk of one branch against the other's, line by line, in characters; the author of a hunk is the writer of the other
+  branch's text. Take puts whole hunks across as one take of the user in the target trunk (cause step `take:<branch>`; its
+  first list index is the record) and the hub then writes the files; a part of a hunk is refused, and a file whose disk
+  differs from the stream is refused as stale. Dropping a fork removes its tree and keeps its stream.
+- `work/files`, `work/hunks`, `work/file-at` (`streams::work`): a session's own files are its live takes taken back
+  (`undo_preview`) against the text now, so the user's lines are context and never edits; a file at a step is the text after the
+  session's newest take at or before the step, else the base commit's file.
+- `git/blame`, `git/blame/line`, `git/stage-hunk`, `history/hunks/head`, `history/eol-fit`, `history/line-positions` take the
+  trunk's text of the file; the git side is `git_actions::views::Checkout`.
+
+## Worktrees and the disk
+
+A stream's worktree is its text as files under `<streams folder>/worktrees/<stream id>`, made on need (a build, a test, an
+index, an agent). Its state is one row of `streams.db`, `stream_worktree`, and `spor::worktree::step` is the one table of
+what moves it; nothing asks the disk what the state is.
+
+| State | Meaning | Exits |
+|---|---|---|
+| `Absent` | none was made | `Materialised` |
+| `Materialised { at, writers }` | the files are the stream's text at `at`; `writers` are attached (none: idle) | `Attach`, `Release`, `SawUnlogged`, `Drop` (`Evicted` only when idle; `StreamEnded` always), `Restart` |
+| `Unlogged { paths, since }` | the disk has edits the log has not: never evicted | `Settled` (the edits are in the log, or gone) |
+| `Dropped { why }` | removed from the disk | `Materialised` |
+
+`Restart` (the hub started) detaches every writer. An agent's direct write in its worktree is seen by the OS watch: a file
+inside the task's declared paths becomes the agent's edit; a file outside is put back from the stream, no event is written,
+and one notice and one note on the task name the agent and the path.
+
+`StreamsSource` reports each worktree (`stream-worktree`) and the log store (`stream-log`, pinned, never removed) to the
+disk register. `items` compares each worktree to the stream's text and tells the store (`SawUnlogged`, `Settled`); `live`
+reads the state row (an unlogged worktree is kept; an idle one, or one of a merged or closed stream, is not); `remove` drops
+the state first and then removes the files through `eitri`, no link followed.
+
+A stream's own settings (`stream_setting`) travel with a fork (a fork starts with its parent's rows) and are written by the
+one `transition`; `merge.coarse-above` is read from the stream's own row first. A command with a request key keeps its outcome
+with the change (`urdr::req`); the same key answers the first outcome.
+
+## What replaced the edit history
+
+The per-file Loro history (`verdandi`, `history.db`) is gone; the stream log is the edit history. A record is a take; a
+take is named by the list index of its first event.
+
+- **Who wrote it** is the writer of the event: `agent:<session>`, `outside:<tool>` (`outside:git`, `outside:disk`) or the
+  user. A session's write is a take with the step's cause (`streams::sessions`).
+- **Blame, hunks, fork, revert and redo** are `history/*` and `streams/*` methods over `Store::char_authors`, `takes`,
+  `take_hunks` and `undo_preview` (`streams::views`, `undo::{revert, branches, tree}`); their wire names did not change.
+- **The editor's buffer** is the trunk: its journal is taken into it, and `streams::work::buffer_of` gives the text, the
+  version (the length of the event list) and the lines each author wrote. `history/register`, `history/batch`,
+  `history/resync` and `history/unregister` are gone.
+- **A runner's returned patch** is one take of the stream by `outside:disk` (`streams::returned`); a git merge is one take
+  by `outside:git` (`streams::merged`).
+- **Conflict prediction** and the revert's three-way merge use `spor::coarse` (`line_conflicts`, `merge_clean`).
+- **Backups:** the graph's backup copies `work.db` only; the streams' log is its own store.
+
+The trace tests replay the concurrent traces `friendsforever` and `clownschool` of `github.com/josephg/editing-traces`
+(CC BY 4.0, attribution in `crates/hub/spor/tests/traces/SOURCE.md`).

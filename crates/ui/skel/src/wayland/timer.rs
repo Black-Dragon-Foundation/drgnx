@@ -4,10 +4,21 @@
 
 use crate::event::{Record, ShellEvent};
 use crate::wayland::conn::Shared;
-use crate::wayland::publish::now_ns;
+use saman::owner::ThreadEnd;
+use saman::tree::End;
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::thread::JoinHandle;
 use std::time::Duration;
+
+/// `CLOCK_MONOTONIC` now, in nanoseconds: the clock the host's deadlines are on.
+pub fn now_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is writable.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
 
 #[derive(Default)]
 struct State {
@@ -21,7 +32,8 @@ type Inner = (Mutex<State>, Condvar);
 #[derive(Default)]
 pub struct HostTimer {
     inner: Arc<Inner>,
-    thread: Option<JoinHandle<()>>,
+    /// The timer's thread: [`HostTimer::end`] ends it; a drop only reports and asks.
+    thread: Option<ThreadEnd>,
 }
 
 impl HostTimer {
@@ -33,8 +45,26 @@ impl HostTimer {
         cv.notify_one();
         if self.thread.is_none() && at_ns.is_some() {
             let inner = Arc::clone(&self.inner);
+            let asked = Arc::clone(&self.inner);
             let shared = Arc::downgrade(shared);
-            self.thread = saman::spawn_thread("nhshell-timer", move || run(&inner, &shared)).ok();
+            self.thread = ThreadEnd::start(
+                "nhshell-timer",
+                move || {
+                    let (m, cv) = &*asked;
+                    saman::lock(m).stop = true;
+                    cv.notify_one();
+                },
+                move |_b| run(&inner, &shared),
+            )
+            .ok();
+        }
+    }
+
+    /// The timer's thread ends and is joined (it wakes at once when asked).
+    pub fn end(&mut self) -> End {
+        match self.thread.as_mut() {
+            Some(t) => t.end(saman::tree::WITHIN),
+            None => End::Finished,
         }
     }
 }
@@ -65,17 +95,6 @@ fn run(inner: &Inner, shared: &Weak<Shared>) {
                 }
                 s = saman::lock(m);
             }
-        }
-    }
-}
-
-impl Drop for HostTimer {
-    fn drop(&mut self) {
-        let (m, cv) = &*self.inner;
-        saman::lock(m).stop = true;
-        cv.notify_one();
-        if let Some(t) = self.thread.take() {
-            let _thread_panic_seen_elsewhere = t.join();
         }
     }
 }

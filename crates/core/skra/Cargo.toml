@@ -1,0 +1,31 @@
+[package]
+name = "skra"
+description = "Skra, the event record: the stream event format, framing, the append-only segment log, the editor's per-document journal, checkpoints and the open path"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+eitri.workspace = true
+saman.workspace = true
+stund.workspace = true
+vefr = { path = "../vefr", version = "0.1.0" }
+crc32fast.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+raun.workspace = true
+annall.workspace = true
+proptest.workspace = true
+draugr.workspace = true
+vag = { path = "../../std/vag", version = "0.1.0" }
+
+[[bench]]
+name = "history_open"
+harness = false
+
+[lints]
+workspace = true

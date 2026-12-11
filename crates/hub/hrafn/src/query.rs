@@ -13,7 +13,7 @@
 //!   (`Query::path_weight`) and their directories' (`Query::dir_weight`).
 //! - **Fusion** is RRF with k = 60. A chunk of a test file or a generated file keeps [`DEMOTE`] of its score.
 //! - **Re-anchoring.** The hits' files are read as they are now (the caller's `now`, at most [`REANCHOR_FILES`] files
-//!   and [`REANCHOR_BUDGET`] in all); a chunk that is no longer at its lines is looked for by its first line, else by
+//!   and [`REANCHOR_BUDGET`] in all, in one hop on saman's `FS` class, which gives `now` its token); a chunk that is no longer at its lines is looked for by its first line, else by
 //!   its symbol, and the hit moves with it.
 
 use crate::index::{Lag, lag};
@@ -23,6 +23,7 @@ use crate::store::{CodeStore, KeyKind, StoreError, path_key};
 use crate::tree::View;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// RRF's k.
@@ -130,25 +131,70 @@ pub struct Hit {
     pub reanchored: bool,
 }
 
+/// What a part that took no part in an answer, or took part in a lesser form, is: a typed kind, never free text alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// No embedding model answered: the answer has no vectors.
+    NoModel,
+    /// An embedder that was asked did not answer (down, too slow): its vectors are missing from the answer.
+    EmbedDown,
+    /// The reranker failed or is missing: the fused order stands.
+    Rerank,
+    /// The built-in embedder lost its GPU and runs on the CPU.
+    CpuFallback,
+}
+
+impl NoticeKind {
+    /// The wire's name of the kind.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoticeKind::NoModel => "no-model",
+            NoticeKind::EmbedDown => "embed-down",
+            NoticeKind::Rerank => "rerank",
+            NoticeKind::CpuFallback => "cpu-fallback",
+        }
+    }
+}
+
+/// One thing the reader of an answer must know: its kind, and the reason in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub detail: String,
+}
+
+impl Notice {
+    pub fn new(kind: NoticeKind, detail: impl Into<String>) -> Notice {
+        Notice {
+            kind,
+            detail: detail.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Answer {
     pub hits: Vec<Hit>,
     pub lag: Lag,
     /// The model whose vectors took part; none when the answer is keyword, symbol and path results only.
     pub model: Option<String>,
-    /// What the caller should tell the reader (why there are no vectors).
-    pub notice: Option<String>,
+    /// What the reader must know: why there are no vectors, which part did not answer. Each source adds its own.
+    pub notices: Vec<Notice>,
 }
 
 impl Answer {
-    /// The line that ends a text answer: which view answered (a worktree's says how many files differ), what lags,
-    /// and which model answered.
+    /// Adds NOTICE, kept in order; the same kind with the same detail is kept once.
+    pub fn say(&mut self, notice: Notice) {
+        if !self.notices.contains(&notice) {
+            self.notices.push(notice);
+        }
+    }
+
+    /// The line that ends a text answer, about the vectors: which model answered, and what it still has to embed. What
+    /// the view lags in is the gate's to say (`Freshness`, printed by `QueryView::line`): nothing here says "current"
+    /// about rows, because this answer did not look.
     pub fn lag_line(&self) -> String {
-        let view = match self.lag.differing_files {
-            Some(n) => format!("worktree: {n} files differ from the base; "),
-            None => String::new(),
-        };
-        format!("{view}{}", self.vectors_line())
+        self.vectors_line()
     }
 
     fn vectors_line(&self) -> String {
@@ -158,19 +204,46 @@ impl Answer {
         } else {
             String::new()
         };
+        // every notice is in the line: a part that did not answer is never left out because another one did
+        let said = || -> String {
+            self.notices
+                .iter()
+                .map(|n| format!("; {}: {}", n.kind.as_str(), n.detail))
+                .collect()
+        };
         match &self.model {
-            None => format!(
-                "vectors: not used ({}); keyword and symbol results are current{stale}",
-                self.notice
-                    .as_deref()
-                    .unwrap_or("no embedding model answered")
-            ),
-            Some(m) if l.files_behind == 0 => format!("vectors: current ({m}){stale}"),
+            None => {
+                // the reasons for no vectors go in the brackets; every other notice follows with its kind
+                let explains =
+                    |k: NoticeKind| matches!(k, NoticeKind::NoModel | NoticeKind::EmbedDown);
+                let why: Vec<&str> = self
+                    .notices
+                    .iter()
+                    .filter(|n| explains(n.kind))
+                    .map(|n| n.detail.as_str())
+                    .collect();
+                let why = if why.is_empty() {
+                    "no embedding model answered".to_string()
+                } else {
+                    why.join("; ")
+                };
+                let rest: String = self
+                    .notices
+                    .iter()
+                    .filter(|n| !explains(n.kind))
+                    .map(|n| format!("; {}: {}", n.kind.as_str(), n.detail))
+                    .collect();
+                format!("vectors: not used ({why}){stale}{rest}")
+            }
+            Some(m) if l.files_behind == 0 => {
+                format!("vectors: current ({m}){stale}{}", said())
+            }
             // the chunks not yet embedded are still found by exact and keyword search, never silently missing
             Some(m) => format!(
-                "vectors: pending: {} chunks in {} files ({m}); exact, keyword and symbol results are current{stale}",
+                "vectors: pending: {} chunks in {} files ({m}); their text is still found by exact, keyword and symbol search{stale}{}",
                 l.chunks_behind.max(1),
-                l.files_behind
+                l.files_behind,
+                said()
             ),
         }
     }
@@ -741,7 +814,15 @@ fn lists(
         out.ranked.push(("name", named));
     }
     let mut on_paths = Vec::new();
-    for t in tokens.iter().filter(|t| t.chars().count() >= 3) {
+    // a word that names no code (`how`) is no file name either
+    let names_no_code = |t: &str| {
+        let p = parts(t);
+        !p.is_empty() && p.iter().all(|w| STOP.contains(&w.as_str()))
+    };
+    for t in tokens
+        .iter()
+        .filter(|t| t.chars().count() >= 3 && !names_no_code(t))
+    {
         on_paths.extend(paths(c, t, view)?);
     }
     if !on_paths.is_empty() {
@@ -850,14 +931,25 @@ fn reanchor(h: &Hit, embed_text: &str, text: &str) -> Result<Option<(u32, u32)>,
     }
 }
 
+/// How a search reads a hit's file as it is now, by path (none: it cannot be read). It runs on a blocking thread of
+/// saman's `FS` class and gets that thread's token: the re-anchored files are read in one hop.
+pub type NowText = Arc<dyn Fn(&saman::Blocking, &str) -> Option<String> + Send + Sync>;
+
+/// F as a [`NowText`] (the closure's types inferred from the bound).
+pub fn now_with(
+    f: impl Fn(&saman::Blocking, &str) -> Option<String> + Send + Sync + 'static,
+) -> NowText {
+    Arc::new(f)
+}
+
 /// The answer to Q: hits from the store's lists, the vectors of QVEC's model when given, and HITS' lines found again
-/// by NOW (the file as it is now, by path).
+/// by NOW (the file as it is now, by path; [`NowText`]).
 pub async fn search(
     store: &CodeStore,
     q: &Query,
     view: View,
     qvec: Option<(&crate::cache::VectorCache, &[f32])>,
-    now: &(dyn Fn(&str) -> Option<String> + Sync),
+    now: &NowText,
 ) -> Result<Answer, StoreError> {
     let (text, scope, k) = (q.text.clone(), q.scope, q.k.max(1) as usize);
     let weights = (q.path_weight, q.dir_weight);
@@ -981,18 +1073,37 @@ pub async fn search(
         .await?;
     // re-anchor, within the files and the time it may take
     let started = stund::Instant::now();
+    // the first hits' files, at most REANCHOR_FILES, read by NOW in one hop on saman's `FS` class
     let mut files: Vec<String> = Vec::new();
-    let mut current: HashMap<String, Option<String>> = HashMap::new();
+    for h in &hits {
+        if files.len() >= REANCHOR_FILES {
+            break;
+        }
+        if !files.contains(&h.path) {
+            files.push(h.path.clone());
+        }
+    }
+    let current: HashMap<String, Option<String>> = if files.is_empty() {
+        HashMap::new()
+    } else {
+        let now = Arc::clone(now);
+        saman::blocking::FS
+            .run("hrafn-reanchor-read", move |b| {
+                let mut out = HashMap::new();
+                for p in files {
+                    if started.elapsed() > REANCHOR_BUDGET {
+                        break;
+                    }
+                    let text = now(b, &p);
+                    out.insert(p, text);
+                }
+                out
+            })
+            .await?
+    };
     for (h, t) in hits.iter_mut().zip(&texts) {
         if started.elapsed() > REANCHOR_BUDGET {
             break;
-        }
-        if !current.contains_key(&h.path) {
-            if files.len() >= REANCHOR_FILES {
-                continue;
-            }
-            files.push(h.path.clone());
-            current.insert(h.path.clone(), now(&h.path));
         }
         if let Some(Some(file)) = current.get(&h.path)
             && let Ok(Some((a, b))) = reanchor(h, t, file)
@@ -1002,14 +1113,19 @@ pub async fn search(
     }
     let model = qvec.map(|(c, _)| c.fp_hex().to_string());
     let lag = lag(store, qvec.map(|(c, _)| c), view).await?;
-    let notice = model
-        .is_none()
-        .then(|| "no embedding model answered".to_string());
+    let notices = if model.is_none() {
+        vec![Notice::new(
+            NoticeKind::NoModel,
+            "no embedding model answered",
+        )]
+    } else {
+        Vec::new()
+    };
     Ok(Answer {
         hits,
         lag,
         model,
-        notice,
+        notices,
     })
 }
 
@@ -1067,40 +1183,93 @@ mod tests {
         }
     }
 
+    /// Pattern D. With no vectors, the words of a question that name no code (`how`) are not looked up as file names:
+    /// the file `how.rs` is no answer to "how does the stall detector work", and the file that holds the words ranks
+    /// first.
+    #[test]
+    fn question_words_are_not_file_names() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let s = CodeStore::open(b, &dir.path().join("p.db")).unwrap();
+            saman::block_on_current(async {
+                let chunk = |path: &str, body: &str| {
+                    let text = format!("{path} {body}");
+                    ChunkIn {
+                        start: 0,
+                        end: 1,
+                        line_start: 1,
+                        line_end: 1,
+                        symbol: None,
+                        key: chunk_key(&text),
+                        embed: true,
+                        embed_text: text,
+                        symbols: String::new(),
+                        doc: String::new(),
+                        body: body.into(),
+                    }
+                };
+                for (path, body) in [
+                    ("how.rs", "unrelated"),
+                    ("zeta.rs", "the stall detector reports a stall"),
+                ] {
+                    s.write_file(View::Base, row(path, path), vec![chunk(path, body)], vec![])
+                        .await
+                        .unwrap();
+                }
+                let q = Query {
+                    text: "how does the stall detector work".into(),
+                    scope: Scope::Code,
+                    k: 10,
+                    path_weight: PATH_WEIGHT,
+                    dir_weight: DIR_WEIGHT,
+                };
+                let a = search(&s, &q, View::Base, None, &now_with(|_, _| None))
+                    .await
+                    .unwrap();
+                let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
+                assert_eq!(paths, ["zeta.rs"], "{:?}", a.hits);
+            })
+        })
+        .unwrap();
+    }
+
     /// Pattern D. 40 symbols named `needle` that only a worktree has, written first so they come first in every index:
     /// the Base view's name routes still return 30 base hits each, none of them the tree's.
     #[test]
     fn base_view_filters_before_limit() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
-            let t = s.tree_open("wt", "/w", "/g", DoorKind::Cli).await.unwrap();
-            let (c, y) = needles("t.el", 40);
-            s.write_file(View::Tree(t), row("t.el", "T"), c, y)
-                .await
-                .unwrap();
-            let (c, y) = needles("b.el", 35);
-            let base: HashSet<i64> = s
-                .write_file(View::Base, row("b.el", "B"), c, y)
-                .await
-                .unwrap()
-                .into_iter()
-                .collect();
-            let found = s
-                .handle()
-                .read(|c| Ok(names(c, "needle", View::Base)?))
-                .await
-                .unwrap();
-            assert_eq!(found.len(), 90, "30 from each of the three name routes");
-            assert!(found.iter().all(|id| base.contains(id)), "{found:?}");
-            let pinned = s
-                .handle()
-                .read(|c| Ok(pinned(c, "needle", View::Base)?))
-                .await
-                .unwrap();
-            assert_eq!(pinned.len(), 35);
-            assert!(pinned.iter().all(|id| base.contains(id)));
+            let s = CodeStore::open(b, &dir.path().join("p.db")).unwrap();
+            saman::block_on_current(async {
+                let t = s.tree_open("wt", "/w", "/g", DoorKind::Cli).await.unwrap();
+                let (c, y) = needles("t.el", 40);
+                s.write_file(View::Tree(t), row("t.el", "T"), c, y)
+                    .await
+                    .unwrap();
+                let (c, y) = needles("b.el", 35);
+                let base: HashSet<i64> = s
+                    .write_file(View::Base, row("b.el", "B"), c, y)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .collect();
+                let found = s
+                    .handle()
+                    .read(|c| Ok(names(c, "needle", View::Base)?))
+                    .await
+                    .unwrap();
+                assert_eq!(found.len(), 90, "30 from each of the three name routes");
+                assert!(found.iter().all(|id| base.contains(id)), "{found:?}");
+                let pinned = s
+                    .handle()
+                    .read(|c| Ok(pinned(c, "needle", View::Base)?))
+                    .await
+                    .unwrap();
+                assert_eq!(pinned.len(), 35);
+                assert!(pinned.iter().all(|id| base.contains(id)));
+            })
         })
+        .unwrap();
     }
 
     /// Pattern D. 500 chunks only a worktree has outrank 150 of the base's on the keyword (a shorter body that says it
@@ -1108,75 +1277,78 @@ mod tests {
     /// starts with its own.
     #[test]
     fn keyword_list_filters_before_limit() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let s = CodeStore::open(&dir.path().join("p.db")).unwrap();
-            let t = s.tree_open("wt", "/w", "/g", DoorKind::Cli).await.unwrap();
-            let chunk = |path: &str, i: usize, body: &str| {
-                let text = format!("{path} {i} {body}");
-                ChunkIn {
-                    start: 0,
-                    end: 1,
-                    line_start: i as u32 + 1,
-                    line_end: i as u32 + 1,
-                    symbol: None,
-                    key: chunk_key(&text),
-                    embed: true,
-                    embed_text: text,
-                    symbols: String::new(),
-                    doc: String::new(),
-                    body: body.into(),
+            let s = CodeStore::open(b, &dir.path().join("p.db")).unwrap();
+            saman::block_on_current(async {
+                let t = s.tree_open("wt", "/w", "/g", DoorKind::Cli).await.unwrap();
+                let chunk = |path: &str, i: usize, body: &str| {
+                    let text = format!("{path} {i} {body}");
+                    ChunkIn {
+                        start: 0,
+                        end: 1,
+                        line_start: i as u32 + 1,
+                        line_end: i as u32 + 1,
+                        symbol: None,
+                        key: chunk_key(&text),
+                        embed: true,
+                        embed_text: text,
+                        symbols: String::new(),
+                        doc: String::new(),
+                        body: body.into(),
+                    }
+                };
+                let mut tree = HashSet::new();
+                for f in 0..50 {
+                    let path = format!("t{f}.el");
+                    let cs = (0..10).map(|i| chunk(&path, i, "walrus walrus")).collect();
+                    tree.extend(
+                        s.write_file(View::Tree(t), row(&path, &format!("T{f}")), cs, vec![])
+                            .await
+                            .unwrap(),
+                    );
                 }
-            };
-            let mut tree = HashSet::new();
-            for f in 0..50 {
-                let path = format!("t{f}.el");
-                let cs = (0..10).map(|i| chunk(&path, i, "walrus walrus")).collect();
-                tree.extend(
-                    s.write_file(View::Tree(t), row(&path, &format!("T{f}")), cs, vec![])
-                        .await
-                        .unwrap(),
-                );
-            }
-            let mut base = HashSet::new();
-            for f in 0..15 {
-                let path = format!("b{f}.el");
-                let cs = (0..10)
-                    .map(|i| {
-                        chunk(
-                            &path,
-                            i,
-                            &format!("walrus and the {i} other words of a longer body"),
-                        )
+                let mut base = HashSet::new();
+                for f in 0..15 {
+                    let path = format!("b{f}.el");
+                    let cs = (0..10)
+                        .map(|i| {
+                            chunk(
+                                &path,
+                                i,
+                                &format!("walrus and the {i} other words of a longer body"),
+                            )
+                        })
+                        .collect();
+                    base.extend(
+                        s.write_file(View::Base, row(&path, &format!("B{f}")), cs, vec![])
+                            .await
+                            .unwrap(),
+                    );
+                }
+                let m = fts_match(&["walrus".to_string()], false).unwrap();
+                let (b, w) = s
+                    .handle()
+                    .read(move |c| {
+                        Ok((
+                            keywords(c, &m, View::Base)?,
+                            keywords(c, &m, View::Tree(t))?,
+                        ))
                     })
-                    .collect();
-                base.extend(
-                    s.write_file(View::Base, row(&path, &format!("B{f}")), cs, vec![])
-                        .await
-                        .unwrap(),
+                    .await
+                    .unwrap();
+                assert_eq!(b.len(), LIST, "{} base hits", b.len());
+                assert!(
+                    b.iter().all(|id| base.contains(id)),
+                    "a hidden chunk in the base's list"
                 );
-            }
-            let m = fts_match(&["walrus".to_string()], false).unwrap();
-            let (b, w) = s
-                .handle()
-                .read(move |c| {
-                    Ok((
-                        keywords(c, &m, View::Base)?,
-                        keywords(c, &m, View::Tree(t))?,
-                    ))
-                })
-                .await
-                .unwrap();
-            assert_eq!(b.len(), LIST, "{} base hits", b.len());
-            assert!(
-                b.iter().all(|id| base.contains(id)),
-                "a hidden chunk in the base's list"
-            );
-            assert_eq!(w.len(), LIST);
-            assert!(
-                w.iter().all(|id| tree.contains(id)),
-                "the tree's own chunks rank first in its view"
-            );
+                assert_eq!(w.len(), LIST);
+                assert!(
+                    w.iter().all(|id| tree.contains(id)),
+                    "the tree's own chunks rank first in its view"
+                );
+            })
         })
+        .unwrap();
     }
 }

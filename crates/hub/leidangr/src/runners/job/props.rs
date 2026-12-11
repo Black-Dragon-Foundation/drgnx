@@ -9,7 +9,8 @@
 //!    without passing has ended its consumer;
 //! 4. a stopped job is never ready, held or offered again;
 //! 5. a restart reads back what was written, and a second restart changes nothing;
-//! 6. a job is never placed where one of its artifacts is not;
+//! 6. (retired: artifacts move between machines, so the job store keeps no presence; the artifact store's own property
+//!    test holds the copies' rules, `runners::artifact`);
 //! 7. an end never changes;
 //! 9. a server (the user's, [`Kind::Server`]) only runs here, stops or has ended: a stop takes it from any of its
 //!    phases, and a restart ends it unless its process lives;
@@ -20,6 +21,7 @@
 //!
 //! 12. a process and an exit are kept only for a job that ran here: [`Event::Launched`] and [`Event::Exited`] are taken
 //!     while an attempt runs here and refused otherwise, and a restart reads them back.
+//! 13. a job that ran (`How::Ran`) and did not pass has a failure in its end, whoever ended it (D1).
 //!
 //! And at the end of every sequence (8): with the clock past every bound and the jobs ahead ended, every job has
 //! ended or waits only on the user (a card, or the job it needs waits on one).
@@ -40,6 +42,8 @@ const IDS: [&str; 6] = ["xj0", "xj1", "xb0", "xu0", "xs0", "xc0"];
 enum Op {
     Submit(usize),
     Place(usize, u8),
+    /// Its start (launch here, offer there) is out.
+    Started(usize),
     Accept(usize),
     Verdict(usize, bool),
     Lost(usize, bool),
@@ -63,6 +67,7 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         i.clone().prop_map(Op::Submit),
         (i.clone(), 0u8..3).prop_map(|(i, s)| Op::Place(i, s)),
+        i.clone().prop_map(Op::Started),
         i.clone().prop_map(Op::Accept),
         (i.clone(), any::<bool>()).prop_map(|(i, p)| Op::Verdict(i, p)),
         (i.clone(), any::<bool>()).prop_map(|(i, g)| Op::Lost(i, g)),
@@ -100,7 +105,7 @@ fn why(w: u8) -> Why {
                 },
                 Class::Transient,
             ),
-            refusal("r1", WaitReason::Pinned, Class::Never),
+            refusal("r1", WaitReason::Pinned("r1".into()), Class::Never),
         ]),
         0 => Why::Machines(vec![
             refusal(
@@ -108,7 +113,7 @@ fn why(w: u8) -> Why {
                 WaitReason::Benched,
                 Class::NeedsUser("ratatoskr runner unbench r1".into()),
             ),
-            refusal("local", WaitReason::Pinned, Class::Never),
+            refusal("local", WaitReason::Pinned("local".into()), Class::Never),
         ]),
         1 => Why::Machines(vec![
             refusal(
@@ -116,7 +121,7 @@ fn why(w: u8) -> Why {
                 WaitReason::DesktopUnreachable { since: 0 },
                 Class::Transient,
             ),
-            refusal("local", WaitReason::Pinned, Class::Never),
+            refusal("local", WaitReason::Pinned("local".into()), Class::Never),
         ]),
         _ => Why::Card(WaitReason::NotAllowed("drgnx jobs allow p image x".into())),
     }
@@ -194,7 +199,7 @@ impl Run {
         }
     }
 
-    fn step(&mut self, op: &Op) {
+    fn step(&mut self, b2: &saman::Blocking, op: &Op) {
         match op {
             Op::Submit(i) => {
                 let id = IDS[*i];
@@ -213,11 +218,7 @@ impl Run {
                 }
                 let j = match *i {
                     1 => job(id, &["xj0"]),
-                    2 => {
-                        let (b, row) = build(id, "k0");
-                        self.store.put_artifact(&row).unwrap();
-                        b
-                    }
+                    2 => build(id, "k0"),
                     3 => consumer(id, &["k0"]),
                     _ => job(id, &[]),
                 };
@@ -235,23 +236,13 @@ impl Run {
                 let Some(j) = self.store.get(id) else {
                     return;
                 };
-                let off = self
-                    .store
-                    .hosts_of(&j)
-                    .is_some_and(|hosts| !hosts.contains(site.name()));
-                let before = snapshot(&self.store);
-                let r = self
-                    .store
-                    .apply(id, placed(site, j.attempt + 1, self.now), &ctx(self.now));
-                if off {
-                    assert!(r.is_err(), "invariant 6: {id} placed off its artifacts");
-                    assert_eq!(snapshot(&self.store), before);
-                }
+                self.apply(id, placed(site, j.attempt + 1, self.now));
             }
+            Op::Started(i) => self.apply(IDS[*i], Event::Started),
             Op::Accept(i) => self.apply(IDS[*i], Event::Accepted),
             Op::Verdict(i, pass) => {
                 let v = if *pass { Verdict::Pass } else { Verdict::Red };
-                self.apply(IDS[*i], Event::Verdict(v));
+                self.apply(IDS[*i], Event::verdict(v));
             }
             Op::Lost(i, grace) => {
                 let until = grace.then_some(self.now + 600);
@@ -276,10 +267,22 @@ impl Run {
                 self.apply(id, Event::Launched(p.clone()));
                 if let Some(was) = was {
                     let now = self.store.get(id).unwrap();
+                    // a start here runs once its process is kept
+                    let started = match was.phase {
+                        Phase::Starting {
+                            site: Site::Local,
+                            attempt,
+                            ..
+                        } => Some(Phase::Running {
+                            site: Site::Local,
+                            attempt,
+                        }),
+                        _ => None,
+                    };
                     assert_eq!(
                         (now.proc.as_ref(), &now.phase),
                         if was.phase.here() {
-                            (Some(&p), &was.phase)
+                            (Some(&p), started.as_ref().unwrap_or(&was.phase))
                         } else {
                             (was.proc.as_ref(), &was.phase)
                         },
@@ -312,7 +315,7 @@ impl Run {
             }
             Op::Restart(lives) => {
                 let before = snapshot(&self.store);
-                let mut back = reload(self.dir.path());
+                let mut back = reload(b2, self.dir.path());
                 assert_eq!(
                     snapshot(&back),
                     before,
@@ -340,7 +343,7 @@ impl Run {
                         s.phase
                     );
                 }
-                let mut again = reload(self.dir.path());
+                let mut again = reload(b2, self.dir.path());
                 again.restart(&alive, &ctx(self.now)).unwrap();
                 assert_eq!(
                     snapshot(&again),
@@ -352,7 +355,25 @@ impl Run {
         }
     }
 
+    /// Invariant 13: an attempt that ran and did not pass says what it failed with (a sequence ends jobs with a verdict that
+    /// names none: the store fills it).
+    fn failures(&self) {
+        for j in self.store.jobs() {
+            if let Some(e) = j.phase.ended()
+                && matches!(e.how, super::phase::How::Ran(_))
+                && !matches!(e.verdict, Verdict::Pass | Verdict::Cached(_))
+            {
+                assert!(
+                    e.failure.is_some(),
+                    "invariant 13: {}'s end {e:?} has no failure",
+                    j.id
+                );
+            }
+        }
+    }
+
     fn check(&mut self) {
+        self.failures();
         for j in self.store.jobs() {
             if j.phase.here() {
                 self.ran_here.insert(j.id.clone());
@@ -383,7 +404,10 @@ impl Run {
                 assert!(
                     matches!(
                         j.phase,
-                        Phase::Running {
+                        Phase::Starting {
+                            site: Site::Local,
+                            ..
+                        } | Phase::Running {
                             site: Site::Local,
                             ..
                         } | Phase::Stopping {
@@ -475,35 +499,229 @@ proptest! {
     // [D] property (temp runtime.db per case): the store's seven invariants hold after every step
     #[test]
     fn the_stores_invariants_hold_over_any_sequence(ops in proptest::collection::vec(op(), 1..40)) {
-        let t = tempfile::tempdir().unwrap();
-        let mut run = Run {
-            store: store(t.path()),
-            dir: t,
-            now: 100,
-            ends: BTreeMap::new(),
-            stopped: BTreeSet::new(),
-            ran_here: BTreeSet::new(),
-        };
-        for op in &ops {
-            run.step(op);
-            run.check();
-        }
-        run.settle();
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut run = Run {
+                store: store(b, t.path()),
+                dir: t,
+                now: 100,
+                ends: BTreeMap::new(),
+                stopped: BTreeSet::new(),
+                ran_here: BTreeSet::new(),
+            };
+            for op in &ops {
+                run.step(b, op);
+                run.check();
+            }
+            run.settle(b);
+        })
+        .unwrap();
+    }
+
+    // [D] property (temp runtime.db per case): over the same sequences, every job that ran and did not pass has its
+    // failure, restarts included (D1)
+    #[test]
+    fn every_ended_ran_job_that_did_not_pass_has_a_failure(ops in proptest::collection::vec(op(), 1..40)) {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut run = Run {
+                store: store(b, t.path()),
+                dir: t,
+                now: 100,
+                ends: BTreeMap::new(),
+                stopped: BTreeSet::new(),
+                ran_here: BTreeSet::new(),
+            };
+            for op in &ops {
+                run.step(b, op);
+                run.failures();
+            }
+        })
+        .unwrap();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    // [D] property (temp jobs.db per case, the writer thread; test 5 of the stage 2 design): the same sequences, with the
+    // process ending at random points of the writer's protocol: before the ack of a step's batch, after it, after it and a
+    // restart, and with the writer stuck in a call at the stop (the forced end). A batch never acknowledged is not on the
+    // file, one acknowledged is, a second restart changes nothing, every path ends in `Ended` or the forced end and never
+    // in two writers, and every invariant above holds after each step.
+    #[test]
+    fn a_crash_at_any_point_of_the_writer_keeps_the_invariants(
+        ops in proptest::collection::vec(op(), 1..30),
+        at in proptest::collection::vec(any::<bool>(), 30),
+        points in proptest::collection::vec(0u8..4, 30),
+    ) {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut run = Run {
+                store: Store::open_writer(b, &t.path().join("jobs.db")).unwrap(),
+                dir: t,
+                now: 100,
+                ends: BTreeMap::new(),
+                stopped: BTreeSet::new(),
+                ran_here: BTreeSet::new(),
+            };
+            for (n, op) in ops.iter().enumerate() {
+                match op {
+                    // a restart of this sequence is a crash after the ack, and the store's restart
+                    Op::Restart(_) => run.crash(b, &Op::Clock(0), 2),
+                    _ if at[n] && points[n] == 3 => run.stuck(b, op),
+                    _ if at[n] => run.crash(b, op, points[n]),
+                    _ => {
+                        run.step(b, op);
+                        run.store.seal();
+                    }
+                }
+                run.check();
+            }
+            run.store.seal();
+            run.store.flush(b);
+            run.settle(b);
+        })
+        .unwrap();
     }
 }
 
 impl Run {
+    /// The case's file opened again by a writer-thread store: what a restarted hub reads. The old writer's connection ends
+    /// first (one writing connection at a time; a crashed writer's thread is joined).
+    fn reopen(&mut self, b: &saman::Blocking) {
+        let closed = self.store.close(b, super::CLOSE_BOUND);
+        assert!(
+            matches!(closed, super::WriterState::Ended { .. }),
+            "the old writer ends: {closed:?}"
+        );
+        self.store.reopen(b).unwrap();
+    }
+
+    /// OP, and the writer is stuck in a call when the stop comes (a test's hold): the close gives `Stuck` at its bound,
+    /// no second writer opens beside it (neither the store's reopen nor another store), and the forced end ends the
+    /// process, which ends the writer with no commit of what it held. The restart then reads the file as the last ack
+    /// left it.
+    fn stuck(&mut self, b: &saman::Blocking, op: &Op) {
+        self.acked(b);
+        let before = snapshot(&self.store);
+        let tracked = (self.stopped.clone(), self.ran_here.clone());
+        let hold = self.store.pause_writer(b);
+        self.step(b, op);
+        self.store.seal();
+        let state = self.store.close(b, std::time::Duration::ZERO);
+        assert!(
+            matches!(
+                state,
+                super::WriterState::Stuck {
+                    call: super::WriterCall::Held,
+                    ..
+                }
+            ),
+            "a held writer past the bound is stuck: {state:?}"
+        );
+        assert!(
+            self.store.reopen(b).is_err(),
+            "never two writers: the reopen"
+        );
+        assert!(
+            Store::open_writer(b, &self.dir.path().join("jobs.db")).is_err(),
+            "never two writers: another store"
+        );
+        // the forced end: the process ends, and the writer with it, with no commit of what it held
+        hold.crash();
+        assert_eq!(
+            self.store.join_writer(b),
+            super::WriterState::Ended {
+                reason: super::WriterEnd::Crashed
+            }
+        );
+        self.store.reopen(b).unwrap();
+        assert_eq!(
+            snapshot(&self.store),
+            before,
+            "a batch the stuck writer never acknowledged is not on the file"
+        );
+        (self.stopped, self.ran_here) = tracked;
+        self.due(b);
+    }
+
+    /// After a lost batch the file is as the last ack left it, but the time went on: a job's deadline can have passed
+    /// with its end lost (a `Clock` step's batch). The restarted hub's queue runs what is due at once (`run_due` at the
+    /// first `next_due`), so the store ends it before anything else is asked.
+    fn due(&mut self, b: &saman::Blocking) {
+        self.store.run_due(&ctx(self.now)).unwrap();
+        self.acked(b);
+    }
+
+    /// The store sealed and every batch acknowledged.
+    fn acked(&mut self, b: &saman::Blocking) {
+        self.store.seal();
+        self.store.flush(b);
+    }
+
+    /// OP, and the process ends at POINT of the writer's protocol: 0, before the ack of OP's batch (it never reaches the
+    /// file, and the restarted hub runs what is due); 1, after that ack; 2, after that ack and the store's restart (run
+    /// twice: the second changes nothing).
+    fn crash(&mut self, b: &saman::Blocking, op: &Op, point: u8) {
+        self.acked(b);
+        let before = snapshot(&self.store);
+        let tracked = (self.stopped.clone(), self.ran_here.clone());
+        if point == 0 {
+            let hold = self.store.pause_writer(b);
+            self.step(b, op);
+            self.store.seal();
+            hold.crash();
+        } else {
+            self.step(b, op);
+            self.acked(b);
+        }
+        let after = snapshot(&self.store);
+        self.reopen(b);
+        if point == 0 {
+            assert_eq!(
+                snapshot(&self.store),
+                before,
+                "test 5: a batch never acknowledged is not on the file"
+            );
+            // the step is lost with its batch: what it stopped or ran is not so
+            (self.stopped, self.ran_here) = tracked;
+            self.due(b);
+            return;
+        }
+        assert_eq!(
+            snapshot(&self.store),
+            after,
+            "test 5: an acknowledged batch is on the file"
+        );
+        if point == 2 {
+            let alive = |_: &str| false;
+            self.store.restart(&alive, &ctx(self.now)).unwrap();
+            self.acked(b);
+            let once = snapshot(&self.store);
+            self.reopen(b);
+            self.store.restart(&alive, &ctx(self.now)).unwrap();
+            self.acked(b);
+            assert_eq!(
+                snapshot(&self.store),
+                once,
+                "test 5: a second restart changes nothing"
+            );
+        }
+    }
+
     /// Invariant 8 (everything reaches an end, or waits only on the user): the clock past every bound, the jobs ahead
     /// end (each attempt's verdict comes), so a wait they bound meets only the machines that may never take it, and
     /// its deadline ends it; a card waits for the user, without a deadline.
-    fn settle(&mut self) {
+    fn settle(&mut self, b: &saman::Blocking) {
         for _ in 0..IDS.len() + 1 {
             for j in self.store.live_all() {
                 match &j.phase {
-                    Phase::Offered { .. }
+                    Phase::Starting { .. }
+                    | Phase::Offered { .. }
                     | Phase::Running { .. }
                     | Phase::Detached { .. }
-                    | Phase::Stopping { .. } => self.apply(&j.id, Event::Verdict(Verdict::Pass)),
+                    | Phase::Stopping { .. } => self.apply(&j.id, Event::verdict(Verdict::Pass)),
                     Phase::Ready {
                         why: Why::Card(_), ..
                     } => {}
@@ -511,7 +729,7 @@ impl Run {
                     Phase::Held(_) | Phase::Ended(_) => {}
                 }
             }
-            self.step(&Op::Clock(2 * LIMIT_S + 1));
+            self.step(b, &Op::Clock(2 * LIMIT_S + 1));
             self.check();
         }
         let live: BTreeSet<String> = self.store.live_all().into_iter().map(|j| j.id).collect();

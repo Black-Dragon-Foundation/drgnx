@@ -40,6 +40,8 @@ fn requeue(r: Requeue) -> &'static str {
         Requeue::Refused => "its runner refused it",
         Requeue::Moved => "moved by you",
         Requeue::Evicted => "evicted for a whole-machine run",
+        Requeue::Oom => "ended `oom`: it runs again with more memory or fewer jobs",
+        Requeue::NotStarted => "the hub restarted before its start here, which never ran",
     }
 }
 
@@ -88,7 +90,11 @@ pub fn phase(p: &Phase) -> String {
         Phase::Held(Held::StatePath { path, holder }) => {
             format!("waits for job {holder}, which holds {}", path.display())
         }
+        Phase::Held(Held::Inputs { machine, waits }) => {
+            format!("held on {machine} while {} is made there", waits.join(", "))
+        }
         Phase::Ready { why: w, .. } => format!("queued: {}", why(w)),
+        Phase::Starting { site, .. } => format!("starting on {}", site.name()),
         Phase::Offered { runner, .. } => format!("offered to {runner}"),
         Phase::Running { site, .. } => format!("running on {}", site.name()),
         Phase::Detached { runner, .. } => format!("running on {runner}, which can't be heard"),
@@ -111,6 +117,18 @@ pub fn phase(p: &Phase) -> String {
             ),
             How::Lost(r) => format!("infra: runner {r} lost"),
             How::HubRestarted => "infra: the hub restarted".into(),
+            How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine {
+                need_mib,
+                ceiling_mib,
+                jobs,
+            }) => format!(
+                "oom: it needs more than the machine gives: {need_mib} MiB at {jobs} jobs, the ceiling is {ceiling_mib} MiB"
+            ),
+            How::Oom(forseti::OomEnd::OomRerunsUsed { attempts }) => {
+                format!(
+                    "oom: it ended `oom` in {attempts} attempts, and the re-runs the setting allows are used"
+                )
+            }
         },
     }
 }

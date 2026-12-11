@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use skipan::{Kind, Level, Merge, OnError, Options, Provenance, Rule, Scope, Settings, Source};
@@ -23,12 +25,12 @@ fn settings() -> Settings {
     s
 }
 
-fn put(path: &std::path::Path, text: &str) {
-    eitri::replace_file(path, text.as_bytes()).expect("the file is written");
+fn put(b: &saman::Blocking, path: &std::path::Path, text: &str) {
+    eitri::replace_file(b, path, text.as_bytes()).expect("the file is written");
 }
 
-fn text(path: &std::path::Path) -> String {
-    eitri::read_string(path, 1 << 20).expect("the file is read")
+fn text(b: &saman::Blocking, path: &std::path::Path) -> String {
+    eitri::read_string(b, path, 1 << 20).expect("the file is read")
 }
 
 fn user_file(sb: &raun::Sandbox) -> PathBuf {
@@ -44,15 +46,16 @@ fn project(id: &str) -> Scope {
 
 #[test]
 fn provenance_names_file_and_line() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
-    put(
+    put(b,
         &path,
         "# the user's settings\neditor.tab-width = 4\neditor.theme = \"dark\"\neditor.wrap = true\neditor.fonts = [\"a\", \"b\"]\n",
     );
     let s = settings();
     s.attach(Level::User, &path).expect("attaches");
-    assert_eq!(s.reload().expect("reloads"), Vec::<String>::new());
+    assert_eq!(s.reload(b).expect("reloads"), Vec::<String>::new());
 
     assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 4);
     assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
@@ -87,61 +90,65 @@ fn provenance_names_file_and_line() {
         s.get::<i64>("nope").expect_err("unknown").kind(),
         villa::Kind::NotFound
     );
+}).unwrap();
 }
 
 #[test]
 fn the_levels_are_named_and_ordered() {
-    let names: Vec<&str> = Level::ALL.iter().map(|l| l.name()).collect();
-    assert_eq!(
-        names,
-        [
-            "built-in",
-            "setup",
-            "user",
-            "machine",
-            "project",
-            "project-local",
-            "override",
-            "stream",
-            "language",
-            "document",
-            "pane"
-        ]
-    );
-    assert!(Level::ALL.windows(2).all(|w| w[0] < w[1]), "ALL is sorted");
-    for l in Level::ALL {
-        assert_eq!(Level::from_name(l.name()), Some(l));
-    }
-    let files: Vec<Level> = Level::ALL.into_iter().filter(|l| l.is_file()).collect();
-    assert_eq!(
-        files,
-        [
-            Level::User,
-            Level::Machine,
-            Level::Project,
-            Level::ProjectLocal
-        ]
-    );
-    assert!(Level::Project < Level::ProjectLocal && Level::ProjectLocal < Level::Override);
+    saman::entry(|b| {
+        let names: Vec<&str> = Level::ALL.iter().map(|l| l.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "built-in",
+                "setup",
+                "user",
+                "machine",
+                "project",
+                "project-local",
+                "override",
+                "stream",
+                "language",
+                "document",
+                "pane"
+            ]
+        );
+        assert!(Level::ALL.windows(2).all(|w| w[0] < w[1]), "ALL is sorted");
+        for l in Level::ALL {
+            assert_eq!(Level::from_name(l.name()), Some(l));
+        }
+        let files: Vec<Level> = Level::ALL.into_iter().filter(|l| l.is_file()).collect();
+        assert_eq!(
+            files,
+            [
+                Level::User,
+                Level::Machine,
+                Level::Project,
+                Level::ProjectLocal
+            ]
+        );
+        assert!(Level::Project < Level::ProjectLocal && Level::ProjectLocal < Level::Override);
 
-    // the setup level stays empty and takes no file; a project level takes one file per project
-    let s = settings();
-    assert_eq!(
-        s.attach(Level::Setup, "x.toml").expect_err("empty").kind(),
-        villa::Kind::Refused
-    );
-    assert_eq!(
-        s.attach(Level::Project, "x.toml")
-            .expect_err("per project")
-            .kind(),
-        villa::Kind::Invalid
-    );
-    assert_eq!(
-        s.set("editor.theme", json!("x"), Level::Setup)
-            .expect_err("setups write it")
-            .kind(),
-        villa::Kind::Refused
-    );
+        // the setup level stays empty and takes no file; a project level takes one file per project
+        let s = settings();
+        assert_eq!(
+            s.attach(Level::Setup, "x.toml").expect_err("empty").kind(),
+            villa::Kind::Refused
+        );
+        assert_eq!(
+            s.attach(Level::Project, "x.toml")
+                .expect_err("per project")
+                .kind(),
+            villa::Kind::Invalid
+        );
+        assert_eq!(
+            s.set(b, "editor.theme", json!("x"), Level::Setup)
+                .expect_err("setups write it")
+                .kind(),
+            villa::Kind::Refused
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -190,317 +197,435 @@ fn every_provenance_form_displays() {
 }
 
 #[test]
-fn the_levels_stack_most_specific_last() {
-    let s = settings();
-    let key = "editor.tab-width";
-    let get = |scope: &Scope| s.snapshot().get_in::<i64>(key, scope).expect("get");
-    let level = |scope: &Scope| {
-        s.snapshot()
-            .provenance_in(key, scope)
-            .expect("provenance")
-            .level
-    };
-    let none = Scope::default();
-    assert_eq!((get(&none), level(&none)), (8, Level::BuiltIn));
+fn clear_scoped_removes_what_set_scoped_put_and_tells_the_watchers() {
+    saman::entry(|b| {
+        let s = settings();
+        let key = "editor.tab-width";
+        let rx = s.watch();
+        let stream = |id: &str| Scope {
+            stream: Some(id.into()),
+            ..Scope::default()
+        };
+        let read = |id: &str| s.snapshot().get_in::<i64>(key, &stream(id)).expect("get");
+        s.set_scoped(b, key, json!(4), Level::Stream, "task-7")
+            .expect("stream");
+        s.set_scoped(b, key, json!(5), Level::Stream, "task-8")
+            .expect("stream");
+        s.set_by_extension(b, "ext", key, json!(6), Level::Stream, "task-9")
+            .expect("extension");
+        assert_eq!((read("task-7"), read("task-8"), read("task-9")), (4, 5, 6));
+        while rx.try_recv().is_ok() {}
 
-    // the order is user < machine < project < project-local < override < stream < language < document < pane
-    s.set(key, json!(1), Level::User).expect("user");
-    s.set(key, json!(2), Level::Machine).expect("machine");
-    assert_eq!((get(&none), level(&none)), (2, Level::Machine));
-    s.set_scoped(key, json!(3), Level::Project, "p1")
-        .expect("project");
-    assert_eq!(
-        (get(&none), level(&none)),
-        (2, Level::Machine),
-        "a project level is read only for its project"
-    );
-    let p1 = project("p1");
-    assert_eq!((get(&p1), level(&p1)), (3, Level::Project));
-    s.set_scoped(key, json!(33), Level::ProjectLocal, "p1")
-        .expect("project-local");
-    assert_eq!(
-        (get(&p1), level(&p1)),
-        (33, Level::ProjectLocal),
-        "project-local beats project"
-    );
-    s.set_override(key, json!(34), Some("p1"), "user")
-        .expect("override");
-    assert_eq!((get(&p1), level(&p1)), (34, Level::Override));
-    s.set_scoped(key, json!(4), Level::Stream, "task-7")
-        .expect("stream");
-    s.set_scoped(key, json!(5), Level::Language, "rust")
-        .expect("language");
-    s.set_scoped(key, json!(6), Level::Document, "a.rs")
-        .expect("document");
-    s.set_scoped(key, json!(7), Level::Pane, "pane-1")
-        .expect("pane");
-
-    let mut scope = Scope {
-        project: Some("p1".into()),
-        stream: Some("task-7".into()),
-        ..Scope::default()
-    };
-    assert_eq!((get(&scope), level(&scope)), (4, Level::Stream));
-    scope.language = Some("rust".into());
-    assert_eq!((get(&scope), level(&scope)), (5, Level::Language));
-    scope.document = Some("a.rs".into());
-    assert_eq!((get(&scope), level(&scope)), (6, Level::Document));
-    scope.pane = Some("pane-1".into());
-    assert_eq!((get(&scope), level(&scope)), (7, Level::Pane));
-    // another language, another stream: the scoped values do not apply
-    let other = Scope {
-        project: Some("p1".into()),
-        stream: Some("task-8".into()),
-        language: Some("python".into()),
-        ..Scope::default()
-    };
-    assert_eq!((get(&other), level(&other)), (34, Level::Override));
-
-    // refused: the built-in level, a scoped level without an id, a wrong type, an undefined key
-    assert_eq!(
-        s.set(key, json!(1), Level::BuiltIn)
-            .expect_err("fixed")
-            .kind(),
-        villa::Kind::Refused
-    );
-    for level in [
-        Level::Pane,
-        Level::Project,
-        Level::ProjectLocal,
-        Level::Override,
-    ] {
+        s.clear_scoped(key, Level::Stream, "task-7").expect("clear");
+        assert_eq!(read("task-7"), 8, "the value falls back to the default");
         assert_eq!(
-            s.set(key, json!(1), level).expect_err("needs an id").kind(),
-            villa::Kind::Invalid,
-            "{level}"
+            s.snapshot()
+                .provenance_in(key, &stream("task-7"))
+                .expect("provenance")
+                .level,
+            Level::BuiltIn
         );
-    }
-    assert_eq!(
-        s.set_scoped(key, json!(1), Level::User, "x")
-            .expect_err("no id")
-            .kind(),
-        villa::Kind::Invalid
-    );
-    assert_eq!(
-        s.set(key, json!("x"), Level::User)
-            .expect_err("a string")
-            .kind(),
-        villa::Kind::Invalid
-    );
-    assert_eq!(
-        s.set("nope", json!(1), Level::User)
-            .expect_err("undefined")
-            .kind(),
-        villa::Kind::NotFound
-    );
-    // an extension's override, for a language, says whose it is
-    s.set_by_extension(
-        "vim-keys",
-        "editor.theme",
-        json!("night"),
-        Level::Language,
-        "rust",
-    )
-    .expect("extension");
-    let rust = Scope {
-        language: Some("rust".into()),
-        ..Scope::default()
-    };
-    assert_eq!(
-        s.snapshot()
-            .provenance_in("editor.theme", &rust)
-            .expect("provenance")
-            .source,
-        Source::Extension("vim-keys".into())
-    );
-    assert_eq!(
-        s.get::<String>("editor.theme").expect("get"),
-        "light",
-        "other languages do not see it"
-    );
+        assert_eq!(read("task-8"), 5, "another scope's value stays");
+        assert_eq!(rx.try_recv().expect("the watcher hears of it").key, key);
+
+        // nothing to clear, or not the caller's to clear: no change and no announcement
+        s.clear_scoped(key, Level::Stream, "task-7").expect("again");
+        s.clear_scoped(key, Level::Stream, "task-9")
+            .expect("an extension's value");
+        assert_eq!(read("task-9"), 6, "an extension's value stays");
+        assert!(rx.try_recv().is_err(), "no announcement for no change");
+
+        // a level that is not scoped is refused
+        for level in [Level::User, Level::Project, Level::Override, Level::BuiltIn] {
+            assert_eq!(
+                s.clear_scoped(key, level, "x").expect_err("refused").kind(),
+                villa::Kind::Invalid,
+                "{level}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn scoped_keys_lists_what_set_scoped_put_for_one_scope() {
+    saman::entry(|b| {
+        let s = settings();
+        s.set_scoped(b, "editor.theme", json!("dark"), Level::Stream, "task-7")
+            .expect("stream");
+        s.set_scoped(b, "editor.tab-width", json!(4), Level::Stream, "task-7")
+            .expect("stream");
+        s.set_scoped(b, "editor.wrap", json!(true), Level::Stream, "task-8")
+            .expect("another stream");
+        s.set_scoped(b, "editor.wrap", json!(true), Level::Language, "task-7")
+            .expect("another level, the same id");
+        s.set_by_extension(
+            b,
+            "ext",
+            "editor.ruler",
+            json!(2.5),
+            Level::Stream,
+            "task-7",
+        )
+        .expect("extension");
+        assert_eq!(
+            s.scoped_keys(Level::Stream, "task-7").expect("keys"),
+            vec!["editor.tab-width".to_string(), "editor.theme".to_string()],
+            "sorted, with no other scope's key and no extension's key"
+        );
+        s.clear_scoped("editor.theme", Level::Stream, "task-7")
+            .expect("clear");
+        assert_eq!(
+            s.scoped_keys(Level::Stream, "task-7").expect("keys"),
+            vec!["editor.tab-width".to_string()]
+        );
+        assert_eq!(
+            s.scoped_keys(Level::Stream, "nobody").expect("keys"),
+            Vec::<String>::new()
+        );
+        for level in [Level::User, Level::Project, Level::Override] {
+            assert_eq!(
+                s.scoped_keys(level, "x").expect_err("refused").kind(),
+                villa::Kind::Invalid,
+                "{level}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_levels_stack_most_specific_last() {
+    saman::entry(|b| {
+        let s = settings();
+        let key = "editor.tab-width";
+        let get = |scope: &Scope| s.snapshot().get_in::<i64>(key, scope).expect("get");
+        let level = |scope: &Scope| {
+            s.snapshot()
+                .provenance_in(key, scope)
+                .expect("provenance")
+                .level
+        };
+        let none = Scope::default();
+        assert_eq!((get(&none), level(&none)), (8, Level::BuiltIn));
+
+        // the order is user < machine < project < project-local < override < stream < language < document < pane
+        s.set(b, key, json!(1), Level::User).expect("user");
+        s.set(b, key, json!(2), Level::Machine).expect("machine");
+        assert_eq!((get(&none), level(&none)), (2, Level::Machine));
+        s.set_scoped(b, key, json!(3), Level::Project, "p1")
+            .expect("project");
+        assert_eq!(
+            (get(&none), level(&none)),
+            (2, Level::Machine),
+            "a project level is read only for its project"
+        );
+        let p1 = project("p1");
+        assert_eq!((get(&p1), level(&p1)), (3, Level::Project));
+        s.set_scoped(b, key, json!(33), Level::ProjectLocal, "p1")
+            .expect("project-local");
+        assert_eq!(
+            (get(&p1), level(&p1)),
+            (33, Level::ProjectLocal),
+            "project-local beats project"
+        );
+        s.set_override(b, key, json!(34), Some("p1"), "user")
+            .expect("override");
+        assert_eq!((get(&p1), level(&p1)), (34, Level::Override));
+        s.set_scoped(b, key, json!(4), Level::Stream, "task-7")
+            .expect("stream");
+        s.set_scoped(b, key, json!(5), Level::Language, "rust")
+            .expect("language");
+        s.set_scoped(b, key, json!(6), Level::Document, "a.rs")
+            .expect("document");
+        s.set_scoped(b, key, json!(7), Level::Pane, "pane-1")
+            .expect("pane");
+
+        let mut scope = Scope {
+            project: Some("p1".into()),
+            stream: Some("task-7".into()),
+            ..Scope::default()
+        };
+        assert_eq!((get(&scope), level(&scope)), (4, Level::Stream));
+        scope.language = Some("rust".into());
+        assert_eq!((get(&scope), level(&scope)), (5, Level::Language));
+        scope.document = Some("a.rs".into());
+        assert_eq!((get(&scope), level(&scope)), (6, Level::Document));
+        scope.pane = Some("pane-1".into());
+        assert_eq!((get(&scope), level(&scope)), (7, Level::Pane));
+        // another language, another stream: the scoped values do not apply
+        let other = Scope {
+            project: Some("p1".into()),
+            stream: Some("task-8".into()),
+            language: Some("python".into()),
+            ..Scope::default()
+        };
+        assert_eq!((get(&other), level(&other)), (34, Level::Override));
+
+        // refused: the built-in level, a scoped level without an id, a wrong type, an undefined key
+        assert_eq!(
+            s.set(b, key, json!(1), Level::BuiltIn)
+                .expect_err("fixed")
+                .kind(),
+            villa::Kind::Refused
+        );
+        for level in [
+            Level::Pane,
+            Level::Project,
+            Level::ProjectLocal,
+            Level::Override,
+        ] {
+            assert_eq!(
+                s.set(b, key, json!(1), level)
+                    .expect_err("needs an id")
+                    .kind(),
+                villa::Kind::Invalid,
+                "{level}"
+            );
+        }
+        assert_eq!(
+            s.set_scoped(b, key, json!(1), Level::User, "x")
+                .expect_err("no id")
+                .kind(),
+            villa::Kind::Invalid
+        );
+        assert_eq!(
+            s.set(b, key, json!("x"), Level::User)
+                .expect_err("a string")
+                .kind(),
+            villa::Kind::Invalid
+        );
+        assert_eq!(
+            s.set(b, "nope", json!(1), Level::User)
+                .expect_err("undefined")
+                .kind(),
+            villa::Kind::NotFound
+        );
+        // an extension's override, for a language, says whose it is
+        s.set_by_extension(
+            b,
+            "vim-keys",
+            "editor.theme",
+            json!("night"),
+            Level::Language,
+            "rust",
+        )
+        .expect("extension");
+        let rust = Scope {
+            language: Some("rust".into()),
+            ..Scope::default()
+        };
+        assert_eq!(
+            s.snapshot()
+                .provenance_in("editor.theme", &rust)
+                .expect("provenance")
+                .source,
+            Source::Extension("vim-keys".into())
+        );
+        assert_eq!(
+            s.get::<String>("editor.theme").expect("get"),
+            "light",
+            "other languages do not see it"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn two_projects_have_separate_stacks_and_a_project_override_beats_the_global_one() {
-    let s = settings();
-    let key = "editor.theme";
-    let theme = |scope: &Scope| s.snapshot().get_in::<String>(key, scope).expect("get");
-    let source = |scope: &Scope| {
-        s.snapshot()
-            .provenance_in(key, scope)
-            .expect("provenance")
-            .source
-    };
-    s.set_scoped(key, json!("a-project"), Level::Project, "a")
-        .expect("a");
-    s.set_scoped(key, json!("b-local"), Level::ProjectLocal, "b")
-        .expect("b");
-    assert_eq!(theme(&project("a")), "a-project");
-    assert_eq!(theme(&project("b")), "b-local");
-    assert_eq!(
-        theme(&project("c")),
-        "light",
-        "a third project sees neither"
-    );
-    assert_eq!(theme(&Scope::default()), "light", "no project sees neither");
-
-    // a global override reaches every project, and the project's own override beats it
-    s.set_override(key, json!("global"), None, "user")
-        .expect("global");
-    assert_eq!(theme(&project("a")), "global");
-    assert_eq!(theme(&project("b")), "global");
-    assert_eq!(theme(&Scope::default()), "global");
-    s.set_override(key, json!("only-a"), Some("a"), "extension vim")
-        .expect("a's");
-    assert_eq!(theme(&project("a")), "only-a");
-    assert_eq!(theme(&project("b")), "global");
-    assert_eq!(
-        source(&project("a")),
-        Source::Override {
-            source: "extension vim".into()
-        }
-    );
-    assert_eq!(
-        s.snapshot()
-            .provenance_in(key, &project("a"))
-            .expect("provenance")
-            .to_string(),
-        "override (editor: extension vim)"
-    );
-    // the ids are real ids
-    for bad in ["", "*"] {
+    saman::entry(|b| {
+        let s = settings();
+        let key = "editor.theme";
+        let theme = |scope: &Scope| s.snapshot().get_in::<String>(key, scope).expect("get");
+        let source = |scope: &Scope| {
+            s.snapshot()
+                .provenance_in(key, scope)
+                .expect("provenance")
+                .source
+        };
+        s.set_scoped(b, key, json!("a-project"), Level::Project, "a")
+            .expect("a");
+        s.set_scoped(b, key, json!("b-local"), Level::ProjectLocal, "b")
+            .expect("b");
+        assert_eq!(theme(&project("a")), "a-project");
+        assert_eq!(theme(&project("b")), "b-local");
         assert_eq!(
-            s.set_scoped(key, json!("x"), Level::Project, bad)
-                .expect_err("reserved")
-                .kind(),
-            villa::Kind::Invalid
+            theme(&project("c")),
+            "light",
+            "a third project sees neither"
         );
-    }
+        assert_eq!(theme(&Scope::default()), "light", "no project sees neither");
+
+        // a global override reaches every project, and the project's own override beats it
+        s.set_override(b, key, json!("global"), None, "user")
+            .expect("global");
+        assert_eq!(theme(&project("a")), "global");
+        assert_eq!(theme(&project("b")), "global");
+        assert_eq!(theme(&Scope::default()), "global");
+        s.set_override(b, key, json!("only-a"), Some("a"), "extension vim")
+            .expect("a's");
+        assert_eq!(theme(&project("a")), "only-a");
+        assert_eq!(theme(&project("b")), "global");
+        assert_eq!(
+            source(&project("a")),
+            Source::Override {
+                source: "extension vim".into()
+            }
+        );
+        assert_eq!(
+            s.snapshot()
+                .provenance_in(key, &project("a"))
+                .expect("provenance")
+                .to_string(),
+            "override (editor: extension vim)"
+        );
+        // the ids are real ids
+        for bad in ["", "*"] {
+            assert_eq!(
+                s.set_scoped(b, key, json!("x"), Level::Project, bad)
+                    .expect_err("reserved")
+                    .kind(),
+                villa::Kind::Invalid
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn project_files_are_read_per_project_and_project_local_wins() {
-    let sb = raun::Sandbox::new();
-    let root = sb.home().join("repo");
-    std::fs::create_dir_all(root.join(".drgnx")).expect("a dir");
-    let shared = root.join(".drgnx/settings.toml");
-    let private = sb.home().join("config/projects/ab12/settings.toml");
-    std::fs::create_dir_all(private.parent().expect("a parent")).expect("a dir");
-    put(&shared, "editor.theme = \"repo\"\neditor.tab-width = 2\n");
-    put(&private, "editor.theme = \"mine\"\n");
-    let s = settings();
-    s.attach_project(Level::Project, "ab12", &root, &shared)
-        .expect("attaches");
-    s.attach_project(Level::ProjectLocal, "ab12", &root, &private)
-        .expect("attaches");
-    assert_eq!(s.reload().expect("reloads"), Vec::<String>::new());
-    let snap = s.snapshot();
-    let p = project("ab12");
-    assert_eq!(
-        snap.get_in::<String>("editor.theme", &p).expect("get"),
-        "mine"
-    );
-    assert_eq!(
-        snap.provenance_in("editor.theme", &p)
-            .expect("provenance")
-            .source,
-        Source::File {
-            path: private.clone(),
-            line: 1
-        }
-    );
-    assert_eq!(snap.get_in::<i64>("editor.tab-width", &p).expect("get"), 2);
-    assert_eq!(
-        snap.provenance_in("editor.tab-width", &p)
-            .expect("provenance")
-            .level,
-        Level::Project
-    );
-    // another project, and no project, see neither file
-    assert_eq!(
-        snap.get_in::<String>("editor.theme", &project("zz"))
-            .expect("get"),
-        "light"
-    );
-    assert_eq!(snap.get::<i64>("editor.tab-width").expect("get"), 8);
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("repo");
+        eitri::fs::create_dir_all(b, root.join(".drgnx")).expect("a dir");
+        let shared = root.join(".drgnx/settings.toml");
+        let private = sb.home().join("config/projects/ab12/settings.toml");
+        eitri::fs::create_dir_all(b, private.parent().expect("a parent")).expect("a dir");
+        put(
+            b,
+            &shared,
+            "editor.theme = \"repo\"\neditor.tab-width = 2\n",
+        );
+        put(b, &private, "editor.theme = \"mine\"\n");
+        let s = settings();
+        s.attach_project(Level::Project, "ab12", &root, &shared)
+            .expect("attaches");
+        s.attach_project(Level::ProjectLocal, "ab12", &root, &private)
+            .expect("attaches");
+        assert_eq!(s.reload(b).expect("reloads"), Vec::<String>::new());
+        let snap = s.snapshot();
+        let p = project("ab12");
+        assert_eq!(
+            snap.get_in::<String>("editor.theme", &p).expect("get"),
+            "mine"
+        );
+        assert_eq!(
+            snap.provenance_in("editor.theme", &p)
+                .expect("provenance")
+                .source,
+            Source::File {
+                path: private.clone(),
+                line: 1
+            }
+        );
+        assert_eq!(snap.get_in::<i64>("editor.tab-width", &p).expect("get"), 2);
+        assert_eq!(
+            snap.provenance_in("editor.tab-width", &p)
+                .expect("provenance")
+                .level,
+            Level::Project
+        );
+        // another project, and no project, see neither file
+        assert_eq!(
+            snap.get_in::<String>("editor.theme", &project("zz"))
+                .expect("get"),
+            "light"
+        );
+        assert_eq!(snap.get::<i64>("editor.tab-width").expect("get"), 8);
 
-    // a set at a project level lands in that project's file, and a reload hears of the change
-    let changes = s.watch();
-    s.set_scoped("editor.wrap", json!(true), Level::ProjectLocal, "ab12")
-        .expect("set");
-    assert_eq!(
-        text(&private),
-        "editor.theme = \"mine\"\neditor.wrap = true\n"
-    );
-    assert!(s.snapshot().get_in::<bool>("editor.wrap", &p).expect("get"));
-    put(&private, "editor.theme = \"changed\"\n");
-    s.reload().expect("reloads");
-    let keys: Vec<String> = changes.try_iter().map(|c| c.key).collect();
-    assert!(keys.contains(&"editor.theme".to_string()), "{keys:?}");
-    assert!(keys.contains(&"editor.wrap".to_string()), "{keys:?}");
-    assert_eq!(
-        s.snapshot()
-            .get_in::<String>("editor.theme", &p)
-            .expect("get"),
-        "changed"
-    );
+        // a set at a project level lands in that project's file, and a reload hears of the change
+        let changes = s.watch();
+        s.set_scoped(b, "editor.wrap", json!(true), Level::ProjectLocal, "ab12")
+            .expect("set");
+        assert_eq!(
+            text(b, &private),
+            "editor.theme = \"mine\"\neditor.wrap = true\n"
+        );
+        assert!(s.snapshot().get_in::<bool>("editor.wrap", &p).expect("get"));
+        put(b, &private, "editor.theme = \"changed\"\n");
+        s.reload(b).expect("reloads");
+        let keys: Vec<String> = changes.try_iter().map(|c| c.key).collect();
+        assert!(keys.contains(&"editor.theme".to_string()), "{keys:?}");
+        assert!(keys.contains(&"editor.wrap".to_string()), "{keys:?}");
+        assert_eq!(
+            s.snapshot()
+                .get_in::<String>("editor.theme", &p)
+                .expect("get"),
+            "changed"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn reload_mid_command_sees_one_snapshot() {
-    let sb = raun::Sandbox::new();
-    let path = user_file(&sb);
-    put(&path, "editor.tab-width = 4\n");
-    let s = settings();
-    s.attach(Level::User, &path).expect("attaches");
-    s.reload().expect("reloads");
-    let changes = s.watch();
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(b, &path, "editor.tab-width = 4\n");
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.reload(b).expect("reloads");
+        let changes = s.watch();
 
-    // a command starts, and reads its snapshot
-    let snap = s.snapshot();
-    assert_eq!(snap.get::<i64>("editor.tab-width").expect("get"), 4);
+        // a command starts, and reads its snapshot
+        let snap = s.snapshot();
+        assert_eq!(snap.get::<i64>("editor.tab-width").expect("get"), 4);
 
-    // the file changes under it, and the settings reload; a `set` lands too
-    put(&path, "editor.tab-width = 2\neditor.theme = \"dark\"\n");
-    s.reload().expect("reloads");
-    s.set("editor.wrap", json!(true), Level::Machine)
-        .expect("set");
+        // the file changes under it, and the settings reload; a `set` lands too
+        put(b, &path, "editor.tab-width = 2\neditor.theme = \"dark\"\n");
+        s.reload(b).expect("reloads");
+        s.set(b, "editor.wrap", json!(true), Level::Machine)
+            .expect("set");
 
-    // the command still sees one consistent view: the old one
-    assert_eq!(snap.get::<i64>("editor.tab-width").expect("get"), 4);
-    assert_eq!(snap.get::<String>("editor.theme").expect("get"), "light");
-    assert!(!snap.get::<bool>("editor.wrap").expect("get"));
-    // and the next command sees the new
-    let now = s.snapshot();
-    assert_eq!(now.get::<i64>("editor.tab-width").expect("get"), 2);
-    assert_eq!(now.get::<String>("editor.theme").expect("get"), "dark");
-    assert!(now.generation() > snap.generation());
+        // the command still sees one consistent view: the old one
+        assert_eq!(snap.get::<i64>("editor.tab-width").expect("get"), 4);
+        assert_eq!(snap.get::<String>("editor.theme").expect("get"), "light");
+        assert!(!snap.get::<bool>("editor.wrap").expect("get"));
+        // and the next command sees the new
+        let now = s.snapshot();
+        assert_eq!(now.get::<i64>("editor.tab-width").expect("get"), 2);
+        assert_eq!(now.get::<String>("editor.theme").expect("get"), "dark");
+        assert!(now.generation() > snap.generation());
 
-    let mut keys: Vec<String> = changes.try_iter().map(|c| c.key).collect();
-    keys.sort();
-    keys.dedup();
-    assert_eq!(keys, ["editor.tab-width", "editor.theme", "editor.wrap"]);
+        let mut keys: Vec<String> = changes.try_iter().map(|c| c.key).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys, ["editor.tab-width", "editor.theme", "editor.wrap"]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn set_writes_atomically() {
+    saman::entry(|b2| {
     let sb = raun::Sandbox::new();
     let dir = sb.home().join("cfg");
-    std::fs::create_dir_all(&dir).expect("a dir");
+    eitri::fs::create_dir_all(b2, &dir).expect("a dir");
     let path = dir.join("user.toml");
     let s = settings();
     s.attach(Level::User, &path).expect("attaches");
-    s.set("editor.tab-width", json!(3), Level::User)
+    s.set(b2, "editor.tab-width", json!(3), Level::User)
         .expect("set");
-    s.set("editor.theme", json!("dark \"quoted\"\nline"), Level::User)
+    s.set(b2, "editor.theme", json!("dark \"quoted\"\nline"), Level::User)
         .expect("set");
-    s.set("editor.fonts", json!(["a b", "c"]), Level::User)
+    s.set(b2, "editor.fonts", json!(["a b", "c"]), Level::User)
         .expect("set");
-    s.set("editor.ruler", json!(2), Level::User)
+    s.set(b2, "editor.ruler", json!(2), Level::User)
         .expect("an integer fits a float");
 
     // the file is whole and the folder holds nothing else (no temporary file is left)
-    let names: Vec<_> = std::fs::read_dir(&dir)
+    let names: Vec<_> = eitri::fs::read_dir(b2, &dir)
         .expect("lists")
         .flatten()
         .map(|e| e.file_name())
@@ -515,7 +640,7 @@ fn set_writes_atomically() {
     // a second settings object reads back what was written, with the same lines
     let again = settings();
     again.attach(Level::User, &path).expect("attaches");
-    assert_eq!(again.reload().expect("reloads"), Vec::<String>::new());
+    assert_eq!(again.reload(b2).expect("reloads"), Vec::<String>::new());
     assert_eq!(again.get::<i64>("editor.tab-width").expect("get"), 3);
     assert_eq!(
         again.get::<String>("editor.theme").expect("get"),
@@ -543,55 +668,57 @@ fn set_writes_atomically() {
     let lost = settings();
     lost.attach(Level::User, sb.home().join("missing-dir/user.toml"))
         .expect("attaches");
-    assert!(lost.set("editor.tab-width", json!(9), Level::User).is_err());
+    assert!(lost.set(b2, "editor.tab-width", json!(9), Level::User).is_err());
     assert_eq!(lost.get::<i64>("editor.tab-width").expect("get"), 8);
 
     // a file that does not parse is not overwritten
     let broken = sb.home().join("broken.toml");
-    put(&broken, "editor.theme = \"dark\n");
+    put(b2, &broken, "editor.theme = \"dark\n");
     let b = settings();
     b.attach(Level::User, &broken).expect("attaches");
     assert_eq!(
-        b.set("editor.tab-width", json!(9), Level::User)
+        b.set(b2, "editor.tab-width", json!(9), Level::User)
             .expect_err("not parsed")
             .kind(),
         villa::Kind::Invalid
     );
-    assert_eq!(text(&broken), "editor.theme = \"dark\n");
+    assert_eq!(text(b2, &broken), "editor.theme = \"dark\n");
+}).unwrap();
 }
 
 #[test]
 fn set_keeps_the_users_comments_order_and_other_keys() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
     let before = "# my settings, hand written\n\n[editor]\n# how wide a tab is\ntab-width = 4 # four, always\nwrap = true\n\n# the fonts\n[editor.extra]\nnote = \"kept\"\n";
-    put(&path, before);
+    put(b, &path, before);
     let s = settings();
     s.attach(Level::User, &path).expect("attaches");
     s.define("editor.extra.note", Kind::Str, json!(""))
         .expect("defines");
-    s.reload().expect("reloads");
+    s.reload(b).expect("reloads");
     assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 4);
     assert_eq!(s.get::<String>("editor.extra.note").expect("get"), "kept");
 
     // a replaced value keeps the comment after it, and nothing else moves
-    s.set("editor.tab-width", json!(2), Level::User)
+    s.set(b, "editor.tab-width", json!(2), Level::User)
         .expect("set");
     assert_eq!(
-        text(&path),
+        text(b, &path),
         before.replace("tab-width = 4 # four", "tab-width = 2 # four")
     );
     // setting the value it has leaves the file byte for byte as it was
-    s.set("editor.extra.note", json!("kept"), Level::User)
+    s.set(b, "editor.extra.note", json!("kept"), Level::User)
         .expect("set");
     assert_eq!(
-        text(&path),
+        text(b, &path),
         before.replace("tab-width = 4 # four", "tab-width = 2 # four")
     );
     // a new key is added, and the lines of the others stay right
-    s.set("editor.theme", json!("dark"), Level::User)
+    s.set(b, "editor.theme", json!("dark"), Level::User)
         .expect("set");
-    let after = text(&path);
+    let after = text(b, &path);
     assert!(after.starts_with("# my settings, hand written\n\n[editor]\n# how wide a tab is\n"));
     assert!(
         after.contains("# the fonts\n[editor.extra]\nnote = \"kept\"\n"),
@@ -602,23 +729,25 @@ fn set_keeps_the_users_comments_order_and_other_keys() {
         .define("editor.extra.note", Kind::Str, json!(""))
         .expect("defines");
     again.attach(Level::User, &path).expect("attaches");
-    assert_eq!(again.reload().expect("reloads"), Vec::<String>::new());
+    assert_eq!(again.reload(b).expect("reloads"), Vec::<String>::new());
     assert_eq!(again.get::<String>("editor.theme").expect("get"), "dark");
     assert_eq!(again.get::<i64>("editor.tab-width").expect("get"), 2);
+}).unwrap();
 }
 
 #[test]
 fn lines_are_right_inside_a_table() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
-    put(
+    put(b,
         &path,
         "# a comment\n\n[editor]\ntab-width = 4\n\n# another\ntheme = \"dark\"\n\n[other]\nx = 1\n",
     );
     let s = settings();
     s.define("other.x", Kind::Int, json!(0)).expect("defines");
     s.attach(Level::User, &path).expect("attaches");
-    assert_eq!(s.reload().expect("reloads"), Vec::<String>::new());
+    assert_eq!(s.reload(b).expect("reloads"), Vec::<String>::new());
     let line = |key: &str| match s.provenance(key).expect("provenance").source {
         Source::File { line, .. } => line,
         other => panic!("not a file: {other:?}"),
@@ -626,85 +755,94 @@ fn lines_are_right_inside_a_table() {
     assert_eq!(line("editor.tab-width"), 4);
     assert_eq!(line("editor.theme"), 7);
     assert_eq!(line("other.x"), 10);
+}).unwrap();
 }
 
 #[test]
 fn a_bad_entry_is_reported_and_the_rest_stands() {
-    let sb = raun::Sandbox::new();
-    let path = user_file(&sb);
-    put(
-        &path,
-        "# user\neditor.tab-width = \"wide\"\neditor.unknown = 1\neditor.theme = \"dark\"\n",
-    );
-    let s = settings();
-    s.attach(Level::User, &path).expect("attaches");
-    let problems = s.reload().expect("reloads");
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(
-        problems[0].contains("user.toml:2") && problems[0].contains("editor.tab-width"),
-        "{problems:?}"
-    );
-    assert!(
-        problems[1].contains("user.toml:3") && problems[1].contains("no setting"),
-        "{problems:?}"
-    );
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
-    assert_eq!(
-        s.get::<i64>("editor.tab-width").expect("get"),
-        8,
-        "the bad value did not land"
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(
+            b,
+            &path,
+            "# user\neditor.tab-width = \"wide\"\neditor.unknown = 1\neditor.theme = \"dark\"\n",
+        );
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        let problems = s.reload(b).expect("reloads");
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(
+            problems[0].contains("user.toml:2") && problems[0].contains("editor.tab-width"),
+            "{problems:?}"
+        );
+        assert!(
+            problems[1].contains("user.toml:3") && problems[1].contains("no setting"),
+            "{problems:?}"
+        );
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+        assert_eq!(
+            s.get::<i64>("editor.tab-width").expect("get"),
+            8,
+            "the bad value did not land"
+        );
 
-    // a file that does not parse keeps the level as it was
-    put(&path, "editor.theme = \"light\n");
-    let problems = s.reload().expect("reloads");
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("user.toml:1"), "{problems:?}");
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+        // a file that does not parse keeps the level as it was
+        put(b, &path, "editor.theme = \"light\n");
+        let problems = s.reload(b).expect("reloads");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("user.toml:1"), "{problems:?}");
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
 
-    // a missing file is an empty level
-    let missing = settings();
-    missing
-        .attach(Level::Machine, sb.home().join("none.toml"))
-        .expect("attaches");
-    assert_eq!(missing.reload().expect("reloads"), Vec::<String>::new());
-    assert_eq!(missing.get::<i64>("editor.tab-width").expect("get"), 8);
-    let v: Value = json!(1);
-    assert_eq!(
+        // a missing file is an empty level
+        let missing = settings();
         missing
-            .define("editor.tab-width", Kind::Int, v)
-            .expect_err("twice")
-            .kind(),
-        villa::Kind::Conflict
-    );
+            .attach(Level::Machine, sb.home().join("none.toml"))
+            .expect("attaches");
+        assert_eq!(missing.reload(b).expect("reloads"), Vec::<String>::new());
+        assert_eq!(missing.get::<i64>("editor.tab-width").expect("get"), 8);
+        let v: Value = json!(1);
+        assert_eq!(
+            missing
+                .define("editor.tab-width", Kind::Int, v)
+                .expect_err("twice")
+                .kind(),
+            villa::Kind::Conflict
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_size_and_depth_limits_hold() {
-    let sb = raun::Sandbox::new();
-    let path = user_file(&sb);
-    put(&path, "editor.theme = \"dark\"\n");
-    let s = settings();
-    s.attach(Level::User, &path).expect("attaches");
-    s.reload().expect("reloads");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(b, &path, "editor.theme = \"dark\"\n");
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.reload(b).expect("reloads");
 
-    // over 1 MiB: refused, and the level stays as it was
-    let big = format!("editor.theme = \"big\"\n# {}\n", "x".repeat((1 << 20) + 16));
-    put(&path, &big);
-    let problems = s.reload().expect("reloads");
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+        // over 1 MiB: refused, and the level stays as it was
+        let big = format!("editor.theme = \"big\"\n# {}\n", "x".repeat((1 << 20) + 16));
+        put(b, &path, &big);
+        let problems = s.reload(b).expect("reloads");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
 
-    // deeper than 32 tables: one problem names it, the rest of the file stands
-    let deep: Vec<String> = (0..40).map(|i| format!("k{i}")).collect();
-    put(
-        &path,
-        &format!("editor.theme = \"deep\"\n\n[{}]\nx = 1\n", deep.join(".")),
-    );
-    let problems = s.reload().expect("reloads");
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("deeper than 32"), "{problems:?}");
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "deep");
+        // deeper than 32 tables: one problem names it, the rest of the file stands
+        let deep: Vec<String> = (0..40).map(|i| format!("k{i}")).collect();
+        put(
+            b,
+            &path,
+            &format!("editor.theme = \"deep\"\n\n[{}]\nx = 1\n", deep.join(".")),
+        );
+        let problems = s.reload(b).expect("reloads");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("deeper than 32"), "{problems:?}");
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "deep");
+    })
+    .unwrap();
 }
 
 fn profile_decoder() -> Options {
@@ -726,9 +864,10 @@ fn profile_decoder() -> Options {
 
 #[test]
 fn a_value_setting_holds_a_table_checked_by_its_decoder() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let path = user_file(&sb);
-    put(
+    put(b,
         &path,
         "[agents]\nname = \"x\"\nprofiles = { claude = { command = \"claude\", args = [\"-p\"] } }\n",
     );
@@ -748,7 +887,7 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
     )
     .expect("defines");
     s.attach(Level::User, &path).expect("attaches");
-    assert_eq!(s.reload().expect("reloads"), Vec::<String>::new());
+    assert_eq!(s.reload(b).expect("reloads"), Vec::<String>::new());
     let want = json!({"claude": {"command": "claude", "args": ["-p"]}});
     assert_eq!(
         s.snapshot()
@@ -770,7 +909,7 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
 
     // a structured value is set and read back whole
     let two = json!({"a": {"command": "a"}, "b": {"command": "b", "env": {"K": "v"}}});
-    s.set("agents.profiles", two.clone(), Level::User)
+    s.set(b, "agents.profiles", two.clone(), Level::User)
         .expect("set");
     let again = Settings::new();
     again
@@ -780,7 +919,7 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
         .define_with("agents.profiles", Kind::Value, json!({}), profile_decoder())
         .expect("defines");
     again.attach(Level::User, &path).expect("attaches");
-    assert_eq!(again.reload().expect("reloads"), Vec::<String>::new());
+    assert_eq!(again.reload(b).expect("reloads"), Vec::<String>::new());
     assert_eq!(
         again
             .snapshot()
@@ -792,7 +931,7 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
 
     // the decoder refuses a value in `set`, with nothing written
     assert_eq!(
-        s.set("agents.profiles", json!({"a": {}}), Level::User)
+        s.set(b, "agents.profiles", json!({"a": {}}), Level::User)
             .expect_err("no command")
             .kind(),
         villa::Kind::Invalid
@@ -806,11 +945,11 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
 
     // a file's refused entry is a problem with file:line, and that one entry falls back: the default for a strict
     // setting, the last good value for a last-good one
-    put(
+    put(b,
         &path,
         "[agents]\nname = \"y\"\nlast-good = { a = { command = \"a\" } }\n",
     );
-    s.reload().expect("reloads");
+    s.reload(b).expect("reloads");
     let good = json!({"a": {"command": "a"}});
     assert_eq!(
         s.snapshot()
@@ -818,11 +957,11 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
             .expect("value"),
         good
     );
-    put(
+    put(b,
         &path,
         "[agents]\nname = \"z\"\nprofiles = { a = { oops = 1 } }\nlast-good = { a = { oops = 1 } }\n",
     );
-    let problems = s.reload().expect("reloads");
+    let problems = s.reload(b).expect("reloads");
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(
         problems[0].contains("user.toml:3")
@@ -844,162 +983,184 @@ fn a_value_setting_holds_a_table_checked_by_its_decoder() {
         good,
         "last good: the value from before"
     );
+}).unwrap();
 }
 
 #[test]
 fn a_union_list_joins_the_levels_and_remove_drops_an_item() {
-    let sb = raun::Sandbox::new();
-    let user = user_file(&sb);
-    let machine = sb.home().join("machine.toml");
-    put(&user, "search.ignore = [\"target\", \"dist\"]\n");
-    put(
-        &machine,
-        "search.ignore = [\"node_modules\", \"dist\"]\nsearch.ignore-remove = [\"target\"]\n",
-    );
-    let s = Settings::new();
-    s.define_with(
-        "search.ignore",
-        Kind::List,
-        json!([".git"]),
-        Options {
-            merge: Merge::Union,
-            ..Options::default()
-        },
-    )
-    .expect("defines");
-    s.define("search.plain", Kind::List, json!(["a"]))
-        .expect("defines");
-    s.attach(Level::User, &user).expect("attaches");
-    s.attach(Level::Machine, &machine).expect("attaches");
-    assert_eq!(s.reload().expect("reloads"), Vec::<String>::new());
-    // the default, then the user's, then the machine's: joined without a repeat, and the machine dropped `target`
-    assert_eq!(
-        s.get::<Vec<String>>("search.ignore").expect("get"),
-        [".git", "dist", "node_modules"]
-    );
-    let p = s.provenance("search.ignore").expect("provenance");
-    assert_eq!(
-        p.level,
-        Level::Machine,
-        "the most specific level that took part"
-    );
-    // a project adds on top; another project does not see it
-    s.set_scoped("search.ignore", json!(["build"]), Level::ProjectLocal, "p1")
-        .expect("set");
-    assert_eq!(
-        s.snapshot()
-            .get_in::<Vec<String>>("search.ignore", &project("p1"))
-            .expect("get"),
-        [".git", "dist", "node_modules", "build"]
-    );
-    assert_eq!(
-        s.snapshot()
-            .get_in::<Vec<String>>("search.ignore", &project("p2"))
-            .expect("get"),
-        [".git", "dist", "node_modules"]
-    );
-    // a replace setting is not joined; a union must be a list
-    assert_eq!(
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let user = user_file(&sb);
+        let machine = sb.home().join("machine.toml");
+        put(b, &user, "search.ignore = [\"target\", \"dist\"]\n");
+        put(
+            b,
+            &machine,
+            "search.ignore = [\"node_modules\", \"dist\"]\nsearch.ignore-remove = [\"target\"]\n",
+        );
+        let s = Settings::new();
         s.define_with(
-            "search.n",
-            Kind::Int,
-            json!(1),
+            "search.ignore",
+            Kind::List,
+            json!([".git"]),
             Options {
                 merge: Merge::Union,
                 ..Options::default()
-            }
+            },
         )
-        .expect_err("not a list")
-        .kind(),
-        villa::Kind::Invalid
-    );
-    // `set` keeps the `-remove` key beside it
-    s.set("search.ignore", json!(["a", "b"]), Level::Machine)
+        .expect("defines");
+        s.define("search.plain", Kind::List, json!(["a"]))
+            .expect("defines");
+        s.attach(Level::User, &user).expect("attaches");
+        s.attach(Level::Machine, &machine).expect("attaches");
+        assert_eq!(s.reload(b).expect("reloads"), Vec::<String>::new());
+        // the default, then the user's, then the machine's: joined without a repeat, and the machine dropped `target`
+        assert_eq!(
+            s.get::<Vec<String>>("search.ignore").expect("get"),
+            [".git", "dist", "node_modules"]
+        );
+        let p = s.provenance("search.ignore").expect("provenance");
+        assert_eq!(
+            p.level,
+            Level::Machine,
+            "the most specific level that took part"
+        );
+        // a project adds on top; another project does not see it
+        s.set_scoped(
+            b,
+            "search.ignore",
+            json!(["build"]),
+            Level::ProjectLocal,
+            "p1",
+        )
         .expect("set");
-    assert!(text(&machine).contains("search.ignore-remove = [\"target\"]"));
+        assert_eq!(
+            s.snapshot()
+                .get_in::<Vec<String>>("search.ignore", &project("p1"))
+                .expect("get"),
+            [".git", "dist", "node_modules", "build"]
+        );
+        assert_eq!(
+            s.snapshot()
+                .get_in::<Vec<String>>("search.ignore", &project("p2"))
+                .expect("get"),
+            [".git", "dist", "node_modules"]
+        );
+        // a replace setting is not joined; a union must be a list
+        assert_eq!(
+            s.define_with(
+                "search.n",
+                Kind::Int,
+                json!(1),
+                Options {
+                    merge: Merge::Union,
+                    ..Options::default()
+                }
+            )
+            .expect_err("not a list")
+            .kind(),
+            villa::Kind::Invalid
+        );
+        // `set` keeps the `-remove` key beside it
+        s.set(b, "search.ignore", json!(["a", "b"]), Level::Machine)
+            .expect("set");
+        assert!(text(b, &machine).contains("search.ignore-remove = [\"target\"]"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_denied_key_is_skipped_in_a_project_file_and_refused_by_set() {
-    let sb = raun::Sandbox::new();
-    let root = sb.home().join("repo");
-    std::fs::create_dir_all(root.join(".drgnx")).expect("a dir");
-    let shared = root.join(".drgnx/settings.toml");
-    let private = sb.home().join("config/projects/ab12/settings.toml");
-    std::fs::create_dir_all(private.parent().expect("a parent")).expect("a dir");
-    put(
-        &shared,
-        "# the repo\neditor.tab-width = 2\neditor.theme = \"repo\"\n",
-    );
-    let user = user_file(&sb);
-    put(&user, "editor.theme = \"mine\"\n");
-    let s = settings();
-    s.attach(Level::User, &user).expect("attaches");
-    s.attach_project(Level::Project, "ab12", &root, &shared)
-        .expect("attaches");
-    s.attach_project(Level::ProjectLocal, "ab12", &root, &private)
-        .expect("attaches");
-    s.restrict(Level::Project, vec![Rule::Deny("editor.theme".into())])
-        .expect("restricts");
-    assert_eq!(
-        s.restrict(Level::Pane, vec![]).expect_err("memory").kind(),
-        villa::Kind::Invalid
-    );
-    let problems = s.reload().expect("reloads");
-    assert_eq!(problems.len(), 1, "one notice for the key: {problems:?}");
-    assert!(
-        problems[0].contains("settings.toml:3") && problems[0].contains("editor.theme"),
-        "{problems:?}"
-    );
-    let p = project("ab12");
-    let snap = s.snapshot();
-    // the user's value shows, with the user's provenance; the repository's other key is read
-    assert_eq!(
-        snap.get_in::<String>("editor.theme", &p).expect("get"),
-        "mine"
-    );
-    assert_eq!(
-        snap.provenance_in("editor.theme", &p)
-            .expect("provenance")
-            .level,
-        Level::User
-    );
-    assert_eq!(snap.get_in::<i64>("editor.tab-width", &p).expect("get"), 2);
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("repo");
+        eitri::fs::create_dir_all(b, root.join(".drgnx")).expect("a dir");
+        let shared = root.join(".drgnx/settings.toml");
+        let private = sb.home().join("config/projects/ab12/settings.toml");
+        eitri::fs::create_dir_all(b, private.parent().expect("a parent")).expect("a dir");
+        put(
+            b,
+            &shared,
+            "# the repo\neditor.tab-width = 2\neditor.theme = \"repo\"\n",
+        );
+        let user = user_file(&sb);
+        put(b, &user, "editor.theme = \"mine\"\n");
+        let s = settings();
+        s.attach(Level::User, &user).expect("attaches");
+        s.attach_project(Level::Project, "ab12", &root, &shared)
+            .expect("attaches");
+        s.attach_project(Level::ProjectLocal, "ab12", &root, &private)
+            .expect("attaches");
+        s.restrict(Level::Project, vec![Rule::Deny("editor.theme".into())])
+            .expect("restricts");
+        assert_eq!(
+            s.restrict(Level::Pane, vec![]).expect_err("memory").kind(),
+            villa::Kind::Invalid
+        );
+        let problems = s.reload(b).expect("reloads");
+        assert_eq!(problems.len(), 1, "one notice for the key: {problems:?}");
+        assert!(
+            problems[0].contains("settings.toml:3") && problems[0].contains("editor.theme"),
+            "{problems:?}"
+        );
+        let p = project("ab12");
+        let snap = s.snapshot();
+        // the user's value shows, with the user's provenance; the repository's other key is read
+        assert_eq!(
+            snap.get_in::<String>("editor.theme", &p).expect("get"),
+            "mine"
+        );
+        assert_eq!(
+            snap.provenance_in("editor.theme", &p)
+                .expect("provenance")
+                .level,
+            Level::User
+        );
+        assert_eq!(snap.get_in::<i64>("editor.tab-width", &p).expect("get"), 2);
 
-    // `set` at the repository's level is refused, with nothing written; at project-local it is allowed
-    let before = text(&shared);
-    assert_eq!(
-        s.set_scoped("editor.theme", json!("x"), Level::Project, "ab12")
-            .expect_err("denied")
-            .kind(),
-        villa::Kind::Refused
-    );
-    assert_eq!(text(&shared), before);
-    s.set_scoped("editor.theme", json!("local"), Level::ProjectLocal, "ab12")
+        // `set` at the repository's level is refused, with nothing written; at project-local it is allowed
+        let before = text(b, &shared);
+        assert_eq!(
+            s.set_scoped(b, "editor.theme", json!("x"), Level::Project, "ab12")
+                .expect_err("denied")
+                .kind(),
+            villa::Kind::Refused
+        );
+        assert_eq!(text(b, &shared), before);
+        s.set_scoped(
+            b,
+            "editor.theme",
+            json!("local"),
+            Level::ProjectLocal,
+            "ab12",
+        )
         .expect("allowed");
-    assert_eq!(
-        s.snapshot()
-            .get_in::<String>("editor.theme", &p)
-            .expect("get"),
-        "local"
-    );
-    // an allowed key at the restricted level is written as usual
-    s.set_scoped("editor.wrap", json!(true), Level::Project, "ab12")
-        .expect("allowed");
-    assert!(text(&shared).contains("editor.wrap = true"));
+        assert_eq!(
+            s.snapshot()
+                .get_in::<String>("editor.theme", &p)
+                .expect("get"),
+            "local"
+        );
+        // an allowed key at the restricted level is written as usual
+        s.set_scoped(b, "editor.wrap", json!(true), Level::Project, "ab12")
+            .expect("allowed");
+        assert!(text(b, &shared).contains("editor.wrap = true"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_path_that_leaves_the_project_is_skipped() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("repo");
     let outside = sb.home().join("outside");
-    std::fs::create_dir_all(root.join(".drgnx")).expect("a dir");
-    std::fs::create_dir_all(root.join("src")).expect("a dir");
-    std::fs::create_dir_all(&outside).expect("a dir");
-    std::os::unix::fs::symlink(&outside, root.join("link")).expect("a link");
+    eitri::fs::create_dir_all(b, root.join(".drgnx")).expect("a dir");
+    eitri::fs::create_dir_all(b, root.join("src")).expect("a dir");
+    eitri::fs::create_dir_all(b, &outside).expect("a dir");
+    eitri::fs::symlink(b, &outside, root.join("link")).expect("a link");
     let shared = root.join(".drgnx/settings.toml");
-    put(
+    put(b,
         &shared,
         "[paths]\nin = \"src/new/deeper\"\nup = \"../outside\"\nabs = \"/etc\"\nlinked = \"link/x\"\nsneaky = \"src/../../outside\"\nfine = [\"src\", \"./src/a/../b\"]\nmixed = [\"src\", \"../x\"]\n",
     );
@@ -1019,7 +1180,7 @@ fn a_path_that_leaves_the_project_is_skipped() {
         .map(|k| Rule::InsideProject(format!("paths.{k}")))
         .collect();
     s.restrict(Level::Project, rules).expect("restricts");
-    let problems = s.reload().expect("reloads");
+    let problems = s.reload(b).expect("reloads");
     assert_eq!(problems.len(), 5, "{problems:?}");
     let p = project("ab12");
     let snap = s.snapshot();
@@ -1048,91 +1209,101 @@ fn a_path_that_leaves_the_project_is_skipped() {
     );
     // `set` refuses the same, and writes an inside path
     assert_eq!(
-        s.set_scoped("paths.up", json!("../outside"), Level::Project, "ab12")
+        s.set_scoped(b, "paths.up", json!("../outside"), Level::Project, "ab12")
             .expect_err("outside")
             .kind(),
         villa::Kind::Refused
     );
-    s.set_scoped("paths.up", json!("src"), Level::Project, "ab12")
+    s.set_scoped(b, "paths.up", json!("src"), Level::Project, "ab12")
         .expect("inside");
     assert_eq!(
         s.snapshot().get_in::<String>("paths.up", &p).expect("get"),
         "src"
     );
+}).unwrap();
 }
 
 #[test]
 fn an_extension_cannot_set_a_file_level() {
-    let sb = raun::Sandbox::new();
-    let path = user_file(&sb);
-    put(&path, "editor.theme = \"dark\"\n");
-    let s = settings();
-    s.attach(Level::User, &path).expect("attaches");
-    s.reload().expect("reloads");
-    for level in [
-        Level::BuiltIn,
-        Level::Setup,
-        Level::User,
-        Level::Machine,
-        Level::Project,
-        Level::ProjectLocal,
-        Level::Override,
-    ] {
-        let e = s
-            .set_by_extension("vim-keys", "editor.theme", json!("night"), level, "x")
-            .expect_err("a level that is not the extension's");
-        assert_eq!(e.kind(), villa::Kind::Refused, "{level}");
-    }
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
-    assert_eq!(
-        s.provenance("editor.theme").expect("provenance").level,
-        Level::User
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(b, &path, "editor.theme = \"dark\"\n");
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.reload(b).expect("reloads");
+        for level in [
+            Level::BuiltIn,
+            Level::Setup,
+            Level::User,
+            Level::Machine,
+            Level::Project,
+            Level::ProjectLocal,
+            Level::Override,
+        ] {
+            let e = s
+                .set_by_extension(b, "vim-keys", "editor.theme", json!("night"), level, "x")
+                .expect_err("a level that is not the extension's");
+            assert_eq!(e.kind(), villa::Kind::Refused, "{level}");
+        }
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+        assert_eq!(
+            s.provenance("editor.theme").expect("provenance").level,
+            Level::User
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_levels_own_reader_checks_the_file_before_it_is_read_or_edited() {
-    let sb = raun::Sandbox::new();
-    let path = user_file(&sb);
-    put(&path, "editor.theme = \"dark\"\n");
-    let s = settings();
-    s.attach(Level::User, &path).expect("attaches");
-    s.read_files_with(
-        Level::User,
-        Arc::new(|p| {
-            Err(villa::Error::refused(format!(
-                "{} is not safe",
-                p.display()
-            )))
-        }),
-    );
-    let problems = s.reload().expect("reloads");
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert!(problems[0].contains("is not safe"), "{problems:?}");
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "light");
-    let e = s
-        .set("editor.theme", json!("night"), Level::User)
-        .expect_err("a file the reader refuses is not edited");
-    assert_eq!(e.kind(), villa::Kind::Refused);
-    assert_eq!(text(&path), "editor.theme = \"dark\"\n");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(b, &path, "editor.theme = \"dark\"\n");
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.read_files_with(
+            Level::User,
+            Arc::new(|_b, p| {
+                Err(villa::Error::refused(format!(
+                    "{} is not safe",
+                    p.display()
+                )))
+            }),
+        );
+        let problems = s.reload(b).expect("reloads");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("is not safe"), "{problems:?}");
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "light");
+        let e = s
+            .set(b, "editor.theme", json!("night"), Level::User)
+            .expect_err("a file the reader refuses is not edited");
+        assert_eq!(e.kind(), villa::Kind::Refused);
+        assert_eq!(text(b, &path), "editor.theme = \"dark\"\n");
+    })
+    .unwrap();
 }
 
 #[test]
 fn clearing_a_projects_overrides_leaves_the_others() {
-    let s = settings();
-    s.set_override("editor.theme", json!("p"), Some("p1"), "user")
-        .expect("sets");
-    s.set_override("editor.theme", json!("g"), None, "user")
-        .expect("sets");
-    s.clear_overrides(Some("p1"));
-    let snap = s.snapshot();
-    assert_eq!(
-        snap.value_in("editor.theme", &project("p1"))
-            .expect("value"),
-        json!("g")
-    );
-    s.clear_overrides(None);
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "light");
+    saman::entry(|b| {
+        let s = settings();
+        s.set_override(b, "editor.theme", json!("p"), Some("p1"), "user")
+            .expect("sets");
+        s.set_override(b, "editor.theme", json!("g"), None, "user")
+            .expect("sets");
+        s.clear_overrides(Some("p1"));
+        let snap = s.snapshot();
+        assert_eq!(
+            snap.value_in("editor.theme", &project("p1"))
+                .expect("value"),
+            json!("g")
+        );
+        s.clear_overrides(None);
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "light");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1144,50 +1315,87 @@ fn a_toml_text_is_one_json_object() {
 
 #[test]
 fn a_key_no_definition_names_is_a_problem_unless_unknown_keys_are_skipped() {
-    let sb = raun::Sandbox::new();
-    let path = user_file(&sb);
-    put(&path, "editor.theme = \"dark\"\nother.thing = 3\n");
-    let s = settings();
-    s.attach(Level::User, &path).expect("attaches");
-    assert_eq!(s.reload().expect("reloads").len(), 1);
-    let s = settings();
-    s.attach(Level::User, &path).expect("attaches");
-    s.skip_unknown_keys();
-    assert_eq!(s.reload().expect("reloads"), Vec::<String>::new());
-    assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(b, &path, "editor.theme = \"dark\"\nother.thing = 3\n");
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        assert_eq!(s.reload(b).expect("reloads").len(), 1);
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.skip_unknown_keys();
+        assert_eq!(s.reload(b).expect("reloads"), Vec::<String>::new());
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_seeded_value_stands_for_a_last_good_key_whose_entry_is_bad() {
-    let sb = raun::Sandbox::new();
-    let path = user_file(&sb);
-    put(&path, "editor.pins = \"not a table\"\n");
-    let s = Settings::new();
-    s.define_with(
-        "editor.pins",
-        Kind::Value,
-        Value::Null,
-        Options {
-            on_error: OnError::LastGood,
-            decoder: Some(Arc::new(|v| {
-                if v.is_object() || v.is_null() {
-                    Ok(())
-                } else {
-                    Err(villa::Error::invalid("a table"))
-                }
-            })),
-            ..Options::default()
-        },
-    )
-    .expect("a null default is a setting that holds none");
-    s.attach(Level::User, &path).expect("attaches");
-    s.seed("editor.pins", json!({"a": 1}), Level::User, "")
-        .expect("seeds");
-    assert_eq!(s.reload().expect("reloads").len(), 1);
-    assert_eq!(
-        s.snapshot()
-            .value_in("editor.pins", &Scope::default())
-            .expect("value"),
-        json!({"a": 1})
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        put(b, &path, "editor.pins = \"not a table\"\n");
+        let s = Settings::new();
+        s.define_with(
+            "editor.pins",
+            Kind::Value,
+            Value::Null,
+            Options {
+                on_error: OnError::LastGood,
+                decoder: Some(Arc::new(|v| {
+                    if v.is_object() || v.is_null() {
+                        Ok(())
+                    } else {
+                        Err(villa::Error::invalid("a table"))
+                    }
+                })),
+                ..Options::default()
+            },
+        )
+        .expect("a null default is a setting that holds none");
+        s.attach(Level::User, &path).expect("attaches");
+        s.seed("editor.pins", json!({"a": 1}), Level::User, "")
+            .expect("seeds");
+        assert_eq!(s.reload(b).expect("reloads").len(), 1);
+        assert_eq!(
+            s.snapshot()
+                .value_in("editor.pins", &Scope::default())
+                .expect("value"),
+            json!({"a": 1})
+        );
+    })
+    .unwrap();
+}
+
+/// Catches: a set that commits to memory or moves the generation before its file write ends (the commit moved above
+/// `eitri::replace_file`, or the generation raised on a failed set), or that tells the watchers of a set that failed.
+#[test]
+fn a_set_whose_write_fails_leaves_memory_and_the_generation_as_they_were() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let s = settings();
+        s.attach(Level::User, sb.home().join("missing-dir/user.toml"))
+            .expect("attaches");
+        // an override in memory first, so that the generation is not the start value
+        s.set_override(b, "editor.theme", json!("dark"), None, "test")
+            .expect("an override is set in memory");
+        let watcher = s.watch();
+        let before = s.snapshot();
+        assert!(
+            s.set(b, "editor.tab-width", json!(9), Level::User).is_err(),
+            "the folder of the file is not there"
+        );
+        let after = s.snapshot();
+        assert_eq!(after.generation(), before.generation());
+        assert!(Arc::ptr_eq(&before, &after), "memory changed");
+        assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 8);
+        assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+        assert_eq!(
+            saman::recv_timeout(b, &watcher, Duration::ZERO).map(|c| c.key),
+            Err(RecvTimeoutError::Timeout)
+        );
+    })
+    .unwrap();
 }

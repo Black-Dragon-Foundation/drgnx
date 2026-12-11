@@ -1,0 +1,450 @@
+//! An attempt's start (serve frame loop design, item 2): the owner reads what `start` asks of it, and the checkout, the
+//! output folders, the island, the units listing and the launch run on the `serve-attempt` class, holding the attempt;
+//! the owner records what they made and tells the hub.
+
+use super::attempts::{self, Meta};
+use super::calls::{self, AttemptKey};
+use super::platform::LaunchReq;
+use super::work::Ctx;
+use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, now_s, slot};
+use crate::proto::{Frame, JobRef};
+use forseti::Verdict;
+use std::io::Write;
+
+/// What a `start` made of an attempt: parked for the hub's units plan (with the `units` frame), or launched.
+enum Started {
+    Parked(Box<Prepared>, Frame),
+    Launched(Launched),
+}
+
+/// What a launch did.
+enum Launched {
+    Ok {
+        unit: String,
+        at: u64,
+        meta: Box<Meta>,
+        ran_in: Option<String>,
+        slot_held: Option<slot::Held>,
+        lent: Option<PoolLent>,
+    },
+    /// It couldn't start: its result says why (`infra: setup`, or the pack's refusal).
+    Failed,
+}
+
+/// What `start` asks of an attempt beyond its record.
+pub(super) struct StartAsk {
+    pub image: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub net_hosts: Vec<String>,
+    pub net: Vec<String>,
+    pub pins: Pins,
+    pub parser: String,
+}
+
+/// The parts of a start the owner hands its call.
+struct StartIn {
+    dir: std::path::PathBuf,
+    meta: Meta,
+    sync: Option<SyncIn>,
+    ask: StartAsk,
+    jobserver: Option<std::path::PathBuf>,
+    /// The island set on (its CPUs) or off before the job starts, when that changes.
+    island: Option<Option<String>>,
+    /// The units command the hub sent for it (`units-ask`).
+    units: Option<Vec<String>>,
+}
+
+impl Ctx {
+    /// The work of a `start`: the checkout (synced inputs: the slot or a private copy of it; none: an empty source),
+    /// the island, the output folders, then the units listing (the attempt parks for the hub's plan) or the launch.
+    fn start(&self, b: &saman::Blocking, s: StartIn) -> Started {
+        let StartIn {
+            dir,
+            mut meta,
+            sync,
+            ask,
+            jobserver,
+            island,
+            units,
+        } = s;
+        let mut slot_held = None;
+        let mut git_ro = None;
+        let mut tree = vec![];
+        let src = match &sync {
+            Some(s) => self
+                .checkout(b, &dir, &meta, s)
+                .map(|c| {
+                    meta.slot = Some(c.slot);
+                    slot_held = c.held;
+                    git_ro = c.git_ro;
+                    tree = c.tree;
+                    c.src
+                })
+                .map_err(villa::Error::unavailable),
+            None => Ok(dir.join("src")),
+        };
+        // the slot instance and its build dir join the disk register, or are used again
+        if let Some((_, n)) = meta.slot.as_deref().and_then(slot::split_instance) {
+            self.register_slot(b, &meta.spec, n);
+        }
+        // work leaves the island before the timing job starts on it
+        if let Some(on) = island
+            && let Err(e) = self.platform.island(b, on.as_deref())
+        {
+            annall::eline!("sleipnir serve: the timing island: {e}");
+        }
+        // the output folders: mountpoints in the source, and the pool's folders for the pooled outputs
+        let lent = src
+            .as_ref()
+            .ok()
+            .and_then(|s| self.lend(b, &dir, &meta, s, tree));
+        let pooled: Vec<(String, std::path::PathBuf)> = lent
+            .iter()
+            .flat_map(|p| p.leases.iter().map(|l| (l.output.clone(), l.path.clone())))
+            .collect();
+        let prep = Prepared {
+            dir,
+            meta,
+            src,
+            image: ask.image,
+            env: ask.env,
+            net_hosts: ask.net_hosts,
+            net: ask.net,
+            pins: ask.pins,
+            parser: ask.parser,
+            git_ro,
+            jobserver,
+            pooled,
+            lent,
+            slot_held,
+        };
+        // a stage that keeps pass records per unit: list its units in the attempt's own container, tell the hub, and
+        // wait for its plan (`units-plan`) before the job runs
+        if let (Some(argv), Ok(src)) = (units, prep.src.as_ref()) {
+            let listed = if argv.is_empty() {
+                Ok(String::new())
+            } else {
+                self.platform.list_units(
+                    b,
+                    &LaunchReq {
+                        dir: prep.dir.clone(),
+                        meta: prep.meta.clone(),
+                        src: src.clone(),
+                        image: prep.image.clone(),
+                        env: prep.env.clone(),
+                        net_hosts: prep.net_hosts.clone(),
+                        pins: prep.pins.clone(),
+                        parser: prep.parser.clone(),
+                        git_ro: prep.git_ro.clone(),
+                        jobserver: prep.jobserver.clone(),
+                        pooled: prep.pooled.clone(),
+                    },
+                    &argv,
+                )
+            };
+            let r = prep.meta.r.clone();
+            let frame = match listed {
+                Ok(text) => Frame::Units { r, text, err: None },
+                Err(e) => Frame::Units {
+                    r,
+                    text: String::new(),
+                    err: Some(e.to_string()),
+                },
+            };
+            return Started::Parked(Box::new(prep), frame);
+        }
+        Started::Launched(self.launch(b, prep))
+    }
+
+    /// Launches the prepared attempt P: its record says its unit and start, and its reservation passes to its
+    /// job-exec; one that can't start ends `infra: setup` (or `infra: pack`), never runs some other way.
+    fn launch(&self, b: &saman::Blocking, p: Prepared) -> Launched {
+        let Prepared {
+            dir,
+            mut meta,
+            src,
+            image,
+            env,
+            net_hosts,
+            net,
+            pins,
+            parser,
+            git_ro,
+            jobserver,
+            pooled,
+            lent,
+            slot_held,
+        } = p;
+        let ran_in = image.clone();
+        let launched = src.and_then(|src| {
+            // the runner's own check of the hub's hosts, whatever the hub sent (a pack job: only what its entry declares
+            // and the project's `net` list covers)
+            crate::net::check_launch_hosts(
+                meta.spec.derived.expand,
+                &meta.spec.derived.hosts,
+                &net_hosts,
+                &net,
+            )?;
+            self.platform.launch(
+                b,
+                &LaunchReq {
+                    dir: dir.clone(),
+                    meta: meta.clone(),
+                    src,
+                    image,
+                    env,
+                    net_hosts,
+                    pins,
+                    parser,
+                    git_ro,
+                    jobserver,
+                    pooled,
+                },
+            )
+        });
+        match launched {
+            Ok((unit, pid)) => {
+                let at = now_s();
+                meta.unit = Some(unit.clone());
+                meta.started = Some(at);
+                if let Err(e) = attempts::write_meta(b, &dir, &meta) {
+                    annall::eline!("sleipnir serve: the attempt's record: {e}");
+                }
+                self.hand_reservation(b, &meta, pid);
+                Launched::Ok {
+                    unit,
+                    at,
+                    meta: Box::new(meta),
+                    ran_in,
+                    slot_held,
+                    lent,
+                }
+            }
+            Err(why) => {
+                self.setup_failed(
+                    b,
+                    &dir,
+                    &meta,
+                    &why.to_string(),
+                    forseti::classify::cant_start(&why),
+                );
+                Launched::Failed
+            }
+        }
+    }
+}
+
+impl<W: Write + 'static> Serve<W> {
+    /// The hub's `start` for attempt R: a job that takes part in the machine's jobserver waits for its pool while it is
+    /// made ([`Serve::jobserver_open`]); then [`Serve::start_with`].
+    pub(super) fn start(&mut self, b: &saman::Blocking, r: &JobRef, ask: StartAsk) -> Next {
+        let Some(l) = self.find(r) else {
+            annall::eline!("sleipnir serve: start for an attempt not admitted here: {r:?}");
+            return Next::Go;
+        };
+        if !l.meta.spec.derived.jobserver {
+            return self.start_with(r, ask, None);
+        }
+        match &self.jobserver {
+            super::JobPool::Open(fifo, ..) => {
+                let fifo = fifo.clone();
+                self.start_with(r, ask, Some(fifo))
+            }
+            super::JobPool::Closed | super::JobPool::Opening(_) => {
+                self.jobserver_open(b, r.clone(), ask)
+            }
+        }
+    }
+
+    /// Attempt R starts as ASK says, with the jobserver's fifo JOBSERVER when it takes part: on the attempt class,
+    /// holding the attempt.
+    pub(super) fn start_with(
+        &mut self,
+        r: &JobRef,
+        ask: StartAsk,
+        jobserver: Option<std::path::PathBuf>,
+    ) -> Next {
+        let Some(l) = self.find(r) else {
+            return Next::Go;
+        };
+        // an attempt cancelled or ended while it waited for the jobserver does not start
+        if l.meta.started.is_some() || l.fetching || l.ended {
+            return Next::Go;
+        }
+        let (dir, meta, sync) = (l.dir.clone(), l.meta.clone(), l.sync.clone());
+        let mut ask = ask;
+        let timing = matches!(meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) })
+            && self.cfg.island.is_some();
+        if let Some(island) = self.cfg.island.clone().filter(|_| timing) {
+            // its harness checks its CPUs by this before it measures
+            ask.env.push(("DRGNX_PERF_ISLAND".into(), island));
+        }
+        // the island goes on for a timing job before it starts (set here as asked: the call sets it)
+        let island = if timing { self.island_change() } else { None };
+        let key: AttemptKey = (r.job.clone(), r.attempt);
+        let units = self.units_ask.remove(&key);
+        let ctx = self.ctx();
+        let job = StartIn {
+            dir,
+            meta,
+            sync,
+            ask,
+            jobserver,
+            island,
+            units,
+        };
+        let r = r.clone();
+        self.call(
+            &calls::ATTEMPT,
+            "start",
+            Some(key.clone()),
+            move |b| ctx.start(b, job),
+            move |s, _b, done| match done {
+                Ok(Started::Parked(mut prep, frame)) => {
+                    // what the attempt holds is in its record already, so a cancel or an end while it waits lets go
+                    if let Some(l) = s.live.get_mut(&key) {
+                        l.slot_held = prep.slot_held.take();
+                        l.pool = prep.lent.take();
+                        l.meta.slot = prep.meta.slot.clone();
+                    }
+                    s.parked.insert(key, (*prep, now_s()));
+                    s.send(&frame)
+                }
+                Ok(Started::Launched(l)) => s.launched(&r, l),
+                Err(e) => s.refused_start(&r, &e),
+            },
+        )
+    }
+
+    /// The hub's plan for a parked attempt (`units-plan`): its command in place of the job's own, or nothing to run
+    /// (`skip`: every unit has a record, so the attempt passes with no rows), or the job as it is.
+    pub(super) fn units_plan(&mut self, r: &JobRef, argv: Option<Vec<String>>, skip: bool) -> Next {
+        let key = (r.job.clone(), r.attempt);
+        if self.find(r).is_none() {
+            return Next::Go;
+        }
+        let Some((mut prep, _)) = self.parked.remove(&key) else {
+            return Next::Go;
+        };
+        if skip {
+            let (dir, meta) = (prep.dir.clone(), prep.meta.clone());
+            let ctx = self.ctx();
+            let k = key.clone();
+            return self.call(
+                &calls::ATTEMPT,
+                "units-skip",
+                Some(key),
+                move |b| {
+                    ctx.write_result(b, &dir, &meta, Verdict::Pass);
+                    // what the parked attempt held goes with its end
+                    drop(prep);
+                },
+                move |s, _b, done| {
+                    if let Err(e) = done {
+                        annall::eline!("sleipnir serve: {}'s skip: {e}", k.0);
+                    }
+                    if let Some(l) = s.live.get_mut(&k) {
+                        l.pump = Some(0);
+                    }
+                    Next::Go
+                },
+            );
+        }
+        if let Some(argv) = argv {
+            prep.meta.spec.command = argv;
+        }
+        self.launch_prepared(r, prep)
+    }
+
+    /// Parked attempts the hub never answered within [`UNITS_WAIT_S`] run as they are: the cache is off for them.
+    pub(super) fn units_unparked(&mut self) -> Next {
+        let now = now_s();
+        let late: Vec<AttemptKey> = self
+            .parked
+            .iter()
+            .filter(|(k, (_, since))| now.saturating_sub(*since) > UNITS_WAIT_S && !self.busy(k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in late {
+            if let Some((prep, _)) = self.parked.remove(&key) {
+                let r = prep.meta.r.clone();
+                annall::eline!(
+                    "sleipnir serve: {}: no units plan from the hub: running it whole",
+                    r.job
+                );
+                if self.launch_prepared(&r, prep) == Next::Stop {
+                    return Next::Stop;
+                }
+            }
+        }
+        Next::Go
+    }
+
+    /// Launches the prepared attempt on its class: `started` on success, `infra: setup` otherwise.
+    fn launch_prepared(&mut self, r: &JobRef, p: Prepared) -> Next {
+        let ctx = self.ctx();
+        let r = r.clone();
+        self.call(
+            &calls::ATTEMPT,
+            "launch",
+            Some((r.job.clone(), r.attempt)),
+            move |b| ctx.launch(b, p),
+            move |s, _b, done| match done {
+                Ok(l) => s.launched(&r, l),
+                Err(e) => s.refused_start(&r, &e),
+            },
+        )
+    }
+
+    /// Attempt R's launch did L: on success its record, the start gap's last start and the images here; the hub hears
+    /// `started`. A failed one has its result: its log is sent, then its end.
+    fn launched(&mut self, r: &JobRef, l: Launched) -> Next {
+        let key = (r.job.clone(), r.attempt);
+        match l {
+            Launched::Ok {
+                unit,
+                at,
+                meta,
+                ran_in,
+                slot_held,
+                lent,
+            } => {
+                self.last_start = forseti::LastStart {
+                    at: Some(at),
+                    small: meta.expected.as_ref().is_some_and(forseti::admit::small),
+                };
+                self.images.extend(ran_in);
+                if let Some(l) = self.live.get_mut(&key) {
+                    l.meta = *meta;
+                    l.pump = Some(0);
+                    // a parked attempt put what it holds in its record already
+                    if slot_held.is_some() {
+                        l.slot_held = slot_held;
+                    }
+                    if lent.is_some() {
+                        l.pool = lent;
+                    }
+                }
+                self.send(&Frame::Started {
+                    r: r.clone(),
+                    unit,
+                    at,
+                })
+            }
+            Launched::Failed => {
+                if let Some(l) = self.live.get_mut(&key) {
+                    l.pump = Some(0);
+                    l.ended = true;
+                }
+                Next::Go
+            }
+        }
+    }
+
+    /// Attempt R's start was refused by its class (E: it is full): the attempt ends `infra: setup` saying so, never
+    /// waits on the loop.
+    fn refused_start(&mut self, r: &JobRef, e: &villa::Error) -> Next {
+        let key = (r.job.clone(), r.attempt);
+        self.setup_failed(&key, &format!("its start: {e}"))
+    }
+}

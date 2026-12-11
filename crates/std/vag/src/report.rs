@@ -35,7 +35,7 @@ impl fmt::Display for Regression {
 }
 
 impl Report {
-    pub fn write_json(&self, path: impl AsRef<Path>) -> Result<(), Error> {
+    pub fn write_json(&self, b: &saman::Blocking, path: impl AsRef<Path>) -> Result<(), Error> {
         let path = path.as_ref();
         let mut text = serde_json::to_string_pretty(self).map_err(|source| Error::Json {
             path: path.to_path_buf(),
@@ -47,17 +47,17 @@ impl Report {
             source,
         };
         let abs = std::path::absolute(path).map_err(io)?;
-        eitri::replace_file(&abs, text.as_bytes()).map_err(|e| io(e.into()))
+        eitri::replace_file(b, &abs, text.as_bytes()).map_err(|e| io(e.into()))
     }
 
-    pub fn read_json(path: impl AsRef<Path>) -> Result<Report, Error> {
+    pub fn read_json(b: &saman::Blocking, path: impl AsRef<Path>) -> Result<Report, Error> {
         let path = path.as_ref();
         let io = |source: std::io::Error| Error::Io {
             path: path.to_path_buf(),
             source,
         };
         let abs = std::path::absolute(path).map_err(io)?;
-        let text = eitri::read_string(&abs, REPORT_CAP).map_err(|e| io(e.into()))?;
+        let text = eitri::read_string(b, &abs, REPORT_CAP).map_err(|e| io(e.into()))?;
         serde_json::from_str(&text).map_err(|source| Error::Json {
             path: path.to_path_buf(),
             source,

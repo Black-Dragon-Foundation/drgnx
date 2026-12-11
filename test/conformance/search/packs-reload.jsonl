@@ -3,7 +3,7 @@
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "search/status", "params": {"root": "$ROOT/p"}}}
-{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"state": "$string"}}, "within_ms": 20000}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"state": {"kind": "$string"}}}, "within_ms": 20000}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "search/packs-reload"}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": false}, "within_ms": 20000}
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "search/packs-reload"}}

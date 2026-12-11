@@ -21,6 +21,7 @@ use runstav::wire::Error;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Samples taken per read.
 const PAGE: i64 = 100;
@@ -118,6 +119,7 @@ fn cli_name(p: Provider) -> &'static str {
         Provider::Gemini => "gemini",
         Provider::Kimi => "kimi",
         Provider::DeepSeek => "deepseek",
+        Provider::Agy => "agy",
     }
 }
 
@@ -369,12 +371,55 @@ struct Remaining {
     now: f64,
 }
 
-/// F, the simulation's work, off the async worker when the runtime has others to give it to (the hub's).
-fn off_worker<T>(f: impl FnOnce() -> T) -> T {
-    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
-        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
-        _ => f(),
+/// What prices a simulated run: per want, its rates, unit and cache time to live (owned, so a CPU thread may hold it).
+struct Pricing {
+    rates: Vec<Option<Rates>>,
+    units: Vec<&'static str>,
+    ttls: Vec<f64>,
+    /// Each want's profile.
+    profiles: Vec<String>,
+}
+
+impl Pricing {
+    fn price(&self, i: usize, o: &Obs) -> Option<(String, f64)> {
+        match &self.rates[i] {
+            Some(r) => Some((
+                self.units[i].to_owned(),
+                model::usd(&o.usage, r, self.ttls[i]),
+            )),
+            // no rate known: a sample's own cost serves only on the same profile
+            None => (o.profile.as_deref() == Some(self.profiles[i].as_str()))
+                .then(|| o.cost.clone().map(|(amount, unit)| (unit, amount)))
+                .flatten(),
+        }
     }
+
+    fn wake_price(&self, i: usize, o: &Obs) -> Option<(String, f64)> {
+        let r = self.rates[i].as_ref()?;
+        let cold = model::wake_usd(
+            o.context.unwrap_or(DEFAULT_CONTEXT),
+            self.ttls[i] * 2.0 + 1.0,
+            self.ttls[i],
+            r,
+        );
+        Some((self.units[i].to_owned(), f64::from(o.cold_wakes) * cold))
+    }
+}
+
+/// The answer when the CPU class refused or ended a simulation.
+fn busy(e: villa::Error) -> Error {
+    Error {
+        code: runstav::wire::ErrorCode::Internal,
+        message: e.to_string(),
+        path: None,
+    }
+}
+
+/// F, the simulation's work, on a thread of the CPU class: the task awaits it and its worker runs others meanwhile.
+async fn off_worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> villa::Result<T> {
+    saman::blocking::CPU
+        .run("forecast-simulate", move |_b| f())
+        .await
 }
 
 /// One more run like these WANTS: the forecast, and the `forecast_made` rows of it (the plan's `JOB#N`, and the
@@ -434,25 +479,12 @@ async fn build(
         })
         .collect();
 
-    let price = |i: usize, o: &Obs| -> Option<(String, f64)> {
-        match &rates[i] {
-            Some(r) => Some((units[i].to_owned(), model::usd(&o.usage, r, ttls[i]))),
-            // no rate known: a sample's own cost serves only on the same profile
-            None => (o.profile.as_deref() == Some(wants[i].profile.as_str()))
-                .then(|| o.cost.clone().map(|(amount, unit)| (unit, amount)))
-                .flatten(),
-        }
-    };
-    let wake_price = |i: usize, o: &Obs| -> Option<(String, f64)> {
-        let r = rates[i].as_ref()?;
-        let cold = model::wake_usd(
-            o.context.unwrap_or(DEFAULT_CONTEXT),
-            ttls[i] * 2.0 + 1.0,
-            ttls[i],
-            r,
-        );
-        Some((units[i].to_owned(), f64::from(o.cold_wakes) * cold))
-    };
+    let pricing = Arc::new(Pricing {
+        rates,
+        units,
+        ttls,
+        profiles: wants.iter().map(|w| w.profile.clone()).collect(),
+    });
 
     let mut seed_parts: Vec<String> = vec![job_key.to_owned()];
     for w in &wants {
@@ -469,30 +501,42 @@ async fn build(
     }
     let seed = sim::seed_of(&seed_parts.iter().map(String::as_str).collect::<Vec<_>>());
     let slots = crate::runner::agent_slots(front);
-    let (totals, wake_totals) = off_worker(|| {
-        (
-            sim::simulate_fixed(
-                &wants,
-                &classes,
-                &all,
-                &price,
-                slots,
-                seed,
-                sim::DRAWS,
-                fixed,
-            ),
-            sim::simulate_fixed(
-                &wants,
-                &classes,
-                &all,
-                &wake_price,
-                slots,
-                seed,
-                sim::DRAWS,
-                fixed,
-            ),
-        )
-    });
+    // the simulation is CPU work: on a thread of the CPU class, over copies of what it reads
+    let (totals, wake_totals) = {
+        let (w, c, a, fx, pr) = (
+            wants.clone(),
+            classes.clone(),
+            all.clone(),
+            fixed.to_vec(),
+            pricing.clone(),
+        );
+        off_worker(move || {
+            (
+                sim::simulate_fixed(
+                    &w,
+                    &c,
+                    &a,
+                    &|i, o| pr.price(i, o),
+                    slots,
+                    seed,
+                    sim::DRAWS,
+                    &fx,
+                ),
+                sim::simulate_fixed(
+                    &w,
+                    &c,
+                    &a,
+                    &|i, o| pr.wake_price(i, o),
+                    slots,
+                    seed,
+                    sim::DRAWS,
+                    &fx,
+                ),
+            )
+        })
+        .await
+        .map_err(busy)?
+    };
 
     let made_at = crate::clock::wall_secs();
     let mut out_tasks = Vec::new();
@@ -640,25 +684,28 @@ async fn build(
         };
         let added = match share_per_usd(front, name, &meter.window, made_at).await {
             Some(ratio) => {
-                let own = |i: usize, o: &Obs| {
-                    if on_subscription[i] == Some(name) {
-                        price(i, o)
-                    } else {
-                        None
-                    }
-                };
-                let t = off_worker(|| {
+                let mine: Vec<bool> = on_subscription.iter().map(|s| *s == Some(name)).collect();
+                let (w, c, a, fx, pr) = (
+                    wants.clone(),
+                    classes.clone(),
+                    all.clone(),
+                    fixed.to_vec(),
+                    pricing.clone(),
+                );
+                let t = off_worker(move || {
                     sim::simulate_fixed(
-                        &wants,
-                        &classes,
-                        &all,
-                        &own,
+                        &w,
+                        &c,
+                        &a,
+                        &|i, o| if mine[i] { pr.price(i, o) } else { None },
                         slots,
                         seed,
                         sim::DRAWS,
-                        fixed,
+                        &fx,
                     )
-                });
+                })
+                .await
+                .map_err(busy)?;
                 t.cost.get("usd-est").map(|r| {
                     plan_shown(wire::Range {
                         p50: r.p50 * ratio,
@@ -1317,3 +1364,6 @@ pub async fn start(
         &crate::budget_detail::start_of(&f, p.utc_offset),
     ))
 }
+
+#[cfg(test)]
+mod tests;

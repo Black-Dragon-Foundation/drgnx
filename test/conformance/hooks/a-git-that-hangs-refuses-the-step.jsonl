@@ -9,10 +9,11 @@
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"project": "project:0123456789ab", "overrides": [{"name": "agents.hook-rules", "source": "workspace", "value": [{"id": "no-secrets", "point": "before-tool", "tool-kinds": ["edit"], "paths": ["secret/**"], "verdict": "deny", "reason": "secrets stay"}]}]}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select id from entity where kind = 'project' and retired_tx is null", "rows": [["$capture:proj"]]}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"project": "$proj", "overrides": [{"name": "agents.hook-rules", "source": "workspace", "value": [{"id": "no-secrets", "point": "before-tool", "tool-kinds": ["edit"], "paths": ["secret/**"], "verdict": "deny", "reason": "secrets stay"}]}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
 {"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
 {"do": "write_file", "path": "$ROOT/hang", "text": ""}

@@ -1,7 +1,7 @@
-//! The main wait, backend-neutral (Naglfar's first): Emacs's fds through one kqueue, the fds kqueue refuses through a
+//! The main wait, backend-neutral (Naglfar's first): the host's fds through one kqueue, the fds kqueue refuses through a
 //! helper thread, and the wake flag that ends a parked wait from any thread.
 //!
-//! [`run`] is `nhg_wait`: it diffs the registrations ([`Regs`]), returns at once when an fd is ready, and otherwise
+//! [`run`] is the backend's wait (`ShellBackend::wait`): it diffs the registrations ([`Regs`]), returns at once when an fd is ready, and otherwise
 //! parks in the backend's [`WaitOps::sleep`] (the run loop) until an event, an fd, a wake or the timeout.  The backend
 //! supplies the primitives (`macos/kq.rs`); the order that keeps a wake from being lost is [`Park`]'s, written once
 //! here and tested with a fake sleeper.
@@ -861,104 +861,107 @@ mod tests {
     /// one-CPU container waits a whole timeslice per round.  The test fails at its 120 s deadline instead of hanging.
     #[test]
     fn no_lost_wake_under_stress() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::{Arc, Condvar, Mutex};
-        const ROUNDS: u32 = 1_000_000;
-        const DEADLINE: Duration = Duration::from_secs(120);
-        let count: &'static AtomicI32 = Box::leak(Box::new(AtomicI32::new(0)));
-        let park: &'static Park = Box::leak(Box::new(Park::new()));
-        park.set_waiters(count);
-        let end = Instant::now() + DEADLINE;
-        let stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
-        // the fake run loop: kicks are tokens; a sleep takes one or times out after 100 ms
-        let tokens = Arc::new((Mutex::new(0u32), Condvar::new()));
-        // the round's hand-off: (the round main has seen, the round whose count the waiter lowered)
-        let hand = Arc::new((Mutex::new((0u32, 0u32)), Condvar::new()));
-        // wait on `cv` until `done` holds, or the deadline (which stops both threads)
-        fn wait_for<T>(
-            m: &Mutex<T>,
-            cv: &Condvar,
-            end: Instant,
-            stop: &AtomicBool,
-            done: impl Fn(&T) -> bool,
-        ) -> bool {
-            let mut g = saman::lock(m);
-            while !done(&g) {
-                let now = Instant::now();
-                if now >= end || stop.load(Ordering::SeqCst) {
+        saman::entry(|b2| {
+            use std::sync::atomic::AtomicBool;
+            use std::sync::{Arc, Condvar, Mutex};
+            const ROUNDS: u32 = 1_000_000;
+            const DEADLINE: Duration = Duration::from_secs(120);
+            let count: &'static AtomicI32 = Box::leak(Box::new(AtomicI32::new(0)));
+            let park: &'static Park = Box::leak(Box::new(Park::new()));
+            park.set_waiters(count);
+            let end = Instant::now() + DEADLINE;
+            let stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+            // the fake run loop: kicks are tokens; a sleep takes one or times out after 100 ms
+            let tokens = Arc::new((Mutex::new(0u32), Condvar::new()));
+            // the round's hand-off: (the round main has seen, the round whose count the waiter lowered)
+            let hand = Arc::new((Mutex::new((0u32, 0u32)), Condvar::new()));
+            // wait on `cv` until `done` holds, or the deadline (which stops both threads)
+            fn wait_for<T>(
+                m: &Mutex<T>,
+                cv: &Condvar,
+                end: Instant,
+                stop: &AtomicBool,
+                done: impl Fn(&T) -> bool,
+            ) -> bool {
+                let mut g = saman::lock(m);
+                while !done(&g) {
+                    let now = Instant::now();
+                    if now >= end || stop.load(Ordering::SeqCst) {
+                        stop.store(true, Ordering::SeqCst);
+                        cv.notify_all();
+                        return false;
+                    }
+                    g = cv
+                        .wait_timeout(g, (end - now).min(Duration::from_millis(100)))
+                        .unwrap()
+                        .0;
+                }
+                true
+            }
+            let (t2, h2) = (tokens.clone(), hand.clone());
+            let waiter = saman::spawn_thread("skel-thread", move |_b| {
+                for round in 1..=ROUNDS {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    park.wake(|| {
+                        *saman::lock(&t2.0) += 1;
+                        t2.1.notify_one();
+                    });
+                    if !wait_for(&h2.0, &h2.1, end, stop, |h| h.0 >= round) {
+                        return;
+                    }
+                    count.fetch_sub(1, Ordering::SeqCst);
+                    saman::lock(&h2.0).1 = round;
+                    h2.1.notify_all();
+                }
+            })
+            .unwrap();
+            let mut lost = 0u32;
+            let mut round = 0;
+            while round < ROUNDS && !stop.load(Ordering::SeqCst) {
+                if Instant::now() >= end {
                     stop.store(true, Ordering::SeqCst);
-                    cv.notify_all();
-                    return false;
-                }
-                g = cv
-                    .wait_timeout(g, (end - now).min(Duration::from_millis(100)))
-                    .unwrap()
-                    .0;
-            }
-            true
-        }
-        let (t2, h2) = (tokens.clone(), hand.clone());
-        let waiter = saman::spawn_thread("skel-thread", move || {
-            for round in 1..=ROUNDS {
-                count.fetch_add(1, Ordering::SeqCst);
-                park.wake(|| {
-                    *saman::lock(&t2.0) += 1;
-                    t2.1.notify_one();
-                });
-                if !wait_for(&h2.0, &h2.1, end, stop, |h| h.0 >= round) {
-                    return;
-                }
-                count.fetch_sub(1, Ordering::SeqCst);
-                saman::lock(&h2.0).1 = round;
-                h2.1.notify_all();
-            }
-        })
-        .unwrap();
-        let mut lost = 0u32;
-        let mut round = 0;
-        while round < ROUNDS && !stop.load(Ordering::SeqCst) {
-            if Instant::now() >= end {
-                stop.store(true, Ordering::SeqCst);
-                hand.1.notify_all();
-                break;
-            }
-            park.park(
-                || false,
-                || {
-                    let start = count.load(Ordering::SeqCst);
-                    let at = Instant::now();
-                    let mut g = saman::lock(&tokens.0);
-                    while *g == 0 && at.elapsed() < Duration::from_millis(100) {
-                        g = tokens
-                            .1
-                            .wait_timeout(g, Duration::from_millis(100))
-                            .unwrap()
-                            .0;
-                    }
-                    if *g > 0 {
-                        *g -= 1;
-                    } else if start > 0 {
-                        lost += 1;
-                    }
-                },
-            );
-            park.take();
-            if count.load(Ordering::SeqCst) > 0 {
-                round += 1;
-                saman::lock(&hand.0).0 = round;
-                hand.1.notify_all();
-                // the waiter lowers the count before its next round
-                if !wait_for(&hand.0, &hand.1, end, stop, |h| h.1 >= round) {
+                    hand.1.notify_all();
                     break;
                 }
+                park.park(
+                    || false,
+                    || {
+                        let start = count.load(Ordering::SeqCst);
+                        let at = Instant::now();
+                        let mut g = saman::lock(&tokens.0);
+                        while *g == 0 && at.elapsed() < Duration::from_millis(100) {
+                            g = tokens
+                                .1
+                                .wait_timeout(g, Duration::from_millis(100))
+                                .unwrap()
+                                .0;
+                        }
+                        if *g > 0 {
+                            *g -= 1;
+                        } else if start > 0 {
+                            lost += 1;
+                        }
+                    },
+                );
+                park.take();
+                if count.load(Ordering::SeqCst) > 0 {
+                    round += 1;
+                    saman::lock(&hand.0).0 = round;
+                    hand.1.notify_all();
+                    // the waiter lowers the count before its next round
+                    if !wait_for(&hand.0, &hand.1, end, stop, |h| h.1 >= round) {
+                        break;
+                    }
+                }
             }
-        }
-        waiter.join().unwrap();
-        assert!(
-            !stop.load(Ordering::SeqCst),
-            "the stress test passed its {DEADLINE:?} deadline at round {round} of {ROUNDS}"
-        );
-        assert_eq!(lost, 0, "sleeps that began with a waiter and timed out");
+            saman::join(b2, waiter).unwrap();
+            assert!(
+                !stop.load(Ordering::SeqCst),
+                "the stress test passed its {DEADLINE:?} deadline at round {round} of {ROUNDS}"
+            );
+            assert_eq!(lost, 0, "sleeps that began with a waiter and timed out");
+        })
+        .unwrap();
     }
 
     #[test]

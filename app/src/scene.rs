@@ -1,0 +1,198 @@
+//! `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]`: a named look scene drawn off screen at 1440 by
+//! 900 logical px, written as `NAME.png` and `NAME-facts.json` (the geometry the rows assert).
+//!
+//! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
+//! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
+//! statement about the live window. The scenes are the three window scenes, one per theme.
+
+use crate::frame::App;
+use glitnir::backing::Backing;
+use glitnir::committed::Committed;
+use glitnir::frames::gap_px;
+use kvardi::{Lp, Scale};
+use mot::{Theme, Token};
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// The scenes, each with the theme it shows.
+pub const SCENES: [(&str, &str); 3] = [
+    ("window-dark", "dark"),
+    ("window-light", "light"),
+    ("window-hc", "high-contrast"),
+];
+
+/// A scene's size in logical px.
+pub const SIZE: (i32, i32) = (1440, 900);
+
+/// The scene's one window.
+const WINDOW: u64 = 1;
+
+/// What `drgnx scene` was asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SceneArgs {
+    pub name: String,
+    pub out: PathBuf,
+    /// 1 or 2.
+    pub scale: u32,
+    /// `dark`, `light` or `hc`: instead of the scene's own.
+    pub theme: Option<String>,
+}
+
+impl SceneArgs {
+    /// The arguments after `scene`.
+    pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SceneArgs> {
+        let (mut name, mut out, mut scale, mut theme) = (None, None, 1, None);
+        let mut it = args.into_iter();
+        let value = |it: &mut dyn Iterator<Item = OsString>, opt: &str| {
+            it.next()
+                .and_then(|v| v.into_string().ok())
+                .ok_or_else(|| villa::Error::invalid(format!("{opt} needs a value.")))
+        };
+        while let Some(a) = it.next() {
+            match a.to_str() {
+                Some("--out") => out = Some(PathBuf::from(value(&mut it, "--out")?)),
+                Some("--scale") => {
+                    scale = match value(&mut it, "--scale")?.as_str() {
+                        "1" => 1,
+                        "2" => 2,
+                        other => {
+                            return Err(villa::Error::invalid(format!(
+                                "--scale is 1 or 2, not {other}."
+                            )));
+                        }
+                    }
+                }
+                Some("--theme") => theme = Some(value(&mut it, "--theme")?),
+                Some(s) if s.starts_with("--") => {
+                    return Err(villa::Error::invalid(format!(
+                        "{s} is not an option of drgnx scene."
+                    )));
+                }
+                _ => {
+                    if name.replace(a.to_string_lossy().into_owned()).is_some() {
+                        return Err(villa::Error::invalid("drgnx scene draws one scene."));
+                    }
+                }
+            }
+        }
+        Ok(SceneArgs {
+            name: name.ok_or_else(|| villa::Error::invalid("drgnx scene needs a scene's name."))?,
+            out: out.ok_or_else(|| villa::Error::invalid("drgnx scene needs --out DIR."))?,
+            scale,
+            theme,
+        })
+    }
+}
+
+/// One drawn scene.
+pub struct Rendered {
+    pub size: (i32, i32),
+    /// Premultiplied ARGB, opaque.
+    pub px: Vec<u32>,
+    pub facts: Value,
+}
+
+fn theme_named(name: &str) -> villa::Result<Theme> {
+    let full = match name {
+        "hc" => "high-contrast",
+        other => other,
+    };
+    Theme::builtin()
+        .into_iter()
+        .find(|t| t.name() == full)
+        .ok_or_else(|| villa::Error::invalid(format!("There is no theme {name}.")))
+}
+
+/// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
+pub fn render(
+    b: &saman::Blocking,
+    name: &str,
+    scale: u32,
+    theme: Option<&str>,
+) -> villa::Result<Rendered> {
+    let Some((_, own)) = SCENES.iter().find(|(n, _)| *n == name) else {
+        let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
+        return Err(villa::Error::invalid(format!(
+            "There is no scene {name}: the scenes are {}.",
+            names.join(", ")
+        )));
+    };
+    let theme = theme_named(theme.unwrap_or(own))?;
+    let s = Scale {
+        output: scale as f32,
+        ..Scale::default()
+    };
+    let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
+    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts
+    let mut app = App::new(b)?;
+    app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    let commits = app.scene_frame(b, WINDOW, &theme)?;
+    let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
+    let mut backing = Backing::new(size.0, size.1);
+    backing.compose_layers(&layers, theme.colour(Token::Gap).to_argb(), None);
+    let px = backing.pixels().to_vec();
+    let rects = app.cards(WINDOW);
+    let card_name = |i: usize| match (rects.len(), i) {
+        (3, 0) => "explorer".to_owned(),
+        (3, 1) => "editor".to_owned(),
+        (3, 2) => "agent".to_owned(),
+        (_, i) => format!("card-{i}"),
+    };
+    let facts = json!({
+        "scene": name,
+        "theme": theme.name(),
+        "scale": scale,
+        "size": [size.0, size.1],
+        "gap": gap_px(&s),
+        "radius": theme.metric(Token::RCard).to_px(&s).0,
+        "cards": rects.iter().enumerate().map(|(i, r)| {
+            let r = r.to_px(&s);
+            json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
+        }).collect::<Vec<_>>(),
+        "text": app.window_text(WINDOW),
+    });
+    Ok(Rendered { size, px, facts })
+}
+
+/// The scene as a PNG.
+pub fn png(r: &Rendered) -> villa::Result<Vec<u8>> {
+    let png_error = |e: png::EncodingError| {
+        villa::Error::internal("The scene could not be encoded as a PNG.")
+            .with_detail(e.to_string())
+    };
+    let (w, h) = (r.size.0 as u32, r.size.1 as u32);
+    let mut rgb = Vec::with_capacity(r.px.len() * 3);
+    for p in &r.px {
+        rgb.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]);
+    }
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().map_err(png_error)?;
+    writer.write_image_data(&rgb).map_err(png_error)?;
+    writer.finish().map_err(png_error)?;
+    Ok(out)
+}
+
+/// Draw the scene A asks for and write its two files.
+pub fn run(b: &saman::Blocking, a: &SceneArgs) -> villa::Result<ExitCode> {
+    let r = render(b, &a.name, a.scale, a.theme.as_deref())?;
+    let out = std::path::absolute(&a.out).map_err(|e| {
+        villa::Error::invalid(format!("{} is no path.", a.out.display())).with_source(e)
+    })?;
+    let write = |file: String, bytes: &[u8]| {
+        let path = out.join(file);
+        eitri::replace_file(b, &path, bytes).map_err(|e| {
+            villa::Error::io(format!("{} could not be written.", path.display()))
+                .with_detail(e.to_string())
+        })
+    };
+    write(format!("{}.png", a.name), &png(&r)?)?;
+    let facts = serde_json::to_vec_pretty(&r.facts)
+        .map_err(|e| villa::Error::internal("The facts could not be written.").with_source(e))?;
+    write(format!("{}-facts.json", a.name), &facts)?;
+    Ok(ExitCode::SUCCESS)
+}

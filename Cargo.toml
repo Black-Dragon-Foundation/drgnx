@@ -9,7 +9,6 @@ exclude = [
     "crates/hub/plugins",
     "crates/hub/protocol",
     "crates/ui/glitnir-fuzz",
-    "crates/ui/sja-fuzz",
     "crates/ui/smidja-fuzz",
 ]
 resolver = "3"
@@ -74,11 +73,11 @@ notify = "8"
 # hook or fsmonitor is ever run, and submodules are never opened. MIT OR Apache-2.0, MSRV 1.88
 gix = { version = "=0.90.0", default-features = false, features = ["sha1", "index", "dirwalk"] }
 inotify = { version = "0.11", default-features = false }
-# verdandi's documents (the edit history; agent system part 4's spike chose it): public API only, pinned, moved on purpose
-loro = { version = "=1.17.1", default-features = false }
 rustix = { version = "1.1", features = ["fs", "process", "net", "thread"] }
 libc = "0.2"
-hyper = { version = "1.12", features = ["server", "client", "http1"] }
+# eykt's stall line names the frames of a held thread (`eykt::stall::frames`); already in the lock through tokio's task dump
+backtrace = "0.3"
+hyper ={ version = "1.12", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "client-legacy", "client-proxy"] }
 http-body-util = "0.1"
 # the CDP broker's websocket server on cdp.sock, on the hyper above; `unstable-split` reads and writes it from two tasks
@@ -114,6 +113,11 @@ rmcp = { version = "3.9", default-features = false }   # dev only (mimir's inter
 # and variable fonts. 0.x breaks often: pinned, moved on purpose. skrifa's own read-fonts requirement is this one
 skrifa = { version = "=0.49.0", default-features = false, features = ["std"] }
 read-fonts = { version = "=0.46.0", default-features = false, features = ["std"] }
+# stafr's text stack (the B0 shape spike's winner): HarfBuzz's Rust port shapes, fontconfig finds and orders the fonts,
+# FreeType rasterises. 0.x crates: pinned, moved on purpose. fontconfig and FreeType are the system's C libraries
+harfrust = "=0.15.0"
+yeslogic-fontconfig-sys = "6"
+freetype-rs = "=0.38.0"
 # the terminal fitter's widths (rodd), adjusted by the editor's char-width-table; already in the lock
 unicode-width = "0.2"
 unicode-segmentation = "1.13"
@@ -129,13 +133,34 @@ pollster = "0.4"
 # aarch64 (Linux arm64, Android) doesn't have; the CPU path runs on baseline NEON there
 gemm = { version = "=0.19.0", default-features = false, features = ["std", "rayon"] }
 rayon = "1"
+# vefr's text (B1 editing model): the vendored `sum_tree` keeps its nodes in fixed-capacity vectors (already in the lock
+# through other crates); huge files are mapped read-only (memmap2, in the lock)
+heapless = "0.9"
+memmap2 = "0.9"
+# skra's frames carry a CRC-32 (in the lock)
+crc32fast = "1.5"
+# spor's seals: the hub signs each batch of events it takes with Ed25519 (already in the lock through rustls)
+ring = "0.17"
 # brokkr's plugin engine: the 48 LTS (rustc 1.95, supported to 2028-08-20), only these features; no `wat`, `cache`,
 # `gc`, `threads`, pooling allocator, Winch or WASI p1/p3/http. wasmtime-wasi-io links wasi:io on its own, so brokkr
 # links each WASI interface it provides one by one (docs/develop/plugins.md, "What a plugin can reach")
-wasmtime = { version = "=48.0.10", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std"] }
-wasmtime-wasi = { version = "=48.0.10", default-features = false, features = ["p2"] }
-wasmtime-wasi-io = { version = "=48.0.10", default-features = false, features = ["std"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std"] }
+wasmtime-wasi = { version = "=48.0.11", default-features = false, features = ["p2"] }
+wasmtime-wasi-io = { version = "=48.0.11", default-features = false, features = ["std"] }
 bytes = "1"
+# one version and one feature set for every member (the members write `x = { workspace = true }`)
+http = "1"
+similar = "2.7"
+base64 = "0.23"
+quick-xml = "0.42"
+gix-ignore = "0.24"
+aws-credential-types = "1.3"
+aws-sigv4 = { version = "1.6.4", default-features = false, features = ["sign-http", "http1"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+zstd = { version = "0.14", default-features = false }
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+regex-lite = { version = "=0.1.6", default-features = false, features = ["std", "string"] }
 # brokkr's tests only: component text for what no toolchain emits on purpose (a disabled proposal, many handles)
 wat = "=1.263.0"
 # xtask's standards scanner (docs/develop/standards/README.md): every .rs parsed, with line numbers; the table in TOML
@@ -164,6 +189,10 @@ mlua = { version = "0.12", features = ["luau"] }
 wit-parser = "=0.254.2"
 # sattr's tests wrap a core module into a component (a real guest that calls the API's imports)
 wit-component = "=0.254.2"
+# greidi's accessibility tree (the Living Document UI's Task 7): AccessKit's tree types only, pinned exactly (0.x,
+# moved on purpose). MIT OR Apache-2.0, MSRV 1.87. Not accesskit_unix 0.24: its atspi pulls zbus 5 with async-io (a
+# second async runtime; deny bans it); the AT-SPI adapter is Task 7b
+accesskit = "=0.25.2"
 
 # kvardi's compile-fail test: Glitnir takes pixels, never a logical length
 trybuild = "1"
@@ -181,6 +210,12 @@ print_stderr = "deny"
 dbg_macro = "deny"
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
+
+# `tokio_unstable` is set on Linux by `.cargo/config.toml` (the hub's task dump) and unset elsewhere: a `cfg(tokio_unstable)`
+# in the hub's code is expected on every platform.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tokio_unstable)"] }
 
 [profile.release]
 strip = true
@@ -214,14 +249,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.rayon-core]
 opt-level = 3
-# the edit history's documents: its property test makes some hundred thousand records
-[profile.dev.package.loro]
+
+# the same for the crates whose model tests run 65-80 s in a debug build (spor: 65,536 events in a graph; the runners'
+# model test: 10,000 proptest cases); only crates with a measured gain are listed
+[profile.dev.package.spor]
 opt-level = 3
-[profile.dev.package.loro-internal]
+[profile.dev.package.proptest]
 opt-level = 3
-[profile.dev.package.loro-common]
-opt-level = 3
-[profile.dev.package.loro-rle]
-opt-level = 3
-[profile.dev.package.generic-btree]
+[profile.dev.package.rand_xorshift]
 opt-level = 3

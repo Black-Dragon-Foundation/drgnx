@@ -1,0 +1,701 @@
+//! The `files` download: a fetch whose preset is `files` has no container step. The runner reads a list of
+//! `URL SHA256 [NAME]` lines, downloads each URL, checks its SHA-256 and writes `<out>/<NAME>` (docs/guide/job-packs.md,
+//! "files").
+//!
+//! - **Hosts.** A URL's host and port must be covered by the entry's `hosts` (the same entries the proxy reads,
+//!   `gleipnir::net::host::parse_allow`): one that is not is refused before any download.
+//! - **Sums.** A download whose SHA-256 is not the listed one fails the whole fetch, and no file of it is left.
+//! - **Transport.** [`Get`] is what downloads: the runner's HTTP client through the job's proxy.
+
+use std::path::{Path, PathBuf};
+
+use gleipnir::net::host::{AllowEntry, parse_allow, parse_target};
+use sha2::{Digest, Sha256};
+
+/// What downloads a URL: its body, a piece at a time, into SINK (a file is never held whole in memory).
+pub trait Get {
+    fn get(&self, url: &str, sink: &mut dyn std::io::Write) -> villa::Result<()>;
+}
+
+/// The files download over HTTP through the job's proxy (`http://host:port`, a CONNECT tunnel for each URL, redirects
+/// followed up to [`REDIRECTS`]; each host it leads to is the proxy's to allow or refuse). It runs the client on a
+/// runtime of its own, so it is called from a thread that is in none.
+pub struct ProxyGet {
+    client: bifrost::upstream::Upstream,
+    runtime: saman::Executor,
+}
+
+/// The most redirects one download follows.
+pub const REDIRECTS: u8 = 5;
+
+impl ProxyGet {
+    /// A getter through the proxy at PROXY (`http://host:port`).
+    pub fn new(proxy: &str) -> villa::Result<ProxyGet> {
+        let client =
+            bifrost::upstream::Upstream::through(bifrost::upstream::UpstreamOpts::default(), proxy)
+                .map_err(|e| villa::Error::unavailable(format!("the http client: {e}")))?;
+        let runtime = saman::Executor::new(1)
+            .map_err(|e| villa::Error::unavailable(format!("the http client's runtime: {e}")))?;
+        Ok(ProxyGet { client, runtime })
+    }
+}
+
+impl Get for ProxyGet {
+    fn get(&self, url: &str, sink: &mut dyn std::io::Write) -> villa::Result<()> {
+        let client = &self.client;
+        self.runtime
+            .block_on(async {
+                client
+                    .download(url, REDIRECTS, &mut |piece| sink.write_all(piece))
+                    .await
+            })
+            .map_err(|e| villa::Error::unavailable(format!("{url}: {e}")))
+    }
+}
+
+/// A file being written: every byte goes to the file and into the sum.
+struct Summing {
+    file: std::fs::File,
+    sum: Sha256,
+    bytes: u64,
+}
+
+impl std::io::Write for Summing {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.sum.update(&buf[..n]);
+        self.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// What a download made: each file's name and size.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesReport {
+    pub files: Vec<(String, u64)>,
+}
+
+/// Downloads the files of LIST (`URL SHA256 [NAME]` per line, `#` comments; NAME is the URL's last path part when
+/// absent) into OUT with GET, each URL under HOSTS (`host:port` or `*.suffix:port` entries).
+pub fn fetch(
+    b: &saman::Blocking,
+    list: &str,
+    out: &Path,
+    hosts: &[String],
+    get: &dyn Get,
+) -> villa::Result<FilesReport> {
+    let allowed: Vec<AllowEntry> = hosts
+        .iter()
+        .map(|h| parse_allow(h))
+        .collect::<villa::Result<_>>()?;
+    // every line is read and every host judged before anything is downloaded
+    let mut lines = vec![];
+    for raw in list.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = Line::read(line)?;
+        let target = parse_target(&line.host)
+            .map_err(|e| villa::Error::invalid(format!("{}: {e}", line.url)))?;
+        if !allowed.iter().any(|a| a.matches(&target)) {
+            return Err(villa::Error::refused(format!(
+                "{}: the host {target} is not one the entry's `hosts` cover",
+                line.url
+            )));
+        }
+        lines.push(line);
+    }
+    // each download is checked in full and kept as `.NAME.part` beside its final name; a failure removes them all, so a
+    // fetch leaves its files whole or none
+    let mut parts: Vec<(PathBuf, PathBuf, u64)> = vec![];
+    let made = (|| -> villa::Result<()> {
+        for l in &lines {
+            // a name may have folders (`id/1_Pooling/config.json`): the part is beside the file's final name
+            let to = out.join(&l.name);
+            let part = to.with_file_name(format!(
+                ".{}.part",
+                to.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            ));
+            if let Some(dir) = part.parent() {
+                eitri::fs::create_dir_all(b, dir)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+            }
+            remove(b, &part);
+            let file = eitri::fs::append(b, &part, true)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
+            // listed before it is written, so that a failure removes it
+            parts.push((part.clone(), to, 0));
+            let mut w = Summing {
+                file,
+                sum: Sha256::new(),
+                bytes: 0,
+            };
+            get.get(&l.url, &mut w)?;
+            std::io::Write::flush(&mut w)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
+            let sum: String = w
+                .sum
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if sum != l.sha256 {
+                return Err(villa::Error::invalid(format!(
+                    "{}: the download of {} is not the listed file (it is {sum}, the list has {})",
+                    l.name, l.url, l.sha256
+                )));
+            }
+            if let Some(last) = parts.last_mut() {
+                last.2 = w.bytes;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = made {
+        for (part, _, _) in &parts {
+            remove(b, part);
+        }
+        return Err(e);
+    }
+    let mut files = vec![];
+    for ((part, to, size), l) in parts.iter().zip(&lines) {
+        eitri::fs::rename(b, part, to)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
+        files.push((l.name.clone(), *size));
+    }
+    Ok(FilesReport { files })
+}
+
+/// A `files` fetch job as the runner runs it (`sleipnir files-fetch`): what to read, where to write, and the network.
+pub struct Job<'a> {
+    /// The tree the job reads: its lists are the files that match PINS (globs, `/`-separated, relative to it).
+    pub src: &'a Path,
+    pub pins: &'a [String],
+    pub out: &'a Path,
+    /// The entry's `hosts`: what the job's proxy allows.
+    pub hosts: &'a [String],
+    /// Where the proxy appends each host it reached and each target it refused (one a line), for `fetch.json` and the
+    /// failure's text.
+    pub reached: Option<&'a Path>,
+    pub refused: Option<&'a Path>,
+    /// Names the proxy resolves to a fixed address (a test's local server); a job has none.
+    pub pinned: Vec<(String, std::net::IpAddr)>,
+}
+
+/// Runs JOB: its lists are read, a proxy of the job's own (the allow-list, on a loopback port) is started for its
+/// life, and [`fetch`] downloads through it.
+pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
+    let list = lists_of(b, job.src, job.pins)?;
+    let allow = crate::net::allow_list(&job.hosts.join("\n"))?;
+    let mut cfg = crate::net::proxy_config(allow);
+    cfg.pinned = job.pinned.clone();
+    let runtime = saman::Executor::new(2)
+        .map_err(|e| villa::Error::unavailable(format!("the proxy's runtime: {e}")))?;
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    // the job's own pool, driven on this thread: no runtime is entered here, so the job runs under any caller
+    let (proxy, port, events) = runtime.drive(async {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| villa::Error::io(format!("the job's proxy: {e}")))?;
+        let port = l
+            .local_addr()
+            .map_err(|e| villa::Error::io(format!("the job's proxy: {e}")))?
+            .port();
+        let proxy = gleipnir::net::proxy::start(
+            cfg,
+            std::sync::Arc::new(gleipnir::net::proxy::SystemResolver),
+            tx,
+        );
+        proxy.listen(gleipnir::net::proxy::Listener::Tcp(l), 0);
+        let events = crate::net::record_events(
+            rx,
+            job.refused.map(Path::to_path_buf),
+            job.reached.map(Path::to_path_buf),
+        );
+        Ok::<_, villa::Error>((proxy, port, events))
+    })?;
+    let made = ProxyGet::new(&format!("http://127.0.0.1:{port}"))
+        .and_then(|get| fetch(b, &list, job.out, job.hosts, &get));
+    // the proxy ends, its event channel with it, and every line it said is written before the job reports
+    drop(proxy);
+    if let Err(e) = runtime.drive(events) {
+        annall::eline!("sleipnir files-fetch: the proxy's events: {e}");
+    }
+    made
+}
+
+/// The text of the files under SRC whose path (relative, `/`-separated) matches one of PINS, in path order, one after the
+/// other. A link is never followed.
+fn lists_of(b: &saman::Blocking, src: &Path, pins: &[String]) -> villa::Result<String> {
+    let mut found: Vec<(String, PathBuf)> = vec![];
+    let mut stack: Vec<(String, PathBuf)> = vec![(String::new(), src.to_path_buf())];
+    while let Some((rel, dir)) = stack.pop() {
+        let rd = eitri::fs::read_dir(b, &dir)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+        for e in rd {
+            let e = e.map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let at = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let kind = e
+                .file_type()
+                .map_err(|x| villa::Error::io(format!("{}: {x}", e.path().display())))?;
+            if kind.is_dir() {
+                stack.push((at, e.path()));
+            } else if kind.is_file() && pins.iter().any(|g| forseti::artifact::glob_match(g, &at)) {
+                found.push((at, e.path()));
+            }
+        }
+    }
+    found.sort();
+    let mut text = String::new();
+    for (_, p) in found {
+        text.push_str(
+            &eitri::read_string(b, &p, 8 << 20)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))?,
+        );
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+/// A part that was not kept is removed; one that is already gone is no failure.
+fn remove(b: &saman::Blocking, p: &Path) {
+    match eitri::fs::remove_file(b, p) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => annall::eline!("sleipnir files: {}: {e}", p.display()),
+    }
+}
+
+/// One line of the list.
+struct Line {
+    url: String,
+    /// `host:port` of the URL, with the scheme's own port when it names none.
+    host: String,
+    sha256: String,
+    name: String,
+}
+
+impl Line {
+    fn read(line: &str) -> villa::Result<Line> {
+        let bad = |why: &str| villa::Error::invalid(format!("{line:?}: {why}"));
+        let mut w = line.split_whitespace();
+        let url = w
+            .next()
+            .ok_or_else(|| bad("a line is `URL SHA256 [NAME]`"))?;
+        let sha256 = w
+            .next()
+            .ok_or_else(|| bad("a line is `URL SHA256 [NAME]`"))?;
+        let name = w.next();
+        if w.next().is_some() {
+            return Err(bad("a line is `URL SHA256 [NAME]`"));
+        }
+        if sha256.len() != 64
+            || !sha256
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        {
+            return Err(bad("the sum is the 64 lower-case hex digits of a SHA-256"));
+        }
+        let (rest, port) = if let Some(r) = url.strip_prefix("https://") {
+            (r, 443)
+        } else if let Some(r) = url.strip_prefix("http://") {
+            (r, 80)
+        } else {
+            return Err(bad("a URL is http:// or https://"));
+        };
+        let (auth, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if auth.is_empty() || auth.contains('@') {
+            return Err(bad("a URL names a host and no user"));
+        }
+        let host = if auth.contains(':') {
+            auth.to_string()
+        } else {
+            format!("{auth}:{port}")
+        };
+        let last = path.split(['?', '#']).next().unwrap_or("");
+        let name = name
+            .map(String::from)
+            .or_else(|| last.rsplit('/').next().map(String::from))
+            .unwrap_or_default();
+        // a name is plain words with `/` between them: no empty part, none that starts with a dot (so no `..`)
+        let plain = !name.is_empty()
+            && name.split('/').all(|part| {
+                !part.is_empty()
+                    && !part.starts_with('.')
+                    && part
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c))
+            });
+        if !plain {
+            return Err(bad(
+                "the file's name is plain words, with `/` between them (give one as the third field)",
+            ));
+        }
+        Ok(Line {
+            url: url.to_string(),
+            host,
+            sha256: sha256.to_string(),
+            name,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
+    fn sha(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// A server of fixed bodies, which counts its requests.
+    struct Fake {
+        bodies: BTreeMap<String, Vec<u8>>,
+        asked: Cell<u32>,
+    }
+
+    impl Fake {
+        fn with(url: &str, body: &[u8]) -> Fake {
+            Fake {
+                bodies: [(url.to_string(), body.to_vec())].into(),
+                asked: Cell::new(0),
+            }
+        }
+    }
+
+    impl Get for Fake {
+        fn get(&self, url: &str, sink: &mut dyn std::io::Write) -> villa::Result<()> {
+            self.asked.set(self.asked.get() + 1);
+            let body = self
+                .bodies
+                .get(url)
+                .ok_or_else(|| villa::Error::not_found(format!("{url}: no such file")))?;
+            sink.write_all(body)
+                .map_err(|e| villa::Error::io(e.to_string()))
+        }
+    }
+
+    const URL: &str = "https://dl.example.org/pkg/tool-1.2.tar.gz";
+
+    fn hosts() -> Vec<String> {
+        vec!["dl.example.org:443".into()]
+    }
+
+    /// [D] tmpfs root: a listed file is downloaded, its sum checked, and written under its name (the URL's last part
+    /// when the line gives none); a comment line is skipped.
+    #[test]
+    fn a_listed_file_is_written_under_its_name() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let body = b"tool bytes";
+            let list = format!(
+                "# the tool\n{URL} {}\n{URL} {} other.tgz\n",
+                sha(body),
+                sha(body)
+            );
+            let r = fetch(b, &list, t.path(), &hosts(), &Fake::with(URL, body)).unwrap();
+            assert_eq!(
+                r.files,
+                [
+                    ("tool-1.2.tar.gz".to_string(), body.len() as u64),
+                    ("other.tgz".to_string(), body.len() as u64)
+                ]
+            );
+            assert_eq!(
+                eitri::fs::read(b, t.path().join("tool-1.2.tar.gz")).unwrap(),
+                body
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root: a name may have folders (a model's `id/1_Pooling/config.json`), which are made; a name that leaves the
+    /// folder (`..`, a leading `/`, a hidden part) is refused before any download.
+    #[test]
+    fn a_name_with_folders_is_written_in_them_and_one_that_leaves_is_refused() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let body = b"tool bytes";
+            let list = format!("{URL} {} model/1_Pooling/config.json\n", sha(body));
+            let fake = Fake::with(URL, body);
+            let r = fetch(b, &list, t.path(), &hosts(), &fake).unwrap();
+            assert_eq!(
+                r.files,
+                [("model/1_Pooling/config.json".to_string(), body.len() as u64)]
+            );
+            assert_eq!(
+                eitri::fs::read(b, t.path().join("model/1_Pooling/config.json")).unwrap(),
+                body
+            );
+            for bad in ["../x", "/x", "a//b", ".hidden/x", "a/.b"] {
+                let out = t.path().join("out");
+                eitri::fs::create_dir_all(b, &out).unwrap();
+                let list = format!("{URL} {} {bad}\n", sha(body));
+                let before = fake.asked.get();
+                assert!(
+                    fetch(b, &list, &out, &hosts(), &fake).is_err(),
+                    "{bad} was taken"
+                );
+                assert_eq!(fake.asked.get(), before, "{bad}: downloaded first");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root: a download that is not the listed bytes fails the fetch and leaves no file of it, nor of an
+    /// earlier line.
+    #[test]
+    fn a_wrong_sum_fails_and_leaves_no_file() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let list = format!(
+                "{URL} {} good.tgz\n{URL} {} bad.tgz\n",
+                sha(b"tool bytes"),
+                sha(b"other bytes")
+            );
+            let r = fetch(
+                b,
+                &list,
+                t.path(),
+                &hosts(),
+                &Fake::with(URL, b"tool bytes"),
+            );
+            assert!(r.is_err(), "a wrong sum passed");
+            assert!(
+                r.unwrap_err().to_string().contains("bad.tgz"),
+                "the file is named"
+            );
+            assert_eq!(eitri::fs::read_dir(b, t.path()).unwrap().count(), 0);
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root: a URL whose host the entry's `hosts` do not cover is refused before any download, the host named.
+    #[test]
+    fn a_url_off_the_hosts_is_refused_before_download() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let other = "https://evil.example.net/x.tgz";
+            let list = format!("{URL} {}\n{other} {}\n", sha(b"a"), sha(b"b"));
+            let fake = Fake::with(URL, b"a");
+            let r = fetch(b, &list, t.path(), &hosts(), &fake);
+            assert!(r.is_err(), "a host off the list was reached");
+            assert!(r.unwrap_err().to_string().contains("evil.example.net:443"));
+            assert_eq!(fake.asked.get(), 0, "something was downloaded first");
+            // a suffix entry covers a name under it
+            let sub = vec!["*.example.org:443".to_string()];
+            let ok = fetch(b, &format!("{URL} {}\n", sha(b"a")), t.path(), &sub, &fake);
+            assert!(ok.is_ok(), "{ok:?}");
+        })
+        .unwrap();
+    }
+
+    /// [D] a local proxy: the real getter asks it for a CONNECT to the URL's host and reads the file through the tunnel; a
+    /// redirect to a second host is a second CONNECT, and the sum of what arrives is checked.
+    #[test]
+    fn the_getter_goes_through_the_proxy_and_follows_a_redirect() {
+        saman::entry(|b2| {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let body = b"tool bytes through a tunnel";
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let server = saman::Executor::new(1).unwrap();
+        let log = seen.clone();
+        let port = server.block_on(async move {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            saman::spawn("files-test-proxy", async move {
+                loop {
+                    let Ok((mut s, _)) = l.accept().await else {
+                        return;
+                    };
+                    let log = log.clone();
+                    saman::spawn("files-test-tunnel", async move {
+                        async fn head(s: &mut tokio::net::TcpStream) -> String {
+                            let mut buf = Vec::new();
+                            let mut b = [0u8; 512];
+                            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                let n = s.read(&mut b).await.unwrap_or(0);
+                                if n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&b[..n]);
+                            }
+                            String::from_utf8_lossy(&buf).into_owned()
+                        }
+                        let connect = head(&mut s).await;
+                        let target = connect.split_whitespace().nth(1).unwrap_or("").to_string();
+                        saman::lock(&log).push(format!("CONNECT {target}"));
+                        drop(
+                            s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                                .await,
+                        );
+                        let request = head(&mut s).await;
+                        // the request line names a path, or (through a proxy) the whole URL: the path is what counts
+                        let line = request.split_whitespace().nth(1).unwrap_or("");
+                        let path = match line.split_once("://") {
+                            Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+                            None => line,
+                        }
+                        .to_string();
+                        let answer = match (target.as_str(), path.as_str()) {
+                            ("dl.example.test:80", "/old") => {
+                                b"HTTP/1.1 302 Found\r\nLocation: http://cdn.example.test/new\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                            }
+                            ("cdn.example.test:80", "/new") => {
+                                let mut a = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    27
+                                )
+                                .into_bytes();
+                                a.extend_from_slice(b"tool bytes through a tunnel");
+                                a
+                            }
+                            _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        };
+                        drop(s.write_all(&answer).await);
+                    })
+                    .detach("a test tunnel ends with its connection");
+                }
+            })
+            .detach("a test proxy ends with its runtime");
+            port
+        });
+        let t = tempfile::tempdir().unwrap();
+        let get = ProxyGet::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        let list = format!("http://dl.example.test/old {} tool.bin\n", sha(body));
+        let r = fetch(b2, &list, t.path(), &["dl.example.test:80".to_string()], &get)
+            .unwrap_or_else(|e| panic!("{e}; the proxy saw {:?}", saman::lock(&seen)));
+        assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
+        assert_eq!(eitri::fs::read(b2, t.path().join("tool.bin")).unwrap(), body);
+        assert_eq!(
+            *saman::lock(&seen),
+            ["CONNECT dl.example.test:80", "CONNECT cdn.example.test:80"]
+        );
+        // a body that is not the listed file fails, whatever the tunnel said
+        let bad = format!("http://dl.example.test/old {} other.bin\n", sha(b"else"));
+        let r = fetch(b2, &bad, t.path(), &["dl.example.test:80".to_string()], &get);
+        assert!(r.is_err(), "a wrong sum passed through the proxy");
+        assert!(!eitri::fs::present(b2, t.path().join("other.bin")));
+    }).unwrap();
+    }
+
+    /// [D] A job really downloads through its own proxy: the lists are the files of `src` that the pins match, the proxy
+    /// (gleipnir's, the allow-list on a loopback port) reaches a local server under a pinned name, the file is checked and
+    /// written, the proxy's `reached` file names the host, and a host the entry does not list is refused before any
+    /// download.
+    #[test]
+    fn a_files_job_downloads_through_its_proxy_and_records_what_it_reached() {
+        saman::entry(|b| {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let body: &[u8] = b"the tool, through the real proxy";
+            let server = saman::Executor::new(1).unwrap();
+            let port = server.block_on(async move {
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = l.local_addr().unwrap().port();
+                saman::spawn("files-test-origin", async move {
+                    loop {
+                        let Ok((mut s, _)) = l.accept().await else {
+                            return;
+                        };
+                        saman::spawn("files-test-origin-conn", async move {
+                        let mut buf = [0u8; 1024];
+                        drop(s.read(&mut buf).await);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        drop(s.write_all(head.as_bytes()).await);
+                        drop(s.write_all(body).await);
+                    })
+                    .detach("a test origin connection ends with its client");
+                    }
+                })
+                .detach("a test origin ends with its runtime");
+                port
+            });
+            let t = tempfile::tempdir().unwrap();
+            let (src, out) = (t.path().join("src"), t.path().join("out"));
+            eitri::fs::create_dir_all(b, src.join("lists")).unwrap();
+            eitri::fs::create_dir_all(b, &out).unwrap();
+            let line = format!(
+                "http://dl.example.test:{port}/tool.bin {} tool.bin\n",
+                sha(body)
+            );
+            eitri::fs::write(b, src.join("lists/models.txt"), line.as_bytes()).unwrap();
+            // not a pin: its line must not be read
+            eitri::fs::write(
+                b,
+                src.join("notes.txt"),
+                "http://elsewhere.example.test/x 00 x\n".as_bytes(),
+            )
+            .unwrap();
+            let (reached, refused) = (t.path().join("reached"), t.path().join("refused"));
+            let hosts = vec![format!("dl.example.test:{port}")];
+            let pins = vec!["lists/*.txt".to_string()];
+            let pinned = vec![("dl.example.test".to_string(), "127.0.0.1".parse().unwrap())];
+            let r = run_job(
+                b,
+                &Job {
+                    src: &src,
+                    pins: &pins,
+                    out: &out,
+                    hosts: &hosts,
+                    reached: Some(&reached),
+                    refused: Some(&refused),
+                    pinned: pinned.clone(),
+                },
+            )
+            .unwrap();
+            assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
+            assert_eq!(eitri::fs::read(b, out.join("tool.bin")).unwrap(), body);
+            let said = eitri::read_string(b, &reached, 1 << 20).unwrap();
+            assert!(said.contains("dl.example.test"), "reached: {said:?}");
+            // a list that names a host the entry does not list is refused before any download
+            eitri::fs::write(
+                b,
+                src.join("lists/more.txt"),
+                format!("http://other.example.test:{port}/x {} x\n", sha(body)).as_bytes(),
+            )
+            .unwrap();
+            let out2 = t.path().join("out2");
+            eitri::fs::create_dir_all(b, &out2).unwrap();
+            let e = run_job(
+                b,
+                &Job {
+                    src: &src,
+                    pins: &pins,
+                    out: &out2,
+                    hosts: &hosts,
+                    reached: None,
+                    refused: None,
+                    pinned,
+                },
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("other.example.test"), "{e}");
+            assert_eq!(
+                eitri::fs::read_dir(b, &out2).unwrap().count(),
+                0,
+                "nothing was downloaded"
+            );
+        })
+        .unwrap();
+    }
+}

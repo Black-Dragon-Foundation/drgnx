@@ -16,7 +16,6 @@
 use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use forseti::JobTrust;
@@ -138,8 +137,8 @@ pub(crate) fn trust_word(t: JobTrust) -> &'static str {
 }
 
 /// The ids of the slot families under the runner folder `root`, sorted, each once (what `ready` lists as present).
-pub fn present(root: &Path) -> Vec<String> {
-    let mut ids: Vec<String> = fs::read_dir(root.join("slots"))
+pub fn present(b: &saman::Blocking, root: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = eitri::fs::read_dir(b, root.join("slots"))
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -220,9 +219,9 @@ pub struct Lease {
 }
 
 /// The instances KEY's family has under ROOT, by number.
-pub fn instances(root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
+pub fn instances(b: &saman::Blocking, root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
     let family = key.id();
-    let mut out: Vec<SlotInstance> = fs::read_dir(root.join("slots-git"))
+    let mut out: Vec<SlotInstance> = eitri::fs::read_dir(b, root.join("slots-git"))
         .map(|rd| {
             rd.flatten()
                 .filter_map(|e| {
@@ -233,12 +232,13 @@ pub fn instances(root: &Path, key: &SlotFamily) -> Vec<SlotInstance> {
                 .map(|(n, dir)| SlotInstance {
                     n,
                     worktree: eitri::read_string(
+                        b,
                         std::path::Path::new(&dir.join(WORKTREE)),
                         eitri::SMALL_FILE,
                     )
                     .ok()
                     .map(PathBuf::from),
-                    last_used: fs::metadata(dir.join("used"))
+                    last_used: eitri::fs::metadata(b, dir.join("used"))
                         .and_then(|m| m.modified())
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -260,6 +260,7 @@ const WORKTREE: &str = "worktree";
 /// moves an instance to INPUTS under its update lock ([`hold`]). `None` when every instance is read at other inputs
 /// and the family is at its limit: the job waits and holds nothing (no folder is made for it).
 pub fn lease(
+    b: &saman::Blocking,
     root: &Path,
     key: &SlotFamily,
     inputs: &str,
@@ -267,15 +268,16 @@ pub fn lease(
     limit: u32,
     mut move_to: impl FnMut(&SlotPaths) -> Result<()>,
 ) -> Result<Option<Lease>> {
-    let all = instances(root, key);
+    let all = instances(b, root, key);
     let take =
         |n: u32, move_to: &mut dyn FnMut(&SlotPaths) -> Result<()>| -> Result<Option<Lease>> {
             let paths = paths(root, key, n);
-            let Some(held) = hold(&paths, inputs, || move_to(&paths))? else {
+            let Some(held) = hold(b, &paths, inputs, || move_to(&paths))? else {
                 return Ok(None);
             };
             if let Some(w) = worktree {
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&paths.git_dir.join(WORKTREE)),
                     AsRef::<[u8]>::as_ref(&w.as_os_str().as_bytes()),
                 )?;
@@ -284,7 +286,7 @@ pub fn lease(
         };
     // the same inputs share an instance
     for i in &all {
-        if holds(&paths(root, key, i.n).git_dir, inputs)
+        if holds(b, &paths(root, key, i.n).git_dir, inputs)
             && let Some(l) = take(i.n, &mut move_to)?
         {
             return Ok(Some(l));
@@ -295,7 +297,7 @@ pub fn lease(
         .iter()
         .filter(|i| {
             Locks::of(&paths(root, key, i.n))
-                .try_update()
+                .try_update(b)
                 .is_ok_and(|l| l.is_some())
         })
         .cloned()
@@ -337,7 +339,13 @@ const ATTRIBUTES: &str = "* -text -ident -filter -working-tree-encoding\n";
 
 /// Moves the slot to `commit` (which the bare `mirror` holds) plus `overlay`. Every path and the commit id are
 /// checked before anything changes. The caller holds the update lock ([`hold`] does).
-pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> Result<()> {
+pub fn update(
+    b2: &saman::Blocking,
+    p: &SlotPaths,
+    mirror: &Path,
+    commit: &str,
+    overlay: &Overlay,
+) -> Result<()> {
     let oid_ok = matches!(commit.len(), 40 | 64)
         && commit
             .bytes()
@@ -359,45 +367,53 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
         git_dir: p.git_dir.clone(),
         work_tree: Some(p.slot.clone()),
     };
-    if fs::symlink_metadata(p.git_dir.join("HEAD")).is_err() {
+    if eitri::fs::symlink_metadata(b2, p.git_dir.join("HEAD")).is_err() {
         // a slot without its git dir is a stray: start it again from nothing
-        match fs::remove_dir_all(&p.slot) {
+        match eitri::fs::remove_dir_all(b2, &p.slot) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        fs::create_dir_all(&p.git_dir)?;
-        fs::create_dir_all(&p.slot)?;
+        eitri::fs::create_dir_all(b2, &p.git_dir)?;
+        eitri::fs::create_dir_all(b2, &p.slot)?;
         run(
+            b2,
             "make the slot's git dir",
-            git.cmd(["init", "-q", "--template="]),
+            git.cmd(b2, ["init", "-q", "--template="]),
             None,
         )?;
     }
-    fs::create_dir_all(&p.slot)?;
-    remove_dot_git(&p.slot)?;
-    fs::create_dir_all(p.git_dir.join("objects/info"))?;
+    eitri::fs::create_dir_all(b2, &p.slot)?;
+    remove_dot_git(b2, &p.slot)?;
+    eitri::fs::create_dir_all(b2, p.git_dir.join("objects/info"))?;
     let mut alternates = mirror.join("objects").into_os_string().into_vec();
     alternates.push(b'\n');
     eitri::replace_file(
+        b2,
         std::path::Path::new(&p.git_dir.join("objects/info/alternates")),
         AsRef::<[u8]>::as_ref(&alternates),
     )?;
-    fs::create_dir_all(p.git_dir.join("info"))?;
+    eitri::fs::create_dir_all(b2, p.git_dir.join("info"))?;
     eitri::replace_file(
+        b2,
         std::path::Path::new(&p.git_dir.join("info/attributes")),
         AsRef::<[u8]>::as_ref(&ATTRIBUTES),
     )?;
-    touch(&p.git_dir.join("used"))?;
+    touch(b2, &p.git_dir.join("used"))?;
 
     // the wanted index: the commit, then the overlay's deletions and files, in a temporary index
     let next = p.git_dir.join("sleipnir-next.index");
-    remove_if_there(&next)?;
+    remove_if_there(b2, &next)?;
     let with_next = |args: &[&str]| {
-        let mut c = git.cmd(args);
+        let mut c = git.cmd(b2, args);
         super::git::set_env(&mut c, "GIT_INDEX_FILE", &next);
         c
     };
-    run("read the commit", with_next(&["read-tree", commit]), None)?;
+    run(
+        b2,
+        "read the commit",
+        with_next(&["read-tree", commit]),
+        None,
+    )?;
     let files: Vec<(&[u8], u32, PathBuf)> = entries
         .iter()
         .filter_map(|e| match e {
@@ -423,8 +439,9 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
             list.push(b'\n');
         }
         let out = run(
+            b2,
             "store the overlay",
-            git.cmd(["hash-object", "-w", "--no-filters", "--stdin-paths"]),
+            git.cmd(b2, ["hash-object", "-w", "--no-filters", "--stdin-paths"]),
             Some(&list),
         )?;
         oids = out
@@ -457,48 +474,52 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
         info.push(0);
     }
     run(
+        b2,
         "add the overlay",
         with_next(&["update-index", "-z", "--index-info"]),
         Some(&info),
     )?;
     let tree = line(&run(
+        b2,
         "write the wanted tree",
         with_next(&["write-tree"]),
         None,
     )?);
-    remove_if_there(&next)?;
+    remove_if_there(b2, &next)?;
 
     // stat changes alone (a touch, a relabel) are not changes: refresh them, so only content is rewritten
-    let refresh = spawn(git.cmd(["update-index", "-q", "--refresh"]), None)?;
+    let refresh = spawn(b2, git.cmd(b2, ["update-index", "-q", "--refresh"]), None)?;
     if !matches!(refresh.code, Some(0 | 1)) {
         return Err(refresh.failed("refresh the slot's index"));
     }
     run(
+        b2,
         "update the checkout",
-        git.cmd(["read-tree", "--reset", "-u", &tree]),
+        git.cmd(b2, ["read-tree", "--reset", "-u", &tree]),
         None,
     )?;
     run(
+        b2,
         "detach HEAD at the commit",
-        git.cmd(["update-ref", "--no-deref", "HEAD", commit]),
+        git.cmd(b2, ["update-ref", "--no-deref", "HEAD", commit]),
         None,
     )?;
     Ok(())
 }
 
 /// Deletes every `.git` (a directory, a file or a link, in any case) under `dir`, never following a link.
-fn remove_dot_git(dir: &Path) -> io::Result<()> {
-    for e in fs::read_dir(dir)? {
+fn remove_dot_git(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+    for e in eitri::fs::read_dir(b, dir)? {
         let e = e?;
         let ft = e.file_type()?;
         if e.file_name().as_bytes().eq_ignore_ascii_case(b".git") {
             if ft.is_dir() {
-                fs::remove_dir_all(e.path())?;
+                eitri::fs::remove_dir_all(b, e.path())?;
             } else {
-                fs::remove_file(e.path())?;
+                eitri::fs::remove_file(b, e.path())?;
             }
         } else if ft.is_dir() {
-            remove_dot_git(&e.path())?;
+            remove_dot_git(b, &e.path())?;
         }
     }
     Ok(())
@@ -506,14 +527,15 @@ fn remove_dot_git(dir: &Path) -> io::Result<()> {
 
 /// Every file of slot P with its blob id, as the slot's index holds it after `update` (what the output pool compares
 /// with a folder's manifest). Paths that are not UTF-8 are left out.
-pub fn tree_blobs(p: &SlotPaths) -> Result<Vec<(String, String)>> {
+pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, String)>> {
     let git = Git {
         git_dir: p.git_dir.clone(),
         work_tree: Some(p.slot.clone()),
     };
     let out = run(
+        b2,
         "list the slot's files",
-        git.cmd(["ls-files", "-s", "-z"]),
+        git.cmd(b2, ["ls-files", "-s", "-z"]),
         None,
     )?;
     // `<mode> <blob id> <stage>\t<path>` NUL
@@ -531,10 +553,10 @@ pub fn tree_blobs(p: &SlotPaths) -> Result<Vec<(String, String)>> {
 
 /// A private copy of the slot at `dest` (which must not exist) for a job that writes the tree. Files keep their
 /// mode and mtime (the slot's target dir stays warm for the copy); links are copied as links, never followed.
-pub fn private_copy(p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
-    fs::create_dir(dest)?;
+pub fn private_copy(b: &saman::Blocking, p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
+    eitri::fs::create_dir(b, dest)?;
     let mut plain = false;
-    copy_tree(&p.slot, dest, &mut plain)?;
+    copy_tree(b, &p.slot, dest, &mut plain)?;
     Ok(if plain {
         CopyKind::Plain
     } else {
@@ -542,25 +564,25 @@ pub fn private_copy(p: &SlotPaths, dest: &Path) -> Result<CopyKind> {
     })
 }
 
-fn copy_tree(src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
-    for e in fs::read_dir(src)? {
+fn copy_tree(b: &saman::Blocking, src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
+    for e in eitri::fs::read_dir(b, src)? {
         let e = e?;
         let ft = e.file_type()?;
         let (from, to) = (e.path(), dst.join(e.file_name()));
         if ft.is_dir() {
-            fs::create_dir(&to)?;
-            copy_tree(&from, &to, plain)?;
+            eitri::fs::create_dir(b, &to)?;
+            copy_tree(b, &from, &to, plain)?;
         } else if ft.is_symlink() {
-            symlink(fs::read_link(&from)?, &to)?;
+            eitri::fs::symlink(b, eitri::fs::read_link(b, &from)?, &to)?;
         } else if ft.is_file() {
-            let mut r = fs::File::open(&from)?;
+            let mut r = eitri::fs::open(b, &from)?;
             let meta = r.metadata()?;
             // a Mac clones by name (APFS `fclonefileat` makes the file), elsewhere into an open file (FICLONE)
             let w = if clone_new(&r, &to) {
-                eitri::open_existing(std::path::Path::new(&to))?
+                eitri::open_existing(b, std::path::Path::new(&to))?
             } else {
-                let mut w = eitri::create_exclusive(&to, 0o600)?;
-                if !clone(&w, &r) {
+                let mut w = eitri::create_exclusive(b, &to, 0o600)?;
+                if !clone(b, &w, &r) {
                     *plain = true;
                     io::copy(&mut r, &mut w)?;
                 }
@@ -583,7 +605,7 @@ fn copy_tree(src: &Path, dst: &Path, plain: &mut bool) -> Result<()> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn clone(to: &fs::File, from: &fs::File) -> bool {
+fn clone(_b: &saman::Blocking, to: &fs::File, from: &fs::File) -> bool {
     rustix::fs::ioctl_ficlone(to, from).is_ok()
 }
 
@@ -637,34 +659,34 @@ impl Locks {
     }
 
     /// Shared with other readers; waits for an update. Marks the slot used.
-    pub fn read(&self) -> Result<Held> {
+    pub fn read(&self, b: &saman::Blocking) -> Result<Held> {
         let held = self
-            .lock("slot.lock", FlockOperation::LockShared)?
+            .lock(b, "slot.lock", FlockOperation::LockShared)?
             .expect("a blocking lock");
-        touch(&self.git_dir.join("used"))?;
+        touch(b, &self.git_dir.join("used"))?;
         Ok(held)
     }
 
     /// Exclusive, or `None` at once while a reader or another update holds the slot.
-    pub fn try_update(&self) -> Result<Option<Held>> {
-        self.lock("slot.lock", FlockOperation::NonBlockingLockExclusive)
+    pub fn try_update(&self, b: &saman::Blocking) -> Result<Option<Held>> {
+        self.lock(b, "slot.lock", FlockOperation::NonBlockingLockExclusive)
     }
 
     /// Exclusive on the slot's target dir, for a job that builds into it.
-    pub fn target(&self) -> Result<Held> {
+    pub fn target(&self, b: &saman::Blocking) -> Result<Held> {
         Ok(self
-            .lock("target.lock", FlockOperation::LockExclusive)?
+            .lock(b, "target.lock", FlockOperation::LockExclusive)?
             .expect("a blocking lock"))
     }
 
     /// `target`, or `None` at once while another job holds it.
-    pub fn try_target(&self) -> Result<Option<Held>> {
-        self.lock("target.lock", FlockOperation::NonBlockingLockExclusive)
+    pub fn try_target(&self, b: &saman::Blocking) -> Result<Option<Held>> {
+        self.lock(b, "target.lock", FlockOperation::NonBlockingLockExclusive)
     }
 
-    fn lock(&self, name: &str, op: FlockOperation) -> Result<Option<Held>> {
-        fs::create_dir_all(&self.git_dir)?;
-        let file = eitri::open_lock(std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
+    fn lock(&self, b: &saman::Blocking, name: &str, op: FlockOperation) -> Result<Option<Held>> {
+        eitri::fs::create_dir_all(b, &self.git_dir)?;
+        let file = eitri::open_lock(b, std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
         match rustix::fs::flock(&file, op) {
             Ok(()) => Ok(Some(Held { _file: file })),
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
@@ -678,9 +700,10 @@ impl Locks {
 const INPUTS: &str = "inputs";
 
 /// Whether the slot whose git dir is GIT_DIR holds INPUTS (an empty key is never held).
-fn holds(git_dir: &Path, inputs: &str) -> bool {
+fn holds(b: &saman::Blocking, git_dir: &Path, inputs: &str) -> bool {
     !inputs.is_empty()
         && eitri::read_string(
+            b,
             std::path::Path::new(&git_dir.join(INPUTS)),
             eitri::SMALL_FILE,
         )
@@ -692,6 +715,7 @@ fn holds(git_dir: &Path, inputs: &str) -> bool {
 /// step, so between this answer and the job's end no process moves the slot: a move needs the update lock, which
 /// waits for no reader.
 pub fn hold(
+    b: &saman::Blocking,
     p: &SlotPaths,
     inputs: &str,
     mut move_to: impl FnMut() -> Result<()>,
@@ -701,22 +725,23 @@ pub fn hold(
     // a lock can't be turned from exclusive to shared in one step, so after a move the slot is read again; three
     // rounds only end without an answer when other processes keep moving it in between
     for _ in 0..3 {
-        let held = locks.read()?;
-        if holds(&p.git_dir, inputs) {
+        let held = locks.read(b)?;
+        if holds(b, &p.git_dir, inputs) {
             return Ok(Some(held));
         }
         drop(held);
         if readers {
             return Ok(None);
         }
-        match locks.try_update()? {
+        match locks.try_update(b)? {
             // a job reads it: at other inputs, unless it was moved to ours meanwhile (the next round sees)
             None => readers = true,
             Some(_update) => {
-                if !holds(&p.git_dir, inputs) {
-                    remove_if_there(&p.git_dir.join(INPUTS))?;
+                if !holds(b, &p.git_dir, inputs) {
+                    remove_if_there(b, &p.git_dir.join(INPUTS))?;
                     move_to()?;
                     eitri::replace_file(
+                        b,
                         std::path::Path::new(&p.git_dir.join(INPUTS)),
                         AsRef::<[u8]>::as_ref(&inputs),
                     )?;
@@ -731,10 +756,16 @@ pub fn hold(
 pub const JOB_HOLD: &str = "slot-hold";
 
 /// Writes DIR's [`JOB_HOLD`]: its job reads slot P at INPUTS.
-pub fn write_job_hold(dir: &Path, p: &SlotPaths, inputs: &str) -> io::Result<()> {
+pub fn write_job_hold(
+    b: &saman::Blocking,
+    dir: &Path,
+    p: &SlotPaths,
+    inputs: &str,
+) -> io::Result<()> {
     let mut body = format!("{inputs}\n").into_bytes();
     body.extend_from_slice(p.git_dir.as_os_str().as_bytes());
     eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join(JOB_HOLD)),
         AsRef::<[u8]>::as_ref(&body),
     )
@@ -744,8 +775,8 @@ pub fn write_job_hold(dir: &Path, p: &SlotPaths, inputs: &str) -> io::Result<()>
 /// The read lock job-exec holds for its job's life, on the slot DIR's [`JOB_HOLD`] names (none named: `Ok(None)`). An
 /// error when the slot no longer holds the job's inputs (moved between `serve`'s checkout and this start: that `serve`
 /// is gone) or can't be locked: the job must not run.
-pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
-    let body = match fs::read(dir.join(JOB_HOLD)) {
+pub fn hold_for_job(b2: &saman::Blocking, dir: &Path) -> villa::Result<Option<Held>> {
+    let body = match eitri::fs::read(b2, dir.join(JOB_HOLD)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(villa::Error::io(format!("{JOB_HOLD}: {e}")).with_source(e)),
         Ok(b) => b,
@@ -760,9 +791,9 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
     let held = Locks {
         git_dir: git_dir.to_path_buf(),
     }
-    .read()
+    .read(b2)
     .map_err(|e| villa::Error::conflict(format!("the checkout slot's read lock: {e}")))?;
-    if !holds(git_dir, inputs) {
+    if !holds(b2, git_dir, inputs) {
         return Err(villa::Error::conflict(
             "its checkout slot moved to other inputs before the job started",
         ));
@@ -773,6 +804,7 @@ pub fn hold_for_job(dir: &Path) -> villa::Result<Option<Held>> {
 /// Instance N of slot family KEY (its directories P, under REG's runner folder) in the disk register, used at NOW: on
 /// lease and on every use, so the guard ages it from its last job (`slot:<id>-<n>`).
 pub fn register(
+    b: &saman::Blocking,
     reg: &mut Register,
     p: &SlotPaths,
     key: &SlotFamily,
@@ -787,6 +819,7 @@ pub fn register(
         .map_err(|_| villa::Error::refused("a slot outside the runner folder"))?
         .to_path_buf();
     reg.add(
+        b,
         DiskItem {
             id: format!("slot:{id}"),
             kind: ItemKind::Slot,
@@ -809,7 +842,13 @@ pub fn register(
 /// and no file writable (its folders stay removable, so the attempt's cleanup needs no chmod). The job gets it as `GIT_DIR` (with `GIT_WORK_TREE` the slot), mounted
 /// read-only, so `git describe` and `git status` work and nothing a job does can change history. Through the alternates
 /// it can read every object of its project's mirror at its trust.
-pub fn git_ro(dest: &Path, p: &SlotPaths, mirror_git: &Path, commit: &str) -> Result<()> {
+pub fn git_ro(
+    b2: &saman::Blocking,
+    dest: &Path,
+    p: &SlotPaths,
+    mirror_git: &Path,
+    commit: &str,
+) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let oid_ok = matches!(commit.len(), 40 | 64)
         && commit
@@ -819,51 +858,58 @@ pub fn git_ro(dest: &Path, p: &SlotPaths, mirror_git: &Path, commit: &str) -> Re
         return Err(refused(commit.as_bytes(), "not an object id"));
     }
     // never over an existing folder
-    fs::create_dir(dest)?;
-    fs::create_dir_all(dest.join("objects/info"))?;
-    fs::create_dir_all(dest.join("refs/tags"))?;
-    fs::create_dir_all(dest.join("info"))?;
+    eitri::fs::create_dir(b2, dest)?;
+    eitri::fs::create_dir_all(b2, dest.join("objects/info"))?;
+    eitri::fs::create_dir_all(b2, dest.join("refs/tags"))?;
+    eitri::fs::create_dir_all(b2, dest.join("info"))?;
     let mut files: Vec<(PathBuf, Vec<u8>)> = vec![
         (dest.join("HEAD"), format!("{commit}\n").into_bytes()),
-        (dest.join("index"), fs::read(p.git_dir.join("index"))?),
+        (
+            dest.join("index"),
+            eitri::fs::read(b2, p.git_dir.join("index"))?,
+        ),
         (
             dest.join("config"),
-            fs::read(p.git_dir.join("config")).unwrap_or_default(),
+            eitri::fs::read(b2, p.git_dir.join("config")).unwrap_or_default(),
         ),
         (dest.join("info/attributes"), ATTRIBUTES.as_bytes().to_vec()),
     ];
     let mut alternates = mirror_git.join("objects").into_os_string().into_vec();
     alternates.push(b'\n');
     files.push((dest.join("objects/info/alternates"), alternates));
-    if let Ok(packed) = fs::read(mirror_git.join("packed-refs")) {
+    if let Ok(packed) = eitri::fs::read(b2, mirror_git.join("packed-refs")) {
         files.push((dest.join("packed-refs"), packed));
     }
     // the mirror's loose tags
-    if let Ok(rd) = fs::read_dir(mirror_git.join("refs/tags")) {
+    if let Ok(rd) = eitri::fs::read_dir(b2, mirror_git.join("refs/tags")) {
         for e in rd
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         {
             files.push((
                 dest.join("refs/tags").join(e.file_name()),
-                fs::read(e.path())?,
+                eitri::fs::read(b2, e.path())?,
             ));
         }
     }
     for (path, body) in files {
-        eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+        eitri::replace_file(
+            b2,
+            std::path::Path::new(&path),
+            AsRef::<[u8]>::as_ref(&body),
+        )?;
+        eitri::fs::set_permissions(b2, &path, fs::Permissions::from_mode(0o444))?;
     }
     Ok(())
 }
 
-fn touch(path: &Path) -> io::Result<()> {
-    let f = eitri::open_lock(std::path::Path::new(&path), 0o666)?;
+fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
+    let f = eitri::open_lock(b, std::path::Path::new(&path), 0o666)?;
     f.set_modified(stund::wall())
 }
 
-fn remove_if_there(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
+fn remove_if_there(b: &saman::Blocking, path: &Path) -> io::Result<()> {
+    match eitri::fs::remove_file(b, path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -872,7 +918,7 @@ fn remove_if_there(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, SystemTime};
 
     use super::super::SyncError;
@@ -891,18 +937,28 @@ mod tests {
     }
 
     /// Captures `repo` and updates the slot `p` to it.
-    fn sync(t: &Path, repo: &Path, p: &SlotPaths) {
-        let i = capture::capture(repo, &[]).unwrap();
-        let blobs = DirBlobs::of(&t.join("blobs"), repo, &i);
-        update(p, &repo.join(".git"), &i.commit, &Overlay::of(&i, &blobs)).unwrap();
+    fn sync(b: &saman::Blocking, t: &Path, repo: &Path, p: &SlotPaths) {
+        let i = capture::capture(b, repo, &[]).unwrap();
+        let blobs = DirBlobs::of(b, &t.join("blobs"), repo, &i);
+        update(
+            b,
+            p,
+            &repo.join(".git"),
+            &i.commit,
+            &Overlay::of(&i, &blobs),
+        )
+        .unwrap();
     }
 
-    fn mtime(p: &Path) -> SystemTime {
-        fs::symlink_metadata(p).unwrap().modified().unwrap()
+    fn mtime(b: &saman::Blocking, p: &Path) -> SystemTime {
+        eitri::fs::symlink_metadata(b, p)
+            .unwrap()
+            .modified()
+            .unwrap()
     }
 
-    fn backdate(p: &Path, to: SystemTime) {
-        eitri::open_existing(std::path::Path::new(&p))
+    fn backdate(b: &saman::Blocking, p: &Path, to: SystemTime) {
+        eitri::open_existing(b, std::path::Path::new(&p))
             .unwrap()
             .set_modified(to)
             .unwrap();
@@ -911,379 +967,449 @@ mod tests {
     // [D] pure (a temp repo, real git)
     #[test]
     fn only_changed_files_get_a_new_mtime() {
-        let t = tempfile::tempdir().unwrap();
-        let files: [(&[u8], &[u8]); 4] = [
-            (b"a", b"a\n"),
-            (b"b", b"b\n"),
-            (b"c", b"c\n"),
-            (b"d", b"d\n"),
-        ];
-        let (repo, _) = testutil::repo(t.path(), &files);
-        write(&repo, b"b", b"b in the overlay\n");
-        write(&repo, b"x", b"untracked\n");
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let files: [(&[u8], &[u8]); 4] = [
+                (b"a", b"a\n"),
+                (b"b", b"b\n"),
+                (b"c", b"c\n"),
+                (b"d", b"d\n"),
+            ];
+            let (repo, _) = testutil::repo(b, t.path(), &files);
+            write(b, &repo, b"b", b"b in the overlay\n");
+            write(b, &repo, b"x", b"untracked\n");
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
 
-        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        for f in ["a", "b", "c", "d", "x"] {
-            backdate(&p.slot.join(f), old);
-        }
-        // a new commit changes c; the overlay keeps b and x, adds y and deletes a
-        write(&repo, b"c", b"c committed again\n");
-        user_git(&repo, &["commit", "-qm", "two", "c"]);
-        write(&repo, b"y", b"new in the overlay\n");
-        fs::remove_file(repo.join("a")).unwrap();
-        sync(t.path(), &repo, &p);
+            let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+            for f in ["a", "b", "c", "d", "x"] {
+                backdate(b, &p.slot.join(f), old);
+            }
+            // a new commit changes c; the overlay keeps b and x, adds y and deletes a
+            write(b, &repo, b"c", b"c committed again\n");
+            user_git(b, &repo, &["commit", "-qm", "two", "c"]);
+            write(b, &repo, b"y", b"new in the overlay\n");
+            eitri::fs::remove_file(b, repo.join("a")).unwrap();
+            sync(b, t.path(), &repo, &p);
 
-        for f in ["b", "d", "x"] {
-            assert_eq!(
-                mtime(&p.slot.join(f)),
-                old,
-                "{f} is unchanged and keeps its mtime"
-            );
-        }
-        for f in ["c", "y"] {
+            for f in ["b", "d", "x"] {
+                assert_eq!(
+                    mtime(b, &p.slot.join(f)),
+                    old,
+                    "{f} is unchanged and keeps its mtime"
+                );
+            }
+            for f in ["c", "y"] {
+                assert!(
+                    mtime(b, &p.slot.join(f)) > old + Duration::from_secs(3600),
+                    "{f} changed and has a new mtime"
+                );
+            }
             assert!(
-                mtime(&p.slot.join(f)) > old + Duration::from_secs(3600),
-                "{f} changed and has a new mtime"
+                !eitri::fs::present(b, p.slot.join("a")),
+                "a deletion is removed"
             );
-        }
-        assert!(!p.slot.join("a").exists(), "a deletion is removed");
-        assert_eq!(fs::read(p.slot.join("b")).unwrap(), b"b in the overlay\n");
-        assert_eq!(fs::read(p.slot.join("c")).unwrap(), b"c committed again\n");
+            assert_eq!(
+                eitri::fs::read(b, p.slot.join("b")).unwrap(),
+                b"b in the overlay\n"
+            );
+            assert_eq!(
+                eitri::fs::read(b, p.slot.join("c")).unwrap(),
+                b"c committed again\n"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git): the output pool compares these with a folder's manifest
     #[test]
     fn a_slots_files_are_listed_with_their_blob_ids() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n"), (b"d/b", b"b\n")]);
-        write(&repo, b"a", b"a in the overlay\n");
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
-        let one = tree_blobs(&p).unwrap();
-        let names: Vec<&str> = one.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["a", "d/b"]);
-        write(&repo, b"a", b"changed again\n");
-        sync(t.path(), &repo, &p);
-        let two = tree_blobs(&p).unwrap();
-        assert_ne!(one[0].1, two[0].1, "a's content changed: its blob id did");
-        assert_eq!(one[1], two[1], "d/b's did not");
-        assert_eq!(one[1].1.len(), 40, "a git blob id");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n"), (b"d/b", b"b\n")]);
+            write(b, &repo, b"a", b"a in the overlay\n");
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
+            let one = tree_blobs(b, &p).unwrap();
+            let names: Vec<&str> = one.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["a", "d/b"]);
+            write(b, &repo, b"a", b"changed again\n");
+            sync(b, t.path(), &repo, &p);
+            let two = tree_blobs(b, &p).unwrap();
+            assert_ne!(one[0].1, two[0].1, "a's content changed: its blob id did");
+            assert_eq!(one[1], two[1], "d/b's did not");
+            assert_eq!(one[1].1.len(), 40, "a git blob id");
+        })
+        .unwrap();
     }
 
     // [D] a Mac's private copy is an APFS clone (the CI host's volume): every file shares its blocks
     #[cfg(target_os = "macos")]
     #[test]
     fn darwin_private_copies_are_clones() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
-        let dest = t.path().join("job/tree");
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        assert!(matches!(
-            private_copy(&p, &dest).unwrap(),
-            CopyKind::Reflink
-        ));
-        assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
+            let dest = t.path().join("job/tree");
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
+            assert!(matches!(
+                private_copy(b, &p, &dest).unwrap(),
+                CopyKind::Reflink
+            ));
+            assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git)
     #[test]
     fn writes_tree_gets_a_private_copy() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) =
-            testutil::repo(t.path(), &[(b"a", b"a\n"), (b"sub/run.sh", b"#!/bin/sh\n")]);
-        fs::set_permissions(repo.join("sub/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-        symlink("a", repo.join("ln")).unwrap();
-        testutil::commit_all(&repo, "two");
-        write(&repo, b"overlay", b"o\n");
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
-
-        let dest = t.path().join("job/tree");
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        let kind = private_copy(&p, &dest).unwrap();
-        assert!(matches!(kind, CopyKind::Reflink | CopyKind::Plain));
-        assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
-        for f in ["a", "sub/run.sh", "overlay"] {
-            assert_eq!(
-                mtime(&dest.join(f)),
-                mtime(&p.slot.join(f)),
-                "{f} keeps its mtime, so builds stay warm"
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(
+                b,
+                t.path(),
+                &[(b"a", b"a\n"), (b"sub/run.sh", b"#!/bin/sh\n")],
             );
-        }
-        assert_eq!(
-            fs::metadata(dest.join("sub/run.sh"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
-        assert!(
-            fs::symlink_metadata(dest.join("ln"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+            eitri::fs::set_permissions(
+                b,
+                repo.join("sub/run.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            eitri::fs::symlink(b, "a", repo.join("ln")).unwrap();
+            testutil::commit_all(b, &repo, "two");
+            write(b, &repo, b"overlay", b"o\n");
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
 
-        eitri::replace_file(
-            std::path::Path::new(&dest.join("a")),
-            b"the job wrote this\n",
-        )
+            let dest = t.path().join("job/tree");
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
+            let kind = private_copy(b, &p, &dest).unwrap();
+            assert!(matches!(kind, CopyKind::Reflink | CopyKind::Plain));
+            assert_eq!(testutil::tree(b, &dest), testutil::tree(b, &p.slot));
+            for f in ["a", "sub/run.sh", "overlay"] {
+                assert_eq!(
+                    mtime(b, &dest.join(f)),
+                    mtime(b, &p.slot.join(f)),
+                    "{f} keeps its mtime, so builds stay warm"
+                );
+            }
+            assert_eq!(
+                eitri::fs::metadata(b, dest.join("sub/run.sh"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+            assert!(
+                eitri::fs::symlink_metadata(b, dest.join("ln"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&dest.join("a")),
+                b"the job wrote this\n",
+            )
+            .unwrap();
+            assert_eq!(
+                eitri::fs::read(b, p.slot.join("a")).unwrap(),
+                b"a\n",
+                "a write into the copy never reaches the slot"
+            );
+            assert!(
+                private_copy(b, &p, &dest).is_err(),
+                "never a copy into an existing tree"
+            );
+        })
         .unwrap();
-        assert_eq!(
-            fs::read(p.slot.join("a")).unwrap(),
-            b"a\n",
-            "a write into the copy never reaches the slot"
-        );
-        assert!(
-            private_copy(&p, &dest).is_err(),
-            "never a copy into an existing tree"
-        );
     }
 
     /// Syncs a repo once, lets `plant` write into the slot what a job could, then syncs a new commit and overlay.
     /// Returns the slot's paths and the marker every planted program would append to.
-    fn plant_then_sync(t: &Path, plant: impl FnOnce(&SlotPaths, &Path)) -> SlotPaths {
-        let (repo, _) = testutil::repo(t, &[(b"a", b"a\n"), (b"dir/file", b"f\n")]);
+    fn plant_then_sync(
+        b: &saman::Blocking,
+        t: &Path,
+        plant: impl FnOnce(&SlotPaths, &Path),
+    ) -> SlotPaths {
+        let (repo, _) = testutil::repo(b, t, &[(b"a", b"a\n"), (b"dir/file", b"f\n")]);
         let p = paths(&t.join("runner"), &key("w"), 0);
-        sync(t, &repo, &p);
+        sync(b, t, &repo, &p);
         let marker = t.join("marker");
         plant(&p, &marker);
-        write(&repo, b"a", b"a two\n");
-        write(&repo, b"c", b"c\n");
-        testutil::commit_all(&repo, "two");
-        write(&repo, b"dir/file", b"f in the overlay\n");
-        write(&repo, b"dir/new", b"new\n");
-        sync(t, &repo, &p);
+        write(b, &repo, b"a", b"a two\n");
+        write(b, &repo, b"c", b"c\n");
+        testutil::commit_all(b, &repo, "two");
+        write(b, &repo, b"dir/file", b"f in the overlay\n");
+        write(b, &repo, b"dir/new", b"new\n");
+        sync(b, t, &repo, &p);
         assert!(
-            !marker.exists(),
+            !eitri::fs::present(b, &marker),
             "a planted program ran: {:?}",
-            eitri::read_string(std::path::Path::new(&marker), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&marker), eitri::SMALL_FILE)
         );
         assert!(
-            fs::symlink_metadata(p.slot.join(".git")).is_err(),
+            eitri::fs::symlink_metadata(b, p.slot.join(".git")).is_err(),
             "the planted .git is gone"
         );
-        assert_eq!(fs::read(p.slot.join("a")).unwrap(), b"a two\n");
-        assert_eq!(fs::read(p.slot.join("c")).unwrap(), b"c\n");
+        assert_eq!(eitri::fs::read(b, p.slot.join("a")).unwrap(), b"a two\n");
+        assert_eq!(eitri::fs::read(b, p.slot.join("c")).unwrap(), b"c\n");
         assert_eq!(
-            fs::read(p.slot.join("dir/file")).unwrap(),
+            eitri::fs::read(b, p.slot.join("dir/file")).unwrap(),
             b"f in the overlay\n"
         );
-        assert_eq!(fs::read(p.slot.join("dir/new")).unwrap(), b"new\n");
+        assert_eq!(
+            eitri::fs::read(b, p.slot.join("dir/new")).unwrap(),
+            b"new\n"
+        );
         p
     }
 
     /// A real repository at `slot/.git`, as a job would make one, so a git that looked there would use it.
-    fn plant_repo(slot: &Path) -> PathBuf {
-        user_git(slot, &["init", "-q"]);
+    fn plant_repo(b: &saman::Blocking, slot: &Path) -> PathBuf {
+        user_git(b, slot, &["init", "-q"]);
         slot.join(".git")
     }
 
     // [D] pure: sync never runs a hook a job planted in its slot
     #[test]
     fn a_planted_post_checkout_hook_never_runs() {
-        let t = tempfile::tempdir().unwrap();
-        plant_then_sync(t.path(), |p, marker| {
-            let git = plant_repo(&p.slot);
-            for h in HOOKS {
-                marker_script(&git.join("hooks").join(h), marker, h);
-            }
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            plant_then_sync(b, t.path(), |p, marker| {
+                let git = plant_repo(b, &p.slot);
+                for h in HOOKS {
+                    marker_script(b, &git.join("hooks").join(h), marker, h);
+                }
+            });
+        })
+        .unwrap();
     }
 
     // [D] pure: sync never runs a core.fsmonitor from a config a job planted in its slot
     #[test]
     fn core_fsmonitor_in_a_planted_config_never_runs() {
-        let t = tempfile::tempdir().unwrap();
-        plant_then_sync(t.path(), |p, marker| {
-            plant_repo(&p.slot);
-            let monitor = p.slot.join("monitor.sh");
-            marker_script(&monitor, marker, "fsmonitor");
-            user_git(
-                &p.slot,
-                &["config", "core.fsmonitor", monitor.to_str().unwrap()],
-            );
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            plant_then_sync(b, t.path(), |p, marker| {
+                plant_repo(b, &p.slot);
+                let monitor = p.slot.join("monitor.sh");
+                marker_script(b, &monitor, marker, "fsmonitor");
+                user_git(
+                    b,
+                    &p.slot,
+                    &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+                );
+            });
+        })
+        .unwrap();
     }
 
     // [D] pure: sync never runs the hooks a job wrote and pointed a planted config's core.hooksPath at
     #[test]
     fn a_planted_core_hookspath_never_runs() {
-        let t = tempfile::tempdir().unwrap();
-        plant_then_sync(t.path(), |p, marker| {
-            plant_repo(&p.slot);
-            let hooks = p.slot.join("evil-hooks");
-            for h in HOOKS {
-                marker_script(&hooks.join(h), marker, h);
-            }
-            user_git(
-                &p.slot,
-                &["config", "core.hooksPath", hooks.to_str().unwrap()],
-            );
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            plant_then_sync(b, t.path(), |p, marker| {
+                plant_repo(b, &p.slot);
+                let hooks = p.slot.join("evil-hooks");
+                for h in HOOKS {
+                    marker_script(b, &hooks.join(h), marker, h);
+                }
+                user_git(
+                    b,
+                    &p.slot,
+                    &["config", "core.hooksPath", hooks.to_str().unwrap()],
+                );
+            });
+        })
+        .unwrap();
     }
 
     // [D] pure: sync never follows a `.git` file (or a `.git` link) naming a git dir the job made outside the slot
     #[test]
     fn a_dot_git_file_in_the_slot_is_deleted_not_followed() {
-        let t = tempfile::tempdir().unwrap();
-        let evil = t.path().join("evil");
-        fs::create_dir(&evil).unwrap();
-        user_git(&evil, &["init", "-q"]);
-        let evil_git = evil.join(".git");
-        let mut before = None;
-        let p = plant_then_sync(t.path(), |p, marker| {
-            for h in HOOKS {
-                marker_script(&evil_git.join("hooks").join(h), marker, h);
-            }
-            let monitor = evil.join("monitor.sh");
-            marker_script(&monitor, marker, "fsmonitor");
-            user_git(
-                &evil,
-                &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let evil = t.path().join("evil");
+            eitri::fs::create_dir(b, &evil).unwrap();
+            user_git(b, &evil, &["init", "-q"]);
+            let evil_git = evil.join(".git");
+            let mut before = None;
+            let p = plant_then_sync(b, t.path(), |p, marker| {
+                for h in HOOKS {
+                    marker_script(b, &evil_git.join("hooks").join(h), marker, h);
+                }
+                let monitor = evil.join("monitor.sh");
+                marker_script(b, &monitor, marker, "fsmonitor");
+                user_git(
+                    b,
+                    &evil,
+                    &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+                );
+                eitri::replace_file(
+                    b,
+                    std::path::Path::new(&p.slot.join(".git")),
+                    format!("gitdir: {}\n", evil_git.display()).as_bytes(),
+                )
+                .unwrap();
+                eitri::fs::create_dir(b, p.slot.join("sub")).unwrap();
+                eitri::fs::symlink(b, &evil_git, p.slot.join("sub/.git")).unwrap();
+                before = Some(testutil::tree(b, &evil));
+            });
+            assert!(
+                eitri::fs::symlink_metadata(b, p.slot.join("sub/.git")).is_err(),
+                "a .git link is removed"
             );
-            eitri::replace_file(
-                std::path::Path::new(&p.slot.join(".git")),
-                format!("gitdir: {}\n", evil_git.display()).as_bytes(),
-            )
-            .unwrap();
-            fs::create_dir(p.slot.join("sub")).unwrap();
-            symlink(&evil_git, p.slot.join("sub/.git")).unwrap();
-            before = Some(testutil::tree(&evil));
-        });
-        assert!(
-            fs::symlink_metadata(p.slot.join("sub/.git")).is_err(),
-            "a .git link is removed"
-        );
-        assert_eq!(
-            Some(testutil::tree(&evil)),
-            before,
-            "the named git dir is never followed or written"
-        );
+            assert_eq!(
+                Some(testutil::tree(b, &evil)),
+                before,
+                "the named git dir is never followed or written"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: links a job planted never lead sync's writes out of the slot
     #[test]
     fn a_planted_link_never_leads_a_write_outside() {
-        let t = tempfile::tempdir().unwrap();
-        let outside = t.path().join("outside");
-        fs::create_dir(&outside).unwrap();
-        let sentinel = t.path().join("sentinel");
-        eitri::replace_file(std::path::Path::new(&sentinel), b"keep\n").unwrap();
-        let p = plant_then_sync(t.path(), |p, _| {
-            fs::remove_dir_all(p.slot.join("dir")).unwrap();
-            symlink(&outside, p.slot.join("dir")).unwrap();
-            fs::remove_file(p.slot.join("a")).unwrap();
-            symlink(&sentinel, p.slot.join("a")).unwrap();
-        });
-        assert_eq!(
-            fs::read_dir(&outside).unwrap().count(),
-            0,
-            "nothing was written through the planted dir link"
-        );
-        assert_eq!(
-            fs::read(&sentinel).unwrap(),
-            b"keep\n",
-            "nothing was written through the planted file link"
-        );
-        assert!(fs::symlink_metadata(p.slot.join("dir")).unwrap().is_dir());
-        assert!(fs::symlink_metadata(p.slot.join("a")).unwrap().is_file());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let outside = t.path().join("outside");
+            eitri::fs::create_dir(b, &outside).unwrap();
+            let sentinel = t.path().join("sentinel");
+            eitri::replace_file(b, std::path::Path::new(&sentinel), b"keep\n").unwrap();
+            let p = plant_then_sync(b, t.path(), |p, _| {
+                eitri::fs::remove_dir_all(b, p.slot.join("dir")).unwrap();
+                eitri::fs::symlink(b, &outside, p.slot.join("dir")).unwrap();
+                eitri::fs::remove_file(b, p.slot.join("a")).unwrap();
+                eitri::fs::symlink(b, &sentinel, p.slot.join("a")).unwrap();
+            });
+            assert_eq!(
+                eitri::fs::read_dir(b, &outside).unwrap().count(),
+                0,
+                "nothing was written through the planted dir link"
+            );
+            assert_eq!(
+                eitri::fs::read(b, &sentinel).unwrap(),
+                b"keep\n",
+                "nothing was written through the planted file link"
+            );
+            assert!(
+                eitri::fs::symlink_metadata(b, p.slot.join("dir"))
+                    .unwrap()
+                    .is_dir()
+            );
+            assert!(
+                eitri::fs::symlink_metadata(b, p.slot.join("a"))
+                    .unwrap()
+                    .is_file()
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: paths and ids an update never takes, refused before anything changes
     #[test]
     fn update_refuses_what_it_never_writes() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, commit) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
-        let before = testutil::tree(&p.slot);
-        let blobs = DirBlobs {
-            dir: t.path().join("blobs"),
-        };
-        let file = |path: &[u8], mode| Entry::File {
-            path: path.to_vec(),
-            mode,
-            sha256: [0; 32],
-            size: 0,
-        };
-        for (entry, why) in [
-            (
-                file(b".git/hooks/post-checkout", MODE_FILE),
-                "a .git component",
-            ),
-            (file(b"sub/.Git/config", MODE_FILE), "a .git component"),
-            (file(b"../escape", MODE_FILE), "a . or .. component"),
-            (file(b"/etc/passwd", MODE_FILE), "an absolute path"),
-            (file(b"setuid", 0o104755), "a mode git doesn't store"),
-            (
-                Entry::Deleted {
-                    path: b"dir/".to_vec(),
-                },
-                "an empty component",
-            ),
-        ] {
-            let entries = [entry];
-            let o = Overlay {
-                entries: &entries,
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, commit) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
+            let before = testutil::tree(b, &p.slot);
+            let blobs = DirBlobs {
+                dir: t.path().join("blobs"),
+            };
+            let file = |path: &[u8], mode| Entry::File {
+                path: path.to_vec(),
+                mode,
+                sha256: [0; 32],
+                size: 0,
+            };
+            for (entry, why) in [
+                (
+                    file(b".git/hooks/post-checkout", MODE_FILE),
+                    "a .git component",
+                ),
+                (file(b"sub/.Git/config", MODE_FILE), "a .git component"),
+                (file(b"../escape", MODE_FILE), "a . or .. component"),
+                (file(b"/etc/passwd", MODE_FILE), "an absolute path"),
+                (file(b"setuid", 0o104755), "a mode git doesn't store"),
+                (
+                    Entry::Deleted {
+                        path: b"dir/".to_vec(),
+                    },
+                    "an empty component",
+                ),
+            ] {
+                let entries = [entry];
+                let o = Overlay {
+                    entries: &entries,
+                    extras: &[],
+                    blobs: &blobs,
+                };
+                match update(b, &p, &repo.join(".git"), &commit, &o) {
+                    Err(SyncError::Refused { why: w, .. }) => assert_eq!(w, why),
+                    other => panic!("{:?}: expected Refused, got {other:?}", entries[0]),
+                }
+            }
+            let none = Overlay {
+                entries: &[],
                 extras: &[],
                 blobs: &blobs,
             };
-            match update(&p, &repo.join(".git"), &commit, &o) {
-                Err(SyncError::Refused { why: w, .. }) => assert_eq!(w, why),
-                other => panic!("{:?}: expected Refused, got {other:?}", entries[0]),
+            for bad in ["--upload-pack=touch", "HEAD", "", &commit[..39]] {
+                assert!(
+                    matches!(
+                        update(b, &p, &repo.join(".git"), bad, &none),
+                        Err(SyncError::Refused { .. })
+                    ),
+                    "{bad}"
+                );
             }
-        }
-        let none = Overlay {
-            entries: &[],
-            extras: &[],
-            blobs: &blobs,
-        };
-        for bad in ["--upload-pack=touch", "HEAD", "", &commit[..39]] {
-            assert!(
-                matches!(
-                    update(&p, &repo.join(".git"), bad, &none),
-                    Err(SyncError::Refused { .. })
-                ),
-                "{bad}"
-            );
-        }
-        assert_eq!(testutil::tree(&p.slot), before);
+            assert_eq!(testutil::tree(b, &p.slot), before);
+        })
+        .unwrap();
     }
 
     // [D] pure (the guard's removal of slots: sync::guard's tests)
     #[test]
     fn a_slot_registers_on_lease_and_touches_on_use() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("runner");
-        let k = key("w");
-        let p = paths(&root, &k, 1);
-        let mut reg = Register::open(&root).unwrap();
-        register(&mut reg, &p, &k, 1, 100).unwrap();
-        register(&mut reg, &p, &k, 1, 500).unwrap();
-        let id = k.instance_id(1);
-        let (slot, rel) = reg.get(&format!("slot:{id}")).unwrap();
-        assert_eq!(
-            (slot.kind, slot.created, slot.last_used, slot.trust),
-            (ItemKind::Slot, 100, 500, JobTrust::Private)
-        );
-        assert_eq!(rel, Path::new("slots").join(&id));
-        // a slot owns its checkout only: build output is the job's declared outputs (Task 36), never a slot's folder, so
-        // there is no `build:<id>` item and no `slots-target` entry for the guard to age
-        assert!(
-            reg.get(&format!("build:{id}")).is_none(),
-            "{:?}",
-            reg.items()
-        );
-        assert_eq!(reg.items().len(), 1);
-        // a slot whose paths are not under the register's folder is refused
-        let elsewhere = paths(&t.path().join("other"), &k, 1);
-        assert!(register(&mut reg, &elsewhere, &k, 1, 600).is_err());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let k = key("w");
+            let p = paths(&root, &k, 1);
+            let mut reg = Register::open(b, &root).unwrap();
+            register(b, &mut reg, &p, &k, 1, 100).unwrap();
+            register(b, &mut reg, &p, &k, 1, 500).unwrap();
+            let id = k.instance_id(1);
+            let (slot, rel) = reg.get(&format!("slot:{id}")).unwrap();
+            assert_eq!(
+                (slot.kind, slot.created, slot.last_used, slot.trust),
+                (ItemKind::Slot, 100, 500, JobTrust::Private)
+            );
+            assert_eq!(rel, Path::new("slots").join(&id));
+            // a slot owns its checkout only: build output is the job's declared outputs (Task 36), never a slot's folder, so
+            // there is no `build:<id>` item and no `slots-target` entry for the guard to age
+            assert!(
+                reg.get(&format!("build:{id}")).is_none(),
+                "{:?}",
+                reg.items()
+            );
+            assert_eq!(reg.items().len(), 1);
+            // a slot whose paths are not under the register's folder is refused
+            let elsewhere = paths(&t.path().join("other"), &k, 1);
+            assert!(register(b, &mut reg, &elsewhere, &k, 1, 600).is_err());
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -1324,36 +1450,44 @@ mod tests {
     // stray file or a folder that is no instance is none, and a root with no slots has none
     #[test]
     fn present_lists_the_slot_folders() {
-        let d = tempfile::tempdir().unwrap();
-        assert!(present(d.path()).is_empty());
-        let (a, a1, b) = (
-            paths(d.path(), &key("w"), 0),
-            paths(d.path(), &key("w"), 1),
-            paths(d.path(), &key("w2"), 0),
-        );
-        for p in [&b, &a1, &a] {
-            fs::create_dir_all(&p.slot).unwrap();
-        }
-        fs::create_dir_all(d.path().join("slots/not-an-instance")).unwrap();
-        eitri::replace_file(std::path::Path::new(&d.path().join("slots/stray")), b"").unwrap();
-        let mut want = vec![key("w").id(), key("w2").id()];
-        want.sort();
-        assert_eq!(present(d.path()), want);
+        saman::entry(|b2| {
+            let d = tempfile::tempdir().unwrap();
+            assert!(present(b2, d.path()).is_empty());
+            let (a, a1, b) = (
+                paths(d.path(), &key("w"), 0),
+                paths(d.path(), &key("w"), 1),
+                paths(d.path(), &key("w2"), 0),
+            );
+            for p in [&b, &a1, &a] {
+                eitri::fs::create_dir_all(b2, &p.slot).unwrap();
+            }
+            eitri::fs::create_dir_all(b2, d.path().join("slots/not-an-instance")).unwrap();
+            eitri::replace_file(b2, std::path::Path::new(&d.path().join("slots/stray")), b"")
+                .unwrap();
+            let mut want = vec![key("w").id(), key("w2").id()];
+            want.sort();
+            assert_eq!(present(b2, d.path()), want);
+        })
+        .unwrap();
     }
 
     fn lease_at(
+        b: &saman::Blocking,
         root: &Path,
         k: &SlotFamily,
         inputs: &str,
         worktree: Option<&str>,
         limit: u32,
     ) -> Option<Lease> {
-        lease(root, k, inputs, worktree.map(Path::new), limit, |_| Ok(())).unwrap()
+        lease(b, root, k, inputs, worktree.map(Path::new), limit, |_| {
+            Ok(())
+        })
+        .unwrap()
     }
 
     /// Makes instance P's `used` mark SECS past the epoch, so the order of use is the test's, not the clock's.
-    fn used_at(p: &SlotPaths, secs: u64) {
-        eitri::open_lock(std::path::Path::new(&p.git_dir.join("used")), 0o666)
+    fn used_at(b: &saman::Blocking, p: &SlotPaths, secs: u64) {
+        eitri::open_lock(b, std::path::Path::new(&p.git_dir.join("used")), 0o666)
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
@@ -1362,124 +1496,145 @@ mod tests {
     // [D] pure (a folder): jobs at one tree's inputs share one instance, each with its own read lock
     #[test]
     fn same_tree_shares_a_slot() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).expect("a free family leases");
-        let b = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).expect("the same inputs share");
-        assert_eq!((a.n, b.n), (0, 0));
-        assert_eq!(a.paths, b.paths);
-        assert!(
-            Locks::of(&a.paths).try_update().unwrap().is_none(),
-            "two readers hold it"
-        );
-        assert_eq!(instances(t.path(), &k).len(), 1);
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a =
+                lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).expect("a free family leases");
+            let b =
+                lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).expect("the same inputs share");
+            assert_eq!((a.n, b.n), (0, 0));
+            assert_eq!(a.paths, b.paths);
+            assert!(
+                Locks::of(&a.paths).try_update(b2).unwrap().is_none(),
+                "two readers hold it"
+            );
+            assert_eq!(instances(b2, t.path(), &k).len(), 1);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder) (RF4): another tree never moves a slot under a running job: it takes another instance
     #[test]
     fn another_tree_takes_another_slot() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
-        let b = lease_at(t.path(), &k, "i2", Some("/wt/b"), 4).expect("a free number");
-        assert_eq!((a.n, b.n), (0, 1));
-        assert_ne!(a.paths.slot, b.paths.slot);
-        assert_ne!(a.paths.target, b.paths.target, "each has its own build dir");
-        assert_eq!(
-            eitri::read_string(
-                std::path::Path::new(&a.paths.git_dir.join(INPUTS)),
-                eitri::SMALL_FILE
-            )
-            .unwrap(),
-            "i1",
-            "the first is still at its own inputs"
-        );
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a = lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
+            let b = lease_at(b2, t.path(), &k, "i2", Some("/wt/b"), 4).expect("a free number");
+            assert_eq!((a.n, b.n), (0, 1));
+            assert_ne!(a.paths.slot, b.paths.slot);
+            assert_ne!(a.paths.target, b.paths.target, "each has its own build dir");
+            assert_eq!(
+                eitri::read_string(
+                    b2,
+                    std::path::Path::new(&a.paths.git_dir.join(INPUTS)),
+                    eitri::SMALL_FILE
+                )
+                .unwrap(),
+                "i1",
+                "the first is still at its own inputs"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): at the limit with every instance read at other inputs a job waits, holding nothing: no
     // folder, no lock; the moment a reader is gone it takes that instance
     #[test]
     fn past_the_limit_waits_as_state_holding_nothing() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 2).unwrap();
-        let b = lease_at(t.path(), &k, "i2", Some("/wt/b"), 2).unwrap();
-        assert!(lease_at(t.path(), &k, "i3", Some("/wt/c"), 2).is_none());
-        assert_eq!(
-            instances(t.path(), &k).len(),
-            2,
-            "no third instance was made"
-        );
-        assert_eq!(
-            fs::read_dir(t.path().join("slots-git")).unwrap().count(),
-            2,
-            "and no folder for the waiting job"
-        );
-        // the job it waits for: the first holder; nothing to wait for when its inputs are held or the limit is not met
-        let holders = [("j1", "i1"), ("j2", "i2"), ("j3", "i1")];
-        assert_eq!(wait_for(&holders, "i3", 2), Some("j1"));
-        assert_eq!(wait_for(&holders, "i2", 2), None, "its own inputs share");
-        assert_eq!(wait_for(&holders, "i3", 3), None, "a free number");
-        assert_eq!(wait_for(&[], "i3", 2), None);
-        drop(a);
-        let c = lease_at(t.path(), &k, "i3", Some("/wt/c"), 2).expect("the freed instance moves");
-        assert_eq!(c.n, 0);
-        drop(b);
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a = lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 2).unwrap();
+            let b = lease_at(b2, t.path(), &k, "i2", Some("/wt/b"), 2).unwrap();
+            assert!(lease_at(b2, t.path(), &k, "i3", Some("/wt/c"), 2).is_none());
+            assert_eq!(
+                instances(b2, t.path(), &k).len(),
+                2,
+                "no third instance was made"
+            );
+            assert_eq!(
+                eitri::fs::read_dir(b2, t.path().join("slots-git"))
+                    .unwrap()
+                    .count(),
+                2,
+                "and no folder for the waiting job"
+            );
+            // the job it waits for: the first holder; nothing to wait for when its inputs are held or the limit is not met
+            let holders = [("j1", "i1"), ("j2", "i2"), ("j3", "i1")];
+            assert_eq!(wait_for(&holders, "i3", 2), Some("j1"));
+            assert_eq!(wait_for(&holders, "i2", 2), None, "its own inputs share");
+            assert_eq!(wait_for(&holders, "i3", 3), None, "a free number");
+            assert_eq!(wait_for(&[], "i3", 2), None);
+            drop(a);
+            let c = lease_at(b2, t.path(), &k, "i3", Some("/wt/c"), 2)
+                .expect("the freed instance moves");
+            assert_eq!(c.n, 0);
+            drop(b);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): a commit-only job (no worktree) takes the instance a worktree job left warm, not a new one
     #[test]
     fn a_commit_only_job_takes_the_warm_build_dir() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let warm = lease_at(t.path(), &k, "worktree-inputs", Some("/wt/a"), 4).unwrap();
-        let (n, target) = (warm.n, warm.paths.target.clone());
-        drop(warm);
-        let commit_only = lease_at(t.path(), &k, "commit-inputs", None, 4).unwrap();
-        assert_eq!(commit_only.n, n);
-        assert_eq!(commit_only.paths.target, target);
-        assert_eq!(instances(t.path(), &k).len(), 1);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let warm = lease_at(b, t.path(), &k, "worktree-inputs", Some("/wt/a"), 4).unwrap();
+            let (n, target) = (warm.n, warm.paths.target.clone());
+            drop(warm);
+            let commit_only = lease_at(b, t.path(), &k, "commit-inputs", None, 4).unwrap();
+            assert_eq!(commit_only.n, n);
+            assert_eq!(commit_only.paths.target, target);
+            assert_eq!(instances(b, t.path(), &k).len(), 1);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): a worktree goes back to the instance it last used, its build dir warm, while another is
     // older: the one it left is not the least recently used
     #[test]
     fn a_worktree_returns_to_its_last_slot_instance() {
-        let t = tempfile::tempdir().unwrap();
-        let k = key("w");
-        let a = lease_at(t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
-        let b = lease_at(t.path(), &k, "i2", Some("/wt/b"), 4).unwrap();
-        assert_eq!((a.n, b.n), (0, 1));
-        let (pa, pb) = (a.paths.clone(), b.paths.clone());
-        drop((a, b));
-        // instance 0 is the older; /wt/b's is the more recent
-        used_at(&pa, 1000);
-        used_at(&pb, 2000);
-        let back = lease_at(t.path(), &k, "i3", Some("/wt/b"), 4).unwrap();
-        assert_eq!(back.n, 1, "not the least recently used one");
-        drop(back);
-        // pick_instance, alone: the worktree's own, else the least recently used (the lowest number among equals)
-        let free = [
-            SlotInstance {
-                n: 0,
-                worktree: Some("/wt/a".into()),
-                last_used: 50,
-            },
-            SlotInstance {
-                n: 1,
-                worktree: Some("/wt/b".into()),
-                last_used: 90,
-            },
-            SlotInstance {
-                n: 2,
-                worktree: None,
-                last_used: 50,
-            },
-        ];
-        assert_eq!(pick_instance(&free, Some(Path::new("/wt/b"))), Some(1));
-        assert_eq!(pick_instance(&free, Some(Path::new("/wt/zz"))), Some(0));
-        assert_eq!(pick_instance(&free, None), Some(0));
-        assert_eq!(pick_instance(&[], None), None);
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let k = key("w");
+            let a = lease_at(b2, t.path(), &k, "i1", Some("/wt/a"), 4).unwrap();
+            let b = lease_at(b2, t.path(), &k, "i2", Some("/wt/b"), 4).unwrap();
+            assert_eq!((a.n, b.n), (0, 1));
+            let (pa, pb) = (a.paths.clone(), b.paths.clone());
+            drop((a, b));
+            // instance 0 is the older; /wt/b's is the more recent
+            used_at(b2, &pa, 1000);
+            used_at(b2, &pb, 2000);
+            let back = lease_at(b2, t.path(), &k, "i3", Some("/wt/b"), 4).unwrap();
+            assert_eq!(back.n, 1, "not the least recently used one");
+            drop(back);
+            // pick_instance, alone: the worktree's own, else the least recently used (the lowest number among equals)
+            let free = [
+                SlotInstance {
+                    n: 0,
+                    worktree: Some("/wt/a".into()),
+                    last_used: 50,
+                },
+                SlotInstance {
+                    n: 1,
+                    worktree: Some("/wt/b".into()),
+                    last_used: 90,
+                },
+                SlotInstance {
+                    n: 2,
+                    worktree: None,
+                    last_used: 50,
+                },
+            ];
+            assert_eq!(pick_instance(&free, Some(Path::new("/wt/b"))), Some(1));
+            assert_eq!(pick_instance(&free, Some(Path::new("/wt/zz"))), Some(0));
+            assert_eq!(pick_instance(&free, None), Some(0));
+            assert_eq!(pick_instance(&[], None), None);
+        })
+        .unwrap();
     }
 
     // [D] pure (RF2, review S4.1): an instance's number comes from the disk the runner has left
@@ -1503,33 +1658,37 @@ mod tests {
     // [D] pure (a folder): a gate never leases an instance (or its build dir) an author's run has
     #[test]
     fn a_gate_never_leases_an_author_build_dir() {
-        let t = tempfile::tempdir().unwrap();
-        let author = key("w");
-        let gate = SlotFamily {
-            role: forseti::Role::Gate,
-            ..key("w")
-        };
-        assert_ne!(author.id(), gate.id());
-        let a = lease_at(t.path(), &author, "i1", Some("/wt/a"), 4).unwrap();
-        let g = lease_at(t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
-        assert_ne!(a.paths.target, g.paths.target);
-        assert_ne!(a.paths.slot, g.paths.slot);
-        drop(a);
-        // even with the author's instance idle, and the same inputs, the gate has its own family
-        let g2 = lease_at(t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
-        assert_eq!(g2.paths.target, g.paths.target);
-        assert_eq!(instances(t.path(), &author).len(), 1);
-        assert_eq!(instances(t.path(), &gate).len(), 1);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let author = key("w");
+            let gate = SlotFamily {
+                role: forseti::Role::Gate,
+                ..key("w")
+            };
+            assert_ne!(author.id(), gate.id());
+            let a = lease_at(b, t.path(), &author, "i1", Some("/wt/a"), 4).unwrap();
+            let g = lease_at(b, t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
+            assert_ne!(a.paths.target, g.paths.target);
+            assert_ne!(a.paths.slot, g.paths.slot);
+            drop(a);
+            // even with the author's instance idle, and the same inputs, the gate has its own family
+            let g2 = lease_at(b, t.path(), &gate, "i1", Some("/wt/a"), 4).unwrap();
+            assert_eq!(g2.paths.target, g.paths.target);
+            assert_eq!(instances(b, t.path(), &author).len(), 1);
+            assert_eq!(instances(b, t.path(), &gate).len(), 1);
+        })
+        .unwrap();
     }
 
     /// A bare mirror of a repository with one commit tagged `v1` and one more commit on top, and the slot at the tip.
-    fn mirror_and_slot(t: &Path) -> (PathBuf, SlotPaths, String) {
-        let (repo, _) = testutil::repo(t, &[(b"a", b"a\n")]);
-        user_git(&repo, &["tag", "-a", "-m", "one", "v1"]);
-        write(&repo, b"b", b"b\n");
-        testutil::commit_all(&repo, "two");
+    fn mirror_and_slot(b: &saman::Blocking, t: &Path) -> (PathBuf, SlotPaths, String) {
+        let (repo, _) = testutil::repo(b, t, &[(b"a", b"a\n")]);
+        user_git(b, &repo, &["tag", "-a", "-m", "one", "v1"]);
+        write(b, &repo, b"b", b"b\n");
+        testutil::commit_all(b, &repo, "two");
         let mirror = t.join("mirror.git");
         user_git(
+            b,
             t,
             &[
                 "clone",
@@ -1540,8 +1699,8 @@ mod tests {
             ],
         );
         let p = paths(&t.join("runner"), &key("w"), 0);
-        sync(t, &repo, &p);
-        let tip = String::from_utf8(user_git(&repo, &["rev-parse", "HEAD"]))
+        sync(b, t, &repo, &p);
+        let tip = String::from_utf8(user_git(b, &repo, &["rev-parse", "HEAD"]))
             .unwrap()
             .trim()
             .to_string();
@@ -1551,71 +1710,84 @@ mod tests {
     // [D] pure (real git): a `git = "ro"` job's git dir answers `git describe` from the slot's files, with the tag
     #[test]
     fn a_git_ro_job_runs_git_describe() {
-        let t = tempfile::tempdir().unwrap();
-        let (mirror, p, tip) = mirror_and_slot(t.path());
-        let dest = t.path().join("job/git");
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        git_ro(&dest, &p, &mirror, &tip).unwrap();
-        let ro = super::super::git::Git {
-            git_dir: dest.clone(),
-            work_tree: Some(p.slot.clone()),
-        };
-        let out = super::super::git::run("describe", ro.cmd(["describe"]), None).unwrap();
-        assert!(
-            String::from_utf8_lossy(&out).starts_with("v1-1-g"),
-            "{}",
-            String::from_utf8_lossy(&out)
-        );
-        let head = super::super::git::run("head", ro.cmd(["rev-parse", "HEAD"]), None).unwrap();
-        assert_eq!(super::super::git::line(&head), tip);
-        let status =
-            super::super::git::run("status", ro.cmd(["status", "--porcelain"]), None).unwrap();
-        assert!(
-            status.is_empty(),
-            "the slot is clean: {}",
-            String::from_utf8_lossy(&status)
-        );
-        assert!(
-            fs::symlink_metadata(p.slot.join(".git")).is_err(),
-            "the slot keeps no .git"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (mirror, p, tip) = mirror_and_slot(b, t.path());
+            let dest = t.path().join("job/git");
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
+            git_ro(b, &dest, &p, &mirror, &tip).unwrap();
+            let ro = super::super::git::Git {
+                git_dir: dest.clone(),
+                work_tree: Some(p.slot.clone()),
+            };
+            let out = super::super::git::run(b, "describe", ro.cmd(b, ["describe"]), None).unwrap();
+            assert!(
+                String::from_utf8_lossy(&out).starts_with("v1-1-g"),
+                "{}",
+                String::from_utf8_lossy(&out)
+            );
+            let head =
+                super::super::git::run(b, "head", ro.cmd(b, ["rev-parse", "HEAD"]), None).unwrap();
+            assert_eq!(super::super::git::line(&head), tip);
+            let status =
+                super::super::git::run(b, "status", ro.cmd(b, ["status", "--porcelain"]), None)
+                    .unwrap();
+            assert!(
+                status.is_empty(),
+                "the slot is clean: {}",
+                String::from_utf8_lossy(&status)
+            );
+            assert!(
+                eitri::fs::symlink_metadata(b, p.slot.join(".git")).is_err(),
+                "the slot keeps no .git"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): no file in the git dir is writable (the mount is read-only too: the podman argv's row;
     // its folders stay removable, so the attempt's cleanup needs no chmod)
     #[test]
     fn a_git_ro_dir_is_read_only() {
-        let t = tempfile::tempdir().unwrap();
-        let (mirror, p, tip) = mirror_and_slot(t.path());
-        let dest = t.path().join("job/git");
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        git_ro(&dest, &p, &mirror, &tip).unwrap();
-        let mut seen = 0;
-        let mut stack = vec![dest.clone()];
-        while let Some(d) = stack.pop() {
-            let meta = fs::symlink_metadata(&d).unwrap();
-            if meta.is_dir() {
-                stack.extend(fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()));
-            } else {
-                let mode = meta.permissions().mode();
-                assert_eq!(mode & 0o222, 0, "{} is writable ({mode:o})", d.display());
-                seen += 1;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (mirror, p, tip) = mirror_and_slot(b, t.path());
+            let dest = t.path().join("job/git");
+            eitri::fs::create_dir_all(b, dest.parent().unwrap()).unwrap();
+            git_ro(b, &dest, &p, &mirror, &tip).unwrap();
+            let mut seen = 0;
+            let mut stack = vec![dest.clone()];
+            while let Some(d) = stack.pop() {
+                let meta = eitri::fs::symlink_metadata(b, &d).unwrap();
+                if meta.is_dir() {
+                    stack.extend(
+                        eitri::fs::read_dir(b, &d)
+                            .unwrap()
+                            .map(|e| e.unwrap().path()),
+                    );
+                } else {
+                    let mode = meta.permissions().mode();
+                    assert_eq!(mode & 0o222, 0, "{} is writable ({mode:o})", d.display());
+                    seen += 1;
+                }
             }
-        }
-        assert!(
-            seen >= 3,
-            "HEAD, the index and the alternates at least: {seen}"
-        );
-        assert!(
-            git_ro(&dest, &p, &mirror, &tip).is_err(),
-            "never over an existing folder"
-        );
-        // the mirror's objects only by alternates: the job's dir holds none of its own
-        let alt = eitri::read_string(
-            std::path::Path::new(&dest.join("objects/info/alternates")),
-            eitri::SMALL_FILE,
-        )
+            assert!(
+                seen >= 3,
+                "HEAD, the index and the alternates at least: {seen}"
+            );
+            assert!(
+                git_ro(b, &dest, &p, &mirror, &tip).is_err(),
+                "never over an existing folder"
+            );
+            // the mirror's objects only by alternates: the job's dir holds none of its own
+            let alt = eitri::read_string(
+                b,
+                std::path::Path::new(&dest.join("objects/info/alternates")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
+        })
         .unwrap();
-        assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
     }
 }

@@ -57,22 +57,23 @@ fn dir(id: &str) -> PathBuf {
 }
 
 fn embedder(
+    b: &saman::Blocking,
     cell: &'static OnceLock<Mutex<LocalEmbedder>>,
     id: &str,
 ) -> MutexGuard<'static, LocalEmbedder> {
     let held =
-        cell.get_or_init(|| Mutex::new(LocalEmbedder::load(spec(id), &dir(id), &CPU).unwrap()));
+        cell.get_or_init(|| Mutex::new(LocalEmbedder::load(b, spec(id), &dir(id), &CPU).unwrap()));
     saman::lock(held)
 }
 
-fn gte() -> MutexGuard<'static, LocalEmbedder> {
+fn gte(b: &saman::Blocking) -> MutexGuard<'static, LocalEmbedder> {
     static CELL: OnceLock<Mutex<LocalEmbedder>> = OnceLock::new();
-    embedder(&CELL, GTE)
+    embedder(b, &CELL, GTE)
 }
 
-fn granite() -> MutexGuard<'static, LocalEmbedder> {
+fn granite(b: &saman::Blocking) -> MutexGuard<'static, LocalEmbedder> {
     static CELL: OnceLock<Mutex<LocalEmbedder>> = OnceLock::new();
-    embedder(&CELL, GRANITE)
+    embedder(b, &CELL, GRANITE)
 }
 
 fn cos(a: &[f32], b: &[f32]) -> f32 {
@@ -100,7 +101,10 @@ fn length_sweep(model: &mut LocalEmbedder, id: &str) {
     ignore = "release only on macOS: runtime.yml's macos-perf runs it"
 )]
 fn length_sweep_gte() {
-    length_sweep(&mut gte(), GTE);
+    saman::entry(|b| {
+        length_sweep(&mut gte(b), GTE);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -109,7 +113,10 @@ fn length_sweep_gte() {
     ignore = "release only on macOS: runtime.yml's macos-perf runs it"
 )]
 fn length_sweep_granite() {
-    length_sweep(&mut granite(), GRANITE);
+    saman::entry(|b| {
+        length_sweep(&mut granite(b), GRANITE);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -118,24 +125,27 @@ fn length_sweep_granite() {
     ignore = "release only on macOS: runtime.yml's macos-perf runs it"
 )]
 fn reference_chunks_and_queries_gte() {
-    let mut model = gte();
-    let f = fixture(GTE);
-    for row in f["chunks"].as_array().unwrap() {
-        let got = model
-            .embed_docs(&[row["text"].as_str().unwrap().to_string()])
-            .unwrap();
-        let c = cos(&got[0], &vector(&row["vector"]));
-        annall::cli_out(&format!("PARITY {GTE} cpu chunk cosine {c:.6}")).unwrap();
-        assert!(c >= 0.999, "{c}");
-    }
-    for row in f["queries"].as_array().unwrap() {
-        let got = model
-            .embed_query(row["text"].as_str().unwrap(), None)
-            .unwrap();
-        let c = cos(&got, &vector(&row["vector"]));
-        annall::cli_out(&format!("PARITY {GTE} cpu query cosine {c:.6}")).unwrap();
-        assert!(c >= 0.999, "{c}");
-    }
+    saman::entry(|b| {
+        let mut model = gte(b);
+        let f = fixture(GTE);
+        for row in f["chunks"].as_array().unwrap() {
+            let got = model
+                .embed_docs(&[row["text"].as_str().unwrap().to_string()])
+                .unwrap();
+            let c = cos(&got[0], &vector(&row["vector"]));
+            annall::cli_out(&format!("PARITY {GTE} cpu chunk cosine {c:.6}")).unwrap();
+            assert!(c >= 0.999, "{c}");
+        }
+        for row in f["queries"].as_array().unwrap() {
+            let got = model
+                .embed_query(row["text"].as_str().unwrap(), None)
+                .unwrap();
+            let c = cos(&got, &vector(&row["vector"]));
+            annall::cli_out(&format!("PARITY {GTE} cpu query cosine {c:.6}")).unwrap();
+            assert!(c >= 0.999, "{c}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
@@ -144,23 +154,26 @@ fn reference_chunks_and_queries_gte() {
     ignore = "release only on macOS: runtime.yml's macos-perf runs it"
 )]
 fn batched_equals_alone() {
-    let mut model = gte();
-    let batch: Vec<Vec<u32>> = sweep(GTE)
-        .into_iter()
-        .map(|(ids, _)| ids)
-        .filter(|ids| ids.len() <= 130)
-        .collect();
-    let together = model.embed_ids(&batch).unwrap().vectors;
-    for (ids, got) in batch.iter().zip(&together) {
-        let alone = model.embed_ids(std::slice::from_ref(ids)).unwrap().vectors;
-        let c = cos(&alone[0], got);
-        annall::cli_out(&format!(
-            "PARITY cpu batched length {} cosine {c:.6}",
-            ids.len()
-        ))
-        .unwrap();
-        assert!(c >= 0.99999, "{} tokens: {c}", ids.len());
-    }
+    saman::entry(|b| {
+        let mut model = gte(b);
+        let batch: Vec<Vec<u32>> = sweep(GTE)
+            .into_iter()
+            .map(|(ids, _)| ids)
+            .filter(|ids| ids.len() <= 130)
+            .collect();
+        let together = model.embed_ids(&batch).unwrap().vectors;
+        for (ids, got) in batch.iter().zip(&together) {
+            let alone = model.embed_ids(std::slice::from_ref(ids)).unwrap().vectors;
+            let c = cos(&alone[0], got);
+            annall::cli_out(&format!(
+                "PARITY cpu batched length {} cosine {c:.6}",
+                ids.len()
+            ))
+            .unwrap();
+            assert!(c >= 0.99999, "{} tokens: {c}", ids.len());
+        }
+    })
+    .unwrap();
 }
 
 #[test]
@@ -169,23 +182,27 @@ fn batched_equals_alone() {
     ignore = "release only on macOS: runtime.yml's macos-perf runs it"
 )]
 fn baseline_matches_avx2() {
-    let tuning = Tuning {
-        baseline_cpu: true,
-        ..Default::default()
-    };
-    let mut plain = LocalEmbedder::load_tuned(spec(GRANITE), &dir(GRANITE), &CPU, tuning).unwrap();
-    let mut model = granite();
-    for (ids, _) in sweep(GRANITE).iter().filter(|(ids, _)| ids.len() <= 130) {
-        let a = plain.embed_ids(std::slice::from_ref(ids)).unwrap().vectors;
-        let b = model.embed_ids(std::slice::from_ref(ids)).unwrap().vectors;
-        let c = cos(&a[0], &b[0]);
-        annall::cli_out(&format!(
-            "PARITY baseline against dispatched length {} cosine {c:.6}",
-            ids.len()
-        ))
-        .unwrap();
-        assert!(c >= 0.99999, "{} tokens: {c}", ids.len());
-    }
+    saman::entry(|b2| {
+        let tuning = Tuning {
+            baseline_cpu: true,
+            ..Default::default()
+        };
+        let mut plain =
+            LocalEmbedder::load_tuned(b2, spec(GRANITE), &dir(GRANITE), &CPU, tuning).unwrap();
+        let mut model = granite(b2);
+        for (ids, _) in sweep(GRANITE).iter().filter(|(ids, _)| ids.len() <= 130) {
+            let a = plain.embed_ids(std::slice::from_ref(ids)).unwrap().vectors;
+            let b = model.embed_ids(std::slice::from_ref(ids)).unwrap().vectors;
+            let c = cos(&a[0], &b[0]);
+            annall::cli_out(&format!(
+                "PARITY baseline against dispatched length {} cosine {c:.6}",
+                ids.len()
+            ))
+            .unwrap();
+            assert!(c >= 0.99999, "{} tokens: {c}", ids.len());
+        }
+    })
+    .unwrap();
 }
 
 #[test]
@@ -194,10 +211,13 @@ fn baseline_matches_avx2() {
     ignore = "release only on macOS: runtime.yml's macos-perf runs it"
 )]
 fn normalised() {
-    let mut model = granite();
-    let query = model
-        .embed_query("where is the timer removed", None)
-        .unwrap();
-    assert_eq!(query.len(), 384);
-    assert!((query.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
+    saman::entry(|b| {
+        let mut model = granite(b);
+        let query = model
+            .embed_query("where is the timer removed", None)
+            .unwrap();
+        assert_eq!(query.len(), 384);
+        assert!((query.iter().map(|x| x * x).sum::<f32>() - 1.0).abs() < 1e-5);
+    })
+    .unwrap();
 }

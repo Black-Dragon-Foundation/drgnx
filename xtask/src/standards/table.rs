@@ -8,6 +8,7 @@ use stofn::proc::Command;
 use serde::Deserialize;
 
 use super::Finding;
+use super::schema;
 use super::stores::{self, RawGraph, Store};
 
 /// The rule ids the scanner implements (`scan.rs`).
@@ -18,7 +19,13 @@ pub const SCAN_RULES: &[&str] = &[
     "no-env-home",
     "no-subscriber-init",
     "no-calendar-math",
+    "no-timeout-verdict",
     "no-blocking-recv-on-ui",
+    "no-runtime-under-token",
+    "join-in-drop",
+    "no-token-in-drop",
+    "no-lazy-open",
+    "no-guard-across-token",
     "secret-has-redact",
     "no-hand-luau-binding",
     "no-raw-key-event",
@@ -27,11 +34,16 @@ pub const SCAN_RULES: &[&str] = &[
     "command-has-doc",
     "no-ui-observer",
     "no-dependency-list-api",
+    "prim-outside-owner",
+    "no-tree-walk",
+    // the places rule (`scan.rs`): enforced on a crate marked `places`
+    "no-system-place",
     // the state rules (`state.rs`, data-flow design §5): enforced on a crate marked `state`
     "no-global-state",
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
     "one-writer",
@@ -55,6 +67,37 @@ pub struct Table {
     pub store: Vec<Store>,
     #[serde(default)]
     pub raw_graph: RawGraph,
+    /// The concurrency standard's tables.
+    #[serde(default)]
+    pub concurrency: Concurrency,
+}
+
+/// `[concurrency]`: the concurrency standard's tables.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Concurrency {
+    #[serde(default)]
+    pub opens: Opens,
+    #[serde(default)]
+    pub await_holding: AwaitHolding,
+}
+
+/// The calls that open a resource (`no-lazy-open`): APIs, never call sites.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Opens {
+    /// Paths as a call is written (`urdr::open_store`); the last segment may end in `*` (`eitri::open_*`).
+    #[serde(default)]
+    pub apis: Vec<String>,
+}
+
+/// `[concurrency.await_holding]`: the guard types clippy's `await_holding_invalid_type` refuses across an `.await`, in
+/// every generated clippy.toml (the owner's too).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AwaitHolding {
+    #[serde(default)]
+    pub types: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -68,6 +111,10 @@ pub struct Mark {
     /// crate not marked yet has them listed, with a count, and its plan's batch fixes them.
     #[serde(default)]
     pub state: bool,
+    /// The crate names no system place (`no-system-place`): the rule is enforced on it. A crate not marked yet has the
+    /// findings listed, with a count, and the audit's task fixes them (docs/develop/standards/places.md).
+    #[serde(default)]
+    pub places: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,9 +155,9 @@ impl Standard {
 }
 
 impl Table {
-    pub fn load(root: &Path) -> villa::Result<Table> {
+    pub fn load(b: &saman::Blocking, root: &Path) -> villa::Result<Table> {
         let path = root.join("standards.toml");
-        let text = eitri::fs::read_to_string(&path)
+        let text = eitri::fs::read_to_string(b, &path)
             .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         toml::from_str(&text).map_err(|e| villa::Error::invalid(format!("standards.toml: {e}")))
     }
@@ -126,6 +173,11 @@ impl Table {
     /// Whether the state rules are enforced on KRATE.
     pub fn is_state(&self, krate: &str) -> bool {
         self.crates.get(krate).is_some_and(|m| m.state)
+    }
+
+    /// Whether the places rule is enforced on KRATE.
+    pub fn is_places(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.places)
     }
 
     /// Every clippy lint the table denies: the rows' `lints`, and the disallowed-* lints when any row feeds them.
@@ -188,7 +240,7 @@ struct Dep {
 }
 
 /// The workspace's members (`cargo metadata --no-deps`: no resolution, no network, no lock written).
-pub fn members(root: &Path) -> villa::Result<Vec<Member>> {
+pub fn members(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Member>> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = Command::new(cargo)
         .args([
@@ -200,7 +252,7 @@ pub fn members(root: &Path) -> villa::Result<Vec<Member>> {
             "--manifest-path",
         ])
         .arg(root.join("Cargo.toml"))
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::io(format!("cargo metadata: {e}")))?;
     if !out.status.success() {
         return Err(villa::Error::internal(format!(
@@ -249,7 +301,13 @@ fn table_finding(file: &str, message: String) -> Finding {
 
 /// The table's own checks: every row's owner, doc page, conformance file and scan rules exist; every marked crate is a
 /// member; every member takes the workspace's lints; Cargo.toml denies every lint of the table.
-pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]) -> Vec<Finding> {
+pub fn check(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    members: &[Member],
+    separate: &[Member],
+) -> Vec<Finding> {
     let mut out = Vec::new();
     let names: BTreeSet<&str> = members
         .iter()
@@ -280,13 +338,13 @@ pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]
             ));
         }
         let doc = format!("docs/develop/standards/{}.md", s.id);
-        if !root.join(&doc).is_file() {
+        if !eitri::fs::is_file(b, root.join(&doc)) {
             out.push(table_finding(
                 "standards.toml",
                 format!("`{}`: its doc page {doc} is missing", s.id),
             ));
         }
-        if !root.join(&s.conformance).is_file() {
+        if !eitri::fs::is_file(b, root.join(&s.conformance)) {
             out.push(table_finding(
                 "standards.toml",
                 format!(
@@ -320,7 +378,7 @@ pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]
             ));
         }
     }
-    let lints = workspace_lints(root);
+    let lints = workspace_lints(b, root);
     for lint in table.all_lints() {
         if lints.get(&lint).map(String::as_str) != Some("deny") {
             out.push(table_finding(
@@ -330,7 +388,7 @@ pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]
         }
     }
     for m in members {
-        if !takes_workspace_lints(&m.dir) {
+        if !takes_workspace_lints(b, &m.dir) {
             let rel = rel(root, &m.dir.join("Cargo.toml"));
             out.push(table_finding(
                 &rel,
@@ -338,15 +396,22 @@ pub fn check(root: &Path, table: &Table, members: &[Member], separate: &[Member]
             ));
         }
     }
-    out.extend(stores::check(root, &table.store, &table.raw_graph, &names));
+    out.extend(stores::check(
+        b,
+        root,
+        &table.store,
+        &table.raw_graph,
+        &names,
+    ));
+    out.extend(schema::check(b, root, &table.store));
     out
 }
 
 /// The separate workspaces (the root's `exclude`: fuzz crates, plugin fixtures): each package is found. Its manifest
 /// must deny every lint of the table in `[lints.clippy]`, or in `[workspace.lints.clippy]` with `[lints] workspace =
 /// true`, since the root's lints do not reach it.
-pub fn separate(root: &Path) -> Vec<Member> {
-    let Some(table) = read_toml(&root.join("Cargo.toml")) else {
+pub fn separate(b: &saman::Blocking, root: &Path) -> Vec<Member> {
+    let Some(table) = read_toml(b, &root.join("Cargo.toml")) else {
         return Vec::new();
     };
     let excluded: Vec<PathBuf> = table
@@ -360,15 +425,15 @@ pub fn separate(root: &Path) -> Vec<Member> {
         .collect();
     let mut out = Vec::new();
     for dir in excluded {
-        manifests_under(&dir, &mut out);
+        manifests_under(b, &dir, &mut out);
     }
-    out.sort_by(|a, b| a.dir.cmp(&b.dir));
+    out.sort_by(|x, y| x.dir.cmp(&y.dir));
     out
 }
 
 /// The packages at DIR or in the folders under it (a folder with a Cargo.toml is one; it is not searched further).
-fn manifests_under(dir: &Path, out: &mut Vec<Member>) {
-    if let Some(name) = read_toml(&dir.join("Cargo.toml"))
+fn manifests_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<Member>) {
+    if let Some(name) = read_toml(b, &dir.join("Cargo.toml"))
         .and_then(|t| Some(t.get("package")?.get("name")?.as_str()?.to_string()))
     {
         out.push(Member {
@@ -379,24 +444,29 @@ fn manifests_under(dir: &Path, out: &mut Vec<Member>) {
         });
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     let mut subs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     subs.sort();
-    for p in subs.iter().filter(|p| p.is_dir()) {
+    for p in subs.iter().filter(|p| eitri::fs::is_dir(b, p)) {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
         if name.is_some_and(|n| n != "target" && !n.starts_with('.')) {
-            manifests_under(p, out);
+            manifests_under(b, p, out);
         }
     }
 }
 
 /// The findings of the separate workspaces' own manifests (see `separate`).
-pub fn check_separate(root: &Path, table: &Table, separate: &[Member]) -> Vec<Finding> {
+pub fn check_separate(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    separate: &[Member],
+) -> Vec<Finding> {
     let mut out = Vec::new();
     for m in separate {
-        let Some(manifest) = read_toml(&m.dir.join("Cargo.toml")) else {
+        let Some(manifest) = read_toml(b, &m.dir.join("Cargo.toml")) else {
             continue;
         };
         let own = manifest
@@ -408,7 +478,7 @@ pub fn check_separate(root: &Path, table: &Table, separate: &[Member]) -> Vec<Fi
             .and_then(|w| w.get("lints"))
             .and_then(|l| l.get("clippy"))
             .and_then(|c| c.as_table())
-            .filter(|_| takes_workspace_lints(&m.dir));
+            .filter(|_| takes_workspace_lints(b, &m.dir));
         let lints = own.or(shared);
         let missing: Vec<String> = table
             .all_lints()
@@ -433,13 +503,13 @@ pub fn check_separate(root: &Path, table: &Table, separate: &[Member]) -> Vec<Fi
     out
 }
 
-fn read_toml(path: &Path) -> Option<toml::Table> {
-    eitri::fs::read_to_string(path).ok()?.parse().ok()
+fn read_toml(b: &saman::Blocking, path: &Path) -> Option<toml::Table> {
+    eitri::fs::read_to_string(b, path).ok()?.parse().ok()
 }
 
 /// [workspace.lints.clippy] of the root Cargo.toml, as lint → level.
-fn workspace_lints(root: &Path) -> BTreeMap<String, String> {
-    let Some(t) = read_toml(&root.join("Cargo.toml")) else {
+fn workspace_lints(b: &saman::Blocking, root: &Path) -> BTreeMap<String, String> {
+    let Some(t) = read_toml(b, &root.join("Cargo.toml")) else {
         return BTreeMap::new();
     };
     let Some(clippy) = t
@@ -461,8 +531,8 @@ fn workspace_lints(root: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn takes_workspace_lints(dir: &Path) -> bool {
-    read_toml(&dir.join("Cargo.toml"))
+fn takes_workspace_lints(b: &saman::Blocking, dir: &Path) -> bool {
+    read_toml(b, &dir.join("Cargo.toml"))
         .and_then(|t| t.get("lints")?.get("workspace")?.as_bool())
         .unwrap_or(false)
 }
@@ -502,8 +572,8 @@ fn entry(path: &str, id: &str, owner: &str) -> String {
 const EXTERNAL_EXPANSIONS: &[(&str, &str)] = &[("libfuzzer-sys", "std::fs::File::create")];
 
 /// The paths of EXTERNAL_EXPANSIONS that the crate in DIR depends on the macro crate for.
-fn external_expansions(dir: &Path) -> Vec<&'static str> {
-    let Some(manifest) = read_toml(&dir.join("Cargo.toml")) else {
+fn external_expansions(b: &saman::Blocking, dir: &Path) -> Vec<&'static str> {
+    let Some(manifest) = read_toml(b, &dir.join("Cargo.toml")) else {
         return Vec::new();
     };
     EXTERNAL_EXPANSIONS
@@ -544,34 +614,64 @@ fn clippy_config(table: &Table, krate: Option<&str>, dropped: &[&str]) -> String
         }
     }
     s.push_str("]\n");
+    // no crate is excepted: the owner's file lists them too
+    let held = &table.concurrency.await_holding.types;
+    if !held.is_empty() {
+        s.push_str("await-holding-invalid-types = [\n");
+        for p in held {
+            s.push_str(&await_entry(p));
+        }
+        s.push_str("]\n");
+    }
     s
+}
+
+fn await_entry(path: &str) -> String {
+    format!(
+        "    {{ path = \"{path}\", reason = \"a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)\", allow-invalid = true }},\n"
+    )
 }
 
 /// The generated files: one clippy.toml in each clean crate, and the root's, and `docs/develop/store-map.md`. Clippy reads the nearest clippy.toml
 /// above a crate, so the root's carries the lists only once every member is clean; until then a crate not yet clean
 /// sees none (its findings are the scanner's report, and the freeze holds it).
-pub fn clippy_files(root: &Path, table: &Table, members: &[Member]) -> Vec<(PathBuf, String)> {
+pub fn clippy_files(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    members: &[Member],
+) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     let all_clean = members.iter().all(|m| table.is_clean(&m.name));
     let root_text = if all_clean {
         clippy_config(table, None, &[])
     } else {
-        format!(
+        // the guard types apply to every crate, clean or not: a crate that is not clean reads this file
+        let mut s = format!(
             "{HEADER}# Not every crate is clean yet: the lists are in each clean crate's own clippy.toml, and reach this file\n# once every member is clean.\n"
-        )
+        );
+        let held = &table.concurrency.await_holding.types;
+        if !held.is_empty() {
+            s.push_str("await-holding-invalid-types = [\n");
+            for p in held {
+                s.push_str(&await_entry(p));
+            }
+            s.push_str("]\n");
+        }
+        s
     };
     files.push((root.join("clippy.toml"), root_text));
     for m in members.iter().filter(|m| table.is_clean(&m.name)) {
         files.push((
             m.dir.join("clippy.toml"),
-            clippy_config(table, Some(&m.name), &external_expansions(&m.dir)),
+            clippy_config(table, Some(&m.name), &external_expansions(b, &m.dir)),
         ));
     }
     // the store map's page, a registry: it is written from the rows and compared like the configs
     if !table.store.is_empty() {
         files.push((
             root.join("docs/develop/store-map.md"),
-            stores::doc(&table.store, &table.raw_graph),
+            stores::doc(&table.store, &table.raw_graph, &schema::targets(b, root)),
         ));
     }
     files

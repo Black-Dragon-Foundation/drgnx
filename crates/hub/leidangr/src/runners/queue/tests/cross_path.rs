@@ -12,31 +12,32 @@ use sleipnir::serve::platform::Platform;
 /// The OS's double each `serve` runs on: its units command lists `u1` and `u2`, and each attempt it launches passes
 /// with a row of each.
 fn platform() -> Platforms {
-    Arc::new(|cfg: &Config| {
+    Arc::new(|b: &saman::Blocking, cfg: &Config| {
         let runtime = cfg.root.join("run");
-        std::fs::create_dir_all(&runtime)
+        eitri::fs::create_dir_all(b, &runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
         let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
         fake.rows = vec!["u1::t".into(), "u2::t".into()];
-        fake.calls.borrow_mut().units = Some("u1 u1\nu2 u2\n".into());
+        saman::lock(&fake.calls).units = Some("u1 u1\nu2 u2\n".into());
         Ok(Box::new(fake) as Box<dyn Platform>)
     })
 }
 
 /// What a queue's link events and its ticks said of the job, as the test saw them.
 struct Run {
-    q: Arc<Queue>,
+    q: TestQueue,
     rx: mpsc::UnboundedReceiver<LinkEvent>,
     outcomes: Vec<Outcome>,
 }
 
 impl Run {
     /// A queue whose one runner is NAME, a real `serve` on [`platform`].
-    fn on(name: &str, dir: &std::path::Path) -> Run {
-        let (q, rx) = test_queue(dir, None, true);
+    fn on(b: &saman::Blocking, name: &str, dir: &std::path::Path) -> Run {
+        let (q, rx) = test_queue(b, dir, None, true);
         prove(&q, name);
         if name == LOCAL {
-            here::start(
+            start_here(
+                b,
                 &q,
                 here::Spec {
                     root: dir.join("runner"),
@@ -64,7 +65,7 @@ impl Run {
             };
             let link = here::link(&cfg, &platform()).unwrap();
             let session = Session::start(name, link.channels, q.route(), q.link_events());
-            q.add_runner(remote(name, 600), session);
+            q.add_runner_on_owner(remote(name, 600), session);
             // the serve thread ends with the test: its end is no event this test waits for
             drop(link.ended);
         }
@@ -96,25 +97,31 @@ impl Run {
     /// The gate job `x1` (stage `nextest`, units `u1` and `u2`) run to its end on this queue's runner.
     async fn gate_job(&mut self, name: &str) {
         self.until("the runner to be ready", |q| {
-            q.lock()
-                .runners
-                .get(name)
-                .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
+            let name = name.to_string();
+            q.core(move |st| {
+                st.runners
+                    .get(&name)
+                    .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
+            })
         })
         .await;
-        self.q.submit(
+        self.q.submit_on_owner(
             unit_job_as("x1", forseti::Role::Gate),
             crate::clock::wall_secs() as u64,
         );
         self.until("the job to end", |q| {
-            q.job("x1").is_some_and(|j| j.phase.ended().is_some())
+            q.job_on_owner("x1")
+                .is_some_and(|j| j.phase.ended().is_some())
         })
         .await;
     }
 
     /// The job's end without the site it ran on: its verdict, and that it ran to it.
     fn end(&self) -> (forseti::Verdict, bool) {
-        let end = self.q.job("x1").and_then(|j| j.phase.ended().cloned());
+        let end = self
+            .q
+            .job_on_owner("x1")
+            .and_then(|j| j.phase.ended().cloned());
         let end = end.expect("the job ended");
         (end.verdict, matches!(end.how, jb::How::Ran(_)))
     }
@@ -128,36 +135,39 @@ impl Run {
             deps: vec![],
         });
         let keys = id.unit_keys(&units, &unit_files());
-        let st = self.q.lock();
-        ["u1", "u2"]
-            .iter()
-            .map(|u| {
-                (
-                    u.to_string(),
-                    st.store.pass(&id.digest(), u, &keys[*u]).is_some(),
-                )
-            })
-            .collect()
+        self.q.core(move |st| {
+            ["u1", "u2"]
+                .iter()
+                .map(|u| {
+                    (
+                        u.to_string(),
+                        st.store.pass(&id.digest(), u, &keys[*u]).is_some(),
+                    )
+                })
+                .collect()
+        })
     }
 
     /// The runs placement learned from, without the machine each ran on: verdict and how many.
     fn history(&self) -> Vec<String> {
-        let st = self.q.lock();
-        let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
-        st.history_of(&key)
-            .iter()
-            .map(|r| format!("{:?}", r.verdict))
-            .collect()
+        self.q.core(|st| {
+            let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
+            st.history_of(&key)
+                .iter()
+                .map(|r| format!("{:?}", r.verdict))
+                .collect()
+        })
     }
 
     /// The runs' machines.
     fn machines(&self) -> Vec<String> {
-        let st = self.q.lock();
-        let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
-        st.history_of(&key)
-            .iter()
-            .map(|r| r.machine.clone())
-            .collect()
+        self.q.core(|st| {
+            let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
+            st.history_of(&key)
+                .iter()
+                .map(|r| r.machine.clone())
+                .collect()
+        })
     }
 
     /// What the job layer was told of its end: the attempt, the verdict and each row, without the machine.
@@ -188,29 +198,57 @@ impl Run {
     }
 }
 
+// [D] the hub's start registers this machine's own runner as a setup message: the owner takes it before the restore
+// (a queue nobody restored, as every hand-fed one, holds every other message), so the runner is there for the next call
+// and gets ready (the cross-path row below then does not wait for ever)
+#[test]
+fn the_local_runner_is_registered_when_start_returns() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, d.path(), None, true);
+            start_here(
+                b,
+                &q,
+                here::Spec {
+                    root: d.path().join("runner"),
+                    bundles: None,
+                    platform: Some(platform()),
+                },
+            )
+            .unwrap();
+            assert!(q.runner_on_owner(LOCAL).is_some());
+        })
+    })
+    .unwrap();
+}
+
 // [D] real serve on a fake platform (runners rebuild, item 3: one path): the same gate job run on this machine's own
 // runner and on another runner ends with the same verdict, the same unit passes, the same history (but for the
 // machine) and the same end told to the job layer; the only difference is where it says it ran
 #[test]
 fn the_same_job_run_by_the_local_runner_and_by_another_ends_the_same() {
-    saman::block_on_current(async move {
-        let (dl, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut local = Run::on(LOCAL, dl.path());
-        let mut other = Run::on("r1", dr.path());
-        local.gate_job(LOCAL).await;
-        other.gate_job("r1").await;
-        assert_eq!(local.end(), other.end());
-        assert_eq!(local.end(), (forseti::Verdict::Pass, true));
-        assert_eq!(local.passes(), other.passes());
-        assert_eq!(
-            local.passes(),
-            vec![("u1".to_string(), true), ("u2".to_string(), true)]
-        );
-        assert_eq!(local.history(), other.history());
-        assert_eq!(local.history().len(), 1);
-        assert_eq!(local.machines(), vec![LOCAL.to_string()]);
-        assert_eq!(other.machines(), vec!["r1".to_string()]);
-        assert_eq!(local.done(), other.done());
-        assert_eq!(local.done().len(), 1, "{:?}", local.done());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (dl, dr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let mut local = Run::on(b, LOCAL, dl.path());
+            let mut other = Run::on(b, "r1", dr.path());
+            local.gate_job(LOCAL).await;
+            other.gate_job("r1").await;
+            assert_eq!(local.end(), other.end());
+            assert_eq!(local.end(), (forseti::Verdict::Pass, true));
+            assert_eq!(local.passes(), other.passes());
+            assert_eq!(
+                local.passes(),
+                vec![("u1".to_string(), true), ("u2".to_string(), true)]
+            );
+            assert_eq!(local.history(), other.history());
+            assert_eq!(local.history().len(), 1);
+            assert_eq!(local.machines(), vec![LOCAL.to_string()]);
+            assert_eq!(other.machines(), vec!["r1".to_string()]);
+            assert_eq!(local.done(), other.done());
+            assert_eq!(local.done().len(), 1, "{:?}", local.done());
+        })
     })
+    .unwrap();
 }

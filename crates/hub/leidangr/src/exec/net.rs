@@ -39,6 +39,16 @@ fn setup(message: impl Into<String>) -> Refusal {
 
 pub use ferja::owner::{end_reason, exit_meaning};
 
+/// The hosts a job's runner proxy gets (`start.net_hosts`). A pack job (PACK) gets exactly its entry's `hosts`
+/// (its derived `hosts`, the base pack's for a gate), never a grant. Any other job keeps its container's grant hosts
+/// (GRANT).
+pub fn hosts_for(pack: Option<&crate::runners::check::PackJob>, grant: Vec<String>) -> Vec<String> {
+    match pack {
+        Some(p) => p.derived.hosts.clone(),
+        None => grant,
+    }
+}
+
 /// The job's proxy: the allow-list ALLOW and the pins PINS under the job policy on WEB (`host.drgnx.internal:PORT`
 /// by its `browser.private` grants and the never-set, everything else by the list), and at most twice the relay's
 /// streams open at once (S4's backstop; the sidecar holds the 65th connection until one closes).
@@ -58,13 +68,13 @@ pub fn proxy_config(
 
 /// The job's web state: the hub's host addresses and never-set (NEVERS; fresh empty ones without), no grants yet
 /// (`browser.web` stays off).  On a Mac the machine's control ports are read into the never-set first (B4).
-pub fn job_web(
+pub async fn job_web(
     nevers: Option<&crate::browser::nevers::Nevers>,
 ) -> std::sync::Arc<gleipnir::net::proxy::WebState> {
     use std::sync::{Arc, RwLock};
     let (host_addrs, never) = match nevers {
         Some(n) => {
-            n.never.read_machine();
+            n.never.read_machine().await;
             (n.host_addrs.shared(), n.never.shared())
         }
         None => (
@@ -116,8 +126,8 @@ pub fn podman_arch() -> &'static str {
 }
 
 /// The relay image the binary in PX_DIR makes (its content tag), or none without the binary.
-pub fn px_image_ref(px_dir: &Path) -> Option<String> {
-    let px = std::fs::read(ferja::image::binary_for(px_dir, podman_arch())).ok()?;
+pub fn px_image_ref(b: &saman::Blocking, px_dir: &Path) -> Option<String> {
+    let px = eitri::fs::read(b, ferja::image::binary_for(px_dir, podman_arch())).ok()?;
     Some(ferja::image::image_ref(&ferja::image::image_tar(&px)))
 }
 
@@ -209,27 +219,50 @@ impl JobNetwork {
     }
 }
 
+/// Where a job's relay runs: the SHELL environment, PODMAN, the relay's binaries in PX_DIR and the OWNER_TAG of its
+/// containers.
+pub struct RelayHost<'a> {
+    pub shell: &'a ShellEnv,
+    pub podman: &'a Path,
+    pub px_dir: &'a Path,
+    pub owner_tag: &'a str,
+}
+
+/// What a job's relay lets through: NET's allow-list under HOSTS, the pins PINS, the job's WEB state and its KEYS.
+pub struct RelayGrant<'a> {
+    pub net: Option<NetCell>,
+    pub hosts: &'a [(String, Vec<String>)],
+    pub pins: &'a [(String, IpAddr)],
+    pub web: std::sync::Arc<gleipnir::net::proxy::WebState>,
+    pub keys: Option<std::sync::Arc<dyn owner::KeySource>>,
+}
+
 /// Starts job ID's relay before the job (design §5.2, under Q8): the sidecar's image, then the sidecar **joined with**
 /// the host checks (`check_limits`, `net_ready`) and the job's image REFERENCE, then the sidecar's `READY`, then the
-/// proxy on its streams with NET's allow-list under HOSTS and the pins PINS.  The sidecar's relay lines go to LOG (the
-/// job's log).  Answers the relay and what the job's argv needs of it; a check that fails refuses the job with §6's
-/// text, and nothing is left running.
-#[allow(clippy::too_many_arguments)]
+/// proxy on its streams with the grant's allow-list and pins.  The sidecar's relay lines go to LOG (the job's log).
+/// Answers the relay and what the job's argv needs of it; a check that fails refuses the job with §6's text, and
+/// nothing is left running.
 pub async fn prepare_net(
     id: &str,
-    shell: &ShellEnv,
-    podman: &Path,
-    px_dir: &Path,
-    owner_tag: &str,
-    net: Option<NetCell>,
-    hosts: &[(String, Vec<String>)],
-    pins: &[(String, IpAddr)],
+    at: RelayHost<'_>,
+    grant: RelayGrant<'_>,
     reference: &str,
     log: &Path,
-    web: std::sync::Arc<gleipnir::net::proxy::WebState>,
-    keys: Option<std::sync::Arc<dyn owner::KeySource>>,
 ) -> Result<(JobNetwork, container::JobNet), Refusal> {
     use gleipnir::net::{host, proxy};
+    let RelayHost {
+        shell,
+        podman,
+        px_dir,
+        owner_tag,
+    } = at;
+    let RelayGrant {
+        net,
+        hosts,
+        pins,
+        web,
+        keys,
+    } = grant;
     let allow = net
         .map(|n| crate::sandbox::allowed_hosts(n, hosts))
         .unwrap_or_default()
@@ -242,14 +275,14 @@ pub async fn prepare_net(
     let env = container::podman_env(shell);
     let binary = ferja::image::binary_for(px_dir, podman_arch());
     let (p, e) = (podman.to_path_buf(), env.clone());
-    let image = crate::clock::blocking(move || {
-        let px = std::fs::read(&binary).map_err(|err| {
+    let image = crate::clock::blocking(move |b| {
+        let px = eitri::fs::read(b, &binary).map_err(|err| {
             format!(
                 "drgnx could not build its proxy image: {}: {err}",
                 binary.display()
             )
         })?;
-        ferja::image::ensure_image(&p, &e, &ferja::image::image_tar(&px), IMAGE_LIMIT)
+        ferja::image::ensure_image(b, &p, &e, &ferja::image::image_tar(&px), IMAGE_LIMIT)
             .map_err(|err| format!("drgnx could not build its proxy image: {err}"))
     })
     .await
@@ -261,10 +294,10 @@ pub async fn prepare_net(
     let checks_shell = shell.clone();
     let (started, checked) = tokio::join!(
         Sidecar::start(podman, argv, &env),
-        crate::clock::blocking(move || -> Result<(), Refusal> {
-            let info = container::check_limits(&checks_shell, &p, Duration::from_secs(30))?;
+        crate::clock::blocking(move |b| -> Result<(), Refusal> {
+            let info = container::check_limits(b, &checks_shell, &p, Duration::from_secs(30))?;
             sleipnir::linux::netcheck::net_ready(&info).map_err(|e| setup(e.to_string()))?;
-            container::ensure_image(&checks_shell, &p, &reference, container::PULL_TIMEOUT)
+            container::ensure_image(b, &checks_shell, &p, &reference, container::PULL_TIMEOUT)
         })
     );
     let mut sidecar = started.map_err(|e| setup(format!("the job's proxy: {e}")))?;
@@ -308,10 +341,15 @@ pub async fn prepare_net(
     );
     handle.listen(proxy::Listener::Streams(streams_rx), 1);
     let px_log = ferja::shell::Log::default();
-    let log_file = eitri::fs::append(log, true).map(tokio::fs::File::from_std);
+    let at = log.to_path_buf();
+    let log_file = crate::clock::blocking(move |b| eitri::fs::append(b, &at, true))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .map(tokio::fs::File::from_std);
     let drained = px_log.clone();
     let log = crate::clock::spawn_untracked(module_path!(), async move {
-        if let Ok(f) = log_file {
+        if let Some(f) = log_file {
             drained.drain_to(f).await;
         }
     });
@@ -389,12 +427,18 @@ mod tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (podman, rms) = (dir.path().join("podman"), dir.path().join("rm"));
-            hlaup::write(&podman,
-            format!(
+            let script = format!(
                 "#!/bin/sh\ncase \"$1\" in\nrun) cat >/dev/null; exit 0 ;;\nrm) echo \"$*\" >> {} ;;\nesac\n",
                 rms.display()
-            ),
-        ).unwrap();
+            );
+            let at = podman.clone();
+            saman::blocking::FS
+                .run("leidangr-test-podman", move |b| {
+                    hlaup::write(b, &at, script)
+                })
+                .await
+                .unwrap()
+                .unwrap();
             let mut sidecar = Sidecar::start(&podman, vec!["run".into()], &[])
                 .await
                 .expect("the stand-in starts");
@@ -402,11 +446,11 @@ mod tests {
             let (ptx, prx) = tokio::sync::mpsc::channel(16);
             let net = JobNetwork {
                 _proxy: gleipnir::net::proxy::start(
-                    proxy_config(vec![], &[], job_web(None)),
+                    proxy_config(vec![], &[], job_web(None).await),
                     std::sync::Arc::new(gleipnir::net::proxy::SystemResolver),
                     ptx,
                 ),
-                web: job_web(None),
+                web: job_web(None).await,
                 sidecar: Some(sidecar),
                 names: container::net_names(&container::placement("ffffffff", None), "x1").unwrap(),
                 job: container::name_of("x1").unwrap(),
@@ -423,7 +467,7 @@ mod tests {
             };
             let job = net.job.clone();
             assert_eq!(net.end().await, Some(0), "the sidecar exits by itself");
-            let rms = eitri::fs::read_to_string(&rms).unwrap();
+            let rms = eitri::fs::read_to_string_async(&rms).await.unwrap();
             assert_eq!(
                 rms.lines().next(),
                 Some(format!("rm -f -t 0 {job}").as_str()),
@@ -434,9 +478,31 @@ mod tests {
 
     #[test]
     fn the_jobs_proxy_cap_is_twice_the_streams() {
-        let c = proxy_config(vec![], &[], job_web(None));
+        let c = proxy_config(vec![], &[], saman::block_on_current(job_web(None)));
         assert_eq!(c.max_conns, 128);
         assert!(matches!(c.policy, gleipnir::net::proxy::Policy::Job(_)));
+    }
+
+    /// [D] pure: a pack job's `net_hosts` are its entry's `hosts`, and a stage with none gets none, even when its
+    /// container has a grant
+    #[test]
+    fn a_pack_jobs_net_hosts_survive_submit() {
+        let declared = vec!["crates.io:443".to_string(), "*.crates.io:443".to_string()];
+        let mut pack = crate::runners::check::PackJob::default();
+        pack.derived.hosts = declared.clone();
+        assert_eq!(
+            hosts_for(Some(&pack), vec!["other.example:443".into()]),
+            declared
+        );
+        pack.derived.hosts = vec![];
+        assert!(hosts_for(Some(&pack), vec!["other.example:443".into()]).is_empty());
+    }
+
+    /// [D] pure: an agent's container job (no pack) keeps the hosts its grant reaches
+    #[test]
+    fn an_agent_container_job_keeps_its_grant_hosts() {
+        let grant = vec!["docs.rs:443".to_string()];
+        assert_eq!(hosts_for(None, grant.clone()), grant);
     }
 
     #[test]

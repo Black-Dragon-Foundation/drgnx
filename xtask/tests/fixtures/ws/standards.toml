@@ -20,6 +20,7 @@ conformance = "crates/owner/tests/conformance.rs"
 id = "files"
 owner = "villa"
 clippy = ["std::fs::File::create"]
+scan = ["no-tree-walk"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
@@ -45,8 +46,18 @@ conformance = "crates/owner/tests/conformance.rs"
 [[standard]]
 id = "concurrency"
 owner = "villa"
-scan = ["no-blocking-recv-on-ui"]
+scan = [
+    "no-blocking-recv-on-ui",
+    "no-runtime-under-token",
+    "join-in-drop",
+    "no-token-in-drop",
+    "no-lazy-open",
+    "no-guard-across-token",
+]
 conformance = "crates/owner/tests/conformance.rs"
+
+[concurrency.opens]
+apis = ["urdr::open_readonly", "rusqlite::Connection::open*", "stofn::bind_socket*"]
 
 [[standard]]
 id = "data-hygiene"
@@ -91,6 +102,12 @@ scan = ["no-ui-observer", "no-dependency-list-api"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
+id = "lists-views"
+owner = "glitnir"
+scan = ["prim-outside-owner"]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
 id = "state"
 owner = "villa"
 scan = [
@@ -98,6 +115,7 @@ scan = [
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
     "one-writer",
@@ -109,10 +127,16 @@ scan = [
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
+id = "places"
+owner = "villa"
+scan = ["no-system-place"]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
 id = "time"
 owner = "villa"
 clippy_types = ["std::time::Instant", "tokio::time::Instant"]
-scan = ["no-calendar-math"]
+scan = ["no-calendar-math", "no-timeout-verdict"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[store]]
@@ -120,7 +144,6 @@ name = "jobs"
 owner = "owner"
 class = "source"
 db = "runtime.db"
-schema = 1
 tables = ["job"]
 writers = ["crates/hub/stately/src/store.rs"]
 migrations = ["crates/hub/stately/src/schema.rs"]
@@ -132,7 +155,6 @@ name = "notes"
 owner = "owner"
 class = "source"
 db = "runtime.db"
-schema = 1
 tables = ["note"]
 writers = ["crates/hub/stately/src/notes.rs"]
 migrations = ["crates/hub/stately/src/schema.rs"]
@@ -150,6 +172,9 @@ restart = "read from the graph"
 
 [raw_graph]
 writers = ["crates/hub/stately/src/graph.rs", "crates/hub/stately/src/graph_other.rs"]
+
+[concurrency.await_holding]
+types = ["tokio::sync::MutexGuard", "owner::Held"]
 
 [[layer]]
 crate = "app"

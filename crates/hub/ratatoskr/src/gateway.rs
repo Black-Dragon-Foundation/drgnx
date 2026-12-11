@@ -67,6 +67,9 @@ fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {
     }
 }
 
+/// What a prune asks about one registration: its hash, its owner (pid and start) and why its session closed.
+type Asked = (String, Option<(u32, u64)>, Option<String>);
+
 fn internal(message: impl ToString) -> Error {
     error(ErrorCode::Internal, message, None)
 }
@@ -201,8 +204,22 @@ pub struct Gate {
     requests: AtomicU64,
     errors: AtomicU64,
     fallbacks: AtomicU64,
-    /// One registration change at a time: a row and memory change together.
-    serial: tokio::sync::Mutex<()>,
+    /// One registration change at a time: a row and memory change together, as one turn of this owner. It starts with the
+    /// hub ([`Gate::start`]); before that, a change is refused.
+    turns: saman::ordered::Ordered,
+    /// The stop tree the listener's task and the turns started in: kept, so the tree outlives them whoever drops first.
+    owners: OnceLock<saman::tree::Tree>,
+    /// Set by the drop: the listener was asked to end (the tree's drop then ends it; a strict tree sees no leak).
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Gate {
+    /// Only asks: the owners end by themselves, and nothing waits for them here.
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.turns.stop();
+    }
 }
 
 impl Gate {
@@ -228,7 +245,23 @@ impl Gate {
             requests: AtomicU64::new(0),
             errors: AtomicU64::new(0),
             fallbacks: AtomicU64::new(0),
-            serial: tokio::sync::Mutex::new(()),
+            turns: saman::ordered::Ordered::new("gateway-registrations"),
+            owners: OnceLock::new(),
+            dropped: Arc::default(),
+        }
+    }
+
+    /// The owner of the registration changes started in TREE, on the runtime the caller runs in, before the first one.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.turns.start(tree);
+        self.keep(tree);
+    }
+
+    /// TREE kept (the first one): it outlives the owners that started in it.
+    fn keep(&self, tree: &saman::tree::Tree) {
+        // a second tree is not kept: the owners in it are the caller's
+        if self.owners.set(tree.clone()).is_err() {
+            tracing::debug!("the gateway keeps its first stop tree");
         }
     }
 
@@ -269,10 +302,12 @@ impl Gate {
 
     /// Listen on 127.0.0.1: PORT when given (`--gateway-port`, test hooks), else `kv.gateway_port`, else a free one;
     /// the port is stored.  A kept port that is taken is remembered, so [`Gate::restore`] drops the tokens issued for
-    /// it.  The engine's events come out of the receiver ([`run_events`]).
+    /// it.  The engine's events come out of the receiver ([`run_events`]).  The listener's task is an owner of TREE: its
+    /// stop closes the port.
     pub async fn listen(
         &self,
         port: Option<u16>,
+        tree: &saman::tree::Tree,
     ) -> villa::Result<mpsc::UnboundedReceiver<GatewayEvent>> {
         let kept = match self.db.get() {
             Some(db) => kv_get(db, KV_PORT).await.and_then(|p| p.parse().ok()),
@@ -315,6 +350,9 @@ impl Gate {
         if let Some(recorder) = crate::recording::tap() {
             gw.set_tap(recorder);
         }
+        if let Some(usd) = crate::recording::caps().and_then(|c| c.usd) {
+            gw.set_run_budget(usd);
+        }
         if self.engine.set((gw.clone(), port)).is_err() {
             return Err(villa::Error::invalid("the gateway listens already"));
         }
@@ -324,9 +362,17 @@ impl Gate {
             let in_flight = gw.in_flight();
             crate::clock::outside("gateway:requests", move || in_flight.get());
         }
-        crate::clock::spawn_untracked(
+        // not on the virtual clock's tracking (an advance does not wait for a listener): a plain task, owned by the tree
+        let serving = crate::clock::spawn_untracked(
             module_path!(),
             bifrost::listen::serve_tcp(gw, listener, port),
+        );
+        self.keep(tree);
+        let dropped = self.dropped.clone();
+        tree.add(
+            saman::tree::Spec::new("gateway-tcp", saman::tree::Kind::Task)
+                .asked(move || dropped.load(std::sync::atomic::Ordering::SeqCst)),
+            move || Box::pin(async move { saman::tree::End::of_task(serving.stop().await) }),
         );
         tracing::info!(port, "the gateway on 127.0.0.1:{port}");
         Ok(rx)
@@ -476,19 +522,21 @@ impl Gate {
                 return;
             }
         };
-        let _one = self.serial.lock().await;
+        // each row's fate first (the sessions' answers, the sockets bound again); the rows and the map change together
+        // after, as one turn of the registrations' owner
+        let mut fates: Vec<(String, Option<Kept>)> = Vec::new();
         for (hash, row) in rows {
             let kept = match self.kept_of(&row) {
                 Ok(k) => k,
                 Err(why) => {
                     tracing::warn!("dropped a registration that does not read: {why}");
-                    delete(db, &hash).await;
+                    fates.push((hash, None));
                     continue;
                 }
             };
-            if let Some(why) = gone(&kept, sessions) {
+            if let Some(why) = gone(&kept, sessions).await {
                 tracing::info!(agent = kept.reg.agent, "dropped a registration: {why}");
-                delete(db, &hash).await;
+                fates.push((hash, None));
                 continue;
             }
             if let Some(old) = moved_from
@@ -498,17 +546,35 @@ impl Gate {
                     agent = kept.reg.agent,
                     "dropped a registration: its token was issued for port {old}, which another process holds now"
                 );
-                delete(db, &hash).await;
+                fates.push((hash, None));
                 continue;
             }
             if let ListenerId::Session(sid) = &kept.reg.listener
-                && let Err(e) = self.session_socket(sessions, sid)
+                && let Err(e) = self.session_socket(sessions, sid).await
             {
                 tracing::warn!(sid, "dropped a registration: {}", e.message);
-                delete(db, &hash).await;
+                fates.push((hash, None));
                 continue;
             }
-            write(&self.regs.0).insert(hash, kept);
+            fates.push((hash, Some(kept)));
+        }
+        let (regs, store) = (self.regs.clone(), db.clone());
+        let applied = self
+            .turns
+            .run(async move {
+                for (hash, kept) in fates {
+                    match kept {
+                        Some(kept) => {
+                            write(&regs.0).insert(hash, kept);
+                        }
+                        None => delete(&store, &hash).await,
+                    }
+                }
+            })
+            .await;
+        if let Err(e) = applied {
+            tracing::warn!("the restored registrations were not applied: {e}");
+            return;
         }
         let missing = self.missing_keys();
         if !missing.is_empty() {
@@ -544,20 +610,34 @@ impl Gate {
     /// Prune the registrations whose owner is gone or whose session closed (each tick).
     pub async fn prune(&self, sessions: &Sessions) {
         let Ok(db) = self.db() else { return };
-        let gone: Vec<(String, String)> = read(&self.regs.0)
+        let asked: Vec<Asked> = read(&self.regs.0)
             .iter()
-            .filter_map(|(h, k)| gone(k, sessions).map(|why| (h.clone(), why)))
+            .map(|(h, k)| (h.clone(), k.owner, closed(k, sessions)))
             .collect();
+        let mut gone: Vec<(String, String)> = Vec::new();
+        for (hash, owner, closed) in asked {
+            if let Some(why) = owner_gone(owner).await.or(closed) {
+                gone.push((hash, why));
+            }
+        }
         if gone.is_empty() {
             return;
         }
-        let _one = self.serial.lock().await;
-        for (hash, why) in gone {
-            let removed = write(&self.regs.0).remove(&hash);
-            delete(db, &hash).await;
-            if let Some(k) = removed {
-                tracing::info!(agent = k.reg.agent, "pruned a registration: {why}");
-            }
+        let (regs, store) = (self.regs.clone(), db.clone());
+        let pruned = self
+            .turns
+            .run(async move {
+                for (hash, why) in gone {
+                    let removed = write(&regs.0).remove(&hash);
+                    delete(&store, &hash).await;
+                    if let Some(k) = removed {
+                        tracing::info!(agent = k.reg.agent, "pruned a registration: {why}");
+                    }
+                }
+            })
+            .await;
+        if let Err(e) = pruned {
+            tracing::warn!("the prune was not applied: {e}");
         }
     }
 
@@ -601,17 +681,19 @@ impl Gate {
             (None, Some(j)) => self.job_budget(j).await,
             (None, None) => None,
         };
-        let owner = owner_of(owner, peer_pid)?;
+        let owner = saman::blocking::FS
+            .run("gateway-owner", move |b| owner_of(b, owner, peer_pid))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))??;
         let token = token().map_err(|e| internal(format!("no token: {e}")))?;
         crate::recording::secret(&token);
         let hash = token_hash(token.as_bytes());
         let db = self.db()?;
         let port = self.engine()?.1;
-        let _one = self.serial.lock().await;
         let (listener, url, socket) = match sid {
             Some(sid) => {
                 let sid = sid.as_str().to_owned();
-                let path = self.session_socket(sessions, &sid)?;
+                let path = self.session_socket(sessions, &sid).await?;
                 (ListenerId::Session(sid), None, Some(path))
             }
             None => (
@@ -633,11 +715,21 @@ impl Gate {
             },
             owner,
         };
-        // the row before the answer (and before the token admits anything)
-        insert(db, &hash, &kept, openrouter.as_ref())
+        // the row before the answer (and before the token admits anything); the row and the map change together, as one
+        // turn of the registrations' owner
+        let (regs, store) = (self.regs.clone(), db.clone());
+        self.turns
+            .run(async move {
+                insert(&store, &hash, &kept, openrouter.as_ref())
+                    .await
+                    .map_err(|e| {
+                        internal(format!("cannot record the registration in runtime.db: {e}"))
+                    })?;
+                write(&regs.0).insert(hash, kept);
+                Ok::<(), Error>(())
+            })
             .await
-            .map_err(|e| internal(format!("cannot record the registration in runtime.db: {e}")))?;
-        write(&self.regs.0).insert(hash, kept);
+            .map_err(|e| internal(e.to_string()))??;
         Ok(Registered {
             token,
             url,
@@ -647,17 +739,19 @@ impl Gate {
     }
 
     /// Session SID's `gateway.sock`, served by the engine until the session closes.
-    fn session_socket(&self, sessions: &Sessions, sid: &str) -> Result<PathBuf, Error> {
+    async fn session_socket(&self, sessions: &Sessions, sid: &str) -> Result<PathBuf, Error> {
         let gw = self.engine()?.0.clone();
         let id = ListenerId::Session(sid.to_owned());
-        sessions.gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
-            crate::clock::spawn_untracked(module_path!(), async move {
-                tokio::select! {
-                    () = cancel.cancelled() => {}
-                    () = bifrost::listen::serve_unix(gw, l, id) => {}
-                }
-            });
-        })
+        sessions
+            .gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
+                sessions.serve(module_path!(), async move {
+                    tokio::select! {
+                        () = cancel.cancelled() => {}
+                        () = bifrost::listen::serve_unix(gw, l, id) => {}
+                    }
+                });
+            })
+            .await
     }
 
     /// The registration's chain, judged: at least one step usable now, else every step's reason.
@@ -671,7 +765,7 @@ impl Gate {
         for s in steps {
             let why = match providers.get(&s.provider) {
                 None => "not configured",
-                Some(p) if !p.messages => "the gateway cannot carry it",
+                Some(p) if p.wires == bifrost::Wires::default() => "the gateway cannot carry it",
                 Some(p) if p.needs_key() && keys.get(&s.provider).is_none() => "no key",
                 Some(_) => return Ok(()),
             };
@@ -711,9 +805,14 @@ impl Gate {
     pub async fn unregister(&self, token: &str) -> Result<bool, Error> {
         let db = self.db()?;
         let hash = token_hash(token.as_bytes());
-        let _one = self.serial.lock().await;
-        write(&self.regs.0).remove(&hash);
-        delete(db, &hash).await;
+        let (regs, store) = (self.regs.clone(), db.clone());
+        self.turns
+            .run(async move {
+                write(&regs.0).remove(&hash);
+                delete(&store, &hash).await;
+            })
+            .await
+            .map_err(|e| internal(e.to_string()))?;
         Ok(true)
     }
 
@@ -721,13 +820,17 @@ impl Gate {
     /// process (with its start time), good on the loopback listener only.  The owner's earlier editor tokens go
     /// first, so a reconnecting editor rotates; the row is written before the answer.
     pub async fn editor_token(&self, peer_pid: Option<i32>) -> Result<EditorToken, Error> {
-        let owner = owner_of(None, peer_pid)?.ok_or_else(|| {
-            error(
-                ErrorCode::NotAllowed,
-                "an editor token needs its owner, and the caller's process cannot be read",
-                None,
-            )
-        })?;
+        let owner = saman::blocking::FS
+            .run("gateway-owner", move |b| owner_of(b, None, peer_pid))
+            .await
+            .map_err(|e| internal(format!("the owner's start time: {e}")))??
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::NotAllowed,
+                    "an editor token needs its owner, and the caller's process cannot be read",
+                    None,
+                )
+            })?;
         let token = token().map_err(|e| internal(format!("no token: {e}")))?;
         crate::recording::secret(&token);
         let hash = token_hash(token.as_bytes());
@@ -737,22 +840,28 @@ impl Gate {
             reg: Registration::editor(),
             owner: Some(owner),
         };
-        let _one = self.serial.lock().await;
-        let earlier: Vec<String> = read(&self.regs.0)
-            .iter()
-            .filter(|(_, k)| k.reg.class == Class::Editor && k.owner == Some(owner))
-            .map(|(h, _)| h.clone())
-            .collect();
-        for h in &earlier {
-            write(&self.regs.0).remove(h);
-            delete(db, h).await;
-        }
-        insert(db, &hash, &kept, None).await.map_err(|e| {
-            internal(format!(
-                "cannot record the editor's token in runtime.db: {e}"
-            ))
-        })?;
-        write(&self.regs.0).insert(hash, kept);
+        let (regs, store) = (self.regs.clone(), db.clone());
+        self.turns
+            .run(async move {
+                let earlier: Vec<String> = read(&regs.0)
+                    .iter()
+                    .filter(|(_, k)| k.reg.class == Class::Editor && k.owner == Some(owner))
+                    .map(|(h, _)| h.clone())
+                    .collect();
+                for h in &earlier {
+                    write(&regs.0).remove(h);
+                    delete(&store, h).await;
+                }
+                insert(&store, &hash, &kept, None).await.map_err(|e| {
+                    internal(format!(
+                        "cannot record the editor's token in runtime.db: {e}"
+                    ))
+                })?;
+                write(&regs.0).insert(hash, kept);
+                Ok::<(), Error>(())
+            })
+            .await
+            .map_err(|e| internal(e.to_string()))??;
         Ok(EditorToken {
             token: hulda::Secret::new(token),
             url: format!("http://127.0.0.1:{port}"),
@@ -870,23 +979,28 @@ impl Gate {
     }
 
     async fn set_budget_raw(&self, job: &str, budget: f64) -> Result<bool, Error> {
-        let db = self.db()?;
+        let db = self.db()?.clone();
         let job = job.to_owned();
-        let _one = self.serial.lock().await;
-        for k in write(&self.regs.0).values_mut() {
-            if k.reg.job.as_deref() == Some(job.as_str()) {
-                k.reg.budget = Some(budget);
-            }
-        }
-        db.write(move |c| {
-            Ok(c.execute(
-                "update registration set budget = ?1 where job = ?2",
-                (budget, job),
-            )?)
-        })
-        .await
-        .map_err(|e| internal(format!("cannot record the budget in runtime.db: {e}")))?;
-        Ok(true)
+        let regs = self.regs.clone();
+        self.turns
+            .run(async move {
+                for k in write(&regs.0).values_mut() {
+                    if k.reg.job.as_deref() == Some(job.as_str()) {
+                        k.reg.budget = Some(budget);
+                    }
+                }
+                db.write(move |c| {
+                    Ok(c.execute(
+                        "update registration set budget = ?1 where job = ?2",
+                        (budget, job),
+                    )?)
+                })
+                .await
+                .map_err(|e| internal(format!("cannot record the budget in runtime.db: {e}")))?;
+                Ok::<bool, Error>(true)
+            })
+            .await
+            .map_err(|e| internal(e.to_string()))?
     }
 
     /// TABLE made the provider table (the settings', [`crate::front::Front::apply_settings`]): its warnings, or the
@@ -1068,13 +1182,26 @@ impl Gate {
 }
 
 /// Why kept registration K goes: its owner is gone (a dead pid, or another start time), or its session closed.
-fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
-    if let Some((pid, start)) = k.owner {
-        let now = i32::try_from(pid).ok().and_then(sessions::owner_start);
-        if now != Some(start) {
-            return Some(format!("its owner (pid {pid}) is gone"));
-        }
-    }
+async fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
+    owner_gone(k.owner).await.or_else(|| closed(k, sessions))
+}
+
+/// Why the owner (its pid and start time) is gone, read from /proc on the FS class.
+async fn owner_gone(owner: Option<(u32, u64)>) -> Option<String> {
+    let (pid, start) = owner?;
+    let now = crate::clock::blocking(move |b| {
+        i32::try_from(pid)
+            .ok()
+            .and_then(|p| sessions::owner_start(b, p))
+    })
+    .await
+    .ok()
+    .flatten();
+    (now != Some(start)).then(|| format!("its owner (pid {pid}) is gone"))
+}
+
+/// Why K's session is closed, if it is one.
+fn closed(k: &Kept, sessions: &Sessions) -> Option<String> {
     match &k.reg.listener {
         ListenerId::Session(sid) if !sessions.is_live(sid) => {
             Some(format!("its session {sid} is closed"))
@@ -1084,20 +1211,24 @@ fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
 }
 
 /// The owner: the params' pid (which must run), else the caller's; with its start time.  None when neither reads.
-fn owner_of(owner: Option<u64>, peer_pid: Option<i32>) -> Result<Option<(u32, u64)>, Error> {
+fn owner_of(
+    b: &saman::Blocking,
+    owner: Option<u64>,
+    peer_pid: Option<i32>,
+) -> Result<Option<(u32, u64)>, Error> {
     match owner {
         Some(o) => {
             let pid = i32::try_from(o)
                 .ok()
                 .filter(|p| *p > 0)
                 .ok_or_else(|| invalid("owner", "not a process id"))?;
-            let start = sessions::owner_start(pid)
+            let start = sessions::owner_start(b, pid)
                 .ok_or_else(|| invalid("owner", format!("process {pid} is not running")))?;
             Ok(Some((pid as u32, start)))
         }
         None => Ok(peer_pid
             .filter(|p| *p > 0)
-            .and_then(|p| sessions::owner_start(p).map(|s| (p as u32, s)))),
+            .and_then(|p| sessions::owner_start(b, p).map(|s| (p as u32, s)))),
     }
 }
 
@@ -1200,7 +1331,10 @@ fn provider(c: &ProviderConfig) -> Result<Provider, String> {
             ProviderAuth::XApiKey => Auth::XApiKey,
             ProviderAuth::None => Auth::None,
         },
-        messages: c.messages,
+        wires: bifrost::Wires {
+            messages: c.messages,
+            responses: c.responses,
+        },
         caps,
         price: c.price.map(|p| Price {
             input_per_m: p.input.get(),
@@ -1323,7 +1457,7 @@ async fn rows(db: &urdr::Handle) -> urdr::Result<Vec<(String, Row)>> {
     .await
 }
 
-pub(crate) use vitni::kv::{kv_del, kv_get, kv_set};
+pub(crate) use vitni::kv::{kv_get, kv_set};
 
 /// The engine's events to FRONT's subscribers, until the gateway is gone.
 pub async fn run_events(mut events: mpsc::UnboundedReceiver<GatewayEvent>, front: Arc<Front>) {
@@ -1393,7 +1527,7 @@ mod tests {
     /// A front with runtime.db and work.db (schema 7, made by the writer's opening rule), its gateway listening.
     async fn hub() -> Hub {
         let h = unopened().await;
-        h.front.gate.listen(None).await.unwrap();
+        h.front.gate.listen(None, &h.front.tree).await.unwrap();
         h.front.gate.set_hardened(Ok(())); // as `serve` does once `harden` succeeded
         h
     }
@@ -1401,10 +1535,18 @@ mod tests {
     /// [`hub`] before its gateway listens.
     async fn unopened() -> Hub {
         let dir = tempfile::tempdir().unwrap();
-        let coord = CoordDb::spawn(dir.path().join("work.db"));
+        let at = dir.path().to_path_buf();
+        let (coord, opened) = crate::clock::blocking(move |b| {
+            (
+                CoordDb::spawn(b, at.join("work.db")),
+                crate::runtime_db::open(b, &at),
+            )
+        })
+        .await
+        .unwrap();
         // the opening rule has run once a request is served: the file is there for the raw seeds below
         coord.read(|_| Ok(())).await.unwrap();
-        let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let (store, db) = opened.unwrap();
         let socket = dir.path().join("hub-x.sock");
         let front = Front::new(
             Cap::generate().unwrap(),
@@ -1412,6 +1554,7 @@ mod tests {
             WorkDb::spawn(dir.path().join("work.db")).unwrap(),
             coord.clone(),
         );
+        front.start_owners();
         let env = runstav::paths::Env::new(&[("TMPDIR", dir.path().to_str().unwrap())], front.uid);
         front.mcp.open_store(env, socket, db.clone());
         front.gate.open_store(db);
@@ -1521,6 +1664,7 @@ mod tests {
             assert!(g.unregister(&r.token).await.unwrap());
             assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
             assert_eq!(g.status().registrations, 0);
+            h.front.end_now().await;
         })
     }
 
@@ -1560,6 +1704,7 @@ mod tests {
                     vec![json!("j2"), Value::Null],
                 ]
             );
+            h.front.end_now().await;
         })
     }
 
@@ -1598,56 +1743,61 @@ mod tests {
                 .map(|k| k.reg.budget)
                 .collect();
             assert_eq!(memory, vec![Some(7.0), Some(7.0)]);
+            h.front.end_now().await;
         })
     }
 
     #[test]
     fn a_reused_owner_pid_prunes() {
-        saman::block_on_current(async move {
-            let h = hub().await;
-            let g = &h.front.gate;
-            table(g).await;
-            let me = std::process::id();
-            g.register(
-                register_params(json!({"chain": [["local", null]], "owner": me})),
-                None,
-                &h.front.mcp,
-            )
-            .await
-            .unwrap();
-            g.prune(&h.front.mcp).await;
-            assert_eq!(g.status().registrations, 1, "its owner lives");
-            // the pid is the same, its start time another: another process
-            for k in write(&g.regs.0).values_mut() {
-                let (pid, start) = k.owner.unwrap();
-                k.owner = Some((pid, start + 1));
-            }
-            g.prune(&h.front.mcp).await;
-            assert_eq!(g.status().registrations, 0);
-            assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
-            // and at start: a row whose owner is another process is dropped, one of a live owner kept
-            let mine = sessions::owner_start(me as i32).unwrap();
-            let db = g.db().unwrap().clone();
-            db.write(move |c| {
-                c.execute_batch(&format!(
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = hub().await;
+                let g = &h.front.gate;
+                table(g).await;
+                let me = std::process::id();
+                g.register(
+                    register_params(json!({"chain": [["local", null]], "owner": me})),
+                    None,
+                    &h.front.mcp,
+                )
+                .await
+                .unwrap();
+                g.prune(&h.front.mcp).await;
+                assert_eq!(g.status().registrations, 1, "its owner lives");
+                // the pid is the same, its start time another: another process
+                for k in write(&g.regs.0).values_mut() {
+                    let (pid, start) = k.owner.unwrap();
+                    k.owner = Some((pid, start + 1));
+                }
+                g.prune(&h.front.mcp).await;
+                assert_eq!(g.status().registrations, 0);
+                assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
+                // and at start: a row whose owner is another process is dropped, one of a live owner kept
+                let mine = sessions::owner_start(b, me as i32).unwrap();
+                let db = g.db().unwrap().clone();
+                db.write(move |c| {
+                    c.execute_batch(&format!(
                 "insert into registration(hash, listener, chain, owner, owner_start, at) values \
                  ('a', 'loopback', '[[\"local\",null]]', {me}, {mine}, 1), \
                  ('b', 'loopback', '[[\"local\",null]]', {me}, {}, 1), \
                  ('c', 'loopback', '[[\"local\",null]]', null, null, 1)",
                 mine + 1
             ))?;
-                Ok(())
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                g.restore(&h.front.mcp).await;
+                assert_eq!(
+                    rows_of(h.dir.path(), "select hash from registration order by hash"),
+                    vec![vec![json!("a")], vec![json!("c")]],
+                    "an owner-less one stays until unregistered"
+                );
+                assert_eq!(g.status().registrations, 2);
+                h.front.end_now().await;
             })
-            .await
-            .unwrap();
-            g.restore(&h.front.mcp).await;
-            assert_eq!(
-                rows_of(h.dir.path(), "select hash from registration order by hash"),
-                vec![vec![json!("a")], vec![json!("c")]],
-                "an owner-less one stays until unregistered"
-            );
-            assert_eq!(g.status().registrations, 2);
         })
+        .unwrap();
     }
 
     /// Pattern D (the squatter holds the port before the hub listens: nothing races).  The kept port is taken at start:
@@ -1655,6 +1805,7 @@ mod tests {
     /// dropped, so a process squatting it collects only dead tokens; their holders ask again.
     #[test]
     fn a_moved_port_drops_the_tokens_issued_for_the_old_one() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let h = unopened().await;
             let g = &h.front.gate;
@@ -1663,7 +1814,7 @@ mod tests {
             let db = g.db().unwrap().clone();
             kv_set(&db, KV_PORT, &old.to_string()).await;
             let me = me();
-            let mine = sessions::owner_start(me).unwrap();
+            let mine = sessions::owner_start(b, me).unwrap();
             db.write(move |c| {
             c.execute_batch(&format!(
                 "insert into registration(hash, class, listener, chain, owner, owner_start, at) values \
@@ -1674,7 +1825,7 @@ mod tests {
         })
         .await
         .unwrap();
-            g.listen(None).await.unwrap();
+            g.listen(None, &h.front.tree).await.unwrap();
             let now = g.status().port.unwrap();
             assert_ne!(now, u64::from(old));
             assert_eq!(kv_get(&db, KV_PORT).await, Some(now.to_string()));
@@ -1686,7 +1837,9 @@ mod tests {
             );
             assert_eq!(g.status().registrations, 0);
             drop(squatter);
+            h.front.end_now().await;
         })
+    }).unwrap();
     }
 
     #[test]
@@ -1724,6 +1877,7 @@ mod tests {
             )
             .await
             .unwrap();
+            h.front.end_now().await;
         })
     }
 
@@ -1767,6 +1921,7 @@ mod tests {
                 "no key in runtime.db"
             );
             assert!(!r.token.is_empty());
+            h.front.end_now().await;
         })
     }
 
@@ -1874,67 +2029,73 @@ mod tests {
                 rows_of(h.dir.path(), "select class from registration"),
                 vec![vec![json!("agent")]]
             );
+            h.front.end_now().await;
         })
     }
 
     #[test]
     fn a_second_editor_token_replaces_the_first() {
-        saman::block_on_current(async move {
-            let h = hub().await;
-            let g = &h.front.gate;
-            let first = g.editor_token(Some(me())).await.unwrap();
-            // another process's editor token is its own
-            let mut other = crate::proc::Command::new("sleep")
-                .arg("60")
-                .spawn(
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Inherit,
-                )
-                .unwrap();
-            let theirs = g.editor_token(Some(other.id() as i32)).await.unwrap();
-            let second = g.editor_token(Some(me())).await.unwrap();
-            assert_ne!(first.token.expose(), second.token.expose());
-            assert!(
-                g.regs
-                    .find(&token_hash(first.token.expose().as_bytes()))
-                    .is_none()
-            );
-            assert!(
-                g.regs
-                    .find(&token_hash(second.token.expose().as_bytes()))
-                    .is_some()
-            );
-            assert!(
-                g.regs
-                    .find(&token_hash(theirs.token.expose().as_bytes()))
-                    .is_some()
-            );
-            let mut hashes = rows_of(
-                h.dir.path(),
-                "select hash from registration where class = 'editor'",
-            );
-            hashes.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-            let mut want = vec![
-                vec![json!(token_hash(second.token.expose().as_bytes()))],
-                vec![json!(token_hash(theirs.token.expose().as_bytes()))],
-            ];
-            want.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-            assert_eq!(hashes, want, "one row per owner");
-            // pruned with its owner
-            other.kill().unwrap();
-            other.wait().unwrap();
-            g.prune(&h.front.mcp).await;
-            assert!(
-                g.regs
-                    .find(&token_hash(theirs.token.expose().as_bytes()))
-                    .is_none()
-            );
-            assert_eq!(g.status().registrations, 1);
-            // a caller whose process cannot be read gets none
-            let e = g.editor_token(None).await.unwrap_err();
-            assert_eq!(e.code, ErrorCode::NotAllowed);
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let h = hub().await;
+                let g = &h.front.gate;
+                let first = g.editor_token(Some(me())).await.unwrap();
+                // another process's editor token is its own
+                let mut other = crate::proc::Command::new("sleep")
+                    .arg("60")
+                    .spawn(
+                        b2,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                        crate::proc::Io::Inherit,
+                    )
+                    .unwrap();
+                let theirs = g.editor_token(Some(other.id() as i32)).await.unwrap();
+                let second = g.editor_token(Some(me())).await.unwrap();
+                assert_ne!(first.token.expose(), second.token.expose());
+                assert!(
+                    g.regs
+                        .find(&token_hash(first.token.expose().as_bytes()))
+                        .is_none()
+                );
+                assert!(
+                    g.regs
+                        .find(&token_hash(second.token.expose().as_bytes()))
+                        .is_some()
+                );
+                assert!(
+                    g.regs
+                        .find(&token_hash(theirs.token.expose().as_bytes()))
+                        .is_some()
+                );
+                let mut hashes = rows_of(
+                    h.dir.path(),
+                    "select hash from registration where class = 'editor'",
+                );
+                hashes.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                let mut want = vec![
+                    vec![json!(token_hash(second.token.expose().as_bytes()))],
+                    vec![json!(token_hash(theirs.token.expose().as_bytes()))],
+                ];
+                want.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
+                assert_eq!(hashes, want, "one row per owner");
+                // pruned with its owner
+                other.kill().unwrap();
+                other.wait().unwrap();
+                g.prune(&h.front.mcp).await;
+                assert!(
+                    g.regs
+                        .find(&token_hash(theirs.token.expose().as_bytes()))
+                        .is_none()
+                );
+                assert_eq!(g.status().registrations, 1);
+                // a caller whose process cannot be read gets none
+                let e = g.editor_token(None).await.unwrap_err();
+                assert_eq!(e.code, ErrorCode::NotAllowed);
+                h.front.end_now().await;
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -1991,6 +2152,7 @@ mod tests {
             g.restore(&h.front.mcp).await;
             assert!(g.regs.find(&hash).is_none());
             assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
+            h.front.end_now().await;
         })
     }
 
@@ -2015,6 +2177,7 @@ mod tests {
             assert_eq!(g.embedders(&chain).unwrap().len(), 1);
             assert_eq!(read(&g.regs.0).len(), 1, "the one token forwards");
             assert_eq!(g.status().registrations, 0);
+            h.front.end_now().await;
         })
     }
 
@@ -2059,6 +2222,7 @@ mod tests {
                 .is_ok()
             );
             assert!(Gate::new(g.coord.clone()).protects_keys().is_err());
+            h.front.end_now().await;
         })
     }
 
@@ -2082,6 +2246,7 @@ mod tests {
             // the answer passes the registry's check of gateway/keys-held's result
             let m = registry::find("gateway/keys-held").unwrap();
             assert_eq!((m.check_result)(&json!(held)).unwrap(), json!(held));
+            h.front.end_now().await;
         })
     }
 
@@ -2119,6 +2284,7 @@ mod tests {
             assert_ne!(changed, g.vectors_stamp(), "a revoked token");
             let text = format!("{none:?}{late:?}{changed:?}");
             assert!(!text.contains("canary"), "never the token: {text}");
+            h.front.end_now().await;
         })
     }
 
@@ -2148,6 +2314,7 @@ mod tests {
             // the method's params and answer go through the registry
             let m = registry::find("gateway/revoke-key").expect("registered");
             assert!((m.check_result)(&json!(true)).is_ok());
+            h.front.end_now().await;
         })
     }
 
@@ -2175,6 +2342,7 @@ mod tests {
             );
             assert_eq!(g.status().providers, 3);
             assert_eq!(g.status().warnings.len(), 1);
+            h.front.end_now().await;
         })
     }
 
@@ -2254,6 +2422,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(e.code, ErrorCode::NotAllowed);
+            h.front.end_now().await;
         })
     }
 }

@@ -1,7 +1,10 @@
 //! The job's one writer's rule: [`transition`], pure. The store ([`super::store`]) applies its result in one
 //! transaction; nothing else changes a job's phase.
 
-use super::phase::{Class, End, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why};
+use super::phase::{
+    CacheStats, Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop,
+    Why,
+};
 use forseti::Verdict;
 
 /// What a transition needs besides the job and the event.
@@ -21,6 +24,20 @@ pub const RESTART_GRACE_S: u64 = 600;
 pub const WAIT_LIMIT_S: u64 = 3600;
 /// How long a stopped attempt's end is awaited before its job ends cancelled anyway.
 pub const STOP_WAIT_S: u64 = 30;
+
+/// An attempt that ended `oom`: what it had, and what the next one may have (the inputs of [`forseti::rerun::next`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OomRun {
+    /// The cap and `{jobs}` the attempt ran with.
+    pub grant: forseti::OomGrant,
+    /// What the estimate wants now, after the attempt's censored row (MiB).
+    pub want_mib: u64,
+    /// The most memory a job may be given (MiB).
+    pub ceiling_mib: u64,
+    pub mode: forseti::RerunMode,
+    /// `oom-rerun-max`.
+    pub max: u32,
+}
 
 /// What happens to a job.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,10 +62,20 @@ pub enum Event {
     },
     /// Its runner admitted (or started) the offered attempt.
     Accepted,
+    /// The start of its [`Phase::Starting`] attempt is out: launched here, or offered to its runner.
+    Started,
     /// Its attempt went back to the queue, for REQUEUE.
     Requeued(Requeue),
-    /// Its current attempt's verdict.
-    Verdict(Verdict),
+    /// Its current attempt's verdict, and for one that is not a pass what it failed with (a missing one is filled from
+    /// the verdict, so a ran job's end always has it).
+    Verdict {
+        verdict: Verdict,
+        failure: Option<Failure>,
+        /// What its compiler cache did for it, as its runner read it; kept in the end.
+        cache: Option<CacheStats>,
+    },
+    /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
+    Oom(OomRun),
     /// Its runner can't be heard: GRACE_UNTIL when its attempt keeps running there, none when it ends with the link.
     LinkLost { grace_until: Option<u64> },
     /// Its runner listed the detached attempt again.
@@ -69,6 +96,23 @@ pub enum Event {
     /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
     /// verdict that ends the job. Its phase doesn't change.
     Exited(Option<i32>),
+    /// Placement chose MACHINE for it, and the artifacts it uses named in WAITS are made present there first: it is held
+    /// there ([`Held::Inputs`]); held already, WAITS is what is left.
+    HoldInputs { machine: String, waits: Vec<String> },
+    /// The artifacts it was held for are present on its machine, or a way to one went and the machines are costed
+    /// again: it is placed again.
+    InputsReady,
+}
+
+impl Event {
+    /// A verdict with no failure of its own: a pass, or an end whose reason the store fills from the verdict.
+    pub fn verdict(verdict: Verdict) -> Event {
+        Event::Verdict {
+            verdict,
+            failure: None,
+            cache: None,
+        }
+    }
 }
 
 /// What the caller carries out once the transition is stored.
@@ -109,25 +153,69 @@ fn refused(why: impl Into<String>) -> villa::Error {
     villa::Error::invalid(why.into())
 }
 
+/// What a job that ran and did not pass ended with: the failure the attempt told, else one made from the verdict, so a
+/// ran job's end always has it. Other ends (a stop, a lost runner, a wait) have none: their [`How`] says it.
+fn failure_of_end(
+    job: &Job,
+    verdict: &Verdict,
+    how: &How,
+    given: Option<Failure>,
+) -> Option<Failure> {
+    if given.is_some() || !matches!(how, How::Ran(_)) || passed(verdict) {
+        return given;
+    }
+    Some(match verdict {
+        Verdict::Timeout => Failure::TimedOut {
+            limit_s: job.spec.timeout_s,
+        },
+        Verdict::Infra(text) => {
+            let class = text
+                .split([' ', ':', '('])
+                .next()
+                .filter(|c| !c.is_empty())
+                .unwrap_or("infra");
+            Failure::Infra {
+                class: class.into(),
+                detail: text.clone(),
+            }
+        }
+        _ => Failure::Step {
+            step: 1,
+            steps: 1,
+            exit: None,
+            signal: None,
+            tail: vec![],
+        },
+    })
+}
+
 /// JOB's next phase after EV at CTX, and what to carry out; an error for an event its phase can't take (the job is then
 /// unchanged).
 pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec<Effect>)> {
     let now = ctx.now;
     let attempt = job.attempt;
-    let end = |verdict: Verdict, how: How| -> (Phase, Vec<Effect>) {
+    let end_with = |verdict: Verdict,
+                    how: How,
+                    given: Option<Failure>,
+                    cache: Option<CacheStats>|
+     -> (Phase, Vec<Effect>) {
         let mut fx = vec![Effect::Ended(verdict.clone())];
         if attempt > 0 {
             fx.push(Effect::Forget { attempt });
         }
+        let failure = failure_of_end(job, &verdict, &how, given);
         (
             Phase::Ended(End {
                 verdict,
                 at: now,
                 how,
+                failure,
+                cache,
             }),
             fx,
         )
     };
+    let end = |verdict: Verdict, how: How| end_with(verdict, how, None, None);
     let requeue = |r: Requeue| -> (Phase, Vec<Effect>) {
         (
             ready(job, Why::New(Some(r)), ctx),
@@ -164,6 +252,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Phase::Running {
                 site: Site::Runner(runner),
                 attempt,
+            }
+            | Phase::Starting {
+                site: Site::Runner(runner),
+                attempt,
+                ..
             },
             Event::Stop(stop),
         ) => Ok((
@@ -182,6 +275,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Phase::Running {
                 site: Site::Local,
                 attempt,
+            }
+            | Phase::Starting {
+                site: Site::Local,
+                attempt,
+                ..
             },
             Event::Stop(stop),
         ) => Ok((
@@ -225,6 +323,20 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             vec![],
         )),
         (Phase::Held(Held::StatePath { .. }), Event::HolderGone) => {
+            Ok((ready(job, Why::New(None), ctx), vec![]))
+        }
+        // placement chose a machine and its inputs are made present there first (artifact placement spec §5.3)
+        (
+            Phase::Ready { .. } | Phase::Held(Held::Inputs { .. }),
+            Event::HoldInputs { machine, waits },
+        ) => Ok((
+            Phase::Held(Held::Inputs {
+                machine: machine.clone(),
+                waits: waits.clone(),
+            }),
+            vec![],
+        )),
+        (Phase::Held(Held::Inputs { .. }), Event::InputsReady) => {
             Ok((ready(job, Why::New(None), ctx), vec![]))
         }
 
@@ -291,21 +403,44 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                     job.id
                 )));
             }
+            // stored before the launch or the offer leaves: a restart finds it starting, never running unasked
             Ok((
-                match site {
-                    Site::Local => Phase::Running {
-                        site: Site::Local,
-                        attempt: *n,
-                    },
-                    Site::Runner(r) => Phase::Offered {
-                        runner: r.clone(),
-                        attempt: *n,
-                    },
+                Phase::Starting {
+                    site: site.clone(),
+                    attempt: *n,
+                    since: now,
+                    unit: format!("{}.{n}", job.id),
                 },
                 vec![],
             ))
         }
-        (Phase::Offered { runner, attempt }, Event::Accepted) => Ok((
+        // the launch or the offer is out
+        (Phase::Starting { site, attempt, .. }, Event::Started) => Ok((
+            match site {
+                Site::Local => Phase::Running {
+                    site: Site::Local,
+                    attempt: *attempt,
+                },
+                Site::Runner(r) => Phase::Offered {
+                    runner: r.clone(),
+                    attempt: *attempt,
+                },
+            },
+            vec![],
+        )),
+        (
+            Phase::Offered { .. } | Phase::Running { .. } | Phase::Stopping { .. },
+            Event::Started,
+        ) => same(),
+        (
+            Phase::Offered { runner, attempt }
+            | Phase::Starting {
+                site: Site::Runner(runner),
+                attempt,
+                ..
+            },
+            Event::Accepted,
+        ) => Ok((
             Phase::Running {
                 site: Site::Runner(runner.clone()),
                 attempt: *attempt,
@@ -331,16 +466,72 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 site: Site::Runner(_),
                 ..
             }
+            | Phase::Starting {
+                site: Site::Runner(_),
+                ..
+            }
             | Phase::Detached { .. },
             Event::Requeued(r),
         ) => Ok(requeue(*r)),
-        (Phase::Running { site, .. }, Event::Verdict(v)) => {
-            Ok(end(v.clone(), How::Ran(site.clone())))
+        // an `oom` goes back larger when the rule gives a strictly larger attempt; else it ends for the rule's reason. A
+        // server or a canary is never queued again, so its `oom` is its end.
+        (Phase::Stopping { stop, .. }, Event::Oom(_)) => {
+            Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
-        (Phase::Offered { runner, .. } | Phase::Detached { runner, .. }, Event::Verdict(v)) => {
-            Ok(end(v.clone(), How::Ran(Site::Runner(runner.clone()))))
+        (
+            Phase::Running { .. }
+            | Phase::Starting { .. }
+            | Phase::Offered { .. }
+            | Phase::Detached { .. },
+            Event::Oom(run),
+        ) => {
+            let site = match &job.phase {
+                Phase::Running { site, .. } | Phase::Starting { site, .. } => site.clone(),
+                Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => {
+                    Site::Runner(runner.clone())
+                }
+                _ => Site::Local,
+            };
+            if matches!(job.kind, Kind::Server | Kind::Canary) {
+                return Ok(end(Verdict::Oom, How::Ran(site)));
+            }
+            let mut prior = job.oom_grants.clone();
+            prior.push(run.grant);
+            Ok(
+                match forseti::rerun::next(run.mode, run.max, &prior, run.want_mib, run.ceiling_mib)
+                {
+                    forseti::Rerun::Again { .. } => requeue(Requeue::Oom),
+                    forseti::Rerun::End(why) => end(Verdict::Oom, How::Oom(why)),
+                },
+            )
         }
-        (Phase::Stopping { stop, .. }, Event::Verdict(_)) => {
+        (
+            Phase::Running { site, .. } | Phase::Starting { site, .. },
+            Event::Verdict {
+                verdict,
+                failure,
+                cache,
+            },
+        ) => Ok(end_with(
+            verdict.clone(),
+            How::Ran(site.clone()),
+            failure.clone(),
+            *cache,
+        )),
+        (
+            Phase::Offered { runner, .. } | Phase::Detached { runner, .. },
+            Event::Verdict {
+                verdict,
+                failure,
+                cache,
+            },
+        ) => Ok(end_with(
+            verdict.clone(),
+            How::Ran(Site::Runner(runner.clone())),
+            failure.clone(),
+            *cache,
+        )),
+        (Phase::Stopping { stop, .. }, Event::Verdict { .. }) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))
         }
         (
@@ -348,6 +539,11 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             | Phase::Running {
                 site: Site::Runner(runner),
                 attempt,
+            }
+            | Phase::Starting {
+                site: Site::Runner(runner),
+                attempt,
+                ..
             },
             Event::LinkLost { grace_until },
         ) => Ok(match grace_until {
@@ -356,6 +552,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                     runner: runner.clone(),
                     attempt: *attempt,
                     grace_until: *g,
+                    since: now,
                 },
                 vec![],
             ),
@@ -426,6 +623,21 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
 
+        // a start here is out once its process is: the process that runs it is the store's, in this one transition
+        (
+            Phase::Starting {
+                site: Site::Local,
+                attempt,
+                ..
+            },
+            Event::Launched(_),
+        ) => Ok((
+            Phase::Running {
+                site: Site::Local,
+                attempt: *attempt,
+            },
+            vec![],
+        )),
         // a process is the job's only while an attempt runs here: the store keeps it beside the phase
         (p, Event::Launched(_) | Event::Exited(_)) if p.here() => same(),
 
@@ -434,11 +646,17 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Verdict::Infra("hub restarted".into()),
             How::HubRestarted,
         )),
+        // a start on a runner that may have left is the runner's to tell: its `hello` lists it (reattached) or not (lost)
         (
             Phase::Offered { runner, attempt }
             | Phase::Running {
                 site: Site::Runner(runner),
                 attempt,
+            }
+            | Phase::Starting {
+                site: Site::Runner(runner),
+                attempt,
+                ..
             },
             Event::HubRestarted { .. },
         ) => Ok((
@@ -446,6 +664,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 runner: runner.clone(),
                 attempt: *attempt,
                 grace_until: now + RESTART_GRACE_S,
+                since: now,
             },
             vec![],
         )),
@@ -470,6 +689,39 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
             Event::HubRestarted { alive: false },
         ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
+        // a user's server never queues: one that never started is gone with the hub that was to start it
+        (
+            Phase::Starting {
+                site: Site::Local, ..
+            },
+            Event::HubRestarted { alive: false },
+        ) if job.kind == Kind::Server => Ok(end(
+            Verdict::Infra(format!(
+                "hub restarted: the server {} never started",
+                job.id
+            )),
+            How::HubRestarted,
+        )),
+        // a launch here that may have left: its unit lives (adopted: it runs), or no process of it lives and it goes back
+        // to the queue (it never ran), so one process runs at most
+        (
+            Phase::Starting {
+                site: Site::Local,
+                attempt,
+                ..
+            },
+            Event::HubRestarted { alive },
+        ) => Ok(if *alive {
+            (
+                Phase::Running {
+                    site: Site::Local,
+                    attempt: *attempt,
+                },
+                vec![],
+            )
+        } else {
+            requeue(Requeue::NotStarted)
+        }),
         (_, Event::HubRestarted { .. }) => same(),
 
         (p, ev) => Err(refused(format!(

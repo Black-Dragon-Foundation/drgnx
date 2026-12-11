@@ -154,6 +154,23 @@ pub fn next_backoff(now: Duration, max: Duration) -> Duration {
     now.saturating_mul(2).min(max)
 }
 
+/// Tools the bridge answers itself, never through the hub: they work while the hub is away, stalled or restarting (the
+/// outside bridge's `hub_status` and `hub_stacks` ask the hub's control socket, which does not depend on its runtime).
+///
+/// The bridge adds [`Local::tools`] to every `tools/list` answer it passes on, and answers a `tools/call` of one of
+/// their names with [`Local::call`], whether the hub is there or not. A call runs as a task of its own: it never holds
+/// the bridge's other traffic.
+pub trait Local: Send + Sync {
+    /// The tool entries (`name`, `description`, `inputSchema`, …) of the tools it answers.
+    fn tools(&self) -> Vec<Value>;
+
+    /// The tool result (`{"content": [...], "isError": bool}`) of calling NAME with ARGS; none when NAME is not its tool.
+    fn call(&self, name: &str, args: &Value) -> Option<BoxFuture<'static, Value>>;
+}
+
+/// A local call's answer: the request's id, whether it was of the stateless era, and the tool result.
+type Done = (Id, bool, Value);
+
 /// Bridge STDIN and STDOUT (an agent's) to the hub CONN reaches, until stdin closes, stdout fails, a dial is refused
 /// for good or no connection was made for `opts.give_up`. The first dial is at once.
 pub async fn run<C, I, O>(conn: C, stdin: I, stdout: O, opts: BridgeOpts) -> BridgeEnd
@@ -162,6 +179,23 @@ where
     I: AsyncRead + Unpin + Send + 'static,
     O: AsyncWrite + Unpin,
 {
+    run_with(conn, stdin, stdout, opts, None).await
+}
+
+/// [`run`], with the tools LOCAL answers itself (see [`Local`]).
+pub async fn run_with<C, I, O>(
+    conn: C,
+    stdin: I,
+    stdout: O,
+    opts: BridgeOpts,
+    local: Option<Arc<dyn Local>>,
+) -> BridgeEnd
+where
+    C: Connector,
+    I: AsyncRead + Unpin + Send + 'static,
+    O: AsyncWrite + Unpin,
+{
+    let (done_tx, done_rx) = mpsc::channel(QUEUE);
     let (tx, mut rx) = mpsc::channel(QUEUE);
     let agent = saman::spawn(
         "mimir-agent-reader",
@@ -186,6 +220,10 @@ where
         ours: Vec::new(),
         next_ours: 1,
         queue: VecDeque::new(),
+        local,
+        calls: Vec::new(),
+        done_tx,
+        done_rx,
     };
     let end = loop {
         if let Err(end) = b.step(&mut rx).await {
@@ -515,6 +553,7 @@ enum Ev<T> {
     Agent(Option<FromAgent>),
     Hub(Option<String>),
     Dialed(Result<T, Dial>),
+    Local(Option<Done>),
     Tick,
 }
 
@@ -541,6 +580,12 @@ struct Bridge<C: Connector, O> {
     ours: Vec<(Id, Ours)>,
     next_ours: u64,
     queue: VecDeque<Queued>,
+    /// The tools the bridge answers itself.
+    local: Option<Arc<dyn Local>>,
+    /// The local calls running (a dropped task is cancelled, so they are held until they end).
+    calls: Vec<Task<()>>,
+    done_tx: mpsc::Sender<Done>,
+    done_rx: mpsc::Receiver<Done>,
 }
 
 async fn recv_live<W>(live: &mut Option<Live<W>>) -> Option<String> {
@@ -575,9 +620,15 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
             l = recv_live(&mut self.live) => Ev::Hub(l),
             d = dialed(&mut self.dialing) => Ev::Dialed(d),
             m = rx.recv() => Ev::Agent(m),
+            l = self.done_rx.recv() => Ev::Local(l),
             () = sleep_until(wake) => Ev::Tick,
         };
         match ev {
+            Ev::Local(Some((id, modern, result))) => {
+                self.calls.retain(|t| !t.is_finished());
+                self.say(&glue::result(&id, finish(result, modern))).await
+            }
+            Ev::Local(None) => Ok(()),
             Ev::Agent(None) => Err(BridgeEnd::StdinClosed),
             Ev::Agent(Some(FromAgent::Line(line))) => self.agent_line(line).await,
             Ev::Agent(Some(FromAgent::TooLong(id))) => self.too_long(id).await,
@@ -741,7 +792,59 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
         self.init.is_none() && meta_version(params)
     }
 
+    /// `tools/list`'s RESULT with the local tools added (each once, by name).
+    fn with_local(&self, mut result: Value) -> Value {
+        if let Some(local) = &self.local
+            && let Some(Value::Array(tools)) = result.get_mut("tools")
+        {
+            for t in local.tools() {
+                if !tools.iter().any(|x| x.get("name") == t.get("name")) {
+                    tools.push(t);
+                }
+            }
+        }
+        result
+    }
+
+    /// Whether LINE is a `tools/call` of a local tool: then it is answered by a task of its own, hub or no hub.
+    fn local_call(&mut self, line: &str) -> bool {
+        let Some(local) = self.local.clone() else {
+            return false;
+        };
+        let Msg::Request { id, method, params } = classify(line) else {
+            return false;
+        };
+        if method != "tools/call" {
+            return false;
+        }
+        let name = params
+            .as_ref()
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let args = params
+            .as_ref()
+            .and_then(|p| p.get("arguments"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let Some(fut) = local.call(name, &args) else {
+            return false;
+        };
+        let modern = self.modern(params.as_ref());
+        let tx = self.done_tx.clone();
+        self.calls.retain(|t| !t.is_finished());
+        self.calls
+            .push(saman::spawn("mimir-local-call", async move {
+                let result = fut.await;
+                saman::delivered(tx.send((id, modern, result)).await, "a local tool's answer");
+            }));
+        true
+    }
+
     async fn agent_line(&mut self, line: String) -> Result<(), BridgeEnd> {
+        if self.local_call(&line) {
+            return Ok(());
+        }
         if self.live.is_some() {
             return self.forward(line).await;
         }
@@ -847,7 +950,12 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                     match sent {
                         Sent::Initialize(params) => self.init = Some(params),
                         Sent::Discover => self.discover = Some(result),
-                        Sent::List => self.tools = Some(result),
+                        Sent::List => {
+                            // the agent's list holds the local tools too
+                            let list = self.with_local(result);
+                            self.tools = Some(list.clone());
+                            return self.say(&glue::result(&id, list)).await;
+                        }
                         Sent::Call { .. } | Sent::Other => {}
                     }
                 }
@@ -862,6 +970,7 @@ impl<C: Connector, O: AsyncWrite + Unpin> Bridge<C, O> {
                 tracing::warn!("the drgnx hub refused the replayed initialize");
             }
             (Ours::List, Some(list)) => {
+                let list = self.with_local(list);
                 let changed = self
                     .tools
                     .as_ref()
@@ -1385,6 +1494,86 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": 3, "result": {}})
             );
             assert_eq!(t0.elapsed(), Duration::ZERO, "answered at once");
+        });
+    }
+
+    /// The bridge's own tool: `hub_status`, answering `live` whatever the hub does.
+    struct Hubs;
+
+    impl Local for Hubs {
+        fn tools(&self) -> Vec<Value> {
+            vec![
+                json!({"name": "hub_status", "description": "d", "inputSchema": {"type": "object"}}),
+            ]
+        }
+
+        fn call(&self, name: &str, _: &Value) -> Option<BoxFuture<'static, Value>> {
+            (name == "hub_status").then(|| {
+                Box::pin(async {
+                    json!({"content": [{"type": "text", "text": "live"}], "isError": false})
+                }) as BoxFuture<'static, Value>
+            })
+        }
+    }
+
+    // a local tool is in the list the agent gets, is never sent to the hub, and answers while the bridge dials and redials
+    #[test]
+    fn hub_tools_answer_while_the_bridge_redials() {
+        in_clock(async |clock| {
+            let fake = Fake::new();
+            let (agent_end, bridge_end) = duplex(1 << 20);
+            let (stdin, stdout) = split(bridge_end);
+            let bridge = saman::spawn(
+                "bridge",
+                run_with(
+                    fake.clone(),
+                    stdin,
+                    stdout,
+                    BridgeOpts::default(),
+                    Some(Arc::new(Hubs)),
+                ),
+            );
+            let (r, w) = split(agent_end);
+            let mut a = Agent {
+                clock: clock.clone(),
+                w,
+                r: BufReader::new(r),
+                bridge,
+            };
+            a.handshake().await;
+            a.send(req(1, "tools/list", json!({}))).await;
+            let listed = a.recv().await;
+            let names: Vec<&str> = listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert!(
+                names.contains(&"hub_status") && names.contains(&"echo"),
+                "{names:?}"
+            );
+            // with the hub up, the call is the bridge's own
+            a.send(call(2, "hub_status")).await;
+            let answer = a.recv().await;
+            assert_eq!(answer["result"]["content"][0]["text"], "live", "{answer}");
+            // the hub gone and the bridge dialing: still answered at once, and the list from the cache holds it
+            fake.set_up(false);
+            fake.drop_all();
+            until(&clock, "the bridge tried again", || fake.dials().len() >= 2).await;
+            let t0 = stund::Instant::now();
+            a.send(call(3, "hub_status")).await;
+            let answer = a.recv().await;
+            assert_eq!(answer["id"], 3, "{answer}");
+            assert_eq!(answer["result"]["content"][0]["text"], "live", "{answer}");
+            assert_eq!(t0.elapsed(), Duration::ZERO, "answered at once");
+            a.send(req(4, "tools/list", json!({}))).await;
+            let cached = a.recv().await;
+            assert!(
+                cached["result"]["tools"].to_string().contains("hub_status"),
+                "{cached}"
+            );
+            assert_eq!(fake.echoes(), 0);
         });
     }
 

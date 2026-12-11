@@ -25,24 +25,25 @@ fn ms(d: Duration) -> f64 {
 #[test]
 #[ignore]
 fn debug_launch_snapshot() {
+    saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
     let project = d.path().join("project");
     for i in 0..5000 {
         let dir = project.join(format!("pkg{}", i / 100));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         let body: String = (0..40)
             .map(|l| format!("def f_{i}_{l}(x):\n    return x * {l} + {i}\n"))
             .collect();
-        eitri::fs::write(dir.join(format!("m{i}.py")), body).unwrap();
+        eitri::fs::write(b, dir.join(format!("m{i}.py")), body).unwrap();
     }
     let state = d.path().join("checkpoints");
     let first = stund::real::instant();
-    take_kept(&state, &project, "bench", "refs/drgnx/debug/r0").unwrap();
+    take_kept(b, &state, &project, "bench", "refs/drgnx/debug/r0").unwrap();
     let cold = first.elapsed();
     let runs: Vec<Duration> = (1..=20)
         .map(|n| {
             let t = stund::real::instant();
-            take_kept(&state, &project, "bench", &format!("refs/drgnx/debug/r{n}")).unwrap();
+            take_kept(b, &state, &project, "bench", &format!("refs/drgnx/debug/r{n}")).unwrap();
             t.elapsed()
         })
         .collect();
@@ -51,6 +52,7 @@ fn debug_launch_snapshot() {
         ms(cold),
         ms(p95(runs))
     ));
+}).unwrap();
 }
 
 fn a_stop(epoch: u64) -> Stop {
@@ -85,10 +87,11 @@ fn a_stop(epoch: u64) -> Stop {
 #[test]
 #[ignore]
 fn debug_capture() {
+    saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
     // sealed as the hub writes it (the capture's budget includes the encryption)
     let key = skyggna::runkey::random_key();
-    let mut file = RunFile::create(&d.path().join("r.drun"), CAP, &key).unwrap();
+    let mut file = RunFile::create(b, &d.path().join("r.drun"), CAP, &key).unwrap();
     let stops: Vec<Stop> = (0..200).map(a_stop).collect();
     let runs: Vec<Duration> = stops
         .iter()
@@ -96,7 +99,7 @@ fn debug_capture() {
         .map(|(i, s)| {
             let t = stund::real::instant();
             let c = capture(s);
-            file.append(Frame::Stop {
+            file.append(b, Frame::Stop {
                 stop: RunStop {
                     index: i as u64,
                     t_ms: i as u64,
@@ -110,7 +113,7 @@ fn debug_capture() {
                 },
                 capture: c,
             });
-            file.flush();
+            file.flush(b);
             t.elapsed()
         })
         .collect();
@@ -119,4 +122,5 @@ fn debug_capture() {
         ms(p95(runs)),
         file.size() / 1024
     ));
+}).unwrap();
 }

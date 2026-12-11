@@ -45,12 +45,25 @@ fn targets(level: &str) -> io::Result<tracing_subscriber::filter::Targets> {
     }
 }
 
-/// Start logging into DIR (made 0700 by the caller).
-pub fn init(dir: &Path) -> io::Result<Guard> {
+/// Start logging into DIR (made 0700 by the caller): the hub's log, `hub-YYYY-MM-DD.jsonl`.
+pub fn init(b: &saman::Blocking, dir: &Path) -> io::Result<Guard> {
+    init_named(b, dir, "hub")
+}
+
+/// From now on, [`crate::err_line`]'s lines (`eline!`) go into this process's daily log as warnings, and so to stderr
+/// through the log's own worker, never straight to a stderr that may not drain (a runner's `serve`, whose stderr is the
+/// hub's ssh pipe). Call it once the log is up ([`init_named`]).
+pub fn route_lines() {
+    crate::ROUTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// [`init`] for another process than the hub (a runner's `serve`): its files are `<dir>/NAME-YYYY-MM-DD.jsonl`, the
+/// newest [`KEEP`] kept.
+pub fn init_named(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Guard> {
     use tracing_subscriber::Layer;
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
-    let (file, guard) = tracing_appender::non_blocking(Daily::open(dir)?);
+    let (file, guard) = tracing_appender::non_blocking(Daily::open(b, dir, name)?);
     let targets = targets(&std::env::var("DRGNX_RATATOSKR_LOG").unwrap_or_default())?;
     let journal = std::env::var_os("JOURNAL_STREAM").is_some();
     let (stderr, stderr_flush) = to_stderr(crate::raw_err(), journal, STDERR_LINES);
@@ -217,39 +230,44 @@ where
 /// The daily file writer.
 struct Daily {
     dir: PathBuf,
+    /// The files' name before the day (`hub`, `serve`).
+    name: String,
     day: String,
     file: File,
 }
 
 impl Daily {
     /// Today's file opened now, so a log that cannot be written stops the start.
-    fn open(dir: &Path) -> io::Result<Daily> {
+    fn open(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<Daily> {
         let day = today();
-        let file = open_day(dir, &day)?;
-        prune(dir);
+        let file = open_day(b, dir, name, &day)?;
+        prune(b, dir, name);
         Ok(Daily {
             dir: dir.to_path_buf(),
+            name: name.to_string(),
             day,
             file,
         })
     }
 }
 
-fn open_day(dir: &Path, day: &str) -> io::Result<File> {
-    eitri::open_append(&dir.join(format!("hub-{day}.jsonl")), Some(0o600)).map_err(io::Error::from)
+fn open_day(b: &saman::Blocking, dir: &Path, name: &str, day: &str) -> io::Result<File> {
+    eitri::open_append(b, &dir.join(format!("{name}-{day}.jsonl")), Some(0o600))
+        .map_err(io::Error::from)
 }
 
-/// Keep the newest [`KEEP`] `hub-YYYY-MM-DD.jsonl` (their names sort by day).
-fn prune(dir: &Path) {
-    let mut logs: Vec<PathBuf> = std::fs::read_dir(dir)
+/// Keep the newest [`KEEP`] `NAME-YYYY-MM-DD.jsonl` (their names sort by day).
+fn prune(b: &saman::Blocking, dir: &Path, name: &str) {
+    let prefix = format!("{name}-");
+    let mut logs: Vec<PathBuf> = eitri::fs::read_dir(b, dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| {
             let n = e.file_name();
             let n = n.to_string_lossy();
-            n.len() == "hub-YYYY-MM-DD.jsonl".len()
-                && n.starts_with("hub-")
+            n.len() == prefix.len() + "YYYY-MM-DD.jsonl".len()
+                && n.starts_with(&prefix)
                 && n.ends_with(".jsonl")
         })
         .map(|e| e.path())
@@ -257,7 +275,7 @@ fn prune(dir: &Path) {
     logs.sort();
     let extra = logs.len().saturating_sub(KEEP);
     for old in &logs[..extra] {
-        crate::done(std::fs::remove_file(old), "std::fs::remove_file");
+        crate::done(eitri::fs::remove_file(b, old), "std::fs::remove_file");
     }
 }
 
@@ -265,11 +283,16 @@ impl Write for Daily {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let day = today();
         if day != self.day {
-            // a file that cannot be opened keeps the old one in use rather than losing the line
-            if let Ok(f) = open_day(&self.dir, &day) {
+            // a file that cannot be opened keeps the old one in use rather than losing the line; this runs on the
+            // log's own worker thread (`tracing_appender::non_blocking`), which no runtime owns: it may block
+            let opened = saman::entry(|b| {
+                let file = open_day(b, &self.dir, &self.name, &day)?;
+                prune(b, &self.dir, &self.name);
+                Ok::<_, io::Error>(file)
+            });
+            if let Ok(Ok(f)) = opened {
                 self.file = f;
                 self.day = day;
-                prune(&self.dir);
             }
         }
         self.file.write(buf)
@@ -373,33 +396,62 @@ mod tests {
 
     #[test]
     fn daily_files_are_0600_and_seven_are_kept() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        for d in 1..=9 {
-            eitri::fs::write(dir.path().join(format!("hub-2020-01-0{d}.jsonl")), "old\n").unwrap();
-        }
-        eitri::fs::write(dir.path().join("other.txt"), "kept").unwrap();
-        let mut w = Daily::open(dir.path()).unwrap();
-        w.write_all(b"{\"a\":1}\n").unwrap();
-        w.flush().unwrap();
-        let today = dir.path().join(format!("hub-{}.jsonl", w.day));
-        assert_eq!(eitri::fs::read_to_string(&today).unwrap(), "{\"a\":1}\n");
-        assert_eq!(
-            std::fs::metadata(&today).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let mut logs: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("hub-"))
-            .collect();
-        logs.sort();
-        assert_eq!(logs.len(), KEEP, "{logs:?}");
-        assert_eq!(logs[0], "hub-2020-01-04.jsonl", "the oldest went first");
-        assert!(
-            dir.path().join("other.txt").exists(),
-            "only hub-*.jsonl are pruned"
-        );
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            for d in 1..=9 {
+                eitri::fs::write(
+                    b,
+                    dir.path().join(format!("hub-2020-01-0{d}.jsonl")),
+                    "old\n",
+                )
+                .unwrap();
+            }
+            eitri::fs::write(b, dir.path().join("other.txt"), "kept").unwrap();
+            let mut w = Daily::open(b, dir.path(), "hub").unwrap();
+            w.write_all(b"{\"a\":1}\n").unwrap();
+            w.flush().unwrap();
+            let today = dir.path().join(format!("hub-{}.jsonl", w.day));
+            assert_eq!(eitri::fs::read_to_string(b, &today).unwrap(), "{\"a\":1}\n");
+            assert_eq!(
+                eitri::fs::metadata(b, &today).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let mut logs: Vec<String> = eitri::fs::read_dir(b, dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("hub-"))
+                .collect();
+            logs.sort();
+            assert_eq!(logs.len(), KEEP, "{logs:?}");
+            assert_eq!(logs[0], "hub-2020-01-04.jsonl", "the oldest went first");
+            assert!(
+                eitri::fs::present(b, dir.path().join("other.txt")),
+                "only hub-*.jsonl are pruned"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A runner's `serve` (serve frame loop design, item 6): its log is `serve-<day>.jsonl`, and once its lines are
+    /// routed an `eline!` lands in it, so a fault on a remote runner names its call.
+    #[test]
+    fn a_named_log_takes_the_routed_lines() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let guard = init_named(b, dir.path(), "serve").unwrap();
+            route_lines();
+            crate::eline!("sleipnir serve: the routed line");
+            drop(guard);
+            let file = dir.path().join(format!("serve-{}.jsonl", today()));
+            let text = eitri::fs::read_to_string(b, &file).unwrap_or_default();
+            assert!(
+                text.contains("sleipnir serve: the routed line"),
+                "{}: {text:?}",
+                file.display()
+            );
+        })
+        .unwrap();
     }
 
     fn subscriber(to: &ToStderr) -> impl tracing::Subscriber + Send + Sync {
@@ -409,44 +461,47 @@ mod tests {
     /// stderr's warnings: a stderr nobody reads holds no hub thread, and the lines its queue could not take are told.
     #[test]
     fn a_stderr_nobody_reads_holds_no_worker_and_its_dropped_lines_are_told() {
-        let (r, w) = std::io::pipe().unwrap();
-        let (to, flush) = to_stderr(w, false, 8);
-        let rt = saman::Executor::new(1).unwrap();
-        // far more than the pipe (64 KiB) and the queue hold, from the runtime's one worker
-        let wide = "x".repeat(200);
-        let warn = async move {
-            for i in 0..2000 {
-                tracing::warn!("line {i} {wide}");
-            }
-        };
-        rt.block_on(rt.spawn("log-test", warn.with_subscriber(subscriber(&to))))
+        saman::entry(|b2| {
+            let (r, w) = std::io::pipe().unwrap();
+            let (to, flush) = to_stderr(w, false, 8);
+            let rt = saman::Executor::new(1).unwrap();
+            // far more than the pipe (64 KiB) and the queue hold, from the runtime's one worker
+            let wide = "x".repeat(200);
+            let warn = async move {
+                for i in 0..2000 {
+                    tracing::warn!("line {i} {wide}");
+                }
+            };
+            rt.block_on(rt.spawn("log-test", warn.with_subscriber(subscriber(&to))))
+                .unwrap();
+            // the worker is free for the next task
+            rt.block_on(rt.spawn("log-test-free", async {})).unwrap();
+            assert!(to.dropped() > 0, "the queue took every line");
+            // the reader comes: a later line that finds room tells the count first
+            let read = saman::spawn_thread("annall:log_tests", move |_b| {
+                let mut r = r;
+                let mut text = String::new();
+                r.read_to_string(&mut text).unwrap();
+                text
+            })
             .unwrap();
-        // the worker is free for the next task
-        rt.block_on(rt.spawn("log-test-free", async {})).unwrap();
-        assert!(to.dropped() > 0, "the queue took every line");
-        // the reader comes: a later line that finds room tells the count first
-        let read = saman::spawn_thread("annall:log_tests", move || {
-            let mut r = r;
-            let mut text = String::new();
-            r.read_to_string(&mut text).unwrap();
-            text
+            skuld::wait_until("the dropped lines told", 30, || {
+                tracing::subscriber::with_default(subscriber(&to), || tracing::warn!("after"));
+                (to.told() == to.dropped()).then_some(())
+            });
+            let dropped = to.dropped();
+            drop((to, rt));
+            drop(flush);
+            let text = saman::join(b2, read).unwrap();
+            assert!(text.contains("line 0 x"), "the first lines written");
+            let told: usize = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("ratatoskr: "))
+                .filter_map(|l| l.strip_suffix(" log lines dropped (stderr was full)"))
+                .map(|n| n.parse::<usize>().unwrap())
+                .sum();
+            assert_eq!(told, dropped, "every dropped line told once");
         })
         .unwrap();
-        skuld::wait_until("the dropped lines told", 30, || {
-            tracing::subscriber::with_default(subscriber(&to), || tracing::warn!("after"));
-            (to.told() == to.dropped()).then_some(())
-        });
-        let dropped = to.dropped();
-        drop((to, rt));
-        drop(flush);
-        let text = read.join().unwrap();
-        assert!(text.contains("line 0 x"), "the first lines written");
-        let told: usize = text
-            .lines()
-            .filter_map(|l| l.strip_prefix("ratatoskr: "))
-            .filter_map(|l| l.strip_suffix(" log lines dropped (stderr was full)"))
-            .map(|n| n.parse::<usize>().unwrap())
-            .sum();
-        assert_eq!(told, dropped, "every dropped line told once");
     }
 }

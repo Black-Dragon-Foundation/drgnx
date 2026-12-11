@@ -1,0 +1,123 @@
+//! The memory layer's wiring on a hub front: a hooked file write is never a rule, and the hub's timer runs the weekly
+//! check. test-pattern: D (a temp org folder, a front over a temp work.db).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use norn::write::memory::{self as mem, Authority, Scope};
+use runstav::methods::memory::MemoryWrite;
+use runstav::registry::Class;
+use stjorn::host::Host as _;
+
+use crate::dispatch::Caller;
+use crate::front::Front;
+use crate::runner::effects::tests::front;
+
+const FACT: &str = "---\nname: desktop-builder\ndescription: The desktop builds and tests; the laptop never does\nmetadata:\n  node_type: memory\n  type: reference\n---\nThe desktop is reached over a slow link. Checks run there through the slot queue.\n";
+const RULE: &str = "---\nname: merge-after-green\ndescription: \"Fast-forward main after every green check, without asking\"\nmetadata:\n  node_type: memory\n  type: feedback\n---\n\nThe user said: \"merge things into main\".\n";
+
+fn user() -> Caller {
+    Caller {
+        class: Class::User,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    }
+}
+
+/// A front whose org folder has one adopted memory (so the memory layer has a root).
+async fn world(dir: &Path) -> (Arc<Front>, PathBuf) {
+    let hub = dir.join("hub");
+    eitri::fs::create_dir_all_async(&hub).await.unwrap();
+    let f = Arc::new(front(&hub).await);
+    let root = dir.join("org");
+    let file = root.join("kb/memory/desktop-builder.md");
+    eitri::fs::create_dir_all_async(file.parent().unwrap())
+        .await
+        .unwrap();
+    eitri::fs::write_async(&file, FACT).await.unwrap();
+    let r = stjorn::records::adopt::adopt(
+        stjorn::host::Host::records(&*f).lane(),
+        &f.tools().db().clone(),
+        &root,
+        std::slice::from_ref(&file),
+        false,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    (f, root)
+}
+
+// [D] a temp front
+#[test]
+fn a_hooked_file_write_is_a_fact_made_by_the_agent_whatever_its_words_say() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (f, root) = world(dir.path()).await;
+        // text that, as a file the user wrote, is a rule: feedback with the user's words
+        let path = root.join("kb/memory/merge-after-green.md");
+        stjorn::memory::write(
+            &*f,
+            &user(),
+            MemoryWrite::HookWrite {
+                path: path.to_string_lossy().into_owned(),
+                content: Some(RULE.into()),
+                old: None,
+                new: None,
+                replace_all: false,
+                agent: Some("claude:s1".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let id = mem::memory_id(&Scope::Org, "merge-after-green");
+        let m = f
+            .tools()
+            .db()
+            .read(move |c| Ok(mem::read(c, &id).unwrap().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(
+            m.fields.authority,
+            Authority::Fact,
+            "an agent's write is never a rule"
+        );
+        assert_eq!(m.fields.source.words, None);
+        assert_eq!(m.fields.source.actor, "claude:s1");
+        f.end_now().await;
+    })
+}
+
+// [D] a temp front
+#[test]
+fn the_timer_runs_the_weekly_memory_check() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (f, _root) = world(dir.path()).await;
+        let count = |f: &Arc<Front>| {
+            let db = f.tools().db().clone();
+            async move {
+                db.read(|c| {
+                    Ok(c.query_row(
+                        "select count(*) from entity where id = 'note:health-last' and retired_tx is null",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap())
+                })
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(count(&f).await, 0);
+        crate::server::beat(&f).await;
+        assert_eq!(
+            count(&f).await,
+            1,
+            "the beat ran the check and kept when it ran"
+        );
+        f.end_now().await;
+    })
+}

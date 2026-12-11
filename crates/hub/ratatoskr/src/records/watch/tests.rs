@@ -3,7 +3,11 @@
 
 use super::*;
 use std::sync::Mutex;
-use stjorn::records::fixture::fix;
+
+/// [`stjorn::records::fixture::fixed`]: one blocking hop, and the owners of the fixture start.
+async fn fix() -> stjorn::records::fixture::Fix {
+    stjorn::records::fixture::fixed().await
+}
 
 const PLAN: &str = "# W\n\n### Task 1: a\n\n- [ ] x\n";
 
@@ -23,10 +27,12 @@ async fn title(db: &norn::store::CoordDb) -> String {
 #[test]
 fn a_mirror_edit_is_seen_without_a_poll() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fix().await;
         let p = f.root.join("docs/plans/x/w.md");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, PLAN).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
         let r = stjorn::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,
@@ -48,7 +54,9 @@ fn a_mirror_edit_is_seen_without_a_poll() {
         );
         let mut watch = Watch::start().unwrap();
         watch.set(std::slice::from_ref(&p));
-        eitri::fs::write(&p, PLAN.replace("Task 1: a", "Task 1: renamed")).unwrap();
+        eitri::fs::write_async(&p, PLAN.replace("Task 1: a", "Task 1: renamed"))
+            .await
+            .unwrap();
         // each word of the OS is taken as it comes, until the edit's
         while !title(&f.db).await.contains("renamed") {
             let seen = watch.next().await.expect("the watch is open");
@@ -63,23 +71,67 @@ fn a_mirror_edit_is_seen_without_a_poll() {
     })
 }
 
-/// The hooks' list follows the mirror rows: a mirror adopted outside the worker (`records/adopt`) is listed at the next
-/// follow, and gone from it once it is forgotten.
+/// The OS tells only of changes after a folder's watch begins: a mirror edited between its last read and the start of
+/// its folder's watch (an edit saved in place right after `records/adopt`, while the follower's pass read it half
+/// written) is looked at once the watch begins, so its edit is never lost.
 #[test]
-fn the_hooks_list_follows_the_mirror_rows() {
+fn an_edit_made_before_the_folders_watch_began_is_seen_when_it_begins() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fix().await;
         let p = f.root.join("docs/plans/x/w.md");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, PLAN).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
+        stjorn::records::adopt::adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
         let worker = Worker::start(
             f.mirrors.clone(),
             f.db.clone(),
             f.hub.clone(),
             Arc::new(|_: &str, _| {}),
         );
-        let list = || -> Vec<String> {
-            let text = eitri::fs::read_to_string(stjorn::records::worker::list_file(&f.hub))
+        // the edit lands before any watch: the OS will never tell of it
+        eitri::fs::write_async(&p, PLAN.replace("Task 1: a", "Task 1: renamed"))
+            .await
+            .unwrap();
+        let mut watch = Watch::start().unwrap();
+        watch.follow(&worker).await;
+        assert!(
+            title(&f.db).await.contains("renamed"),
+            "the edit made before the watch began was not seen"
+        );
+    })
+}
+
+/// The hooks' list follows the mirror rows: a mirror adopted outside the worker (`records/adopt`) is listed at the next
+/// follow, and gone from it once it is forgotten.
+#[test]
+fn the_hooks_list_follows_the_mirror_rows() {
+    saman::block_on_current(async move {
+        let f = fix().await;
+        let p = f.root.join("docs/plans/x/w.md");
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
+        let worker = Worker::start(
+            f.mirrors.clone(),
+            f.db.clone(),
+            f.hub.clone(),
+            Arc::new(|_: &str, _| {}),
+        );
+        let list = async || -> Vec<String> {
+            let text = eitri::fs::read_to_string_async(stjorn::records::worker::list_file(&f.hub))
+                .await
                 .unwrap_or_default();
             let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
             v["mirrors"]
@@ -91,7 +143,8 @@ fn the_hooks_list_follows_the_mirror_rows() {
         };
         let mut watch = Watch::start().unwrap();
         watch.follow(&worker).await;
-        assert!(list().is_empty(), "no mirror yet: {:?}", list());
+        let listed = list().await;
+        assert!(listed.is_empty(), "no mirror yet: {listed:?}");
         stjorn::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,
@@ -103,12 +156,13 @@ fn the_hooks_list_follows_the_mirror_rows() {
         .await
         .unwrap();
         watch.follow(&worker).await;
-        assert_eq!(list(), [p.to_string_lossy()]);
+        assert_eq!(list().await, [p.to_string_lossy()]);
         mirror::forget(f.mirrors.lane(), &f.db, &p, mirror::DetachWhy::Forgot)
             .await
             .unwrap();
         watch.follow(&worker).await;
-        assert!(list().is_empty(), "forgotten: {:?}", list());
+        let listed = list().await;
+        assert!(listed.is_empty(), "forgotten: {listed:?}");
     })
 }
 

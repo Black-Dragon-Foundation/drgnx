@@ -22,10 +22,10 @@ draugr = { path = "../draugr", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 stund = { path = "../stund", version = "0.1.0" }  # a message's date (`stund::rfc3339`)
 zeromq.workspace = true  # the kernels' sockets, over ipc or loopback TCP
-bytes = "1"
+bytes = { workspace = true }
 hmac.workspace = true    # a Jupyter message's signature, checked in constant time (wire)
 sha2.workspace = true
-base64 = "0.23"          # decoding a kernel's images to check them (output)
+base64 = { workspace = true }          # decoding a kernel's images to check them (output)
 getrandom.workspace = true  # a kernel connection's key
 serde.workspace = true
 serde_json.workspace = true

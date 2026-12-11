@@ -4,14 +4,14 @@
 //!
 //! test-pattern: pure (D) over a real repository in a temp dir: git lists and hashes, the store is the real one.
 
-use hrafn::exact::{Case, Conflict, ExactAnswer, ExactQuery, Skip, check, edit_set, scan};
+use hrafn::exact::{Case, Conflict, ExactAnswer, ExactQuery, Skip, check, edit_set};
 use hrafn::files::Caller;
 use hrafn::{CodeStore, Config, GitCli, Listed, Snapshot, View, list, refresh};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn git(dir: &Path, args: &[&str]) {
-    let o = crate::gitfx::out(dir, args);
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    let o = crate::gitfx::out(b, dir, args);
     assert!(
         o.status.success(),
         "git {args:?}: {}",
@@ -19,13 +19,19 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn write(root: &Path, rel: &str, bytes: &[u8]) {
-    let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(&p, bytes).unwrap();
+/// REL under ROOT with BYTES, written on saman's `FS` class (the tests are async).
+async fn write(root: &Path, rel: &str, bytes: &[u8]) {
+    let (p, bytes) = (root.join(rel), bytes.to_vec());
+    saman::blocking::FS
+        .run("exact-test-write", move |b| {
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+            eitri::replace_file(b, &p, &bytes).unwrap();
+        })
+        .await
+        .unwrap();
 }
 
-const ALLOW_ALL: fn(&str) -> bool = |_| true;
+const ALLOW_ALL: fn(&saman::Blocking, &str) -> bool = |_, _| true;
 
 /// A repository with FILES committed, indexed by tier 1 as the hub indexes it.
 pub(crate) struct Repo {
@@ -35,36 +41,47 @@ pub(crate) struct Repo {
 }
 
 impl Repo {
-    pub(crate) async fn new(files: &[(&str, &[u8])]) -> Repo {
-        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    pub(crate) async fn new(b2: &saman::Blocking, files: &[(&str, &[u8])]) -> Repo {
+        let dir = tempfile::tempdir_in(
+            eitri::fs::canonicalize_async(&std::env::temp_dir())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let root = dir.path().join("r");
-        std::fs::create_dir(&root).unwrap();
-        git(&root, &["init", "-q", "-b", "main"]);
+        eitri::fs::create_dir_async(&root).await.unwrap();
+        git(b2, &root, &["init", "-q", "-b", "main"]);
         for (p, b) in files {
-            write(&root, p, b);
+            write(&root, p, b).await;
         }
-        git(&root, &["add", "-A", "-f"]);
-        git(&root, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
+        git(b2, &root, &["add", "-A", "-f"]);
+        git(b2, &root, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let store = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let r = Repo {
             _dir: dir,
             root,
             store,
         };
-        r.index().await;
+        r.index(b2).await;
         r
     }
 
-    fn listed(&self) -> Vec<Listed> {
-        list(&self.root, &GitCli, &Config::default(), &ALLOW_ALL).unwrap()
+    /// The listing of the checkout, as the hub lists it, on the blocking class.
+    pub(crate) async fn listed(&self) -> Vec<Listed> {
+        let root = self.root.clone();
+        crate::on_class(move |b| list(b, &root, &GitCli, &Config::default(), &ALLOW_ALL))
+            .await
+            .unwrap()
     }
 
-    pub(crate) async fn index(&self) {
+    pub(crate) async fn index(&self, _b: &saman::Blocking) {
         let root = self.root.clone();
         refresh(
             &self.store,
-            &self.listed(),
-            &move |p: &str| std::fs::read(root.join(p)),
+            &self.listed().await,
+            &hrafn::read_with(move |b, p| eitri::fs::read(b, root.join(p))),
             &[],
         )
         .await
@@ -76,7 +93,9 @@ impl Repo {
     }
 
     pub(crate) async fn scan(&self, q: &ExactQuery) -> ExactAnswer {
-        scan(&*self.snap().await, &self.root, &GitCli, &ALLOW_ALL, q).unwrap()
+        crate::scan_on(&self.snap().await, &self.root, ALLOW_ALL, q, None)
+            .await
+            .unwrap()
     }
 }
 
@@ -103,267 +122,360 @@ fn at(a: &ExactAnswer) -> Vec<(String, u32)> {
 /// the parse cap and one `.gitattributes` marks generated are searched too), ordered by path then line.
 #[test]
 fn finds_every_line_a_line_scan_finds() {
-    saman::block_on_current(async {
-        let big = format!("{}needle at the end\n", "x\n".repeat(600_000));
-        let r = Repo::new(&[
-            ("a.rs", b"fn needle() {}\n// no\nlet n = needle;\n"),
-            ("b/c.md", b"a needle\n"),
-            ("big.txt", big.as_bytes()),
-            (".gitattributes", b"gen/** linguist-generated\n"),
-            ("gen/out.rs", b"const NEEDLE: &str = \"needle\";\n"),
-            ("z.txt", b"nothing here\n"),
-        ])
-        .await;
-        let a = r.scan(&text("needle")).await;
-        assert!(a.complete, "{a:?}");
-        let big_line = big.lines().count() as u32;
-        assert_eq!(
-            at(&a),
-            [
-                ("a.rs".to_string(), 1),
-                ("a.rs".to_string(), 3),
-                ("b/c.md".to_string(), 1),
-                ("big.txt".to_string(), big_line),
-                // smart case: `NEEDLE` and `needle` are two matches on one line, one hit each
-                ("gen/out.rs".to_string(), 1),
-                ("gen/out.rs".to_string(), 1),
-            ]
-        );
-        assert!(a.epoch > 0 && a.epoch == r.snap().await.epoch);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let big = format!("{}needle at the end\n", "x\n".repeat(600_000));
+            let r = Repo::new(
+                b,
+                &[
+                    ("a.rs", b"fn needle() {}\n// no\nlet n = needle;\n"),
+                    ("b/c.md", b"a needle\n"),
+                    ("big.txt", big.as_bytes()),
+                    (".gitattributes", b"gen/** linguist-generated\n"),
+                    ("gen/out.rs", b"const NEEDLE: &str = \"needle\";\n"),
+                    ("z.txt", b"nothing here\n"),
+                ],
+            )
+            .await;
+            let a = r.scan(&text("needle")).await;
+            assert!(a.complete, "{a:?}");
+            let big_line = big.lines().count() as u32;
+            assert_eq!(
+                at(&a),
+                [
+                    ("a.rs".to_string(), 1),
+                    ("a.rs".to_string(), 3),
+                    ("b/c.md".to_string(), 1),
+                    ("big.txt".to_string(), big_line),
+                    // smart case: `NEEDLE` and `needle` are two matches on one line, one hit each
+                    ("gen/out.rs".to_string(), 1),
+                    ("gen/out.rs".to_string(), 1),
+                ]
+            );
+            assert!(a.epoch > 0 && a.epoch == r.snap().await.epoch);
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D. The line model: a CRLF line's `\r` is outside the hit's text, a BOM does not hide a match at the
 /// start, bytes that are not UTF-8 are searched as they are, and ranges are bytes of the file as it is.
 #[test]
 fn crlf_bom_and_non_utf8_lines() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[
-            ("crlf.txt", b"one\r\ntwo needle\r\nthree\r\n"),
-            ("bom.txt", b"\xEF\xBB\xBFneedle first\n"),
-            ("latin1.txt", b"caf\xE9 needle\n"),
-        ])
-        .await;
-        let a = r.scan(&text("needle")).await;
-        let by: Vec<(&str, u32, &str, std::ops::Range<usize>)> = a
-            .hits
-            .iter()
-            .map(|h| (h.path.as_str(), h.line, h.text.as_str(), h.range.clone()))
-            .collect();
-        assert_eq!(
-            by,
-            [
-                ("bom.txt", 1, "\u{FEFF}needle first", 3..9),
-                ("crlf.txt", 2, "two needle", 9..15),
-                ("latin1.txt", 1, "caf\u{FFFD} needle", 5..11),
-            ]
-        );
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(
+                b,
+                &[
+                    ("crlf.txt", b"one\r\ntwo needle\r\nthree\r\n"),
+                    ("bom.txt", b"\xEF\xBB\xBFneedle first\n"),
+                    ("latin1.txt", b"caf\xE9 needle\n"),
+                ],
+            )
+            .await;
+            let a = r.scan(&text("needle")).await;
+            let by: Vec<(&str, u32, &str, std::ops::Range<usize>)> = a
+                .hits
+                .iter()
+                .map(|h| (h.path.as_str(), h.line, h.text.as_str(), h.range.clone()))
+                .collect();
+            assert_eq!(
+                by,
+                [
+                    ("bom.txt", 1, "\u{FEFF}needle first", 3..9),
+                    ("crlf.txt", 2, "two needle", 9..15),
+                    ("latin1.txt", 1, "caf\u{FFFD} needle", 5..11),
+                ]
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D. Case (smart by default, Unicode simple folding when insensitive) and whole words.
 #[test]
 fn case_folding_and_words() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[("a.txt", b"Widget\nwidget\nWIDGETS\n\xC3\x9Cber\n")]).await;
-        let lines = |a: &ExactAnswer| a.hits.iter().map(|h| h.line).collect::<Vec<_>>();
-        assert_eq!(
-            lines(&r.scan(&text("widget")).await),
-            [1, 2, 3],
-            "smart: lower is any case"
-        );
-        assert_eq!(
-            lines(&r.scan(&text("Widget")).await),
-            [1],
-            "smart: an upper letter is exact"
-        );
-        let sensitive = ExactQuery {
-            case: Case::Sensitive,
-            ..text("widget")
-        };
-        assert_eq!(lines(&r.scan(&sensitive).await), [2]);
-        let folded = ExactQuery {
-            case: Case::Insensitive,
-            ..text("üBER")
-        };
-        assert_eq!(lines(&r.scan(&folded).await), [4], "Unicode folding");
-        let word = ExactQuery {
-            word: true,
-            ..text("widget")
-        };
-        assert_eq!(lines(&r.scan(&word).await), [1, 2], "not WIDGETS");
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &[("a.txt", b"Widget\nwidget\nWIDGETS\n\xC3\x9Cber\n")]).await;
+            let lines = |a: &ExactAnswer| a.hits.iter().map(|h| h.line).collect::<Vec<_>>();
+            assert_eq!(
+                lines(&r.scan(&text("widget")).await),
+                [1, 2, 3],
+                "smart: lower is any case"
+            );
+            assert_eq!(
+                lines(&r.scan(&text("Widget")).await),
+                [1],
+                "smart: an upper letter is exact"
+            );
+            let sensitive = ExactQuery {
+                case: Case::Sensitive,
+                ..text("widget")
+            };
+            assert_eq!(lines(&r.scan(&sensitive).await), [2]);
+            let folded = ExactQuery {
+                case: Case::Insensitive,
+                ..text("üBER")
+            };
+            assert_eq!(lines(&r.scan(&folded).await), [4], "Unicode folding");
+            let word = ExactQuery {
+                word: true,
+                ..text("widget")
+            };
+            assert_eq!(lines(&r.scan(&word).await), [1, 2], "not WIDGETS");
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D. A multi-line match is asked for explicitly; it starts at its first line and its range spans the lines.
 #[test]
 fn multiline_matches_only_when_asked() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[("a.txt", b"x\nfoo\nbar\n")]).await;
-        assert!(r.scan(&regex(r"foo\nbar")).await.hits.is_empty());
-        let q = ExactQuery {
-            multiline: true,
-            ..regex(r"foo\nbar")
-        };
-        let a = r.scan(&q).await;
-        assert_eq!(at(&a), [("a.txt".to_string(), 2)]);
-        assert_eq!(a.hits[0].range, 2..9);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &[("a.txt", b"x\nfoo\nbar\n")]).await;
+            assert!(r.scan(&regex(r"foo\nbar")).await.hits.is_empty());
+            let q = ExactQuery {
+                multiline: true,
+                ..regex(r"foo\nbar")
+            };
+            let a = r.scan(&q).await;
+            assert_eq!(at(&a), [("a.txt".to_string(), 2)]);
+            assert_eq!(a.hits[0].range, 2..9);
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D. A file with a NUL in its first 8 KiB is binary: skipped and said, and the answer is still complete
 /// over the visible text files.
 #[test]
 fn binary_files_are_skipped_and_said() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[("a.bin", b"needle\0\x01"), ("b.txt", b"needle\n")]).await;
-        let a = r.scan(&text("needle")).await;
-        assert_eq!(at(&a), [("b.txt".to_string(), 1)]);
-        assert_eq!(a.skipped, [("a.bin".to_string(), Skip::Binary)]);
-        assert!(a.complete);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &[("a.bin", b"needle\0\x01"), ("b.txt", b"needle\n")]).await;
+            let a = r.scan(&text("needle")).await;
+            assert_eq!(at(&a), [("b.txt".to_string(), 1)]);
+            assert_eq!(a.skipped, [("a.bin".to_string(), Skip::Binary)]);
+            assert!(a.complete);
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D. Visibility, one function per caller: a dot path and a gitignored file come in with `include_ignored`
 /// for anyone; a secret-looking name never for an agent, and for the user only with `include_ignored`.
 #[test]
 fn visibility_rows_per_caller() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[
-            (".gitignore", b"build/\n"),
-            ("a.rs", b"needle\n"),
-            (".github/ci.yml", b"needle\n"),
-            ("id_rsa.pem", b"needle\n"),
-        ])
-        .await;
-        write(&r.root, "build/out.txt", b"needle\n");
-        let paths = |a: &ExactAnswer| a.hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>();
-        let ask = |caller, include_ignored| ExactQuery {
-            caller,
-            include_ignored,
-            ..text("needle")
-        };
-        assert_eq!(paths(&r.scan(&ask(Caller::Agent, false)).await), ["a.rs"]);
-        assert_eq!(paths(&r.scan(&ask(Caller::User, false)).await), ["a.rs"]);
-        assert_eq!(
-            paths(&r.scan(&ask(Caller::Agent, true)).await),
-            [".github/ci.yml", "a.rs", "build/out.txt"],
-            "an agent never sees a secret name"
-        );
-        assert_eq!(
-            paths(&r.scan(&ask(Caller::User, true)).await),
-            [".github/ci.yml", "a.rs", "build/out.txt", "id_rsa.pem"]
-        );
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(
+                b,
+                &[
+                    (".gitignore", b"build/\n"),
+                    ("a.rs", b"needle\n"),
+                    (".github/ci.yml", b"needle\n"),
+                    ("id_rsa.pem", b"needle\n"),
+                ],
+            )
+            .await;
+            write(&r.root, "build/out.txt", b"needle\n").await;
+            let paths = |a: &ExactAnswer| a.hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>();
+            let ask = |caller, include_ignored| ExactQuery {
+                caller,
+                include_ignored,
+                ..text("needle")
+            };
+            assert_eq!(paths(&r.scan(&ask(Caller::Agent, false)).await), ["a.rs"]);
+            assert_eq!(paths(&r.scan(&ask(Caller::User, false)).await), ["a.rs"]);
+            assert_eq!(
+                paths(&r.scan(&ask(Caller::Agent, true)).await),
+                [".github/ci.yml", "a.rs", "build/out.txt"],
+                "an agent never sees a secret name"
+            );
+            assert_eq!(
+                paths(&r.scan(&ask(Caller::User, true)).await),
+                [".github/ci.yml", "a.rs", "build/out.txt", "id_rsa.pem"]
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D (h6b, one-engine design §3a rule 2). `include_ignored` takes the files git ignores through the one
 /// admission: one the deny-list refuses never answers, for an agent or the user.
 #[test]
 fn an_ignored_file_on_the_deny_list_never_answers() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[(".gitignore", b"build/\n"), ("a.rs", b"needle\n")]).await;
-        write(&r.root, "build/out.txt", b"needle\n");
-        write(&r.root, "build/private/notes.txt", b"needle\n");
-        let deny = |p: &str| !p.starts_with("build/private/");
-        let snap = r.snap().await;
-        for caller in [Caller::Agent, Caller::User] {
-            let q = ExactQuery {
-                caller,
-                include_ignored: true,
-                ..text("needle")
-            };
-            let a = scan(&snap, &r.root, &GitCli, &deny, &q).unwrap();
-            let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
-            assert_eq!(paths, ["a.rs", "build/out.txt"], "{caller:?}");
-            assert!(a.complete, "a refused file is not a gap: {a:?}");
-        }
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &[(".gitignore", b"build/\n"), ("a.rs", b"needle\n")]).await;
+            write(&r.root, "build/out.txt", b"needle\n").await;
+            write(&r.root, "build/private/notes.txt", b"needle\n").await;
+            let deny = |_: &saman::Blocking, p: &str| !p.starts_with("build/private/");
+            let snap = r.snap().await;
+            for caller in [Caller::Agent, Caller::User] {
+                let q = ExactQuery {
+                    caller,
+                    include_ignored: true,
+                    ..text("needle")
+                };
+                let a = crate::scan_on(&snap, &r.root, deny, &q, None)
+                    .await
+                    .unwrap();
+                let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
+                assert_eq!(paths, ["a.rs", "build/out.txt"], "{caller:?}");
+                assert!(a.complete, "a refused file is not a gap: {a:?}");
+            }
+        });
+    })
+    .unwrap();
 }
 
-/// Pattern D. Bytes on disk count only when they are the snapshot's blob: a file edited after the snapshot is
-/// reported moved and not searched in its newer state.
+/// Pattern D. A file edited after the snapshot is searched in its newer bytes (read at query time, never skipped): the
+/// hit is in the file as it is now and carries the blob of those bytes, so an edit set built from it still finds a
+/// conflict when the file moves again. The answer says which files it read newer.
 #[test]
-fn a_file_changed_since_the_snapshot_is_moved() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[("a.txt", b"needle\n"), ("b.txt", b"needle\n")]).await;
-        let snap = r.snap().await;
-        write(&r.root, "b.txt", b"other\nneedle now\n");
-        let a = scan(&snap, &r.root, &GitCli, &ALLOW_ALL, &text("needle")).unwrap();
-        assert_eq!(at(&a), [("a.txt".to_string(), 1)]);
-        assert_eq!(a.moved, ["b.txt"]);
-        assert!(!a.complete, "a moved file leaves the answer incomplete");
-    });
+fn a_file_changed_since_the_snapshot_is_searched_in_its_newer_bytes() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &[("a.txt", b"needle\n"), ("b.txt", b"needle\n")]).await;
+            let snap = r.snap().await;
+            write(&r.root, "b.txt", b"other\nneedle now\n").await;
+            let a = crate::scan_on(&snap, &r.root, ALLOW_ALL, &text("needle"), None)
+                .await
+                .unwrap();
+            assert_eq!(
+                at(&a),
+                [("a.txt".to_string(), 1), ("b.txt".to_string(), 2)],
+                "the newer bytes are searched"
+            );
+            assert!(a.moved.is_empty(), "nothing is skipped: {:?}", a.moved);
+            assert_eq!(a.newer, ["b.txt"]);
+            let disk = crate::gitfx::git(b, &r.root, &["hash-object", "b.txt"]);
+            let hit = a.hits.iter().find(|h| h.path == "b.txt").unwrap();
+            assert_eq!(hit.blob, disk, "the hit carries the blob of its bytes");
+            assert!(a.complete, "every visible file was searched to its end");
+        });
+    })
+    .unwrap();
+}
+
+/// Pattern D. Past `newer_max` the files that changed are not read at query time: they are `moved` (named, not searched)
+/// and the answer is incomplete, so the reader is told where it lags.
+#[test]
+fn past_the_newer_bound_the_changed_files_are_named_not_searched() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(
+                b,
+                &[
+                    ("a.txt", b"needle\n"),
+                    ("b.txt", b"needle\n"),
+                    ("c.txt", b"needle\n"),
+                    ("d.txt", b"needle\n"),
+                ],
+            )
+            .await;
+            let snap = r.snap().await;
+            for f in ["b.txt", "c.txt", "d.txt"] {
+                write(&r.root, f, b"other\nneedle now\n").await;
+            }
+            let q = ExactQuery {
+                newer_max: 0,
+                ..text("needle")
+            };
+            let a = crate::scan_on(&snap, &r.root, ALLOW_ALL, &q, None)
+                .await
+                .unwrap();
+            assert_eq!(at(&a), [("a.txt".to_string(), 1)]);
+            assert_eq!(a.moved, ["b.txt", "c.txt", "d.txt"]);
+            assert!(a.newer.is_empty());
+            assert!(!a.complete, "a file not read leaves the answer incomplete");
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D. The limit cuts the hits and says so.
 #[test]
 fn a_limit_makes_the_answer_incomplete() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[("a.txt", b"n\nn\nn\n")]).await;
-        let q = ExactQuery {
-            limit: 2,
-            ..text("n")
-        };
-        let a = r.scan(&q).await;
-        assert_eq!(a.hits.len(), 2);
-        assert!(!a.complete);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &[("a.txt", b"n\nn\nn\n")]).await;
+            let q = ExactQuery {
+                limit: 2,
+                ..text("n")
+            };
+            let a = r.scan(&q).await;
+            assert_eq!(a.hits.len(), 2);
+            assert!(!a.complete);
+        });
+    })
+    .unwrap();
 }
 
 /// Pattern D. The edit set: each hit's bytes in its blob and the text that replaces them (groups expanded); a newer
 /// snapshot where a file moved, or is gone, names it as a conflict, once.
 #[test]
 fn edit_set_and_its_conflicts() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[
-            ("a.rs", b"let foo_1 = foo_2;\n"),
-            ("b.rs", b"foo_3\n"),
-            ("c.rs", b"foo_4\n"),
-        ])
-        .await;
-        let q = regex(r"foo_(\d)");
-        let a = r.scan(&q).await;
-        let set = edit_set(&q, &a, "bar_$1").unwrap();
-        assert_eq!(set.epoch, a.epoch);
-        let edits: Vec<(&str, std::ops::Range<usize>, &str)> = set
-            .edits
-            .iter()
-            .map(|e| (e.path.as_str(), e.range.clone(), e.new_text.as_str()))
-            .collect();
-        assert_eq!(
-            edits,
-            [
-                ("a.rs", 4..9, "bar_1"),
-                ("a.rs", 12..17, "bar_2"),
-                ("b.rs", 0..5, "bar_3"),
-                ("c.rs", 0..5, "bar_4"),
-            ]
-        );
-        let old_a = r.snap().await.get("a.rs").unwrap().blob.clone();
-        assert!(
-            set.edits
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(
+                b,
+                &[
+                    ("a.rs", b"let foo_1 = foo_2;\n"),
+                    ("b.rs", b"foo_3\n"),
+                    ("c.rs", b"foo_4\n"),
+                ],
+            )
+            .await;
+            let q = regex(r"foo_(\d)");
+            let a = r.scan(&q).await;
+            let set = edit_set(&q, &a, "bar_$1").unwrap();
+            assert_eq!(set.epoch, a.epoch);
+            let edits: Vec<(&str, std::ops::Range<usize>, &str)> = set
+                .edits
                 .iter()
-                .all(|e| e.path != "a.rs" || e.blob == old_a)
-        );
-        assert!(check(&set, &*r.snap().await).is_empty(), "nothing moved");
-        write(&r.root, "a.rs", b"let foo_1 = 2;\n");
-        std::fs::remove_file(r.root.join("c.rs")).unwrap();
-        r.index().await;
-        let newer = r.snap().await;
-        let now_a = newer.get("a.rs").unwrap().blob.clone();
-        assert_eq!(
-            check(&set, &newer),
-            [
-                Conflict::Changed {
-                    path: "a.rs".into(),
-                    was: old_a,
-                    now: now_a
-                },
-                Conflict::Gone {
-                    path: "c.rs".into()
-                },
-            ]
-        );
-    });
+                .map(|e| (e.path.as_str(), e.range.clone(), e.new_text.as_str()))
+                .collect();
+            assert_eq!(
+                edits,
+                [
+                    ("a.rs", 4..9, "bar_1"),
+                    ("a.rs", 12..17, "bar_2"),
+                    ("b.rs", 0..5, "bar_3"),
+                    ("c.rs", 0..5, "bar_4"),
+                ]
+            );
+            let old_a = r.snap().await.get("a.rs").unwrap().blob.clone();
+            assert!(
+                set.edits
+                    .iter()
+                    .all(|e| e.path != "a.rs" || e.blob == old_a)
+            );
+            assert!(check(&set, &*r.snap().await).is_empty(), "nothing moved");
+            write(&r.root, "a.rs", b"let foo_1 = 2;\n").await;
+            eitri::fs::remove_file_async(r.root.join("c.rs"))
+                .await
+                .unwrap();
+            r.index(b).await;
+            let newer = r.snap().await;
+            let now_a = newer.get("a.rs").unwrap().blob.clone();
+            assert_eq!(
+                check(&set, &newer),
+                [
+                    Conflict::Changed {
+                        path: "a.rs".into(),
+                        was: old_a,
+                        now: now_a
+                    },
+                    Conflict::Gone {
+                        path: "c.rs".into()
+                    },
+                ]
+            );
+        });
+    })
+    .unwrap();
 }

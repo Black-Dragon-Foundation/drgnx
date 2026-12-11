@@ -11,8 +11,8 @@
 //! test-pattern: timing (E): real time on a synthetic tree; nothing here is a correctness row (`ngram.rs` has those).
 
 use crate::exact::Repo;
-use hrafn::exact::{ExactQuery, need, scan, scan_with};
-use hrafn::{GitCli, View};
+use hrafn::View;
+use hrafn::exact::{ExactQuery, need};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,14 +105,18 @@ async fn with_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
         .snapshot_narrowed(View::Base, need(query))
         .await
         .unwrap();
-    let a = scan_with(&snap, &r.root, &GitCli, &|_| true, query, narrow.as_ref()).unwrap();
+    let a = crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
+        .await
+        .unwrap();
     (began.elapsed(), a.hits.len())
 }
 
 /// The same without the index: every file read.
 async fn without_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
     let began = stund::real::instant();
-    let a = scan(&*r.snap().await, &r.root, &GitCli, &|_| true, query).unwrap();
+    let a = crate::scan_on(&r.snap().await, &r.root, |_, _| true, query, None)
+        .await
+        .unwrap();
     (began.elapsed(), a.hits.len())
 }
 
@@ -294,7 +298,9 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let t = stund::real::instant();
         let mut bytes = 0usize;
         for p in &paths {
-            bytes += std::fs::read(r.root.join(p)).map_or(0, |b| b.len());
+            bytes += eitri::fs::read_async(r.root.join(p))
+                .await
+                .map_or(0, |b| b.len());
         }
         say(&format!(
             "profile: {} candidate files read ({bytes} bytes): {:?}",
@@ -304,14 +310,16 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let mut whole = Vec::new();
         for _ in 0..ROUNDS {
             let t = stund::real::instant();
-            scan_with(&snap_c, &r.root, &GitCli, &|_| true, query, Some(&narrow)).unwrap();
+            crate::scan_on(&snap_c, &r.root, |_, _| true, query, Some(&narrow))
+                .await
+                .unwrap();
             whole.push(t.elapsed());
         }
         say(&format!("profile: scan_with of them p95 {:?}", p95(whole)));
     }
 }
 
-async fn row(b: &Budget) {
+async fn row(b2: &saman::Blocking, b: &Budget) {
     let built = stund::real::instant();
     let owned: Vec<(String, Vec<u8>)> = (0..b.files)
         .map(|f| (format!("src/d{}/m{f}.rs", f % 200), text(f).into_bytes()))
@@ -321,7 +329,7 @@ async fn row(b: &Budget) {
         .map(|(p, t)| (p.as_str(), t.as_slice()))
         .collect();
     let source: u64 = owned.iter().map(|(_, t)| t.len() as u64).sum();
-    let r = Repo::new(&refs).await;
+    let r = Repo::new(b2, &refs).await;
     let build = built.elapsed();
     say(&format!("{} files built and indexed in {build:?}", b.files));
     let mut missed: Vec<String> = Vec::new();
@@ -367,7 +375,9 @@ async fn row(b: &Budget) {
             None => snap.len(),
         });
         let began = stund::real::instant();
-        scan_with(&snap, &r.root, &GitCli, &|_| true, query, narrow.as_ref()).unwrap();
+        crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
+            .await
+            .unwrap();
         scan_t.push(began.elapsed());
     }
     cands.sort_unstable();
@@ -425,11 +435,13 @@ async fn row(b: &Budget) {
     for k in 0..ROUNDS {
         let rel = format!("edit_{k}.txt");
         let body = format!("fresh edit marker_{k}_zq\n");
-        eitri::replace_file(&r.root.join(&rel), body.as_bytes()).unwrap();
-        crate::gitfx::git(&r.root, &["add", "-f", &rel]);
+        eitri::replace_file_async(&r.root.join(&rel), body.as_bytes())
+            .await
+            .unwrap();
+        crate::gitfx::git(b2, &r.root, &["add", "-f", &rel]);
         let query = q(&format!("marker_{k}_zq"), false, 10);
         let began = stund::real::instant();
-        r.index().await;
+        r.index(b2).await;
         let (_, hits) = with_index(&r, &query).await;
         edits.push(began.elapsed());
         assert_eq!(hits, 1, "the edit {k} is found at once");
@@ -481,15 +493,21 @@ async fn row(b: &Budget) {
 #[test]
 #[ignore = "timing: exact search speed gates on a tree of 4,000 files"]
 fn exact_speed_tree() {
-    saman::Executor::new(PARALLEL)
-        .unwrap()
-        .block_on(async { row(&TREE).await });
+    saman::entry(|b| {
+        saman::Executor::new(PARALLEL)
+            .unwrap()
+            .block_on(async { row(b, &TREE).await });
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "timing: exact search speed gates on a tree of 400,000 files"]
 fn exact_speed_chromium() {
-    saman::Executor::new(PARALLEL)
-        .unwrap()
-        .block_on(async { row(&CHROMIUM).await });
+    saman::entry(|b| {
+        saman::Executor::new(PARALLEL)
+            .unwrap()
+            .block_on(async { row(b, &CHROMIUM).await });
+    })
+    .unwrap();
 }

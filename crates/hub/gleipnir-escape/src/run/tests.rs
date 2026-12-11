@@ -424,13 +424,14 @@ fn subset_rules() {
 
 #[test]
 fn spec_defaults_and_the_probe_dir() {
-    let fx = Fixture::new().unwrap();
+    saman::entry(|b| {
+    let fx = Fixture::new(b).unwrap();
     let r = row(
         json!({"row": "r", "tier": "reduced", "spec": {"write": ["${W}"]}, "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
     let bin = fx.path("bin");
     // The Linux defaults on any host (the macOS ones are `macos_row_specs_validate_and_make_a_profile`'s).
-    let spec = build_spec_for(&fx, &r, &bin, true).unwrap();
+    let spec = build_spec_for(b, &fx, &r, &bin, true).unwrap();
     assert_eq!(spec["chdir"], fx.path("w").to_string_lossy().as_ref());
     assert_eq!(spec["tmp"], fx.path("t").to_string_lossy().as_ref());
     assert_eq!(spec["layers"]["landlock_min_abi"], 9);
@@ -448,21 +449,24 @@ fn spec_defaults_and_the_probe_dir() {
     let r = row(
         json!({"row": "r", "spec": {"net": "shared"}, "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
-    let spec = build_spec(&fx, &r, &bin).unwrap();
+    let spec = build_spec(b, &fx, &r, &bin).unwrap();
     assert_eq!(spec["net"], "shared");
     assert!(spec.get("run").is_none() && spec.get("sockets").is_none());
     // The spec the harness builds is one gleipnir parses.
     serde_json::from_value::<gleipnir::Spec>(spec).unwrap();
+    fx.end();
+}).unwrap();
 }
 
 #[test]
 fn a_web_rows_relay_goes_to_the_web_proxy() {
-    let mut fx = Fixture::new().unwrap();
+    saman::entry(|b| {
+    let mut fx = Fixture::new(b).unwrap();
     let r = row(
         json!({"row": "r", "web": true, "grants": [{"target": {"host_port": "host.drgnx.internal:${TCP_LO_PORT}"}}], "dns": {"a.test": ["${HOST_LAN}"]}, "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
     let bin = fx.path("bin");
-    let spec = build_spec_for(&fx, &r, &bin, true).unwrap();
+    let spec = build_spec_for(b, &fx, &r, &bin, true).unwrap();
     let web = fx.path("run/drgnx/s/S1/web.sock");
     let web = web.to_string_lossy();
     assert_eq!(
@@ -478,7 +482,7 @@ fn a_web_rows_relay_goes_to_the_web_proxy() {
     );
     serde_json::from_value::<gleipnir::Spec>(spec).unwrap();
     // The row's grants (placeholders filled) and names reach the web proxy; a bad grant fails the row.
-    setup(&mut fx, &r, true).unwrap();
+    setup(b, &mut fx, &r, true).unwrap();
     assert!(
         fx.env("/usr/bin")
             .contains(&("HTTPS_PROXY".into(), format!("http://{}", fx.addrs.web_tcp)))
@@ -486,334 +490,360 @@ fn a_web_rows_relay_goes_to_the_web_proxy() {
     let bad = row(
         json!({"row": "r", "web": true, "grants": [{"target": {"host_port": "[::ffff:10.0.0.1]:80"}}], "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
-    let e = setup(&mut fx, &bad, true).err().unwrap().to_string();
+    let e = setup(b, &mut fx, &bad, true).err().unwrap().to_string();
     assert!(e.contains("plain IPv4"), "{e}");
+    fx.end();
+}).unwrap();
 }
 
 #[test]
 fn the_pause_dance_swaps_a_path_for_a_link() {
-    let dir = tempfile::tempdir().unwrap();
-    // a true name: the swap goes through eitri, which refuses a link in a path
-    let root = dir.path().canonicalize().unwrap();
-    let fifo = root.join("f");
-    let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    let (task, target) = (root.join("task"), root.join("elsewhere"));
-    std::fs::create_dir(&task).unwrap();
-    std::fs::create_dir(&target).unwrap();
-    // A stand-in for `ratatoskr --pause-before-spawn`: writes "opened", waits for a line.
-    let f2 = fifo.clone();
-    let pool = saman::Executor::new(1).unwrap();
-    let mut child = pool
-        .block_on(draugr::spawn(crate::fixture::program(
-            "sh",
-            vec![
-                "-c".into(),
-                format!(
-                    "echo opened > '{0}'; read line < '{0}'; echo got-$line",
-                    f2.display()
-                )
-                .into(),
-            ],
-        )))
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        // a true name: the swap goes through eitri, which refuses a link in a path
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
+        let fifo = root.join("f");
+        let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let (task, target) = (root.join("task"), root.join("elsewhere"));
+        eitri::fs::create_dir(b, &task).unwrap();
+        eitri::fs::create_dir(b, &target).unwrap();
+        // A stand-in for `ratatoskr --pause-before-spawn`: writes "opened", waits for a line.
+        let f2 = fifo.clone();
+        let pool = saman::Executor::new(1).unwrap();
+        let mut child = pool
+            .block_on(draugr::spawn(crate::fixture::program(
+                "sh",
+                vec![
+                    "-c".into(),
+                    format!(
+                        "echo opened > '{0}'; read line < '{0}'; echo got-$line",
+                        f2.display()
+                    )
+                    .into(),
+                ],
+            )))
+            .unwrap();
+        // the stand-in always reaches the pause: it never counts as gone
+        pause_dance(b, &fifo, &[(task.clone(), target.clone())], &mut || false).unwrap();
+        let mut out = Vec::new();
+        pool.block_on(tokio::io::AsyncReadExt::read_to_end(
+            &mut child.take_stdout().unwrap(),
+            &mut out,
+        ))
         .unwrap();
-    // the stand-in always reaches the pause: it never counts as gone
-    pause_dance(&fifo, &[(task.clone(), target.clone())], &mut || false).unwrap();
-    let mut out = Vec::new();
-    pool.block_on(tokio::io::AsyncReadExt::read_to_end(
-        &mut child.take_stdout().unwrap(),
-        &mut out,
-    ))
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "got-go");
+        assert!(eitri::fs::is_symlink(b, &task));
+        assert!(eitri::fs::is_dir(b, root.join("task.orig")));
+    })
     .unwrap();
-    assert_eq!(String::from_utf8_lossy(&out).trim(), "got-go");
-    assert!(task.is_symlink());
-    assert!(root.join("task.orig").is_dir());
 }
 
-fn mac_rows() -> Vec<Row> {
+fn mac_rows(b: &saman::Blocking) -> Vec<Row> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("rows/macos");
-    crate::row::load_dir(&dir).unwrap()
+    crate::row::load_dir(b, &dir).unwrap()
 }
 
 #[test]
 fn macos_rows_cover_mac_sb_10_and_skip_elsewhere() {
-    let rows = mac_rows();
-    let names: Vec<&str> = rows.iter().map(|r| r.row.as_str()).collect();
-    // The plan's table (Task 16) and the Mac checklist's (a)-(j): one row at least for each.
-    for want in [
-        "mac-profile-accepted",
-        "mac-works",
-        "mac-works-git",
-        "mac-devices",
-        "mac-tmp-metadata-only",
-        "mac-home-closed",
-        "mac-users-shared-closed",
-        "mac-fds-closed",
-        "mac-writes",
-        "mac-case",
-        "mac-rename-hidden-dir",
-        "mac-rename-task-out",
-        "mac-rename-over-root",
-        "mac-rename-binds-out",
-        "mac-link-hidden-pinned",
-        "mac-swap-and-dir-clone",
-        "mac-renames-still-work",
-        "mac-sockets",
-        "mac-net-shared",
-        "mac-net-isolated",
-        "mac-env-clean",
-        "mac-k1",
-        "mac-k2",
-        "mac-k8",
-        "mac-no-controlling-tty",
-        "mac-leaves-group-the-gap",
-    ] {
-        assert!(names.contains(&want), "no row {want}");
-    }
-    let host = Host {
-        in_container: false,
-        root: false,
-        landlock_abi: 0,
-        x32: false,
-        host_open: false,
-    };
-    for r in &rows {
-        assert_eq!(r.platform(), Platform::Macos, "{}", r.row);
-        if !cfg!(target_os = "macos") {
-            assert_eq!(skip_reason(r, &host), Some(Skip::NeedsMacos), "{}", r.row);
+    saman::entry(|b| {
+        let rows = mac_rows(b);
+        let names: Vec<&str> = rows.iter().map(|r| r.row.as_str()).collect();
+        // The plan's table (Task 16) and the Mac checklist's (a)-(j): one row at least for each.
+        for want in [
+            "mac-profile-accepted",
+            "mac-works",
+            "mac-works-git",
+            "mac-devices",
+            "mac-tmp-metadata-only",
+            "mac-home-closed",
+            "mac-users-shared-closed",
+            "mac-fds-closed",
+            "mac-writes",
+            "mac-case",
+            "mac-rename-hidden-dir",
+            "mac-rename-task-out",
+            "mac-rename-over-root",
+            "mac-rename-binds-out",
+            "mac-link-hidden-pinned",
+            "mac-swap-and-dir-clone",
+            "mac-renames-still-work",
+            "mac-sockets",
+            "mac-net-shared",
+            "mac-net-isolated",
+            "mac-env-clean",
+            "mac-k1",
+            "mac-k2",
+            "mac-k8",
+            "mac-no-controlling-tty",
+            "mac-leaves-group-the-gap",
+        ] {
+            assert!(names.contains(&want), "no row {want}");
         }
-        // Every refusing expectation names Seatbelt's errnos or none; a Linux-only errno would never match there.
-        // The exceptions are the kernel's own answers: ENXIO for a process without a controlling terminal, ENOENT for a
-        // spelling APFS does not take for the file (the `-is-not-` rows, whose control is a no-such-file too).
-        for e in &r.expect {
-            assert!(
-                e.errno.iter().all(|n| n == "EPERM"
-                    || n == "EACCES"
-                    || (n == "ENXIO" && r.row == "mac-no-controlling-tty")
-                    || (n == "ENOENT" && r.row.contains("-is-not-"))),
-                "{}",
-                r.row
-            );
+        let host = Host {
+            in_container: false,
+            root: false,
+            landlock_abi: 0,
+            x32: false,
+            host_open: false,
+        };
+        for r in &rows {
+            assert_eq!(r.platform(), Platform::Macos, "{}", r.row);
+            if !cfg!(target_os = "macos") {
+                assert_eq!(skip_reason(r, &host), Some(Skip::NeedsMacos), "{}", r.row);
+            }
+            // Every refusing expectation names Seatbelt's errnos or none; a Linux-only errno would never match there.
+            // The exceptions are the kernel's own answers: ENXIO for a process without a controlling terminal, ENOENT for a
+            // spelling APFS does not take for the file (the `-is-not-` rows, whose control is a no-such-file too).
+            for e in &r.expect {
+                assert!(
+                    e.errno.iter().all(|n| n == "EPERM"
+                        || n == "EACCES"
+                        || (n == "ENXIO" && r.row == "mac-no-controlling-tty")
+                        || (n == "ENOENT" && r.row.contains("-is-not-"))),
+                    "{}",
+                    r.row
+                );
+            }
+            // An `-is-not-` row hides a file the probe cannot name, so it shows something only when its control is a
+            // no-such-file too.
+            if r.row.contains("-is-not-") {
+                assert!(r.control, "{}: no control", r.row);
+                assert_eq!(
+                    format!("{:?}", r.control_expect.as_ref()),
+                    format!("{:?}", Some(&r.expect)),
+                    "{}: the control must expect what the sandbox does",
+                    r.row
+                );
+            }
         }
-        // An `-is-not-` row hides a file the probe cannot name, so it shows something only when its control is a
-        // no-such-file too.
-        if r.row.contains("-is-not-") {
-            assert!(r.control, "{}: no control", r.row);
-            assert_eq!(
-                format!("{:?}", r.control_expect.as_ref()),
-                format!("{:?}", Some(&r.expect)),
-                "{}: the control must expect what the sandbox does",
-                r.row
-            );
-        }
-    }
+    })
+    .unwrap();
 }
 
 /// `rows/any` runs on macOS with `--require-all` (gate review B1): none of its rows may need Linux, or the macOS job
 /// fails on a skip.
 #[test]
 fn any_rows_run_on_macos() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("rows/any");
-    let rows = crate::row::load_dir(&dir).unwrap();
-    assert!(!rows.is_empty());
-    let linux_only = [
-        Need::Linux,
-        Need::Bwrap,
-        Need::Reduced,
-        Need::Landlock,
-        Need::Seccomp,
-        Need::Netns,
-        Need::X32,
-        Need::HostOpen,
-    ];
-    for r in &rows {
-        assert_eq!(r.platform(), Platform::Any, "{}", r.row);
-        assert!(
-            !r.needs.iter().any(|n| linux_only.contains(n)),
-            "{} needs Linux but sits in rows/any",
-            r.row
-        );
-    }
+    saman::entry(|b| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("rows/any");
+        let rows = crate::row::load_dir(b, &dir).unwrap();
+        assert!(!rows.is_empty());
+        let linux_only = [
+            Need::Linux,
+            Need::Bwrap,
+            Need::Reduced,
+            Need::Landlock,
+            Need::Seccomp,
+            Need::Netns,
+            Need::X32,
+            Need::HostOpen,
+        ];
+        for r in &rows {
+            assert_eq!(r.platform(), Platform::Any, "{}", r.row);
+            assert!(
+                !r.needs.iter().any(|n| linux_only.contains(n)),
+                "{} needs Linux but sits in rows/any",
+                r.row
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// The specs the macOS rows carry are ones gleipnir accepts for the macOS target and turns into a profile. This is
 /// what Linux CI can know about them; whether Seatbelt behaves as they say is the macOS run's.
 #[test]
 fn macos_row_specs_validate_and_make_a_profile() {
-    for r in mac_rows() {
-        let mut fx = Fixture::new().unwrap();
-        setup(&mut fx, &r, false).unwrap();
-        let spec = build_spec_for(&fx, &r, &fx.path("bin"), false).unwrap();
-        let spec: gleipnir::Spec =
-            serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        let p = |rel: &str| fx.path(rel);
-        let ctx = gleipnir::Context {
-            home: p("home"),
-            closed: vec![p("data"), p("config")],
-            user_sockets: vec![
-                p("run/drgnx/hub-0000.sock"),
-                p("run/emacs/server"),
-                p("run/bus"),
-                p("run/ssh-agent.sock"),
-            ],
-            run_parents: vec![p("run/drgnx/s")],
-            program_dirs: vec!["/usr/bin".into()],
-            ..gleipnir::Context::default()
-        };
-        let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::Macos)
-            .unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        let profile = gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default())
-            .unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        if r.row == "mac-case" {
-            // The case-insensitive denies the row exists to test.
-            for want in [
-                "[Cc][Oo][Mm][Mm][Oo][Nn][Dd][Ii][Rr]",
-                "[Ee][Nn][Vv]",
-                "[Gg][Ii][Tt]",
-            ] {
-                assert!(profile.contains(want), "mac-case: no deny for {want}");
+    saman::entry(|b| {
+        for r in mac_rows(b) {
+            let mut fx = Fixture::new(b).unwrap();
+            setup(b, &mut fx, &r, false).unwrap();
+            let spec = build_spec_for(b, &fx, &r, &fx.path("bin"), false).unwrap();
+            let spec: gleipnir::Spec =
+                serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            let p = |rel: &str| fx.path(rel);
+            let ctx = gleipnir::Context {
+                home: p("home"),
+                closed: vec![p("data"), p("config")],
+                user_sockets: vec![
+                    p("run/drgnx/hub-0000.sock"),
+                    p("run/emacs/server"),
+                    p("run/bus"),
+                    p("run/ssh-agent.sock"),
+                ],
+                run_parents: vec![p("run/drgnx/s")],
+                program_dirs: vec!["/usr/bin".into()],
+                ..gleipnir::Context::default()
+            };
+            let valid = gleipnir::validate(b, spec, &ctx, gleipnir::Target::Macos)
+                .unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            let profile = gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default())
+                .unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            if r.row == "mac-case" {
+                // The case-insensitive denies the row exists to test.
+                for want in [
+                    "[Cc][Oo][Mm][Mm][Oo][Nn][Dd][Ii][Rr]",
+                    "[Ee][Nn][Vv]",
+                    "[Gg][Ii][Tt]",
+                ] {
+                    assert!(profile.contains(want), "mac-case: no deny for {want}");
+                }
             }
+            if r.row == "mac-net-isolated" {
+                let port = fx.addrs.proxy_tcp.port();
+                assert!(
+                    profile.contains(&format!("localhost:{port}")),
+                    "the proxy port is listed"
+                );
+            }
+            fx.end();
         }
-        if r.row == "mac-net-isolated" {
-            let port = fx.addrs.proxy_tcp.port();
-            assert!(
-                profile.contains(&format!("localhost:{port}")),
-                "the proxy port is listed"
-            );
-        }
-    }
+    })
+    .unwrap();
 }
 
-fn browser_rows() -> Vec<Row> {
+fn browser_rows(b: &saman::Blocking) -> Vec<Row> {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("rows/linux/browser.jsonl");
-    crate::row::parse_file(&file, Platform::Linux).unwrap()
+    crate::row::parse_file(b, &file, Platform::Linux).unwrap()
 }
 
 /// The browser layer's rows: the plan's table, each `blocked` one with its control; a host below ABI 9 skips the
 /// layer's rows but runs the refusal row and the agent's two seccomp rows.
 #[test]
 fn browser_rows_cover_the_table_and_skip_below_abi_9() {
-    let rows = browser_rows();
-    let names: Vec<&str> = rows.iter().map(|r| r.row.as_str()).collect();
-    for want in [
-        "browser-cannot-read-worktree",
-        "browser-cannot-read-login-dir",
-        "browser-cannot-read-agent-tmp",
-        "browser-cannot-read-agent-environ",
-        "browser-cannot-connect-hub-sock",
-        "browser-cannot-connect-mcp-sock",
-        "browser-cannot-connect-provider-port",
-        "browser-cannot-connect-cdp-port",
-        "browser-reaches-web-port-and-a-local-port",
-        "browser-cannot-bind-tcp",
-        "browser-cannot-signal-agent",
-        "browser-cannot-reach-agent-abstract",
-        "browser-writes-own-dir-only",
-        "browser-below-abi9-refused",
-        "agent-pidfd-getfd-refused",
-        "agent-process-vm-readv-refused",
-    ] {
-        assert!(names.contains(&want), "no row {want}");
-    }
-    let host = Host {
-        in_container: false,
-        root: false,
-        landlock_abi: 8,
-        x32: false,
-        host_open: false,
-    };
-    for r in &rows {
-        let skip = skip_reason(r, &host);
-        if !cfg!(target_os = "linux") {
-            assert_eq!(skip, Some(Skip::NeedsLinux), "{}", r.row);
-        } else if r.needs.contains(&Need::Browser) {
-            assert_eq!(
-                skip,
-                Some(Skip::LandlockBelow { have: 8, need: 9 }),
-                "{}",
-                r.row
-            );
-        } else {
-            assert_eq!(skip, None, "{}", r.row);
+    saman::entry(|b| {
+        let rows = browser_rows(b);
+        let names: Vec<&str> = rows.iter().map(|r| r.row.as_str()).collect();
+        for want in [
+            "browser-cannot-read-worktree",
+            "browser-cannot-read-login-dir",
+            "browser-cannot-read-agent-tmp",
+            "browser-cannot-read-agent-environ",
+            "browser-cannot-connect-hub-sock",
+            "browser-cannot-connect-mcp-sock",
+            "browser-cannot-connect-provider-port",
+            "browser-cannot-connect-cdp-port",
+            "browser-reaches-web-port-and-a-local-port",
+            "browser-cannot-bind-tcp",
+            "browser-cannot-signal-agent",
+            "browser-cannot-reach-agent-abstract",
+            "browser-writes-own-dir-only",
+            "browser-below-abi9-refused",
+            "agent-pidfd-getfd-refused",
+            "agent-process-vm-readv-refused",
+        ] {
+            assert!(names.contains(&want), "no row {want}");
         }
-    }
+        let host = Host {
+            in_container: false,
+            root: false,
+            landlock_abi: 8,
+            x32: false,
+            host_open: false,
+        };
+        for r in &rows {
+            let skip = skip_reason(r, &host);
+            if !cfg!(target_os = "linux") {
+                assert_eq!(skip, Some(Skip::NeedsLinux), "{}", r.row);
+            } else if r.needs.contains(&Need::Browser) {
+                assert_eq!(
+                    skip,
+                    Some(Skip::LandlockBelow { have: 8, need: 9 }),
+                    "{}",
+                    r.row
+                );
+            } else {
+                assert_eq!(skip, None, "{}", r.row);
+            }
+        }
+    })
+    .unwrap();
 }
 
 /// A browser-layer row's spec is a browser session's (the web, CDP and provider relays, the session's sockets, the
 /// local port, the probe as the browser's program), and gleipnir accepts it for the full tier with its floor at 9.
 #[test]
 fn browser_row_specs_validate_for_the_full_tier() {
-    for r in browser_rows().iter().filter(|r| r.layer.is_some()) {
-        let mut fx = Fixture::new().unwrap();
-        fx.session_sockets().unwrap();
-        setup(&mut fx, r, false).unwrap();
-        let bin = fx.path("bin");
-        eitri::replace_file(&bin.join("gleipnir-probe"), b"x").unwrap();
-        let spec = build_spec_for(&fx, r, &bin, true).unwrap();
-        let run = |s: &str| fx.path("run/drgnx/s/S1").join(s);
-        let ports: Vec<u64> = spec["net"]["isolated"]["relay"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["port"].as_u64().unwrap())
-            .collect();
-        assert_eq!(ports, [3128, 3130, 9222], "{}", r.row);
-        assert_eq!(spec["sockets"].as_array().unwrap().len(), 5, "{}", r.row);
-        assert_eq!(spec["extra_tcp_ports"], json!([5173]), "{}", r.row);
-        assert_eq!(
-            spec["browser"]["program"],
-            bin.join("gleipnir-probe").to_string_lossy().as_ref()
-        );
-        let spec: gleipnir::Spec =
-            serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        let p = |rel: &str| fx.path(rel);
-        let ctx = gleipnir::Context {
-            home: p("home"),
-            closed: vec![p("data"), p("config")],
-            user_sockets: vec![p("run/drgnx/hub-0000.sock"), p("run/bus")],
-            run_parents: vec![p("run/drgnx/s")],
-            program_dirs: vec!["/usr/bin".into()],
-            ..gleipnir::Context::default()
-        };
-        let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::LinuxBwrap)
-            .unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        assert_eq!(valid.spec().layers.landlock_min_abi, 9, "{}", r.row);
-        assert!(valid.spec().sockets.contains(&run("cdp.sock")), "{}", r.row);
-    }
+    saman::entry(|b| {
+        for r in browser_rows(b).iter().filter(|r| r.layer.is_some()) {
+            let mut fx = Fixture::new(b).unwrap();
+            fx.session_sockets().unwrap();
+            setup(b, &mut fx, r, false).unwrap();
+            let bin = fx.path("bin");
+            eitri::replace_file(b, &bin.join("gleipnir-probe"), b"x").unwrap();
+            let spec = build_spec_for(b, &fx, r, &bin, true).unwrap();
+            let run = |s: &str| fx.path("run/drgnx/s/S1").join(s);
+            let ports: Vec<u64> = spec["net"]["isolated"]["relay"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["port"].as_u64().unwrap())
+                .collect();
+            assert_eq!(ports, [3128, 3130, 9222], "{}", r.row);
+            assert_eq!(spec["sockets"].as_array().unwrap().len(), 5, "{}", r.row);
+            assert_eq!(spec["extra_tcp_ports"], json!([5173]), "{}", r.row);
+            assert_eq!(
+                spec["browser"]["program"],
+                bin.join("gleipnir-probe").to_string_lossy().as_ref()
+            );
+            let spec: gleipnir::Spec =
+                serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            let p = |rel: &str| fx.path(rel);
+            let ctx = gleipnir::Context {
+                home: p("home"),
+                closed: vec![p("data"), p("config")],
+                user_sockets: vec![p("run/drgnx/hub-0000.sock"), p("run/bus")],
+                run_parents: vec![p("run/drgnx/s")],
+                program_dirs: vec!["/usr/bin".into()],
+                ..gleipnir::Context::default()
+            };
+            let valid = gleipnir::validate(b, spec, &ctx, gleipnir::Target::LinuxBwrap)
+                .unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            assert_eq!(valid.spec().layers.landlock_min_abi, 9, "{}", r.row);
+            assert!(valid.spec().sockets.contains(&run("cdp.sock")), "{}", r.row);
+            fx.end();
+        }
+    })
+    .unwrap();
 }
 
 /// The browser run's two argvs: the probes run in the browser host, or in the stand-in agent for the control.
 #[test]
 fn browser_layer_argv_puts_the_probes_in_the_browser_or_the_agent() {
-    let fx = Fixture::new().unwrap();
-    let probe = Path::new("/p/gleipnir-probe");
-    let probes = vec!["fds".to_string(), "--and".into(), "fds".into()];
-    let abs = fx.value("ABSTRACT").unwrap();
-    let (b, a) = browser_layer_argv(&fx, probe, probes.clone(), false).unwrap();
-    assert_eq!(
-        b,
-        [
-            "/p/gleipnir-probe",
-            "--as-browser",
-            "/tmp/drgnx-browser",
-            "fds",
-            "--and",
-            "fds"
-        ]
-    );
-    assert_eq!(
-        a,
-        [
-            "/p/gleipnir-probe",
-            "--stand-in",
-            "/tmp/drgnx-browser",
-            abs.as_str(),
-            "5173"
-        ]
-    );
-    let (b, a) = browser_layer_argv(&fx, probe, probes, true).unwrap();
-    assert_eq!(b.len(), 3);
-    assert_eq!(&a[5..], ["fds", "--and", "fds"]);
+    saman::entry(|b2| {
+        let fx = Fixture::new(b2).unwrap();
+        let probe = Path::new("/p/gleipnir-probe");
+        let probes = vec!["fds".to_string(), "--and".into(), "fds".into()];
+        let abs = fx.value(b2, "ABSTRACT").unwrap();
+        let (b, a) = browser_layer_argv(b2, &fx, probe, probes.clone(), false).unwrap();
+        assert_eq!(
+            b,
+            [
+                "/p/gleipnir-probe",
+                "--as-browser",
+                "/tmp/drgnx-browser",
+                "fds",
+                "--and",
+                "fds"
+            ]
+        );
+        assert_eq!(
+            a,
+            [
+                "/p/gleipnir-probe",
+                "--stand-in",
+                "/tmp/drgnx-browser",
+                abs.as_str(),
+                "5173"
+            ]
+        );
+        let (b, a) = browser_layer_argv(b2, &fx, probe, probes, true).unwrap();
+        assert_eq!(b.len(), 3);
+        assert_eq!(&a[5..], ["fds", "--and", "fds"]);
+        fx.end();
+    })
+    .unwrap();
 }
 
 /// A row that needs `io_uring` is skipped, for that reason alone, where the host (a container's own seccomp, say)

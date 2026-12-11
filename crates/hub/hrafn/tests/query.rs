@@ -13,9 +13,11 @@ use std::path::Path;
 const FP: &str = "0fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa7";
 const DIMS: usize = 4;
 
-/// The vector cache of [`FP`] under DIR (`DIR/vectors/`).
-fn cache(dir: &Path) -> VectorCache {
-    VectorCache::open_writer(&dir.join("vectors"), FP, "{}").unwrap()
+/// The vector cache of [`FP`] under DIR (`DIR/vectors/`), opened on the blocking class.
+async fn cache(dir: &Path) -> VectorCache {
+    crate::open_writer_on(dir.join("vectors"), FP, "{}")
+        .await
+        .unwrap()
 }
 
 struct File {
@@ -103,7 +105,9 @@ async fn indexed() -> (
     HashMap<&'static str, &'static str>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let store = crate::open_store(&dir.path().join("code.db")).unwrap();
+    let store = crate::open_store_on(&dir.path().join("code.db"))
+        .await
+        .unwrap();
     let files = fixture();
     let listed: Vec<Listed> = files
         .iter()
@@ -124,12 +128,12 @@ async fn indexed() -> (
     refresh(
         &store,
         &listed,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             by_path
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
@@ -148,8 +152,8 @@ fn q(text: &str, scope: Scope) -> Query {
 }
 
 /// The files as they are, so nothing is moved.
-fn unchanged(texts: HashMap<&'static str, &'static str>) -> impl Fn(&str) -> Option<String> + Sync {
-    move |p: &str| texts.get(p).map(|t| t.to_string())
+fn unchanged(texts: HashMap<&'static str, &'static str>) -> hrafn::NowText {
+    hrafn::now_with(move |_, p| texts.get(p).map(|t| t.to_string()))
 }
 
 /// Pattern D. A query that is one exact name puts its definition first, whatever else the words match; the test file's
@@ -324,10 +328,9 @@ fn no_model_answers_keyword_with_lag() {
         assert_eq!(a.lag.model, None);
         let line = a.lag_line();
         assert!(line.starts_with("vectors: not used"), "{line}");
-        assert!(
-            line.contains("keyword and symbol results are current"),
-            "{line}"
-        );
+        // the answer's own line says nothing of the view: that is the gate's (`Freshness`), read at query time
+        assert!(!line.contains("results are current"), "{line}");
+        assert!(!line.contains("worktree:"), "{line}");
     })
 }
 
@@ -337,7 +340,7 @@ fn no_model_answers_keyword_with_lag() {
 fn vector_route_and_lag_line() {
     saman::block_on_current(async {
         let (dir, store, texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let want = hrafn::missing(&store, &c, 100).await.unwrap();
         assert!(want.len() >= 6, "{}", want.len());
         // one chunk, the hub's, gets a vector; nothing else does
@@ -377,10 +380,11 @@ fn vector_route_and_lag_line() {
         );
         assert!(
             a.lag_line()
-                .contains("exact, keyword and symbol results are current"),
+                .contains("their text is still found by exact, keyword and symbol search"),
             "the pending chunks are never silently missing: {}",
             a.lag_line()
         );
+        assert!(!a.lag_line().contains("results are current"));
     })
 }
 
@@ -391,7 +395,7 @@ fn vector_route_and_lag_line() {
 fn query_sees_only_its_repos_keys() {
     saman::block_on_current(async {
         let (dir, store, texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let hub = hrafn::missing(&store, &c, 100)
             .await
             .unwrap()
@@ -437,7 +441,7 @@ fn query_sees_only_its_repos_keys() {
 fn what_a_query_keeps_ends_at_the_next_write() {
     saman::block_on_current(async {
         let (dir, store, texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let want = hrafn::missing(&store, &c, 100).await.unwrap();
         let key = |name: &str| {
             want.iter()
@@ -498,7 +502,7 @@ fn what_a_query_keeps_ends_at_the_next_write() {
 fn a_new_vector_is_found_by_the_next_query_without_a_rebuild() {
     saman::block_on_current(async {
         let (dir, store, texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let want = hrafn::missing(&store, &c, 100).await.unwrap();
         let key = |name: &str| {
             want.iter()
@@ -552,7 +556,7 @@ fn a_new_vector_is_found_by_the_next_query_without_a_rebuild() {
 fn the_vector_scan_plan_is_one_pass_over_the_vectors() {
     saman::block_on_current(async {
         let (dir, store, _texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let text = plan_vc(&store, &c, hrafn::query::NEAREST_SQL, 0).await;
         assert!(!text.contains("LIST SUBQUERY"), "{text}");
         assert!(!text.contains("SCAN chunk "), "{text}");
@@ -566,7 +570,7 @@ fn the_vector_scan_plan_is_one_pass_over_the_vectors() {
 fn the_vector_scan_reads_no_chunk_per_vector() {
     saman::block_on_current(async {
         let (dir, store, _texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let plan = plan_vc(&store, &c, hrafn::query::NEAREST_SQL, 0).await;
         assert!(!plan.contains("SUBQUERY"), "{plan}");
         assert!(!plan.replace("chunk_vec", "").contains("chunk"), "{plan}");
@@ -581,7 +585,7 @@ fn the_vector_scan_reads_no_chunk_per_vector() {
 fn vector_route_reads_no_chunk_rows() {
     saman::block_on_current(async {
         let (dir, store, _texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         for sql in [
             hrafn::query::NEAREST_SQL,
             hrafn::query::VEC_SQL,
@@ -654,7 +658,7 @@ async fn embed_with(
 fn path_vector_lifts_the_file_named_by_the_query() {
     saman::block_on_current(async {
         let (dir, store, texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let paths = embed_with(&store, &c, &|_| vec![1.0, 0.0, 0.0, 0.0], &|p| {
             if p == "core/drgnx-hub.el" {
                 vec![0.0, 1.0, 0.0, 0.0]
@@ -694,7 +698,9 @@ fn path_vector_lifts_the_file_named_by_the_query() {
 fn one_key_in_two_files_is_one_hit() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let same =
             ";;; util.el --- shared helpers\n\n(defun util-clamp (x)\n  \"Clamp X.\"\n  x)\n";
         let other =
@@ -722,17 +728,20 @@ fn one_key_in_two_files_is_one_hit() {
         refresh(
             &store,
             &listed,
-            &|p: &str| {
-                by_path
-                    .get(p)
-                    .map(|t| t.as_bytes().to_vec())
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            },
+            &hrafn::read_with({
+                let by_path = by_path.clone();
+                move |_, p| {
+                    by_path
+                        .get(p)
+                        .map(|t| t.as_bytes().to_vec())
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+                }
+            }),
             &[],
         )
         .await
         .unwrap();
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         let want = hrafn::missing(&store, &c, 100).await.unwrap();
         let chunks: Vec<_> = want
             .iter()
@@ -757,7 +766,7 @@ fn one_key_in_two_files_is_one_hit() {
             &q("completely unrelated words", Scope::All),
             hrafn::View::Base,
             Some((&c, &[1.0, 0.0, 0.0, 0.0])),
-            &|p: &str| by_path.get(p).map(|t| t.to_string()),
+            &hrafn::now_with(move |_, p| by_path.get(p).map(|t| t.to_string())),
         )
         .await
         .unwrap();
@@ -773,7 +782,7 @@ fn one_key_in_two_files_is_one_hit() {
 fn the_lag_counts_are_passes_over_an_index() {
     saman::block_on_current(async {
         let (dir, store, _texts) = indexed().await;
-        let c = cache(dir.path());
+        let c = cache(dir.path()).await;
         for sql in [
             hrafn::index::LAG_TOTAL_SQL,
             hrafn::index::LAG_BEHIND_SQL,
@@ -852,7 +861,9 @@ fn an_unchanged_file_moves_no_hit() {
     saman::block_on_current(async {
         let text = "use std::fmt;\n\npub const FIRST_LIMIT: usize = 64;\n\n/// How long the second waits.\npub const SECOND_WAIT: u64 = 5;\n\n#[derive(Debug)]\nstruct ThirdArgs {\n    a: u32,\n}\n\nfn fourth_helper() -> u32 {\n    7\n}\n";
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let listed = vec![Listed {
             path: "src/lib.rs".into(),
             blob: "b".into(),
@@ -867,7 +878,7 @@ fn an_unchanged_file_moves_no_hit() {
         refresh(
             &store,
             &listed,
-            &|_: &str| Ok(text.as_bytes().to_vec()),
+            &hrafn::read_with(move |_, _| Ok(text.as_bytes().to_vec())),
             &[],
         )
         .await
@@ -892,7 +903,7 @@ fn an_unchanged_file_moves_no_hit() {
                 &q(&name, Scope::All),
                 hrafn::View::Base,
                 None,
-                &|_: &str| Some(text.to_string()),
+                &hrafn::now_with(move |_, _| Some(text.to_string())),
             )
             .await
             .unwrap();
@@ -922,15 +933,16 @@ fn reanchors_moved_hit() {
         .unwrap();
         let before = still.hits[0].clone();
         assert!(!before.reanchored);
-        let moved = |p: &str| {
-            texts.get(p).map(|t| {
+        let now = texts.clone();
+        let moved = hrafn::now_with(move |_, p| {
+            now.get(p).map(|t| {
                 if p == "core/drgnx-hub.el" {
                     format!(";; one\n;; two\n;; three\n{t}")
                 } else {
                     t.to_string()
                 }
             })
-        };
+        });
         let after = search(
             &store,
             &q("drgnx-hub-call", Scope::All),
@@ -953,7 +965,7 @@ fn reanchors_moved_hit() {
             &q("drgnx-hub-call", Scope::All),
             hrafn::View::Base,
             None,
-            &|_: &str| None,
+            &hrafn::now_with(|_, _| None),
         )
         .await
         .unwrap();
@@ -1025,7 +1037,9 @@ async fn indexed_with(
     HashMap<&'static str, &'static str>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let store = crate::open_store(&dir.path().join("code.db")).unwrap();
+    let store = crate::open_store_on(&dir.path().join("code.db"))
+        .await
+        .unwrap();
     let listed: Vec<Listed> = files
         .iter()
         .map(|(p, t, class)| Listed {
@@ -1045,12 +1059,12 @@ async fn indexed_with(
     refresh(
         &store,
         &listed,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             by_path
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
@@ -1329,11 +1343,17 @@ fn search_reranked_reorders_the_top_cuts_to_k_and_keeps_the_answer_when_it_fails
             .unwrap();
         assert_eq!(down.hits, plain.hits, "the fused order stays");
         assert!(
-            down.notice
-                .as_deref()
-                .is_some_and(|n| n.contains("connection refused")),
+            down.notices
+                .iter()
+                .any(|n| n.kind == hrafn::NoticeKind::Rerank
+                    && n.detail.contains("connection refused")),
             "{:?}",
-            down.notice
+            down.notices
+        );
+        assert!(
+            down.lag_line().contains("rerank: "),
+            "the line names it: {}",
+            down.lag_line()
         );
     })
 }

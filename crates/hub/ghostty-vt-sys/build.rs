@@ -4,11 +4,15 @@
 //! cache (a non-empty Zig 0.17 cache can crash the build, and an empty one proves the build used only the pinned
 //! packages). Zig is a build tool only and must be 0.17.x.
 use sha2::{Digest, Sha256};
+use std::env;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, fs};
 
 fn main() -> villa::Result<()> {
+    saman::entry(build)?
+}
+
+fn build(b: &saman::Blocking) -> villa::Result<()> {
     annall::cli_out("cargo:rerun-if-changed=build.rs")?;
     annall::cli_out("cargo:rerun-if-changed=pin.toml")?;
     for v in ["GHOSTTY_VT_LIB", "GHOSTTY_VT_TARBALLS", "ZIG"] {
@@ -17,20 +21,23 @@ fn main() -> villa::Result<()> {
     if env::var_os("CARGO_FEATURE_GHOSTTY").is_none() {
         return Ok(());
     }
-    let pin = Pin::read(&PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("pin.toml"));
+    let pin = Pin::read(
+        b,
+        &PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("pin.toml"),
+    );
     annall::cli_out(&format!(
         "cargo:rustc-env=GHOSTTY_VT_PIN_VERSION={}",
         pin.version
     ))?;
     if let Some(lib) = env::var_os("GHOSTTY_VT_LIB") {
         let lib = PathBuf::from(lib);
-        let dir = if lib.is_file() {
+        let dir = if eitri::fs::is_file(b, &lib) {
             lib.parent().unwrap().to_path_buf()
         } else {
             lib
         };
         assert!(
-            dir.join("libghostty-vt.a").is_file(),
+            eitri::fs::is_file(b, dir.join("libghostty-vt.a")),
             "GHOSTTY_VT_LIB: no libghostty-vt.a in {}",
             dir.display()
         );
@@ -50,15 +57,15 @@ fn main() -> villa::Result<()> {
         pin.deps.1,
         zig_target()
     );
-    if prefix.join("lib/libghostty-vt.a").is_file()
-        && eitri::read_string(&stamp, 4096).ok().as_deref() == Some(&want)
+    if eitri::fs::is_file(b, prefix.join("lib/libghostty-vt.a"))
+        && eitri::read_string(b, &stamp, 4096).ok().as_deref() == Some(&want)
     {
         link(&prefix.join("lib"))?;
         return Ok(());
     }
     for (file, sha) in [&pin.source, &pin.deps] {
         let path = tarballs.join(file);
-        let bytes = fs::read(&path).unwrap_or_else(|e| {
+        let bytes = eitri::fs::read(b, &path).unwrap_or_else(|e| {
             panic!("cannot read {} ({e}): run crates/hub/ghostty-vt-sys/fetch.sh, or set GHOSTTY_VT_TARBALLS to the directory holding the pinned tarballs", path.display())
         });
         let got = hex(&Sha256::digest(&bytes));
@@ -70,10 +77,11 @@ fn main() -> villa::Result<()> {
         );
     }
     let src = out.join("src");
-    clear(&src)?;
-    fs::create_dir_all(&src).unwrap();
+    clear(b, &src)?;
+    eitri::fs::create_dir_all(b, &src).unwrap();
     for (file, _) in [&pin.source, &pin.deps] {
         run(
+            b,
             spec(
                 "tar",
                 &src,
@@ -91,8 +99,12 @@ fn main() -> villa::Result<()> {
     let tree = src.join(format!("libghostty-vt-{}", pin.version));
     let deps = src.join(format!("libghostty-vt-{}-deps", pin.version));
     let zig = env::var("ZIG").unwrap_or_else(|_| "zig".into());
-    let version = draugr::run(spec(&zig, &out, &[], vec!["version".into()]), STEP_DEADLINE)
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let version = draugr::run(
+        b,
+        spec(&zig, &out, &[], vec!["version".into()]),
+        STEP_DEADLINE,
+    )
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     match version {
         Ok(v) if v.starts_with(&format!("{}.", pin.zig)) => {}
         Ok(v) => panic!(
@@ -106,9 +118,9 @@ fn main() -> villa::Result<()> {
     }
     let cache = out.join("zig-cache");
     let zig_local = out.join("zig-local");
-    clear(&cache)?;
-    fs::create_dir_all(&cache).unwrap();
-    clear(&prefix)?;
+    clear(b, &cache)?;
+    eitri::fs::create_dir_all(b, &cache).unwrap();
+    clear(b, &prefix)?;
     let mut args: Vec<std::ffi::OsString> = vec![
         "build".into(),
         "--prefix".into(),
@@ -131,13 +143,13 @@ fn main() -> villa::Result<()> {
         ],
         args,
     );
-    run(cmd, "zig build")?;
+    run(b, cmd, "zig build")?;
     assert!(
-        prefix.join("lib/libghostty-vt.a").is_file(),
+        eitri::fs::is_file(b, prefix.join("lib/libghostty-vt.a")),
         "zig build left no libghostty-vt.a in {}",
         prefix.display()
     );
-    eitri::replace_file(&stamp, want.as_bytes())?;
+    eitri::replace_file(b, &stamp, want.as_bytes())?;
     link(&prefix.join("lib"))
 }
 
@@ -176,9 +188,9 @@ fn spec(
     }
 }
 
-fn run(spec: draugr::Spec, what: &str) -> villa::Result<()> {
+fn run(b: &saman::Blocking, spec: draugr::Spec, what: &str) -> villa::Result<()> {
     let out =
-        draugr::run(spec, STEP_DEADLINE).map_err(|e| villa::Error::from(e).with_detail(what))?;
+        draugr::run(b, spec, STEP_DEADLINE).map_err(|e| villa::Error::from(e).with_detail(what))?;
     if out.status.success() {
         return Ok(());
     }
@@ -189,8 +201,8 @@ fn run(spec: draugr::Spec, what: &str) -> villa::Result<()> {
 }
 
 /// DIR and everything in it removed; a folder that is not there is already clear.
-fn clear(dir: &Path) -> villa::Result<()> {
-    match fs::remove_dir_all(dir) {
+fn clear(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+    match eitri::fs::remove_dir_all(b, dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(villa::Error::from(e)),
         _ => Ok(()),
     }
@@ -226,8 +238,8 @@ struct Pin {
 }
 
 impl Pin {
-    fn read(path: &Path) -> Pin {
-        let text = eitri::read_string(path, 1 << 20).unwrap();
+    fn read(b: &saman::Blocking, path: &Path) -> Pin {
+        let text = eitri::read_string(b, path, 1 << 20).unwrap();
         let (mut section, mut version, mut zig) = (String::new(), String::new(), String::new());
         let (mut source, mut deps) = (
             (String::new(), String::new()),

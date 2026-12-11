@@ -66,8 +66,6 @@ struct St {
 pub struct DebugViews {
     views: Mutex<HashMap<(u64, String), St>>,
     hooked: OnceLock<()>,
-    /// One build at a time.
-    gate: tokio::sync::Mutex<()>,
     /// A change came while the views were being built: build them again.
     building: AtomicBool,
     again: AtomicBool,
@@ -178,15 +176,15 @@ async fn evaluate_all(
 
 /// ROOT's breakpoints as the view shows them: each adapter type's exception filters (one per type of SNAPS), the
 /// function breakpoints, each file's.
-fn bps_of(d: &Debug, root: &str, snaps: &[Snap]) -> Bps {
-    let (functions, files) = d.bp_lists(root);
+fn bps_of(d: &Debug, root: &str, snaps: &[Snap]) -> Result<Bps, crate::debug::Loading> {
+    let (functions, files) = d.bp_lists(root)?;
     let mut filters = vec![];
     let mut types = BTreeSet::new();
     for sn in snaps {
         if !types.insert(sn.adapter.clone()) {
             continue;
         }
-        let on = d.filters_on(root, &sn.adapter, &sn.caps);
+        let on = d.filters_on(root, &sn.adapter, &sn.caps)?;
         for f in sn.caps["exceptionBreakpointFilters"]
             .as_array()
             .into_iter()
@@ -203,12 +201,12 @@ fn bps_of(d: &Debug, root: &str, snaps: &[Snap]) -> Bps {
             });
         }
     }
-    Bps {
+    Ok(Bps {
         filters,
         functions,
         files,
-        data: d.data_lists(root),
-    }
+        data: d.data_lists(root)?,
+    })
 }
 
 impl DebugViews {
@@ -216,7 +214,11 @@ impl DebugViews {
     fn hook(&self, f: &Front) {
         self.hooked.get_or_init(|| {
             let weak: Option<Weak<Front>> = f.core.views.front_weak();
-            f.debug.debug(f).on_change(Arc::new(move || {
+            let Ok(d) = f.debug.debug(f) else {
+                tracing::warn!(target: "drgnx::debug", "the debug views are not hooked: the debug hub is not bound");
+                return;
+            };
+            d.on_change(Arc::new(move || {
                 if let Some(front) = weak.as_ref().and_then(Weak::upgrade) {
                     crate::clock::spawn("debug-view:build", async move {
                         front.core.views.debugs.build_all(&front).await;
@@ -232,18 +234,29 @@ impl DebugViews {
         if self.building.swap(true, Ordering::SeqCst) {
             return;
         }
-        while self.again.swap(false, Ordering::SeqCst) {
-            let keys: Vec<(u64, String)> = lock(&self.views).keys().cloned().collect();
-            for (conn, view) in keys {
-                self.build(f, conn, &view).await;
-            }
-        }
-        self.building.store(false, Ordering::SeqCst);
+        self.build_claimed(f).await;
     }
 
-    /// CONN's VIEW built again: its sessions' trees brought to their stops and filled, its lines, model and rows.
+    /// Builds every view while a change is asked, then lets go of `building`. The caller claimed `building` (it is the
+    /// only one that builds or splices now); a change that comes while it lets go is built, never lost.
+    async fn build_claimed(&self, f: &Front) {
+        loop {
+            while self.again.swap(false, Ordering::SeqCst) {
+                let keys: Vec<(u64, String)> = lock(&self.views).keys().cloned().collect();
+                for (conn, view) in keys {
+                    self.build(f, conn, &view).await;
+                }
+            }
+            self.building.store(false, Ordering::SeqCst);
+            if !self.again.load(Ordering::SeqCst) || self.building.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+    }
+
+    /// CONN's VIEW built again: its sessions' trees brought to their stops and filled, its lines, model and rows. The
+    /// caller claimed `building`.
     async fn build(&self, f: &Front, conn: u64, view: &str) {
-        let _gate = self.gate.lock().await;
         let key = (conn, view.to_owned());
         let Some((root, sel, opened, mut cache)) = lock(&self.views).get_mut(&key).map(|st| {
             (
@@ -255,9 +268,15 @@ impl DebugViews {
         }) else {
             return;
         };
-        let d = f.debug.debug(f).clone();
+        let Ok(d) = f.debug.debug(f).cloned() else {
+            return;
+        };
+        // the breakpoint stores' load ended: the store's sync calls below answer
+        d.loaded().await;
         let snaps = d.snapshot(&root);
-        let watches = d.watches(&root);
+        let Ok(watches) = d.watches(&root) else {
+            return;
+        };
         let selected = sel
             .filter(|s| snaps.iter().any(|x| &x.id == s))
             .or_else(|| {
@@ -282,7 +301,9 @@ impl DebugViews {
             sessions.push(c.view.clone());
             trees.insert(sn.id.clone(), c);
         }
-        let bps = bps_of(&d, &root, &snaps);
+        let Ok(bps) = bps_of(&d, &root, &snaps) else {
+            return;
+        };
         let mut views = lock(&self.views);
         let Some(st) = views.get_mut(&key) else {
             return;
@@ -330,9 +351,28 @@ impl DebugViews {
     /// they are. False, having done nothing, when that does not hold (a filter, another session shown, a new stop, a
     /// line with no [`model::Src`]): then the caller builds the whole view.
     async fn splice(&self, f: &Front, conn: u64, view: &str, node: &str, shut: &[String]) -> bool {
-        let _gate = self.gate.lock().await;
+        // a build under way owns the trees: this does nothing, and the caller builds the whole view
+        if self.building.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let done = self.spliced(f, conn, view, node, shut).await;
+        self.build_claimed(f).await;
+        done
+    }
+
+    /// [`DebugViews::splice`] under its claim of `building`.
+    async fn spliced(
+        &self,
+        f: &Front,
+        conn: u64,
+        view: &str,
+        node: &str,
+        shut: &[String],
+    ) -> bool {
         let key = (conn, view.to_owned());
-        let d = f.debug.debug(f).clone();
+        let Ok(d) = f.debug.debug(f).cloned() else {
+            return false;
+        };
         let taken = {
             let mut views = lock(&self.views);
             let Some(st) = views.get_mut(&key) else {
@@ -578,7 +618,7 @@ async fn expand(f: &Front, c: &Caller, p: DebugExpand) -> Result<bool, Error> {
             .rsplit_once(':')
             .and_then(|(s, t)| Some((s.to_owned(), t.parse::<i64>().ok()?)))
             .ok_or_else(|| err(format!("no such node {}", p.node)))?;
-        let d = f.debug.debug(f).clone();
+        let d = f.debug.debug(f).map_err(err)?.clone();
         let stop = d
             .stop_of(&sid)
             .ok_or_else(|| err("the session is not stopped"))?;
@@ -626,8 +666,9 @@ async fn expand(f: &Front, c: &Caller, p: DebugExpand) -> Result<bool, Error> {
 
 /// `debug/watch`: the project's watch list changed; every view of it evaluates them again.
 fn watch(f: &Front, p: DebugWatch) -> Result<Vec<String>, Error> {
-    let d = f.debug.debug(f);
-    let mut list = d.watches(&p.root);
+    let d = f.debug.debug(f).map_err(err)?;
+    // refused, with an error to the editor, while the breakpoint stores load
+    let mut list = d.watches(&p.root).map_err(err)?;
     let at = |i: Option<u32>| {
         i.map(|i| i as usize)
             .filter(|i| *i < list.len())
@@ -650,7 +691,7 @@ fn watch(f: &Front, p: DebugWatch) -> Result<Vec<String>, Error> {
             list.insert(to, e);
         }
     }
-    d.set_watches(&p.root, list.clone());
+    d.set_watches(&p.root, list.clone()).map_err(err)?;
     Ok(list)
 }
 
@@ -666,7 +707,7 @@ async fn set_value(f: &Front, c: &Caller, p: DebugSetValue) -> Result<DebugValue
         .get(&(c.conn_id, p.view.clone()))
         .map(|s| s.root.clone())
         .unwrap_or_default();
-    let d = f.debug.debug(f).clone();
+    let d = f.debug.debug(f).map_err(err)?.clone();
     let snap = d
         .snapshot(&root)
         .into_iter()
@@ -723,7 +764,7 @@ async fn data_breakpoint(
     c: &Caller,
     p: DebugDataBreakpoint,
 ) -> Result<DebugDataBreakpoints, Error> {
-    let d = f.debug.debug(f).clone();
+    let d = f.debug.debug(f).map_err(err)?.clone();
     let (session, target) = match (&p.view, &p.node) {
         (Some(view), Some(node)) if p.op == "add" => {
             let dv = &f.core.views.debugs;
@@ -768,7 +809,7 @@ async fn data_breakpoint(
 
 /// `debug/evaluate`: an expression in a stopped session's frame.
 async fn evaluate(f: &Front, p: DebugEvaluate) -> Result<DebugEvaluated, Error> {
-    let d = f.debug.debug(f).clone();
+    let d = f.debug.debug(f).map_err(err)?.clone();
     let h = d
         .session(&p.session)
         .ok_or_else(|| err(format!("no debug session {}", p.session)))?;
@@ -789,7 +830,7 @@ async fn evaluate(f: &Front, p: DebugEvaluate) -> Result<DebugEvaluated, Error> 
 
 /// `debug/children`: a console value's children while its stop lasts.
 async fn children(f: &Front, p: DebugChildren) -> Result<DebugChildList, Error> {
-    let d = f.debug.debug(f).clone();
+    let d = f.debug.debug(f).map_err(err)?.clone();
     let h = d
         .session(&p.session)
         .ok_or_else(|| err(format!("no debug session {}", p.session)))?;

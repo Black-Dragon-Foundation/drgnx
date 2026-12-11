@@ -149,31 +149,8 @@ impl MainState {
         }
     }
 
-    /// Child `id` starts at its parent's scale, as C makes the frame: a compositor tells a subsurface its scale once it
-    /// shows, and a first buffer at scale 1 would show at twice its size.  The compositor's own scale counts from then on.
-    pub(crate) fn inherit_scale(&mut self, id: u64, parent: u64) {
-        let Some(scale) = self.scales.get(&parent).map(SurfaceScale::scale120) else {
-            return;
-        };
-        if let Some(s) = self.scales.get_mut(&id) {
-            s.current = scale;
-        }
-        if let Some(shared) = &self.shared {
-            saman::lock(&shared.scale120).insert(id, scale);
-        }
-    }
-
     pub(crate) fn detach_scale(&mut self, id: u64) {
         if let Some(s) = self.take_scale(id) {
-            s.destroy();
-        }
-    }
-
-    /// `detach_scale`, but the viewport lives on with whoever commits the surface (a ghost's fade): without it the
-    /// surface would change size.
-    pub(crate) fn detach_scale_keeping_viewport(&mut self, id: u64) {
-        if let Some(mut s) = self.take_scale(id) {
-            s.viewport = None;
             s.destroy();
         }
     }

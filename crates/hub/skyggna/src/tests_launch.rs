@@ -51,10 +51,10 @@ fn vars(dir: &std::path::Path) -> Vars {
     }
 }
 
-fn tmp() -> tempfile::TempDir {
+fn tmp(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(d.path().join("src")).unwrap();
-    eitri::fs::write(d.path().join("src/main.py"), "").unwrap();
+    eitri::fs::create_dir_all(b, d.path().join("src")).unwrap();
+    eitri::fs::write(b, d.path().join("src/main.py"), "").unwrap();
     d
 }
 
@@ -105,8 +105,9 @@ fn the_platform_section_is_merged_over_the_base_and_removed() {
 
 #[test]
 fn every_predefined_variable() {
-    let d = tmp();
-    let root = d.path().canonicalize().unwrap();
+    saman::entry(|b| {
+    let d = tmp(b);
+    let root = eitri::fs::canonicalize(b, d.path()).unwrap();
     let r = root.display().to_string();
     let c = json!({
         "a": "${workspaceFolder}", "b": "${workspaceFolderBasename}", "c": "${file}", "d": "${fileWorkspaceFolder}",
@@ -118,7 +119,7 @@ fn every_predefined_variable() {
         "x": "${config:debug-python-interpreter}", "y": "${config:python.defaultInterpreterPath}",
         "z": "${workspaceRoot}"
     });
-    let out = launch::substitute(&c, &vars(d.path()), &HashMap::new()).unwrap();
+    let out = launch::substitute(b, &c, &vars(d.path()), &HashMap::new()).unwrap();
     let base = d.path().file_name().unwrap().to_str().unwrap();
     let want = json!({
         "a": r, "b": base, "c": format!("{r}/src/main.py"), "d": r, "e": "src/main.py", "f": "src",
@@ -132,55 +133,70 @@ fn every_predefined_variable() {
     for (k, v) in want.as_object().unwrap() {
         assert_eq!(&out[k], v, "{k}");
     }
+}).unwrap();
 }
 
 #[test]
 fn paths_are_given_by_their_true_names() {
-    let d = tmp();
-    let link = d
-        .path()
-        .parent()
-        .unwrap()
-        .join(format!("link-{}", std::process::id()));
-    annall::done(std::fs::remove_file(&link), "std::fs::remove_file");
-    std::os::unix::fs::symlink(d.path(), &link).unwrap();
-    let mut v = vars(&link);
-    v.file = Some(link.join("src/main.py"));
-    let out = launch::substitute(
-        &json!({"p": "${file}", "w": "${workspaceFolder}"}),
-        &v,
-        &HashMap::new(),
-    )
+    saman::entry(|b| {
+        let d = tmp(b);
+        let link = d
+            .path()
+            .parent()
+            .unwrap()
+            .join(format!("link-{}", std::process::id()));
+        annall::done(eitri::fs::remove_file(b, &link), "std::fs::remove_file");
+        eitri::fs::symlink(b, d.path(), &link).unwrap();
+        let mut v = vars(&link);
+        v.file = Some(link.join("src/main.py"));
+        let out = launch::substitute(
+            b,
+            &json!({"p": "${file}", "w": "${workspaceFolder}"}),
+            &v,
+            &HashMap::new(),
+        )
+        .unwrap();
+        eitri::fs::remove_file(b, &link).unwrap();
+        let real = eitri::fs::canonicalize(b, d.path()).unwrap();
+        assert_eq!(out["w"], json!(real.display().to_string()));
+        assert_eq!(
+            out["p"],
+            json!(real.join("src/main.py").display().to_string())
+        );
+    })
     .unwrap();
-    std::fs::remove_file(&link).unwrap();
-    let real = d.path().canonicalize().unwrap();
-    assert_eq!(out["w"], json!(real.display().to_string()));
-    assert_eq!(
-        out["p"],
-        json!(real.join("src/main.py").display().to_string())
-    );
 }
 
 #[test]
 fn an_unknown_variable_or_setting_is_an_error_that_names_it() {
-    let d = tmp();
-    let e =
-        launch::substitute(&json!({"a": "${nope}"}), &vars(d.path()), &HashMap::new()).unwrap_err();
-    assert!(e.message().contains("${nope}"), "{e}");
-    let e = launch::substitute(
-        &json!({"a": "${config:editor.fontSize}"}),
-        &vars(d.path()),
-        &HashMap::new(),
-    )
-    .unwrap_err();
-    assert!(e.message().contains("editor.fontSize"), "{e}");
-    let e = launch::substitute(
-        &json!({"a": "${workspaceFolder:other}"}),
-        &vars(d.path()),
-        &HashMap::new(),
-    )
-    .unwrap_err();
-    assert!(e.message().contains("other"), "{e}");
+    saman::entry(|b| {
+        let d = tmp(b);
+        let e = launch::substitute(
+            b,
+            &json!({"a": "${nope}"}),
+            &vars(d.path()),
+            &HashMap::new(),
+        )
+        .unwrap_err();
+        assert!(e.message().contains("${nope}"), "{e}");
+        let e = launch::substitute(
+            b,
+            &json!({"a": "${config:editor.fontSize}"}),
+            &vars(d.path()),
+            &HashMap::new(),
+        )
+        .unwrap_err();
+        assert!(e.message().contains("editor.fontSize"), "{e}");
+        let e = launch::substitute(
+            b,
+            &json!({"a": "${workspaceFolder:other}"}),
+            &vars(d.path()),
+            &HashMap::new(),
+        )
+        .unwrap_err();
+        assert!(e.message().contains("other"), "{e}");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -217,12 +233,15 @@ fn inputs_and_the_process_picker_are_asked_for_first() {
 
 #[test]
 fn an_answer_is_taken_as_it_is_never_substituted_again_and_args_are_never_split() {
-    let d = tmp();
-    let f = launch::parse(FILE).unwrap();
-    let c = launch::for_platform(&f.configs[0], Os::Linux);
-    let answers = HashMap::from([("who".to_owned(), "${file} and more".to_owned())]);
-    let out = launch::substitute(&c, &vars(d.path()), &answers).unwrap();
-    assert_eq!(out["args"], json!(["--name", "${file} and more", "a b"]));
+    saman::entry(|b| {
+        let d = tmp(b);
+        let f = launch::parse(FILE).unwrap();
+        let c = launch::for_platform(&f.configs[0], Os::Linux);
+        let answers = HashMap::from([("who".to_owned(), "${file} and more".to_owned())]);
+        let out = launch::substitute(b, &c, &vars(d.path()), &answers).unwrap();
+        assert_eq!(out["args"], json!(["--name", "${file} and more", "a b"]));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -279,22 +298,28 @@ fn the_fields_drgnx_reads_are_left_out_of_the_adapters_arguments() {
 
 #[test]
 fn values_that_are_not_strings_pass_unchanged() {
-    let d = tmp();
-    let c = json!({"n": 3, "b": true, "o": {"deep": ["${lineNumber}", 1, null]}});
-    let out = launch::substitute(&c, &vars(d.path()), &HashMap::new()).unwrap();
-    assert_eq!(
-        out,
-        json!({"n": 3, "b": true, "o": {"deep": ["12", 1, null]}})
-    );
+    saman::entry(|b| {
+        let d = tmp(b);
+        let c = json!({"n": 3, "b": true, "o": {"deep": ["${lineNumber}", 1, null]}});
+        let out = launch::substitute(b, &c, &vars(d.path()), &HashMap::new()).unwrap();
+        assert_eq!(
+            out,
+            json!({"n": 3, "b": true, "o": {"deep": ["12", 1, null]}})
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn file_variables_without_a_file_are_an_error() {
-    let d = tmp();
-    let mut v = vars(d.path());
-    v.file = None;
-    let e = launch::substitute(&json!({"a": "${file}"}), &v, &HashMap::new()).unwrap_err();
-    assert!(e.message().contains("file"), "{e}");
+    saman::entry(|b| {
+        let d = tmp(b);
+        let mut v = vars(d.path());
+        v.file = None;
+        let e = launch::substitute(b, &json!({"a": "${file}"}), &v, &HashMap::new()).unwrap_err();
+        assert!(e.message().contains("file"), "{e}");
+    })
+    .unwrap();
 }
 
 /// A debugpy child (`startDebugging`) is an attach whose `connect` names the parent adapter's own client listener: the

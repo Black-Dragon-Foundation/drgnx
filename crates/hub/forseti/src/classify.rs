@@ -13,6 +13,9 @@ pub mod infra {
     pub const SETUP: &str = "setup";
     pub const KILLED: &str = "killed";
     pub const OOMD_KILLED: &str = "oomd/killed";
+    /// The job's spec asked for what its pack may not (a placeholder not set for it): the pack's fault, never the
+    /// runner's, so never a strike. The same text is the detail of the runner's error that says so.
+    pub const PACK: &str = "pack";
 }
 
 /// What is known about how a job's process ended.
@@ -87,9 +90,33 @@ pub fn classify(ev: &ExitEvidence) -> Verdict {
     }
 }
 
+/// The infra reason of an attempt that could not start because of E: [`infra::PACK`] when E says the pack asked for
+/// what it may not (its detail), else [`infra::SETUP`].
+pub fn cant_start(e: &villa::Error) -> &'static str {
+    if e.detail() == Some(infra::PACK) {
+        infra::PACK
+    } else {
+        infra::SETUP
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [D] pure: an attempt the pack stopped (a placeholder not set for it) ends `infra: pack`, which no strike counts;
+    /// any other reason it could not start is the runner's setup
+    #[test]
+    fn a_pack_refusal_ends_infra_pack_not_setup() {
+        let pack = villa::Error::invalid("the placeholder {build} is not set here")
+            .with_detail(infra::PACK);
+        assert_eq!(cant_start(&pack), infra::PACK);
+        assert_eq!(cant_start(&villa::Error::io("no room")), infra::SETUP);
+        assert_eq!(
+            cant_start(&villa::Error::invalid("a bad image record")),
+            infra::SETUP
+        );
+    }
 
     fn ev() -> ExitEvidence {
         ExitEvidence::default()

@@ -13,7 +13,6 @@ use crate::spec::{Mode, Spec, ValidSpec};
 use crate::validate::{Refusal, Rule};
 use eitri::TrustedProgram;
 use std::ffi::OsString;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -44,8 +43,8 @@ pub struct Run {
 }
 
 /// `/usr/bin/sandbox-exec`, when only root can change it (`eitri::trusted_program`).
-pub fn find() -> Result<TrustedProgram, Refusal> {
-    eitri::trusted_program(&[Path::new(SANDBOX_EXEC)]).map_err(|e| Refusal {
+pub fn find(b: &saman::Blocking) -> Result<TrustedProgram, Refusal> {
+    eitri::trusted_program(b, &[Path::new(SANDBOX_EXEC)]).map_err(|e| Refusal {
         rule: Rule::Missing,
         path: Some(PathBuf::from(SANDBOX_EXEC)),
         message: format!("seatbelt: {e}"),
@@ -59,6 +58,7 @@ pub fn find() -> Result<TrustedProgram, Refusal> {
 /// option), a session dir under a writable root or `tmp`, a profile `sbpl::profile` refuses, and a `-p` profile over
 /// [`MAX_INLINE`].
 pub fn prepare(
+    b: &saman::Blocking,
     spec: &ValidSpec,
     mac: &MacContext,
     sandbox_exec: &TrustedProgram,
@@ -86,7 +86,7 @@ pub fn prepare(
                 );
                 return Err(malformed(msg, Some(dir)));
             }
-            let file = write_profile(dir, &text).map_err(|e| {
+            let file = write_profile(b, dir, &text).map_err(|e| {
                 let msg = format!(
                     "seatbelt: cannot write the profile in {}: {e}",
                     dir.display()
@@ -140,17 +140,17 @@ fn within(p: &Path, dir: &Path) -> bool {
 
 /// `text` to a new file `dir/profile-RANDOM.sb`, 0600, `O_EXCL` and no link followed: nothing there is replaced or
 /// followed, and a name that exists is never reused (another random suffix is tried). Returns its path.
-fn write_profile(dir: &Path, text: &str) -> io::Result<PathBuf> {
+fn write_profile(b: &saman::Blocking, dir: &Path, text: &str) -> io::Result<PathBuf> {
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
-        io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut bytes)?;
+        io::Read::read_exact(&mut eitri::fs::open(b, "/dev/urandom")?, &mut bytes)?;
         let file = dir.join(format!(
             "{PROFILE_PREFIX}{:016x}.sb",
             u64::from_ne_bytes(bytes)
         ));
         // made exclusively (a name taken is tried again), then written where it stands
-        if eitri::create_new(&file, 0o600)? {
-            eitri::write_in_place(&file, text.as_bytes())?;
+        if eitri::create_new(b, &file, 0o600)? {
+            eitri::write_in_place(b, &file, text.as_bytes())?;
             return Ok(file);
         }
     }
@@ -183,14 +183,14 @@ mod tests {
     }
 
     /// A Mac spec over a fixture `/tmp/glp-XXXXXX/{task,home,tmp,run/s/S1}`.
-    fn fixture() -> (tempfile::TempDir, Spec) {
+    fn fixture(b: &saman::Blocking) -> (tempfile::TempDir, Spec) {
         let top = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let root = fs::canonicalize(top.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, top.path()).unwrap();
         for d in ["task", "home", "tmp", "objects", "run/s/S1"] {
-            fs::create_dir_all(root.join(d)).unwrap();
+            eitri::fs::create_dir_all(b, root.join(d)).unwrap();
         }
         let spec = Spec {
             read: vec![],
@@ -224,8 +224,8 @@ mod tests {
         }
     }
 
-    fn entries(d: &Path) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = fs::read_dir(d)
+    fn entries(b: &saman::Blocking, d: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(b, d)
             .unwrap()
             .map(|e| e.unwrap().path())
             .collect();
@@ -235,182 +235,195 @@ mod tests {
 
     #[test]
     fn profile_goes_to_the_session_dir_or_argv() {
-        let (_top, s) = fixture();
-        let run_dir = s.run.as_ref().unwrap().source.clone();
-        let writable: Vec<PathBuf> = [
-            s.write[0].clone(),
-            s.tmp.clone().unwrap(),
-            s.binds[0].source.clone(),
-        ]
-        .into_iter()
-        .chain(s.home.iter().map(|h| h.source.clone()))
-        .collect();
-        let cmd = vec!["/bin/ls".to_owned(), "-l".to_owned()];
-        let mac = MacContext::default();
-
-        // With a run: a new file in the session dir, 0600, the profile's own text; a link planted there is neither
-        // followed nor replaced, and its target is untouched.
-        let target = s.write[0].join("victim");
-        eitri::replace_file(&target, b"keep").unwrap();
-        let planted = run_dir.join("profile-0000000000000000.sb");
-        std::os::unix::fs::symlink(&target, &planted).unwrap();
-        let valid = ValidSpec::assume_valid(s.clone(), Target::Macos);
-        let r = prepare(&valid, &mac, &fake_sandbox_exec(), &cmd).unwrap();
-        let file = r.profile_file.clone().unwrap();
-        assert_eq!(file.parent(), Some(run_dir.as_path()));
-        let name = file.file_name().unwrap().to_str().unwrap();
-        let hex = name
-            .strip_prefix(PROFILE_PREFIX)
-            .and_then(|n| n.strip_suffix(".sb"))
-            .unwrap();
-        assert!(
-            hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-            "{name}"
-        );
-        assert_eq!(r.program, Path::new(SANDBOX_EXEC));
-        assert_eq!(
-            r.args,
-            [
-                OsString::from("-f"),
-                file.clone().into_os_string(),
-                "/bin/ls".into(),
-                "-l".into()
-            ]
-        );
-        assert_eq!(r.cwd, s.chdir);
-        assert_eq!(
-            r.env,
-            [
-                ("PATH".into(), "/usr/bin:/bin".into()),
-                ("CANARY".into(), "x y".into())
-            ]
-        );
-        let meta = fs::symlink_metadata(&file).unwrap();
-        assert!(meta.is_file());
-        assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
-        assert_eq!(
-            eitri::read_string(&file, 1 << 20).unwrap(),
-            sbpl::profile(&valid, &mac).unwrap()
-        );
-        assert_eq!(eitri::read_string(&target, 1 << 20).unwrap(), "keep");
-        assert!(fs::symlink_metadata(&planted).unwrap().is_symlink());
-        // A second run in the same session (a wider spec, started at once) gets a file of its own: the first run's
-        // file still holds the first profile (gate review S7: two starts never swap policies).
-        let mut wider = s.clone();
-        wider.write.push(s.tmp.clone().unwrap().join("more"));
-        fs::create_dir(&wider.write[1]).unwrap();
-        let wider = ValidSpec::assume_valid(wider, Target::Macos);
-        let r2 = prepare(&wider, &mac, &fake_sandbox_exec(), &cmd).unwrap();
-        let file2 = r2.profile_file.clone().unwrap();
-        assert_ne!(file2, file);
-        let mut want = vec![file.clone(), file2.clone(), planted.clone()];
-        want.sort();
-        assert_eq!(entries(&run_dir), want);
-        assert_eq!(
-            eitri::read_string(&file, 1 << 20).unwrap(),
-            sbpl::profile(&valid, &mac).unwrap()
-        );
-        assert_eq!(
-            eitri::read_string(&file2, 1 << 20).unwrap(),
-            sbpl::profile(&wider, &mac).unwrap()
-        );
-        for w in &writable {
-            assert!(!file.starts_with(w) && !file2.starts_with(w));
-        }
-
-        // Without a run: `-p`, and no file anywhere the program can write.
-        let mut norun = s.clone();
-        norun.run = None;
-        norun.sockets = vec![];
-        let before: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(w)).collect();
-        let v2 = ValidSpec::assume_valid(norun, Target::Macos);
-        let r = prepare(&v2, &mac, &fake_sandbox_exec(), &cmd).unwrap();
-        assert_eq!(r.profile_file, None);
-        let text = sbpl::profile(&v2, &mac).unwrap();
-        assert_eq!(
-            r.args,
-            [
-                OsString::from("-p"),
-                text.into(),
-                "/bin/ls".into(),
-                "-l".into()
-            ]
-        );
-        let after: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(w)).collect();
-        assert_eq!(before, after);
-
-        // A session dir under a writable root (validation refuses it; refused here too) is never written to.
-        let mut under = s.clone();
-        let inside = s.write[0].join("run");
-        fs::create_dir(&inside).unwrap();
-        under.run = Some(bind(Mode::Ro, &inside));
-        under.sockets = vec![];
-        let v3 = ValidSpec::assume_valid(under, Target::Macos);
-        assert!(prepare(&v3, &mac, &fake_sandbox_exec(), &cmd).is_err());
-        assert!(entries(&inside).is_empty());
-        let mut in_tmp = s.clone();
-        let t = s.tmp.clone().unwrap().join("S1");
-        fs::create_dir(&t).unwrap();
-        in_tmp.run = Some(bind(Mode::Ro, &t));
-        in_tmp.sockets = vec![];
-        let v4 = ValidSpec::assume_valid(in_tmp, Target::Macos);
-        assert!(prepare(&v4, &mac, &fake_sandbox_exec(), &cmd).is_err());
-        assert!(entries(&t).is_empty());
-        // Under the rw home or the rw bind: refused. Under the same dirs read-only: they are no write roots.
-        for (home_mode, bind_mode) in [
-            (Mode::Rw, Mode::Ro),
-            (Mode::Ro, Mode::Rw),
-            (Mode::Ro, Mode::Ro),
-        ] {
-            for dir in [
-                s.home.as_ref().unwrap().source.clone(),
+        saman::entry(|b| {
+            let (_top, s) = fixture(b);
+            let run_dir = s.run.as_ref().unwrap().source.clone();
+            let writable: Vec<PathBuf> = [
+                s.write[0].clone(),
+                s.tmp.clone().unwrap(),
                 s.binds[0].source.clone(),
-            ] {
-                let sub = dir.join(format!("run-{home_mode:?}-{bind_mode:?}"));
-                fs::create_dir(&sub).unwrap();
-                let mut x = s.clone();
-                x.home.as_mut().unwrap().mode = home_mode;
-                x.binds[0].mode = bind_mode;
-                x.run = Some(bind(Mode::Ro, &sub));
-                x.sockets = vec![];
-                let rw = (dir == s.binds[0].source && bind_mode == Mode::Rw)
-                    || (dir != s.binds[0].source && home_mode == Mode::Rw);
-                let v = ValidSpec::assume_valid(x, Target::Macos);
-                let r = prepare(&v, &mac, &fake_sandbox_exec(), &cmd);
-                assert_eq!(
-                    r.is_ok(),
-                    !rw,
-                    "{} {home_mode:?} {bind_mode:?}",
-                    sub.display()
-                );
-                assert_eq!(entries(&sub).is_empty(), rw);
+            ]
+            .into_iter()
+            .chain(s.home.iter().map(|h| h.source.clone()))
+            .collect();
+            let cmd = vec!["/bin/ls".to_owned(), "-l".to_owned()];
+            let mac = MacContext::default();
+
+            // With a run: a new file in the session dir, 0600, the profile's own text; a link planted there is neither
+            // followed nor replaced, and its target is untouched.
+            let target = s.write[0].join("victim");
+            eitri::replace_file(b, &target, b"keep").unwrap();
+            let planted = run_dir.join("profile-0000000000000000.sb");
+            eitri::fs::symlink(b, &target, &planted).unwrap();
+            let valid = ValidSpec::assume_valid(s.clone(), Target::Macos);
+            let r = prepare(b, &valid, &mac, &fake_sandbox_exec(), &cmd).unwrap();
+            let file = r.profile_file.clone().unwrap();
+            assert_eq!(file.parent(), Some(run_dir.as_path()));
+            let name = file.file_name().unwrap().to_str().unwrap();
+            let hex = name
+                .strip_prefix(PROFILE_PREFIX)
+                .and_then(|n| n.strip_suffix(".sb"))
+                .unwrap();
+            assert!(
+                hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{name}"
+            );
+            assert_eq!(r.program, Path::new(SANDBOX_EXEC));
+            assert_eq!(
+                r.args,
+                [
+                    OsString::from("-f"),
+                    file.clone().into_os_string(),
+                    "/bin/ls".into(),
+                    "-l".into()
+                ]
+            );
+            assert_eq!(r.cwd, s.chdir);
+            assert_eq!(
+                r.env,
+                [
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                    ("CANARY".into(), "x y".into())
+                ]
+            );
+            let meta = eitri::fs::symlink_metadata(b, &file).unwrap();
+            assert!(meta.is_file());
+            assert_eq!(meta.permissions().mode() & 0o7777, 0o600);
+            assert_eq!(
+                eitri::read_string(b, &file, 1 << 20).unwrap(),
+                sbpl::profile(&valid, &mac).unwrap()
+            );
+            assert_eq!(eitri::read_string(b, &target, 1 << 20).unwrap(), "keep");
+            assert!(
+                eitri::fs::symlink_metadata(b, &planted)
+                    .unwrap()
+                    .is_symlink()
+            );
+            // A second run in the same session (a wider spec, started at once) gets a file of its own: the first run's
+            // file still holds the first profile (gate review S7: two starts never swap policies).
+            let mut wider = s.clone();
+            wider.write.push(s.tmp.clone().unwrap().join("more"));
+            eitri::fs::create_dir(b, &wider.write[1]).unwrap();
+            let wider = ValidSpec::assume_valid(wider, Target::Macos);
+            let r2 = prepare(b, &wider, &mac, &fake_sandbox_exec(), &cmd).unwrap();
+            let file2 = r2.profile_file.clone().unwrap();
+            assert_ne!(file2, file);
+            let mut want = vec![file.clone(), file2.clone(), planted.clone()];
+            want.sort();
+            assert_eq!(entries(b, &run_dir), want);
+            assert_eq!(
+                eitri::read_string(b, &file, 1 << 20).unwrap(),
+                sbpl::profile(&valid, &mac).unwrap()
+            );
+            assert_eq!(
+                eitri::read_string(b, &file2, 1 << 20).unwrap(),
+                sbpl::profile(&wider, &mac).unwrap()
+            );
+            for w in &writable {
+                assert!(!file.starts_with(w) && !file2.starts_with(w));
             }
-        }
+
+            // Without a run: `-p`, and no file anywhere the program can write.
+            let mut norun = s.clone();
+            norun.run = None;
+            norun.sockets = vec![];
+            let before: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(b, w)).collect();
+            let v2 = ValidSpec::assume_valid(norun, Target::Macos);
+            let r = prepare(b, &v2, &mac, &fake_sandbox_exec(), &cmd).unwrap();
+            assert_eq!(r.profile_file, None);
+            let text = sbpl::profile(&v2, &mac).unwrap();
+            assert_eq!(
+                r.args,
+                [
+                    OsString::from("-p"),
+                    text.into(),
+                    "/bin/ls".into(),
+                    "-l".into()
+                ]
+            );
+            let after: Vec<Vec<PathBuf>> = writable.iter().map(|w| entries(b, w)).collect();
+            assert_eq!(before, after);
+
+            // A session dir under a writable root (validation refuses it; refused here too) is never written to.
+            let mut under = s.clone();
+            let inside = s.write[0].join("run");
+            eitri::fs::create_dir(b, &inside).unwrap();
+            under.run = Some(bind(Mode::Ro, &inside));
+            under.sockets = vec![];
+            let v3 = ValidSpec::assume_valid(under, Target::Macos);
+            assert!(prepare(b, &v3, &mac, &fake_sandbox_exec(), &cmd).is_err());
+            assert!(entries(b, &inside).is_empty());
+            let mut in_tmp = s.clone();
+            let t = s.tmp.clone().unwrap().join("S1");
+            eitri::fs::create_dir(b, &t).unwrap();
+            in_tmp.run = Some(bind(Mode::Ro, &t));
+            in_tmp.sockets = vec![];
+            let v4 = ValidSpec::assume_valid(in_tmp, Target::Macos);
+            assert!(prepare(b, &v4, &mac, &fake_sandbox_exec(), &cmd).is_err());
+            assert!(entries(b, &t).is_empty());
+            // Under the rw home or the rw bind: refused. Under the same dirs read-only: they are no write roots.
+            for (home_mode, bind_mode) in [
+                (Mode::Rw, Mode::Ro),
+                (Mode::Ro, Mode::Rw),
+                (Mode::Ro, Mode::Ro),
+            ] {
+                for dir in [
+                    s.home.as_ref().unwrap().source.clone(),
+                    s.binds[0].source.clone(),
+                ] {
+                    let sub = dir.join(format!("run-{home_mode:?}-{bind_mode:?}"));
+                    eitri::fs::create_dir(b, &sub).unwrap();
+                    let mut x = s.clone();
+                    x.home.as_mut().unwrap().mode = home_mode;
+                    x.binds[0].mode = bind_mode;
+                    x.run = Some(bind(Mode::Ro, &sub));
+                    x.sockets = vec![];
+                    let rw = (dir == s.binds[0].source && bind_mode == Mode::Rw)
+                        || (dir != s.binds[0].source && home_mode == Mode::Rw);
+                    let v = ValidSpec::assume_valid(x, Target::Macos);
+                    let r = prepare(b, &v, &mac, &fake_sandbox_exec(), &cmd);
+                    assert_eq!(
+                        r.is_ok(),
+                        !rw,
+                        "{} {home_mode:?} {bind_mode:?}",
+                        sub.display()
+                    );
+                    assert_eq!(entries(b, &sub).is_empty(), rw);
+                }
+            }
+        })
+        .unwrap();
     }
 
     /// Only a name that exists is retried: any other error (a session dir that is gone) is reported as it is.
     #[test]
     fn a_profile_write_error_is_reported_not_retried() {
-        let (top, _s) = fixture();
-        let gone = top.path().join("no-such-session");
-        let e = write_profile(&gone, "(version 1)").unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        saman::entry(|b| {
+            let (top, _s) = fixture(b);
+            let gone = top.path().join("no-such-session");
+            let e = write_profile(b, &gone, "(version 1)").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::NotFound, "{e}");
+        })
+        .unwrap();
     }
 
     #[test]
     fn commands_sandbox_exec_would_misread_are_refused() {
-        let (_top, s) = fixture();
-        let valid = ValidSpec::assume_valid(s, Target::Macos);
-        let mac = MacContext::default();
-        for cmd in [
-            vec![],
-            vec!["".to_owned()],
-            vec!["-p".to_owned(), "(allow default)".to_owned()],
-        ] {
-            let e = prepare(&valid, &mac, &fake_sandbox_exec(), &cmd).unwrap_err();
-            assert_eq!(e.rule, Rule::Malformed, "{cmd:?}");
-        }
-        prepare(&valid, &mac, &fake_sandbox_exec(), &["true".to_owned()]).unwrap();
+        saman::entry(|b| {
+            let (_top, s) = fixture(b);
+            let valid = ValidSpec::assume_valid(s, Target::Macos);
+            let mac = MacContext::default();
+            for cmd in [
+                vec![],
+                vec!["".to_owned()],
+                vec!["-p".to_owned(), "(allow default)".to_owned()],
+            ] {
+                let e = prepare(b, &valid, &mac, &fake_sandbox_exec(), &cmd).unwrap_err();
+                assert_eq!(e.rule, Rule::Malformed, "{cmd:?}");
+            }
+            prepare(b, &valid, &mac, &fake_sandbox_exec(), &["true".to_owned()]).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
@@ -422,42 +435,50 @@ mod tests {
 
     #[test]
     fn a_huge_inline_profile_is_refused() {
-        let (_top, mut s) = fixture();
-        s.run = None;
-        s.sockets = vec![];
-        // Many reads of 900-byte paths: well over MAX_INLINE. The control: a few of them pass.
-        s.read = (0..400)
-            .map(|i| PathBuf::from(format!("/w/{i}/{}", "r".repeat(900))))
-            .collect();
-        let mut few = s.clone();
-        few.read.truncate(10);
-        let valid = ValidSpec::assume_valid(few, Target::Macos);
-        prepare(
-            &valid,
-            &MacContext::default(),
-            &fake_sandbox_exec(),
-            &["/bin/true".into()],
-        )
+        saman::entry(|b| {
+            let (_top, mut s) = fixture(b);
+            s.run = None;
+            s.sockets = vec![];
+            // Many reads of 900-byte paths: well over MAX_INLINE. The control: a few of them pass.
+            s.read = (0..400)
+                .map(|i| PathBuf::from(format!("/w/{i}/{}", "r".repeat(900))))
+                .collect();
+            let mut few = s.clone();
+            few.read.truncate(10);
+            let valid = ValidSpec::assume_valid(few, Target::Macos);
+            prepare(
+                b,
+                &valid,
+                &MacContext::default(),
+                &fake_sandbox_exec(),
+                &["/bin/true".into()],
+            )
+            .unwrap();
+            let valid = ValidSpec::assume_valid(s, Target::Macos);
+            let e = prepare(
+                b,
+                &valid,
+                &MacContext::default(),
+                &fake_sandbox_exec(),
+                &["/bin/true".into()],
+            )
+            .unwrap_err();
+            assert_eq!(e.rule, Rule::Malformed);
+        })
         .unwrap();
-        let valid = ValidSpec::assume_valid(s, Target::Macos);
-        let e = prepare(
-            &valid,
-            &MacContext::default(),
-            &fake_sandbox_exec(),
-            &["/bin/true".into()],
-        )
-        .unwrap_err();
-        assert_eq!(e.rule, Rule::Malformed);
     }
 
     #[test]
     fn sandbox_exec_is_never_looked_up_through_path() {
-        // Off macOS there is none at the fixed path (or it is not root's): refused, never searched for elsewhere.
-        if cfg!(target_os = "macos") {
-            assert_eq!(find().unwrap().path, Path::new(SANDBOX_EXEC));
-        } else {
-            let e = find().unwrap_err();
-            assert_eq!(e.path.as_deref(), Some(Path::new(SANDBOX_EXEC)));
-        }
+        saman::entry(|b| {
+            // Off macOS there is none at the fixed path (or it is not root's): refused, never searched for elsewhere.
+            if cfg!(target_os = "macos") {
+                assert_eq!(find(b).unwrap().path, Path::new(SANDBOX_EXEC));
+            } else {
+                let e = find(b).unwrap_err();
+                assert_eq!(e.path.as_deref(), Some(Path::new(SANDBOX_EXEC)));
+            }
+        })
+        .unwrap();
     }
 }

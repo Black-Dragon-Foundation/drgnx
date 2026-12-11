@@ -62,7 +62,7 @@ pub async fn write(f: &dyn Host, _: &Caller, p: QueueWrite) -> Result<QueueWritt
     let repo = match &p {
         QueueWrite::Add { repo, .. } => {
             let dir = std::path::PathBuf::from(repo);
-            let found = crate::clock::blocking(move || norn::project::repo_of(&dir))
+            let found = crate::clock::blocking(move |b| norn::project::repo_of(b, &dir))
                 .await
                 .map_err(|e| not_allowed(format!("git: {e}")))?
                 .map_err(|e| not_allowed(format!("git: {e}")))?;

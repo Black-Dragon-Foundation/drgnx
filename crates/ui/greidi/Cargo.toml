@@ -1,0 +1,14 @@
+[package]
+name = "greidi"
+description = "The accessibility tree: one AccessKit tree per window (a graft per pane), built only while an assistive technology is active (the accessibility standard)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+accesskit.workspace = true
+
+[lints]
+workspace = true

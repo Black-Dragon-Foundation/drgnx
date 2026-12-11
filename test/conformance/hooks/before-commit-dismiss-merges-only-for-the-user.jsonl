@@ -25,8 +25,5 @@
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "job/card", "params": {"card": 2, "action": "dismiss"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$job"}}, "within_ms": 10000}
 {"do": "file", "path": "$STATE/hub/runs/$job/_job/note.txt", "contains": "edited by ratatoskr-mock", "within_ms": 60000}
-{"do": "connect", "conn": "q", "hub": "h"}
-{"do": "expect_silent", "conn": "q", "for_ms": 5000}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 5, "result": {"id": "$job", "status": "done", "tasks": [{"n": 1, "status": "done"}]}}, "within_ms": 30000, "every_ms": 100}
 {"do": "sql_expect", "sql": "select state, choice from card where kind = 'hook'", "rows": [["settled", "dismiss"]]}

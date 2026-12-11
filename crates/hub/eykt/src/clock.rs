@@ -100,17 +100,118 @@ impl<T> Future for Spawned<T> {
     }
 }
 
-/// A [`timeout`] that ran out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Elapsed;
+/// FUT as a task NAME on the hub's clock, owned by TREE: the tree's stop ends it (its future dropped, and with it all it
+/// holds) and waits for that, in the tree's order. A task that ended before is `Finished`.
+pub fn spawn_in<F>(tree: &saman::tree::Tree, name: &'static str, fut: F)
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let task = spawn(name, async move {
+        drop(fut.await);
+    });
+    tree.add(
+        saman::tree::Spec::new(name, saman::tree::Kind::Task),
+        move || Box::pin(async move { saman::tree::End::of_task(task.stop().await) }),
+    );
+}
 
-impl std::fmt::Display for Elapsed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("deadline has elapsed")
+/// The one-shot tasks of a kind (a write queued off the caller's thread, a backup copy): one owner of a tree for all of
+/// them, so the tree holds no entry for each. The stop ends every one still running; a task asked for after the stop is
+/// refused (its future is dropped), so nothing queues a write behind a store's stop.
+#[derive(Clone)]
+pub struct Shots {
+    open: std::sync::Arc<Set>,
+}
+
+/// The tasks a [`Shots`] holds, none once it has been stopped. The last handle's drop ends what is left (the set owns
+/// its tasks: they never run on, detached, after it).
+struct Set(std::sync::Mutex<Option<Vec<Spawned<()>>>>);
+
+impl Drop for Set {
+    fn drop(&mut self) {
+        for t in self
+            .0
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .flatten()
+        {
+            t.abort();
+        }
     }
 }
 
-impl std::error::Error for Elapsed {}
+impl Shots {
+    /// The owner NAME of TREE for the one-shot tasks started through the returned handle.
+    pub fn new(tree: &saman::tree::Tree, name: &'static str) -> Shots {
+        let shots = Shots::unowned();
+        let held = shots.clone();
+        tree.add(
+            saman::tree::Spec::new(name, saman::tree::Kind::Task),
+            move || {
+                // refused from the moment the tree asks, not when its future is first polled
+                let tasks = held.take();
+                Box::pin(Shots::end_all(tasks))
+            },
+        );
+        shots
+    }
+
+    fn take(&self) -> Vec<Spawned<()>> {
+        saman::lock(&self.open.0).take().unwrap_or_default()
+    }
+
+    async fn end_all(tasks: Vec<Spawned<()>>) -> saman::tree::End {
+        let mut end = saman::tree::End::Stopped;
+        for t in &tasks {
+            match t.stop().await {
+                Ok(()) => {}
+                Err(e) if e.kind() == villa::Kind::Cancelled => {}
+                Err(e) => end = saman::tree::End::of_error(&e),
+            }
+        }
+        end
+    }
+
+    /// A set of tasks with no tree of its own: its holder (an owner that is itself an owner of a tree) calls
+    /// [`Shots::stop`] as part of its own stop.
+    pub fn unowned() -> Shots {
+        Shots {
+            open: std::sync::Arc::new(Set(std::sync::Mutex::new(Some(Vec::<Spawned<()>>::new())))),
+        }
+    }
+
+    /// Every task still running ended (its future dropped, and with it all it holds), and none starts after it: a task
+    /// asked for later is refused. A second stop finds nothing to do.
+    pub async fn stop(&self) -> saman::tree::End {
+        Shots::end_all(self.take()).await
+    }
+
+    /// FUT as a task NAME; false (the future dropped) when the tree's stop has begun.
+    pub fn spawn<F>(&self, name: &'static str, fut: F) -> bool
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let mut open = saman::lock(&self.open.0);
+        let Some(tasks) = open.as_mut() else {
+            tracing::warn!(
+                task = name,
+                "a one-shot task after its tree's stop: not started"
+            );
+            return false;
+        };
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(spawn(name, async move {
+            drop(fut.await);
+        }));
+        true
+    }
+}
+
+/// A [`timeout`] that ran out: `stund`'s, the one type of "we stopped waiting" (docs/develop/standards/time.md).
+pub use stund::Elapsed;
 
 /// The hub's instants (`stund`'s, which the virtual clock is installed behind) and the system's own ([`real_now`]).
 pub use stund::real::Instant as RealInstant;
@@ -122,14 +223,15 @@ pub fn now() -> stund::Instant {
     stund::Instant::now()
 }
 
-/// The hub's time of day.
+/// The hub's time of day: the clock this thread reads (`stund`'s; the hub's virtual clock, or a unit test's
+/// `stund::Manual` made with a time of day, which an owner thread inherits from its maker), else the system's.
 #[inline]
 pub fn wall() -> SystemTime {
     #[cfg(feature = "test-hooks")]
     if let Some(v) = virt::current() {
         return v.wall();
     }
-    stund::real::wall()
+    stund::wall()
 }
 
 /// The hub's time of day, in seconds since the epoch.
@@ -170,14 +272,19 @@ pub async fn sleep(d: Duration) {
     stund::real::sleep(d).await
 }
 
-/// F, or [`Elapsed`] once D has passed on the hub's clock.
+/// F, or [`Elapsed`] once D has passed on the hub's clock.  F is kept once, on the heap: an async fn would keep its
+/// argument and then each clock's copy of it (three copies of `browser/check`'s 24 KB future overflowed the stack a
+/// request is served on).
 #[inline]
-pub async fn timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed> {
-    #[cfg(feature = "test-hooks")]
-    if let Some(v) = virt::current() {
-        return virt::timeout(&v, d, f).await;
+pub fn timeout<F: Future>(d: Duration, f: F) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    let f = Box::pin(f);
+    async move {
+        #[cfg(feature = "test-hooks")]
+        if let Some(v) = virt::current() {
+            return virt::timeout(&v, d, f).await;
+        }
+        stund::real::timeout(d, f).await
     }
-    stund::real::timeout(d, f).await.map_err(|_| Elapsed)
 }
 
 /// Ticks every PERIOD on the hub's clock, the first at once; a late tick moves the next ones (tokio's
@@ -295,6 +402,15 @@ pub struct Advanced {
 #[cfg(feature = "test-hooks")]
 pub const BUSY_AFTER: Duration = Duration::from_secs(5);
 
+/// How often a settle that still runs says in the hub's log (debug) which of its conditions holds it.
+#[cfg(feature = "test-hooks")]
+const SLOW_SETTLE: Duration = Duration::from_millis(500);
+
+/// The name a settle or an advance gives in `busy` when its limit passed while a runtime worker never parked (a
+/// blocking call on a worker, a task outside the clock that keeps one running): no task of the clock is the cause.
+#[cfg(feature = "test-hooks")]
+pub const WORKERS_BUSY: &str = "runtime workers that do not park";
+
 /// The virtual clock, from now on, for the whole process (`serve --test-clock`, before any task starts).  Once.
 #[cfg(feature = "test-hooks")]
 pub fn install_virtual() {
@@ -379,16 +495,17 @@ pub fn real_long<F: Future>(f: F) -> impl Future<Output = F::Output> {
 }
 
 /// `tokio::task::spawn_blocking` of F, the task that awaits it inside a [`real`] wait from now until it has the
-/// result (test-hooks).  Every blocking call of the hub's tasks goes through here (`tests/hub_reads_its_clock.rs`).
+/// result (test-hooks: saman's wait hook, which the virtual clock installs, marks every `saman::spawn_blocking`).
+/// Every blocking call of the hub's tasks goes through here (`tests/hub_reads_its_clock.rs`). F gets saman's
+/// [`saman::Blocking`] token: the thread may block.
 #[inline]
 #[track_caller]
 pub fn blocking<F, R>(f: F) -> Blocking<R>
 where
-    F: FnOnce() -> R + Send + 'static,
+    F: FnOnce(&saman::Blocking) -> R + Send + 'static,
     R: Send + 'static,
 {
     Blocking {
-        _inside: inside(),
         join: saman::spawn_blocking("clock:blocking", f),
     }
 }
@@ -396,25 +513,6 @@ where
 /// See [`blocking`]: the blocking task, awaited.
 pub struct Blocking<R> {
     join: saman::Task<R>,
-    /// The awaiting task inside its real wait, until the result is taken (test-hooks; nothing in a release build).
-    _inside: Option<Inside>,
-}
-
-#[cfg(feature = "test-hooks")]
-type Inside = virt::InReal;
-#[cfg(not(feature = "test-hooks"))]
-type Inside = ();
-
-#[cfg(feature = "test-hooks")]
-#[track_caller]
-fn inside() -> Option<Inside> {
-    virt::enter(false, std::panic::Location::caller())
-}
-
-#[cfg(not(feature = "test-hooks"))]
-#[inline]
-fn inside() -> Option<Inside> {
-    None
 }
 
 impl<R> Future for Blocking<R> {
@@ -424,11 +522,7 @@ impl<R> Future for Blocking<R> {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
-        let r = std::pin::Pin::new(&mut self.join).poll(cx);
-        if r.is_ready() {
-            self._inside = None;
-        }
-        r
+        std::pin::Pin::new(&mut self.join).poll(cx)
     }
 }
 
@@ -477,10 +571,15 @@ pub async fn settle_barrier(ok: &[String]) -> Settled {
 }
 
 /// F, or [`Elapsed`] once D of real time has passed, whatever clock the hub runs on: only for a limit on a wait a
-/// standing virtual clock would never end (the hub's end: the sequencer's, the connections', the store threads').
+/// standing virtual clock would never end (the hub's end: the sequencer's, the connections', the store threads').  F is
+/// kept once, on the heap (see [`timeout`]).
 #[inline]
-pub async fn real_timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed> {
-    stund::real::timeout(d, f).await.map_err(|_| Elapsed)
+pub fn real_timeout<F: Future>(
+    d: Duration,
+    f: F,
+) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    let t = stund::real::timeout(d, f);
+    async move { t.await.map_err(|_| Elapsed) }
 }
 
 /// The virtual clock's time since it was installed, in ms; 0 on the real clock (test-hooks).
@@ -495,6 +594,8 @@ pub fn virtual_ms() -> u64 {
 #[cfg(all(any(test, feature = "test-support"), feature = "test-hooks"))]
 pub fn on_virtual<F: Future>(f: F) -> F::Output {
     urdr::wait::set(virt::store_wait);
+    saman::wait::set(virt::store_wait);
+    saman::wait::set_leave(virt::leaves_worker);
     let clock = virt::provider(std::sync::Arc::new(virt::Virtual::new()));
     let theirs = clock.clone();
     let rt = saman::Executor::tuned(2, |b| {
@@ -556,6 +657,9 @@ mod virt {
             return;
         }
         urdr::wait::set(store_wait);
+        // a saman blocking thread's answer too (norn's project door runs git on one): a barrier waits for it
+        saman::wait::set(store_wait);
+        saman::wait::set_leave(leaves_worker);
         stund::install(provider(Arc::new(Virtual::new())));
     }
 
@@ -569,6 +673,9 @@ mod virt {
             fn now(&self) -> Duration {
                 self.0.elapsed()
             }
+            fn wall(&self) -> SystemTime {
+                self.0.wall()
+            }
             fn handle(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
                 Some(self.0.clone())
             }
@@ -576,8 +683,8 @@ mod virt {
         Arc::new(Hub(v))
     }
 
-    /// urdr's hook: the task that waits for a store thread's answer is inside a real wait until it has it (AT: the urdr
-    /// line that waits).
+    /// urdr's and saman's hook: the task that waits for a store thread's or a blocking thread's answer is inside a real
+    /// wait until it has it (AT: the line that waits).
     pub(super) fn store_wait(at: &'static Location<'static>) -> Box<dyn std::any::Any + Send> {
         match enter(false, at) {
             Some(inside) => Box::new(inside),
@@ -688,7 +795,11 @@ mod virt {
         fresh: Vec<Arc<Task>>,
         /// During an advance: the tasks the woken ones spawned.
         born: Vec<Arc<Task>>,
+        /// The advance that moves the clock now is its one owner. While it runs, `target` is where it moves the clock to:
+        /// an advance that comes meanwhile adds its distance to it (and waits for the clock to get there), so no two
+        /// advances ever move the clock at once and none waits on a lock.
         advancing: bool,
+        target: Duration,
         /// Every task spawned, until a settle or a spawn sees it ended.
         live: Vec<Arc<Task>>,
         /// What a barrier waits for outside the tasks ([`super::outside`]): a name and how much is in flight.
@@ -699,11 +810,12 @@ mod virt {
 
     type Pending = Box<dyn Fn() -> usize + Send + Sync>;
 
-    /// A runtime worker: parked now, and how many times it unparked.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    /// A runtime worker: it polled a tracked task since it last parked (a deferred wake of that task may be held in
+    /// its list until it parks), and how many runs polled one.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     struct Worker {
-        parked: bool,
-        unparks: u64,
+        dirty: bool,
+        runs: u64,
     }
 
     thread_local! {
@@ -731,27 +843,32 @@ mod virt {
     }
 
     /// The runtime's park hooks (PARKS: about to park; else just unparked), on the worker's own thread.  A worker
-    /// parks only once it holds no deferred wake and no task to run.
+    /// parks only once it holds no deferred wake and no task to run: it is clean from then on.
     pub(super) fn worker(parks: bool) {
-        if parks {
-            DIRTY.with(|d| d.set(false));
+        if !parks {
+            return;
         }
+        DIRTY.with(|d| d.set(false));
         let Some(v) = current() else { return };
-        {
+        let was = {
             let mut st = v.state();
-            let w = st
-                .workers
-                .entry(std::thread::current().id())
-                .or_insert(Worker {
-                    parked: false,
-                    unparks: 0,
-                });
-            w.parked = parks;
-            if !parks {
-                w.unparks += 1;
-            }
+            st.workers
+                .get_mut(&std::thread::current().id())
+                .is_some_and(|w| std::mem::replace(&mut w.dirty, false))
+        };
+        if was {
+            v.changed.notify_waiters();
         }
-        if parks {
+    }
+
+    /// [`saman::wait`]'s leave hook: this thread is about to block in place, and the runtime may give its core to a new
+    /// thread, so it may never park as a worker again.  It leaves the map (a thread that is a worker after it comes back
+    /// at its next tracked poll); the rest of the poll it blocks in is that task's, seen in the task's own flags.
+    pub(super) fn leaves_worker() {
+        DIRTY.with(|d| d.set(false));
+        let Some(v) = current() else { return };
+        let gone = v.state().workers.remove(&std::thread::current().id());
+        if gone.is_some() {
             v.changed.notify_waiters();
         }
     }
@@ -763,7 +880,20 @@ mod virt {
         state: Mutex<State>,
         /// A task polled, registered, ended or dropped a sleeper.
         changed: Notify,
-        one_at_a_time: tokio::sync::Mutex<()>,
+    }
+
+    /// The running advance's claim on `advancing`: ended with it, or with its future when it is dropped, so the next
+    /// advance never waits on one that is gone.
+    struct Advancing<'a>(&'a Virtual);
+
+    impl Drop for Advancing<'_> {
+        fn drop(&mut self) {
+            let mut st = self.0.state();
+            st.advancing = false;
+            st.born.clear();
+            drop(st);
+            self.0.changed.notify_waiters();
+        }
     }
 
     impl Virtual {
@@ -779,12 +909,12 @@ mod virt {
                     fresh: Vec::new(),
                     born: Vec::new(),
                     advancing: false,
+                    target: Duration::ZERO,
                     live: Vec::new(),
                     outside: Vec::new(),
                     workers: HashMap::new(),
                 }),
                 changed: Notify::new(),
-                one_at_a_time: tokio::sync::Mutex::new(()),
             }
         }
 
@@ -810,17 +940,49 @@ mod virt {
             self.base_wall + self.elapsed()
         }
 
+        /// The clock moves by D, and the answer says what woke. One advance moves it at a time (`advancing`, the clock's
+        /// own state): one that comes while another runs hands its distance to the running one, which moves the clock
+        /// that much further, and returns when the clock has got there (the answer then holds the clock's time only). If
+        /// the running advance is dropped first, the next one takes over at the target the handed distance made
+        /// ([`Advancing`]).
         pub(super) async fn advance(&self, d: Duration) -> Advanced {
-            let _one = self.one_at_a_time.lock().await;
-            let target = {
-                let mut st = self.state();
-                st.advancing = true;
-                st.elapsed + d
-            };
+            let mut handed: Option<Duration> = None;
+            loop {
+                let note = self.changed.notified();
+                let mut note = std::pin::pin!(note);
+                note.as_mut().enable();
+                {
+                    let mut st = self.state();
+                    if !st.advancing {
+                        st.advancing = true;
+                        st.target = handed.unwrap_or(st.elapsed + d).max(st.elapsed);
+                        break;
+                    }
+                    match handed {
+                        None => {
+                            st.target += d;
+                            handed = Some(st.target);
+                        }
+                        Some(to) if st.elapsed >= to => {
+                            return Advanced {
+                                now_ms: u64::try_from(st.elapsed.as_millis()).unwrap_or(u64::MAX),
+                                ..Advanced::default()
+                            };
+                        }
+                        Some(_) => {}
+                    }
+                }
+                note.await;
+            }
+            let _running = Advancing(self);
             let mut out = Advanced::default();
             let mut busy = BTreeSet::new();
             self.settle(None, &mut busy).await;
-            while let Some(task) = self.fire_next(target) {
+            // the target is read each round: an advance that came meanwhile has moved it
+            while let Some(task) = {
+                let target = self.state().target;
+                self.fire_next(target)
+            } {
                 out.woken += 1;
                 if task.is_none() {
                     out.unnamed += 1;
@@ -829,9 +991,7 @@ mod virt {
             }
             let now = {
                 let mut st = self.state();
-                st.elapsed = st.elapsed.max(target);
-                st.advancing = false;
-                st.born.clear();
+                st.elapsed = st.elapsed.max(st.target);
                 st.elapsed
             };
             out.now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
@@ -896,45 +1056,75 @@ mod virt {
                 if !running.is_empty() || !moving.is_empty() {
                     last = running.iter().chain(&moving).cloned().collect();
                 }
+                // the limit after every look, however the last wait ended: wakes that never stop (a worker that
+                // parks between this settle's looks) never hold it past the limit
+                if real_instant() >= give_up {
+                    self.gave_up(&last, busy, before.is_none());
+                    return;
+                }
                 // a deferred wake tells nobody: looked at again each millisecond until a worker parks
                 let next = if running.is_empty() {
                     give_up.min(real_instant() + Duration::from_millis(1))
                 } else {
                     give_up
                 };
-                if stund::real::timeout(next.saturating_duration_since(real_instant()), note)
+                // the wait's end only wakes this loop; the settle ends at its own limit, read on the real clock
+                match stund::real::timeout(next.saturating_duration_since(real_instant()), note)
                     .await
-                    .is_err()
-                    && real_instant() >= give_up
                 {
-                    for t in &last {
-                        busy.insert(t.origin.as_str().to_string());
+                    Ok(_) => {}
+                    Err(stund::Elapsed) => {
+                        if real_instant() >= give_up {
+                            self.gave_up(&last, busy, before.is_none());
+                            return;
+                        }
                     }
-                    let mut st = self.state();
-                    st.fresh.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
-                    st.born.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
-                    return;
                 }
             }
         }
 
-        /// The workers' state, when every worker but this thread is parked and this thread has polled no tracked
-        /// task since it last parked: no wake is held back in a worker's deferred list.  A look after the tasks'
-        /// flags that gives the same state shows nothing ran in between.
-        fn workers_quiet(&self) -> Option<HashMap<ThreadId, Worker>> {
+        /// A settle's end at its limit: LAST (the tasks last seen running) named in BUSY and not waited for again; with
+        /// no task to name while a runtime worker did not park (WORKERS), [`super::WORKERS_BUSY`].
+        fn gave_up(&self, last: &[Arc<Task>], busy: &mut BTreeSet<String>, workers: bool) {
+            for t in last {
+                busy.insert(t.origin.as_str().to_string());
+            }
+            if last.is_empty() && workers {
+                busy.insert(super::WORKERS_BUSY.to_string());
+            }
+            let mut st = self.state();
+            st.fresh.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
+            st.born.retain(|t| !last.iter().any(|r| Arc::ptr_eq(r, t)));
+        }
+
+        /// Each worker's count of runs that polled a tracked task, when no thread has polled one since it last parked:
+        /// no wake of a tracked task is held back in a worker's deferred list (a tracked task's other wakes mark its
+        /// flags at once, [`TaskWaker`]).  A worker that polls only untracked tasks, or is blocked in one, holds none,
+        /// and one that never polled a tracked task is not in the map.  A look after the tasks' flags that gives the
+        /// same counts shows no tracked poll began in between.  Parks and unparks do not count: the worker that runs a
+        /// settle parks between its looks, and its wakes unpark the others (they held a barrier for 12 s).
+        fn workers_quiet(&self) -> Option<HashMap<ThreadId, u64>> {
             if DIRTY.with(Cell::get) {
                 return None;
             }
             let me = std::thread::current().id();
-            // a worker that never parked yet is not in the map: it runs
-            let workers =
-                tokio::runtime::Handle::try_current().map_or(0, |h| h.metrics().num_workers());
             let st = self.state();
-            if st.workers.len() < workers || st.workers.iter().any(|(id, w)| *id != me && !w.parked)
-            {
+            if st.workers.iter().any(|(id, w)| *id != me && w.dirty) {
                 return None;
             }
-            Some(st.workers.clone())
+            Some(st.workers.iter().map(|(id, w)| (*id, w.runs)).collect())
+        }
+
+        /// This thread is about to poll a tracked task: the first such poll since it last parked marks its entry
+        /// dirty and counts a run.
+        fn polls_tracked(&self) {
+            if DIRTY.with(|d| d.replace(true)) {
+                return;
+            }
+            let mut st = self.state();
+            let w = st.workers.entry(std::thread::current().id()).or_default();
+            w.dirty = true;
+            w.runs += 1;
         }
     }
 
@@ -1081,13 +1271,17 @@ mod virt {
         })
     }
 
-    pub(super) async fn real<F: Future>(
+    /// F inside a real wait; F is kept once, on the heap (see [`super::timeout`]).
+    pub(super) fn real<F: Future>(
         f: F,
         long: bool,
         at: &'static Location<'static>,
-    ) -> F::Output {
-        let _inside = enter(long, at);
-        f.await
+    ) -> impl Future<Output = F::Output> {
+        let f = Box::pin(f);
+        async move {
+            let _inside = enter(long, at);
+            f.await
+        }
     }
 
     impl Virtual {
@@ -1110,15 +1304,21 @@ mod virt {
             // the origins last seen running: named if the limit passes while a deferred wake hides them
             let mut last: Vec<String> = Vec::new();
             let mut polls = HashMap::new();
+            // in the hub's log, every SLOW_SETTLE while a settle runs: which of its conditions holds it
+            let begun = real_instant();
+            let mut told = begun;
             loop {
                 let note = self.changed.notified();
                 let mut note = std::pin::pin!(note);
                 note.as_mut().enable();
                 let before = self.workers_quiet();
+                let slow = real_instant().saturating_duration_since(told) >= super::SLOW_SETTLE;
                 let (outside, waited, held) = {
                     let mut st = self.state();
                     // what is in flight outside first: what it sends wakes a task, which the look below then sees
-                    let outside = st.outside.iter().any(|(_, pending)| pending() > 0);
+                    // (the jobs of every ordered owner are in flight outside the tasks too: no owner hides its work)
+                    let outside = saman::ordered::pending() > 0
+                        || st.outside.iter().any(|(_, pending)| pending() > 0);
                     st.live.retain(|t| !t.flags().ended);
                     let mine = |t: &&Arc<Task>| !ok.iter().any(|o| o == t.origin.as_str());
                     // a task spawned that no worker has run yet looks parked (it holds no flag) while its worker is
@@ -1138,13 +1338,58 @@ mod virt {
                         .filter(mine)
                         .map(|t| t.origin.as_str().to_string())
                         .collect();
+                    if slow {
+                        let outside_now: Vec<&str> = st
+                            .outside
+                            .iter()
+                            .filter(|(_, pending)| pending() > 0)
+                            .map(|(n, _)| *n)
+                            .collect();
+                        let unsettled: Vec<&str> = st
+                            .live
+                            .iter()
+                            .filter(mine)
+                            .filter(|t| !t.settled())
+                            .map(|t| t.origin.as_str())
+                            .collect();
+                        tracing::debug!(
+                            ms = real_instant().saturating_duration_since(begun).as_millis(),
+                            outside = ?outside_now,
+                            unrun = ?unrun,
+                            unsettled = ?unsettled,
+                            running = ?running,
+                            real_waits = held,
+                            workers_quiet = before.is_some(),
+                            "a settle still runs"
+                        );
+                    }
                     if !running.is_empty() || !unrun.is_empty() {
                         last = running.into_iter().chain(unrun).collect();
                     }
                     (outside, waited, held)
                 };
-                if !outside && !waited && before.is_some() && self.workers_quiet() == before {
+                let after = self.workers_quiet();
+                if !outside && !waited && before.is_some() && after == before {
                     return self.left(ok, None);
+                }
+                if slow {
+                    let dirty_others = {
+                        let me = std::thread::current().id();
+                        let st = self.state();
+                        st.workers
+                            .iter()
+                            .filter(|(id, w)| **id != me && w.dirty)
+                            .count()
+                    };
+                    tracing::debug!(
+                        quiet_before = before.is_some(),
+                        quiet_after = after.is_some(),
+                        same = before == after,
+                        dirty_here = DIRTY.with(Cell::get),
+                        dirty_others,
+                        "a settle still runs: the runtime's workers"
+                    );
+                    told = real_instant();
                 }
                 // past the limit inside a real wait: its end (an exit from it notifies) is waited for, and the limit
                 // counts again from there for what the task then does
@@ -1161,6 +1406,11 @@ mod virt {
                     give_up = real_instant() + within;
                     continue;
                 }
+                // the limit after every look, however the last wait ended: wakes that never stop (a worker that
+                // parks between this settle's looks) never hold it past the limit
+                if real_instant() >= give_up && !held {
+                    return self.gave_up_real(ok, &last, before.is_none());
+                }
                 // nothing outside, and no deferred wake, tells the clock it is done: looked at again each
                 // millisecond while one may be what is left
                 let next = if outside || !waited {
@@ -1168,15 +1418,28 @@ mod virt {
                 } else {
                     give_up
                 };
-                if stund::real::timeout(next.saturating_duration_since(real_instant()), note)
+                // the wait's end only wakes this loop; the settle ends at its own limit, read on the real clock
+                match stund::real::timeout(next.saturating_duration_since(real_instant()), note)
                     .await
-                    .is_err()
-                    && real_instant() >= give_up
-                    && !held
                 {
-                    return self.left(ok, Some(&last));
+                    Ok(_) => {}
+                    Err(stund::Elapsed) => {
+                        if real_instant() >= give_up && !held {
+                            return self.gave_up_real(ok, &last, before.is_none());
+                        }
+                    }
                 }
             }
+        }
+
+        /// A settle's end at its limit ([`Virtual::left`] after LAST, the origins last seen running); with no task to
+        /// name busy while a runtime worker did not park (WORKERS), [`super::WORKERS_BUSY`].
+        fn gave_up_real(&self, ok: &[String], last: &[String], workers: bool) -> super::Settled {
+            let mut out = self.left(ok, Some(last));
+            if out.busy.is_empty() && workers {
+                out.busy.push(super::WORKERS_BUSY.to_string());
+            }
+            out
         }
 
         /// What a settle leaves: the tasks inside a real wait and what is in flight outside; after its limit (LATE:
@@ -1318,7 +1581,7 @@ mod virt {
                     w.clone_from(cx.waker());
                 }
             }
-            DIRTY.with(|d| d.set(true));
+            this.clock.polls_tracked();
             let seen = {
                 let mut f = this.task.flags();
                 f.polling = true;

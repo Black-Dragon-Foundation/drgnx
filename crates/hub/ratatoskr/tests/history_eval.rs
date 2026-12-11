@@ -61,115 +61,120 @@ fn path_var(name: &str, default: PathBuf) -> PathBuf {
 #[test]
 #[ignore = "eval: the history questions' recall at 5 (a GPU and the engine; the module's doc)"]
 fn history_questions_recall_at_5() {
-    saman::Executor::new(4).unwrap().block_on(async move {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let repo = path_var("DRGNX_TEST_REPO", manifest.join("../../.."));
-        let set_path = path_var(
-            "DRGNX_TEST_HISTORY_SET",
-            manifest.join("../hrafn/eval/drgnx/history.jsonl"),
-        );
-        let (scratch, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let state = path_var("DRGNX_TEST_HISTORY_STATE", scratch.path().to_path_buf());
-        let e = engine();
-        let p = Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(&state),
-            root: repo.canonicalize().unwrap(),
-            caches: ratatoskr::search::caches::Caches::new(&state),
-            state,
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(),
-            config: hrafn::Config::default(),
-            embedders: Vec::new(),
-            power_root: PathBuf::from("/nonexistent"),
-            base: None,
-            #[cfg(feature = "test-hooks")]
-            test_permits: None,
-        })
-        .await
-        .unwrap();
-        let source: Arc<dyn Source> = Arc::new(DocSource::new(e.clone()));
-        p.add_sources(vec![source]);
-        let t = stund::real::instant();
-        let r = p.history_sync().await.unwrap();
-        let h = p.history().await.unwrap();
-        let counts = h.counts().await.unwrap();
-        out(&format!(
-            "history: {} commits read of {} listed in {:.1} s; {} commits, {} hunks, {} keys",
-            r.read,
-            r.listed,
-            t.elapsed().as_secs_f64(),
-            counts.commits,
-            counts.hunks,
-            counts.keys
-        ));
-        let id = e.identity();
-        let cache = p.cache(&id).await.unwrap();
-        let (t, mut embedded) = (stund::real::instant(), 0usize);
-        loop {
-            let items = h.missing(&cache, FILL_BATCH).await.unwrap();
-            let Some(&(kind, _, _)) = items.first() else {
-                break;
-            };
-            let texts: Vec<String> = items.iter().map(|(_, _, t)| t.clone()).collect();
-            let vectors = e.embed_docs(&texts).await.unwrap();
-            let rows: Vec<([u8; 32], Vec<f32>)> = items
-                .iter()
-                .zip(vectors)
-                .map(|((_, k, _), v)| (*k, v))
-                .collect();
-            cache.put(kind, id.record.dims, &rows).await.unwrap();
-            embedded += rows.len();
-        }
-        out(&format!(
-            "embedded {embedded} keys in {:.1} s (the rest were in the state's cache)",
-            t.elapsed().as_secs_f64()
-        ));
-        let set = read_history(&set_path).unwrap();
-        let mut answers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for q in &set {
-            let v = e.embed_query(&q.query, None).await.unwrap();
-            let hits = h
-                .commits(
-                    &CommitsQuery {
-                        query: Some(q.query.clone()),
-                        k: HISTORY_K,
-                        ..CommitsQuery::default()
-                    },
-                    Some((&cache, v.as_slice())),
-                )
-                .await
-                .unwrap();
-            let shas: Vec<String> = hits.into_iter().map(|c| c.sha).collect();
+    saman::entry(|b| {
+        saman::Executor::new(4).unwrap().drive(async move {
+            let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let repo = path_var("DRGNX_TEST_REPO", manifest.join("../../.."));
+            let set_path = path_var(
+                "DRGNX_TEST_HISTORY_SET",
+                manifest.join("../hrafn/eval/drgnx/history.jsonl"),
+            );
+            let (scratch, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let state = path_var("DRGNX_TEST_HISTORY_STATE", scratch.path().to_path_buf());
+            let e = engine();
+            let p = Project::open(ProjectSpec {
+                door: norn::project::Door::in_dir(b, &state),
+                root: eitri::fs::canonicalize_async(&repo).await.unwrap(),
+                caches: ratatoskr::search::caches::Caches::new(&state),
+                state,
+                home: home.path().to_path_buf(),
+                config_dir: home.path().join(".config/drgnx"),
+                parsers: ratatoskr::parse_worker::test_parsers(b),
+                config: hrafn::Config::default(),
+                embedders: Vec::new(),
+                power_root: PathBuf::from("/nonexistent"),
+                base: None,
+                #[cfg(feature = "test-hooks")]
+                test_permits: None,
+                #[cfg(feature = "test-hooks")]
+                test_pressure: Some(urdr::pressure::Limits::never_moved()),
+            })
+            .await
+            .unwrap();
+            let source: Arc<dyn Source> = Arc::new(DocSource::new(e.clone()));
+            p.add_sources(vec![source]);
+            let t = stund::real::instant();
+            let r = p.history_sync().await.unwrap();
+            let h = p.history().await.unwrap();
+            let counts = h.counts().await.unwrap();
             out(&format!(
-                "{} {} ({}): {}; wanted {} of {}",
-                if passes(q, &shas) { "ok  " } else { "MISS" },
-                q.id,
-                q.kind,
-                shas.iter()
-                    .map(|s| &s[..9.min(s.len())])
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                q.need,
-                q.shas.join(" ")
+                "history: {} commits read of {} listed in {:.1} s; {} commits, {} hunks, {} keys",
+                r.read,
+                r.listed,
+                t.elapsed().as_secs_f64(),
+                counts.commits,
+                counts.hunks,
+                counts.keys
             ));
-            answers.insert(q.id.clone(), shas);
-        }
-        let report = score(&set, &answers);
-        for (kind, (hit, n)) in &report.kinds {
-            out(&format!("recall@5 {kind}: {hit}/{n}"));
-        }
-        out(&format!(
-            "recall@5: {:.3} over {} questions; misses: {}",
-            report.recall(),
-            set.len(),
-            report.misses.join(" ")
-        ));
-        e.close().await;
-        assert!(
-            report.recall() >= HISTORY_FLOOR,
-            "recall@5 {:.3} is under {HISTORY_FLOOR}",
-            report.recall()
-        );
-    });
+            let id = e.identity();
+            let cache = p.cache(&id).await.unwrap();
+            let (t, mut embedded) = (stund::real::instant(), 0usize);
+            loop {
+                let items = h.missing(&cache, FILL_BATCH).await.unwrap();
+                let Some(&(kind, _, _)) = items.first() else {
+                    break;
+                };
+                let texts: Vec<String> = items.iter().map(|(_, _, t)| t.clone()).collect();
+                let vectors = e.embed_docs(&texts).await.unwrap();
+                let rows: Vec<([u8; 32], Vec<f32>)> = items
+                    .iter()
+                    .zip(vectors)
+                    .map(|((_, k, _), v)| (*k, v))
+                    .collect();
+                cache.put(kind, id.record.dims, &rows).await.unwrap();
+                embedded += rows.len();
+            }
+            out(&format!(
+                "embedded {embedded} keys in {:.1} s (the rest were in the state's cache)",
+                t.elapsed().as_secs_f64()
+            ));
+            let set = read_history(b, &set_path).unwrap();
+            let mut answers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for q in &set {
+                let v = e.embed_query(&q.query, None).await.unwrap();
+                let hits = h
+                    .commits(
+                        &CommitsQuery {
+                            query: Some(q.query.clone()),
+                            k: HISTORY_K,
+                            ..CommitsQuery::default()
+                        },
+                        Some((&cache, v.as_slice())),
+                    )
+                    .await
+                    .unwrap();
+                let shas: Vec<String> = hits.into_iter().map(|c| c.sha).collect();
+                out(&format!(
+                    "{} {} ({}): {}; wanted {} of {}",
+                    if passes(q, &shas) { "ok  " } else { "MISS" },
+                    q.id,
+                    q.kind,
+                    shas.iter()
+                        .map(|s| &s[..9.min(s.len())])
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    q.need,
+                    q.shas.join(" ")
+                ));
+                answers.insert(q.id.clone(), shas);
+            }
+            let report = score(&set, &answers);
+            for (kind, (hit, n)) in &report.kinds {
+                out(&format!("recall@5 {kind}: {hit}/{n}"));
+            }
+            out(&format!(
+                "recall@5: {:.3} over {} questions; misses: {}",
+                report.recall(),
+                set.len(),
+                report.misses.join(" ")
+            ));
+            e.close().await;
+            assert!(
+                report.recall() >= HISTORY_FLOOR,
+                "recall@5 {:.3} is under {HISTORY_FLOOR}",
+                report.recall()
+            );
+        })
+    })
+    .unwrap();
 }

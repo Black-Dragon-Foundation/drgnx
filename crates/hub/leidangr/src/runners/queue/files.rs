@@ -1,0 +1,95 @@
+//! The queue's file work (hub supervisor design, "S3b-2 stage 2", "File IO as messages"): the renames of a job's log, the
+//! end of a redacted log, a late result's file, the rows read back from a requeued attempt's log. The owner never touches
+//! a file: each piece of file work is an effect gated on the ack of the batch that holds the transition that caused it
+//! ([`super::gate`]), and runs on one thread of the queue's own, `queue-files`, in the order the owner decided it (the
+//! pieces of one log must be written in order, which a pool does not keep). The thread is the owner's servant: it does
+//! the IO and decides nothing. Work whose result the owner decides from comes back as [`Msg::FileDone`]: a second
+//! transition, whose outcomes are the owner's own, in that turn's output. What the job layer gets goes through the same
+//! thread, after the file work decided before it, so the job layer never reads a file the hub has not written yet.
+
+use super::*;
+
+/// One piece of file work, with the file thread's token (it runs there, never on the caller's thread).
+pub(crate) type Work = Box<dyn FnOnce(&saman::Blocking) + Send>;
+
+/// What takes a piece of file work's result R on the owner: the transition that needed it, and the outcomes it gives the
+/// job layer (in that turn's output, after the ack of the batch that holds the transition). It gets the owner thread's
+/// token.
+pub(crate) type Then<R> =
+    Box<dyn FnOnce(&saman::Blocking, &Queue, &mut Core, R) -> Vec<Outcome> + Send>;
+
+/// [`Then`] with its result bound: what [`Msg::FileDone`] runs on the owner, with the owner thread's token.
+pub(crate) type Done = Box<dyn FnOnce(&saman::Blocking, &Queue, &mut Core) -> Vec<Outcome> + Send>;
+
+/// The thread that does the queue's file work, in order.
+pub(crate) struct Files {
+    /// None once the queue's stop closed it.
+    tx: Mutex<Option<std::sync::mpsc::Sender<Work>>>,
+    /// The thread, until the queue's stop joins it ([`Files::stop`]).
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Files {
+    /// The thread, reading the clock its maker reads (`saman::spawn_thread` carries it).
+    pub(crate) fn start() -> villa::Result<Files> {
+        let (tx, rx) = std::sync::mpsc::channel::<Work>();
+        let thread = saman::spawn_thread("queue-files", move |b| {
+            while let Ok(w) = saman::recv(b, &rx) {
+                w(b);
+            }
+        })?;
+        Ok(Files {
+            tx: Mutex::new(Some(tx)),
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    /// W runs after every piece of work sent before it.
+    pub(crate) fn run(&self, w: Work) {
+        let sent = saman::lock(&self.tx).as_ref().map(|tx| tx.send(w));
+        if !matches!(sent, Some(Ok(()))) {
+            tracing::warn!("runners: the queue's file thread has ended: a file effect is dropped");
+        }
+    }
+
+    /// The thread ends after the work sent before this call, and is joined: no file work is lost, and no thread stays.
+    /// False when it ended in a panic.
+    pub(crate) fn stop(&self, b: &saman::Blocking) -> bool {
+        saman::lock(&self.tx).take();
+        let Some(thread) = saman::lock(&self.thread).take() else {
+            return true;
+        };
+        saman::join(b, thread).is_ok()
+    }
+}
+
+impl Queue {
+    /// WORK, file work WHAT, runs on the queue's file thread after the ack of the batch this turn ends with. THEN, when
+    /// given, takes its result on the owner (`Msg::FileDone`): the transition that needs the file's answer. WORK gets the
+    /// file thread's token.
+    pub(super) fn file_effect<R: Send + 'static>(
+        st: &mut Core,
+        what: &'static str,
+        work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+        then: Option<Then<R>>,
+    ) {
+        // before the restore the owner holds the answer: only a hand-fed test can get here, and its door refuses the turn
+        if then.is_some() && !st.restored {
+            st.answer_held = true;
+        }
+        st.gate.push(Box::new(move |_, q, _| {
+            let mail = q.mail.clone();
+            q.files.run(Box::new(move |b| {
+                let r = work(b);
+                if let Some(then) = then {
+                    mail.tell(Msg::FileDone {
+                        what,
+                        then: Box::new(move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                            then(b, q, st, r)
+                        }),
+                    });
+                }
+            }));
+        }));
+    }
+}

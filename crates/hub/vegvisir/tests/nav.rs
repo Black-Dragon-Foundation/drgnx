@@ -64,13 +64,14 @@ fn frame_json(m: &Model, l: &Layout, ids: &BTreeSet<ItemId>) -> Value {
 
 #[test]
 fn links_match_the_frozen_lisp_on_the_30_agent_fixture() {
+    saman::entry(|b| {
     let m = model_of(fixture::thirty());
     let l = layout(&m, &view(376), None);
     let ids = placed(&l);
     let frame = serde_json::to_string_pretty(&frame_json(&m, &l, &ids)).expect("a frame") + "\n";
     let frame_path = golden_path("nav-thirty-1600-frame");
     if std::env::var_os("UPDATE_VEGVISIR_GOLDEN").is_some() {
-        eitri::replace_file(&frame_path, frame.as_bytes()).expect("the frame is written");
+        eitri::replace_file(b, &frame_path, frame.as_bytes()).expect("the frame is written");
         // the editor's navigation this was recorded from is gone: its links, as the layout of this crate gives them,
         // are rewritten with the frame (a layout metric moved)
         let name = |i: &Option<ItemId>| i.as_ref().map(|i| i.0.clone());
@@ -85,7 +86,7 @@ fn links_match_the_frozen_lisp_on_the_30_agent_fixture() {
         let ids_of = |v: Vec<ItemId>| v.into_iter().map(|i| i.0).collect::<Vec<_>>();
         let golden = json!({"links": links, "outline": ids_of(nav::outline(&m, &ids)),
                             "team": ids_of(nav::team(&m, &ids)), "needs-you": ids_of(nav::needs_you(&m, &ids))});
-        eitri::replace_file(
+        eitri::replace_file(b,
             &golden_path("nav-thirty-1600"),
             (serde_json::to_string_pretty(&golden).expect("a golden") + "\n").as_bytes(),
         )
@@ -94,7 +95,7 @@ fn links_match_the_frozen_lisp_on_the_30_agent_fixture() {
     // compared as JSON, not as text: serde_json keeps a map's insertion order when another crate of the build turns on
     // `preserve_order` (a workspace test run does, `-p vegvisir` alone does not), and that is the same frame
     let recorded: Value = serde_json::from_str(
-        &eitri::read_string(&frame_path, 1 << 26).expect("the recorded frame"),
+        &eitri::read_string(b, &frame_path, 1 << 26).expect("the recorded frame"),
     )
     .expect("the recorded frame is JSON");
     assert!(
@@ -102,7 +103,7 @@ fn links_match_the_frozen_lisp_on_the_30_agent_fixture() {
         "the fixture's frame moved: record the golden again from the editor's navigation\n{frame}"
     );
     let golden: Value = serde_json::from_str(
-        &eitri::read_string(&golden_path("nav-thirty-1600"), 1 << 26).expect("the golden"),
+        &eitri::read_string(b, &golden_path("nav-thirty-1600"), 1 << 26).expect("the golden"),
     )
     .expect("golden JSON");
     let opt = |v: &Value| v.as_str().map(id);
@@ -135,6 +136,7 @@ fn links_match_the_frozen_lisp_on_the_30_agent_fixture() {
     assert_eq!(nav::outline(&m, &ids), list("outline"));
     assert_eq!(nav::team(&m, &ids), list("team"));
     assert_eq!(nav::needs_you(&m, &ids), list("needs-you"));
+}).unwrap();
 }
 
 /// An ask that led to a spec, the spec's plan with one task, an agent on it with a subagent, and (EXTRA) more.

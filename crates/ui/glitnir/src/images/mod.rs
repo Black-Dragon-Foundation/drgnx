@@ -1,6 +1,6 @@
-//! Image decoders behind a stateless C ABI (feature `images`): `glitnir_img_decode` turns encoded bytes into
-//! 0x00RRGGBB pixels and an optional 1-bit mask, as a host built on the C libraries would, and `glitnir_img_free`
-//! releases them.
+//! Image decoders behind a stateless call (feature `images`; Rust only, no exported symbol): `glitnir_img_decode`
+//! turns encoded bytes into 0x00RRGGBB pixels and an optional 1-bit mask, as a host built on the C libraries would,
+//! and `glitnir_img_free` releases them.
 //!
 //! The decoders run on whatever thread calls them (the host's image worker): they take no lock, keep no global
 //! state, start no thread and call nothing back. Every allocation they make for the result is bounded by the
@@ -19,10 +19,15 @@ pub mod gif;
 pub mod png;
 pub mod webp;
 
-use crate::ffi::{GLITNIR_E_ARG, GLITNIR_E_PANIC, GLITNIR_OK};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
+
+/// The codes a decode answers.
+pub const GLITNIR_OK: i32 = 0;
+/// A decode panicked (the decoders catch it and answer this).
+pub const GLITNIR_E_PANIC: i32 = -1;
+pub const GLITNIR_E_ARG: i32 = -2;
 
 /// The formats.
 pub const GLITNIR_IMG_PNG: u32 = 0;
@@ -372,8 +377,7 @@ fn decode(
 /// # Safety
 /// DATA must point to LEN readable bytes, PARAMS to a `Params` and OUT to a writable `Out`; none may change during
 /// the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn glitnir_img_decode(
+pub unsafe fn glitnir_img_decode(
     format: u32,
     data: *const u8,
     len: usize,
@@ -449,8 +453,7 @@ pub unsafe extern "C" fn glitnir_img_decode(
 ///
 /// # Safety
 /// OUT must be NULL or an `Out` filled by `glitnir_img_decode`, not freed since.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn glitnir_img_free(out: *mut Out) {
+pub unsafe fn glitnir_img_free(out: *mut Out) {
     if out.is_null() {
         return;
     }
@@ -470,8 +473,7 @@ pub unsafe extern "C" fn glitnir_img_free(out: *mut Out) {
 ///
 /// # Safety
 /// ANIM must be NULL or a state from `Out::anim`, not handed back or freed since.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn glitnir_img_anim_free(anim: *mut c_void) {
+pub unsafe fn glitnir_img_anim_free(anim: *mut c_void) {
     if !anim.is_null() {
         // SAFETY: per the contract, a Box<Anim> handed out by glitnir_img_decode.
         let state = unsafe { Box::from_raw(anim as *mut anim::Anim) };
@@ -480,7 +482,7 @@ pub unsafe extern "C" fn glitnir_img_anim_free(anim: *mut c_void) {
     }
 }
 
-/// The fuzz smoke of the C ABI for one format: mutated SEEDS (bit flips, byte sets, cuts, copies; a fixed random
+/// The fuzz smoke of the decode call for one format: mutated SEEDS (bit flips, byte sets, cuts, copies; a fixed random
 /// seed, so a failure repeats), with frame indices, backgrounds and animation states handed back at random, never
 /// panic, never break the ABI's contract and always free cleanly.
 #[cfg(test)]

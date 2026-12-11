@@ -329,10 +329,14 @@ impl Two {
             mem_p95_mib: p95,
             io_p95_mbps: None,
         };
-        if admit(&j, Priority::P3, &exp, &m, &b, &lim).is_err() {
+        if admit_with_need(&j, Priority::P3, &exp, &m, &b, &lim, 0).is_err() {
             return false;
         }
-        let g = size(&j, &exp, &b, 1);
+        // the grant holds the job's need: it waits when the budget has no room for it
+        let Ok(sized) = size_for(None, name, &j.spec, &m, &lim, &b, 0) else {
+            return false;
+        };
+        let g = sized.grant;
         self.ours[s].push(running(name, Priority::P3, self.now, &g, 10.0));
         let total: i64 = self
             .ours
@@ -370,7 +374,7 @@ skuld::events!(Ev { Admit, Finish });
 
 impl skuld::Core for Two {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let mem = |name: &str| match name {
             "a" | "b" => (
                 Range {
@@ -408,21 +412,25 @@ fn admissions_in_every_order_stay_in_the_budget() {
         vec![Ev::Admit(0, "a"), Ev::Admit(0, "b"), Ev::Finish(0, "a")],
     );
     p.source("jobq", vec![Ev::Admit(1, "x"), Ev::Admit(1, "y")]);
-    let report = skuld::every_order(
-        &p,
-        skuld::Bound::default(),
-        || Two::new(Profile::Dedicated, 12_000),
-        |two, order| {
-            if two.worst > two.limit() {
-                return Err(format!(
-                    "{order:?}: reserved {} of {}",
-                    two.worst,
-                    two.limit()
-                ));
-            }
-            Ok(())
-        },
-    );
+    let report = saman::entry(|b| {
+        skuld::every_order(
+            b,
+            &p,
+            skuld::Bound::default(),
+            || Two::new(Profile::Dedicated, 12_000),
+            |two, order| {
+                if two.worst > two.limit() {
+                    return Err(format!(
+                        "{order:?}: reserved {} of {}",
+                        two.worst,
+                        two.limit()
+                    ));
+                }
+                Ok(())
+            },
+        )
+    })
+    .expect("the test thread takes the token");
     assert_eq!(report.mode, skuld::Mode::Exhaustive);
 }
 
@@ -775,6 +783,7 @@ fn hist(machine: &str, wall_s: f64, warm: bool, at: u64, disturbed: bool) -> His
         warm,
         disk_gib: None,
         io_mib: 0,
+        sz: Default::default(),
     }
 }
 
@@ -863,7 +872,10 @@ proptest! {
                 ss.reverse();
             }
             for (k, v) in ls {
-                l.link_bps.insert(k.clone(), Ewma { value: Some(*v) });
+                l.link_bps.insert(
+                    (k.clone(), forseti::learn::Dir::ToRunner),
+                    Ewma { value: Some(*v) },
+                );
             }
             for (k, v) in ss {
                 l.speed.insert(k.clone(), Ewma { value: Some(*v) });
@@ -888,7 +900,7 @@ proptest! {
         prop_assert_eq!(&pick_with(&j, &cands, &ctx, &learn(true), &warm_of), &got);
         prop_assert_eq!(&pick_with(&j, &cands, &ctx, &learned, &warm_of), &got);
         let total = |c: &Candidate| finish_with(&j, c, 0, &learned, warm_of(c)).total_s;
-        let passes = |c: &Candidate| filter(&j, c, send, cell).is_ok();
+        let passes = |c: &Candidate| filter(&j, c, send, cell, ctx.commits_not_on_origin).is_ok();
         let best_own = cands
             .iter()
             .filter(|c| c.cloud.is_none() && passes(c))

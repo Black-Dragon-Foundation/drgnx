@@ -4,6 +4,6 @@
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "events/add", "params": {"kind": "comment", "summary": "early"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": 1}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"schema": "$capture:schema", "store": {"schema": "$schema", "writer": "ready", "writes": 1, "reset": "$absent", "failed": "$absent"}}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"schema": "$capture:schema", "store": {"schema": "$schema", "writer": "ready", "writes": 1, "rebuilt": "$absent", "failed": "$absent"}}}}
 {"do": "sql_expect", "sql": "select kind, summary from event", "rows": [["comment", "early"]]}
 {"do": "sql_expect", "sql": "select cast(value as integer) from kv where key = 'schema'", "rows": [["$schema"]]}

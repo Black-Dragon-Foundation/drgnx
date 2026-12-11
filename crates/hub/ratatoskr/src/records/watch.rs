@@ -62,9 +62,18 @@ impl Watch {
     /// The watch and the hooks' mirrors list (`<hub state>/records/mirrors.json`) follow the mirror rows again: after
     /// every pass (a front write that may have adopted or ended a mirror: `records/adopt`, `records/write`, a forget)
     /// and every change sent.  The list is written when the set of mirrors changed.
+    /// A folder whose watch begins now has its mirrors looked at once: the OS tells only of changes after the watch
+    /// began, and a mirror may have changed since it was last read (an edit saved in place while the pass after its
+    /// adoption read it half written).
     pub async fn follow(&mut self, worker: &Worker) {
         let now = live(worker).await;
-        self.set(&now);
+        let begun = self.set(&now);
+        let missed: Vec<PathBuf> = now
+            .iter()
+            .filter(|m| m.parent().is_some_and(|d| begun.iter().any(|b| b == d)))
+            .cloned()
+            .collect();
+        send_seen(worker, missed).await;
         if self.listed.as_ref() == Some(&now) {
             return;
         }
@@ -74,9 +83,11 @@ impl Watch {
         }
     }
 
-    /// The OS now watches the folders of MIRRORS, and only those.  A folder that cannot be watched (gone, the
-    /// inotify limit) is left out and tried again at the next call; its mirrors are seen at the next rescan.
-    pub fn set(&mut self, mirrors: &[PathBuf]) {
+    /// The OS now watches the folders of MIRRORS, and only those: the folders whose watch began now.  A folder that
+    /// cannot be watched (gone, the inotify limit) is left out and tried again at the next call; its mirrors are seen
+    /// at the next rescan.
+    pub fn set(&mut self, mirrors: &[PathBuf]) -> Vec<PathBuf> {
+        let mut begun = Vec::new();
         let want: HashSet<PathBuf> = mirrors
             .iter()
             .filter_map(|p| p.parent().map(Path::to_path_buf))
@@ -93,13 +104,15 @@ impl Watch {
             }
             match self.os.watch(&dir, RecursiveMode::NonRecursive) {
                 Ok(()) => {
-                    self.dirs.insert(dir);
+                    self.dirs.insert(dir.clone());
+                    begun.push(dir);
                 }
                 Err(e) => {
                     tracing::info!(dir = %dir.display(), "records: a mirror's folder not watched: {e}")
                 }
             }
         }
+        begun
     }
 
     /// The next word from the OS; none when the watch ended.
@@ -131,7 +144,13 @@ async fn live(worker: &Worker) -> Vec<PathBuf> {
 /// follow the rows again.
 pub async fn on_seen(worker: &Worker, watch: &mut Watch, seen: Seen) {
     let now = live(worker).await;
-    for path in hits(seen, &now) {
+    send_seen(worker, hits(seen, &now)).await;
+    watch.follow(worker).await;
+}
+
+/// `FileSeen` sent to the worker for each of PATHS, by the claim's agent or nobody.
+async fn send_seen(worker: &Worker, paths: Vec<PathBuf>) {
+    for path in paths {
         let author = match mirror::author_of(worker.db(), &path).await {
             Ok(a) => a,
             Err(e) => {
@@ -143,7 +162,6 @@ pub async fn on_seen(worker: &Worker, watch: &mut Watch, seen: Seen) {
             tracing::warn!(path = %path.display(), "records: {}", e.message());
         }
     }
-    watch.follow(worker).await;
 }
 
 /// The hub's mirrors task (spawned once at the hub's start).

@@ -1,23 +1,66 @@
 //! saman (*saman*, together): concurrency (docs/develop/standards/concurrency.md).
 //!
 //! - [`lock`]: a mutex's guard, also after a holder panicked (the poison is cleared; the first recovery is logged).
+//! - [`Serial`]: one holder at a time across a step that blocks (a flush, an open); it holds no data. A [`lock`] guard
+//!   is short: no call that takes the token runs while it is alive (`concurrency/no-guard-across-token`).
 //! - [`Executor`]: the one tokio runtime of the work pool. [`Executor::spawn`] names each task and gives a [`Task`],
 //!   which cancels the task when dropped; [`Task::detach`] lets it run on and must say why.
+//!   [`Executor::drive`] runs a test body that mixes awaits and token steps (form 5:
+//!   `entry(|b| Executor::new(n).unwrap().drive(async { .. }))`): never `block_on` there, since a token step may start
+//!   a runtime of its own.
 //! - [`Handle`]: spawns on one pool from another runtime's thread.
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
+//! - [`Blocking`] and [`entry`]: the token that a call which blocks its thread takes (the helpers of `eitri`, `draugr`
+//!   and `stofn`); an async caller awaits the helper's async form instead.
+//! - [`unwinding`]: a token while the thread unwinds from a panic, the one place a `Drop` may clean up; a guard that
+//!   holds a resource has an explicit end that takes the token.
+//! - [`join`], [`recv`] and [`recv_timeout`]: the waits of `std` for a thread's end and a channel's message, with the
+//!   token (the methods themselves are banned outside saman). With `test-util`, `recv_held` waits with no token, for a
+//!   test of the stall watchdog that holds a runtime worker in sync work on purpose.
+//! - [`apart`]: the one way a token step runs async work: on a thread and a runtime of its own, so under any caller
+//!   (never a `block_on` in a function that takes the token; `no-runtime-under-token` refuses it).
+//! - Every starter ([`spawn_thread`], [`spawn_blocking`] and the classes, [`spawn`], [`Executor::spawn`],
+//!   [`Handle::spawn`], [`apart`]) carries the caller's own clock (`stund::local_provider`: a test's virtual one) to
+//!   the work it starts, and a reused thread gets its own back after.
+//! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
+//! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
+//! - [`ordered`]: an owner task that awaits submitted jobs one at a time (where an async lock held across an await was).
+//! - [`tree`]: the stop tree: every long-lived owner starts through it, ends in reverse start order within a bound, and
+//!   ends with a typed [`tree::End`]. [`live_threads`] names the threads still running.
+//! - [`wait`]: the hook told of each wait for a [`spawn_blocking`] thread (the hub's test clock counts it as a real wait).
 //! - [`ui`]: [`ui::UiQueue::post`], the only way back to the UI thread, and the [`ui::Watchdog`] that times every UI
 //!   handler.
 //!
 //! This crate owns the concurrency standard: nothing else starts a thread or a runtime, spawns a tokio task or locks a
 //! `std::sync::Mutex` directly.
 
+pub mod beat;
+mod block;
+pub mod blocking;
+pub mod ordered;
+pub mod owner;
+mod serial;
 pub mod stall;
+pub mod supervise;
+mod token;
 
+#[cfg(test)]
+mod carry_tests;
+pub mod tree;
+pub mod wait;
+
+#[cfg(feature = "test-util")]
+pub use block::recv_held;
+pub use block::{join, recv, recv_timeout};
+pub use serial::{Serial, Turn};
+pub use token::{Blocking, entry, unwinding};
+
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
@@ -36,11 +79,12 @@ pub fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// F on a new OS thread named NAME, for what must own a thread (a blocking read of a descriptor, a UI toolkit's own
-/// loop, a test's second thread); background work that can be a future goes on the [`Executor`]. [`villa::Kind::Unavailable`]
-/// when the system gives no thread.
+/// loop, a test's second thread); background work that can be a future goes on the [`Executor`]. F gets the thread's
+/// [`Blocking`] token: the thread is its own, so it may block. [`villa::Kind::Unavailable`] when the system gives no
+/// thread.
 pub fn spawn_thread<F, T>(name: &str, f: F) -> villa::Result<std::thread::JoinHandle<T>>
 where
-    F: FnOnce() -> T + Send + 'static,
+    F: FnOnce(&Blocking) -> T + Send + 'static,
     T: Send + 'static,
 {
     spawn_thread_with_stack(name, None, f)
@@ -54,18 +98,54 @@ pub fn spawn_thread_with_stack<F, T>(
     f: F,
 ) -> villa::Result<std::thread::JoinHandle<T>>
 where
-    F: FnOnce() -> T + Send + 'static,
+    F: FnOnce(&Blocking) -> T + Send + 'static,
     T: Send + 'static,
 {
     let mut b = std::thread::Builder::new().name(name.to_string());
     if let Some(bytes) = stack {
         b = b.stack_size(bytes);
     }
-    b.spawn(f).map_err(|e| {
+    // counted from before the spawn to the end of F (a failed spawn drops the closure, and with it the count)
+    let live = LiveThread::enter(name);
+    let clock = stund::local_provider();
+    b.spawn(move || {
+        let _live = live;
+        let _clock = clock.map(stund::on_this_thread);
+        f(&Blocking::new())
+    })
+    .map_err(|e| {
         villa::Error::unavailable("The editor could not start a thread.")
             .with_detail(format!("starting thread {name}"))
             .with_source(e)
     })
+}
+
+/// The threads [`spawn_thread`] started that still run, by name, sorted: what a stop reads to say which thread outlived
+/// it (the stop tree's test), exact once a thread's `join` returned.
+pub fn live_threads() -> Vec<String> {
+    let mut names: Vec<String> = lock(&LIVE).values().cloned().collect();
+    names.sort();
+    names
+}
+
+static LIVE: Mutex<BTreeMap<u64, String>> = Mutex::new(BTreeMap::new());
+static LIVE_NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A thread of [`spawn_thread`] in [`live_threads`] until this drops.
+struct LiveThread(u64);
+
+impl LiveThread {
+    fn enter(name: &str) -> LiveThread {
+        let id = LIVE_NEXT.fetch_add(1, Ordering::Relaxed);
+        lock(&LIVE).insert(id, name.to_string());
+        LiveThread(id)
+    }
+}
+
+impl Drop for LiveThread {
+    fn drop(&mut self) {
+        lock(&LIVE).remove(&self.0);
+    }
 }
 
 /// The work pool's runtime.
@@ -105,13 +185,27 @@ impl Executor {
     {
         Task {
             name,
-            handle: Some(self.rt.spawn(fut)),
+            handle: Some(match stund::local_provider() {
+                Some(clock) => self.rt.spawn(stund::scope(clock, fut)),
+                None => self.rt.spawn(fut),
+            }),
+            waiting: Mutex::new(None),
         }
     }
 
     /// Run FUT to its end on this thread: for a command-line tool or a test, never on the UI thread.
     pub fn block_on<F: Future>(&self, fut: F) -> F::Output {
         self.rt.block_on(fut)
+    }
+
+    /// Run FUT to its end on this thread, the pool's handle entered (its tasks, timers and sockets work in FUT) but the
+    /// thread not made a thread of the pool: a test body under [`entry`] whose sync steps take the token. Such a step
+    /// may block this thread or start a runtime of its own (`draugr::run`), which [`Executor::block_on`] forbids, since
+    /// that one makes the thread the runtime's. The pool's own threads run what FUT spawns; a sync step never runs
+    /// inside a spawned task. Never from a runtime's thread nor the UI thread.
+    pub fn drive<F: Future>(&self, fut: F) -> F::Output {
+        let _pool = self.rt.enter();
+        pollster::block_on(fut)
     }
 
     /// A [`Handle`] to this pool, for code that spawns on it from another runtime's thread.
@@ -147,6 +241,12 @@ impl Handle {
             })
     }
 
+    /// This handle's pool is the calling thread's while the guard lives: a thread of its own (a test's blocking step)
+    /// may then start tasks there with [`spawn`]. It does not run them: the pool's own threads do.
+    pub fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.0.enter()
+    }
+
     /// FUT on this handle's pool, as a task named NAME. Dropping the [`Task`] cancels it.
     pub fn spawn<F>(&self, name: &'static str, fut: F) -> Task<F::Output>
     where
@@ -155,9 +255,61 @@ impl Handle {
     {
         Task {
             name,
-            handle: Some(self.0.spawn(fut)),
+            handle: Some(match stund::local_provider() {
+                Some(clock) => self.0.spawn(stund::scope(clock, fut)),
+                None => self.0.spawn(fut),
+            }),
+            waiting: Mutex::new(None),
         }
     }
+
+    /// Every task of this pool with its async trace, as text: where each one waits (`ratatoskr debug stacks`). It may
+    /// never finish while a worker of the pool is blocked for over 250 ms (tokio's note), so the caller bounds it. The one
+    /// use of tokio's unstable task dump; builds without it (not Linux x86-64 or arm64, or no `--cfg tokio_unstable`) say
+    /// so in the text.
+    #[cfg(all(
+        tokio_unstable,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub async fn task_dump(&self) -> String {
+        let dump = self.0.dump().await;
+        task_lines(
+            dump.tasks()
+                .iter()
+                .map(|task| (task.id().to_string(), task.trace().to_string())),
+        )
+    }
+
+    /// See the build with the dump.
+    #[cfg(not(all(
+        tokio_unstable,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
+    pub async fn task_dump(&self) -> String {
+        "task dump: not built in (Linux builds carry `--cfg tokio_unstable` from .cargo/config.toml, and a RUSTFLAGS in the environment replaces it)".into()
+    }
+}
+
+/// The task dump's text of TASKS, each an id and the trace tokio recorded for it.
+pub fn task_lines(tasks: impl IntoIterator<Item = (String, String)>) -> String {
+    let mut out = String::new();
+    for (id, trace) in tasks {
+        if trace.trim().is_empty() {
+            // tokio records a frame only where the task's poll reaches one of its own waits (its timers, sockets,
+            // channels and locks): a task that waits on any other future has none
+            out.push_str(&format!(
+                "task {id}: no frames (it waits on a future tokio cannot see, or its poll recorded none)\n\n"
+            ));
+        } else {
+            out.push_str(&format!("task {id}:\n{trace}\n\n"));
+        }
+    }
+    if out.is_empty() {
+        out.push_str("no task answered the dump\n");
+    }
+    out
 }
 
 /// Whether SENT, the result of a send on a channel (`mpsc`, `oneshot`, `watch`), reached a receiver. A receiver that is
@@ -168,6 +320,43 @@ pub fn delivered<T, E>(sent: Result<T, E>, what: &str) -> bool {
         tracing::debug!(what, "nobody was listening");
     }
     ok
+}
+
+/// FUT to its end on a thread of its own, with a current-thread runtime of its own and the caller's clock carried: the
+/// one way a token step runs async work (docs/develop/standards/concurrency.md, "The `&Blocking` token"). The thread is
+/// never under anyone's `block_on`, so the step runs under any caller; a `block_on` on the caller's own thread would
+/// panic under one ("Cannot start a runtime from within a runtime"). It starts a thread and a runtime for each call:
+/// for a step that already costs a process or a socket (`draugr::run`, norn's door), never for a hot path. FUT may
+/// borrow from the caller, which waits for it (B shows it may). [`villa::Kind::Unavailable`] when the system gives no
+/// thread.
+pub fn apart<F>(_b: &Blocking, name: &str, fut: F) -> villa::Result<F::Output>
+where
+    F: Future + Send,
+    F::Output: Send,
+{
+    let live = LiveThread::enter(name);
+    let clock = stund::local_provider();
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn_scoped(s, move || {
+                let _live = live;
+                let _clock = clock.map(stund::on_this_thread);
+                // a pool of one worker, FUT driven on this thread: what FUT spawns runs, and a `block_in_place` in it
+                // runs in place, as on the multi-thread pool of a caller
+                Executor::new(1).map(|pool| pool.drive(fut))
+            })
+            .map_err(|e| {
+                villa::Error::unavailable("The editor could not start a thread.")
+                    .with_detail(format!("starting thread {name}"))
+                    .with_source(e)
+            })?;
+        match thread.join() {
+            Ok(out) => out,
+            // FUT panicked: the caller panics with it, as it would have on its own thread
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
 }
 
 /// FUT to its end on a new current-thread runtime: what `#[tokio::test]` gives a test, for a test that must not name the
@@ -207,20 +396,44 @@ where
 {
     Task {
         name,
-        handle: Some(tokio::spawn(fut)),
+        handle: Some(match stund::local_provider() {
+            Some(clock) => tokio::spawn(stund::scope(clock, fut)),
+            None => tokio::spawn(fut),
+        }),
+        waiting: Mutex::new(None),
     }
 }
 
-/// F on a blocking thread of the runtime the caller is running in, as a task named NAME.
+/// F on a blocking thread of the runtime the caller is running in, as a task named NAME. The caller is inside a wait
+/// for the thread ([`wait`]'s hook) from now until it has the result, or drops or detaches the task. F gets the
+/// [`Blocking`] token: a blocking thread may block.
+#[track_caller]
 pub fn spawn_blocking<F, T>(name: &'static str, f: F) -> Task<T>
 where
-    F: FnOnce() -> T + Send + 'static,
+    F: FnOnce(&Blocking) -> T + Send + 'static,
     T: Send + 'static,
 {
+    let clock = stund::local_provider();
     Task {
         name,
-        handle: Some(tokio::task::spawn_blocking(f)),
+        waiting: Mutex::new(wait::begin()),
+        handle: Some(tokio::task::spawn_blocking(move || {
+            // a pool thread is reused: the guard gives it back its own clock after F
+            let _clock = clock.map(stund::on_this_thread);
+            f(&Blocking::new())
+        })),
     }
+}
+
+/// F on this thread, from sync code inside a task on a multi-thread runtime: the runtime moves this worker's other
+/// work to a new thread while F runs, and this thread may not be a worker after it. F gets the [`Blocking`] token for
+/// that reason. Panics on a current-thread runtime, as tokio's own does. [`wait`]'s leave hook is told first.
+pub fn block_in_place<F, R>(f: F) -> R
+where
+    F: FnOnce(&Blocking) -> R,
+{
+    wait::leave();
+    tokio::task::block_in_place(move || f(&Blocking::new()))
 }
 
 /// A spawned task. Awaiting it gives its output, or an error: [`villa::Kind::Cancelled`] when it was cancelled,
@@ -228,6 +441,9 @@ where
 pub struct Task<T> {
     name: &'static str,
     handle: Option<tokio::task::JoinHandle<T>>,
+    /// A blocking task's wait, as [`wait`]'s hook began it: dropped when the result is taken, or with the task. In a
+    /// mutex that is never locked (it is replaced whole), so the task stays `Sync` whatever the hook returns.
+    waiting: Mutex<Option<Box<dyn std::any::Any + Send>>>,
 }
 
 impl<T> Task<T> {
@@ -252,6 +468,7 @@ impl<T> Task<T> {
     pub fn detach(mut self, why: &'static str) {
         tracing::debug!(task = self.name, why, "task detached");
         self.handle = None;
+        self.waiting = Mutex::new(None);
     }
 }
 
@@ -263,7 +480,11 @@ impl<T> Future for Task<T> {
         let Some(handle) = self.handle.as_mut() else {
             return Poll::Ready(Err(villa::Error::internal("A detached task was awaited.")));
         };
-        Pin::new(handle).poll(cx).map(|r| {
+        let r = Pin::new(handle).poll(cx);
+        if r.is_ready() {
+            self.waiting = Mutex::new(None);
+        }
+        r.map(|r| {
             r.map_err(|e| {
                 if e.is_cancelled() {
                     villa::Error::cancelled("The task was cancelled.").with_detail(name)
@@ -357,6 +578,25 @@ pub mod ui {
                 n += 1;
             }
             n
+        }
+    }
+
+    /// Block the UI thread until one of FDS is readable: an idle UI thread's one wait, with no timer and no timeout, so
+    /// with nothing happening it never wakes. A wait a signal interrupted goes on.
+    pub fn wait_readable(fds: &[std::os::fd::BorrowedFd<'_>]) -> villa::Result<()> {
+        use rustix::event::{PollFd, PollFlags, poll};
+        loop {
+            let mut polled: Vec<PollFd<'_>> = fds
+                .iter()
+                .map(|fd| PollFd::new(fd, PollFlags::IN))
+                .collect();
+            match poll(&mut polled, None) {
+                Ok(_) => return Ok(()),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(e) => {
+                    return Err(villa::Error::io("The UI thread's wait failed.").with_source(e));
+                }
+            }
         }
     }
 

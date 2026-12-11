@@ -1,0 +1,532 @@
+//! The editor's per-document journal: `<root>/<doc as 16 hex digits>/NNNN.seg`, a run of segments.
+//!
+//! **One writer:** only the editor writes, rotates and removes its journal. The hub only reads it (`read_from`) and
+//! records the position it took in its own store. A restart restores unsaved text from the journal alone (spec 4.7.1).
+//!
+//! The records are, in the order they happened: `Event` (a local edit), `Applied` (an event from the bus that the buffer
+//! took), `Saving` (a save is about to replace the file), `Saved` (the file holds the text up to an event) and `End`, the
+//! last record of a segment the writer has left. A reader moves past a segment only at its `End`.
+//!
+//! `append` never waits on the disk or on a reader (it hands the frame to the syncer thread); a reader that holds the
+//! file open and reads nothing costs the writer nothing.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::event::{DocId, Event, EventId, Record, WriterId};
+use crate::segment::{Segment, has_boundary};
+
+/// A segment is full at this many bytes; the next record starts the next segment.
+pub const SEGMENT_BYTES: u64 = 8 << 20;
+
+/// A position in a journal: a segment number and a byte offset in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JournalPos {
+    pub segment: u32,
+    pub offset: u64,
+}
+
+struct Cur {
+    num: u32,
+    seg: Segment,
+}
+
+pub struct Journal {
+    dir: PathBuf,
+    /// The segment being written. Locked for a short look or change, never across a disk step.
+    cur: Mutex<Cur>,
+    /// The writers' steps that span more than one change of `cur` (an append that may rotate, a save point and its
+    /// rotation): one at a time, so the order of the records and the segment numbers stay as the steps ran.
+    step: saman::Serial,
+    /// The journal's lock for as long as this writer lives: another process that opens it is refused.
+    _lock: Held,
+}
+
+/// The journal folders this process holds, each with its locked file and how many writers use it. One process may open a
+/// journal again while an older writer of it lives (a restore of an open document): they share the lock. A second process
+/// is refused by the file lock (`flock` belongs to the open file, so another open of the file in this process is refused too,
+/// which is why the share is kept here). Taken and released under the one mutex, so no reopen meets a lock that is closing.
+static HELD: Mutex<BTreeMap<PathBuf, (usize, std::fs::File)>> = Mutex::new(BTreeMap::new());
+
+/// The step of taking a share ([`Held::take`]): the open and the lock of a journal's file, one taker at a time.
+static TAKING: saman::Serial = saman::Serial::new();
+
+struct Held {
+    dir: PathBuf,
+}
+
+impl Held {
+    /// The share of the lock on `dir`. The open and the lock of the file are one step at a time (`TAKING`), and the map is
+    /// locked only to read or change it: a taker never waits on the disk with the map held, and no two takers both open
+    /// the file.
+    fn take(b: &saman::Blocking, dir: &Path) -> villa::Result<Held> {
+        let _turn = TAKING.enter(b);
+        let held = || Held {
+            dir: dir.to_path_buf(),
+        };
+        if let Some((n, _)) = saman::lock(&HELD).get_mut(dir) {
+            *n += 1;
+            return Ok(held());
+        }
+        let file = eitri::open_lock(b, &dir.join("lock"), 0o600)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(villa::Error::conflict(format!(
+                    "another process writes the journal {}",
+                    dir.display()
+                )));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        saman::lock(&HELD).insert(dir.to_path_buf(), (1, file));
+        Ok(held())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut held = saman::lock(&HELD);
+        if let Some((n, _)) = held.get_mut(&self.dir) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.dir);
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Journal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Journal").field("dir", &self.dir).finish()
+    }
+}
+
+/// The document id of a file: a hash (FNV-1a, 64 bits) of its path, so the same file has the same id (and the same journal)
+/// after a restart. The editor and the hub both call this; the hub's stream assigns its own ids when the document joins one.
+pub fn doc_id_of(path: &Path) -> DocId {
+    use std::os::unix::ffi::OsStrExt;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.as_os_str().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    DocId(h)
+}
+
+fn doc_dir(root: &Path, doc: DocId) -> PathBuf {
+    root.join(format!("{:016x}", doc.0))
+}
+
+fn seg_name(n: u32) -> String {
+    format!("{n:04}.seg")
+}
+
+/// The numbers of the segments in `dir`, ascending (a missing folder has none).
+fn segments_in(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<u32>> {
+    let rd = match eitri::fs::read_dir(b, dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut nums = Vec::new();
+    for entry in rd {
+        let name = entry?.file_name();
+        let Some(n) = name
+            .to_str()
+            .and_then(|s| s.strip_suffix(".seg"))
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        nums.push(n);
+    }
+    nums.sort_unstable();
+    Ok(nums)
+}
+
+/// Raises each writer's next number in `into` to the larger of its own and `from`'s.
+fn merge_seqs(into: &mut BTreeMap<WriterId, u64>, from: &[(WriterId, u64)]) {
+    for (w, n) in from {
+        let e = into.entry(*w).or_insert(0);
+        *e = (*e).max(*n);
+    }
+}
+
+/// The read of [`Journal::read_from`] and [`Journal::read_checked`]. A position that is not at a frame boundary of its
+/// segment (past the file's end, or inside a frame: a power loss cut the file and the writer wrote on) is stale: that
+/// segment is read from its start, and the reader's store drops the events it already has by their ids.
+fn read_inner(
+    b: &saman::Blocking,
+    root: &Path,
+    doc: DocId,
+    from: JournalPos,
+    tolerant: bool,
+) -> villa::Result<Intake> {
+    let dir = doc_dir(root, doc);
+    let mut out = Intake {
+        pos: from,
+        ..Intake::default()
+    };
+    for num in segments_in(b, &dir)?
+        .into_iter()
+        .filter(|n| *n >= from.segment)
+    {
+        let start = if num == from.segment && has_boundary(b, &dir, &seg_name(num), from.offset)? {
+            from.offset
+        } else {
+            0
+        };
+        let mut it = Segment::reader(b, &dir, &seg_name(num), start);
+        if tolerant {
+            it = it.tolerant();
+        }
+        let mut ended = false;
+        for item in it.by_ref() {
+            let (off, record) = item?;
+            match record {
+                Record::Event(ev) => {
+                    out.events.push(ev);
+                    out.at.push((num, off));
+                }
+                Record::End => ended = true,
+                _ => {}
+            }
+        }
+        out.bad
+            .extend(it.take_bad().into_iter().map(|(offset, why)| BadRecord {
+                segment: num,
+                offset,
+                why: BadWhy::Undecodable(why),
+            }));
+        if !ended {
+            out.pos = JournalPos {
+                segment: num,
+                offset: it.next_offset(),
+            };
+            return Ok(out);
+        }
+        out.pos = JournalPos {
+            segment: num + 1,
+            offset: 0,
+        };
+    }
+    Ok(out)
+}
+
+impl Journal {
+    /// Opens the journal of `doc` under `root`: its last segment (a torn tail cut), or a first one. A crash can leave the
+    /// segment before the last with no `End`; this writer ends it, so the hub's reader can move on.
+    pub fn open(b2: &saman::Blocking, root: &Path, doc: DocId) -> villa::Result<Journal> {
+        let dir = doc_dir(root, doc);
+        eitri::fs::create_dir_all(b2, &dir)?;
+        let lock = Held::take(b2, &dir)?;
+        let nums = segments_in(b2, &dir)?;
+        let num = nums.last().copied().unwrap_or(0);
+        if let Some(before) = num.checked_sub(1).filter(|b| nums.contains(b)) {
+            let seg = Segment::open(b2, &dir, &seg_name(before))?;
+            if !seg.ends_with_end(b2)? {
+                seg.append(&Record::End)?;
+                seg.sync(b2)?;
+            }
+        }
+        let seg = Segment::open(b2, &dir, &seg_name(num))?;
+        Ok(Journal {
+            dir,
+            cur: Mutex::new(Cur { num, seg }),
+            step: saman::Serial::new(),
+            _lock: lock,
+        })
+    }
+
+    /// Ends the segment being written and starts the next one. The next segment is opened first (an open writes no frame);
+    /// then the `End` is queued and the switch is made in one short step under the data lock, so [`Journal::pos`] never
+    /// shows an ended segment as current. The syncer is one FIFO, so no frame of the next segment is on disk before the
+    /// `End`, and nothing waits on the disk. The caller holds a turn of `step`: no second rotation starts meanwhile.
+    fn rotate(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let num = saman::lock(&self.cur).num + 1;
+        let next = Segment::open(b, &self.dir, &seg_name(num))?;
+        let mut cur = saman::lock(&self.cur);
+        cur.seg.append(&Record::End)?;
+        cur.seg = next;
+        cur.num = num;
+        Ok(())
+    }
+
+    fn put(&self, b: &saman::Blocking, r: &Record) -> villa::Result<()> {
+        let _turn = self.step.enter(b);
+        let full = saman::lock(&self.cur).seg.next_offset() >= SEGMENT_BYTES;
+        if full {
+            self.rotate(b)?;
+        }
+        saman::lock(&self.cur).seg.append(r)?;
+        Ok(())
+    }
+
+    /// Queues `ev`. Never waits on the disk.
+    pub fn append(&self, b: &saman::Blocking, ev: &Event) -> villa::Result<()> {
+        self.put(b, &Record::Event(ev.clone()))
+    }
+
+    /// Queues `ev`, an event from the bus that the document applied: kept for a replay, skipped by the hub's reader.
+    pub fn append_applied(&self, b: &saman::Blocking, ev: &Event) -> villa::Result<()> {
+        self.put(b, &Record::Applied(ev.clone()))
+    }
+
+    /// Writes the intent of a save: the file is about to hold the text up to `upto`, whose bytes have the hash `hash`; `seqs`
+    /// are each writer's next number. Queued like any record; the segment it returns is what the save job syncs before it
+    /// replaces the file, so the intent is on disk first and the editing path never waits.
+    pub fn saving(
+        &self,
+        doc: DocId,
+        upto: Option<EventId>,
+        hash: [u8; 32],
+        seqs: Vec<(WriterId, u64)>,
+    ) -> villa::Result<Segment> {
+        let cur = saman::lock(&self.cur);
+        cur.seg.append(&Record::Saving {
+            doc,
+            upto,
+            hash,
+            seqs,
+        })?;
+        Ok(cur.seg.clone())
+    }
+
+    /// Writes the save point of `doc`: its file holds the text up to the event `upto` (the last event of the journal when
+    /// the save took the text; events appended since come after the record and stay unsaved). `seqs` are each writer's next
+    /// number. Starts the next segment, so the segments before it can be retired once the hub has taken them. Never waits
+    /// on the disk.
+    pub fn mark_saved(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        upto: Option<EventId>,
+        seqs: Vec<(WriterId, u64)>,
+    ) -> villa::Result<()> {
+        let _turn = self.step.enter(b);
+        saman::lock(&self.cur)
+            .seg
+            .append(&Record::Saved { doc, upto, seqs })?;
+        self.rotate(b)
+    }
+
+    /// The events of `doc` that the file does not hold, in order: what a restart replays on the file's text. At a save
+    /// point, the events up to its `upto` are dropped (an `upto` not among the events read was dropped by an earlier
+    /// point or retired: nothing more goes); a journal with no save point gives all of its events.
+    ///
+    /// A `Saving` record with no `Saved` after it is a save that may have reached the file: `file_has` is asked whether the
+    /// file's content hash is the record's; if so the save counts. The result also gives each writer's next event number.
+    pub fn read_unsaved(
+        b: &saman::Blocking,
+        root: &Path,
+        doc: DocId,
+        file_has: &dyn Fn(&[u8; 32]) -> villa::Result<bool>,
+    ) -> villa::Result<Unsaved> {
+        fn cut(events: &mut Vec<Event>, upto: Option<EventId>) {
+            if let Some(i) = upto.and_then(|id| events.iter().position(|e| e.id == id)) {
+                events.drain(..=i);
+            }
+        }
+        let dir = doc_dir(root, doc);
+        let mut out = Unsaved::default();
+        let mut pending: Option<(Option<EventId>, [u8; 32])> = None;
+        for num in segments_in(b, &dir)? {
+            for item in Segment::reader(b, &dir, &seg_name(num), 0) {
+                match item?.1 {
+                    Record::Event(ev) | Record::Applied(ev) => {
+                        let n = out.seqs.entry(ev.id.writer).or_insert(0);
+                        *n = (*n).max(ev.id.seq + 1);
+                        out.events.push(ev);
+                    }
+                    Record::Saving {
+                        upto, hash, seqs, ..
+                    } => {
+                        merge_seqs(&mut out.seqs, &seqs);
+                        pending = Some((upto, hash));
+                    }
+                    Record::Saved { upto, seqs, .. } => {
+                        merge_seqs(&mut out.seqs, &seqs);
+                        cut(&mut out.events, upto);
+                        pending = None;
+                    }
+                    Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
+                }
+            }
+        }
+        if let Some((upto, hash)) = pending
+            && file_has(&hash)?
+        {
+            cut(&mut out.events, upto);
+            out.resolved = Some(upto);
+        }
+        Ok(out)
+    }
+
+    /// Each writer's next event number over every journal under `root` (all documents): the larger of any saved record's
+    /// numbers and one more than any event's number. A new document set starts its counters at or above it (spec 4.7.1).
+    pub fn next_seqs(b: &saman::Blocking, root: &Path) -> villa::Result<BTreeMap<WriterId, u64>> {
+        let rd = match eitri::fs::read_dir(b, root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut next = BTreeMap::new();
+        for entry in rd {
+            let name = entry?.file_name();
+            let Some(doc) = name
+                .to_str()
+                .filter(|s| s.len() == 16)
+                .and_then(|s| u64::from_str_radix(s, 16).ok())
+            else {
+                continue;
+            };
+            let dir = doc_dir(root, DocId(doc));
+            for num in segments_in(b, &dir)? {
+                for item in Segment::reader(b, &dir, &seg_name(num), 0).tolerant() {
+                    match item?.1 {
+                        Record::Event(ev) | Record::Applied(ev) => {
+                            merge_seqs(&mut next, &[(ev.id.writer, ev.id.seq + 1)]);
+                        }
+                        Record::Saving { seqs, .. } | Record::Saved { seqs, .. } => {
+                            merge_seqs(&mut next, &seqs);
+                        }
+                        Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
+                    }
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    /// [`Journal::read_from`] for a reader that must not stop at a bad record: a frame that is whole but is no record is
+    /// skipped and given in `bad`, with its place, and the reader goes on after it (the position moves past it).
+    pub fn read_checked(
+        b: &saman::Blocking,
+        root: &Path,
+        doc: DocId,
+        from: JournalPos,
+    ) -> villa::Result<Intake> {
+        read_inner(b, root, doc, from, true)
+    }
+
+    /// Waits until everything appended so far is on disk (shutdown; a save).
+    pub fn sync(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let seg = saman::lock(&self.cur).seg.clone();
+        seg.sync(b)
+    }
+
+    /// Where the next event goes: the writer's position.
+    pub fn pos(&self) -> JournalPos {
+        let cur = saman::lock(&self.cur);
+        JournalPos {
+            segment: cur.num,
+            offset: cur.seg.next_offset(),
+        }
+    }
+
+    /// The events on disk from `from`, and the position after the last one: a reader's call (the hub's). A segment is
+    /// complete only at its `End` record; one with none is the live tail, and the position stays in it, after the last whole
+    /// record (a torn tail that the writer has not finished is not an event yet). `Applied` records are not the hub's.
+    pub fn read_from(
+        b: &saman::Blocking,
+        root: &Path,
+        doc: DocId,
+        from: JournalPos,
+    ) -> villa::Result<(Vec<Event>, JournalPos)> {
+        let got = read_inner(b, root, doc, from, false)?;
+        Ok((got.events, got.pos))
+    }
+
+    /// Removes the whole segments the hub has taken (before `taken.segment`) and that the file no longer needs: those
+    /// before the segment of the newest save point's `upto` event. With no save point nothing goes. The segment being
+    /// written is never removed. Returns how many were removed. The editor is the journal's one remover.
+    pub fn retire(&self, b: &saman::Blocking, taken: JournalPos) -> villa::Result<u32> {
+        // the records are read from the files: what is queued must be on disk first, or the newest save point is missed
+        self.sync(b)?;
+        let current = saman::lock(&self.cur).num;
+        let nums = segments_in(b, &self.dir)?;
+        // the newest save point: the last `Saved` of the newest segment that has one
+        let mut saved: Option<(u32, Option<EventId>)> = None;
+        for &num in nums.iter().rev() {
+            let mut last = None;
+            for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
+                if let Record::Saved { upto, .. } = item?.1 {
+                    last = Some(upto);
+                }
+            }
+            if let Some(upto) = last {
+                saved = Some((num, upto));
+                break;
+            }
+        }
+        let Some((saved_seg, upto)) = saved else {
+            return Ok(0);
+        };
+        // keep the segment of the event the file has: its later events are unsaved, and an earlier one holds nothing needed
+        let mut floor = saved_seg;
+        if let Some(id) = upto {
+            'found: for &num in nums.iter().rev().filter(|n| **n <= saved_seg) {
+                for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
+                    if let Record::Event(ev) | Record::Applied(ev) = item?.1
+                        && ev.id == id
+                    {
+                        floor = num;
+                        break 'found;
+                    }
+                }
+            }
+        }
+        let dir = eitri::open_path(b, &self.dir, eitri::Kind::Dir)?;
+        let mut removed = 0;
+        for num in nums {
+            if num < taken.segment && num < floor && num < current {
+                eitri::remove_beneath(
+                    b,
+                    std::os::fd::AsFd::as_fd(&dir.fd),
+                    Path::new(&seg_name(num)),
+                )?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+/// What a checked read of a journal found: the events, the position after the last record read, and the records it skipped.
+#[derive(Debug, Default)]
+pub struct Intake {
+    pub events: Vec<Event>,
+    /// Where each event of `events` is: its segment and the offset of its record.
+    pub at: Vec<(u32, u64)>,
+    pub pos: JournalPos,
+    pub bad: Vec<BadRecord>,
+}
+
+/// A record of a journal that is whole (its frame is sound) but is no record: where it is and why it was skipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadRecord {
+    pub segment: u32,
+    pub offset: u64,
+    pub why: BadWhy,
+}
+
+/// Why a record was skipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BadWhy {
+    /// The payload does not decode (an unknown kind or format, or damaged fields); the detail is the decoder's.
+    Undecodable(String),
+    /// An event whose parent the stream did not get within the hub's wait (the bound or the time limit): the missing parent.
+    MissingParent(EventId),
+}
+
+/// What a restart replays: the events the file does not hold, in order, and each writer's next event number.
+#[derive(Debug, Default)]
+pub struct Unsaved {
+    pub events: Vec<Event>,
+    pub seqs: BTreeMap<WriterId, u64>,
+    /// Set when the restart found a save that reached the file but has no `Saved` record: the event it reached. The
+    /// caller writes the `Saved` record that was missing.
+    pub resolved: Option<Option<EventId>>,
+}

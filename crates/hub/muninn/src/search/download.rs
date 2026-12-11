@@ -138,7 +138,7 @@ fn file_url(base: &Uri, repo: &str, revision: &str, name: &str) -> Result<Uri, D
 }
 
 async fn sum_of(path: PathBuf) -> Result<String, DownloadError> {
-    crate::clock::blocking(move || sha256_file(&path))
+    crate::clock::blocking(move |b| sha256_file(b, &path))
         .await
         .map_err(|e| disk(io::Error::other(e)))?
         .map_err(disk)
@@ -198,7 +198,7 @@ async fn fetch(
         fs::remove_file(&part).await.map_err(disk)?;
         return Err(DownloadError::Corrupt(file.name.to_string()));
     }
-    eitri::fs::rename(&part, &dest).map_err(disk)
+    eitri::fs::rename_async(&part, &dest).await.map_err(disk)
 }
 
 /// The start of a 206's `Content-Range: bytes START-END/SIZE`.
@@ -223,9 +223,14 @@ async fn receive(
 ) -> Result<u64, DownloadError> {
     if have == 0 {
         // a fresh start: whatever a failed run left is gone
-        eitri::fs::write(part, b"").map_err(disk)?;
+        eitri::fs::write_async(part, b"").await.map_err(disk)?;
     }
-    let mut out = fs::File::from_std(eitri::fs::append(part, have == 0).map_err(disk)?);
+    // the file is opened on a blocking thread; the writes are async
+    let (at, fresh) = (part.to_owned(), have == 0);
+    let opened = crate::clock::blocking(move |b| eitri::fs::append(b, at, fresh))
+        .await
+        .map_err(|e| disk(std::io::Error::other(e.to_string())))?;
+    let mut out = fs::File::from_std(opened.map_err(disk)?);
     let ended = loop {
         match stalls(response.chunk()).await {
             Err(e) => break Err(e),

@@ -1,7 +1,13 @@
-# The Rust runtime's Fedora 45 job (runtime.yml's `linux`) and the timing lane's Rust step: Fedora's Rust toolchain and
-# the tools its tests run (rust-packages.sh), and Nidhogg 31.1 (nidhogg.sh) for the conformance rows that start the
-# editor's CLIs.  CI pulls it by digest from `Test images`; without one the job runs the same two scripts itself.
+# The Rust runtime's Fedora 45 job (runtime.yml's `linux`) and the timing lane's Rust step: Fedora's system packages and the
+# tools its tests run (rust-packages.sh), our own pinned developer tools (mise.sh installs mise; mise-tools.sh has mise
+# install the Rust toolchain with the musl targets, sccache, cargo-deny, cargo-nextest and zig from mise.toml and mise.lock).
+# CI pulls it by digest from `Test images`; without one the job runs the same scripts itself, in the same order.
 FROM registry.fedoraproject.org/fedora:45
-COPY rust-packages.sh rust-version nidhogg.sh zig.sh /tmp/
-RUN sh /tmp/rust-packages.sh && bash /tmp/nidhogg.sh fedora-45 && bash /tmp/zig.sh linux && rm /tmp/rust-packages.sh /tmp/rust-version /tmp/nidhogg.sh /tmp/zig.sh
-ENV DRGNX_EMACS=/opt/nidhogg/31.1-nidhogg.5/bin/nidhogg
+COPY rust-packages.sh mise.sh mise-tools.sh mise.toml mise.lock /tmp/
+# A runner's build mounts its package cache at /var/cache/drgnx-build (dnf's and mise's downloads, kept between builds); the
+# steps run under its lock, so two builds on one cache wait for each other.  Without the folder (CI's own build) they run
+# unlocked, as before.
+RUN steps='sh /tmp/rust-packages.sh && bash /tmp/mise.sh && bash /tmp/mise-tools.sh' && \
+    if [ -d /var/cache/drgnx-build ]; then flock /var/cache/drgnx-build/lock sh -c "$steps"; else sh -c "$steps"; fi && \
+    rm /tmp/rust-packages.sh /tmp/mise.sh /tmp/mise-tools.sh /tmp/mise.toml /tmp/mise.lock
+ENV RUSTUP_HOME=/usr/local/rustup

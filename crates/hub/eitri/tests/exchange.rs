@@ -8,41 +8,50 @@ use eitri::{FsError, exchange};
 
 #[test]
 fn two_files_trade_their_bytes() {
-    let dir = tempfile::tempdir().unwrap();
-    let (a, b) = (dir.path().join("a"), dir.path().join("b.drgnx-tmp"));
-    eitri::replace_file(&a, b"the user's save").unwrap();
-    eitri::replace_file(&b, b"the hub's render").unwrap();
-    exchange(&a, &b).unwrap();
-    assert_eq!(eitri::read_string(&a, 64).unwrap(), "the hub's render");
-    assert_eq!(eitri::read_string(&b, 64).unwrap(), "the user's save");
+    saman::entry(|b2| {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b.drgnx-tmp"));
+        eitri::replace_file(b2, &a, b"the user's save").unwrap();
+        eitri::replace_file(b2, &b, b"the hub's render").unwrap();
+        exchange(b2, &a, &b).unwrap();
+        assert_eq!(eitri::read_string(b2, &a, 64).unwrap(), "the hub's render");
+        assert_eq!(eitri::read_string(b2, &b, 64).unwrap(), "the user's save");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_missing_side_is_refused_and_nothing_moves() {
-    let dir = tempfile::tempdir().unwrap();
-    let (a, b) = (dir.path().join("a"), dir.path().join("gone"));
-    eitri::replace_file(&a, b"kept").unwrap();
-    assert!(exchange(&a, &b).is_err());
-    assert_eq!(eitri::read_string(&a, 64).unwrap(), "kept");
-    assert!(!b.exists());
+    saman::entry(|b2| {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("gone"));
+        eitri::replace_file(b2, &a, b"kept").unwrap();
+        assert!(exchange(b2, &a, &b).is_err());
+        assert_eq!(eitri::read_string(b2, &a, 64).unwrap(), "kept");
+        assert!(!b.exists());
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_link_is_never_swapped() {
-    let dir = tempfile::tempdir().unwrap();
-    let (a, real, link) = (
-        dir.path().join("a"),
-        dir.path().join("real"),
-        dir.path().join("link"),
-    );
-    eitri::replace_file(&a, b"a").unwrap();
-    eitri::replace_file(&real, b"real").unwrap();
-    symlink(&real, &link).unwrap();
-    let r = exchange(&a, &link);
-    assert!(
-        matches!(r, Err(FsError::Link { .. } | FsError::NotRegular)),
-        "{r:?}"
-    );
-    assert_eq!(eitri::read_string(&a, 64).unwrap(), "a");
-    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, real, link) = (
+            dir.path().join("a"),
+            dir.path().join("real"),
+            dir.path().join("link"),
+        );
+        eitri::replace_file(b, &a, b"a").unwrap();
+        eitri::replace_file(b, &real, b"real").unwrap();
+        symlink(&real, &link).unwrap();
+        let r = exchange(b, &a, &link);
+        assert!(
+            matches!(r, Err(FsError::Link { .. } | FsError::NotRegular)),
+            "{r:?}"
+        );
+        assert_eq!(eitri::read_string(b, &a, 64).unwrap(), "a");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    })
+    .unwrap();
 }

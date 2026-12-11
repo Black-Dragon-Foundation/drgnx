@@ -21,18 +21,37 @@ A subscriber reads the owner for the rest. Nothing on the bus is state.
 
 | Store | Owner | Version | Instance |
 |---|---|---|---|
-| `jobs` | leidangr's job store (`Store::publish_to`) | `urdr::version` in runtime.db | `meta.instance` of runtime.db |
+| `jobs` | leidangr's job store (`Store::publish_to`) | `urdr::version` in jobs.db | `meta.instance` of jobs.db |
 | `records` | urdr's graph writer (`graph::publish`, `WriterOpts.bus`) | the write's `tx` id | `kv.instance` of work.db |
+| `streams` | spor's `Store` (`stream_state::transition`, then `Store::publish`) | `urdr::version` `streams` in streams.db | the store's `instance` row |
+
+A stream's change names the streams it moved (`Delta::Streams`); a subscriber reads the store for the rest. The hub's journal
+intake is one take and so one change: an editor that types with the hub running sees the change after the hub read its
+journal (`streams/events` after the version it knows).
 
 The graph writer reads what a write changed from SQLite's update hook on its own connection, so no writer names rows by
 hand: entities by id, every other row as `row:<table>:<rowid>`. A write that touched over 2,000 rows names none; the
-store is registered at the new version and every subscriber resyncs once.
+store is registered at the new version and every subscriber resyncs once. A write with no `req` that changed no row is
+no version: the writer rolls back its savepoint, its `tx` row too, publishes nothing, and answers the store's head. (A
+start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
+write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
 
 The stores whose truth is the hub's memory (`machines`, `runners`) are `straumr::Volatile` owners: the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
 `runners/list` are the reads; the events `machines-changed` and `runners-changed` are gone. Also on the bus:
-`history/<project>` (verdandi: the documents a record wrote), `hrafn/<project>` (the code index's published snapshots) and
-`settings` (what is in effect moved).
+`hrafn/<project>` (the code index's published snapshots),
+`hrafn-state/<project>` (the root's state: a `Volatile` owner, since the state is the hub's memory and the user's pause;
+a pause, a resume, a stop or a change of the reason is one change with the delta kind `state`, from
+`muninn::search::project::Inner::announce`; see [hrafn-index.md](hrafn-index.md)) and `settings` (what is in effect
+moved).
+
+`store-pressure/<folder>/<file>` is the pressure of one Hrafn store file (the code store and the vector cache of each
+project). The store's own thread is the one owner (a `Volatile`, made when the hub gives the store a bus: `Handle::publish_pressure`)
+and publishes one change, with the delta kind `pressure` (`store`, `state`, `why`, `at_ms`), for each move of its
+pressure, never a repeat. A pressure fact is the whole state of its store, so two changes of it join into the newer one.
+A store that never leaves `normal` publishes nothing. Readers ask the bus for the newest change (`Bus::last`,
+`Bus::lasts_of`): `hub/status` (`pressure`, with the age of the move) and `ratatoskr doctor` do, and no list of stores is
+kept anywhere else.
 
 An owner registers its store when its file is open (`Bus::register(store, instance, version)`), so a restarted hub serves
 a cursor of the same file again, and a cursor of another file gets one resync. The rings are memory; a restart empties

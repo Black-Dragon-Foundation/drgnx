@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c185b48a422eed778f4ffa765d8ee4ebf99ef8045fcf6cf7f12d1d33165ab88a # shrinks to events = [Edit(3), Restart, Restart, Restart, Restart, Git, Edit(0), Pass(false), Restart, Restart, Pass(false), Edit(2), Edit(3), Restart, Edit(2), Git, Git]
+cc 372289600021546194f948daf5d13f871dfb2c9ceee12551475b1be4b0295358 # shrinks to events = [Restart, Pass(true), Pass(true), Git, Restart, Pass(true), Git, Pass(true), Pass(false), Git, Git, Edit(1), Restart, Edit(3), Pass(false), Git, Git, Edit(3), Pass(false), Pass(false), Edit(1), Restart]
+cc 8f290bbb0caba51b767d3604a3f8234f39d0674873f588f48126ce182efe2bbc # shrinks to events = [Pass(true), Edit(0), Pass(false), Pass(true), Edit(2), Pass(true), Pass(true), Restart, Restart, Restart, Pass(true), Restart]

@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use std::sync::Mutex;
 use zeromq::{PubSocket, RouterSocket, Socket, SocketRecv, SocketSend, ZmqMessage};
 
 use super::*;
@@ -23,8 +23,15 @@ async fn peer() -> Peer {
         .prefix("nb")
         .tempdir_in("/tmp")
         .unwrap();
-    let folder = private_folder(&dir.path().join("s")).unwrap();
-    let conn = Connection::create(&folder, "t", "python3").unwrap();
+    let at = dir.path().join("s");
+    let conn = saman::blocking::FS
+        .run("bok-test-connection", move |b| {
+            let folder = private_folder(b, &at).unwrap();
+            Connection::create(b, &folder, "t", "python3")
+        })
+        .await
+        .unwrap()
+        .unwrap();
     let ep = |n| conn.endpoint(n);
     let (mut shell, mut iopub, mut stdin, mut control) = (
         RouterSocket::new(),
@@ -134,19 +141,25 @@ fn stdin_and_shell_share_one_routing_identity_and_control_is_its_own() {
     })
 }
 
+/// The peer is taken for the sends and put back after them: no lock is held across an await.
+async fn publish(p: &Mutex<Option<Peer>>, msgs: Vec<ZmqMessage>) {
+    let mut peer = saman::lock(p).take().unwrap();
+    for m in msgs {
+        peer.iopub.send(m).await.unwrap();
+    }
+    *saman::lock(p) = Some(peer);
+}
+
 /// Publish until the subscription has taken hold (a PUB drops what it sends before the SUB's subscription arrives): the
 /// peer sends each round, the test takes what came.
 async fn until_iopub(
-    p: &Mutex<Peer>,
+    p: &Mutex<Option<Peer>>,
     s: &Mutex<Session>,
     msgs: impl Fn() -> Vec<ZmqMessage>,
 ) -> Event {
     skuld::wait_until_async("an iopub message", 30, || async {
-        let mut p = p.lock().await;
-        for m in msgs() {
-            p.iopub.send(m).await.unwrap();
-        }
-        s.lock().await.try_next()
+        publish(p, msgs()).await;
+        saman::lock(s).try_next()
     })
     .await
 }
@@ -159,7 +172,7 @@ fn iopub_messages_arrive_and_one_that_does_not_verify_is_dropped_and_counted() {
             .await
             .unwrap();
         let (good_key, other) = (p.conn.key.clone(), Key::generate().unwrap());
-        let (p, s) = (Mutex::new(p), Mutex::new(s));
+        let (p, s) = (Mutex::new(Some(p)), Mutex::new(s));
         let msgs = || {
             let st = Message::request("kernel", "status", json!({"execution_state": "idle"}));
             vec![zmq(&other, &st), zmq(&good_key, &st)]
@@ -175,9 +188,9 @@ fn iopub_messages_arrive_and_one_that_does_not_verify_is_dropped_and_counted() {
         // the round whose good one arrived may have lost its badly signed one: the subscription took hold between the
         // two. It holds now, so one more badly signed message reaches the reader, which counts it.
         let st = Message::request("kernel", "status", json!({"execution_state": "idle"}));
-        p.lock().await.iopub.send(zmq(&other, &st)).await.unwrap();
+        publish(&p, vec![zmq(&other, &st)]).await;
         skuld::wait_until_async("the badly signed one counted", 30, || async {
-            (s.lock().await.bad() >= 1).then_some(())
+            (saman::lock(&s).bad() >= 1).then_some(())
         })
         .await;
     })
@@ -193,31 +206,23 @@ fn a_flood_unread_stops_the_reader_and_is_reported() {
         };
         let s = Session::connect(&p.conn, "ident-4", limits).await.unwrap();
         let key = p.conn.key.clone();
-        let (p, s) = (Mutex::new(p), Mutex::new(s));
+        let (p, s) = (Mutex::new(Some(p)), Mutex::new(s));
         let big = json!({"name": "stdout", "text": "x".repeat(60_000)});
         // nothing is taken by the test until the flood has been seen: the queue only grows
         // a reader that has said so has returned: it is the only task that ends by itself
         skuld::wait_until_async("the flood", 30, || async {
-            let mut pp = p.lock().await;
-            for _ in 0..4 {
-                pp.iopub
-                    .send(zmq(
-                        &key,
-                        &Message::request("kernel", "stream", big.clone()),
-                    ))
-                    .await
-                    .unwrap();
-            }
-            drop(pp);
-            s.lock()
-                .await
+            let round = (0..4)
+                .map(|_| zmq(&key, &Message::request("kernel", "stream", big.clone())))
+                .collect();
+            publish(&p, round).await;
+            saman::lock(&s)
                 .tasks
                 .iter()
                 .any(|t| t.is_finished())
                 .then_some(())
         })
         .await;
-        let mut ss = s.lock().await;
+        let mut ss = saman::lock(&s);
         let mut flooded = false;
         while let Some(e) = ss.try_next() {
             flooded |= matches!(e, Event::Flood);
@@ -236,28 +241,20 @@ fn a_flood_of_badly_signed_messages_is_a_flood_too() {
         };
         let s = Session::connect(&p.conn, "ident-5", limits).await.unwrap();
         let other = Key::generate().unwrap();
-        let (p, s) = (Mutex::new(p), Mutex::new(s));
+        let (p, s) = (Mutex::new(Some(p)), Mutex::new(s));
         skuld::wait_until_async("the flood of bad messages", 30, || async {
-            let mut pp = p.lock().await;
-            for _ in 0..30 {
-                pp.iopub
-                    .send(zmq(
-                        &other,
-                        &Message::request("kernel", "status", json!({})),
-                    ))
-                    .await
-                    .unwrap();
-            }
-            drop(pp);
-            s.lock()
-                .await
+            let round = (0..30)
+                .map(|_| zmq(&other, &Message::request("kernel", "status", json!({}))))
+                .collect();
+            publish(&p, round).await;
+            saman::lock(&s)
                 .tasks
                 .iter()
                 .any(|t| t.is_finished())
                 .then_some(())
         })
         .await;
-        let mut ss = s.lock().await;
+        let mut ss = saman::lock(&s);
         let mut flooded = false;
         while let Some(e) = ss.try_next() {
             flooded |= matches!(e, Event::Flood);
@@ -278,22 +275,20 @@ fn a_message_small_on_the_wire_but_large_decoded_is_counted_by_what_it_holds() {
         let s = Session::connect(&p.conn, "ident-6", limits).await.unwrap();
         let sent = std::sync::atomic::AtomicUsize::new(0);
         let key = p.conn.key.clone();
-        let (p, s) = (Mutex::new(p), Mutex::new(s));
+        let (p, s) = (Mutex::new(Some(p)), Mutex::new(s));
         // `[],` is three bytes on the wire and a value of its own in memory
         let content = json!({"a": vec![json!([]); 150_000]});
         skuld::wait_until_async("the weighted flood", 30, || async {
             sent.fetch_add(1, Ordering::SeqCst);
-            let mut pp = p.lock().await;
-            pp.iopub
-                .send(zmq(
+            publish(
+                &p,
+                vec![zmq(
                     &key,
                     &Message::request("kernel", "stream", content.clone()),
-                ))
-                .await
-                .unwrap();
-            drop(pp);
-            s.lock()
-                .await
+                )],
+            )
+            .await;
+            saman::lock(&s)
                 .tasks
                 .iter()
                 .any(|t| t.is_finished())
@@ -319,30 +314,28 @@ fn one_large_message_is_shown_as_a_note_and_the_kernel_carries_on() {
     };
     let s = Session::connect(&p.conn, "ident-7", limits).await.unwrap();
     let key = p.conn.key.clone();
-    let (p, s) = (Mutex::new(p), Mutex::new(s));
+    let (p, s) = (Mutex::new(Some(p)), Mutex::new(s));
     let big = json!({"data": {"text/plain": "x".repeat(800_000)}, "metadata": {}, "transient": {"display_id": "d"}});
     let small = json!({"data": {"text/plain": "after"}, "metadata": {}});
     let mut got: Vec<Value> = Vec::new();
     let got_ref = Mutex::new(&mut got);
     skuld::wait_until_async("the note and the message after it", 30, || async {
-        let mut pp = p.lock().await;
-        pp.iopub
-            .send(zmq(
-                &key,
-                &Message::request("kernel", "display_data", big.clone()),
-            ))
-            .await
-            .unwrap();
-        pp.iopub
-            .send(zmq(
-                &key,
-                &Message::request("kernel", "display_data", small.clone()),
-            ))
-            .await
-            .unwrap();
-        drop(pp);
-        let mut ss = s.lock().await;
-        let mut g = got_ref.lock().await;
+        publish(
+            &p,
+            vec![
+                zmq(
+                    &key,
+                    &Message::request("kernel", "display_data", big.clone()),
+                ),
+                zmq(
+                    &key,
+                    &Message::request("kernel", "display_data", small.clone()),
+                ),
+            ],
+        )
+        .await;
+        let mut ss = saman::lock(&s);
+        let mut g = saman::lock(&got_ref);
         while let Some(e) = ss.try_next() {
             match e {
                 Event::Message { message, .. } => g.push(message.content),
@@ -368,7 +361,7 @@ fn one_large_message_is_shown_as_a_note_and_the_kernel_carries_on() {
         "the note belongs where the output would have"
     );
     assert!(
-        !s.lock().await.tasks.iter().any(|t| t.is_finished()),
+        !saman::lock(&s).tasks.iter().any(|t| t.is_finished()),
         "no reader stopped"
     );
 })

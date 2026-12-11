@@ -1,0 +1,354 @@
+//! The document store: the one owner of the app's open documents, the views' cursors over them and the excerpt sets
+//! (docs/develop/documents.md, "The document store"). It is `Send` and `Sync`: the UI thread and an extension's thread
+//! both edit through it, and neither waits on the other's thread.
+//!
+//! - **One writer.** [`DocStore::edit`] (and the IME's and the excerpts' edits, through the same body) edits the
+//!   document, moves every view's cursors and every excerpt set over it through the edit, and publishes one change on
+//!   the bus. One edit runs at a time (the writer's turn, a `saman::Serial`); the state's lock is held for each short
+//!   step (the document takes a piece with the views over it, the publish), never for the journal's disk waits. Nothing
+//!   else edits a document.
+//! - **One version, on the bus.** Each edit is one more version of the store `docs`, published under the lock, so the
+//!   versions are strictly ordered and the bus gets them in order. A publish never waits: a full ring joins or drops
+//!   its oldest entries. The UI follows the bus (`Documents::follow`, which never waits) and gives each view model
+//!   over a changed document the store's version; after a lag the bus cannot serve, it gives it to every view.
+//! - **Short holds.** The lock is held for one edit or one read, never for a wait on the disk: a save takes its job
+//!   under the lock ([`DocStore::save_job`]), writes the file off it (`SaveJob::run`), and lands the receipt under it
+//!   ([`DocStore::saved`]); an edit made while the file is written is after the save point, and a restart replays it
+//!   once. [`DocStore::sync_journals`] takes the journals' handles under the lock and waits off it.
+//! - **Restart story.** The store is live state: a document's restart story is its journal (`Document::restore`). A
+//!   new store is a new instance on the bus, so a follower of an earlier one resyncs once.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, Range};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use skjal::surface::Surface;
+use skjal::{Docs, Document, Excerpts, SaveJob, SaveReceipt, Sel, TextProjection, View};
+use skra::{DocId, WriterId};
+use vefr::Edit;
+
+/// The store's name on its bus.
+pub const STORE: &str = "docs";
+
+/// The store's state: the documents, the views and the excerpt sets (each by the number the store gave it), the
+/// user's writer and the count of edits written.
+#[derive(Default)]
+pub(crate) struct State {
+    pub docs: Docs,
+    pub views: BTreeMap<u64, View>,
+    pub sets: BTreeMap<u64, Excerpts>,
+    /// The user's writer: whose selections `Surface::cursors` reads, and the IME's and the keys' edits.
+    pub me: WriterId,
+    /// Edits written through the one writer.
+    pub writes: u64,
+    next: u64,
+}
+
+impl State {
+    /// View N.
+    pub fn view(&self, n: u64) -> villa::Result<&View> {
+        self.views
+            .get(&n)
+            .ok_or_else(|| villa::Error::not_found("That view is not open."))
+    }
+
+    /// Excerpt set N.
+    pub fn set(&self, n: u64) -> villa::Result<&Excerpts> {
+        self.sets
+            .get(&n)
+            .ok_or_else(|| villa::Error::not_found("That excerpt set is not open."))
+    }
+
+    /// Whether excerpt set X shows a part of a document in DOCS (every document when DOCS is `None`).
+    pub fn shows(&self, x: &Excerpts, docs: Option<&BTreeSet<DocId>>) -> bool {
+        (0..x.len()).any(|i| {
+            x.range(i, &self.docs)
+                .is_ok_and(|(d, _)| docs.is_none_or(|s| s.contains(&d)))
+        })
+    }
+
+    /// Every view's cursors and every excerpt set over document DOC are moved to its text as it is now.
+    fn rebase(&mut self, doc: DocId) -> villa::Result<()> {
+        let buf = self.docs.get(doc)?.buffer();
+        for v in self.views.values_mut().filter(|v| v.doc == doc) {
+            v.rebase(buf)?;
+        }
+        let only = BTreeSet::from([doc]);
+        let shown: Vec<u64> = self
+            .sets
+            .iter()
+            .filter(|(_, x)| self.shows(x, Some(&only)))
+            .map(|(n, _)| *n)
+            .collect();
+        for n in shown {
+            if let Some(x) = self.sets.get_mut(&n) {
+                x.rebase(&self.docs)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The store's door to one document for [`skjal::edit_in`]: the state is locked for each short step, never across the
+/// journal's disk waits.
+struct Door<'a> {
+    store: &'a DocStore,
+    doc: DocId,
+}
+
+impl skjal::Slot for Door<'_> {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R> {
+        let mut s = saman::lock(&self.store.shared.state);
+        f(s.docs.get_mut(self.doc)?)
+    }
+
+    /// The document takes the piece, and the views and sets over it move through it, in one hold: a reader never sees
+    /// the text changed and the cursors not.
+    fn commit(&self, staged: skjal::Staged) -> villa::Result<()> {
+        let mut s = saman::lock(&self.store.shared.state);
+        s.docs.get_mut(self.doc)?.commit(staged)?;
+        s.rebase(self.doc)
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// The one writer's turn ([`DocStore::write`]): the journal is written with no lock of `state` held, so the order of
+    /// the edits (and the event numbers they draw) is the turns', not the lock's.
+    writer: saman::Serial,
+    bus: straumr::Bus,
+    owner: straumr::Volatile,
+}
+
+/// The document store; cloning shares it.
+#[derive(Clone)]
+pub struct DocStore {
+    shared: Arc<Shared>,
+}
+
+impl Default for DocStore {
+    fn default() -> DocStore {
+        DocStore::new()
+    }
+}
+
+/// This store's instance on its bus: new for each store made, so a follower of an earlier one resyncs.
+fn instance() -> String {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let n = MADE.fetch_add(1, Ordering::Relaxed);
+    format!("docs-{}-{n}", std::process::id())
+}
+
+impl DocStore {
+    /// An empty store on a bus of its own.
+    pub fn new() -> DocStore {
+        DocStore::with_limits(straumr::Limits::default())
+    }
+
+    /// An empty store whose bus keeps LIMITS.
+    pub fn with_limits(limits: straumr::Limits) -> DocStore {
+        let bus = straumr::Bus::new(limits);
+        let owner = straumr::Volatile::new(&bus, STORE, instance());
+        DocStore {
+            shared: Arc::new(Shared {
+                state: Mutex::new(State::default()),
+                writer: saman::Serial::new(),
+                bus,
+                owner,
+            }),
+        }
+    }
+
+    /// A subscription from the store's place now: it gets every edit after this call. Taken under the lock, so no edit
+    /// falls between the place and the state a caller reads next.
+    pub(crate) fn follow(&self) -> straumr::Subscription {
+        let _held = saman::lock(&self.shared.state);
+        self.shared.bus.subscribe([self.shared.owner.cursor()])
+    }
+
+    /// The version of the last edit.
+    pub fn version(&self) -> u64 {
+        self.shared.owner.cursor().version
+    }
+
+    /// Add document D; its id. Not an edit: no version.
+    pub fn open(&self, d: Document) -> DocId {
+        let id = d.id;
+        saman::lock(&self.shared.state).docs.insert(d);
+        id
+    }
+
+    /// A new view of document DOC: its number.
+    pub(crate) fn open_view(&self, doc: DocId) -> villa::Result<u64> {
+        let mut s = saman::lock(&self.shared.state);
+        s.docs.get(doc)?;
+        s.next += 1;
+        let n = s.next;
+        s.views.insert(n, View::new(doc));
+        Ok(n)
+    }
+
+    /// A new excerpt set: its number.
+    pub(crate) fn open_set(&self, x: Excerpts) -> u64 {
+        let mut s = saman::lock(&self.shared.state);
+        s.next += 1;
+        let n = s.next;
+        s.sets.insert(n, x);
+        n
+    }
+
+    /// The one writer: edit ED by BY in document DOC; the edit's version.
+    pub fn edit(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        by: WriterId,
+        ed: Edit,
+    ) -> villa::Result<u64> {
+        self.write(b, doc, by, vec![ed], None)
+    }
+
+    /// The one writer's body: the edits EDS by BY in document DOC, in order (each at the text the one before left);
+    /// every view's cursors and every excerpt set over it are moved through them; CARETS puts BY's cursors of a view (by
+    /// its number) after the edits (the IME's commit). One version, published on the bus under the lock. An edit that
+    /// fails stops the rest; the ones before it stand, and are published.
+    pub(crate) fn write(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        by: WriterId,
+        eds: Vec<Edit>,
+        carets: Option<(u64, Vec<Sel>)>,
+    ) -> villa::Result<u64> {
+        // each piece of an edit goes to the journal with no lock held, and is taken by the document with the views and
+        // excerpt sets over it moved through it, in one short hold ([`Door::commit`])
+        let _turn = self.shared.writer.enter(b);
+        let door = Door { store: self, doc };
+        let mut done = 0usize;
+        let mut failed = None;
+        for ed in eds {
+            if let Err(err) = skjal::edit_in(b, &door, by, ed) {
+                failed = Some(err);
+                break;
+            }
+            done += 1;
+        }
+        if done == 0 {
+            return match failed {
+                Some(err) => Err(err),
+                None => Ok(self.shared.owner.cursor().version),
+            };
+        }
+        let mut g = saman::lock(&self.shared.state);
+        let s = &mut *g;
+        s.writes += 1;
+        if let Some((at, sels)) = &carets
+            && failed.is_none()
+        {
+            let buf = s.docs.get(doc)?.buffer();
+            if let Some(v) = s.views.get_mut(at).filter(|v| v.doc == doc) {
+                v.cursors.set(by, buf, sels);
+            }
+        }
+        self.shared.owner.transition(straumr::Delta::Docs {
+            ids: BTreeSet::from([doc.0.to_string()]),
+        });
+        let version = self.shared.owner.cursor().version;
+        drop(g);
+        match failed {
+            Some(err) => Err(err),
+            None => Ok(version),
+        }
+    }
+
+    /// The state, to read, under the lock: one read. Never call a writer of the store while holding it.
+    pub(crate) fn state(&self) -> impl Deref<Target = State> + '_ {
+        saman::lock(&self.shared.state)
+    }
+
+    /// F over the state, under the lock, for what is not a document edit (a view's cursors, the user's writer).
+    pub(crate) fn update<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut saman::lock(&self.shared.state))
+    }
+
+    /// The user's writer.
+    pub(crate) fn me(&self) -> WriterId {
+        saman::lock(&self.shared.state).me
+    }
+
+    /// What a save of document DOC writes, taken now (`Refused` read-only, `Invalid` with no file).
+    pub fn save_job(&self, doc: DocId) -> villa::Result<SaveJob> {
+        saman::lock(&self.shared.state).docs.get(doc)?.save_job()
+    }
+
+    /// Document DOC's file is written: its journal gets the save point of RECEIPT.
+    pub fn saved(&self, doc: DocId, receipt: SaveReceipt) -> villa::Result<()> {
+        saman::lock(&self.shared.state)
+            .docs
+            .get_mut(doc)?
+            .saved(receipt)
+    }
+
+    /// Wait until every document's journal is on disk (a close, a test's restart): the handles are taken under the
+    /// lock, the wait is made off it.
+    pub fn sync_journals(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let handles: Vec<skjal::JournalSync> = saman::lock(&self.shared.state)
+            .docs
+            .iter()
+            .filter_map(Document::journal_sync)
+            .collect();
+        for h in handles {
+            h.sync(b)?;
+        }
+        Ok(())
+    }
+
+    /// Edits written through the one writer.
+    pub fn writes(&self) -> u64 {
+        saman::lock(&self.shared.state).writes
+    }
+}
+
+impl Surface for DocStore {
+    fn text(&self, doc: u64, start: usize, end: usize) -> villa::Result<String> {
+        let s = self.state();
+        let buf = s.docs.get(DocId(doc))?.buffer();
+        let n = buf.len_chars();
+        let from = start.min(n);
+        Ok(buf.slice(from..end.clamp(from, n)))
+    }
+
+    fn language(&self, doc: u64) -> villa::Result<String> {
+        Ok(self.state().docs.get(DocId(doc))?.language.0.clone())
+    }
+
+    fn writers(&self, doc: u64) -> villa::Result<Vec<WriterId>> {
+        Ok(self.state().docs.get(DocId(doc))?.writers())
+    }
+
+    fn edit(
+        &mut self,
+        b: &saman::Blocking,
+        doc: u64,
+        by: WriterId,
+        at: usize,
+        del: usize,
+        ins: String,
+    ) -> villa::Result<()> {
+        DocStore::edit(self, b, DocId(doc), by, Edit { at, del, ins }).map(|_| ())
+    }
+
+    fn cursors(&self, view: u64) -> villa::Result<Vec<(usize, usize)>> {
+        let s = self.state();
+        let v = s.view(view)?;
+        let sels = v.cursors.get(s.me, s.docs.get(v.doc)?.buffer())?;
+        Ok(sels.iter().map(|x| (x.anchor, x.head)).collect())
+    }
+
+    fn projection(&self, view: u64, rows: Range<usize>) -> villa::Result<String> {
+        let s = self.state();
+        let v = s.view(view)?;
+        Ok(s.docs.get(v.doc)?.text(rows))
+    }
+}

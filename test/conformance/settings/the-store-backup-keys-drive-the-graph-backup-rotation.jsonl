@@ -1,0 +1,10 @@
+{"scenario": "settings/the-store-backup-keys-drive-the-graph-backup-rotation", "requires": ["v1"], "doc": "The backup rotation is urdr's one policy, read from `disk.kinds.store-backup` (runner disk spec §12), never from constants at the caller: with keep-newest = 1, `graph/backup` writes today's copy and removes the older weekday copies, the newest first."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "[disk.kinds.store-backup]\nkeep-newest = 1\n"}
+{"do": "write_file", "path": "$DATA/backup/work-20200101.db", "text": "x"}
+{"do": "write_file", "path": "$DATA/backup/work-20200102.db", "text": "x"}
+{"do": "write_file", "path": "$DATA/backup/work-20200103.db", "text": "x"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "graph/backup", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"ok": true, "removed": ["$DATA/backup/work-20200103.db", "$DATA/backup/work-20200102.db", "$DATA/backup/work-20200101.db"]}}}

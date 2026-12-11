@@ -1,0 +1,13 @@
+-- The breadcrumb: the approved look's `.crumbs`: 26 px high, 14 px of room at each end, 12 px text, the path in the subtle
+-- colour and the symbol the caret is in in the muted one.
+local ui = require "drgnx.ui"
+
+ui.present("Crumbs", function(ui, c)
+  ui.row({ height = 26, center = true, gap = 6, pad = { x = 14 }, label = "Breadcrumb" }, function(ui)
+    ui.text(function() return c.path end, { style = "subtle", colour = "subtle" })
+    ui.when(function() return c.symbol ~= "" end, function(ui)
+      ui.icon("chevron-right", { colour = "subtle" })
+      ui.text(function() return c.symbol end, { style = "subtle", colour = "muted" })
+    end)
+  end)
+end)

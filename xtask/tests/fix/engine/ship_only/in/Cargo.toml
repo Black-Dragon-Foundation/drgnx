@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "ratatoskr"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+test-hooks = []

@@ -20,5 +20,6 @@
 {"do": "expect", "conn": "e", "json": {"event": "pair-drop", "data": {"session": "$sid"}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "pair/answer", "params": {"write": "$w", "result": "dropped", "reason": "held"}}}
 {"do": "expect", "conn": "e", "json": {"id": 3, "result": true}}
-{"do": "count_events", "conn": "e", "for_ms": 1500, "none": ["pair-apply"]}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"turn_id": "$string"}}}, "within_ms": 30000, "label": "turn-over"}
+{"do": "count_events", "conn": "e", "for_ms": 300, "none": ["pair-apply"], "after": "turn-over"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $ROOT/project/README"], "expect_code": 0, "expect_stdout": "readme\n"}

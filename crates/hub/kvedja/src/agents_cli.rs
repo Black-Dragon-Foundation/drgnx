@@ -1,0 +1,1266 @@
+//! `ratatoskr agents hook EVENT|stats` and `ratatoskr agents setup` (docs/guide/agents.md): the agent kit from a
+//! terminal and from an agent CLI's hook.
+//!
+//! - `hook EVENT` (`pre-bash`, `post-bash`, `pre-edit`, `post-edit`, `pre-monitor`, `stop`, `session-end`) reads the
+//!   agent's hook JSON on stdin and prints the refusal (or the stop's question), or nothing. It asks the running hub
+//!   over its socket (the roots it serves, the settings, the mirrors; claims, releases and edit reports) and never
+//!   starts one; any error allows the call (fail open) and is logged.
+//! - `hook stats` counts the log's refusals.
+//! - `setup` is the user's command: it shows what it will write and asks first (`--yes` skips the question).
+
+use std::ffi::OsString;
+use std::io::{IsTerminal, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use runstav::paths::Env;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::agents_kit::events;
+use crate::agents_kit::hook::{self, Context, Exempt, Served};
+use crate::agents_kit::log::{self, Entry};
+use crate::agents_kit::setup::{self, Kind, Scope, Setup};
+use crate::client::{Client, Wait};
+
+pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
+    \x20      ratatoskr agents hook record-only --kind kimi|codex --record DIR\n\
+    \x20      ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]\n\
+    \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
+    \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]";
+
+/// How long the hook waits to connect to the hub's socket (a connect that cannot be made is no hub).
+const HOOK_WAIT: Duration = Duration::from_secs(1);
+/// How long one of its calls waits before it asks the hub's watchdog whether the hub is held alive: a slice, never a
+/// budget. A busy hub (a starved machine, a project's settings that read git) answers late, and a late answer is still
+/// the answer; the agent CLI's own hook timeout bounds the hook, and a hub that is gone ends the wait at once (its
+/// connection closes).
+const HOOK_SLICE: Duration = Duration::from_secs(1);
+
+/// The agent CLI's events the hook answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookEvent {
+    PreBash,
+    PostBash,
+    PreEdit,
+    PostEdit,
+    PreMonitor,
+    Stop,
+    SessionEnd,
+    /// The session starts (or resumes, or restarts after a compaction): the memory brief goes into its context.
+    SessionStart,
+    /// The user's prompt: what memory recalls for it goes into the turn's context.
+    Prompt,
+    /// The agent is about to compact: the transcript's end is the boundary of the next recap.
+    PreCompact,
+    /// Any event of a recording hub's Kimi or Codex: the payload is written to the run (`--record DIR`) and nothing
+    /// is judged. It is not in [`HookEvent::ALL`]: no setup writes it.
+    RecordOnly,
+}
+
+impl HookEvent {
+    pub const ALL: [HookEvent; 10] = [
+        HookEvent::PreBash,
+        HookEvent::PostBash,
+        HookEvent::PreEdit,
+        HookEvent::PostEdit,
+        HookEvent::PreMonitor,
+        HookEvent::Stop,
+        HookEvent::SessionEnd,
+        HookEvent::SessionStart,
+        HookEvent::Prompt,
+        HookEvent::PreCompact,
+    ];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            HookEvent::PreBash => "pre-bash",
+            HookEvent::PostBash => "post-bash",
+            HookEvent::PreEdit => "pre-edit",
+            HookEvent::PostEdit => "post-edit",
+            HookEvent::PreMonitor => "pre-monitor",
+            HookEvent::Stop => "stop",
+            HookEvent::SessionEnd => "session-end",
+            HookEvent::SessionStart => "session-start",
+            HookEvent::Prompt => "prompt",
+            HookEvent::PreCompact => "pre-compact",
+            HookEvent::RecordOnly => "record-only",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<HookEvent> {
+        HookEvent::ALL.into_iter().find(|e| e.word() == word)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AgentsCommand {
+    Hook {
+        event: HookEvent,
+        kind: String,
+        project: Option<PathBuf>,
+        /// A recording hub's run folder for the payloads (`hooks`): each is written there, scrubbed, before it is judged.
+        record: Option<PathBuf>,
+    },
+    /// `agents run`: a scripted session through a hub ([`crate::agents_run`]).
+    Run(crate::agents_run::RunArgs),
+    Stats {
+        since: Option<String>,
+        json: bool,
+    },
+    Setup {
+        kind: crate::agents_kit::setup::Kind,
+        /// None: the user scope.
+        project: Option<PathBuf>,
+        check: bool,
+        remove: bool,
+        yes: bool,
+    },
+}
+
+fn usage(what: impl std::fmt::Display) -> villa::Error {
+    villa::Error::invalid(format!("{what}\n{USAGE}"))
+}
+
+/// The arguments after `agents`.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<AgentsCommand> {
+    use lexopt::Arg::{Long, Value as Word};
+    use lexopt::ValueExt;
+    let mut p = lexopt::Parser::from_args(args);
+    let e = |e: lexopt::Error| usage(e);
+    let word = |p: &mut lexopt::Parser| -> villa::Result<Option<String>> {
+        match p.next().map_err(e)? {
+            Some(Word(v)) => Ok(Some(v.string().map_err(e)?)),
+            Some(other) => Err(usage(other.unexpected())),
+            None => Ok(None),
+        }
+    };
+    let value = |p: &mut lexopt::Parser| -> villa::Result<String> {
+        p.value().map_err(e)?.string().map_err(e)
+    };
+    match word(&mut p)?.as_deref() {
+        Some("hook") => match word(&mut p)?.as_deref() {
+            Some(w) if HookEvent::parse(w).is_some() || w == "record-only" => {
+                let event = HookEvent::parse(w).unwrap_or(HookEvent::RecordOnly);
+                let (mut kind, mut project, mut record) = ("claude".to_owned(), None, None);
+                while let Some(arg) = p.next().map_err(e)? {
+                    match arg {
+                        Long("kind") => {
+                            kind = value(&mut p)?;
+                            if !["claude", "opencode", "kimi", "codex"].contains(&kind.as_str()) {
+                                return Err(usage(format!(
+                                    "the hook's --kind is claude, opencode, kimi or codex, not {kind:?}"
+                                )));
+                            }
+                        }
+                        Long("project") => project = Some(PathBuf::from(value(&mut p)?)),
+                        Long("record") => record = Some(PathBuf::from(value(&mut p)?)),
+                        other => return Err(usage(other.unexpected())),
+                    }
+                }
+                if event == HookEvent::RecordOnly && record.is_none() {
+                    return Err(usage("record-only needs --record DIR"));
+                }
+                Ok(AgentsCommand::Hook {
+                    event,
+                    kind,
+                    project,
+                    record,
+                })
+            }
+            Some("stats") => {
+                let (mut since, mut json) = (None, false);
+                while let Some(arg) = p.next().map_err(e)? {
+                    match arg {
+                        Long("since") => since = Some(value(&mut p)?),
+                        Long("json") => json = true,
+                        other => return Err(usage(other.unexpected())),
+                    }
+                }
+                Ok(AgentsCommand::Stats { since, json })
+            }
+            Some(other) => Err(usage(format!("unknown hook subcommand {other:?}"))),
+            None => Err(usage("agents hook needs an event or stats")),
+        },
+        Some("setup") => {
+            let (mut kind, mut project, mut user) = (Kind::Claude, None, false);
+            let (mut check, mut remove, mut yes) = (false, false, false);
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Long("kind") => kind = Kind::parse(&value(&mut p)?)?,
+                    Long("project") => project = Some(PathBuf::from(value(&mut p)?)),
+                    Long("user") => user = true,
+                    Long("check") => check = true,
+                    Long("remove") => remove = true,
+                    Long("yes") => yes = true,
+                    other => return Err(usage(other.unexpected())),
+                }
+            }
+            if user && project.is_some() {
+                return Err(usage("--user and --project name two places: pick one"));
+            }
+            if check && remove {
+                return Err(usage(
+                    "--check looks at a setup and --remove takes it out: pick one",
+                ));
+            }
+            Ok(AgentsCommand::Setup {
+                kind,
+                project: if user {
+                    None
+                } else {
+                    Some(project.unwrap_or_else(|| PathBuf::from(".")))
+                },
+                check,
+                remove,
+                yes,
+            })
+        }
+        Some("run") => {
+            let (mut profile, mut script, mut root, mut keys_fd, mut json) =
+                (None, None, None, None, false);
+            while let Some(arg) = p.next().map_err(e)? {
+                match arg {
+                    Long("profile") => profile = Some(value(&mut p)?),
+                    Long("script") => script = Some(PathBuf::from(value(&mut p)?)),
+                    Long("root") => root = Some(PathBuf::from(value(&mut p)?)),
+                    Long("keys-fd") => {
+                        let text = value(&mut p)?;
+                        keys_fd = Some(text.parse::<i32>().ok().filter(|n| *n >= 0).ok_or_else(
+                            || usage(format!("--keys-fd is a descriptor number, not {text:?}")),
+                        )?);
+                    }
+                    Long("json") => json = true,
+                    other => return Err(usage(other.unexpected())),
+                }
+            }
+            Ok(AgentsCommand::Run(crate::agents_run::RunArgs {
+                profile,
+                script: script.ok_or_else(|| usage("agents run needs --script FILE"))?,
+                root,
+                keys_fd,
+                json,
+            }))
+        }
+        Some(other) => Err(usage(format!("unknown agents subcommand {other:?}"))),
+        None => Err(usage("agents needs a subcommand (hook, setup, run)")),
+    }
+}
+
+/// `agents …`: the exit code.
+pub fn run(b: &saman::Blocking, env: &Env, cmd: AgentsCommand) -> i32 {
+    match cmd {
+        AgentsCommand::Hook {
+            event,
+            kind,
+            project,
+            record,
+        } => hook_call(b, env, event, &kind, project.as_deref(), record.as_deref()),
+        AgentsCommand::Run(args) => crate::agents_run::run(b, env, args),
+        AgentsCommand::Stats { since, json } => stats(b, env, since.as_deref(), json),
+        AgentsCommand::Setup {
+            kind,
+            project,
+            check,
+            remove,
+            yes,
+        } => run_setup(b, env, kind, project.as_deref(), check, remove, yes),
+    }
+}
+
+fn now_ms() -> i64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// The folder a relative path names, from this process's folder.
+pub(crate) fn absolute(b: &saman::Blocking, p: &Path) -> PathBuf {
+    let p = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    eitri::fs::canonicalize(b, &p).unwrap_or(p)
+}
+
+/// What one hook call came to: the rule that decided it, every rule that fired, and what to print.
+struct Done {
+    rule: String,
+    fired: Vec<String>,
+    out: Option<String>,
+}
+
+impl Done {
+    fn allow() -> Done {
+        Done {
+            rule: "allow".into(),
+            fired: Vec::new(),
+            out: None,
+        }
+    }
+
+    fn of(v: hook::Verdict, out: Option<String>) -> Done {
+        Done {
+            rule: v.rule,
+            fired: v.fired,
+            out,
+        }
+    }
+}
+
+/// `hook EVENT`: always exit 0 (a hook that fails must not block the agent); a refusal is printed.
+fn hook_call(
+    b: &saman::Blocking,
+    env: &Env,
+    event: HookEvent,
+    kind: &str,
+    project: Option<&Path>,
+    record: Option<&Path>,
+) -> i32 {
+    let mut text = String::new();
+    let input: Value = match std::io::stdin().read_to_string(&mut text) {
+        Ok(_) => serde_json::from_str(&text).unwrap_or(Value::Null),
+        Err(_) => Value::Null,
+    };
+    if let Some(dir) = record {
+        let word = if event == HookEvent::RecordOnly {
+            payload_event(&input)
+        } else {
+            event.word().to_owned()
+        };
+        annall::done(
+            record_payload(b, dir, kind, &word, &text),
+            "the hook's recorded payload",
+        );
+    }
+    if event == HookEvent::RecordOnly {
+        return 0;
+    }
+    let cmd = input["tool_input"]["command"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let cwd = input["cwd"].as_str().unwrap_or_default().to_owned();
+    let mut entry = Entry {
+        ts_ms: now_ms(),
+        event: event.word().to_owned(),
+        kind: kind.to_owned(),
+        agent_type: input["agent_type"].as_str().map(str::to_owned),
+        session: input["session_id"].as_str().map(str::to_owned),
+        cwd: cwd.clone(),
+        cmd: cmd.clone(),
+        ..Entry::default()
+    };
+    let shell_event = matches!(
+        event,
+        HookEvent::PreBash | HookEvent::PostBash | HookEvent::PreMonitor
+    );
+    if shell_event && cmd.is_empty() {
+        return 0;
+    }
+    let project = project
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(&cwd));
+    match handle(b, env, event, kind, &project, &input) {
+        Ok(d) => {
+            entry.rule = d.rule;
+            entry.fired = d.fired;
+            if let Some(out) = d.out {
+                annall::out_line(&out);
+            }
+        }
+        Err(e) => {
+            // the hub could not be asked: a write of a memory or research file goes through and is logged by its name
+            let unrouted = event == HookEvent::PreEdit
+                && events::edited_path(&input).is_some_and(|f| events::looks_like_memory(&f));
+            entry.rule = if unrouted {
+                "unrouted-memory-write"
+            } else {
+                "allow-error"
+            }
+            .into();
+            entry.error = Some(e.to_string());
+        }
+    }
+    annall::done(
+        log::append(b, &log::path(&runstav::paths::state_dir(env)), &entry),
+        "the hook's log line",
+    );
+    0
+}
+
+/// The hub, as a hook asks it: one call of a wire method, waited for in slices of SLICE. The running hub's client is the
+/// one implementation; the wiring tests hold a hub that records what it was asked.
+trait Calls {
+    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value>;
+}
+
+/// The user's `setup`, which asks for the served roots once: the call is bounded by SLICE, and a wait that ran out is a
+/// timeout error, which `setup` reports as it is.
+impl Calls for Client {
+    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value> {
+        Client::call(self, method, params, slice)
+    }
+}
+
+/// The running hub's client, which waits for each answer for as long as the hub's watchdog holds the hub alive.
+struct Patient<'a> {
+    client: Client,
+    alive: &'a mut dyn FnMut() -> bool,
+}
+
+impl Calls for Patient<'_> {
+    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value> {
+        let mut wait = Wait::While {
+            slice,
+            alive: &mut *self.alive,
+        };
+        self.client
+            .call_waiting(method, params, &mut wait, &mut |_, _| {})
+    }
+}
+
+/// Whether the hub's watchdog holds the hub alive, read from the control socket CTL's `health` (a thread of its own
+/// answers it while the hub's runtime is blocked): the beats are not stalled. A socket that cannot be reached is a hub
+/// that is gone; one that does not answer in time is a hub the watchdog has not judged, and is held (the wait of the
+/// agent CLI's hook is what bounds that).
+fn watchdog_holds(b: &saman::Blocking, ctl: &Path) -> bool {
+    match crate::control::client::ask(b, ctl, "health", HOOK_SLICE) {
+        Ok(v) => v["ok"].as_bool().unwrap_or(true),
+        Err(e) => e.kind() == villa::Kind::Timeout,
+    }
+}
+
+/// The setting KEY as the hub holds it for PROJECT.
+fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) -> villa::Result<T> {
+    let v = c.call(
+        "settings/get",
+        json!({"key": key, "project": project}),
+        HOOK_SLICE,
+    )?;
+    serde_json::from_value(v["value"].clone()).map_err(|e| {
+        villa::Error::invalid(format!("{key} is not what the hook expects")).with_source(e)
+    })
+}
+
+/// The mirrors of the hub's records that are not detached (`records/mirrors`).
+fn live_mirrors(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
+    let v = c.call("records/mirrors", json!({}), HOOK_SLICE)?;
+    Ok(v["mirrors"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|m| m["state"] != "detached")
+                .filter_map(|m| m["path"].as_str())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// The settings the shell rules read besides the search rule's: the check command and the remote commands.
+fn policy(c: &mut dyn Calls, home: PathBuf, project: &Path) -> villa::Result<Context> {
+    Ok(Context {
+        home,
+        check_command: setting(c, "agents.check-command", project)?,
+        remote: setting(c, "agents.remote-commands", project)?,
+        ..Context::default()
+    })
+}
+
+/// The home `~` stands for in a path the agent names.
+fn home_of(env: &Env) -> PathBuf {
+    env.home().map(PathBuf::from).unwrap_or_default()
+}
+
+/// One hook call: what EVENT decides from INPUT and the hub's answers.
+fn handle(
+    b: &saman::Blocking,
+    env: &Env,
+    event: HookEvent,
+    kind: &str,
+    project: &Path,
+    input: &Value,
+) -> villa::Result<Done> {
+    let socket = runstav::paths::socket_path(b, env);
+    let ctl = crate::control::client::ctl_of(&socket);
+    let mut alive = || watchdog_holds(b, &ctl);
+    let client = {
+        let mut wait = Wait::While {
+            slice: HOOK_SLICE,
+            alive: &mut alive,
+        };
+        Client::user_waiting(b, &socket, HOOK_WAIT, &mut wait)?
+    };
+    let mut c = Patient {
+        client,
+        alive: &mut alive,
+    };
+    handle_with(b, &mut c, env, event, kind, project, input)
+}
+
+/// [`handle`] over the hub C.
+fn handle_with(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    env: &Env,
+    event: HookEvent,
+    kind: &str,
+    project: &Path,
+    input: &Value,
+) -> villa::Result<Done> {
+    let state = runstav::paths::state_dir(env);
+    let cmd = input["tool_input"]["command"].as_str().unwrap_or_default();
+    let cwd = input["cwd"].as_str().unwrap_or("/");
+    let session = input["session_id"].as_str().unwrap_or_default();
+    let agent = events::agent_id(kind, input);
+    match event {
+        HookEvent::PreBash => {
+            let cx = context(b, c, env, kind, project)?;
+            let (v, out) = hook::decide(input, &cx);
+            let mut done = Done::of(v, out);
+            // the command will run: the mirrors it names are claimed before it does
+            if done.out.is_none()
+                && let Some(a) = &agent
+            {
+                let named = events::named_mirrors(cmd, project, &live_mirrors(c)?);
+                if !named.is_empty()
+                    && c.call(
+                        "records/claim",
+                        json!({"paths": named, "agent": a}),
+                        HOOK_SLICE,
+                    )
+                    .is_err()
+                {
+                    done.fired.push("claim-dropped".into());
+                }
+            }
+            Ok(done)
+        }
+        HookEvent::PostBash => {
+            let cx = policy(c, home_of(env), project)?;
+            let generators: Vec<String> = setting(c, "agents.hook-generators", project)?;
+            let mut done = Done::allow();
+            if let Some(a) = &agent {
+                let named = events::named_mirrors(cmd, project, &live_mirrors(c)?);
+                if !named.is_empty() {
+                    let n = named.len();
+                    done.fired.push(
+                        match c.call(
+                            "records/release",
+                            json!({"paths": named, "agent": a}),
+                            HOOK_SLICE,
+                        ) {
+                            Ok(v) => events::claim_end(n, v["mirrors"].as_u64().unwrap_or(0)),
+                            Err(_) => "claim-dropped",
+                        }
+                        .into(),
+                    );
+                }
+            }
+            let stamp = events::stamp_path(&state, "edit", session);
+            let changed = events::changed_since(b, Path::new(cwd), &stamp);
+            if let Some(r) = events::bash_report(cmd, &changed, &generators, &cx) {
+                let mut params = json!({"paths": r.paths, "tool": r.tool});
+                if let Some(a) = &agent {
+                    params["agent"] = json!(a);
+                }
+                if let Some(note) = r.note {
+                    params["note"] = json!(note);
+                }
+                done.fired
+                    .push(match c.call("records/edited", params, HOOK_SLICE) {
+                        Ok(_) => format!("report-{}", r.tool),
+                        Err(_) => "report-dropped".into(),
+                    });
+            }
+            annall::done(events::touch(b, &stamp), "the hook's edit stamp");
+            Ok(done)
+        }
+        HookEvent::PreEdit => {
+            let cx = Context {
+                home: home_of(env),
+                ..Context::default()
+            };
+            // a write of a memory or research file becomes a record write, made by the hub as this agent
+            if let Some(route) = events::route_of(input, &cx) {
+                let kind = c
+                    .call(
+                        "records/mirror-kind",
+                        json!({"path": route.path}),
+                        HOOK_SLICE,
+                    )
+                    .ok()
+                    .and_then(|v| v["kind"].as_str().map(str::to_owned));
+                if matches!(kind.as_deref(), Some("memory" | "research")) {
+                    let mut params = json!({
+                        "op": "hook-write", "path": route.path, "content": route.content,
+                        "old": route.old, "new": route.new, "replace_all": route.replace_all,
+                    });
+                    if let Some(a) = &agent {
+                        params["agent"] = json!(a);
+                    }
+                    return Ok(match c.call("memory/write", params, HOOK_SLICE) {
+                        Ok(v) => Done {
+                            rule: "route-memory".into(),
+                            fired: vec!["route-memory".into()],
+                            out: Some(events::routed_output(
+                                v["saved"].as_str().unwrap_or("saved as a record"),
+                            )),
+                        },
+                        Err(e) => Done {
+                            rule: "deny-memory".into(),
+                            fired: vec!["deny-memory".into()],
+                            out: Some(events::route_refused_output(&e.to_string())),
+                        },
+                    });
+                }
+            }
+            let (v, out) = events::guard(input, &cx, &live_mirrors(c)?);
+            Ok(Done::of(v, out))
+        }
+        HookEvent::SessionStart => {
+            let v = c.call(
+                "memory/read",
+                json!({"op": "brief", "home": cwd}),
+                HOOK_SLICE,
+            )?;
+            // the process bootstrap first, then the memory index (the brief)
+            let text = match v["text"].as_str().filter(|t| !t.is_empty()) {
+                Some(index) => format!("{}\n\n{index}", events::BOOTSTRAP),
+                None => events::BOOTSTRAP.to_owned(),
+            };
+            Ok(Done {
+                rule: "session-brief".into(),
+                fired: vec!["session-brief".into()],
+                out: Some(events::context_output("SessionStart", &text)),
+            })
+        }
+        HookEvent::Prompt => {
+            let prompt = input["prompt"].as_str().unwrap_or_default();
+            if prompt.chars().count() < events::PROMPT_MIN {
+                return Ok(Done::allow());
+            }
+            let v = c.call(
+                "memory/read",
+                json!({"op": "recall", "home": cwd, "query": prompt, "k": 3}),
+                HOOK_SLICE,
+            )?;
+            let text = events::recalled_text(&v["rows"][0]["hits"]);
+            Ok(Done {
+                rule: "prompt-recall".into(),
+                fired: vec!["prompt-recall".into()],
+                out: text.map(|t| events::context_output("UserPromptSubmit", &t)),
+            })
+        }
+        HookEvent::PreCompact => {
+            let entries = input["transcript_path"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .and_then(|p| eitri::fs::read_to_string(b, p).ok())
+                .map_or(0, |t| t.lines().count() as u64);
+            let fired = match c.call(
+                "memory/write",
+                json!({"op": "boundary", "session": session, "entry": entries}),
+                HOOK_SLICE,
+            ) {
+                Ok(_) => "boundary-recorded",
+                Err(_) => "boundary-dropped",
+            };
+            Ok(Done {
+                rule: fired.into(),
+                fired: vec![fired.into()],
+                out: None,
+            })
+        }
+        HookEvent::PostEdit => {
+            let mut done = Done::allow();
+            let stamp = events::stamp_path(&state, "edit", session);
+            if let (Some(tool), Some(file)) = (
+                events::edit_tool(input["tool_name"].as_str().unwrap_or_default()),
+                events::edited_path(input),
+            ) {
+                let cx = Context {
+                    home: home_of(env),
+                    ..Context::default()
+                };
+                let mut params = json!({"paths": [cx.norm(cwd, &file)], "tool": tool});
+                if let Some(a) = &agent {
+                    params["agent"] = json!(a);
+                }
+                done.fired
+                    .push(match c.call("records/edited", params, HOOK_SLICE) {
+                        Ok(_) => format!("report-{tool}"),
+                        Err(_) => "report-dropped".into(),
+                    });
+            }
+            annall::done(events::touch(b, &stamp), "the hook's edit stamp");
+            Ok(done)
+        }
+        HookEvent::PreMonitor => {
+            let cx = policy(c, home_of(env), project)?;
+            let (v, out) = hook::decide_monitor(input, &cx);
+            Ok(Done::of(v, out))
+        }
+        HookEvent::Stop => {
+            let listed: Vec<String> = setting(c, "agents.hook-stop-decisions", project)?;
+            let transcript = input["transcript_path"].as_str().unwrap_or_default();
+            if session.is_empty() || transcript.is_empty() || !events::stop_asked(input, &listed) {
+                return Ok(Done::allow());
+            }
+            let text = eitri::fs::read_to_string(b, transcript)?;
+            let counted = |kind: &str| -> (PathBuf, u64) {
+                let stamp = events::stamp_path(&state, kind, session);
+                let n = eitri::fs::read_to_string(b, &stamp)
+                    .ok()
+                    .and_then(|t| t.trim().parse().ok())
+                    .unwrap_or(0);
+                (stamp, n)
+            };
+            let (stamp, was) = counted("stop");
+            let (capture_stamp, was_captured) = counted("capture");
+            let decisions = events::stop(input, &text, was).map(|(n, _)| n);
+            let capture = events::capture(input, &text, was_captured);
+            if decisions.is_none() && capture.is_none() {
+                return Ok(Done::allow());
+            }
+            let mut fired = Vec::new();
+            for (path, n, word) in [
+                (&stamp, decisions, "stop-asked"),
+                (&capture_stamp, capture, "capture-asked"),
+            ] {
+                if let Some(n) = n {
+                    if let Some(dir) = path.parent() {
+                        eitri::fs::create_dir_all(b, dir)?;
+                    }
+                    eitri::fs::write(b, path, n.to_string())?;
+                    fired.push(word.to_owned());
+                }
+            }
+            Ok(Done {
+                rule: fired[0].clone(),
+                fired,
+                out: Some(events::stop_block(decisions.is_some(), capture.is_some())),
+            })
+        }
+        HookEvent::SessionEnd => {
+            let mut done = Done::allow();
+            if let Some(a) = &agent {
+                done.fired.push(
+                    match c.call("records/release", json!({"agent": a}), HOOK_SLICE) {
+                        Ok(_) => "claims-ended",
+                        Err(_) => "claim-dropped",
+                    }
+                    .into(),
+                );
+            }
+            Ok(done)
+        }
+        // written by the caller before it asks anything; nothing to judge
+        HookEvent::RecordOnly => Ok(Done::allow()),
+    }
+}
+
+/// Writes the hook payload RAW of EVENT (of agent KIND) into DIR as `KIND/NNNNNN-EVENT.json`, scrubbed, and tells
+/// where. NNNNNN is the first number whose marker `KIND/.NNNNNN` this call could create (`eitri::create_new` is
+/// atomic): two hooks at once never share one.
+pub(crate) fn record_payload(
+    b: &saman::Blocking,
+    dir: &Path,
+    kind: &str,
+    event: &str,
+    raw: &str,
+) -> villa::Result<PathBuf> {
+    let word = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect()
+    };
+    let folder = dir.join(word(kind));
+    eitri::fs::create_dir_all(b, &folder)?;
+    let mut n = 1u32;
+    while !eitri::create_new(b, &folder.join(format!(".{n:06}")), 0o600)
+        .map_err(|e| villa::Error::invalid(e.to_string()))?
+    {
+        n += 1;
+        if n > 999_999 {
+            return Err(villa::Error::invalid("a hook folder holds 999999 payloads"));
+        }
+    }
+    let at = folder.join(format!("{n:06}-{}.json", word(event)));
+    eitri::fs::write(b, &at, runstav::recording::Scrub::default().payload(raw))?;
+    Ok(at)
+}
+
+/// The event a `record-only` payload names (`hook_event_name`, or `event`), as a file-name word.
+fn payload_event(input: &Value) -> String {
+    let named = ["hook_event_name", "event"]
+        .into_iter()
+        .find_map(|k| input[k].as_str())
+        .unwrap_or_default();
+    if named.is_empty() {
+        HookEvent::RecordOnly.word().to_owned()
+    } else {
+        named.to_owned()
+    }
+}
+
+/// What the hook knows, from the running hub: the roots it serves (with their worktrees), the exempt paths and the
+/// settings of the shell rules.
+fn context(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    env: &Env,
+    kind: &str,
+    project: &Path,
+) -> villa::Result<Context> {
+    let roots = roots_of(c)?;
+    let globs: Vec<String> = setting(c, "agents.hook-exempt", project)?;
+    let relaxed: String = setting(c, "agents.hook-search", project)?;
+    let builds: String = setting(c, "agents.local-builds", project)?;
+    let shell = policy(c, home_of(env), project)?;
+    let mut served = hook::served(project, &roots);
+    let worktrees: Vec<Served> = served
+        .iter()
+        .flat_map(|s| {
+            hook::worktrees_of(b, &s.root)
+                .into_iter()
+                .filter(|w| w != &s.root)
+                .map(|w| Served {
+                    root: w,
+                    server: s.server.clone(),
+                    worktree: true,
+                })
+        })
+        .collect();
+    served.extend(worktrees);
+    Ok(Context {
+        home: shell.home,
+        served,
+        exempt: Exempt::new(&globs)?,
+        kind: kind.to_owned(),
+        search_relaxed: relaxed == "relaxed",
+        local_builds_denied: builds == "deny",
+        check_command: shell.check_command,
+        remote: shell.remote,
+    })
+}
+
+/// The roots the hub serves (`search/list`).
+fn roots_of(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
+    let list = c.call("search/list", json!({}), HOOK_SLICE)?;
+    Ok(list["roots"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| r["root"].as_str())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// `hook stats`.
+fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> i32 {
+    let since_ms = match since.map(|s| log::since(s, now_ms())).transpose() {
+        Ok(t) => t,
+        Err(e) => {
+            annall::err_line(&format!("ratatoskr agents: {e}"));
+            return 2;
+        }
+    };
+    let path = log::path(&runstav::paths::state_dir(env));
+    let text = match eitri::fs::read_to_string(b, &path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            annall::err_line(&format!("ratatoskr agents: {}: {e}", path.display()));
+            return 1;
+        }
+    };
+    let s = log::stats(&text, since_ms);
+    if as_json {
+        annall::out_line(&json!(s).to_string());
+    } else {
+        annall::out_text(&log::render(&s));
+    }
+    0
+}
+
+/// `setup`: the plan shown, asked, then written; `--check` only says whether it is current (exit 1 when not).
+pub(crate) fn run_setup(
+    b2: &saman::Blocking,
+    env: &Env,
+    kind: Kind,
+    project: Option<&Path>,
+    check: bool,
+    remove: bool,
+    yes: bool,
+) -> i32 {
+    let fail = |e: &dyn std::fmt::Display| {
+        annall::err_line(&format!("ratatoskr agents setup: {e}"));
+        1
+    };
+    let Some(home) = env.home().filter(|h| h.starts_with('/')) else {
+        return fail(&"HOME is not set to an absolute folder");
+    };
+    let bin = match std::env::current_exe() {
+        Ok(b) => b,
+        Err(e) => return fail(&e),
+    };
+    let (scope, code) = match project {
+        None => (Scope::User, Vec::new()),
+        Some(p) => {
+            let p = absolute(b2, p);
+            let code = if remove {
+                Vec::new()
+            } else {
+                code_roots(b2, env, &p)
+            };
+            (Scope::Project(p), code)
+        }
+    };
+    let s = Setup {
+        kind,
+        scope,
+        home: PathBuf::from(home),
+        bin,
+        code,
+    };
+    let planned = if remove {
+        setup::plan_remove(b2, &s)
+    } else {
+        setup::plan(b2, &s)
+    };
+    let changes = match planned {
+        Ok(c) => c,
+        Err(e) => return fail(&e),
+    };
+    if changes.is_empty() {
+        annall::out_line(&format!(
+            "the {} kit is {}",
+            kind.name(),
+            if remove { "not set up here" } else { "current" }
+        ));
+        return 0;
+    }
+    annall::out_text(&setup::render(&changes));
+    if check {
+        annall::out_line("out of date: run `ratatoskr agents setup` to write it");
+        return 1;
+    }
+    let stdin = std::io::stdin();
+    match spurn::terminal::confirm(yes, stdin.is_terminal()) {
+        spurn::terminal::Confirm::Go => {}
+        spurn::terminal::Confirm::Refuse => {
+            annall::err_line(
+                "ratatoskr agents setup: run it in a terminal to confirm, or pass --yes",
+            );
+            return 2;
+        }
+        spurn::terminal::Confirm::Ask => {
+            if !spurn::terminal::ask(
+                "Write these changes?",
+                &mut stdin.lock(),
+                &mut annall::raw_err(),
+            ) {
+                annall::err_line("nothing changed");
+                return 1;
+            }
+        }
+    }
+    match setup::apply(b2, &changes) {
+        Ok(()) => {
+            annall::out_line("done");
+            0
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// The repositories inside PROJECT the hub serves, each with its server; none, with a note, when the hub does not
+/// answer.
+fn code_roots(b: &saman::Blocking, env: &Env, project: &Path) -> Vec<Served> {
+    let roots = match crate::supervise::ensure_quiet(b, env, crate::supervise::ENSURE_TIMEOUT) {
+        0 => Client::user(b, env, Duration::from_secs(5)).and_then(|mut c| roots_of(&mut c)),
+        _ => Err(villa::Error::unavailable("the hub did not start")),
+    };
+    match roots {
+        Ok(roots) => hook::served(project, &roots)
+            .into_iter()
+            .filter(|s| s.server != "drgnx-search")
+            .collect(),
+        Err(e) => {
+            annall::err_line(&format!(
+                "ratatoskr agents setup: no code servers: the hub's roots are not known ({e})"
+            ));
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(test)]
+mod wiring_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents_kit::setup::Kind;
+
+    fn p(args: &[&str]) -> villa::Result<AgentsCommand> {
+        parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn agents_cli_parses_the_hook_and_setup() {
+        assert_eq!(
+            p(&["hook", "pre-bash"]).unwrap(),
+            AgentsCommand::Hook {
+                event: HookEvent::PreBash,
+                kind: "claude".into(),
+                project: None,
+                record: None
+            }
+        );
+        assert_eq!(
+            p(&[
+                "hook",
+                "session-end",
+                "--kind",
+                "opencode",
+                "--project",
+                "/w/p"
+            ])
+            .unwrap(),
+            AgentsCommand::Hook {
+                event: HookEvent::SessionEnd,
+                kind: "opencode".into(),
+                project: Some("/w/p".into()),
+                record: None
+            }
+        );
+        for event in HookEvent::ALL {
+            assert_eq!(HookEvent::parse(event.word()), Some(event));
+            assert!(p(&["hook", event.word()]).is_ok(), "{}", event.word());
+        }
+        assert_eq!(
+            p(&["hook", "stats", "--since", "2d", "--json"]).unwrap(),
+            AgentsCommand::Stats {
+                since: Some("2d".into()),
+                json: true
+            }
+        );
+        assert_eq!(
+            p(&["setup"]).unwrap(),
+            AgentsCommand::Setup {
+                kind: Kind::Claude,
+                project: Some(".".into()),
+                check: false,
+                remove: false,
+                yes: false
+            }
+        );
+        assert_eq!(
+            p(&["setup", "--kind", "zed", "--user", "--remove", "--yes"]).unwrap(),
+            AgentsCommand::Setup {
+                kind: Kind::Zed,
+                project: None,
+                check: false,
+                remove: true,
+                yes: true
+            }
+        );
+        assert_eq!(
+            p(&["setup", "--project", "/w/p", "--check"]).unwrap(),
+            AgentsCommand::Setup {
+                kind: Kind::Claude,
+                project: Some("/w/p".into()),
+                check: true,
+                remove: false,
+                yes: false
+            }
+        );
+        for bad in [
+            &[][..],
+            &["hook"],
+            &["hook", "post-commit"],
+            &["hook", "pre-bash", "--kind", "zed"],
+            &["hook", "stats", "--project", "/x"],
+            &["setup", "--kind", "vim"],
+            &["setup", "--user", "--project", "/x"],
+            &["setup", "--check", "--remove"],
+            &["frobnicate"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?} should not parse");
+        }
+    }
+
+    // Pattern D (pure): `--record DIR` on any hook, the `record-only` event for the two CLIs that have no setup of
+    // ours, and `run` with its flags.
+    #[test]
+    fn the_record_flag_the_record_only_event_and_run_parse() {
+        assert_eq!(
+            p(&["hook", "pre-bash", "--record", "/r/hooks"]).unwrap(),
+            AgentsCommand::Hook {
+                event: HookEvent::PreBash,
+                kind: "claude".into(),
+                project: None,
+                record: Some("/r/hooks".into())
+            }
+        );
+        for kind in ["kimi", "codex"] {
+            assert_eq!(
+                p(&[
+                    "hook",
+                    "record-only",
+                    "--kind",
+                    kind,
+                    "--record",
+                    "/r/hooks"
+                ])
+                .unwrap(),
+                AgentsCommand::Hook {
+                    event: HookEvent::RecordOnly,
+                    kind: kind.into(),
+                    project: None,
+                    record: Some("/r/hooks".into())
+                }
+            );
+        }
+        assert!(
+            !HookEvent::ALL.contains(&HookEvent::RecordOnly),
+            "no setup writes record-only"
+        );
+        assert_eq!(
+            p(&[
+                "run",
+                "--profile",
+                "kimi",
+                "--script",
+                "/s/turns.toml",
+                "--root",
+                "/r/root",
+                "--keys-fd",
+                "3",
+                "--json"
+            ])
+            .unwrap(),
+            AgentsCommand::Run(crate::agents_run::RunArgs {
+                profile: Some("kimi".into()),
+                script: "/s/turns.toml".into(),
+                root: Some("/r/root".into()),
+                keys_fd: Some(3),
+                json: true
+            })
+        );
+        for bad in [
+            &["run"][..],
+            &["run", "--script"],
+            &["run", "--script", "/s", "--keys-fd", "x"],
+            &["run", "--script", "/s", "--keys-fd", "-1"],
+            &["hook", "record-only", "--kind", "zed"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?} should not parse");
+        }
+    }
+
+    fn fake(prefix: &str, rest: &str) -> String {
+        format!("{prefix}{rest}")
+    }
+
+    // Pattern D (files in a temp dir): the payload on disk has no key, no env value outside the list and no
+    // authorization value, and the recording lint finds nothing in the folder.
+    #[test]
+    fn a_recorded_payload_is_scrubbed_before_it_is_written() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let bearer = fake("Bearer ", &"aB3dE6gH9k".repeat(4));
+            let raw = json!({
+                "hook_event_name": "PreToolUse",
+                "tool_input": {
+                    "command": format!("curl -H 'Authorization: {bearer}' https://example.com"),
+                    "env": {"PATH": "/usr/bin", "MY_PRIVATE_THING": "hunter2hunter2hunter2"},
+                },
+            })
+            .to_string();
+            let at = record_payload(b, dir.path(), "kimi", "pre-bash", &raw).unwrap();
+            assert_eq!(at, dir.path().join("kimi").join("000001-pre-bash.json"));
+            let text = eitri::fs::read_to_string(b, &at).unwrap();
+            assert!(text.contains("$SECRET"), "{text}");
+            assert!(!text.contains("aB3dE6gH9k"), "{text}");
+            assert!(!text.contains("hunter2"), "{text}");
+            let v: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["tool_input"]["env"]["PATH"], "/usr/bin");
+            let found = runstav::recording::lint_run(b, dir.path()).unwrap();
+            assert!(found.is_empty(), "{found:?}");
+        })
+        .unwrap();
+    }
+
+    // Pattern D (files in a temp dir): a folder that cannot be written is an error of the recorder; the hook itself
+    // goes on and exits 0 (an agent's hook never fails the agent).
+    #[test]
+    fn a_hook_that_cannot_record_still_judges_and_exits_0() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            // a file where the folder should be: no folder can be made under it, whoever runs the test
+            let ro = dir.path().join("hooks");
+            eitri::fs::write(b, &ro, "not a folder").unwrap();
+            assert!(
+                record_payload(b, &ro, "kimi", "stop", "{}").is_err(),
+                "a folder that cannot be made is refused"
+            );
+            let home = dir.path().join("home");
+            let state = dir.path().join("state");
+            let env = Env::new(
+                &[
+                    (stig::HOME_VAR, home.to_str().unwrap()),
+                    (stig::Xdg::State.var(), state.to_str().unwrap()),
+                ],
+                1000,
+            );
+            assert_eq!(
+                hook_call(b, &env, HookEvent::PreBash, "claude", None, Some(&ro)),
+                0
+            );
+            assert_eq!(
+                hook_call(b, &env, HookEvent::RecordOnly, "kimi", None, Some(&ro)),
+                0
+            );
+        })
+        .unwrap();
+    }
+
+    // Pattern D (two threads): hooks that run at the same moment each get a number of their own.
+    #[test]
+    fn two_hooks_at_once_get_two_sequence_numbers() {
+        saman::entry(|b2| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            let workers: Vec<_> = (0..2)
+                .map(|w| {
+                    let root = root.clone();
+                    saman::spawn_thread(&format!("rec-hook-{w}"), move |b| {
+                        (0..20)
+                            .map(|_| record_payload(b, &root, "codex", "stop", "{}").unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap()
+                })
+                .collect();
+            let mut all: Vec<PathBuf> = workers
+                .into_iter()
+                .flat_map(|h| saman::join(b2, h).unwrap())
+                .collect();
+            assert_eq!(all.len(), 40);
+            all.sort();
+            all.dedup();
+            assert_eq!(all.len(), 40, "no two hooks share a name");
+            assert!(all[0].ends_with("000001-stop.json"));
+            assert!(all[39].ends_with("000040-stop.json"));
+        })
+        .unwrap();
+    }
+}

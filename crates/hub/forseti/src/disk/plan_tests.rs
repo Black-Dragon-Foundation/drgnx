@@ -1,0 +1,529 @@
+//! test-pattern: pure (D): the free space, the trash, the pins and the time are values the test gives; the policy is
+//! written out, not resolved, so a plan row never depends on the resolver.
+
+use super::plan::*;
+use super::policy::{DiskPolicy, Style, defaults_kind};
+use super::value::Entry;
+use super::{DAY_S, DiskItem, GB, ItemKind};
+use crate::model::JobTrust;
+
+const NOW: u64 = 10_000_000;
+const OLD: u64 = NOW - 5 * DAY_S;
+const MB: u64 = 1_000_000;
+
+/// An item of MB megabytes whose total cost to make again is COST_S seconds, last used at LAST_USED.
+fn e(id: &str, kind: ItemKind, mb: u64, last_used: u64, cost_s: f64) -> Entry {
+    Entry {
+        item: DiskItem {
+            id: id.into(),
+            kind,
+            owner: "alpha".into(),
+            machine: "m".into(),
+            bytes: mb * MB,
+            last_used,
+            created: last_used,
+            name: None,
+            budget_bytes: None,
+            trust: JobTrust::Private,
+        },
+        cost_s: Some(cost_s),
+        uses: 1.0,
+        decayed_at: NOW,
+    }
+}
+
+fn named(mut x: Entry, name: &str) -> Entry {
+    x.item.name = Some(name.into());
+    x
+}
+
+/// A policy on a 100 GB disk: S 2, F_low 8, F_high 12, total 50, reserve 5; shares output 45 %, artifact 20 %,
+/// cache 15 %, image 15 %, work 5 % (22.5, 10, 7.5, 7.5 and 2.5 GB).
+fn pol() -> DiskPolicy {
+    let mut p = DiskPolicy {
+        stop_floor: 2 * GB,
+        clean_below: 8 * GB,
+        clean_to: 12 * GB,
+        total: 50 * GB,
+        reserve: 5 * GB,
+        folder_cap: 12 * GB,
+        max_removals: 64,
+        max_pass_s: 60,
+        ..DiskPolicy::default()
+    };
+    for k in ItemKind::ALL {
+        p.kinds.insert(k, defaults_kind(k));
+    }
+    p
+}
+
+fn pass(avail_gb: u64, idle: bool) -> Pass {
+    Pass {
+        df: Df {
+            total: 100 * GB,
+            avail: avail_gb * GB,
+        },
+        trash_pending: 0,
+        idle,
+        now: NOW,
+    }
+}
+
+fn pins(active: &[&str], queued: &[&str], user: &[&str]) -> PlanPins {
+    let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+    PlanPins {
+        active: set(active),
+        queued: set(queued),
+        user: set(user),
+    }
+}
+
+fn run(p: &Pass, items: &[Entry], pn: &PlanPins, pol: &DiskPolicy) -> Vec<Evict> {
+    plan(p, items, pn, pol, &Ratios::default())
+}
+
+fn ids(plan: &[Evict]) -> Vec<&str> {
+    plan.iter().map(|x| x.id.as_str()).collect()
+}
+
+/// [D] pure (spec §5.3 step 1): below the stop floor everything that is not active or pinned by the user goes, the
+/// lowest value first, `never` items last, the `min-age` ignored; a queued job's pin yields, after every unpinned item.
+#[test]
+fn below_s_everything_but_active_and_user_pins_goes_never_last() {
+    let mut p = pol();
+    p.kinds.get_mut(&ItemKind::Recording).unwrap().style = Style::Never;
+    let items = [
+        e("a", ItemKind::Cache, 250, OLD, 0.1),
+        e("u", ItemKind::Cache, 250, OLD, 0.1),
+        e("q", ItemKind::Cache, 250, OLD, 3.0),
+        e("v1", ItemKind::Cache, 250, OLD, 1.0),
+        e("y", ItemKind::Cache, 250, NOW - 10, 2.0),
+        e("v2", ItemKind::Cache, 250, OLD, 4.0),
+        e("n", ItemKind::Recording, 250, OLD, 0.1),
+    ];
+    let got = run(&pass(0, true), &items, &pins(&["a"], &["q"], &["u"]), &p);
+    assert_eq!(ids(&got), ["v1", "y", "v2", "q", "n"]);
+    for x in &got {
+        assert_eq!((x.step, &x.why), (1, &Why::Step(1)), "{x:?}");
+        assert_eq!(x.rule, "disk.stop-floor");
+    }
+    assert!(got[0].score.is_some_and(|s| s > 0.0));
+}
+
+/// [D] pure (spec §5.3 step 2; placement spec §7.2): over the owner's quota the unpinned items go, lowest value
+/// first; an active item, a user's pin and a queued job's pin stay; the plan stops when what drgnx keeps is back at
+/// the quota.
+#[test]
+fn over_the_quota_user_and_queued_pins_stay() {
+    let mut p = pol();
+    p.quota = Some(GB);
+    let items = [
+        e("a", ItemKind::Cache, 1000, OLD, 0.1),
+        e("u", ItemKind::Cache, 1000, OLD, 0.2),
+        e("q", ItemKind::Cache, 1000, OLD, 0.3),
+        e("c1", ItemKind::Cache, 1000, OLD, 2.0),
+        e("c2", ItemKind::Cache, 1000, OLD, 1.0),
+    ];
+    let got = run(&pass(90, true), &items, &pins(&["a"], &["q"], &["u"]), &p);
+    assert_eq!(ids(&got), ["c2", "c1"]);
+    for x in &got {
+        assert_eq!((x.step, &x.why), (2, &Why::Quota), "{x:?}");
+        assert!(x.rule.contains("quota"), "{}", x.rule);
+    }
+}
+
+/// [D] pure (placement spec §7.2, switch-rel10): what drgnx keeps is twice the quota, and one queued job's artifact,
+/// the item of the lowest value, is pinned among caches: the quota names only caches, never the queued pin; with no
+/// cache beside it, the quota names nothing.
+#[test]
+fn the_quota_never_takes_a_queued_pin() {
+    let mut p = pol();
+    p.quota = Some(10 * GB);
+    let mut items = vec![e("artifact:gate:p:k", ItemKind::Artifact, 10_000, OLD, 0.1)];
+    for n in 0..10 {
+        items.push(e(&format!("c{n}"), ItemKind::Cache, 1000, OLD, 50.0));
+    }
+    let queued = pins(&[], &["artifact:gate:p:k"], &[]);
+    let got = run(&pass(90, true), &items, &queued, &p);
+    assert_eq!(got.len(), 10, "{:?}", ids(&got));
+    assert!(
+        got.iter().all(|x| x.id.starts_with('c')),
+        "the quota took a queued pin: {:?}",
+        ids(&got)
+    );
+    let mut tight = pol();
+    tight.quota = Some(GB);
+    assert!(run(&pass(90, true), &items[..1], &queued, &tight).is_empty());
+}
+
+/// [D] pure (placement spec §7.2, decision 4): below the stop floor the unpinned items go first (lowest value
+/// first), then the queued jobs' pins (lowest value first), and the `never` items last of all.
+#[test]
+fn step_1_takes_queued_pins_last_before_never() {
+    let mut p = pol();
+    p.kinds.get_mut(&ItemKind::Recording).unwrap().style = Style::Never;
+    let items = [
+        e("q1", ItemKind::Cache, 250, OLD, 0.1),
+        e("q2", ItemKind::Cache, 250, OLD, 0.2),
+        e("c1", ItemKind::Cache, 250, OLD, 5.0),
+        e("c2", ItemKind::Cache, 250, OLD, 9.0),
+        e("n", ItemKind::Recording, 250, OLD, 0.01),
+    ];
+    let got = run(&pass(0, true), &items, &pins(&[], &["q2", "q1"], &[]), &p);
+    assert_eq!(ids(&got), ["c1", "c2", "q1", "q2", "n"]);
+    assert!(got.iter().all(|x| x.step == 1), "{got:?}");
+}
+
+/// [D] pure (spec §5.3 step 3): below `F_low` the plan cleans up to `F_high`; a class over its share goes first even
+/// when another kind holds a cheaper item; with every class in budget the lowest value goes; no removal takes drgnx
+/// under the reserve.
+#[test]
+fn below_f_low_cleans_to_f_high_over_shares_first_never_under_reserve() {
+    // the pool is over its share (30 of 22.5 GB); the cache item is cheaper but the cache is in budget
+    let items = [
+        e("p1", ItemKind::Output, 10_000, OLD, 100.0),
+        e("p2", ItemKind::Output, 10_000, OLD, 200.0),
+        e("p3", ItemKind::Output, 10_000, OLD, 300.0),
+        e("c1", ItemKind::Cache, 1000, OLD, 1.0),
+    ];
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(ids(&got), ["p1"], "6 + 10 GB is over F_high");
+    assert_eq!(
+        (got[0].step, &got[0].why),
+        (3, &Why::Budget(ItemKind::Output))
+    );
+    assert_eq!(got[0].rule, "disk.kinds.output.share");
+
+    // every class in budget: lowest value first, and the pool folder would leave 0 GB, under the 5 GB reserve
+    let items = [
+        e("p", ItemKind::Output, 10_000, OLD, 100.0),
+        e("c1", ItemKind::Cache, 4000, OLD, 4.0),
+    ];
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(ids(&got), ["c1"]);
+    assert_eq!((got[0].step, &got[0].why), (3, &Why::Step(3)));
+    assert_eq!(got[0].rule, "disk.clean-below");
+}
+
+/// [D] pure (spec §5.3 step 4): a kind over its hard `max` loses items in its own style's order until it is under;
+/// `lru` takes the oldest even when it is the most valuable.
+#[test]
+fn a_kind_over_its_max_goes_in_its_style() {
+    let mut p = pol();
+    let cache = p.kinds.get_mut(&ItemKind::Cache).unwrap();
+    cache.max = Some(3 * GB);
+    cache.style = Style::Lru;
+    let items = [
+        e("c1", ItemKind::Cache, 1500, NOW - 3 * DAY_S, 50.0),
+        e("c2", ItemKind::Cache, 1500, NOW - 2 * DAY_S, 40.0),
+        e("c3", ItemKind::Cache, 1500, NOW - DAY_S, 1.0),
+    ];
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &p);
+    assert_eq!(ids(&got), ["c1"], "4.5 GB less the oldest is the cap");
+    assert_eq!(
+        (got[0].step, &got[0].why),
+        (4, &Why::Budget(ItemKind::Cache))
+    );
+    assert_eq!(got[0].rule, "disk.kinds.cache.max");
+}
+
+/// [D] pure (spec §5.3 step 5): with `total` over, the classes over their share lose items first, the one with the
+/// largest excess first, even when an in-budget kind holds the cheapest item; the plan stops at `total`.
+#[test]
+fn total_over_takes_kinds_over_their_share() {
+    let items = [
+        e("p1", ItemKind::Output, 10_000, OLD, 100.0),
+        e("p2", ItemKind::Output, 10_000, OLD, 200.0),
+        e("p3", ItemKind::Output, 10_000, OLD, 300.0),
+        e("a1", ItemKind::Artifact, 5000, OLD, 1.0),
+        e("c1", ItemKind::Cache, 5000, OLD, 500.0),
+        e("c2", ItemKind::Cache, 5000, OLD, 600.0),
+        e("c3", ItemKind::Cache, 5000, OLD, 700.0),
+        e("c4", ItemKind::Cache, 5000, OLD, 800.0),
+    ];
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(
+        ids(&got),
+        ["c1"],
+        "55 GB against 50: the cache is 12.5 over its share, the pool 7.5"
+    );
+    assert_eq!((got[0].step, &got[0].why), (5, &Why::Total));
+    assert_eq!(got[0].rule, "disk.total");
+}
+
+/// [D] pure (spec §5.3 step 6): an item unused past its `max-age`, or past its `keep` once its owner ended it, goes at
+/// any free space; a `never` kind, an active item, a pinned item and a younger one stay.
+#[test]
+fn max_age_and_keep_go_at_any_free_space() {
+    let mut p = pol();
+    p.kinds.get_mut(&ItemKind::Cache).unwrap().max_age_s = Some(14 * DAY_S);
+    let items = [
+        e("old", ItemKind::Cache, 100, NOW - 20 * DAY_S, 1000.0),
+        e("fresh", ItemKind::Cache, 100, NOW - 10 * DAY_S, 1.0),
+        e("pinned", ItemKind::Cache, 100, NOW - 20 * DAY_S, 1.0),
+        e("jf-done", ItemKind::JobFolder, 100, NOW - 2 * DAY_S, 1.0),
+        e("jf-recent", ItemKind::JobFolder, 100, NOW - 3600, 1.0),
+        e("jf-active", ItemKind::JobFolder, 100, NOW - 20 * DAY_S, 1.0),
+        e("rec", ItemKind::Recording, 100, NOW - 40 * DAY_S, 1.0),
+    ];
+    p.kinds.get_mut(&ItemKind::Recording).unwrap().style = Style::Never;
+    let got = run(
+        &pass(90, true),
+        &items,
+        &pins(&["jf-active"], &[], &["pinned"]),
+        &p,
+    );
+    let mut by_id: Vec<_> = got
+        .iter()
+        .map(|x| (x.id.as_str(), x.step, x.why.clone(), x.rule.as_str()))
+        .collect();
+    by_id.sort_by_key(|x| x.0);
+    assert_eq!(
+        by_id,
+        [
+            ("jf-done", 6, Why::Keep, "disk.kinds.job-folder.keep"),
+            ("old", 6, Why::Age, "disk.kinds.cache.max-age"),
+        ]
+    );
+}
+
+/// [D] pure (spec §5.2 `keep-newest`): the newest N of a name never go by budget or value (step 5 skips them), and
+/// the free-space step takes them last, so a disk that needs the space still gets it.
+#[test]
+fn keep_newest_holds_against_budgets_not_against_step_3() {
+    let img = |id: &str, age_d: u64, mb: u64, cost: f64| {
+        named(e(id, ItemKind::Image, mb, NOW - age_d * DAY_S, cost), "px")
+    };
+    // total over (60 GB of 50): only the oldest of three goes, the newest two are held
+    let items = [
+        img("i1", 3, 20_000, 100.0),
+        img("i2", 2, 20_000, 200.0),
+        img("i3", 1, 20_000, 300.0),
+    ];
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(ids(&got), ["i1"]);
+    // only the two held ones, still over total: step 5 cannot take them
+    let items = [img("i2", 2, 30_000, 200.0), img("i3", 1, 30_000, 300.0)];
+    assert!(run(&pass(90, true), &items, &PlanPins::default(), &pol()).is_empty());
+    // below F_low: the unheld one first
+    let items = [
+        img("i1", 3, 10_000, 100.0),
+        img("i2", 2, 10_000, 200.0),
+        img("i3", 1, 10_000, 300.0),
+    ];
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(ids(&got), ["i1"]);
+    // below F_low with only held ones: step 3 takes the cheaper one
+    let items = [img("i2", 2, 10_000, 200.0), img("i3", 1, 10_000, 300.0)];
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &pol());
+    assert_eq!(ids(&got), ["i2"]);
+    assert_eq!(got[0].step, 3);
+}
+
+/// [D] pure (spec §5.3): an item used within its `min-age` stays at every step but the first.
+#[test]
+fn min_age_protects_except_at_step_1() {
+    let items = [
+        e("z", ItemKind::Output, 40_000, OLD, 1.0),
+        e("y", ItemKind::Cache, 4000, NOW - 60, 1.0),
+        e("o", ItemKind::Cache, 1000, OLD, 1000.0),
+    ];
+    let got = run(&pass(6, true), &items, &pins(&["z"], &[], &[]), &pol());
+    assert_eq!(ids(&got), ["o"], "step 3 leaves the young one");
+    let got = run(&pass(1, true), &items, &pins(&["z"], &[], &[]), &pol());
+    assert_eq!(
+        got.first().map(|x| (x.id.as_str(), x.step)),
+        Some(("y", 1)),
+        "{got:?}"
+    );
+}
+
+/// [D] pure (spec §5.3): steps 4 to 6 wait for an idle machine; the free-space step does not.
+#[test]
+fn non_urgent_steps_wait_for_idle() {
+    let mut p = pol();
+    let cache = p.kinds.get_mut(&ItemKind::Cache).unwrap();
+    cache.max = Some(3 * GB);
+    cache.max_age_s = Some(DAY_S);
+    let items = [
+        e("c1", ItemKind::Cache, 1500, NOW - 3 * DAY_S, 50.0),
+        e("c2", ItemKind::Cache, 1500, NOW - 2 * DAY_S, 40.0),
+        e("c3", ItemKind::Cache, 1500, NOW - 2 * DAY_S, 1.0),
+    ];
+    assert!(run(&pass(90, false), &items, &PlanPins::default(), &p).is_empty());
+    assert!(!run(&pass(90, true), &items, &PlanPins::default(), &p).is_empty());
+    let hurt = [
+        e("z", ItemKind::Output, 40_000, OLD, 1.0),
+        e("c", ItemKind::Cache, 4000, OLD, 4.0),
+    ];
+    let got = run(&pass(6, false), &hurt, &pins(&["z"], &[], &[]), &pol());
+    assert_eq!(ids(&got), ["c"], "step 3 does not wait");
+}
+
+/// [D] pure (spec §5.3 "Counting"): bytes in trash not yet emptied count as free, so a pass neither stops early nor
+/// removes more than it needs while the trash empties.
+#[test]
+fn trashed_bytes_count_as_freed() {
+    let items = [
+        e("z", ItemKind::Output, 40_000, OLD, 1.0),
+        e("x", ItemKind::Cache, 5000, OLD, 5.0),
+        e("y", ItemKind::Cache, 5000, OLD, 10.0),
+    ];
+    let act = pins(&["z"], &[], &[]);
+    let with_trash = |gb: u64| Pass {
+        trash_pending: gb * GB,
+        ..pass(6, true)
+    };
+    assert_eq!(ids(&run(&with_trash(0), &items, &act, &pol())), ["x", "y"]);
+    assert_eq!(ids(&run(&with_trash(1), &items, &act, &pol())), ["x"]);
+    assert!(
+        run(&with_trash(6), &items, &act, &pol()).is_empty(),
+        "12 GB is over F_low: nothing starts"
+    );
+}
+
+/// [D] pure (Review Focus 3): a policy whose `total` is far under what is in use while a job runs: the active item is
+/// never in the plan, and the plan holds at most `max_removals` items.
+#[test]
+fn lowering_total_never_dooms_an_active_item() {
+    let mut p = pol();
+    p.total = 10 * GB;
+    p.reserve = GB;
+    p.max_removals = 1;
+    let items = [
+        e("act", ItemKind::Output, 30_000, OLD, 1.0),
+        e("i1", ItemKind::Cache, 2000, OLD, 1.0),
+        e("i2", ItemKind::Cache, 2000, OLD, 2.0),
+    ];
+    let got = run(&pass(90, true), &items, &pins(&["act"], &[], &[]), &p);
+    assert_eq!(ids(&got), ["i1"]);
+    p.max_removals = 2;
+    let many: Vec<Entry> = (0..5)
+        .map(|n| {
+            e(
+                &format!("c{n}"),
+                ItemKind::Cache,
+                2000,
+                OLD,
+                1.0 + f64::from(n),
+            )
+        })
+        .collect();
+    let all: Vec<Entry> = many.into_iter().chain([items[0].clone()]).collect();
+    let got = run(&pass(90, true), &all, &pins(&["act"], &[], &[]), &p);
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|x| x.id != "act"));
+}
+
+/// [D] pure (spec §5.2, §5.3 step 5): with `total` over, step 5 stops at the reserve: an item whose removal would leave
+/// drgnx under it stays, and the same item goes when the reserve is lower.
+#[test]
+fn step_5_never_goes_under_the_reserve() {
+    let mut p = pol();
+    p.total = 44 * GB;
+    p.reserve = 43 * GB;
+    let items = [
+        e("z", ItemKind::Output, 40_000, OLD, 1.0),
+        e("c1", ItemKind::Cache, 5000, OLD, 5.0),
+    ];
+    let act = pins(&["z"], &[], &[]);
+    assert!(
+        run(&pass(90, true), &items, &act, &p).is_empty(),
+        "45 - 5 = 40 GB is under the reserve"
+    );
+    p.reserve = 5 * GB;
+    assert_eq!(ids(&run(&pass(90, true), &items, &act, &p)), ["c1"]);
+}
+
+/// `x` owned by project OWNER.
+fn owned(mut x: Entry, owner: &str) -> Entry {
+    x.item.owner = owner.into();
+    x
+}
+
+/// [D] pure (spec §5.4.1, item 4): when a kind must give space (step 3), the projects over their child budget lose
+/// items first, in their style's order, even when another project's item is cheaper. Project `alpha` holds 10 GB of
+/// the pool against a child budget of 2.25 GB (10 % of 22.5); `beta` is inside its own.
+#[test]
+fn projects_over_their_child_budget_lose_items_first() {
+    use super::policy::ChildPolicy;
+    let mut p = pol();
+    p.projects.insert(
+        "alpha".into(),
+        ChildPolicy {
+            share: [(ItemKind::Output, 0.1)].into(),
+            kinds: Default::default(),
+        },
+    );
+    p.projects.insert(
+        "beta".into(),
+        ChildPolicy {
+            share: [(ItemKind::Output, 0.9)].into(),
+            kinds: Default::default(),
+        },
+    );
+    let items = [
+        owned(e("pa", ItemKind::Output, 10_000, OLD, 500.0), "alpha"),
+        owned(e("pb", ItemKind::Output, 10_000, OLD, 1.0), "beta"),
+    ];
+    // 6 GB free is under F_low: one 10 GB removal reaches F_high
+    let got = run(&pass(6, true), &items, &PlanPins::default(), &p);
+    assert_eq!(
+        ids(&got),
+        ["pa"],
+        "the cheaper item of the project inside its budget stays"
+    );
+    assert_eq!(got[0].step, 3);
+}
+
+/// [D] pure (spec §5.4.1, item 5): a project's `max` for a kind is a hard cap that binds always: at any free space its
+/// items of that kind go, in the kind's style's order, until it is under; another project's items stay.
+#[test]
+fn a_projects_max_binds_always() {
+    use super::policy::ChildPolicy;
+    let mut p = pol();
+    let mut capped = defaults_kind(ItemKind::Output);
+    capped.max = Some(2 * GB);
+    p.projects.insert(
+        "alpha".into(),
+        ChildPolicy {
+            share: Default::default(),
+            kinds: [(ItemKind::Output, capped)].into(),
+        },
+    );
+    let items = [
+        owned(e("a1", ItemKind::Output, 1500, OLD, 100.0), "alpha"),
+        owned(e("a2", ItemKind::Output, 1500, OLD, 200.0), "alpha"),
+        owned(e("b1", ItemKind::Output, 1500, OLD, 1.0), "beta"),
+    ];
+    let got = run(&pass(90, true), &items, &PlanPins::default(), &p);
+    assert_eq!(ids(&got), ["a1"], "3 GB of alpha's against its 2 GB cap");
+    assert_eq!(got[0].step, 4);
+    assert!(got[0].rule.contains("max"), "{}", got[0].rule);
+}
+
+fn v(name: &str, mtime: u64, held: bool) -> Version {
+    Version {
+        name: name.into(),
+        mtime,
+        held,
+    }
+}
+
+/// [D] pure (spec §12): the running version, every newer one and every held one stay; of the older ones the newest
+/// `keep_newest` stay and the rest go, the oldest first. A running name that is not installed removes nothing.
+#[test]
+fn versions_keep_the_running_every_newer_and_every_held() {
+    let list = [
+        v("a", 100, false),
+        v("b", 200, false),
+        v("c", 300, true),
+        v("d", 400, false),
+        v("e", 500, false),
+        v("f", 150, true),
+    ];
+    assert_eq!(versions_to_drop(&list, "d", 1), ["a"]);
+    assert_eq!(versions_to_drop(&list, "d", 0), ["a", "b"]);
+    assert!(versions_to_drop(&list, "d", 2).is_empty());
+    assert!(versions_to_drop(&list, "gone", 0).is_empty());
+}

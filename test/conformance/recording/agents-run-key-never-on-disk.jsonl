@@ -1,0 +1,20 @@
+{"scenario": "recording/agents-run-key-never-on-disk", "requires": ["v1", "test-hooks"], "doc": "Pattern B (gates on the hub's gateway status, its processes and the files). `agents run --keys-fd 0` reads a provider key from a pipe and sends it once with gateway/keys: the gateway holds it (status shows keys_held), and the key is in no file of the hub's data and state folders or of the recording, in no argument or environment of the hub; a terminal or a regular file on that descriptor is refused with exit 2 and the key in the file is never read."}
+{"do": "root"}
+{"do": "spawn", "capture": "mock", "argv": ["$MOCK", "llm", "--script", "$SCENARIOS/fixtures/llm-messages.json", "--log", "$ROOT/llm.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
+{"do": "start", "hub": "h", "env": {"DRGNX_RECORD": "$ROOT/rec", "DRGNX_RECORD_PROVENANCE": "mock"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "ai.providers", "source": "row", "value": {"a": {"kind": "anthropic", "url": "http://127.0.0.1:$port", "caps": ["chat"], "messages": true, "key_env": "KEY"}}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "printf 'a=canary-key-run-1\\n' | $HUB_BIN agents run --profile mock-claude --script $SCENARIOS/fixtures/turns/one-turn.toml --keys-fd 0"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"gateway": {"keys_held": ["a"]}}}}
+{"do": "file_grep", "paths": ["$DATA/**", "$STATE/**", "$ROOT/rec/**"], "absent": "canary-key-run"}
+{"do": "proc", "pid": "$PID(h)", "part": "argv", "lacks": "canary-key-run"}
+{"do": "proc", "pid": "$PID(h)", "part": "launch_env", "lacks": "canary-key-run"}
+{"do": "write_file", "path": "$ROOT/keys.txt", "mode": "600", "text": "a=canary-key-run-2\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "$HUB_BIN agents run --profile mock-claude --script $SCENARIOS/fixtures/turns/one-turn.toml --keys-fd 3 3< $ROOT/keys.txt"], "expect_code": 2, "expect_stderr": "regular file"}
+{"do": "file_grep", "paths": ["$ROOT/rec/**"], "absent": "canary-key-run-2"}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"gateway": {"keys_held": ["a"]}}}}

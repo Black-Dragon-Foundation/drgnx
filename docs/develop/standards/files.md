@@ -2,8 +2,10 @@
 
 **The rule.** A file is written through `eitri`: `eitri::replace_file(path, bytes)` for an absolute path,
 `eitri::write_regular(dir, rel, bytes, mode)` beneath a directory held open. Reads of a file a user or an agent can
-change go through `eitri::read_regular` (bounded, regular files only). `std::fs::write`, `read_to_string`,
-`File::create`, `rename` and `OpenOptions::open` are not used outside `eitri`.
+change go through `eitri::read_regular` (bounded, regular files only). `std::fs::write`, `read`, `read_to_string`, `read_dir`,
+`read_link`, `metadata`, `symlink_metadata`, `exists`, `canonicalize`, `copy`, `hard_link`, `set_permissions`,
+`create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `File::create`, `File::open`,
+`OpenOptions::open` and `std::os::unix::fs::symlink` are not used outside `eitri` (see `eitri::fs`, below).
 
 **Doing it right.**
 
@@ -42,15 +44,40 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   `io::Result` shape): the path is resolved first and must still be inside `root` (`/sys`, `/proc`, or a test's
   stand-in tree), else `Escapes`. A hub file never goes through it.
 
+**Trees.** A folder is sized and removed by one walk each, so no cleanup follows a link or leaves its root:
+
+- `eitri::tree_blocks(root, out_of_time)` sizes a tree as the disk holds it (`st_blocks` × 512, so a sparse file
+  counts what it uses). No link is followed: a link counts its own blocks. `out_of_time` is asked between entries (a
+  time budget); once it says so the walk stops and the answer is marked incomplete. A root that is gone is 0.
+- `eitri::remove_tree(root, rel)` removes `root/rel` whole: each folder on the way opened with `O_NOFOLLOW`, a link
+  inside unlinked as a link, a read-only folder made writable by its owner to be emptied.
+
+The scanner rule `no-tree-walk` refuses `.blocks()` in a file that brings in `MetadataExt` outside `eitri`: a size walk
+of its own.
+
 **`eitri::fs`** is the same calls in the `io::Result` form, for code that reports `std::io::Error`: `write`, `write_mode`
 (a private file; the new file has exactly the mode), `write_in_place` (a file a lock is held on), `write_via` (the caller
 names the temporary), `write_atomic`, `read`, `read_to_string`, `read_sys_to_string`, `rename`, `append` and
-`write_pipe`. Every one writes whole or not at all. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
+`write_pipe`. Every one writes whole or not at all. Beside them are the calls of `std::fs` that block, one for one, with
+`std`'s meaning (a stat and `canonicalize` follow a link; a remove never does): `create_dir`, `create_dir_all`,
+`remove_file`, `remove_dir`, `remove_dir_all`, `metadata`, `symlink_metadata`, `exists`, `read_dir` (the whole folder
+at once: `Entries`), `read_link`, `canonicalize`, `set_permissions`, `copy`, `hard_link`, `symlink` and `open`. Each
+takes the token and has an `_async` form; the `std::fs` function of the same name is banned outside `eitri` (and
+`hlaup`), so a call that waits on the disk always names the thread that may wait. The same questions asked of a path
+are banned as methods (`Path::exists`, `try_exists`, `is_dir`, `is_file`, `is_symlink`, `metadata`, `symlink_metadata`,
+`canonicalize`, `read_dir`, `read_link`; `PathBuf` reaches them by deref): `eitri::fs::present`, `is_dir`, `is_file`
+and `is_symlink` answer with a `bool` as the methods do (a path that cannot be told is no), and the other forms are the
+functions above with the path first. `ReadDir::next` needs no entry: only a banned call makes a `ReadDir`, and
+`eitri::fs::read_dir` gives the entries read whole. The wasm plugin guests (`crates/hub/plugins/fixtures`, a separate
+target, not a workspace crate) are outside this rule: a guest runs in a sandbox with no host disk, and eitri cannot
+build for it. A `File` that `open` returns is the
+caller's: its reads go on a thread that may wait. With the feature `test-support`, `eitri::fs::disk::slow(path)` holds
 a call on that path until the test releases it (a slow disk, deterministically; one path per process).
 
-**Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above. Owner: `eitri` (in `crates/hub/eitri`
+**Enforced by:** clippy's `disallowed-methods` on the `std::fs` calls above, and the scanner's `no-tree-walk`. Owner: `eitri` (in `crates/hub/eitri`
 until it moves into `crates/std`), with `hlaup` as co-owner: it creates the files a program writes and then runs, with a
-private descriptor table (a rename keeps the same file, so `replace_file` cannot give that) (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk
+private descriptor table (a rename keeps the same file, so `replace_file` cannot give that), and `saman` as co-owner: its own
+helpers call `std::fs` where the token is made (`co_owners` in `standards.toml`). Conformance: `crates/hub/eitri/tests/conformance.rs` (a planted link; a full disk
 from `RLIMIT_FSIZE`).
 
 **Why.** An in-place write that fails halfway leaves a truncated file, and a write through a planted link lets a

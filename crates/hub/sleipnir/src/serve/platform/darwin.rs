@@ -13,7 +13,6 @@ use crate::linux::reserve::{self, Reservations};
 use crate::linux::resize::{Resize, Sized};
 use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineState, Profile};
-use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
@@ -30,7 +29,7 @@ pub struct DarwinPlatform {
     /// The `sleipnir` that runs job-exec.
     exe: PathBuf,
     /// The machine as last read (`hello`, `probe`, each `ready`'s re-read of the tools).
-    raw: RefCell<probe::Raw>,
+    raw: std::sync::Mutex<probe::Raw>,
 }
 
 impl DarwinPlatform {
@@ -43,7 +42,7 @@ impl DarwinPlatform {
             profile: cfg.profile,
             allow: cfg.allow,
             exe: exe.to_path_buf(),
-            raw: RefCell::new(probe::read(&cfg.root)),
+            raw: std::sync::Mutex::new(probe::read(&cfg.root)),
         })
     }
 
@@ -52,8 +51,8 @@ impl DarwinPlatform {
     }
 
     /// The attempt folders of job ID.
-    fn dirs_of(&self, id: &str) -> Vec<PathBuf> {
-        let Ok(rd) = fs::read_dir(attempts::jobs(&self.root)) else {
+    fn dirs_of(&self, b: &saman::Blocking, id: &str) -> Vec<PathBuf> {
+        let Ok(rd) = eitri::fs::read_dir(b, attempts::jobs(&self.root)) else {
             return vec![];
         };
         rd.flatten()
@@ -89,10 +88,19 @@ fn available_mib(total: u64) -> u64 {
 }
 
 impl Platform for DarwinPlatform {
-    fn machine(&self, now: u64, _limits: &Limits) -> io::Result<MachineState> {
-        let raw = self.raw.borrow();
-        let total = raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
-        let boot_id = raw.boot_session.clone();
+    fn machine(
+        &self,
+        _b: &saman::Blocking,
+        now: u64,
+        _limits: &Limits,
+    ) -> io::Result<MachineState> {
+        let (total, boot_id) = {
+            let raw = saman::lock(&self.raw);
+            (
+                raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024),
+                raw.boot_session.clone(),
+            )
+        };
         let disk = rustix::fs::statvfs(&self.root).map_err(io::Error::from)?;
         let gb = |blocks: u64| blocks * disk.f_frsize / 1_000_000_000;
         let batt = crate::linux::run::limited(
@@ -135,56 +143,62 @@ impl Platform for DarwinPlatform {
         })
     }
 
-    fn fs_readings(&self, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+    fn fs_readings(
+        &self,
+        _b: &saman::Blocking,
+        roots: &[PathBuf],
+    ) -> Vec<forseti::disk::FsReading> {
         crate::sync::fs::machine_readings(roots)
     }
 
-    fn limits(&self, profile: Profile) -> Limits {
-        let raw = self.raw.borrow();
+    fn limits(&self, _b: &saman::Blocking, profile: Profile) -> Limits {
+        let raw = saman::lock(&self.raw);
         let mem = raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
         let cores = raw.ncpu.trim().parse::<u32>().unwrap_or(1);
         Limits::for_profile(profile, mem, cores)
     }
 
-    fn boot_id(&self) -> String {
-        self.raw.borrow().boot_session.clone()
+    fn boot_id(&self, _b: &saman::Blocking) -> String {
+        saman::lock(&self.raw).boot_session.clone()
     }
 
-    fn contract(&self) -> Result<Facts, Vec<Missing>> {
-        *self.raw.borrow_mut() = probe::read(&self.root);
+    fn contract(&self, _b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
+        // read outside the lock: the probe runs commands, and the other calls read the last one meanwhile
+        let fresh = probe::read(&self.root);
+        *saman::lock(&self.raw) = fresh;
         let others = self
             .reservations()
             .read_others(&self.scheduler())
             .into_iter()
             .map(|r| r.scheduler)
             .collect();
-        probe::contract(&self.raw.borrow(), others, self.allow)
+        probe::contract(&saman::lock(&self.raw), others, self.allow)
     }
 
     /// Always: an attempt runs in a session of its own, which outlives the link.
-    fn survives_link(&self) -> bool {
+    fn survives_link(&self, _b: &saman::Blocking) -> bool {
         true
     }
 
-    fn job_runner(&self) -> (Option<String>, Vec<String>) {
-        (None, probe::features(&self.raw.borrow()))
+    fn job_runner(&self, _b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
+        (None, None, probe::features(&saman::lock(&self.raw)))
     }
 
     /// Under the runner root (a Mac has no `$XDG_RUNTIME_DIR`).
-    fn reservations(&self) -> Reservations {
+    fn reservations(&self, _b: &saman::Blocking) -> Reservations {
         Reservations::at(&self.root.join("run"))
     }
 
-    fn start_time(&self, pid: u32) -> io::Result<u64> {
+    fn start_time(&self, _b: &saman::Blocking, pid: u32) -> io::Result<u64> {
         reserve::start_time(pid)
     }
 
-    fn current_mib(&self, _id: &str) -> Option<u64> {
+    fn current_mib(&self, _b: &saman::Blocking, _id: &str) -> Option<u64> {
         None
     }
 
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
-        let (dir, meta) = (req.dir, req.meta);
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
+        let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         if req.image.is_some() {
             return Err(villa::Error::unavailable(
@@ -217,21 +231,21 @@ impl Platform for DarwinPlatform {
             )
         };
         let parser =
-            Parser::from_name(req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
+            Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         let (home, tmp) = sandbox::home_tmp(dir);
         for d in [&home, &tmp] {
-            fs::create_dir_all(d)
+            eitri::fs::create_dir_all(b, d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
         let marker = format!("{}/{id}/{}", self.hub_id, meta.r.attempt);
         let records = tools::records_for(&self.root, &meta.spec.features)?;
         let tools_dir = self.root.join("tools");
         let bin = self.root.join("bin");
-        let shim = crate::darwin::brew::ensure_shim(&self.root, &self.exe)
+        let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
             .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
         let spec = sandbox::spec(&sandbox::Job {
             dir,
-            src: req.src,
+            src: &req.src,
             cwd: &meta.spec.cwd,
             writes_tree: meta.spec.writes_tree,
             marker: &marker,
@@ -264,7 +278,7 @@ impl Platform for DarwinPlatform {
         let valid = gleipnir::validate(spec, &ctx, gleipnir::spec::Target::Macos)
             .map_err(|r| villa::Error::unavailable(format!("the job's sandbox: {}", r.message)))?;
         let mac = {
-            let raw = self.raw.borrow();
+            let raw = saman::lock(&self.raw);
             sandbox::mac_context(&raw.developer_dir, &raw.darwin_user_dir)
                 .map_err(|e| villa::Error::unavailable(format!("the job's profile: {e}")))?
         };
@@ -306,6 +320,7 @@ impl Platform for DarwinPlatform {
                 proxy_port: Some(n.port),
                 ..HelperSpec::default()
             }),
+            cache_stats: None,
         }
         .write(dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;
@@ -328,7 +343,12 @@ impl Platform for DarwinPlatform {
     }
 
     /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.
-    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+    fn list_units(
+        &self,
+        _b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<String> {
         let Some(program) = argv.first() else {
             return Err(villa::Error::invalid("the units command is empty"));
         };
@@ -355,45 +375,57 @@ impl Platform for DarwinPlatform {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn active(&self, unit: &str) -> bool {
+    fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         attempt::active(Path::new(unit))
     }
 
-    fn kill(&self, id: &str) -> villa::Result<()> {
-        for d in self.dirs_of(id) {
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        for d in self.dirs_of(b, id) {
             attempt::kill(&d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
         Ok(())
     }
 
-    fn pause(&self, _id: &str) -> villa::Result<()> {
+    fn pause(&self, _b: &saman::Blocking, _id: &str) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac runner doesn't pause jobs"))
     }
 
-    fn unpause(&self, _id: &str) -> villa::Result<()> {
+    fn unpause(&self, _b: &saman::Blocking, _id: &str) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac runner doesn't pause jobs"))
     }
 
-    fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<Sized> {
+    fn grow_candidate(
+        &self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _cap_mib: u64,
+        _max_mib: u64,
+    ) -> Option<Sized> {
         None
     }
 
-    fn resize(&self, _r: &Resize) -> villa::Result<()> {
+    fn resize(&self, _b: &saman::Blocking, _r: &Resize) -> villa::Result<()> {
         Err(villa::Error::unavailable(
             "a Mac runner doesn't resize jobs",
         ))
     }
 
-    fn weight_unit(&self, _id: &str) -> Option<String> {
+    fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {
         None
     }
 
-    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac runner has no CPU weights"))
     }
 
-    fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
+    fn hand_key(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+        _name: &str,
+        _value: &[u8],
+    ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "a Mac runner never gets keys",
@@ -401,12 +433,16 @@ impl Platform for DarwinPlatform {
     }
 
     /// Processes left by this hub's attempts that no longer run (the start-up sweep: under setsid, nothing like
-    /// launchd's group cleanup), then attempt folders that ended and bundles no longer used (no units or containers on
-    /// a Mac).
-    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+    /// launchd's group cleanup); no units or containers on a Mac. Attempt folders and bundles are the disk engine's.
+    fn cleanup_pass(
+        &self,
+        _b2: &saman::Blocking,
+        root: &Path,
+        owner: &cleanup::Owner,
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         let (hub_id, root) = (self.hub_id.clone(), root.to_path_buf());
         let owner = cleanup::OwnerBuf::of(owner);
-        Box::new(move || {
+        Box::new(move |b| {
             // SAFETY: getpid has no failure
             let me = unsafe { libc::getpid() };
             let runs = |job: &str, n: u32| attempt::active(&attempts::dir(&root, job, n));
@@ -415,10 +451,9 @@ impl Platform for DarwinPlatform {
                 containers: serde_json::Value::Array(vec![]),
                 units: vec![],
                 folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
-                bundles: cleanup::bundles(&root),
                 slices: None,
             };
-            cleanup::apply(&root, &cleanup::plan(&owner.owner(), &seen));
+            cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));
         })
     }
 

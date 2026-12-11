@@ -41,7 +41,7 @@ libc.workspace = true
 png = "0.18"
 icy_sixel = "0.7"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
-base64 = "0.23"
+base64 = { workspace = true }
 
 [dev-dependencies]
 skuld = { path = "../skuld", version = "0.1.0" }  # bounded waits in the tests

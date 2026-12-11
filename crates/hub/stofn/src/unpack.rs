@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -91,8 +90,13 @@ pub fn io_err(what: &Path, e: io::Error) -> InstallError {
 /// ZIP into DEST.  Only regular files and folders are made; an entry that is absolute, climbs out, links, or repeats a
 /// name fails the whole unpack.  Files are created new (never over anything), and sizes are counted as they are
 /// written, not as the archive declares them.
-pub fn unpack(zip: &Path, dest: &Path, limits: Limits) -> Result<(), InstallError> {
-    let file = File::open(zip).map_err(|e| io_err(zip, e))?;
+pub fn unpack(
+    b: &saman::Blocking,
+    zip: &Path,
+    dest: &Path,
+    limits: Limits,
+) -> Result<(), InstallError> {
+    let file = eitri::fs::open(b, zip).map_err(|e| io_err(zip, e))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| InstallError::Archive(e.to_string()))?;
     if archive.len() > limits.entries {
@@ -133,17 +137,17 @@ pub fn unpack(zip: &Path, dest: &Path, limits: Limits) -> Result<(), InstallErro
         }
         let target = dest.join(&name);
         if entry.is_dir() {
-            fs::create_dir_all(&target).map_err(|e| io_err(&target, e))?;
+            eitri::fs::create_dir_all(b, &target).map_err(|e| io_err(&target, e))?;
             continue;
         }
         if !seen.insert(name.clone()) {
             return Err(InstallError::Unsafe(format!("entry {raw:?} appears twice")));
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+            eitri::fs::create_dir_all(b, parent).map_err(|e| io_err(parent, e))?;
         }
         let perm = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        let mut out = eitri::create_exclusive(&target, perm)
+        let mut out = eitri::create_exclusive(b, &target, perm)
             .map_err(std::io::Error::from)
             .map_err(|e| io_err(&target, e))?;
         let allowed = limits.entry.min(limits.unpacked - total);
@@ -162,12 +166,14 @@ pub fn unpack(zip: &Path, dest: &Path, limits: Limits) -> Result<(), InstallErro
 /// The tar.gz TGZ into DEST, by the zip unpacker's rules: only regular files and folders, no entry absolute or
 /// climbing, no name twice, files created new, sizes counted as written.
 pub fn unpack_tgz(
+    b: &saman::Blocking,
     tgz: &Path,
     dest: &Path,
     limits: Limits,
     root: Option<&Path>,
 ) -> Result<(), InstallError> {
-    let file = File::open(tgz).map_err(|e| InstallError::Io(format!("{}: {e}", tgz.display())))?;
+    let file =
+        eitri::fs::open(b, tgz).map_err(|e| InstallError::Io(format!("{}: {e}", tgz.display())))?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
     let entries = archive
         .entries()
@@ -206,7 +212,7 @@ pub fn unpack_tgz(
         let target = dest.join(&name);
         let kind = entry.header().entry_type();
         if kind.is_dir() {
-            fs::create_dir_all(&target)
+            eitri::fs::create_dir_all(b, &target)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", target.display())))?;
             continue;
         }
@@ -260,10 +266,10 @@ pub fn unpack_tgz(
                 return Err(InstallError::Unsafe(format!("entry {raw:?} appears twice")));
             }
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
+                eitri::fs::create_dir_all(b, parent)
                     .map_err(|e| InstallError::Io(format!("{}: {e}", parent.display())))?;
             }
-            std::os::unix::fs::symlink(&to, &target)
+            eitri::fs::symlink(b, &to, &target)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", target.display())))?;
             links.insert(name);
             continue;
@@ -282,12 +288,12 @@ pub fn unpack_tgz(
             return Err(InstallError::Unsafe(format!("entry {raw:?} appears twice")));
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
+            eitri::fs::create_dir_all(b, parent)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", parent.display())))?;
         }
         let mode = entry.header().mode().unwrap_or(0o644);
         let mut out =
-            eitri::create_exclusive(&target, if mode & 0o111 != 0 { 0o755 } else { 0o644 })
+            eitri::create_exclusive(b, &target, if mode & 0o111 != 0 { 0o755 } else { 0o644 })
                 .map_err(std::io::Error::from)
                 .map_err(|e| InstallError::Io(format!("{}: {e}", target.display())))?;
         let allowed = limits.entry.min(limits.unpacked - total);

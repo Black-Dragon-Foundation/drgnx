@@ -95,6 +95,36 @@ pub async fn adopt(
             ));
             continue;
         }
+        // a memory file or a research file: one record per file (and the research's sources and findings), then a mirror
+        if let Some(row_kind) = super::memories::mirror_kind_of(root, path) {
+            let text = match eitri::fs::read_to_string_async(path).await {
+                Ok(t) => t,
+                Err(e) => {
+                    report.problems.push(whole(path, e.to_string()));
+                    continue;
+                }
+            };
+            let found = super::memories::problems(row_kind, path, &text);
+            if !found.is_empty() {
+                report.problems.extend(found);
+                continue;
+            }
+            if dry_run {
+                report.adopted.push(Adopted {
+                    path: path.clone(),
+                    entity: None,
+                    pieces: 0,
+                });
+                continue;
+            }
+            let made = super::memories::adopt_file(lane, db, root, path, row_kind, &text).await?;
+            report.adopted.push(Adopted {
+                path: path.clone(),
+                entity: Some(made.entity),
+                pieces: made.pieces,
+            });
+            continue;
+        }
         let Some(kind) = structure::kind_by_path(path) else {
             report.problems.push(whole(
                 path,
@@ -102,7 +132,7 @@ pub async fn adopt(
             ));
             continue;
         };
-        let text = match eitri::fs::read_to_string(path) {
+        let text = match eitri::fs::read_to_string_async(path).await {
             Ok(t) => t,
             Err(e) => {
                 report.problems.push(whole(path, e.to_string()));
@@ -197,31 +227,45 @@ pub async fn readopt(
     lane: &super::mirror::MirrorLane,
     db: &CoordDb,
     root: &Path,
-    deny: &norn::deny::DenyList,
+    deny: &std::sync::Arc<norn::deny::DenyList>,
 ) -> villa::Result<AdoptReport> {
     use norn::deny::{RootVerdict, Verdict};
-    if let RootVerdict::Denied { .. } = deny.check_root(root) {
-        return Err(villa::Error::new(
-            villa::Kind::Refused,
-            super::PERSONAL_NOTES_REFUSAL,
-        ));
-    }
-    let ign = super::Ignore::load(root)?;
-    let git = super::GitIgnore::load(root)?;
-    let (found, _skipped) = super::discover(root, None, &ign, &git);
-    let mut paths: Vec<(bool, PathBuf)> = found
-        .into_iter()
-        .filter(|f| {
-            matches!(
-                f.kind,
-                RecordKind::Plans | RecordKind::Specs | RecordKind::Decisions | RecordKind::Ledgers
-            )
-        })
-        .filter(|f| matches!(deny.check(&f.path), Verdict::Allowed | Verdict::OptedIn))
-        .map(|f| (f.kind == RecordKind::Ledgers, f.path))
-        .collect();
-    paths.sort();
-    let paths: Vec<PathBuf> = paths.into_iter().map(|(_, p)| p).collect();
+    let (at, deny) = (root.to_path_buf(), deny.clone());
+    let paths = crate::clock::blocking(move |b| -> villa::Result<Vec<PathBuf>> {
+        if let RootVerdict::Denied { .. } = deny.check_root(b, &at) {
+            return Err(villa::Error::new(
+                villa::Kind::Refused,
+                super::PERSONAL_NOTES_REFUSAL,
+            ));
+        }
+        let ign = super::Ignore::load(b, &at)?;
+        let git = super::GitIgnore::load(b, &at)?;
+        let (found, _skipped) = super::discover(b, &at, None, &ign, &git);
+        let mut paths: Vec<(bool, PathBuf)> = found
+            .into_iter()
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    RecordKind::Plans
+                        | RecordKind::Specs
+                        | RecordKind::Decisions
+                        | RecordKind::Ledgers
+                )
+            })
+            .filter(|f| matches!(deny.check(b, &f.path), Verdict::Allowed | Verdict::OptedIn))
+            .map(|f| (f.kind == RecordKind::Ledgers, f.path))
+            .collect();
+        paths.sort();
+        let mut paths: Vec<PathBuf> = paths.into_iter().map(|(_, p)| p).collect();
+        // the memories and the research come back from their files too
+        paths.extend(
+            super::memories::discover(b, &at)
+                .into_iter()
+                .filter(|p| matches!(deny.check(b, p), Verdict::Allowed | Verdict::OptedIn)),
+        );
+        Ok(paths)
+    })
+    .await??;
     adopt(lane, db, root, &paths, false, true).await
 }
 
@@ -235,6 +279,19 @@ pub async fn is_mirror(db: &CoordDb, path: &Path) -> villa::Result<bool> {
 pub async fn mirror_refusal(db: &CoordDb, path: &Path) -> villa::Result<Option<String>> {
     if !is_mirror(db, path).await? {
         return Ok(None);
+    }
+    if let Some(root) = super::mirror::root_of(db, path).await?
+        && let Some(kind) = super::memories::mirror_kind_of(&root, path)
+    {
+        let tool = if kind == super::memories::MEMORY {
+            "memory_write (or memory_forget)"
+        } else {
+            "research_write (or finding_add)"
+        };
+        return Ok(Some(format!(
+            "{} is a mirror of its record, written from it only: change it with {tool}, and the file follows",
+            path.display()
+        )));
     }
     Ok(Some(format!(
         "{} is a mirror of its records, written from them only: change a task with task_write (or plan_write), \

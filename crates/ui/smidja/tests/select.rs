@@ -3,8 +3,8 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn sel(wb: &Workbench, w: WinId) -> Option<String> {
-    wb.detail(w).map(|s| s.id.clone())
+fn sel(wb: &Draft, w: WinId) -> Option<String> {
+    wb.inspected(w).map(|s| s.id.clone())
 }
 
 #[test]
@@ -28,21 +28,21 @@ fn detail_follows_unless_pinned() {
     wb.select(w, "task", "A", Source::Left, U).unwrap();
     assert_eq!(sel(&wb, w).as_deref(), Some("A"));
     let a = wb.selection(w).cloned();
-    wb.pin_detail(w, a, U).unwrap();
+    wb.pin_inspector(w, a, U).unwrap();
     wb.select(w, "task", "B", Source::Left, U).unwrap();
     assert_eq!(sel(&wb, w).as_deref(), Some("A"), "pinned");
-    wb.pin_detail(w, None, U).unwrap();
+    wb.pin_inspector(w, None, U).unwrap();
     assert_eq!(sel(&wb, w).as_deref(), Some("B"));
 }
 
 #[test]
 fn a_non_detail_right_tab_gets_a_changed_dot_and_stays() {
     let (mut wb, w) = wb_1920();
-    wb.show_context(w, Target::Agents, false, U).unwrap();
+    wb.show_context(w, tgt("agents", None), false, U).unwrap();
     wb.select(w, "file", "a", Source::Left, U).unwrap();
-    assert_eq!(win(&wb, w).right.tab, RightTab::Agents);
-    assert_eq!(win(&wb, w).right.changed, [RightTab::Detail]);
-    wb.show_context(w, Target::Detail, false, U).unwrap();
+    assert_eq!(win(&wb, w).right.tab, "agents");
+    assert_eq!(win(&wb, w).right.changed, ["detail"]);
+    wb.show_context(w, tgt("detail", None), false, U).unwrap();
     assert!(
         win(&wb, w).right.changed.is_empty(),
         "showing Detail clears its dot"
@@ -103,15 +103,18 @@ fn activating_a_text_tab_leaves_the_left() {
 fn show_context_shows_a_hidden_right_and_overlays_a_folded_one() {
     let (mut wb, w) = wb_1920();
     wb.side(w, Region::Right, Vis::Hide, U).unwrap();
-    wb.show_context(w, Target::Inbox(Some("i1".into())), true, U)
+    wb.show_context(w, tgt("inbox", Some("i1")), true, U)
         .unwrap();
     assert!(win(&wb, w).right.visible);
-    assert_eq!(win(&wb, w).right.tab, RightTab::Inbox);
-    assert_eq!(win(&wb, w).right.inbox_item.as_deref(), Some("i1"));
+    assert_eq!(win(&wb, w).right.tab, "inbox");
+    assert_eq!(
+        win(&wb, w).right.keys.get("inbox").map(String::as_str),
+        Some("i1")
+    );
     assert_eq!(focus(&wb, w), Focus::Right);
-    let (mut wb, w) = wb_at(1500, 900);
+    let (mut wb, w) = wb_at(1400, 900);
     assert_eq!(wb.fold(w).unwrap().right, SideFold::Folded);
-    wb.show_context(w, Target::AgentsSession("s1".into()), true, U)
+    wb.show_context(w, tgt("agents", Some("s1")), true, U)
         .unwrap();
     assert_eq!(wb.side_overlay(w), Some(Region::Right));
     assert_eq!(
@@ -120,14 +123,23 @@ fn show_context_shows_a_hidden_right_and_overlays_a_folded_one() {
         "nothing reflows"
     );
     assert!(matches!(focus(&wb, w), Focus::Overlay(..)));
-    assert_eq!(win(&wb, w).right.agents_conversation.as_deref(), Some("s1"));
+    assert_eq!(
+        win(&wb, w).right.keys.get("agents").map(String::as_str),
+        Some("s1")
+    );
+}
+
+#[test]
+fn a_panel_that_is_not_declared_is_refused() {
+    let (mut wb, w) = wb_1920();
+    assert!(wb.show_context(w, tgt("nothing", None), true, U).is_err());
 }
 
 #[test]
 fn show_context_from_program_is_refused() {
     let (mut wb, w) = wb_1920();
-    assert!(wb.show_context(w, Target::Agents, true, P).is_err());
-    assert_eq!(win(&wb, w).right.tab, RightTab::Detail);
+    assert!(wb.show_context(w, tgt("agents", None), true, P).is_err());
+    assert_eq!(win(&wb, w).right.tab, "detail");
 }
 
 #[test]
@@ -205,7 +217,7 @@ fn each_place_restores_its_own_selection_and_scroll() {
 #[test]
 fn rail_lit_place_equals_the_left_place() {
     let (mut wb, w) = wb_1920();
-    let lit = |wb: &Workbench| {
+    let lit = |wb: &Draft| {
         let r = wb
             .roles(w)
             .into_iter()

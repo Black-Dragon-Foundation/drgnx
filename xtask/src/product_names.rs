@@ -21,18 +21,18 @@ const CORE: &[&str] = &[
     "crates/hub/ratatoskr/src/runners/jobpack.rs",
 ];
 
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    if dir.is_file() {
+fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    if eitri::fs::is_file(b, dir) {
         out.push(dir.to_path_buf());
         return;
     }
-    let Ok(read) = std::fs::read_dir(dir) else {
+    let Ok(read) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in read.flatten() {
         let p = e.path();
-        if p.is_dir() {
-            rust_files(&p, out);
+        if eitri::fs::is_dir(b, &p) {
+            rust_files(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
@@ -53,26 +53,32 @@ fn product_lines(text: &str) -> Vec<(usize, &str)> {
 /// [D] pure (reads the tree)
 #[test]
 fn no_drgnx_name_in_product_code() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut files = vec![];
-    for d in CORE {
-        rust_files(&root.join(d), &mut files);
-    }
-    assert!(files.len() > 8, "the core's folders were not found");
-    let mut found = vec![];
-    for f in files {
-        let text = eitri::fs::read_to_string(&f).unwrap_or_default();
-        for (n, line) in product_lines(&text) {
-            if let Some(d) = DENIED.iter().find(|d| line.contains(**d)) {
-                found.push(format!("{}:{n}: {d}", f.display()));
-            }
+    saman::entry(|b2| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = vec![];
+        for d in CORE {
+            rust_files(b2, &root.join(d), &mut files);
         }
-    }
-    assert!(
-        found.is_empty(),
-        "drgnx's own names are in the generic core (they belong in .drgnx/jobs.toml):\n{}",
-        found.join("\n")
-    );
+        assert!(files.len() > 8, "the core's folders were not found");
+        let mut found = vec![];
+        saman::entry(|b| {
+            for f in files {
+                let text = eitri::fs::read_to_string(b, &f).unwrap_or_default();
+                for (n, line) in product_lines(&text) {
+                    if let Some(d) = DENIED.iter().find(|d| line.contains(**d)) {
+                        found.push(format!("{}:{n}: {d}", f.display()));
+                    }
+                }
+            }
+        })
+        .unwrap();
+        assert!(
+            found.is_empty(),
+            "drgnx's own names are in the generic core (they belong in .drgnx/jobs.toml):\n{}",
+            found.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 /// [D] pure: the scan sees a name in product code and leaves a test module and a comment alone

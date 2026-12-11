@@ -7,7 +7,7 @@ use crate::spec::{
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::{fmt, fs, io};
+use std::{fmt, io};
 
 /// What validation compares a spec's paths with. Every path is a true name (absolute, canonical, no link); a
 /// context that is not is refused as [`Rule::Malformed`], never read loosely.
@@ -82,14 +82,19 @@ impl Checked {
 /// Check `spec` for `target` against `ctx`. The rules apply in [`Rule`]'s order, each over the whole spec, and the
 /// first that applies wins. `read` and `hide` entries that do not exist pass every rule like the others (a closed
 /// path is refused even while it is absent) and are then dropped from the result: there is nothing to bind.
-pub fn validate(mut spec: Spec, ctx: &Context, target: Target) -> Result<ValidSpec, Refusal> {
+pub fn validate(
+    b: &saman::Blocking,
+    mut spec: Spec,
+    ctx: &Context,
+    target: Target,
+) -> Result<ValidSpec, Refusal> {
     let cmp = Cmp {
         fold: target == Target::Macos,
     };
-    let ctx = prepare(ctx, cmp, target)?;
+    let ctx = prepare(b, ctx, cmp, target)?;
     let paths = all_paths(&spec, target);
     forms(&paths)?;
-    let absent = true_names(&paths)?;
+    let absent = true_names(b, &paths)?;
     let sources = sources(&spec, cmp);
     exposes_user(&sources, &ctx)?;
     closed(&sources, &ctx)?;
@@ -101,7 +106,7 @@ pub fn validate(mut spec: Spec, ctx: &Context, target: Target) -> Result<ValidSp
     env_denied(&spec, ctx.env_deny)?;
     dests_differ(&spec, target)?;
     reserved_dests(&spec, cmp)?;
-    browser(&mut spec, target)?;
+    browser(b, &mut spec, target)?;
     drop_absent(&mut spec, &absent);
     Ok(ValidSpec::new(spec, target, Checked(())))
 }
@@ -182,7 +187,12 @@ struct Ctx<'a> {
     env_deny: &'a [String],
 }
 
-fn prepare(ctx: &Context, cmp: Cmp, target: Target) -> Result<Ctx<'_>, Refusal> {
+fn prepare<'a>(
+    b: &saman::Blocking,
+    ctx: &'a Context,
+    cmp: Cmp,
+    target: Target,
+) -> Result<Ctx<'a>, Refusal> {
     let lists: [(&str, &[PathBuf]); 6] = [
         ("home", std::slice::from_ref(&ctx.home)),
         ("closed", &ctx.closed),
@@ -213,7 +223,7 @@ fn prepare(ctx: &Context, cmp: Cmp, target: Target) -> Result<Ctx<'_>, Refusal> 
     }
     // True names on disk too (GL-T2-2): a home or closed dir given through a link would weaken every prefix rule.
     // One that does not exist needs a true-named deepest existing ancestor, as a spec's paths do.
-    true_names(&named).map_err(|r| Refusal {
+    true_names(b, &named).map_err(|r| Refusal {
         rule: Rule::Malformed,
         ..r
     })?;
@@ -318,12 +328,12 @@ fn forms(paths: &[Named<'_>]) -> Result<(), Refusal> {
 /// Rule 1, its true name: a host path that exists equals its `canonicalize`, so a link anywhere in it is refused.
 /// One that does not exist has a deepest existing ancestor, which must equal its own (a link above a missing tail
 /// would otherwise widen every prefix check). Returns the host paths that do not exist.
-fn true_names(paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
+fn true_names(b: &saman::Blocking, paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
     let mut absent = HashSet::new();
     for n in paths.iter().filter(|n| n.host) {
         let mut probe = n.path;
         loop {
-            match fs::symlink_metadata(probe) {
+            match eitri::fs::symlink_metadata(b, probe) {
                 Ok(_) => break,
                 Err(e) if is_absent(&e) => {
                     absent.insert(n.path.to_path_buf());
@@ -337,7 +347,7 @@ fn true_names(paths: &[Named<'_>]) -> Result<HashSet<PathBuf>, Refusal> {
                 }
             }
         }
-        match fs::canonicalize(probe) {
+        match eitri::fs::canonicalize(b, probe) {
             Ok(true_name) if true_name == probe => {}
             Ok(true_name) => {
                 let what = if probe == n.path {
@@ -787,7 +797,7 @@ pub const BROWSER_HOST_ARGS_MAX: usize = 4096;
 /// the provider or the CDP relay), the program lies under a read root the browser layer grants, its own dir is
 /// [`BROWSER_DIR_FULL`], and its host flags carry no secret. The spec's Landlock floor is raised to
 /// [`LANDLOCK_FLOOR_BROWSER`]: the browser layer is no boundary below it, and the agent's own layer is applied first.
-fn browser(spec: &mut Spec, target: Target) -> Result<(), Refusal> {
+fn browser(b2: &saman::Blocking, spec: &mut Spec, target: Target) -> Result<(), Refusal> {
     let Some(b) = &spec.browser else {
         return Ok(());
     };
@@ -848,7 +858,7 @@ fn browser(spec: &mut Spec, target: Target) -> Result<(), Refusal> {
             ),
         );
     }
-    if !fs::metadata(&b.program).is_ok_and(|m| m.is_file()) {
+    if !eitri::fs::metadata(b2, &b.program).is_ok_and(|m| m.is_file()) {
         return bad(
             Some(&b.program),
             format!("browser.program: {} is not a file", b.program.display()),
@@ -895,7 +905,6 @@ mod tests {
     use super::*;
     use crate::spec::{BASE_ENV_DENY, Bind, Layers, Mode, Net, RelayPort, Rlimits};
     use std::ffi::OsStr;
-    use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
@@ -912,9 +921,9 @@ mod tests {
     }
 
     impl Fx {
-        fn new() -> Fx {
+        fn new(b2: &saman::Blocking) -> Fx {
             let dir = tempfile::Builder::new().prefix("glp-").tempdir().unwrap();
-            let b = fs::canonicalize(dir.path()).unwrap();
+            let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
             for d in [
                 "home/u/proj/docs",
                 "home/u/.ssh",
@@ -930,7 +939,7 @@ mod tests {
                 "agent",
                 "other",
             ] {
-                fs::create_dir_all(b.join(d)).unwrap();
+                eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
             }
             for f in [
                 "home/u/proj/.env",
@@ -940,7 +949,7 @@ mod tests {
                 "x/sess/S3/proxy.sock",
                 "agent/agent.1",
             ] {
-                eitri::replace_file(&b.join(f), b"x").unwrap();
+                eitri::replace_file(b2, &b.join(f), b"x").unwrap();
             }
             Fx { _dir: dir, b }
         }
@@ -1021,8 +1030,8 @@ mod tests {
     const TARGETS: [Target; 3] = [Target::LinuxBwrap, Target::LinuxReduced, Target::Macos];
 
     /// Validate `spec` for `target`; it must be refused by `rule`. Names the row on failure.
-    fn refused(fx: &Fx, row: &str, target: Target, spec: Spec, rule: Rule) {
-        match validate(spec, &fx.ctx(), target) {
+    fn refused(b: &saman::Blocking, fx: &Fx, row: &str, target: Target, spec: Spec, rule: Rule) {
+        match validate(b, spec, &fx.ctx(), target) {
             Ok(_) => panic!("{row} ({target:?}): accepted, expected {rule:?}"),
             Err(r) => {
                 assert_eq!(r.rule, rule, "{row} ({target:?}): {}", r.message);
@@ -1032,9 +1041,9 @@ mod tests {
     }
 
     /// The base spec of every target passes, so each refusal below is its row's change (no vacuous oracle).
-    fn base_passes(fx: &Fx) {
+    fn base_passes(b: &saman::Blocking, fx: &Fx) {
         for t in TARGETS {
-            if let Err(r) = validate(fx.spec(t), &fx.ctx(), t) {
+            if let Err(r) = validate(b, fx.spec(t), &fx.ctx(), t) {
                 panic!("the base spec for {t:?} is refused: {r:?}");
             }
         }
@@ -1098,278 +1107,302 @@ mod tests {
 
     #[test]
     fn hostile_paths_table() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        fs::create_dir_all(fx.p("other/a b")).unwrap();
-        fs::create_dir_all(fx.p("other/q\"x\\y")).unwrap();
-        std::os::unix::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
-        let s = |rel: &str| format!("{}/{rel}", fx.b.display());
-        let rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
-            ("a space", s("other/a b").into(), None),
-            ("a quote and a backslash", s("other/q\"x\\y").into(), None),
-            (
-                "a newline",
-                s("other/a\nb").into(),
-                Some(Rule::NotCanonical),
-            ),
-            ("a NUL", s("other/a\0b").into(), Some(Rule::NotCanonical)),
-            (
-                "// in front",
-                format!("/{}", s("other")).into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "// inside",
-                s("other//a b").into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "a . component",
-                s("other/./a b").into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "a .. component",
-                s("other/../other").into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "a trailing slash",
-                s("other/").into(),
-                Some(Rule::NotCanonical),
-            ),
-            ("relative", "other/a b".into(), Some(Rule::NotCanonical)),
-            ("empty", "".into(), Some(Rule::NotCanonical)),
-            (
-                "a link component",
-                s("lnk/a b").into(),
-                Some(Rule::NotCanonical),
-            ),
-            ("a link itself", s("lnk").into(), Some(Rule::NotCanonical)),
-            (
-                "a link under an absent tail",
-                s("lnk/nope/deeper").into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "non-UTF-8 bytes",
-                PathBuf::from(OsStr::from_bytes(b"/t/\xff")),
-                Some(Rule::NotUtf8),
-            ),
-        ];
-        // `run` must be a session's dir, so its rows live in a sessions dir (x/sess), through the link `lnks`.
-        fs::create_dir_all(fx.p("x/sess/a b")).unwrap();
-        fs::create_dir_all(fx.p("x/sess/q\"x\\y")).unwrap();
-        std::os::unix::fs::symlink(fx.p("x/sess"), fx.p("lnks")).unwrap();
-        let run_rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
-            ("a space", s("x/sess/a b").into(), None),
-            ("a quote and a backslash", s("x/sess/q\"x\\y").into(), None),
-            (
-                "// inside",
-                s("x/sess//a b").into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "a .. component",
-                s("x/sess/../sess/a b").into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "a link component",
-                s("lnks/a b").into(),
-                Some(Rule::NotCanonical),
-            ),
-            (
-                "non-UTF-8 bytes",
-                PathBuf::from(OsStr::from_bytes(b"/t/\xff")),
-                Some(Rule::NotUtf8),
-            ),
-        ];
-        for t in TARGETS {
-            let cases = SOURCE_KEYS
-                .iter()
-                .filter(|k| !matches!(k, Place::Run))
-                .flat_map(|k| rows.iter().map(move |r| (*k, r)))
-                .chain(run_rows.iter().map(|r| (Place::Run, r)));
-            for (key, (row, p, want)) in cases {
-                let spec = put(fx.spec(t), key, p, t);
-                let got = validate(spec, &fx.ctx(), t).map(|_| ()).map_err(|r| r.rule);
-                assert_eq!(got, want.map_or(Ok(()), Err), "{row} as {key:?} ({t:?})");
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            eitri::fs::create_dir_all(b, fx.p("other/a b")).unwrap();
+            eitri::fs::create_dir_all(b, fx.p("other/q\"x\\y")).unwrap();
+            eitri::fs::symlink(b, fx.p("other"), fx.p("lnk")).unwrap();
+            let s = |rel: &str| format!("{}/{rel}", fx.b.display());
+            let rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
+                ("a space", s("other/a b").into(), None),
+                ("a quote and a backslash", s("other/q\"x\\y").into(), None),
+                (
+                    "a newline",
+                    s("other/a\nb").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                ("a NUL", s("other/a\0b").into(), Some(Rule::NotCanonical)),
+                (
+                    "// in front",
+                    format!("/{}", s("other")).into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "// inside",
+                    s("other//a b").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "a . component",
+                    s("other/./a b").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "a .. component",
+                    s("other/../other").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "a trailing slash",
+                    s("other/").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                ("relative", "other/a b".into(), Some(Rule::NotCanonical)),
+                ("empty", "".into(), Some(Rule::NotCanonical)),
+                (
+                    "a link component",
+                    s("lnk/a b").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                ("a link itself", s("lnk").into(), Some(Rule::NotCanonical)),
+                (
+                    "a link under an absent tail",
+                    s("lnk/nope/deeper").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "non-UTF-8 bytes",
+                    PathBuf::from(OsStr::from_bytes(b"/t/\xff")),
+                    Some(Rule::NotUtf8),
+                ),
+            ];
+            // `run` must be a session's dir, so its rows live in a sessions dir (x/sess), through the link `lnks`.
+            eitri::fs::create_dir_all(b, fx.p("x/sess/a b")).unwrap();
+            eitri::fs::create_dir_all(b, fx.p("x/sess/q\"x\\y")).unwrap();
+            eitri::fs::symlink(b, fx.p("x/sess"), fx.p("lnks")).unwrap();
+            let run_rows: Vec<(&str, PathBuf, Option<Rule>)> = vec![
+                ("a space", s("x/sess/a b").into(), None),
+                ("a quote and a backslash", s("x/sess/q\"x\\y").into(), None),
+                (
+                    "// inside",
+                    s("x/sess//a b").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "a .. component",
+                    s("x/sess/../sess/a b").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "a link component",
+                    s("lnks/a b").into(),
+                    Some(Rule::NotCanonical),
+                ),
+                (
+                    "non-UTF-8 bytes",
+                    PathBuf::from(OsStr::from_bytes(b"/t/\xff")),
+                    Some(Rule::NotUtf8),
+                ),
+            ];
+            for t in TARGETS {
+                let cases = SOURCE_KEYS
+                    .iter()
+                    .filter(|k| !matches!(k, Place::Run))
+                    .flat_map(|k| rows.iter().map(move |r| (*k, r)))
+                    .chain(run_rows.iter().map(|r| (Place::Run, r)));
+                for (key, (row, p, want)) in cases {
+                    let spec = put(fx.spec(t), key, p, t);
+                    let got = validate(b, spec, &fx.ctx(), t)
+                        .map(|_| ())
+                        .map_err(|r| r.rule);
+                    assert_eq!(got, want.map_or(Ok(()), Err), "{row} as {key:?} ({t:?})");
+                }
             }
-        }
-        // Paths that are not sources follow the form rules too: hide, sockets, chdir, dests, relay sockets.
-        let bad: PathBuf = s("other/../other").into();
-        let t = Target::LinuxBwrap;
-        let rows: Vec<(&str, Spec)> = vec![
-            ("hide", {
-                let mut x = fx.spec(t);
-                x.hide.push(bad.clone());
-                x
-            }),
-            ("sockets", {
-                let mut x = fx.spec(t);
-                x.sockets.push(bad.clone());
-                x
-            }),
-            (
-                "chdir",
-                Spec {
-                    chdir: "/w/".into(),
-                    ..fx.spec(t)
-                },
-            ),
-            ("bind dest", {
-                let mut x = fx.spec(t);
-                x.binds[0].dest = "/mnt//x".into();
-                x
-            }),
-            ("home dest", {
-                let mut x = fx.spec(t);
-                x.home.as_mut().unwrap().dest = "home/agent".into();
-                x
-            }),
-            ("run dest", {
-                let mut x = fx.spec(t);
-                x.run.as_mut().unwrap().dest = "/run/./drgnx".into();
-                x
-            }),
-            ("relay socket", {
-                let mut x = fx.spec(t);
-                let Net::Isolated { relay, .. } = &mut x.net else {
-                    unreachable!()
-                };
-                relay[0].socket = "/run/drgnx/\nproxy.sock".into();
-                x
-            }),
-        ];
-        for (row, spec) in rows {
-            refused(&fx, row, t, spec, Rule::NotCanonical);
-        }
+            // Paths that are not sources follow the form rules too: hide, sockets, chdir, dests, relay sockets.
+            let bad: PathBuf = s("other/../other").into();
+            let t = Target::LinuxBwrap;
+            let rows: Vec<(&str, Spec)> = vec![
+                ("hide", {
+                    let mut x = fx.spec(t);
+                    x.hide.push(bad.clone());
+                    x
+                }),
+                ("sockets", {
+                    let mut x = fx.spec(t);
+                    x.sockets.push(bad.clone());
+                    x
+                }),
+                (
+                    "chdir",
+                    Spec {
+                        chdir: "/w/".into(),
+                        ..fx.spec(t)
+                    },
+                ),
+                ("bind dest", {
+                    let mut x = fx.spec(t);
+                    x.binds[0].dest = "/mnt//x".into();
+                    x
+                }),
+                ("home dest", {
+                    let mut x = fx.spec(t);
+                    x.home.as_mut().unwrap().dest = "home/agent".into();
+                    x
+                }),
+                ("run dest", {
+                    let mut x = fx.spec(t);
+                    x.run.as_mut().unwrap().dest = "/run/./drgnx".into();
+                    x
+                }),
+                ("relay socket", {
+                    let mut x = fx.spec(t);
+                    let Net::Isolated { relay, .. } = &mut x.net else {
+                        unreachable!()
+                    };
+                    relay[0].socket = "/run/drgnx/\nproxy.sock".into();
+                    x
+                }),
+            ];
+            for (row, spec) in rows {
+                refused(b, &fx, row, t, spec, Rule::NotCanonical);
+            }
+        })
+        .unwrap();
     }
 
     /// A bind dest is a path inside: under bwrap it is not looked up on the host (a fresh root), so a dest whose
     /// host twin is a link (Silverblue's /home) passes. Without a mount namespace it must equal its source.
     #[test]
     fn bwrap_dests_are_not_host_paths() {
-        let fx = Fx::new();
-        std::os::unix::fs::symlink(fx.p("other"), fx.p("lnk")).unwrap();
-        let mut spec = fx.spec(Target::LinuxBwrap);
-        spec.home.as_mut().unwrap().dest = fx.p("lnk/agent");
-        spec.chdir = fx.p("lnk/agent");
-        validate(spec, &fx.ctx(), Target::LinuxBwrap).unwrap();
-        let mut spec = fx.spec(Target::LinuxReduced);
-        spec.chdir = fx.p("lnk");
-        refused(
-            &fx,
-            "chdir through a link",
-            Target::LinuxReduced,
-            spec,
-            Rule::NotCanonical,
-        );
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            eitri::fs::symlink(b, fx.p("other"), fx.p("lnk")).unwrap();
+            let mut spec = fx.spec(Target::LinuxBwrap);
+            spec.home.as_mut().unwrap().dest = fx.p("lnk/agent");
+            spec.chdir = fx.p("lnk/agent");
+            validate(b, spec, &fx.ctx(), Target::LinuxBwrap).unwrap();
+            let mut spec = fx.spec(Target::LinuxReduced);
+            spec.chdir = fx.p("lnk");
+            refused(
+                b,
+                &fx,
+                "chdir through a link",
+                Target::LinuxReduced,
+                spec,
+                Rule::NotCanonical,
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn home_through_a_link_is_refused() {
-        // SB-T3-2: /home → /var/home. The caller passes the true name; a spec through the link is refused.
-        let fx = Fx::new();
-        base_passes(&fx);
-        fs::create_dir_all(fx.p("var/hm/v/proj")).unwrap();
-        std::os::unix::fs::symlink(fx.p("var/hm"), fx.p("vhm")).unwrap();
-        let ctx = Context {
-            home: fx.p("var/hm/v"),
-            ..fx.ctx()
-        };
-        for t in TARGETS {
-            let mut spec = fx.spec(t);
-            spec.write = vec![fx.p("var/hm/v/proj")];
-            validate(spec.clone(), &ctx, t).expect("the true name passes");
-            spec.write = vec![fx.p("vhm/v/proj")];
-            let r = validate(spec, &ctx, t).unwrap_err();
-            assert_eq!(r.rule, Rule::NotCanonical, "{t:?}: {}", r.message);
-            assert_eq!(r.path, Some(fx.p("vhm/v/proj")));
-        }
+        saman::entry(|b| {
+            // SB-T3-2: /home → /var/home. The caller passes the true name; a spec through the link is refused.
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            eitri::fs::create_dir_all(b, fx.p("var/hm/v/proj")).unwrap();
+            eitri::fs::symlink(b, fx.p("var/hm"), fx.p("vhm")).unwrap();
+            let ctx = Context {
+                home: fx.p("var/hm/v"),
+                ..fx.ctx()
+            };
+            for t in TARGETS {
+                let mut spec = fx.spec(t);
+                spec.write = vec![fx.p("var/hm/v/proj")];
+                validate(b, spec.clone(), &ctx, t).expect("the true name passes");
+                spec.write = vec![fx.p("vhm/v/proj")];
+                let r = validate(b, spec, &ctx, t).unwrap_err();
+                assert_eq!(r.rule, Rule::NotCanonical, "{t:?}: {}", r.message);
+                assert_eq!(r.path, Some(fx.p("vhm/v/proj")));
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn never_home_runtime_or_their_parents() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let rows = [
-            ("the home", fx.p("home/u"), Rule::ExposesUser),
-            ("/", PathBuf::from("/"), Rule::ExposesUser),
-            ("the home's parent", fx.p("home"), Rule::ExposesUser),
-            (
-                "/run/user/1000",
-                PathBuf::from("/run/user/1000"),
-                Rule::Closed,
-            ),
-            ("/run", PathBuf::from("/run"), Rule::ExposesUser),
-            ("/proc/sys", PathBuf::from("/proc/sys"), Rule::Closed),
-            ("a closed entry", fx.p("rt"), Rule::ExposesUser),
-            ("inside a closed entry", fx.p("rt/drgnx"), Rule::Closed),
-        ];
-        for t in TARGETS {
-            for (row, p, rule) in &rows {
-                for key in SOURCE_KEYS {
-                    refused(
-                        &fx,
-                        &format!("{row} as {key:?}"),
-                        t,
-                        put(fx.spec(t), key, p, t),
-                        *rule,
-                    );
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let rows = [
+                ("the home", fx.p("home/u"), Rule::ExposesUser),
+                ("/", PathBuf::from("/"), Rule::ExposesUser),
+                ("the home's parent", fx.p("home"), Rule::ExposesUser),
+                (
+                    "/run/user/1000",
+                    PathBuf::from("/run/user/1000"),
+                    Rule::Closed,
+                ),
+                ("/run", PathBuf::from("/run"), Rule::ExposesUser),
+                ("/proc/sys", PathBuf::from("/proc/sys"), Rule::Closed),
+                ("a closed entry", fx.p("rt"), Rule::ExposesUser),
+                ("inside a closed entry", fx.p("rt/drgnx"), Rule::Closed),
+            ];
+            for t in TARGETS {
+                for (row, p, rule) in &rows {
+                    for key in SOURCE_KEYS {
+                        refused(
+                            b,
+                            &fx,
+                            &format!("{row} as {key:?}"),
+                            t,
+                            put(fx.spec(t), key, p, t),
+                            *rule,
+                        );
+                    }
                 }
             }
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn ssh_agent_socket_dir_refused() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in TARGETS {
-            for p in [fx.p("agent"), fx.p("agent/agent.1")] {
-                for key in SOURCE_KEYS {
-                    refused(
-                        &fx,
-                        &format!("{p:?} as {key:?}"),
-                        t,
-                        put(fx.spec(t), key, &p, t),
-                        Rule::ExposesUser,
-                    );
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in TARGETS {
+                for p in [fx.p("agent"), fx.p("agent/agent.1")] {
+                    for key in SOURCE_KEYS {
+                        refused(
+                            b,
+                            &fx,
+                            &format!("{p:?} as {key:?}"),
+                            t,
+                            put(fx.spec(t), key, &p, t),
+                            Rule::ExposesUser,
+                        );
+                    }
                 }
             }
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn secret_dirs_refused() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let t = Target::LinuxBwrap;
-        for (row, p) in [
-            ("~/.ssh", fx.p("home/u/.ssh")),
-            ("a key in it", fx.p("home/u/.ssh/id_ed25519")),
-            ("~/.config/gh", fx.p("home/u/.config/gh")),
-            ("~/.config, which holds gh", fx.p("home/u/.config")),
-        ] {
-            let mut spec = fx.spec(t);
-            spec.read.push(p);
-            refused(&fx, row, t, spec, Rule::SecretDir);
-        }
-        // macOS adds Library/…; the target decides, not the host.
-        let mut spec = fx.spec(Target::LinuxBwrap);
-        spec.read.push(fx.p("home/u/Library/Keychains"));
-        validate(spec, &fx.ctx(), Target::LinuxBwrap).expect("not a secret dir on Linux");
-        let mut spec = fx.spec(Target::Macos);
-        spec.read.push(fx.p("home/u/Library/Keychains"));
-        refused(
-            &fx,
-            "~/Library/Keychains",
-            Target::Macos,
-            spec,
-            Rule::SecretDir,
-        );
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let t = Target::LinuxBwrap;
+            for (row, p) in [
+                ("~/.ssh", fx.p("home/u/.ssh")),
+                ("a key in it", fx.p("home/u/.ssh/id_ed25519")),
+                ("~/.config/gh", fx.p("home/u/.config/gh")),
+                ("~/.config, which holds gh", fx.p("home/u/.config")),
+            ] {
+                let mut spec = fx.spec(t);
+                spec.read.push(p);
+                refused(b, &fx, row, t, spec, Rule::SecretDir);
+            }
+            // macOS adds Library/…; the target decides, not the host.
+            let mut spec = fx.spec(Target::LinuxBwrap);
+            spec.read.push(fx.p("home/u/Library/Keychains"));
+            validate(b, spec, &fx.ctx(), Target::LinuxBwrap).expect("not a secret dir on Linux");
+            let mut spec = fx.spec(Target::Macos);
+            spec.read.push(fx.p("home/u/Library/Keychains"));
+            refused(
+                b,
+                &fx,
+                "~/Library/Keychains",
+                Target::Macos,
+                spec,
+                Rule::SecretDir,
+            );
+        })
+        .unwrap();
     }
 
     /// APFS ignores case, so on macOS `~/.SSH` is `~/.ssh`: comparisons fold case for that target. On a volume that
@@ -1377,612 +1410,708 @@ mod tests {
     /// its own true name (rule 1); the fold is what catches the parts that do not exist yet.
     #[test]
     fn macos_compares_without_case() {
-        let fx = Fx::new();
-        // Neither `home/W` nor `home/w` exists in any case, so rule 1 passes on every volume and only the fold refuses
-        // (unfolded, the write would be `Missing` and the read would pass).
-        let ctx = Context {
-            home: fx.p("home/W"),
-            ..fx.ctx()
-        };
-        let mut spec = fx.spec(Target::Macos);
-        spec.write.push(fx.p("home/w"));
-        let r = validate(spec, &ctx, Target::Macos).unwrap_err();
-        assert_eq!(r.rule, Rule::ExposesUser, "{}", r.message);
-        let mut spec = fx.spec(Target::Macos);
-        spec.read.push(fx.p("home/w/.SSH"));
-        let r = validate(spec, &ctx, Target::Macos).unwrap_err();
-        assert_eq!(r.rule, Rule::SecretDir, "{}", r.message);
-        // An existing secret dir spelled in another case is refused either way: as a secret dir where the volume
-        // keeps `.SSH` apart (Linux), as no true name where it is `.ssh` itself (macOS).
-        let folds = fx.p("HOME/u").exists();
-        fs::create_dir_all(fx.p("home/u/.SSH")).unwrap();
-        let mut spec = fx.spec(Target::Macos);
-        spec.read.push(fx.p("home/u/.SSH"));
-        let rule = if folds {
-            Rule::NotCanonical
-        } else {
-            Rule::SecretDir
-        };
-        refused(&fx, "~/.SSH", Target::Macos, spec, rule);
-        if folds {
-            // So is a context home spelled in another case than the one on disk: `Malformed`, never read loosely.
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            // Neither `home/W` nor `home/w` exists in any case, so rule 1 passes on every volume and only the fold refuses
+            // (unfolded, the write would be `Missing` and the read would pass).
             let ctx = Context {
-                home: fx.p("home/U"),
+                home: fx.p("home/W"),
                 ..fx.ctx()
             };
-            let r = validate(fx.spec(Target::Macos), &ctx, Target::Macos).unwrap_err();
-            assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-        }
+            let mut spec = fx.spec(Target::Macos);
+            spec.write.push(fx.p("home/w"));
+            let r = validate(b, spec, &ctx, Target::Macos).unwrap_err();
+            assert_eq!(r.rule, Rule::ExposesUser, "{}", r.message);
+            let mut spec = fx.spec(Target::Macos);
+            spec.read.push(fx.p("home/w/.SSH"));
+            let r = validate(b, spec, &ctx, Target::Macos).unwrap_err();
+            assert_eq!(r.rule, Rule::SecretDir, "{}", r.message);
+            // An existing secret dir spelled in another case is refused either way: as a secret dir where the volume
+            // keeps `.SSH` apart (Linux), as no true name where it is `.ssh` itself (macOS).
+            let folds = eitri::fs::present(b, fx.p("HOME/u"));
+            eitri::fs::create_dir_all(b, fx.p("home/u/.SSH")).unwrap();
+            let mut spec = fx.spec(Target::Macos);
+            spec.read.push(fx.p("home/u/.SSH"));
+            let rule = if folds {
+                Rule::NotCanonical
+            } else {
+                Rule::SecretDir
+            };
+            refused(b, &fx, "~/.SSH", Target::Macos, spec, rule);
+            if folds {
+                // So is a context home spelled in another case than the one on disk: `Malformed`, never read loosely.
+                let ctx = Context {
+                    home: fx.p("home/U"),
+                    ..fx.ctx()
+                };
+                let r = validate(b, fx.spec(Target::Macos), &ctx, Target::Macos).unwrap_err();
+                assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn only_this_jobs_dir_opens_the_state_dir() {
-        // SB-T3-6: the state dir is closed; only what lies inside this job's dir may be bound.
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in TARGETS {
-            for (row, p, rule) in [
-                (
-                    "another job's home",
-                    fx.p("state/sandbox/J2/home-1"),
-                    Rule::Closed,
-                ),
-                ("another job's dir", fx.p("state/sandbox/J2"), Rule::Closed),
-                (
-                    "this job's dir itself",
-                    fx.p("state/sandbox/J1"),
-                    Rule::Closed,
-                ),
-                (
-                    "the registry beside the jobs",
-                    fx.p("state/sandbox/folders.eld"),
-                    Rule::Closed,
-                ),
-                ("the sandbox dir", fx.p("state/sandbox"), Rule::Closed),
-                ("the state dir", fx.p("state"), Rule::ExposesUser),
-            ] {
-                refused(&fx, row, t, put(fx.spec(t), Place::BindRw, &p, t), rule);
+        saman::entry(|b| {
+            // SB-T3-6: the state dir is closed; only what lies inside this job's dir may be bound.
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in TARGETS {
+                for (row, p, rule) in [
+                    (
+                        "another job's home",
+                        fx.p("state/sandbox/J2/home-1"),
+                        Rule::Closed,
+                    ),
+                    ("another job's dir", fx.p("state/sandbox/J2"), Rule::Closed),
+                    (
+                        "this job's dir itself",
+                        fx.p("state/sandbox/J1"),
+                        Rule::Closed,
+                    ),
+                    (
+                        "the registry beside the jobs",
+                        fx.p("state/sandbox/folders.eld"),
+                        Rule::Closed,
+                    ),
+                    ("the sandbox dir", fx.p("state/sandbox"), Rule::Closed),
+                    ("the state dir", fx.p("state"), Rule::ExposesUser),
+                ] {
+                    refused(b, &fx, row, t, put(fx.spec(t), Place::BindRw, &p, t), rule);
+                }
             }
-        }
-        // The context opens only its own closed dirs: a system dir stays closed whatever it says.
-        let mut ctx = fx.ctx();
-        ctx.open_inside_closed.push("/proc/sys".into());
-        let t = Target::LinuxBwrap;
-        validate(fx.spec(t), &ctx, t).expect("the base passes with this context");
-        let spec = put(fx.spec(t), Place::Read, Path::new("/proc/sys/kernel"), t);
-        assert_eq!(validate(spec, &ctx, t).unwrap_err().rule, Rule::Closed);
+            // The context opens only its own closed dirs: a system dir stays closed whatever it says.
+            let mut ctx = fx.ctx();
+            ctx.open_inside_closed.push("/proc/sys".into());
+            let t = Target::LinuxBwrap;
+            validate(b, fx.spec(t), &ctx, t).expect("the base passes with this context");
+            let spec = put(fx.spec(t), Place::Read, Path::new("/proc/sys/kernel"), t);
+            assert_eq!(validate(b, spec, &ctx, t).unwrap_err().rule, Rule::Closed);
+        })
+        .unwrap();
     }
 
     #[test]
     fn run_must_be_one_session_dir() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in TARGETS {
-            let with_run = |src: PathBuf| put(fx.spec(t), Place::Run, &src, t);
-            let rows: Vec<(&str, Spec)> = vec![
-                (
-                    "run: a sub-path of a session dir",
-                    with_run(fx.p("x/sess/S3/out")),
-                ),
-                ("run: the sessions dir itself", with_run(fx.p("x/sess"))),
-                ("run: not in a sessions dir", with_run(fx.p("other"))),
-                (
-                    "read: another session's dir",
-                    put(fx.spec(t), Place::Read, &fx.p("x/sess/S2"), t),
-                ),
-                ("read: a sub-path of this session's dir", {
-                    let s = with_run(fx.p("x/sess/S3"));
-                    put(s, Place::Read, &fx.p("x/sess/S3/out"), t)
-                }),
-                (
-                    "write: what holds a sessions dir",
-                    put(fx.spec(t), Place::Write, &fx.p("x"), t),
-                ),
-                ("a socket outside run", {
-                    let mut s = fx.spec(t);
-                    s.sockets.push(fx.p("x/sess/S3/proxy.sock"));
-                    s
-                }),
-                ("a socket without run", {
-                    let mut s = fx.spec(t);
-                    s.run = None;
-                    if let Net::Isolated { relay, .. } = &mut s.net {
-                        for r in relay.iter_mut().filter(|_| t != Target::LinuxBwrap) {
-                            r.socket = fx.p("other/proxy.sock");
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in TARGETS {
+                let with_run = |src: PathBuf| put(fx.spec(t), Place::Run, &src, t);
+                let rows: Vec<(&str, Spec)> = vec![
+                    (
+                        "run: a sub-path of a session dir",
+                        with_run(fx.p("x/sess/S3/out")),
+                    ),
+                    ("run: the sessions dir itself", with_run(fx.p("x/sess"))),
+                    ("run: not in a sessions dir", with_run(fx.p("other"))),
+                    (
+                        "read: another session's dir",
+                        put(fx.spec(t), Place::Read, &fx.p("x/sess/S2"), t),
+                    ),
+                    ("read: a sub-path of this session's dir", {
+                        let s = with_run(fx.p("x/sess/S3"));
+                        put(s, Place::Read, &fx.p("x/sess/S3/out"), t)
+                    }),
+                    (
+                        "write: what holds a sessions dir",
+                        put(fx.spec(t), Place::Write, &fx.p("x"), t),
+                    ),
+                    ("a socket outside run", {
+                        let mut s = fx.spec(t);
+                        s.sockets.push(fx.p("x/sess/S3/proxy.sock"));
+                        s
+                    }),
+                    ("a socket without run", {
+                        let mut s = fx.spec(t);
+                        s.run = None;
+                        if let Net::Isolated { relay, .. } = &mut s.net {
+                            for r in relay.iter_mut().filter(|_| t != Target::LinuxBwrap) {
+                                r.socket = fx.p("other/proxy.sock");
+                            }
                         }
-                    }
-                    s
-                }),
-            ];
-            for (row, spec) in rows {
-                refused(&fx, row, t, spec, Rule::SessionDir);
+                        s
+                    }),
+                ];
+                for (row, spec) in rows {
+                    refused(b, &fx, row, t, spec, Rule::SessionDir);
+                }
+                // A session dir in a sessions dir that lies in no closed dir passes too.
+                let mut s = with_run(fx.p("x/sess/S3"));
+                s.sockets = vec![fx.p("x/sess/S3/proxy.sock")];
+                validate(b, s, &fx.ctx(), t).expect("S3 is one session's dir");
             }
-            // A session dir in a sessions dir that lies in no closed dir passes too.
-            let mut s = with_run(fx.p("x/sess/S3"));
-            s.sockets = vec![fx.p("x/sess/S3/proxy.sock")];
-            validate(s, &fx.ctx(), t).expect("S3 is one session's dir");
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn program_dir_never_writable() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in TARGETS {
-            for p in [fx.p("home/u/go"), fx.p("home/u/go/bin")] {
-                for key in [Place::Write, Place::BindRw, Place::Home, Place::Tmp] {
-                    refused(
-                        &fx,
-                        &format!("{p:?} as {key:?}"),
-                        t,
-                        put(fx.spec(t), key, &p, t),
-                        Rule::ProgramDir,
-                    );
-                }
-                for key in [Place::Read, Place::BindRo] {
-                    let spec = put(fx.spec(t), key, &p, t);
-                    validate(spec, &fx.ctx(), t).unwrap_or_else(|r| panic!("{key:?} {p:?}: {r:?}"));
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in TARGETS {
+                for p in [fx.p("home/u/go"), fx.p("home/u/go/bin")] {
+                    for key in [Place::Write, Place::BindRw, Place::Home, Place::Tmp] {
+                        refused(
+                            b,
+                            &fx,
+                            &format!("{p:?} as {key:?}"),
+                            t,
+                            put(fx.spec(t), key, &p, t),
+                            Rule::ProgramDir,
+                        );
+                    }
+                    for key in [Place::Read, Place::BindRo] {
+                        let spec = put(fx.spec(t), key, &p, t);
+                        validate(b, spec, &fx.ctx(), t)
+                            .unwrap_or_else(|r| panic!("{key:?} {p:?}: {r:?}"));
+                    }
                 }
             }
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn missing_write_refused() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in TARGETS {
-            for key in [Place::Write, Place::BindRo, Place::BindRw, Place::Home] {
-                refused(
-                    &fx,
-                    &format!("{key:?}"),
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in TARGETS {
+                for key in [Place::Write, Place::BindRo, Place::BindRw, Place::Home] {
+                    refused(
+                        b,
+                        &fx,
+                        &format!("{key:?}"),
+                        t,
+                        put(fx.spec(t), key, &fx.p("other/nope"), t),
+                        Rule::Missing,
+                    );
+                }
+                let mut spec = put(fx.spec(t), Place::Run, &fx.p("x/sess/S9"), t);
+                spec.sockets.clear();
+                refused(b, &fx, "run", t, spec, Rule::Missing);
+                // tmp may be made later.
+                validate(
+                    b,
+                    put(fx.spec(t), Place::Tmp, &fx.p("other/nope"), t),
+                    &fx.ctx(),
                     t,
-                    put(fx.spec(t), key, &fx.p("other/nope"), t),
-                    Rule::Missing,
-                );
+                )
+                .unwrap();
             }
-            let mut spec = put(fx.spec(t), Place::Run, &fx.p("x/sess/S9"), t);
-            spec.sockets.clear();
-            refused(&fx, "run", t, spec, Rule::Missing);
-            // tmp may be made later.
-            validate(
-                put(fx.spec(t), Place::Tmp, &fx.p("other/nope"), t),
-                &fx.ctx(),
-                t,
-            )
-            .unwrap();
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn missing_read_dropped() {
-        let fx = Fx::new();
-        for t in TARGETS {
-            let mut spec = fx.spec(t);
-            spec.read.insert(0, fx.p("other/nope"));
-            spec.hide.insert(0, fx.p("other/gone/deeper"));
-            let v = validate(spec, &fx.ctx(), t).unwrap();
-            assert_eq!(v.spec().read, vec![fx.p("home/u/proj/docs")], "{t:?}");
-            assert_eq!(v.spec().hide, vec![fx.p("home/u/proj/.env")], "{t:?}");
-            assert_eq!(v.target(), t);
-            // Absent is no excuse: every rule still applies before the drop.
-            let mut spec = fx.spec(t);
-            spec.read.push(fx.p("rt/drgnx/nope"));
-            refused(&fx, "an absent read in a closed dir", t, spec, Rule::Closed);
-            let mut spec = fx.spec(t);
-            spec.read.push(fx.p("home/u/.aws"));
-            refused(&fx, "an absent secret dir", t, spec, Rule::SecretDir);
-        }
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            for t in TARGETS {
+                let mut spec = fx.spec(t);
+                spec.read.insert(0, fx.p("other/nope"));
+                spec.hide.insert(0, fx.p("other/gone/deeper"));
+                let v = validate(b, spec, &fx.ctx(), t).unwrap();
+                assert_eq!(v.spec().read, vec![fx.p("home/u/proj/docs")], "{t:?}");
+                assert_eq!(v.spec().hide, vec![fx.p("home/u/proj/.env")], "{t:?}");
+                assert_eq!(v.target(), t);
+                // Absent is no excuse: every rule still applies before the drop.
+                let mut spec = fx.spec(t);
+                spec.read.push(fx.p("rt/drgnx/nope"));
+                refused(
+                    b,
+                    &fx,
+                    "an absent read in a closed dir",
+                    t,
+                    spec,
+                    Rule::Closed,
+                );
+                let mut spec = fx.spec(t);
+                spec.read.push(fx.p("home/u/.aws"));
+                refused(b, &fx, "an absent secret dir", t, spec, Rule::SecretDir);
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn floors_refused() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let abi = |t, n| Spec {
-            layers: Layers {
-                landlock_min_abi: n,
-            },
-            ..fx.spec(t)
-        };
-        refused(
-            &fx,
-            "bwrap, ABI 0",
-            Target::LinuxBwrap,
-            abi(Target::LinuxBwrap, 0),
-            Rule::Malformed,
-        );
-        refused(
-            &fx,
-            "reduced, ABI 6",
-            Target::LinuxReduced,
-            abi(Target::LinuxReduced, 6),
-            Rule::Malformed,
-        );
-        refused(
-            &fx,
-            "reduced, ABI 8",
-            Target::LinuxReduced,
-            abi(Target::LinuxReduced, 8),
-            Rule::Malformed,
-        );
-        refused(
-            &fx,
-            "reduced without tmp",
-            Target::LinuxReduced,
-            Spec {
-                tmp: None,
-                ..fx.spec(Target::LinuxReduced)
-            },
-            Rule::Malformed,
-        );
-        for t in TARGETS {
-            refused(&fx, "ABI 10", t, abi(t, 10), Rule::Malformed);
-        }
-        refused(
-            &fx,
-            "macOS asks for Landlock",
-            Target::Macos,
-            abi(Target::Macos, 1),
-            Rule::Malformed,
-        );
-        for (t, n) in [
-            (Target::LinuxBwrap, 1),
-            (Target::LinuxBwrap, 9),
-            (Target::LinuxReduced, 9),
-        ] {
-            validate(abi(t, n), &fx.ctx(), t).unwrap_or_else(|r| panic!("{t:?} ABI {n}: {r:?}"));
-        }
-        validate(
-            Spec {
-                tmp: None,
-                ..fx.spec(Target::LinuxBwrap)
-            },
-            &fx.ctx(),
-            Target::LinuxBwrap,
-        )
-        .expect("the full tier has a private /tmp");
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let abi = |t, n| Spec {
+                layers: Layers {
+                    landlock_min_abi: n,
+                },
+                ..fx.spec(t)
+            };
+            refused(
+                b,
+                &fx,
+                "bwrap, ABI 0",
+                Target::LinuxBwrap,
+                abi(Target::LinuxBwrap, 0),
+                Rule::Malformed,
+            );
+            refused(
+                b,
+                &fx,
+                "reduced, ABI 6",
+                Target::LinuxReduced,
+                abi(Target::LinuxReduced, 6),
+                Rule::Malformed,
+            );
+            refused(
+                b,
+                &fx,
+                "reduced, ABI 8",
+                Target::LinuxReduced,
+                abi(Target::LinuxReduced, 8),
+                Rule::Malformed,
+            );
+            refused(
+                b,
+                &fx,
+                "reduced without tmp",
+                Target::LinuxReduced,
+                Spec {
+                    tmp: None,
+                    ..fx.spec(Target::LinuxReduced)
+                },
+                Rule::Malformed,
+            );
+            for t in TARGETS {
+                refused(b, &fx, "ABI 10", t, abi(t, 10), Rule::Malformed);
+            }
+            refused(
+                b,
+                &fx,
+                "macOS asks for Landlock",
+                Target::Macos,
+                abi(Target::Macos, 1),
+                Rule::Malformed,
+            );
+            for (t, n) in [
+                (Target::LinuxBwrap, 1),
+                (Target::LinuxBwrap, 9),
+                (Target::LinuxReduced, 9),
+            ] {
+                validate(b, abi(t, n), &fx.ctx(), t)
+                    .unwrap_or_else(|r| panic!("{t:?} ABI {n}: {r:?}"));
+            }
+            validate(
+                b,
+                Spec {
+                    tmp: None,
+                    ..fx.spec(Target::LinuxBwrap)
+                },
+                &fx.ctx(),
+                Target::LinuxBwrap,
+            )
+            .expect("the full tier has a private /tmp");
+        })
+        .unwrap();
     }
 
     /// `Net::None` is a whole network policy on every target, with nothing to carry (no ports to reach, no relay);
     /// `rlimits` are the Linux helper's, and are refused where nothing would enforce them.
     #[test]
     fn no_network_and_resource_caps() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let caps = Rlimits {
-            address_space: Some(64 << 20),
-            open_files: Some(32),
-            ..Rlimits::default()
-        };
-        for t in TARGETS {
-            let mut s = fx.spec(t);
-            s.net = Net::None;
-            s.extra_tcp_ports = vec![];
-            validate(s.clone(), &fx.ctx(), t)
-                .unwrap_or_else(|r| panic!("net none for {t:?}: {r:?}"));
-            s.extra_tcp_ports = vec![8080];
-            refused(&fx, "net none with ports", t, s, Rule::Malformed);
-            let mut s = fx.spec(t);
-            s.rlimits = Some(caps.clone());
-            if t == Target::Macos {
-                refused(&fx, "rlimits on macOS", t, s, Rule::Malformed);
-            } else {
-                validate(s, &fx.ctx(), t).unwrap_or_else(|r| panic!("rlimits for {t:?}: {r:?}"));
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let caps = Rlimits {
+                address_space: Some(64 << 20),
+                open_files: Some(32),
+                ..Rlimits::default()
+            };
+            for t in TARGETS {
                 let mut s = fx.spec(t);
-                s.rlimits = Some(Rlimits {
-                    cpu_seconds: Some(0),
-                    ..Rlimits::default()
-                });
-                refused(&fx, "a cap of 0", t, s, Rule::Malformed);
+                s.net = Net::None;
+                s.extra_tcp_ports = vec![];
+                validate(b, s.clone(), &fx.ctx(), t)
+                    .unwrap_or_else(|r| panic!("net none for {t:?}: {r:?}"));
+                s.extra_tcp_ports = vec![8080];
+                refused(b, &fx, "net none with ports", t, s, Rule::Malformed);
+                let mut s = fx.spec(t);
+                s.rlimits = Some(caps.clone());
+                if t == Target::Macos {
+                    refused(b, &fx, "rlimits on macOS", t, s, Rule::Malformed);
+                } else {
+                    validate(b, s, &fx.ctx(), t)
+                        .unwrap_or_else(|r| panic!("rlimits for {t:?}: {r:?}"));
+                    let mut s = fx.spec(t);
+                    s.rlimits = Some(Rlimits {
+                        cpu_seconds: Some(0),
+                        ..Rlimits::default()
+                    });
+                    refused(b, &fx, "a cap of 0", t, s, Rule::Malformed);
+                }
             }
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn malformed_net_and_ports() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in [Target::LinuxBwrap, Target::LinuxReduced] {
-            let mut s = fx.spec(t);
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in [Target::LinuxBwrap, Target::LinuxReduced] {
+                let mut s = fx.spec(t);
+                s.net = Net::Isolated {
+                    relay: vec![],
+                    mac_tcp_ports: vec![],
+                    loopback: false,
+                    mac_loopback_ports: vec![],
+                };
+                refused(b, &fx, "isolated without a relay", t, s, Rule::Malformed);
+                let mut s = fx.spec(t);
+                if let Net::Isolated { mac_tcp_ports, .. } = &mut s.net {
+                    mac_tcp_ports.push(3128);
+                }
+                refused(b, &fx, "mac_tcp_ports on Linux", t, s, Rule::Malformed);
+                let mut s = fx.spec(t);
+                if let Net::Isolated { relay, .. } = &mut s.net {
+                    relay[0].port = 0;
+                }
+                refused(b, &fx, "relay port 0", t, s, Rule::Malformed);
+                validate(
+                    b,
+                    Spec {
+                        net: Net::Shared,
+                        ..fx.spec(t)
+                    },
+                    &fx.ctx(),
+                    t,
+                )
+                .expect("shared needs no relay");
+            }
+            for t in TARGETS {
+                refused(
+                    b,
+                    &fx,
+                    "extra port 0",
+                    t,
+                    Spec {
+                        extra_tcp_ports: vec![0],
+                        rlimits: None,
+                        ..fx.spec(t)
+                    },
+                    Rule::Malformed,
+                );
+            }
+            // loopback: never in the reduced tier (no namespace), its ports only on macOS and only with the flag
+            let flag = |s: &mut Spec, on: bool, ports: Vec<u16>| {
+                if let Net::Isolated {
+                    loopback,
+                    mac_loopback_ports,
+                    ..
+                } = &mut s.net
+                {
+                    *loopback = on;
+                    *mac_loopback_ports = ports;
+                }
+            };
+            let mut s = fx.spec(Target::LinuxReduced);
+            flag(&mut s, true, vec![]);
+            refused(
+                b,
+                &fx,
+                "loopback in the reduced tier",
+                Target::LinuxReduced,
+                s,
+                Rule::Malformed,
+            );
+            let mut s = fx.spec(Target::LinuxBwrap);
+            flag(&mut s, true, vec![]);
+            validate(b, s, &fx.ctx(), Target::LinuxBwrap)
+                .expect("the full tier keeps loopback in its namespace");
+            // a sealed debug fork: its own loopback and no way out at all (no relay), the full tier only
+            let no_relay = |s: &mut Spec| {
+                if let Net::Isolated { relay, .. } = &mut s.net {
+                    relay.clear();
+                }
+            };
+            let mut s = fx.spec(Target::LinuxBwrap);
+            flag(&mut s, true, vec![]);
+            no_relay(&mut s);
+            validate(b, s, &fx.ctx(), Target::LinuxBwrap)
+                .expect("loopback in the namespace with no relay: a sealed fork");
+            let mut s = fx.spec(Target::LinuxBwrap);
+            no_relay(&mut s);
+            refused(
+                b,
+                &fx,
+                "no relay without the loopback flag",
+                Target::LinuxBwrap,
+                s,
+                Rule::Malformed,
+            );
+            let mut s = fx.spec(Target::LinuxReduced);
+            flag(&mut s, true, vec![]);
+            no_relay(&mut s);
+            refused(
+                b,
+                &fx,
+                "no relay with loopback in the reduced tier",
+                Target::LinuxReduced,
+                s,
+                Rule::Malformed,
+            );
+            let mut s = fx.spec(Target::LinuxBwrap);
+            flag(&mut s, true, vec![47001]);
+            refused(
+                b,
+                &fx,
+                "mac_loopback_ports on Linux",
+                Target::LinuxBwrap,
+                s,
+                Rule::Malformed,
+            );
+            let mut s = fx.spec(Target::Macos);
+            flag(&mut s, false, vec![47001]);
+            refused(
+                b,
+                &fx,
+                "loopback ports without the flag",
+                Target::Macos,
+                s,
+                Rule::Malformed,
+            );
+            let mut s = fx.spec(Target::Macos);
+            flag(&mut s, true, vec![0]);
+            refused(b, &fx, "loopback port 0", Target::Macos, s, Rule::Malformed);
+            let mut s = fx.spec(Target::Macos);
+            flag(&mut s, true, vec![47001]);
+            validate(b, s, &fx.ctx(), Target::Macos).expect("macOS loopback on its own ports");
+            let mut s = fx.spec(Target::Macos);
             s.net = Net::Isolated {
                 relay: vec![],
-                mac_tcp_ports: vec![],
+                mac_tcp_ports: vec![0],
                 loopback: false,
                 mac_loopback_ports: vec![],
             };
-            refused(&fx, "isolated without a relay", t, s, Rule::Malformed);
-            let mut s = fx.spec(t);
-            if let Net::Isolated { mac_tcp_ports, .. } = &mut s.net {
-                mac_tcp_ports.push(3128);
-            }
-            refused(&fx, "mac_tcp_ports on Linux", t, s, Rule::Malformed);
-            let mut s = fx.spec(t);
-            if let Net::Isolated { relay, .. } = &mut s.net {
-                relay[0].port = 0;
-            }
-            refused(&fx, "relay port 0", t, s, Rule::Malformed);
-            validate(
-                Spec {
-                    net: Net::Shared,
-                    ..fx.spec(t)
-                },
-                &fx.ctx(),
-                t,
-            )
-            .expect("shared needs no relay");
-        }
-        for t in TARGETS {
-            refused(
-                &fx,
-                "extra port 0",
-                t,
-                Spec {
-                    extra_tcp_ports: vec![0],
-                    rlimits: None,
-                    ..fx.spec(t)
-                },
-                Rule::Malformed,
-            );
-        }
-        // loopback: never in the reduced tier (no namespace), its ports only on macOS and only with the flag
-        let flag = |s: &mut Spec, on: bool, ports: Vec<u16>| {
-            if let Net::Isolated {
-                loopback,
-                mac_loopback_ports,
-                ..
-            } = &mut s.net
-            {
-                *loopback = on;
-                *mac_loopback_ports = ports;
-            }
-        };
-        let mut s = fx.spec(Target::LinuxReduced);
-        flag(&mut s, true, vec![]);
-        refused(
-            &fx,
-            "loopback in the reduced tier",
-            Target::LinuxReduced,
-            s,
-            Rule::Malformed,
-        );
-        let mut s = fx.spec(Target::LinuxBwrap);
-        flag(&mut s, true, vec![]);
-        validate(s, &fx.ctx(), Target::LinuxBwrap)
-            .expect("the full tier keeps loopback in its namespace");
-        // a sealed debug fork: its own loopback and no way out at all (no relay), the full tier only
-        let no_relay = |s: &mut Spec| {
-            if let Net::Isolated { relay, .. } = &mut s.net {
-                relay.clear();
-            }
-        };
-        let mut s = fx.spec(Target::LinuxBwrap);
-        flag(&mut s, true, vec![]);
-        no_relay(&mut s);
-        validate(s, &fx.ctx(), Target::LinuxBwrap)
-            .expect("loopback in the namespace with no relay: a sealed fork");
-        let mut s = fx.spec(Target::LinuxBwrap);
-        no_relay(&mut s);
-        refused(
-            &fx,
-            "no relay without the loopback flag",
-            Target::LinuxBwrap,
-            s,
-            Rule::Malformed,
-        );
-        let mut s = fx.spec(Target::LinuxReduced);
-        flag(&mut s, true, vec![]);
-        no_relay(&mut s);
-        refused(
-            &fx,
-            "no relay with loopback in the reduced tier",
-            Target::LinuxReduced,
-            s,
-            Rule::Malformed,
-        );
-        let mut s = fx.spec(Target::LinuxBwrap);
-        flag(&mut s, true, vec![47001]);
-        refused(
-            &fx,
-            "mac_loopback_ports on Linux",
-            Target::LinuxBwrap,
-            s,
-            Rule::Malformed,
-        );
-        let mut s = fx.spec(Target::Macos);
-        flag(&mut s, false, vec![47001]);
-        refused(
-            &fx,
-            "loopback ports without the flag",
-            Target::Macos,
-            s,
-            Rule::Malformed,
-        );
-        let mut s = fx.spec(Target::Macos);
-        flag(&mut s, true, vec![0]);
-        refused(&fx, "loopback port 0", Target::Macos, s, Rule::Malformed);
-        let mut s = fx.spec(Target::Macos);
-        flag(&mut s, true, vec![47001]);
-        validate(s, &fx.ctx(), Target::Macos).expect("macOS loopback on its own ports");
-        let mut s = fx.spec(Target::Macos);
-        s.net = Net::Isolated {
-            relay: vec![],
-            mac_tcp_ports: vec![0],
-            loopback: false,
-            mac_loopback_ports: vec![],
-        };
-        refused(&fx, "mac port 0", Target::Macos, s, Rule::Malformed);
+            refused(b, &fx, "mac port 0", Target::Macos, s, Rule::Malformed);
+        })
+        .unwrap();
     }
 
     /// Task 0's note: `run` is bound read-only, so a spec asking for it read-write is refused (never widened, never
     /// narrowed in silence). A home asked read-only stays read-only.
     #[test]
     fn run_mode_rw_refused() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in TARGETS {
-            let mut s = fx.spec(t);
-            s.run.as_mut().unwrap().mode = Mode::Rw;
-            refused(&fx, "run rw", t, s, Rule::Malformed);
-            let mut s = fx.spec(t);
-            s.home.as_mut().unwrap().mode = Mode::Ro;
-            let v = validate(s, &fx.ctx(), t).unwrap();
-            assert_eq!(v.spec().home.as_ref().unwrap().mode, Mode::Ro);
-        }
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in TARGETS {
+                let mut s = fx.spec(t);
+                s.run.as_mut().unwrap().mode = Mode::Rw;
+                refused(b, &fx, "run rw", t, s, Rule::Malformed);
+                let mut s = fx.spec(t);
+                s.home.as_mut().unwrap().mode = Mode::Ro;
+                let v = validate(b, s, &fx.ctx(), t).unwrap();
+                assert_eq!(v.spec().home.as_ref().unwrap().mode, Mode::Ro);
+            }
+        })
+        .unwrap();
     }
 
     /// Tracing opens: per step needs the full tier, whole tree any Linux tier, never macOS; its socket must be one of
     /// the spec's sockets.
     #[test]
     fn trace_needs_its_socket_and_a_linux_tier() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let sock = fx.p("rt/drgnx/s/S1/proxy.sock");
-        let per = Trace::PerStep {
-            socket: sock.clone(),
-        };
-        let tree = Trace::Tree {
-            socket: sock.clone(),
-        };
-        let with = |t: Target, trace: &Trace| Spec {
-            trace: trace.clone(),
-            ..fx.spec(t)
-        };
-        validate(
-            with(Target::LinuxBwrap, &per),
-            &fx.ctx(),
-            Target::LinuxBwrap,
-        )
-        .expect("per step in the full tier");
-        for t in [Target::LinuxBwrap, Target::LinuxReduced] {
-            validate(with(t, &tree), &fx.ctx(), t).expect("the whole tree on Linux");
-        }
-        refused(
-            &fx,
-            "per step reduced",
-            Target::LinuxReduced,
-            with(Target::LinuxReduced, &per),
-            Rule::Malformed,
-        );
-        for trace in [&per, &tree] {
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let sock = fx.p("rt/drgnx/s/S1/proxy.sock");
+            let per = Trace::PerStep {
+                socket: sock.clone(),
+            };
+            let tree = Trace::Tree {
+                socket: sock.clone(),
+            };
+            let with = |t: Target, trace: &Trace| Spec {
+                trace: trace.clone(),
+                ..fx.spec(t)
+            };
+            validate(
+                b,
+                with(Target::LinuxBwrap, &per),
+                &fx.ctx(),
+                Target::LinuxBwrap,
+            )
+            .expect("per step in the full tier");
+            for t in [Target::LinuxBwrap, Target::LinuxReduced] {
+                validate(b, with(t, &tree), &fx.ctx(), t).expect("the whole tree on Linux");
+            }
             refused(
+                b,
                 &fx,
-                "trace on macOS",
-                Target::Macos,
-                with(Target::Macos, trace),
+                "per step reduced",
+                Target::LinuxReduced,
+                with(Target::LinuxReduced, &per),
                 Rule::Malformed,
             );
-        }
-        let stray = Trace::Tree {
-            socket: fx.p("rt/drgnx/s/S1/trace.sock"),
-        };
-        refused(
-            &fx,
-            "a socket not listed",
-            Target::LinuxBwrap,
-            with(Target::LinuxBwrap, &stray),
-            Rule::Malformed,
-        );
+            for trace in [&per, &tree] {
+                refused(
+                    b,
+                    &fx,
+                    "trace on macOS",
+                    Target::Macos,
+                    with(Target::Macos, trace),
+                    Rule::Malformed,
+                );
+            }
+            let stray = Trace::Tree {
+                socket: fx.p("rt/drgnx/s/S1/trace.sock"),
+            };
+            refused(
+                b,
+                &fx,
+                "a socket not listed",
+                Target::LinuxBwrap,
+                with(Target::LinuxBwrap, &stray),
+                Rule::Malformed,
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn env_denied_names() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in TARGETS {
-            for name in BASE_ENV_DENY.iter().copied().chain(["DRGNX_AGENT"]) {
-                let mut s = fx.spec(t);
-                s.env.push((name.into(), "x".into()));
-                refused(&fx, name, t, s, Rule::EnvDenied);
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in TARGETS {
+                for name in BASE_ENV_DENY.iter().copied().chain(["DRGNX_AGENT"]) {
+                    let mut s = fx.spec(t);
+                    s.env.push((name.into(), "x".into()));
+                    refused(b, &fx, name, t, s, Rule::EnvDenied);
+                }
             }
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn env_name_shape() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let t = Target::LinuxBwrap;
-        for name in ["", "1A", "A-B", "A=B", "A B", "Ä", "A\0", "PATH\n"] {
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let t = Target::LinuxBwrap;
+            for name in ["", "1A", "A-B", "A=B", "A B", "Ä", "A\0", "PATH\n"] {
+                let mut s = fx.spec(t);
+                s.env.push((name.into(), "x".into()));
+                refused(b, &fx, &format!("{name:?}"), t, s, Rule::Malformed);
+            }
             let mut s = fx.spec(t);
-            s.env.push((name.into(), "x".into()));
-            refused(&fx, &format!("{name:?}"), t, s, Rule::Malformed);
-        }
-        let mut s = fx.spec(t);
-        s.env.push(("A".into(), "a\0b".into()));
-        refused(&fx, "a NUL in a value", t, s, Rule::Malformed);
-        let mut s = fx.spec(t);
-        s.env.extend([
-            ("_a1".into(), String::new()),
-            ("Z_9".into(), "\"x\"\n".into()),
-        ]);
-        validate(s, &fx.ctx(), t).expect("good names, any value without NUL");
+            s.env.push(("A".into(), "a\0b".into()));
+            refused(b, &fx, "a NUL in a value", t, s, Rule::Malformed);
+            let mut s = fx.spec(t);
+            s.env.extend([
+                ("_a1".into(), String::new()),
+                ("Z_9".into(), "\"x\"\n".into()),
+            ]);
+            validate(b, s, &fx.ctx(), t).expect("good names, any value without NUL");
+        })
+        .unwrap();
     }
 
     #[test]
     fn dest_must_equal_source_without_mounts() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        for t in [Target::LinuxReduced, Target::Macos] {
-            let mut s = fx.spec(t);
-            s.binds[0].dest = "/mnt/other".into();
-            refused(&fx, "bind", t, s, Rule::DestDiffers);
-            // A dest inside the fixture, not `/home/agent`: these targets look dests up on the host, and `/home` is a
-            // link on macOS (to /System/Volumes/Data/home) and on Silverblue, which rule 1 refuses first.
-            let mut s = fx.spec(t);
-            s.home.as_mut().unwrap().dest = fx.p("elsewhere/agent");
-            refused(&fx, "home", t, s, Rule::DestDiffers);
-            let mut s = fx.spec(t);
-            s.run.as_mut().unwrap().dest = "/run/drgnx".into();
-            refused(&fx, "run", t, s, Rule::DestDiffers);
-        }
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            for t in [Target::LinuxReduced, Target::Macos] {
+                let mut s = fx.spec(t);
+                s.binds[0].dest = "/mnt/other".into();
+                refused(b, &fx, "bind", t, s, Rule::DestDiffers);
+                // A dest inside the fixture, not `/home/agent`: these targets look dests up on the host, and `/home` is a
+                // link on macOS (to /System/Volumes/Data/home) and on Silverblue, which rule 1 refuses first.
+                let mut s = fx.spec(t);
+                s.home.as_mut().unwrap().dest = fx.p("elsewhere/agent");
+                refused(b, &fx, "home", t, s, Rule::DestDiffers);
+                let mut s = fx.spec(t);
+                s.run.as_mut().unwrap().dest = "/run/drgnx".into();
+                refused(b, &fx, "run", t, s, Rule::DestDiffers);
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn reserved_dests_refused() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let t = Target::LinuxBwrap;
-        for dest in [
-            "/run/gleipnir",
-            "/run/gleipnir/helper",
-            "/run/gleipnir/x/y",
-            "/run",
-            "/",
-            "/run/drgnx",
-            "/run/drgnx/x",
-        ] {
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let t = Target::LinuxBwrap;
+            for dest in [
+                "/run/gleipnir",
+                "/run/gleipnir/helper",
+                "/run/gleipnir/x/y",
+                "/run",
+                "/",
+                "/run/drgnx",
+                "/run/drgnx/x",
+            ] {
+                let mut s = fx.spec(t);
+                s.binds[0].dest = dest.into();
+                refused(
+                    b,
+                    &fx,
+                    &format!("bind dest {dest}"),
+                    t,
+                    s,
+                    Rule::ReservedDest,
+                );
+                let mut s = fx.spec(t);
+                s.home.as_mut().unwrap().dest = dest.into();
+                refused(
+                    b,
+                    &fx,
+                    &format!("home dest {dest}"),
+                    t,
+                    s,
+                    Rule::ReservedDest,
+                );
+            }
+            for dest in ["/run/gleipnir", "/run/gleipnir/helper", "/run"] {
+                let mut s = fx.spec(t);
+                s.run.as_mut().unwrap().dest = dest.into();
+                s.net = Net::Shared;
+                refused(
+                    b,
+                    &fx,
+                    &format!("run dest {dest}"),
+                    t,
+                    s,
+                    Rule::ReservedDest,
+                );
+            }
+            // A hide, a read and a write are mounted at their own path: the run dest is the base spec's source here.
+            for t in [Target::LinuxReduced, Target::Macos] {
+                let run = fx.p("rt/drgnx/s/S1");
+                let mut s = fx.spec(t);
+                s.hide.push(run.join("proxy.sock"));
+                refused(b, &fx, "hide under the run dest", t, s, Rule::ReservedDest);
+            }
             let mut s = fx.spec(t);
-            s.binds[0].dest = dest.into();
-            refused(&fx, &format!("bind dest {dest}"), t, s, Rule::ReservedDest);
-            let mut s = fx.spec(t);
-            s.home.as_mut().unwrap().dest = dest.into();
-            refused(&fx, &format!("home dest {dest}"), t, s, Rule::ReservedDest);
-        }
-        for dest in ["/run/gleipnir", "/run/gleipnir/helper", "/run"] {
-            let mut s = fx.spec(t);
-            s.run.as_mut().unwrap().dest = dest.into();
-            s.net = Net::Shared;
-            refused(&fx, &format!("run dest {dest}"), t, s, Rule::ReservedDest);
-        }
-        // A hide, a read and a write are mounted at their own path: the run dest is the base spec's source here.
-        for t in [Target::LinuxReduced, Target::Macos] {
-            let run = fx.p("rt/drgnx/s/S1");
-            let mut s = fx.spec(t);
-            s.hide.push(run.join("proxy.sock"));
-            refused(&fx, "hide under the run dest", t, s, Rule::ReservedDest);
-        }
-        let mut s = fx.spec(t);
-        s.binds[0].dest = "/run/gleipnirx".into();
-        validate(s, &fx.ctx(), t).expect("a sibling with a longer name is no child");
+            s.binds[0].dest = "/run/gleipnirx".into();
+            validate(b, s, &fx.ctx(), t).expect("a sibling with a longer name is no child");
+        })
+        .unwrap();
     }
 
     /// A spec for `target` with the browser: a second relay port for the web (3130), the local port 8080 (one of
     /// `extra_tcp_ports`), the program a file under `other` (an extra read). Its own dir is [`BROWSER_DIR_FULL`], a
     /// place inside; on a target without mounts it is a host path, so it is the true name of the host's `/tmp` (a link
     /// to `/private/tmp` on macOS, which rule 1 would refuse before rule 12 says what the row is about).
-    fn with_browser(fx: &Fx, target: Target) -> Spec {
-        eitri::replace_file(&fx.p("other/chrome"), b"x").unwrap();
+    fn with_browser(b: &saman::Blocking, fx: &Fx, target: Target) -> Spec {
+        eitri::replace_file(b, &fx.p("other/chrome"), b"x").unwrap();
         let mut s = fx.spec(target);
         if let Net::Isolated { relay, .. } = &mut s.net
             && let Some(first) = relay.first()
@@ -1991,7 +2120,9 @@ mod tests {
             relay.push(RelayPort { port: 3130, socket });
         }
         let own_dir = if no_mounts(target) {
-            fs::canonicalize("/tmp").unwrap().join("drgnx-browser")
+            eitri::fs::canonicalize(b, "/tmp")
+                .unwrap()
+                .join("drgnx-browser")
         } else {
             BROWSER_DIR_FULL.into()
         };
@@ -2010,204 +2141,213 @@ mod tests {
     /// Landlock floor raised to 9.
     #[test]
     fn browser_table() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let ok = validate(
-            with_browser(&fx, Target::LinuxBwrap),
-            &fx.ctx(),
-            Target::LinuxBwrap,
-        )
-        .expect("the browser base row passes");
-        assert_eq!(ok.spec().layers.landlock_min_abi, 9);
-        assert!(ok.spec().browser.is_some());
-        let base = || with_browser(&fx, Target::LinuxBwrap);
-        let change = |f: &dyn Fn(&mut crate::spec::SpecBrowser)| {
-            let mut s = base();
-            f(s.browser.as_mut().unwrap());
-            s
-        };
-        let big = "x".repeat(BROWSER_HOST_ARGS_MAX);
-        let rows: Vec<(&str, Target, Spec, &str)> = vec![
-            (
-                "reduced tier",
-                Target::LinuxReduced,
-                with_browser(&fx, Target::LinuxReduced),
-                "later phase",
-            ),
-            (
-                "macOS",
-                Target::Macos,
-                with_browser(&fx, Target::Macos),
-                "later phase",
-            ),
-            (
-                "shared network",
+        saman::entry(|b2| {
+            let fx = Fx::new(b2);
+            base_passes(b2, &fx);
+            let ok = validate(
+                b2,
+                with_browser(b2, &fx, Target::LinuxBwrap),
+                &fx.ctx(),
                 Target::LinuxBwrap,
-                Spec {
-                    net: Net::Shared,
-                    ..base()
-                },
-                "isolated",
-            ),
-            (
-                "web port not a relay port",
-                Target::LinuxBwrap,
-                change(&|b| b.web_port = 3131),
-                "not one of the relay ports",
-            ),
-            (
-                "a local port is a relay port",
-                Target::LinuxBwrap,
-                Spec {
-                    extra_tcp_ports: vec![8080, 3128],
-                    rlimits: None,
-                    ..change(&|b| b.local_ports.push(3128))
-                },
-                "is a relay port",
-            ),
-            (
-                "a local port not in extra_tcp_ports",
-                Target::LinuxBwrap,
-                change(&|b| b.local_ports.push(5173)),
-                "not one of extra_tcp_ports",
-            ),
-            (
-                "program under no read root",
-                Target::LinuxBwrap,
-                change(&|b| b.program = fx.p("agent/agent.1")),
-                "lies under none of",
-            ),
-            (
-                "program a root itself",
-                Target::LinuxBwrap,
-                change(&|b| b.program = "/usr".into()),
-                "lies under none of",
-            ),
-            (
-                "program missing",
-                Target::LinuxBwrap,
-                change(&|b| b.program = "/usr/bin/glp-no-such-browser".into()),
-                "is not a file",
-            ),
-            (
-                "program a directory",
-                Target::LinuxBwrap,
-                change(&|b| b.program = "/usr/bin".into()),
-                "is not a file",
-            ),
-            (
-                "own dir elsewhere",
-                Target::LinuxBwrap,
-                change(&|b| b.own_dir = "/tmp/other".into()),
-                "/tmp/drgnx-browser",
-            ),
-            (
-                "host args too long",
-                Target::LinuxBwrap,
-                change(&|b| b.host_args.push(big.clone())),
-                "at most 4096",
-            ),
-            (
-                "an env value in a host arg",
-                Target::LinuxBwrap,
-                change(&|b| b.host_args.push("--lang=C.UTF-8".into())),
-                "env value",
-            ),
-        ];
-        for (row, target, spec, want) in rows {
-            match validate(spec, &fx.ctx(), target) {
-                Ok(_) => panic!("{row}: accepted"),
-                Err(r) => {
-                    assert_eq!(r.rule, Rule::Browser, "{row}: {}", r.message);
-                    assert!(r.message.contains(want), "{row}: {}", r.message);
+            )
+            .expect("the browser base row passes");
+            assert_eq!(ok.spec().layers.landlock_min_abi, 9);
+            assert!(ok.spec().browser.is_some());
+            let base = || with_browser(b2, &fx, Target::LinuxBwrap);
+            let change = |f: &dyn Fn(&mut crate::spec::SpecBrowser)| {
+                let mut s = base();
+                f(s.browser.as_mut().unwrap());
+                s
+            };
+            let big = "x".repeat(BROWSER_HOST_ARGS_MAX);
+            let rows: Vec<(&str, Target, Spec, &str)> = vec![
+                (
+                    "reduced tier",
+                    Target::LinuxReduced,
+                    with_browser(b2, &fx, Target::LinuxReduced),
+                    "later phase",
+                ),
+                (
+                    "macOS",
+                    Target::Macos,
+                    with_browser(b2, &fx, Target::Macos),
+                    "later phase",
+                ),
+                (
+                    "shared network",
+                    Target::LinuxBwrap,
+                    Spec {
+                        net: Net::Shared,
+                        ..base()
+                    },
+                    "isolated",
+                ),
+                (
+                    "web port not a relay port",
+                    Target::LinuxBwrap,
+                    change(&|b| b.web_port = 3131),
+                    "not one of the relay ports",
+                ),
+                (
+                    "a local port is a relay port",
+                    Target::LinuxBwrap,
+                    Spec {
+                        extra_tcp_ports: vec![8080, 3128],
+                        rlimits: None,
+                        ..change(&|b| b.local_ports.push(3128))
+                    },
+                    "is a relay port",
+                ),
+                (
+                    "a local port not in extra_tcp_ports",
+                    Target::LinuxBwrap,
+                    change(&|b| b.local_ports.push(5173)),
+                    "not one of extra_tcp_ports",
+                ),
+                (
+                    "program under no read root",
+                    Target::LinuxBwrap,
+                    change(&|b| b.program = fx.p("agent/agent.1")),
+                    "lies under none of",
+                ),
+                (
+                    "program a root itself",
+                    Target::LinuxBwrap,
+                    change(&|b| b.program = "/usr".into()),
+                    "lies under none of",
+                ),
+                (
+                    "program missing",
+                    Target::LinuxBwrap,
+                    change(&|b| b.program = "/usr/bin/glp-no-such-browser".into()),
+                    "is not a file",
+                ),
+                (
+                    "program a directory",
+                    Target::LinuxBwrap,
+                    change(&|b| b.program = "/usr/bin".into()),
+                    "is not a file",
+                ),
+                (
+                    "own dir elsewhere",
+                    Target::LinuxBwrap,
+                    change(&|b| b.own_dir = "/tmp/other".into()),
+                    "/tmp/drgnx-browser",
+                ),
+                (
+                    "host args too long",
+                    Target::LinuxBwrap,
+                    change(&|b| b.host_args.push(big.clone())),
+                    "at most 4096",
+                ),
+                (
+                    "an env value in a host arg",
+                    Target::LinuxBwrap,
+                    change(&|b| b.host_args.push("--lang=C.UTF-8".into())),
+                    "env value",
+                ),
+            ];
+            for (row, target, spec, want) in rows {
+                match validate(b2, spec, &fx.ctx(), target) {
+                    Ok(_) => panic!("{row}: accepted"),
+                    Err(r) => {
+                        assert_eq!(r.rule, Rule::Browser, "{row}: {}", r.message);
+                        assert!(r.message.contains(want), "{row}: {}", r.message);
+                    }
                 }
             }
-        }
-        // Rule 1 sees the browser's paths first: a relative program or one through a link is not canonical.
-        refused(
-            &fx,
-            "program relative",
-            Target::LinuxBwrap,
-            change(&|b| b.program = "chrome".into()),
-            Rule::NotCanonical,
-        );
-        std::os::unix::fs::symlink(fx.p("other/chrome"), fx.p("other/link")).unwrap();
-        refused(
-            &fx,
-            "program through a link",
-            Target::LinuxBwrap,
-            change(&|b| b.program = fx.p("other/link")),
-            Rule::NotCanonical,
-        );
+            // Rule 1 sees the browser's paths first: a relative program or one through a link is not canonical.
+            refused(
+                b2,
+                &fx,
+                "program relative",
+                Target::LinuxBwrap,
+                change(&|b| b.program = "chrome".into()),
+                Rule::NotCanonical,
+            );
+            eitri::fs::symlink(b2, fx.p("other/chrome"), fx.p("other/link")).unwrap();
+            refused(
+                b2,
+                &fx,
+                "program through a link",
+                Target::LinuxBwrap,
+                change(&|b| b.program = fx.p("other/link")),
+                Rule::NotCanonical,
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_malformed_context_is_refused() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        let t = Target::LinuxBwrap;
-        for (row, ctx) in [
-            (
-                "relative home",
-                Context {
-                    home: "home/u".into(),
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "empty home",
-                Context {
-                    home: PathBuf::new(),
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "closed with ..",
-                Context {
-                    closed: vec![fx.p("state/../rt")],
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "relative PATH entry",
-                Context {
-                    program_dirs: vec![".".into()],
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "run parent with a trailing slash",
-                Context {
-                    run_parents: vec!["/r/".into()],
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "open entry not UTF-8",
-                Context {
-                    open_inside_closed: vec![PathBuf::from(OsStr::from_bytes(b"/s/\xff"))],
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "user socket with a newline",
-                Context {
-                    user_sockets: vec!["/a\nb".into()],
-                    ..fx.ctx()
-                },
-            ),
-            // Gate review M16: no home known. Its secret dirs would be `/.ssh` and so on, not the user's.
-            (
-                "home is /",
-                Context {
-                    home: "/".into(),
-                    ..fx.ctx()
-                },
-            ),
-        ] {
-            let r = validate(fx.spec(t), &ctx, t).unwrap_err();
-            assert_eq!(r.rule, Rule::Malformed, "{row}: {}", r.message);
-        }
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            let t = Target::LinuxBwrap;
+            for (row, ctx) in [
+                (
+                    "relative home",
+                    Context {
+                        home: "home/u".into(),
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "empty home",
+                    Context {
+                        home: PathBuf::new(),
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "closed with ..",
+                    Context {
+                        closed: vec![fx.p("state/../rt")],
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "relative PATH entry",
+                    Context {
+                        program_dirs: vec![".".into()],
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "run parent with a trailing slash",
+                    Context {
+                        run_parents: vec!["/r/".into()],
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "open entry not UTF-8",
+                    Context {
+                        open_inside_closed: vec![PathBuf::from(OsStr::from_bytes(b"/s/\xff"))],
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "user socket with a newline",
+                    Context {
+                        user_sockets: vec!["/a\nb".into()],
+                        ..fx.ctx()
+                    },
+                ),
+                // Gate review M16: no home known. Its secret dirs would be `/.ssh` and so on, not the user's.
+                (
+                    "home is /",
+                    Context {
+                        home: "/".into(),
+                        ..fx.ctx()
+                    },
+                ),
+            ] {
+                let r = validate(b, fx.spec(t), &ctx, t).unwrap_err();
+                assert_eq!(r.rule, Rule::Malformed, "{row}: {}", r.message);
+            }
+        })
+        .unwrap();
     }
 
     /// GL-T2-2: the context's paths are true names on disk too. A home or closed dir named through a link would make
@@ -2215,150 +2355,157 @@ mod tests {
     /// is a true name.
     #[test]
     fn context_paths_are_true_names() {
-        let fx = Fx::new();
-        base_passes(&fx);
-        std::os::unix::fs::symlink(fx.p("home"), fx.p("hlink")).unwrap();
-        std::os::unix::fs::symlink(fx.p("state"), fx.p("slink")).unwrap();
-        let ok = Context {
-            closed: vec![fx.p("state"), fx.p("rt"), fx.p("rt/not-yet/there")],
-            ..fx.ctx()
-        };
-        for t in TARGETS {
-            validate(fx.spec(t), &ok, t).expect("a missing tail under a true name passes");
-        }
-        for (row, ctx) in [
-            (
-                "home through a link",
-                Context {
-                    home: fx.p("hlink/u"),
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "closed through a link",
-                Context {
-                    closed: vec![fx.p("slink"), fx.p("rt")],
-                    ..fx.ctx()
-                },
-            ),
-            (
-                "a missing PATH dir under a link",
-                Context {
-                    program_dirs: vec![fx.p("hlink/u/nope/bin")],
-                    ..fx.ctx()
-                },
-            ),
-        ] {
+        saman::entry(|b| {
+            let fx = Fx::new(b);
+            base_passes(b, &fx);
+            eitri::fs::symlink(b, fx.p("home"), fx.p("hlink")).unwrap();
+            eitri::fs::symlink(b, fx.p("state"), fx.p("slink")).unwrap();
+            let ok = Context {
+                closed: vec![fx.p("state"), fx.p("rt"), fx.p("rt/not-yet/there")],
+                ..fx.ctx()
+            };
             for t in TARGETS {
-                let r = validate(fx.spec(t), &ctx, t).unwrap_err();
-                assert_eq!(r.rule, Rule::Malformed, "{row} {t:?}: {}", r.message);
-                assert!(r.message.contains("the context's"), "{row}: {}", r.message);
+                validate(b, fx.spec(t), &ok, t).expect("a missing tail under a true name passes");
             }
-        }
+            for (row, ctx) in [
+                (
+                    "home through a link",
+                    Context {
+                        home: fx.p("hlink/u"),
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "closed through a link",
+                    Context {
+                        closed: vec![fx.p("slink"), fx.p("rt")],
+                        ..fx.ctx()
+                    },
+                ),
+                (
+                    "a missing PATH dir under a link",
+                    Context {
+                        program_dirs: vec![fx.p("hlink/u/nope/bin")],
+                        ..fx.ctx()
+                    },
+                ),
+            ] {
+                for t in TARGETS {
+                    let r = validate(b, fx.spec(t), &ctx, t).unwrap_err();
+                    assert_eq!(r.rule, Rule::Malformed, "{row} {t:?}: {}", r.message);
+                    assert!(r.message.contains("the context's"), "{row}: {}", r.message);
+                }
+            }
+        })
+        .unwrap();
     }
 
     /// Random byte paths in every key: validation answers, never panics, and what it accepts is in canonical form.
     #[test]
     fn any_os_bytes_validate_or_refuse_never_panic() {
-        use proptest::prelude::*;
-        use proptest::test_runner::{Config, TestRunner};
-        let fx = Fx::new();
-        base_passes(&fx);
-        let base = fx.b.to_str().unwrap().as_bytes().to_vec();
-        let part = prop_oneof![
-            Just(b"".to_vec()),
-            Just(b".".to_vec()),
-            Just(b"..".to_vec()),
-            Just(b"home".to_vec()),
-            Just(b"u".to_vec()),
-            Just(b"proj".to_vec()),
-            Just(b".ssh".to_vec()),
-            Just(b"other".to_vec()),
-            Just(b"a b".to_vec()),
-            Just(b"\xff".to_vec()),
-            Just(b"\n".to_vec()),
-            Just(b"\0".to_vec()),
-            prop::collection::vec(any::<u8>(), 0..6),
-        ];
-        let path =
-            (any::<bool>(), prop::collection::vec(part, 0..5)).prop_map(move |(rooted, parts)| {
-                let mut p = if rooted { base.clone() } else { Vec::new() };
-                for x in parts {
-                    p.push(b'/');
-                    p.extend(x);
-                }
-                PathBuf::from(OsStr::from_bytes(&p))
+        saman::entry(|b2| {
+            use proptest::prelude::*;
+            use proptest::test_runner::{Config, TestRunner};
+            let fx = Fx::new(b2);
+            base_passes(b2, &fx);
+            let base = fx.b.to_str().unwrap().as_bytes().to_vec();
+            let part = prop_oneof![
+                Just(b"".to_vec()),
+                Just(b".".to_vec()),
+                Just(b"..".to_vec()),
+                Just(b"home".to_vec()),
+                Just(b"u".to_vec()),
+                Just(b"proj".to_vec()),
+                Just(b".ssh".to_vec()),
+                Just(b"other".to_vec()),
+                Just(b"a b".to_vec()),
+                Just(b"\xff".to_vec()),
+                Just(b"\n".to_vec()),
+                Just(b"\0".to_vec()),
+                prop::collection::vec(any::<u8>(), 0..6),
+            ];
+            let path = (any::<bool>(), prop::collection::vec(part, 0..5)).prop_map(
+                move |(rooted, parts)| {
+                    let mut p = if rooted { base.clone() } else { Vec::new() };
+                    for x in parts {
+                        p.push(b'/');
+                        p.extend(x);
+                    }
+                    PathBuf::from(OsStr::from_bytes(&p))
+                },
+            );
+            let mut runner = TestRunner::new(Config {
+                cases: 2000,
+                failure_persistence: None,
+                ..Config::default()
             });
-        let mut runner = TestRunner::new(Config {
-            cases: 2000,
-            failure_persistence: None,
-            ..Config::default()
-        });
-        runner
-            .run(&(0usize..14, path, 0usize..3), |(slot, p, ti)| {
-                let t = TARGETS[ti];
-                let mut s = fx.spec(t);
-                match slot {
-                    0 => s.read.push(p),
-                    1 => s.write.push(p),
-                    2 => s.hide.push(p),
-                    3 => s.sockets.push(p),
-                    4 => s.binds[0].source = p,
-                    5 => s.binds[0].dest = p,
-                    6 => s.home.as_mut().unwrap().source = p,
-                    7 => s.home.as_mut().unwrap().dest = p,
-                    8 => s.run.as_mut().unwrap().source = p,
-                    9 => s.run.as_mut().unwrap().dest = p,
-                    10 => s.chdir = p,
-                    11 => s.tmp = Some(p),
-                    12 => {
-                        if let Net::Isolated { relay, .. } = &mut s.net {
-                            relay.push(RelayPort { port: 9, socket: p });
-                        }
-                    }
-                    _ => s.read.push(p),
-                }
-                match validate(s, &fx.ctx(), t) {
-                    Err(r) => prop_assert!(!r.message.is_empty()),
-                    Ok(v) => {
-                        let s = v.spec();
-                        let binds = s.binds.iter().chain(&s.home).chain(&s.run);
-                        let relays = match &s.net {
-                            Net::Isolated { relay, .. } => {
-                                relay.iter().map(|r| &r.socket).collect()
+            runner
+                .run(&(0usize..14, path, 0usize..3), |(slot, p, ti)| {
+                    let t = TARGETS[ti];
+                    let mut s = fx.spec(t);
+                    match slot {
+                        0 => s.read.push(p),
+                        1 => s.write.push(p),
+                        2 => s.hide.push(p),
+                        3 => s.sockets.push(p),
+                        4 => s.binds[0].source = p,
+                        5 => s.binds[0].dest = p,
+                        6 => s.home.as_mut().unwrap().source = p,
+                        7 => s.home.as_mut().unwrap().dest = p,
+                        8 => s.run.as_mut().unwrap().source = p,
+                        9 => s.run.as_mut().unwrap().dest = p,
+                        10 => s.chdir = p,
+                        11 => s.tmp = Some(p),
+                        12 => {
+                            if let Net::Isolated { relay, .. } = &mut s.net {
+                                relay.push(RelayPort { port: 9, socket: p });
                             }
-                            Net::Shared | Net::None => Vec::new(),
-                        };
-                        let all = s
-                            .read
-                            .iter()
-                            .chain(&s.write)
-                            .chain(&s.hide)
-                            .chain(&s.sockets)
-                            .chain(binds.flat_map(|b| [&b.source, &b.dest]))
-                            .chain(std::iter::once(&s.chdir))
-                            .chain(&s.tmp)
-                            .chain(relays);
-                        for q in all {
-                            let q = q.to_str();
-                            prop_assert!(q.is_some(), "accepted a path that is not UTF-8");
-                            let q = q.unwrap();
-                            prop_assert!(
-                                q.starts_with('/') && !q.contains(['\0', '\n']),
-                                "accepted {q:?}"
-                            );
-                            prop_assert!(
-                                q == "/"
-                                    || q[1..]
-                                        .split('/')
-                                        .all(|c| !c.is_empty() && c != "." && c != ".."),
-                                "accepted {q:?}"
-                            );
+                        }
+                        _ => s.read.push(p),
+                    }
+                    match validate(b2, s, &fx.ctx(), t) {
+                        Err(r) => prop_assert!(!r.message.is_empty()),
+                        Ok(v) => {
+                            let s = v.spec();
+                            let binds = s.binds.iter().chain(&s.home).chain(&s.run);
+                            let relays = match &s.net {
+                                Net::Isolated { relay, .. } => {
+                                    relay.iter().map(|r| &r.socket).collect()
+                                }
+                                Net::Shared | Net::None => Vec::new(),
+                            };
+                            let all = s
+                                .read
+                                .iter()
+                                .chain(&s.write)
+                                .chain(&s.hide)
+                                .chain(&s.sockets)
+                                .chain(binds.flat_map(|b| [&b.source, &b.dest]))
+                                .chain(std::iter::once(&s.chdir))
+                                .chain(&s.tmp)
+                                .chain(relays);
+                            for q in all {
+                                let q = q.to_str();
+                                prop_assert!(q.is_some(), "accepted a path that is not UTF-8");
+                                let q = q.unwrap();
+                                prop_assert!(
+                                    q.starts_with('/') && !q.contains(['\0', '\n']),
+                                    "accepted {q:?}"
+                                );
+                                prop_assert!(
+                                    q == "/"
+                                        || q[1..]
+                                            .split('/')
+                                            .all(|c| !c.is_empty() && c != "." && c != ".."),
+                                    "accepted {q:?}"
+                                );
+                            }
                         }
                     }
-                }
-                Ok(())
-            })
-            .unwrap();
+                    Ok(())
+                })
+                .unwrap();
+        })
+        .unwrap();
     }
 }

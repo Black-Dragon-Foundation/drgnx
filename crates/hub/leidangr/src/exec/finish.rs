@@ -44,7 +44,9 @@ impl Inner {
     ) {
         let mut relay = relay;
         let mut acks = Vec::new();
-        let Some(meta) = self.meta(id) else { return };
+        let Some(meta) = self.meta(id).await else {
+            return;
+        };
         let dir = self.dir(id);
         // a job without a time box has no timer arm: it ends only by itself or by a stop
         let time_up = async {
@@ -71,17 +73,17 @@ impl Inner {
                     _ = c.wait() => {}
                     stop = stuck => {
                         // the report and the log line, then the reason; the job's group goes, and its slice at the end
-                        let slice = self.guard_slice_dir(id);
+                        let slice = self.guard_slice_dir(id).await;
                         let (d, s) = (dir.clone(), stop);
-                        annall::done(crate::clock::blocking(move || {
-                            if let Err(e) = pguard::stuck_report(&d, &s, slice.as_deref(), &d.join("log")) {
+                        annall::done(crate::clock::blocking(move |b| {
+                            if let Err(e) = pguard::stuck_report(b, &d, &s, slice.as_deref(), &d.join("log")) {
                                 tracing::warn!("the stuck report: {e}");
                             }
                             use std::io::Write;
-                            if let Ok(mut f) = eitri::fs::append(d.join("log"), false) {
+                            if let Ok(mut f) = eitri::fs::append(b, d.join("log"), false) {
                                 annall::done(writeln!(f, "{}", pguard::log_line(&s)), "writeln");
                             }
-                            annall::done(eitri::fs::write(d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
+                            annall::done(eitri::fs::write(b, d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
                         })
                         .await, "crate::clock::blocking");
                         crate::clock::real(async {
@@ -102,7 +104,7 @@ impl Inner {
                                 why.to_string()
                             }
                         };
-                        write_infra(&dir, &reason);
+                        write_infra(&dir, &reason).await;
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
                             annall::done(c.wait().await, "mod");
@@ -110,7 +112,7 @@ impl Inner {
                         .await;
                     }
                     () = time_up => {
-                        annall::done(eitri::fs::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        write_why(&dir, "timed-out", "the why of a time box").await;
                         // the kill ends by itself, within its grace: an advance past the time box waits for it
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
@@ -129,7 +131,7 @@ impl Inner {
                 tokio::select! {
                     () = gone => {}
                     () = time_up => {
-                        annall::done(eitri::fs::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        write_why(&dir, "timed-out", "the why of a time box").await;
                         if let Some(p) = meta.pid {
                             crate::clock::real(draugr::kill_group(
                                 p,
@@ -148,8 +150,13 @@ impl Inner {
         // the log is whole before the result reads it; the key socket goes with the job
         if let Some(k) = keyed {
             let mut pump = k.pump;
-            if crate::clock::real_timeout(DRAIN, &mut pump).await.is_err() {
-                pump.abort();
+            match crate::clock::real_timeout(DRAIN, &mut pump).await {
+                Ok(_) => {}
+                // we stopped waiting for the pump to drain: it is aborted
+                Err(stund::Elapsed) => pump.abort(),
+            }
+            if let Some(socket) = k.socket {
+                socket.end_async().await;
             }
         }
         saman::lock(&self.nets).remove(id);
@@ -162,13 +169,13 @@ impl Inner {
     /// Write the job's result once: status from `why` and the exit file, the summary from the log; record it in the
     /// store; tell the subscribers.
     pub(super) async fn finish(&self, id: &str) {
-        if self.end(id).is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
+        if self.end(id).await.is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
             return;
         }
         // a job that never started here (no meta: an artifact job whose build could not start) still leaves the
         // queue, so the jobs that need it end naming it instead of waiting on it
-        let Some(meta) = self.meta(id) else {
-            self.queue.release(id);
+        let Some(meta) = self.meta(id).await else {
+            annall::done(self.queue.release(id).await, "release");
             return;
         };
         // busy in its tree from before its result shows until the reader of the ends has taken it ([`Unsettled`])
@@ -178,24 +185,28 @@ impl Inner {
         let dir = self.dir(id);
         // whether it ran in place on this machine's own tree, as the job store says (a job it never held ran here); one
         // that ran through this machine's runner ran on a copy of its inputs, as on any runner
-        let here = self.queue.job(id).is_none_or(|j| {
+        let here = self.queue.job(id).await.ok().flatten().is_none_or(|j| {
             j.phase
                 .site()
                 .is_none_or(|s| matches!(s, crate::runners::job::Site::Local))
         });
-        crate::sandbox::remove_made(&dir.join(STUBS));
+        let stubs = dir.join(STUBS);
+        annall::done(
+            crate::clock::blocking(move |b| crate::sandbox::remove_made(b, &stubs)).await,
+            "the job's stubs",
+        );
         // the job's slice goes with it (what is left in it, and the limit set on it)
         #[cfg(target_os = "linux")]
         if self.hooks.systemd && here {
             let slice = unit::job_slice_name(id);
             annall::done(
-                crate::clock::blocking(move || sleipnir::linux::slices::forget(&slice)).await,
+                crate::clock::blocking(move |b| sleipnir::linux::slices::forget(b, &slice)).await,
                 "crate::clock::blocking",
             );
         }
         // a job here ran on its tree as it was while it ran (a runner's ran on the inputs frozen at its submit): when
         // the tree's key moved since the submit, its facts go, so it is no one's evidence and never reused
-        if here && let Some(f) = self.facts(id) {
+        if here && let Some(f) = self.facts(id).await {
             let cwd = PathBuf::from(&meta.cwd);
             let key = f.tree_key.clone();
             let before: Option<Snap> = crate::disk::read(dir.join(SNAP))
@@ -203,9 +214,9 @@ impl Inner {
                 .ok()
                 .and_then(|t| serde_json::from_slice(&t).ok());
             // the files that changed: what a user adds to .gitignore when a run writes them
-            let moved = crate::clock::blocking(move || {
-                let (top, now, snap) = tree_key_at(&cwd)?;
-                (now != key).then(|| before.map(|b| b.moved(&snap, &top)).unwrap_or_default())
+            let moved = crate::clock::blocking(move |b| {
+                let (top, now, snap) = tree_key_at(b, &cwd)?;
+                (now != key).then(|| before.map(|s| s.moved(b, &snap, &top)).unwrap_or_default())
             })
             .await
             .ok()
@@ -216,11 +227,11 @@ impl Inner {
                     some_paths(&files)
                 );
                 annall::done(
-                    eitri::fs::rename(dir.join(FACTS), dir.join(FACTS_MOVED)),
+                    eitri::fs::rename_async(dir.join(FACTS), dir.join(FACTS_MOVED)).await,
                     "eitri::fs::rename",
                 );
                 annall::done(
-                    eitri::fs::write(dir.join(MOVED), files.join("\n")),
+                    eitri::fs::write_async(dir.join(MOVED), files.join("\n")).await,
                     "eitri::fs::write",
                 );
             }
@@ -231,10 +242,17 @@ impl Inner {
         if self
             .queue
             .job(id)
+            .await
+            .ok()
+            .flatten()
             .is_some_and(|j| j.phase.ended().is_none())
         {
-            let exit = unit::read_exit(&dir);
-            let why = eitri::fs::read_to_string(dir.join("why")).ok();
+            let at = dir.clone();
+            let exit = crate::clock::blocking(move |b| unit::read_exit(b, &at))
+                .await
+                .ok()
+                .flatten();
+            let why = eitri::fs::read_to_string_async(dir.join("why")).await.ok();
             let verdict = match (why.as_deref(), exit) {
                 (Some("stopped"), _) => forseti::Verdict::Cancelled,
                 (Some("timed-out"), _) => forseti::Verdict::Timeout,
@@ -246,26 +264,63 @@ impl Inner {
                 _ => forseti::Verdict::Infra(LOST.into()),
             };
             let wall_s = (now() - meta.started).max(0.0);
+            // a red here failed its one step: its exit and the last lines of its log (a time out or an infra end is
+            // filled from its verdict by the store)
+            let log = if verdict == forseti::Verdict::Red {
+                eitri::fs::read_to_string_async(dir.join("log"))
+                    .await
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let failure = (verdict == forseti::Verdict::Red).then(|| {
+                let lines: Vec<String> = log.lines().map(String::from).collect();
+                crate::runners::job::Failure::Step {
+                    step: 1,
+                    steps: 1,
+                    exit,
+                    signal: None,
+                    tail: crate::runners::job::tail_of(&lines),
+                }
+            });
             let ended = queue::Exited {
                 exit,
+                failure,
                 ..queue::Exited::new(verdict, wall_s)
             };
-            self.queue.ended(id, ended, now() as u64);
+            annall::done(
+                self.queue.ended(id, ended, now() as u64).await.map(|_| ()),
+                "ended",
+            );
         }
-        let Some(stored) = self.queue.job(id) else {
-            self.queue.release(id);
+        let Some(stored) = self.queue.job(id).await.ok().flatten() else {
+            annall::done(self.queue.release(id).await, "release");
             return;
         };
         let Some(store_end) = stored.phase.ended() else {
             // the store holds it still (its end could not be taken): its slot goes, which ends or stops it, and the
             // next finish records it
             saman::lock(&self.finishing).remove(id);
-            self.queue.release(id);
+            annall::done(self.queue.release(id).await, "release");
             return;
         };
         let status = status_of(store_end);
         let exit = exit_of(&stored);
-        let text = tail_of(&dir.join("log"));
+        let log_path = dir.join("log");
+        let text = saman::blocking::FS
+            .run("leidangr-log-tail", move |b| tail_of(b, &log_path))
+            .await
+            .unwrap_or_default();
+        // the connections that follow its log get what is left, and the end
+        let log_len = tokio::fs::metadata(dir.join("log"))
+            .await
+            .map_or(0, |m| m.len());
+        saman::lock(&self.log_watches).remove(id);
+        let (q, job, log) = (self.queue.clone(), id.to_owned(), dir.join("log"));
+        annall::done(
+            crate::clock::blocking(move |b| q.feed().ended(b, &job, &log, log_len, status)).await,
+            "the log's followers",
+        );
         let mut summary = summary::summarise(
             CheckKind::from_name(&meta.kind),
             exit,
@@ -273,23 +328,27 @@ impl Inner {
             &dir.join("log").display().to_string(),
         );
         // rows that ran over several attempts: the split first
-        if let Ok(line) = eitri::fs::read_to_string(dir.join(SPLIT)) {
+        if let Ok(line) = eitri::fs::read_to_string_async(dir.join(SPLIT)).await {
             summary.lines.insert(0, line);
         }
-        if let Some(files) = self.moved(id) {
+        if let Some(files) = self.moved_async(id).await {
             summary.lines.push(moved_line(&files));
         }
         // what a runner returned, and where it went
-        if let Ok(text) = eitri::fs::read_to_string(dir.join(RETURNED)) {
+        if let Ok(text) = eitri::fs::read_to_string_async(dir.join(RETURNED)).await {
             summary.lines.extend(text.lines().map(String::from));
         }
         // a shared runner's output reaches the summary, and so the starter's wake, labelled untrusted
-        if let Ok(runner) = eitri::fs::read_to_string(dir.join(SHARED)) {
+        if let Ok(runner) = eitri::fs::read_to_string_async(dir.join(SHARED)).await {
             summary
                 .lines
                 .insert(0, crate::runners::returned::shared_label(runner.trim()));
         }
-        let mut rows = rows_of(&dir.join("log"));
+        let log_path = dir.join("log");
+        let mut rows = saman::blocking::FS
+            .run("leidangr-log-rows", move |b| rows_of(b, &log_path))
+            .await
+            .unwrap_or_default();
         let word = match status {
             ExecStatus::Done => "done",
             ExecStatus::Stopped => "stopped",
@@ -321,8 +380,14 @@ impl Inner {
             rows: end.rows.clone(),
         };
         let tmp = dir.join("summary.tmp");
-        let written = eitri::fs::write(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
-            .and_then(|()| eitri::fs::rename(&tmp, dir.join(RECORDED)));
+        let written =
+            eitri::fs::write_async(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
+                .await
+                .map(|()| tmp);
+        let written = match written {
+            Ok(tmp) => eitri::fs::rename_async(&tmp, dir.join(RECORDED)).await,
+            Err(e) => Err(e),
+        };
         if let Err(e) = written {
             tracing::warn!("job {id}: summary not written: {e}");
         }
@@ -344,18 +409,21 @@ impl Inner {
         self.queue.set_guard_line(id, None);
         // the progress guard stopped it: its report is kept in the reports folder and one notice says so
         if status == ExecStatus::Infra
-            && let Ok(why) = eitri::fs::read_to_string(dir.join("why"))
+            && let Ok(why) = eitri::fs::read_to_string_async(dir.join("why")).await
             && why.starts_with("infra: stuck")
         {
-            let body = eitri::fs::read_to_string(dir.join("stuck.txt")).unwrap_or_default();
+            let body = eitri::fs::read_to_string_async(dir.join("stuck.txt"))
+                .await
+                .unwrap_or_default();
             let reports = self.root.with_file_name("reports");
-            match crate::runners::waits::write_report(
-                &reports,
-                end.ended as u64,
-                id,
-                why.trim(),
-                &body,
-            ) {
+            let (job, reason, ended) = (id.to_string(), why.trim().to_string(), end.ended as u64);
+            let written = saman::blocking::FS
+                .run("leidangr-stuck-report", move |b| {
+                    crate::runners::waits::write_report(b, &reports, ended, &job, &reason, &body)
+                })
+                .await
+                .and_then(|r| r);
+            match written {
                 Ok((path, _)) => self.queue.guard_stop(id, why.trim(), &path),
                 Err(e) => tracing::warn!("job {id}: the stuck report is not kept: {e}"),
             }
@@ -368,73 +436,35 @@ impl Inner {
             summary: end.summary,
         };
         // the job's last step goes before its end
-        self.look_progress(id, true);
+        self.look_progress(id, true).await;
         if let Some(ed) = &self.hooks.editors {
             ed.broadcast("exec-done", json!(done));
         }
-        self.queue.release(id);
+        annall::done(self.queue.release(id).await, "release");
         annall::done(self.events.send(JobEvent::Done(done)), "events send");
-        self.prune();
-    }
-
-    /// Remove the folders of jobs the store ended past the retention ([`KEEP_JOBS`], [`KEEP_DAYS`]), and those of jobs it
-    /// no longer holds (its own prune, or never entered) once they are past the grace; the graph row stays.
-    pub(super) fn prune(&self) {
-        let Ok(rd) = std::fs::read_dir(&self.root) else {
-            return;
-        };
-        let now = now();
-        let mut done: Vec<(f64, PathBuf)> = vec![];
-        for e in rd.flatten() {
-            let id = e.file_name().to_string_lossy().into_owned();
-            match self.queue.job(&id) {
-                Some(j) => {
-                    if let Some(end) = j.phase.ended() {
-                        done.push((end.at as f64, e.path()));
-                    }
-                }
-                // the store no longer holds it: what its folder keeps is nobody's
-                None => {
-                    let age = std::fs::metadata(e.path())
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0.0, |t| now - t.as_secs_f64());
-                    if age > KEEP_GRACE_S {
-                        annall::done(std::fs::remove_dir_all(e.path()), "std::fs::remove_dir_all");
-                    }
-                }
-            }
-        }
-        done.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (rank, (t, dir)) in done.iter().enumerate() {
-            let age = now - t;
-            if age > KEEP_GRACE_S && (rank >= KEEP_JOBS || age > KEEP_DAYS * 86400.0) {
-                annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
-            }
-        }
     }
 
     pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
-        let Some(meta) = self.meta(id) else {
+        let Some(meta) = self.meta(id).await else {
             // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
             // cancelled, and the stages that wait on it end at the next tick, naming it
             let ended = self
                 .queue
                 .stop(id, "you", now() as u64)
+                .await
                 .is_ok_and(|p| p.ended().is_some());
             return ended.then(|| stopped_row(id)).ok_or_else(|| no_job(id));
         };
-        if self.end(id).is_none() {
+        if self.end(id).await.is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
             let mut events = self.events.subscribe();
             // the stop is the job store's (kept, so it survives a restart)
-            let phase = self.queue.stop(id, "you", now() as u64).ok();
+            let phase = self.queue.stop(id, "you", now() as u64).await.ok();
             match &phase {
                 // still waiting in the queue: it never starts
                 Some(Phase::Ended(_)) => {
                     self.finish(id).await;
-                    return self.row(id).ok_or_else(|| no_job(id));
+                    return self.row(id).await.ok_or_else(|| no_job(id));
                 }
                 // on a runner: cancelled there; its end comes back through the link (or at once when it can't be
                 // told)
@@ -442,7 +472,7 @@ impl Inner {
                     self.pump();
                     annall::done(
                         crate::clock::timeout(STOP_WAIT, async {
-                            while self.end(id).is_none() {
+                            while self.end(id).await.is_none() {
                                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                                     events.recv().await
                                 {
@@ -453,11 +483,11 @@ impl Inner {
                         .await,
                         "crate::clock::timeout",
                     );
-                    return self.row(id).ok_or_else(|| no_job(id));
+                    return self.row(id).await.ok_or_else(|| no_job(id));
                 }
                 _ => {
                     if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
-                        && unit::same_process(p, t)
+                        && unit::same_process_async(p, t).await
                     {
                         draugr::kill_group(p, Duration::from_secs(2), &draugr::RealSignaller).await;
                     }
@@ -465,7 +495,7 @@ impl Inner {
             }
             // the watcher records the end, then says so: wait for that, at most 5 s on the hub's clock
             let ended = crate::clock::timeout(STOP_WAIT, async {
-                while self.end(id).is_none() {
+                while self.end(id).await.is_none() {
                     if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                         events.recv().await
                     {
@@ -477,63 +507,178 @@ impl Inner {
             // the wait too, and a wait that runs out fails the request, naming the job
             #[cfg(feature = "test-hooks")]
             if crate::clock::is_virtual() {
-                if crate::clock::real_timeout(STOP_WAIT, ended).await.is_err() {
-                    tracing::error!(
-                        "job {id}: its end did not come within {STOP_WAIT:?} of real time of the stop"
-                    );
-                    return Err(error(
-                        ErrorCode::Internal,
-                        format!(
-                            "job {id}: its end did not come within {} s of real time of the stop (the hub's clock \
-                             stands still while a request is served)",
-                            STOP_WAIT.as_secs()
-                        ),
-                    ));
+                match crate::clock::real_timeout(STOP_WAIT, ended).await {
+                    Ok(_) => {}
+                    Err(stund::Elapsed) => {
+                        tracing::error!(
+                            "job {id}: its end did not come within {STOP_WAIT:?} of real time of the stop"
+                        );
+                        return Err(error(
+                            ErrorCode::Internal,
+                            format!(
+                                "job {id}: its end did not come within {} s of real time of the stop (the hub's clock \
+                                 stands still while a request is served)",
+                                STOP_WAIT.as_secs()
+                            ),
+                        ));
+                    }
                 }
-                return self.row(id).ok_or_else(|| no_job(id));
+                return self.row(id).await.ok_or_else(|| no_job(id));
             }
             annall::done(ended.await, "mod");
         }
-        self.row(id).ok_or_else(|| no_job(id))
+        self.row(id).await.ok_or_else(|| no_job(id))
+    }
+
+    /// The jobs whose process lives now: their folder has meta with a pid and a start time that still name a process, and
+    /// no record of an end. What the queue's restart takes as `alive` when its state is built again after a panic: such a
+    /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). It
+    /// reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it acts outside on what it
+    /// reads), as [`Inner::reattach`] does: no ask, so it never waits for the owner, which holds every ask until its
+    /// restore has run.
+    pub(super) fn live_units(&self, b: &saman::Blocking) -> HashSet<String> {
+        let mut alive = HashSet::new();
+        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
+            .queue
+            .read_jobs_acked()
+            .into_iter()
+            .map(|j| (j.id.clone(), j))
+            .collect();
+        for e in eitri::fs::read_dir(b, &self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let id = e.file_name().to_string_lossy().to_string();
+            if let Some(j) = jobs.get(&id)
+                && self.end_from(b, j).is_none()
+                && let Some(m) = Self::meta_from(j)
+                && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b, p, t))
+            {
+                alive.insert(id);
+            }
+        }
+        alive
+    }
+
+    /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
+    /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
+    /// the job folders); the store as acknowledged, as [`Inner::live_units`] reads it.
+    pub(super) fn unrecorded_ends(&self, b: &saman::Blocking) -> Vec<String> {
+        self.queue
+            .read_jobs_acked()
+            .into_iter()
+            .filter(|j| {
+                j.phase.ended().is_some()
+                    && eitri::fs::is_dir(b, self.dir(&j.id))
+                    && Self::meta_from(j).is_some()
+                    && self.end_from(b, j).is_none()
+            })
+            .map(|j| j.id)
+            .collect()
+    }
+
+    /// Records the end of every job the store ended whose folder has no record: the one place that settles what a hub
+    /// that stopped between the store's end and [`Inner::finish`] left. Returns how many it recorded; a second call, with
+    /// nothing left, returns 0.
+    pub(super) async fn finish_unrecorded(self: &Arc<Self>) -> usize {
+        let mut recorded = 0;
+        let me = self.clone();
+        let ids = crate::clock::blocking(move |b| me.unrecorded_ends(b))
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("exec: the ended jobs' folders were not read: {e}");
+                vec![]
+            });
+        for id in ids {
+            self.finish(&id).await;
+            if self.end(&id).await.is_some() {
+                recorded += 1;
+            }
+        }
+        recorded
     }
 
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job
     /// store says where each is and what its process is (`Job.proc`): one queued or on a runner is the store's restart's
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
     /// comes back); one the store ended has its end recorded now.
-    pub(super) fn reattach(self: &Arc<Self>) {
+    pub(super) fn reattach(self: &Arc<Self>, b2: &saman::Blocking) {
         let mut running = HashSet::new();
         // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
         let mut ending = HashSet::new();
-        for e in std::fs::read_dir(&self.root)
+        // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
+        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
+            .queue
+            .read_jobs_acked()
+            .into_iter()
+            .map(|j| (j.id.clone(), j))
+            .collect();
+        for e in eitri::fs::read_dir(b2, &self.root)
             .into_iter()
             .flatten()
             .flatten()
         {
             let id = e.file_name().to_string_lossy().to_string();
-            if let Some(m) = self.meta(&id)
-                && self.end(&id).is_none()
+            let job = jobs.get(&id).cloned();
+            if let Some(j) = &job
+                && let Some(mut m) = Self::meta_from(j)
+                && self.end_from(b2, j).is_none()
             {
-                let job = self.queue.job(&id);
                 if job
                     .as_ref()
                     .is_some_and(|j| j.phase.ended().is_none() && !j.phase.here())
                 {
                     continue;
                 }
+                // a start here whose process the store does not hold (the last hub stopped between the launch and its
+                // record): its unit is looked up by its fixed name, and a live one is the job's process, kept in the
+                // store before the restart story runs. What kind of job it is (a relay, keys) is the row's, never the
+                // OS's: it takes the restart story of a job of that kind that ran (a keyed or networked one ends with
+                // its reason, a plain one is adopted). The row is read here (`meta_from` above parsed its start
+                // request). No unit: the store's restart puts it back in the queue (it never ran), and no second unit
+                // of the job starts while the first lives
+                let mut relayed = m.relay.is_some();
+                if m.pid.is_none()
+                    && matches!(
+                        j.phase,
+                        crate::runners::job::Phase::Starting {
+                            site: crate::runners::job::Site::Local,
+                            ..
+                        }
+                    )
+                    && let Some((needs_relay, keyed)) = Self::kind_from(j)
+                    && let Some((pid, start_time)) = self.scope_leader(b2, &id)
+                {
+                    self.queue.found_unit(
+                        &id,
+                        crate::runners::job::Proc {
+                            pid,
+                            start_time,
+                            unit: Some(unit::unit_name(&id)),
+                            relay: None,
+                            keyed,
+                            entity: None,
+                            at: now(),
+                        },
+                    );
+                    (m.pid, m.start_time, m.keyed) = (Some(pid), Some(start_time), keyed);
+                    relayed |= needs_relay;
+                }
                 // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and left out of
                 // `running`, so the sweep below takes its sidecar
-                if m.relay.is_some() {
+                if relayed {
                     ending.insert(id.clone());
                     let me = self.clone();
-                    crate::clock::spawn("exec:end-relayed", async move {
+                    self.tasks.spawn("exec:end-relayed", async move {
                         if let (Some(podman), Ok(name)) =
                             (me.hooks.podman.clone(), container::name_of(&id))
                         {
                             let shell = me.hooks.shell_env.clone();
                             annall::done(
-                                crate::clock::blocking(move || {
+                                crate::clock::blocking(move |b| {
                                     sleipnir::linux::podman::run_limited(
+                                        b,
                                         &podman,
                                         &["rm", "-f", "-t", "0", &name],
                                         &container::podman_env(&shell),
@@ -544,7 +689,7 @@ impl Inner {
                                 "crate::clock::blocking",
                             );
                         }
-                        write_infra(&me.dir(&id), net::HUB_RESTARTED);
+                        write_infra(&me.dir(&id), net::HUB_RESTARTED).await;
                         me.finish(&id).await;
                     });
                     continue;
@@ -553,11 +698,12 @@ impl Inner {
                 if m.keyed {
                     ending.insert(id.clone());
                     let me = self.clone();
-                    crate::clock::spawn("exec:end-keyed", async move {
-                        if let Some(p) = m.pid
-                            && m.start_time.is_some()
-                            && m.start_time == draugr::start_time(p).ok()
-                        {
+                    // read here, on this blocking thread: the task below only signals
+                    let same = m.pid.filter(|&p| {
+                        m.start_time.is_some() && m.start_time == draugr::start_time(b2, p).ok()
+                    });
+                    self.tasks.spawn("exec:end-keyed", async move {
+                        if let Some(p) = same {
                             crate::clock::real(draugr::kill_group(
                                 p,
                                 Duration::from_secs(2),
@@ -567,19 +713,18 @@ impl Inner {
                         }
                         let dir = me.dir(&id);
                         annall::done(
-                            eitri::fs::write(dir.join("why"), KEYED_RESTART),
+                            eitri::fs::write_async(dir.join("why"), KEYED_RESTART).await,
                             "eitri::fs::write",
                         );
                         me.finish(&id).await;
                     });
                     continue;
                 }
-                let alive =
-                    matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t));
+                let alive = matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(b2, p, t));
                 let me = self.clone();
                 // the store ended it but its end was not recorded here
                 if job.as_ref().is_some_and(|j| j.phase.ended().is_some()) {
-                    crate::clock::spawn("exec:end-recorded", async move {
+                    self.tasks.spawn("exec:end-recorded", async move {
                         me.finish(&id).await;
                     });
                     continue;
@@ -589,34 +734,44 @@ impl Inner {
                     continue;
                 }
                 running.insert(id.clone());
+                // its group is the job store's again: the hub's writer records it, and the next hub finds the row
+                let adopted_pid = m.pid.filter(|_| alive);
+                if let Some(p) = adopted_pid {
+                    draugr::groups::register(b2, p, draugr::groups::Owner::JobStore);
+                }
                 // it still takes its room here (a server takes none)
                 if m.timebox_s.is_some() {
                     let own = job.map_or(forseti::Priority::P1, |j| j.own);
-                    self.queue.adopt(&id, own, now() as u64);
+                    self.queue.adopt(b2, &id, own, now() as u64);
                 }
-                crate::clock::spawn("exec:watch", async move {
+                self.tasks.spawn("exec:watch", async move {
                     crate::clock::real_long(me.watch(&id, None, None, None, None)).await;
+                    // the job ended: its row goes with its group
+                    if let Some(p) = adopted_pid {
+                        draugr::groups::forget(p);
+                    }
                 });
             }
         }
         let me = self.clone();
         let alive: HashSet<String> = running.union(&ending).cloned().collect();
-        crate::clock::spawn("exec:queue-restore", async move {
+        self.tasks.spawn("exec:queue-restore", async move {
             me.clone().restore(alive).await;
             me.restored.send_replace(true);
+            me.finish_unrecorded().await;
         });
-        self.prune();
         // a podman client that died with the last hub leaves its container (and a networked job its sidecar): remove
         // those of this hub's label no running job owns, and the relay images of an older binary
         if let Some(podman) = self.hooks.podman.clone() {
             let shell = self.hooks.shell_env.clone();
             let px_dir = self.hooks.px_dir.clone();
-            crate::clock::blocking(move || {
-                let current = px_dir.and_then(|d| net::px_image_ref(&d));
+            crate::clock::blocking(move |b| {
+                let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
                 container::remove_leftovers(
+                    b,
                     &shell,
                     &podman,
-                    &container::owner_tag(),
+                    &container::owner_tag(b),
                     &running,
                     current.as_deref(),
                 )

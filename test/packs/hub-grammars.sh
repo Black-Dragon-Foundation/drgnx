@@ -5,9 +5,13 @@
 # Needs network, git and a C compiler: run it in a container (never on the host). Usage:
 #   eval "$(bash test/packs/hub-grammars.sh CACHE)"      # sets DRGNX_PACK_LOCK and DRGNX_PACK_GRAMMARS
 # On macOS too (a CI job): RATATOSKR=path/to/ratatoskr names the hub binary to sync with, so a job does not rebuild it.
+# With a second word, SOURCES, the build needs no network: SOURCES/NAME/COMMIT holds each grammar's source at its pinned
+# commit (the pack's `grammar-sources` fetch makes it), and the pack job checks each tree's hash as it does a clone's.
+#   eval "$(bash test/packs/hub-grammars.sh CACHE SOURCES)"
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
-cache=${1:?usage: hub-grammars.sh CACHE}
+cache=${1:?usage: hub-grammars.sh CACHE [SOURCES]}
+sources=${2:-}
 packs="rust c cpp shell python javascript typescript tsx go java csharp"
 # fixtures5: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
@@ -106,7 +110,13 @@ fixtures() {
   mkdir -p "$out" "$out/src"
   repo=$(grep -ho ':repo "[^"]*"' "$here/packs/json/pack.eld" | head -1 | cut -d'"' -f2)
   commit=$(grep -ho ':commit "[^"]*"' "$here/packs/json/pack.eld" | head -1 | cut -d'"' -f2)
-  git init -q "$out/src" && git -C "$out/src" fetch -q --depth 1 "$repo" "$commit" && git -C "$out/src" checkout -q FETCH_HEAD
+  if [ -n "$sources" ]; then
+    # the pinned source, already fetched: copied, never cloned. Its contents (`/.`): $out/src exists, so a plain
+    # `cp -R DIR $out/src` puts DIR inside it and parser.c is not at $out/src/src/parser.c
+    cp -R "$sources/json/$commit/." "$out/src"
+  else
+    git init -q "$out/src" && git -C "$out/src" fetch -q --depth 1 "$repo" "$commit" && git -C "$out/src" checkout -q FETCH_HEAD
+  fi
   for kind in loopy crashy probe; do
     case $kind in
       loopy) body='{ volatile int spin = 1; while (spin) {} }' ;;
@@ -125,10 +135,12 @@ if [ ! -f "$dir/drgnx.lock.eld" ]; then
   tmp="$(mktemp -d "$cache/.build.XXXXXX")"
   trap 'rm -rf -- "$tmp"' EXIT
   # RATATOSKR: a hub binary already built (a job that built it with its own features keeps that build), else cargo's
+  from=()
+  [ -z "$sources" ] || from=(--sources "$sources")
   if [ -n "${RATATOSKR:-}" ]; then
-    "$RATATOSKR" packs sync --builtin "$tmp" $packs >&2
+    "$RATATOSKR" packs sync --builtin "$tmp" ${from[@]+"${from[@]}"} $packs >&2
   else
-    (cd "$here" && cargo run --locked -q -p ratatoskr --bin ratatoskr -- packs sync --builtin "$tmp" $packs) >&2
+    (cd "$here" && cargo run --locked -q -p ratatoskr --bin ratatoskr -- packs sync --builtin "$tmp" ${from[@]+"${from[@]}"} $packs) >&2
   fi
   fixtures "$tmp/fixtures"
   # a run that built the same key at the same time wins; ours is dropped

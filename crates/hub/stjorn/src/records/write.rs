@@ -264,10 +264,24 @@ async fn create_file(
         .root
         .as_deref()
         .ok_or_else(|| invalid("a new record needs a project with a root folder"))?;
-    let file = paths::planning_path(root, rel, rk).map_err(invalid)?;
+    let (at_root, at_rel) = (root.to_path_buf(), rel.to_owned());
+    let file = saman::blocking::FS
+        .run("stjorn-record-path", move |b| {
+            paths::planning_path(b, &at_root, &at_rel, rk)
+        })
+        .await
+        .map_err(|e| invalid(format!("the record's place was not read: {e}")))?
+        .map_err(invalid)?;
     actor.scope.allows_path(&file).map_err(fail)?;
     let (ops, data) = graph_of(&file, rk, super::parse_of(rk), text, false)?;
-    paths::create_new_file(root, &file, text).map_err(invalid)?;
+    let (r, f, t) = (root.to_path_buf(), file.clone(), text.to_string());
+    saman::blocking::FS
+        .run("stjorn-record-create", move |b| {
+            paths::create_new_file(b, &r, &f, &t)
+        })
+        .await
+        .map_err(|e| invalid(format!("the record file was not made: {e}")))?
+        .map_err(invalid)?;
     let at = file.clone();
     let made = mirror::create(
         lane,
@@ -291,7 +305,7 @@ async fn create_file(
         Err(e) => {
             let gone = file.clone();
             annall::done(
-                crate::clock::blocking(move || std::fs::remove_file(&gone)).await,
+                crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await,
                 "std::fs::remove_file",
             );
             Err(super::structure::wire_of(e))
@@ -569,6 +583,28 @@ pub async fn create_plan_core(
             interfaces: t.interfaces.as_ref().map(|i| i.as_str().to_owned()),
         })
         .collect();
+    // a plan made from a spec needs the user's approval of it first: the gate `spec_approved`
+    let spec = p.spec.as_ref().map(|s| s.as_str().to_owned());
+    if let Some(spec) = spec.clone() {
+        let id = spec.clone();
+        let status = db
+            .read(move |c| {
+                Ok(urdr::graph::entity::by_id(c, &id)?
+                    .filter(|e| e.retired_tx.is_none())
+                    .map(|e| e.status.unwrap_or_default()))
+            })
+            .await
+            .map_err(fail)?;
+        match status.as_deref() {
+            None => return Err(invalid(format!("no such spec: {spec}"))),
+            Some("done") => {}
+            Some(_) => {
+                return Err(refuse(format!(
+                    "the gate `spec_approved` is not met: {spec} is still a draft, and the user approves it first"
+                )));
+            }
+        }
+    }
     let text = saga::plan::new_text(title.as_str(), &tasks);
     let (file, tx) = create_file(mirrors.lane(), db, actor, rel, RecordKind::Plans, &text).await?;
     let ps = pieces(db, &file).await?;
@@ -577,6 +613,25 @@ pub async fn create_plan_core(
         .ok_or_else(|| invalid("the plan has no pieces"))?
         .id
         .clone();
+    if let Some(spec) = spec {
+        let (plan_id, meta) = (plan.clone(), crate::records::meta());
+        db.write(meta, move |tx| {
+            let n = |id: &str| urdr::graph::entity::by_id(tx.sql(), id).map(|e| e.map(|e| e.n));
+            if let (Some(p), Some(s)) = (n(&plan_id)?, n(&spec)?) {
+                norn::recorded::link(
+                    tx,
+                    p,
+                    "derives",
+                    s,
+                    urdr::graph::entity::Origin::Recorded,
+                    None,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(fail)?;
+    }
     Ok(PlanWritten {
         plan,
         tx,
@@ -608,14 +663,10 @@ async fn own_of_record(
     };
     let (file, _) = locate(&f.writer().db, id.as_str()).await?;
     scope.allows_path(&file).map_err(fail)?;
-    let Some(actor) = c
-        .sid
-        .as_deref()
-        .filter(|s| crate::outside::is_ext(s))
-        .map(str::to_owned)
-    else {
+    let Some(sid) = c.sid.as_deref().filter(|s| crate::outside::is_ext(s)) else {
         return Ok(true);
     };
+    let me = crate::outside::ownership_of(f, sid).await?;
     let key = import::source_key(&file);
     f.writer()
         .db
@@ -625,7 +676,7 @@ async fn own_of_record(
             let ns = st
                 .query_map([&key], |r| r.get(0))?
                 .collect::<Result<Vec<i64>, _>>()?;
-            crate::outside::own_record(conn, &ns, &actor)
+            crate::outside::own_record(conn, &ns, &me)
         })
         .await
         .map_err(fail)

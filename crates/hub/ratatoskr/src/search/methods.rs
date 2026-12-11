@@ -19,6 +19,7 @@
 
 mod models;
 mod serve;
+mod slots;
 mod transfer;
 
 use super::engine_pool::EnginePool;
@@ -51,7 +52,8 @@ struct Dirs {
     env: Env,
     home: PathBuf,
     config: PathBuf,
-    runtime: urdr::Handle,
+    /// `search.db`: the user's consents, the install rows and the server pins (`muninn::search::kept`).
+    kept: urdr::Handle,
     /// The state's vector caches, shared by every project and the embed server.
     caches: Arc<super::caches::Caches>,
     /// The parser set holder every project of the hub opens its store with (the hub's one).
@@ -83,20 +85,51 @@ struct Open {
 /// `max_user_watches`: the user's inotify budget.
 const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
 
-type Projects = Arc<tokio::sync::Mutex<HashMap<String, Open>>>;
+/// The open projects, one slot each: a project's open, close or delete holds its own slot, never the others'.
+type Projects = Arc<slots::Slots<Open>>;
+
+/// Every open project ended, its store closed and awaited: the roots they had.
+async fn close_all(projects: &Projects) -> Vec<PathBuf> {
+    let mut ended: Vec<Open> = Vec::new();
+    for slot in projects.all() {
+        // the project's own turn: after the open or the delete that runs now
+        if let Ok(held) = slot.turn(|held| async move { (None, held) }).await {
+            ended.extend(held);
+        }
+    }
+    let roots: Vec<PathBuf> = ended
+        .iter()
+        .map(|o| o.project.root().to_path_buf())
+        .collect();
+    for o in ended {
+        let Open {
+            project, _watch, ..
+        } = o;
+        project.close().await;
+        // the watcher's last handle: its thread is joined on the blocking pool, never on a worker
+        annall::done(
+            crate::clock::blocking(move |_b| drop(_watch)).await,
+            "search: a project's watcher",
+        );
+    }
+    roots
+}
+
+/// The hub's stop for search: every open project ends, then the vector caches (the projects hold them, so they end
+/// after the projects), each with what is queued to it written.
+async fn end_search(projects: &Projects, caches: Option<&super::caches::Caches>) {
+    close_all(projects).await;
+    if let Some(caches) = caches {
+        caches.close().await;
+    }
+}
 
 /// An install has finished: the open projects are dropped (their embedders are formed again) and each root is opened
 /// again at once, so tier 2 starts with the new engine or model rather than at the next call that names the root.
 async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
-    let roots: Vec<PathBuf> = {
-        let mut open = projects.lock().await;
-        let roots = open
-            .values()
-            .map(|o| o.project.root().to_path_buf())
-            .collect();
-        open.clear();
-        roots
-    };
+    // each project ends (its store closed and awaited) before any root is opened again: the new project never meets the
+    // old connection on the file, whoever still holds a clone of the old one
+    let roots = close_all(projects).await;
     let Some(front) = front.and_then(|f| f.upgrade()) else {
         return;
     };
@@ -110,11 +143,10 @@ async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
 }
 
 /// Hrafn's state in the hub: the built-in model's worker, the open projects, the model download.
-#[derive(Default)]
 pub struct Hub {
     front: OnceLock<Weak<Front>>,
     dirs: OnceLock<Dirs>,
-    search: OnceLock<Search>,
+    search: OnceLock<Arc<Search>>,
     /// The Search view's recent and saved searches (`search/recent`, `search/saved/*`).
     saved: OnceLock<Arc<Saved>>,
     projects: Projects,
@@ -123,13 +155,30 @@ pub struct Hub {
     download: Downloads,
     /// The entity embedder's chain and its driver (`crate::server`'s tick steps it; Task 192).
     pub embed: Arc<crate::embed::Shared>,
-    /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`None` inside: it did not answer).
+    /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
-    serve: tokio::sync::Mutex<Option<crate::embed_serve::Running>>,
+    serve: Mutex<Option<crate::embed_serve::Running>>,
     /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
     /// pause and a query's notice say it.
     engine_wait: Mutex<Option<String>>,
+    /// The owner of the one-shot tasks of search in the hub's stop tree (a recent search's file, the install rows): given
+    /// at construction, so a search without a tree cannot be built.
+    shots: clock::Shots,
+    /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
+    owners: saman::tree::Tree,
+}
+
+/// What [`Hub::project`] worked out before the project's turn, which its open needs.
+struct OpenWith {
+    real: PathBuf,
+    base: Option<PathBuf>,
+    sig: String,
+    sources_sig: String,
+    tokens: Option<Arc<dyn hrafn::TokenCount>>,
+    embedders: Vec<Arc<dyn DocEmbedder>>,
+    remotes: Vec<(String, String, Option<String>, bool)>,
+    wait: Option<String>,
 }
 
 /// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
@@ -153,7 +202,8 @@ fn install_refused(model: &str, r: Refused) -> Error {
 }
 
 /// The servers' probes in flight, by server.
-type Probes = Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Option<Identity>>>>>>;
+type Probes =
+    Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Result<Identity, String>>>>>>;
 
 /// A probe in flight: its entry goes when it ends, answered or dropped.
 struct Flight<'a> {
@@ -217,17 +267,26 @@ fn wire_view(of: &ViewOf, a: &hrafn::Answer) -> w::QueryView {
             .state
             .map_or("base", hrafn::TreeState::as_str)
             .to_string(),
+        at: of.fresh.at.clone(),
+        base: of.fresh.base.clone(),
+        lags: wire_lags(&of.fresh),
     }
+}
+
+/// What lags in a view, as the wire has it.
+pub fn wire_lags(f: &hrafn::Freshness) -> Vec<w::QueryViewLag> {
+    f.lags
+        .iter()
+        .map(|l| w::QueryViewLag {
+            why: l.why.as_str().to_string(),
+            files: l.files.clone(),
+            more: l.more,
+        })
+        .collect()
 }
 
 /// An answer as the wire has it, with the view VIEW that answered.
 pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
-    // a worktree's view says when its rows are being built or checked
-    let note = match view.state.as_str() {
-        "seeding" => "worktree being indexed (the base answered); ",
-        "stale" | "unwatched" if view.worktree.is_some() => "worktree being checked; ",
-        _ => "",
-    };
     w::QueryAnswer {
         hits: a
             .hits
@@ -246,8 +305,15 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         lag: wire_lag(&a.lag),
         model: a.model.clone(),
         label: None,
-        notice: a.notice.clone(),
-        lag_line: format!("{note}{}", a.lag_line()),
+        notices: a
+            .notices
+            .iter()
+            .map(|n| w::QueryNotice {
+                kind: n.kind.as_str().to_owned(),
+                detail: n.detail.clone(),
+            })
+            .collect(),
+        lag_line: a.lag_line(),
         view,
         epoch: 0,
         complete: false,
@@ -256,12 +322,11 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
     }
 }
 
-/// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's worktree is
-/// seeding: the base answered).
+/// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's view lags: a
+/// seeding worktree's base answered, a check that did not end, a pass that waits).
 fn put_exact(out: &mut w::QueryAnswer, ex: hrafn::exact::ExactAnswer, of: &ViewOf) {
-    let seeding = of.state.is_some_and(|s| s.seeding());
     out.epoch = ex.epoch;
-    out.complete = ex.complete && !seeding;
+    out.complete = ex.complete && of.fresh.exact();
     out.exact = ex
         .hits
         .into_iter()
@@ -387,14 +452,44 @@ fn scope_of(s: Option<w::Scope>) -> Scope {
 
 /// `.drgnx/search.toml` of ROOT as a layer ([`hrafn::files::read_repo`], at most 64 KiB, read as data). No file is an
 /// empty layer; a file that does not read is an `Err`.
-pub fn config_file(root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
-    hrafn::files::read_repo(root).map_err(|e| villa::Error::invalid(e.to_string()))
+pub fn config_file(b: &saman::Blocking, root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
+    hrafn::files::read_repo(b, root).map_err(|e| villa::Error::invalid(e.to_string()))
 }
 
 impl Hub {
+    /// Hrafn's state in the hub whose one-shot tasks are owned by TREE (the hub's stop tree).
+    pub fn new(tree: &saman::tree::Tree) -> Hub {
+        Hub {
+            front: OnceLock::new(),
+            dirs: OnceLock::new(),
+            search: OnceLock::new(),
+            saved: OnceLock::new(),
+            projects: Arc::new(slots::Slots::new(tree)),
+            watches: Mutex::default(),
+            download: Downloads::default(),
+            embed: Arc::default(),
+            probes: Probes::default(),
+            serve: Mutex::new(None),
+            engine_wait: Mutex::new(None),
+            shots: clock::Shots::new(tree, "search:shots"),
+            owners: tree.clone(),
+        }
+    }
+
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
         annall::done(self.front.set(Arc::downgrade(front)), "methods");
+    }
+
+    /// The hub is stopping: every open project ends and its store is closed and awaited, so no code store's write is
+    /// dropped at the exit.
+    pub async fn close_projects(&self) {
+        end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
+        self.projects.end();
+        // the projects were the engines' users: now the engine's processes, the reranker and the embed worker end
+        if let Some(search) = self.search.get() {
+            search.stop().await;
+        }
     }
 
     /// The front the hub was bound to, while it lives.
@@ -403,25 +498,29 @@ impl Hub {
     }
 
     /// Where things are, once the server knows: ENV for the state and cache folders, HOME and CONFIG for the deny-list,
-    /// RUNTIME for the model consent.
+    /// KEPT (`search.db`) for the consents, the install rows and the server pins.
     pub fn configure(
         &self,
         env: &Env,
         home: PathBuf,
         config: PathBuf,
-        runtime: urdr::Handle,
+        kept: urdr::Handle,
         parsers: Arc<hrafn::chunk::Parsers>,
     ) {
-        annall::done(
-            self.search
-                .set(Search::new(env, runtime.clone(), parsers.clone())),
-            "methods",
-        );
+        let search = Arc::new(Search::new(
+            env,
+            kept.clone(),
+            parsers.clone(),
+            self.owners.clone(),
+        ));
+        // the owners of its turns, before any request
+        search.start();
+        annall::done(self.search.set(search), "methods");
         // the installs' restart story: one an earlier hub run left running has failed (the row's, never the files');
         // one this run began meanwhile goes on, so its order with an early download does not matter
         if let Some(search) = self.search.get() {
             let installs = search.installs().clone();
-            clock::spawn("search:install-rows", async move {
+            self.shots.spawn("search:install-rows", async move {
                 installs
                     .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
                     .await;
@@ -439,11 +538,25 @@ impl Hub {
                 env: env.clone(),
                 home,
                 config,
-                runtime,
+                kept,
                 parsers,
             }),
             "methods",
         );
+    }
+
+    /// `status.degraded`'s rows from search: the built-in embedder on the CPU path after a lost GPU.
+    pub fn degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
+        self.search
+            .get()
+            .and_then(|s| s.cpu_fallback())
+            .map(|why| runstav::methods::hub::Degraded {
+                part: "search/embed".to_string(),
+                kind: "cpu-fallback".to_string(),
+                why: format!("the built-in model lost its GPU and runs on the CPU: {why}"),
+            })
+            .into_iter()
+            .collect()
     }
 
     /// The built-in model's worker, once its install row says it is installed.
@@ -473,13 +586,16 @@ impl Hub {
         };
         let dirs = self.dirs().ok()?;
         let gguf = hrafn_embed::default_gguf();
-        let consented = super::stored_engine_consent(&dirs.runtime)
+        let consented = super::stored_engine_consent(&dirs.kept)
             .await
             .is_some_and(|c| c.model == gguf.id);
         let settings = super::engine_setup::EngineSettings::from_values(
             &front.settings.current().loaded.values,
         );
-        let on_battery = super::power::on_battery(&super::power::root());
+        let on_battery =
+            crate::clock::blocking(|b| super::power::on_battery(b, &super::power::root()))
+                .await
+                .unwrap_or(false);
         match self
             .search
             .get()?
@@ -569,9 +685,14 @@ impl Hub {
             }
         }
         WatchStatus {
-            max_user_watches: eitri::fs::read_to_string(MAX_USER_WATCHES)
-                .ok()
-                .and_then(|t| t.trim().parse().ok()),
+            // a `/proc` read never waits on a disk (the concurrency standard): no token
+            max_user_watches: eitri::read_under_string(
+                Path::new("/proc"),
+                Path::new(MAX_USER_WATCHES),
+                64,
+            )
+            .ok()
+            .and_then(|t| t.trim().parse().ok()),
             projects,
         }
     }
@@ -579,24 +700,71 @@ impl Hub {
     /// The Search view ran SPEC in ROOT (`search/run`): a recent search once it stands for the typing pause. Nothing
     /// before the hub has its folders. The file is written on a thread of its own, never on the search's path (a
     /// write and its sync took a key's search past the next key).
-    pub fn offer_recent(&self, root: &std::path::Path, view: &str, spec: w::SearchSpec) {
+    pub fn offer_recent(
+        &self,
+        b2: &saman::Blocking,
+        root: &std::path::Path,
+        view: &str,
+        spec: w::SearchSpec,
+    ) {
         let Some(s) = self.saved.get() else { return };
-        if s.offer(root, view, spec, crate::clock::now()) {
+        if s.offer(b2, root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
-            annall::done(
-                saman::spawn_thread("search-recent", move || {
-                    annall::done(s.flush(&root), "methods");
-                }),
-                "search-recent",
-            );
+            self.shots.spawn("search-recent", async move {
+                annall::done(
+                    clock::blocking(move |b| annall::done(s.flush(b, &root), "methods")).await,
+                    "search-recent",
+                );
+            });
         }
     }
 
-    fn saved(&self) -> Result<&Saved, Error> {
-        self.saved
+    /// `search/symbol-at`.
+    pub(crate) async fn symbol_at(&self, a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
+        symbol_at(&self.parsers().current(), a).await
+    }
+
+    /// F with the recent and saved searches, on a blocking thread (their files are read and written there).
+    async fn on_saved<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&saman::Blocking, &Saved) -> Result<R, Error> + Send + 'static,
+    ) -> Result<R, Error> {
+        let s = self
+            .saved
             .get()
-            .map(Arc::as_ref)
-            .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))
+            .cloned()
+            .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))?;
+        clock::blocking(move |b| f(b, &s)).await.map_err(internal)?
+    }
+
+    /// `search/recent`: ROOT's recent searches, newest first.
+    pub(crate) async fn recent(&self, r: &w::RootParams) -> Result<w::RecentAnswer, Error> {
+        let root = PathBuf::from(r.root.as_str());
+        self.on_saved(move |b, s| {
+            Ok(w::RecentAnswer {
+                recent: s.recent(b, &root, crate::clock::now()),
+            })
+        })
+        .await
+    }
+
+    /// `search/saved/list`: ROOT's saved searches, then the project's.
+    pub(crate) async fn saved_list(&self, r: &w::RootParams) -> Result<w::SavedList, Error> {
+        let root = PathBuf::from(r.root.as_str());
+        self.on_saved(move |b, s| {
+            let (saved, problems) = s.list(b, &root);
+            Ok(w::SavedList { saved, problems })
+        })
+        .await
+    }
+
+    /// `search/scope-bases`: the Branch scope's menu of ROOT.
+    pub(crate) async fn scope_bases(&self, r: &w::RootParams) -> Result<w::ScopeBases, Error> {
+        let root = PathBuf::from(r.root.as_str());
+        crate::clock::blocking(move |b| scope::bases(b, &root))
+            .await
+            .map_err(internal)?
+            .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
     }
 
     /// The hub's parser set holder; a text-only one while search is not set up (nothing then parses).
@@ -615,19 +783,33 @@ impl Hub {
 
     /// The servers that can embed, in the gateway's order, with the model each embeds with.
     fn servers(&self, front: &Front) -> Vec<ProviderEmbedder> {
+        self.servers_why(front).0
+    }
+
+    /// [`Hub::servers`], and why there are none when the gateway cannot say (it is not listening): a query puts that in
+    /// its answer instead of reading it as "no server is set up".
+    fn servers_why(&self, front: &Front) -> (Vec<ProviderEmbedder>, Option<String>) {
         let current = front.settings.current();
         let chain = crate::settings::providers::role_chain(
             &current.loaded.values.ai_roles,
             &crate::settings::defaults().roles,
             "embed",
         );
-        front.gate.embedders(&chain).unwrap_or_default()
+        match front.gate.embedders(&chain) {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e.message)),
+        }
     }
 
     /// What server S proves of its model now: a probe of it, read at need. Calls that ask while one is in flight take
     /// its answer (which S then takes as its own), so concurrent queries cost the server one probe; nothing is kept
     /// after it answers. None: it does not answer.
     async fn probed(&self, s: &ProviderEmbedder) -> Option<Identity> {
+        self.probed_why(s).await.ok()
+    }
+
+    /// [`Hub::probed`] with the reason a server does not answer: the probe's own error, kept for the answer's notice.
+    async fn probed_why(&self, s: &ProviderEmbedder) -> Result<Identity, String> {
         let key = s.cache_key();
         let (mut rx, mine) = {
             let mut p = saman::lock(&self.probes);
@@ -646,7 +828,7 @@ impl Hub {
                 probes: &self.probes,
                 key,
             };
-            let got = DocEmbedder::probe(s).await.ok();
+            let got = DocEmbedder::probe(s).await.map_err(|e| e.0);
             drop(flight);
             tx.send_replace(Some(got.clone()));
             return got;
@@ -654,15 +836,16 @@ impl Hub {
         // the answer taken out of the watch's guard before any await
         let answered = crate::clock::real(rx.wait_for(Option::is_some))
             .await
-            .map(|v| v.clone().flatten());
+            .map(|v| v.clone());
         match answered {
-            Ok(got) => {
-                if let Some(i) = &got {
+            Ok(Some(got)) => {
+                if let Ok(i) = &got {
                     s.seed(i.clone());
                 }
                 got
             }
-            Err(_) => DocEmbedder::probe(s).await.ok(),
+            // the probe of the call it waited on was dropped: this call probes itself
+            Ok(None) | Err(_) => DocEmbedder::probe(s).await.map_err(|e| e.0),
         }
     }
 
@@ -727,7 +910,7 @@ impl Hub {
         embedders: Vec<Arc<dyn DocEmbedder>>,
         remotes: Vec<(String, String, Option<String>, bool)>,
     ) -> Vec<Arc<dyn super::sources::Source>> {
-        let db = front.gate.runtime_db();
+        let db = self.dirs().ok().map(|d| d.kept.clone());
         let docs = embedders.into_iter().map(|e| {
             Arc::new(super::sources::DocSource::new(e)) as Arc<dyn super::sources::Source>
         });
@@ -735,7 +918,7 @@ impl Hub {
             let pins: Arc<dyn super::remote::Pins> = match &db {
                 Some(db) => Arc::new(super::remote::KvPins {
                     db: db.clone(),
-                    key: super::remote::pin_key(&id),
+                    provider: id.clone(),
                 }),
                 None => Arc::new(super::remote::MemPins::default()),
             };
@@ -754,9 +937,15 @@ impl Hub {
     }
 
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
-    /// not open, or while another call holds the list.
+    /// not open (or opening now), or while another call holds the map of slots.
     pub fn opened(&self, id: &str) -> Option<Arc<Project>> {
-        Some(self.projects.try_lock().ok()?.get(id)?.project.clone())
+        self.projects.find(id)?.peek(|o| o.project.clone())
+    }
+
+    /// How many projects were ended since the hub started (test-hooks: `__test_projects_ended`).
+    #[cfg(feature = "test-hooks")]
+    pub fn projects_ended(&self) -> u64 {
+        self.dirs().map_or(0, |d| d.caches.ended())
     }
 
     /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
@@ -822,10 +1011,56 @@ impl Hub {
             fingerprints.join(","),
             wait.as_deref().unwrap_or_default()
         );
-        let mut open = self.projects.lock().await;
+        // this project's own turn, for its whole open: no other project waits for it
+        let slot = self.projects.slot(&id);
+        let Some(bound) = self.front() else {
+            return Err(internal("search: the hub is not bound to its front"));
+        };
+        // the job owns its hub: the bound front holds the one the hub is in
+        let (me, given) = (
+            bound.search.clone(),
+            OpenWith {
+                real,
+                base,
+                sig,
+                sources_sig,
+                tokens,
+                embedders,
+                remotes,
+                wait,
+            },
+        );
+        slot.turn(move |mut open| async move {
+            let opened = me.open_project(&bound, given, &mut open).await;
+            (open, opened)
+        })
+        .await
+        .map_err(|e| internal(format!("search: the project's turn: {e}")))?
+    }
+
+    /// The part of [`Hub::project`] that is one turn of the project's slot: OPEN is the state the slot kept (none: not
+    /// open), and what it holds after is what the slot keeps.
+    async fn open_project(
+        &self,
+        front: &Front,
+        given: OpenWith,
+        open: &mut Option<Open>,
+    ) -> Result<Arc<Project>, Error> {
+        let OpenWith {
+            real,
+            base,
+            sig,
+            sources_sig,
+            tokens,
+            embedders,
+            remotes,
+            wait,
+        } = given;
+        let dirs = self.dirs()?;
+        let unread = |e: String| internal(format!("search: {e}"));
         // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = front.settings.current().loaded.values.search_battery_engine;
-        if let Some(o) = open.get_mut(&id)
+        if let Some(o) = open.as_mut()
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
@@ -841,6 +1076,10 @@ impl Hub {
             .config_for(front, base.as_deref().unwrap_or(&real))
             .await
             .map_err(unread)?;
+        // another base: the old project ends (its store closed and awaited) before the new one opens the file
+        if let Some(old) = open.take() {
+            old.project.close().await;
+        }
         let project = Arc::new(
             Project::open(ProjectSpec {
                 root: real.clone(),
@@ -857,6 +1096,8 @@ impl Hub {
                 base,
                 #[cfg(feature = "test-hooks")]
                 test_permits: None,
+                #[cfg(feature = "test-hooks")]
+                test_pressure: None,
             })
             .await
             .map_err(project_error)?,
@@ -876,21 +1117,28 @@ impl Hub {
         }));
         // the base checkout's events arm tier 1: it is the watcher's main tree
         let base_root = project.base_root().to_path_buf();
-        let main = match crate::history::wire::git_dirs(&base_root) {
-            Some((gitdir, _)) if base_root != real => hrafn::TreeSpec {
+        let at = real.clone();
+        // reads the git files: on the blocking pool, not on a runtime worker
+        let main = clock::blocking(move |b| match stofn::gitdirs::git_dirs(b, &base_root) {
+            Some((gitdir, _)) if base_root != at => hrafn::TreeSpec {
                 key: hrafn::MAIN_TREE.into(),
                 root: base_root,
                 gitdir,
             },
-            _ => hrafn::TreeSpec::main(&real),
-        };
-        let w2 = watch.clone();
-        let added = crate::clock::blocking(move || w2.add_tree(main))
-            .await
-            .map_err(internal)?;
-        if watch.is_up() {
-            project.watch(watch.clone());
-        }
+            _ => hrafn::TreeSpec::main(&at),
+        })
+        .await
+        .map_err(internal)?;
+        let (w2, p2) = (watch.clone(), project.clone());
+        let added = crate::clock::blocking(move |b| {
+            let added = w2.add_tree(b, main);
+            if w2.is_up() {
+                p2.watch(b, w2.clone());
+            }
+            added
+        })
+        .await
+        .map_err(internal)?;
         let state = hrafn::Watch::shared_state(&*watch);
         if let Err(e) = added {
             let mut s = saman::lock(&state);
@@ -912,7 +1160,8 @@ impl Hub {
         project.start_tier2();
         let weak = Arc::downgrade(&project);
         let mut arrivals = project.arrivals();
-        clock::spawn("search:driver", async move {
+        // the project's own task: its close ends it
+        project.own_task(clock::spawn("search:driver", async move {
             // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
             // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
@@ -937,17 +1186,14 @@ impl Hub {
                     } => {}
                 }
             }
+        }));
+        *open = Some(Open {
+            project: project.clone(),
+            sig,
+            sources: sources_sig,
+            _watch: watch,
+            _watch_state: state,
         });
-        open.insert(
-            id,
-            Open {
-                project: project.clone(),
-                sig,
-                sources: sources_sig,
-                _watch: watch,
-                _watch_state: state,
-            },
-        );
         Ok(project)
     }
 
@@ -975,6 +1221,7 @@ impl Hub {
     /// whole answer (a seeding worktree's is not).
     pub async fn query(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
         let mode = q.mode.unwrap_or_default();
+        let narrow = Arc::new(narrow_of(q).await?);
         let (p, of) = self
             .view_of(front, Path::new(q.root.as_str()), q.base == Some(true))
             .await?;
@@ -982,23 +1229,33 @@ impl Hub {
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
         ) {
-            let ex = self.exact_group(front, &p, &of, q, mode).await?;
+            let ex = self.exact_group(front, &p, &of, q, mode, &narrow).await?;
             let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
             let a = hrafn::Answer {
                 hits: Vec::new(),
                 lag,
                 model: None,
-                notice: None,
+                notices: Vec::new(),
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
             put_exact(&mut out, ex, &of);
             return Ok(out);
         }
-        let mut out = self.ranked(front, q, &p, &of).await?;
+        let mut out = if !narrow.is_empty() {
+            // the top 100 of the fused list, then the files in scope, then the k asked for
+            let mut wide = q.clone();
+            wide.k = Some(100);
+            let mut o = self.ranked(front, &wide, &p, &of).await?;
+            o.hits.retain(|h| narrow.allows(&h.path));
+            o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
+            o
+        } else {
+            self.ranked(front, q, &p, &of).await?
+        };
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
-            let ex = self.exact_group(front, &p, &of, q, mode).await?;
+            let ex = self.exact_group(front, &p, &of, q, mode, &narrow).await?;
             put_exact(&mut out, ex, &of);
         }
         Ok(out)
@@ -1015,6 +1272,7 @@ impl Hub {
         of: &ViewOf,
         q: &w::QueryParams,
         mode: w::QueryMode,
+        cut: &Arc<hrafn::files::PathGlobs>,
     ) -> Result<hrafn::exact::ExactAnswer, Error> {
         use hrafn::exact::{Case, ExactError, ExactQuery};
         let text = q.text.as_str().to_string();
@@ -1029,6 +1287,7 @@ impl Hub {
             multiline: mode == w::QueryMode::Regex && text.contains("\\n"),
             include_ignored: q.include_ignored == Some(true),
             caller: hrafn::files::Caller::Agent,
+            paths: (!cut.is_empty()).then(|| Arc::clone(cut)),
             pattern: text.clone(),
             ..ExactQuery::default()
         };
@@ -1070,21 +1329,25 @@ impl Hub {
             .map_err(internal)?;
         let root = of.root.clone();
         let project = Arc::clone(p);
-        let found = crate::clock::blocking(move || {
+        let found = crate::clock::blocking(move |b| {
             let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
             // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
-            let allow = |rel: &str| project.allowed_under(&root, rel);
+            let allow = |b: &saman::Blocking, rel: &str| project.allowed_under(b, &root, rel);
             match &pattern {
                 Some(pat) => hrafn::exact::scan_pattern(
-                    &snap,
-                    &root,
-                    door.as_ref(),
-                    &allow,
+                    b,
+                    &hrafn::exact::Reads {
+                        snap: &snap,
+                        root: &root,
+                        door: door.as_ref(),
+                        allow: &allow,
+                        narrow: narrow.as_ref(),
+                    },
                     pat,
                     &eq,
-                    narrow.as_ref(),
                 ),
                 None => hrafn::exact::scan_with(
+                    b,
                     &snap,
                     &root,
                     door.as_ref(),
@@ -1131,7 +1394,8 @@ impl Hub {
         let mut qvecs: HashMap<Fingerprint, Vec<f32>> = HashMap::new();
         let mut labels: HashMap<Fingerprint, String> = HashMap::new();
         let mut ids: HashMap<Fingerprint, Identity> = HashMap::new();
-        let mut down: Vec<String> = Vec::new();
+        // each part asked that did not answer, with its reason: they reach the answer whether another part answered or not
+        let mut notices: Vec<hrafn::Notice> = Vec::new();
         // the local engine is asked as a server is: first, when it covers enough or is the only way to vectors
         if let Some((_, e)) = self.engine(front).await {
             let id = e.identity();
@@ -1148,7 +1412,10 @@ impl Hub {
                             "search: the local engine did not answer the question: {}",
                             why.0
                         );
-                        down.push(id.label.clone());
+                        notices.push(hrafn::Notice::new(
+                            hrafn::NoticeKind::EmbedDown,
+                            format!("{}: {}", id.label, why.0),
+                        ));
                         false
                     }
                 }
@@ -1158,12 +1425,25 @@ impl Hub {
             labels.insert(id.fp, id.label);
             infos.push((id.fp, lag, up));
         }
-        for s in self.servers(front) {
+        let (servers, gate_down) = self.servers_why(front);
+        if let Some(why) = gate_down {
+            notices.push(hrafn::Notice::new(
+                hrafn::NoticeKind::EmbedDown,
+                format!("the gateway's embedders: {why}"),
+            ));
+        }
+        for s in servers {
             // a server states its model now (a probe of the last few seconds counts): another model under the same
             // URL is another fingerprint, with its own vectors
-            let Some(id) = self.probed(&s).await else {
-                down.push(s.provider().to_owned());
-                continue;
+            let id = match self.probed_why(&s).await {
+                Ok(id) => id,
+                Err(why) => {
+                    notices.push(hrafn::Notice::new(
+                        hrafn::NoticeKind::EmbedDown,
+                        format!("{}: {why}", s.provider()),
+                    ));
+                    continue;
+                }
             };
             let lag = p.lag(Some(&id)).await.map_err(project_error)?;
             ids.insert(id.fp, id.clone());
@@ -1180,7 +1460,10 @@ impl Hub {
                             id.label,
                             e.0
                         );
-                        down.push(id.label.clone());
+                        notices.push(hrafn::Notice::new(
+                            hrafn::NoticeKind::EmbedDown,
+                            format!("{}: {}", id.label, e.0),
+                        ));
                         false
                     }
                 }
@@ -1201,14 +1484,21 @@ impl Hub {
             labels.insert(i.fp, i.label.clone());
             ids.insert(i.fp, i.clone());
         }
-        let mut notice = None;
+        let mut no_model = None;
         let qvec: Option<(Fingerprint, Vec<f32>)> = match chosen {
             Some(m) if qvecs.contains_key(&m) => qvecs.remove(&m).map(|v| (m, v)),
             Some(m) => match &builtin {
                 Some(b) => match b.embed_query(text, None).await {
-                    Ok(v) => Some((m, v)),
+                    Ok(v) => {
+                        // the built-in worker answered: on the CPU, after a lost GPU, it says so in the answer
+                        notices.extend(cpu_fallback_notice(&b.facts()));
+                        Some((m, v))
+                    }
                     Err(e) => {
-                        notice = Some(format!("the built-in model did not answer: {}", e.0));
+                        notices.push(hrafn::Notice::new(
+                            hrafn::NoticeKind::EmbedDown,
+                            format!("the built-in model did not answer: {}", e.0),
+                        ));
                         None
                     }
                 },
@@ -1217,11 +1507,7 @@ impl Hub {
             None => {
                 let engine_wait = saman::lock(&self.engine_wait).clone();
                 let builtin_why = self.builtin_reason(front).await;
-                notice = Some(no_vectors_reason(
-                    engine_wait.as_deref(),
-                    || builtin_why,
-                    &down,
-                ));
+                no_model = Some(no_vectors_reason(engine_wait.as_deref(), || builtin_why));
                 None
             }
         };
@@ -1252,16 +1538,19 @@ impl Hub {
                 .search_fresh_ms
                 .map_or(super::project::FRESH_MS, Duration::from_millis);
             if !within.is_zero() {
-                newer = p
-                    .embed_dirty(cache, within)
-                    .await
-                    .map_err(project_error)?
-                    .left;
+                let fresh = p.embed_dirty(cache, within).await.map_err(project_error)?;
+                newer = fresh.left;
+                // a time limit is the budget, and the lag line counts what it left; a source that is down is a notice
+                if let Some(super::project::FreshWhy::SourceDown(why)) = fresh.why {
+                    notices.push(hrafn::Notice::new(
+                        hrafn::NoticeKind::EmbedDown,
+                        format!("newer chunks have no vectors: {why}"),
+                    ));
+                }
             }
         }
         // `search.rerank`: the local reranker (the engine's GPU lane) reorders the top 30; without it installed or its
         // GPU the answer is the fused one, with a notice
-        let mut rerank_notice = None;
         let reranker = if front.settings.current().loaded.values.search_rerank {
             match self
                 .engine(front)
@@ -1270,10 +1559,10 @@ impl Hub {
             {
                 Some(r) => Some(r),
                 None => {
-                    rerank_notice = Some(
-                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)"
-                            .to_string(),
-                    );
+                    notices.push(hrafn::Notice::new(
+                        hrafn::NoticeKind::Rerank,
+                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)",
+                    ));
                     None
                 }
             }
@@ -1286,34 +1575,29 @@ impl Hub {
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
-            &move |rel: &str| pr.read_now_in(&at, rel),
+            &hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel)),
             reranker
                 .as_deref()
                 .map(|r| r as &dyn hrafn::rerank::Reranker),
         )
         .await
         .map_err(internal)?;
-        if let Some(n) = rerank_notice {
-            a.notice = Some(match a.notice.take() {
-                Some(old) => format!("{old}; {n}"),
-                None => n,
-            });
+        // the specific reason for no vectors takes the place of the search's generic one
+        if let Some(why) = no_model
+            && a.model.is_none()
+        {
+            a.notices.retain(|n| n.kind != hrafn::NoticeKind::NoModel);
+            a.notices
+                .insert(0, hrafn::Notice::new(hrafn::NoticeKind::NoModel, why));
         }
-        if a.model.is_none() {
-            a.notice = notice.or(a.notice);
+        for n in notices {
+            a.say(n);
         }
         let view = wire_view(of, &a);
         let mut out = wire_answer(&a, view);
         if newer > 0 {
             out.lag_line
                 .push_str(&format!("; pending: {newer} chunks newer than the vectors"));
-        }
-        // a saved file's chunks, symbols and references come with the next pass: the exact modes see it, these not yet
-        let owed = p.store().owed_paths().await.map_err(internal)?.len();
-        if owed > 0 {
-            out.lag_line.push_str(&format!(
-                "; pending: {owed} saved files not parsed yet (their symbols and chunks come with the next pass)"
-            ));
         }
         // clients print the label, not the 64 hex characters
         if let Some(hex) = &a.model
@@ -1334,15 +1618,9 @@ impl Hub {
         base: bool,
     ) -> Result<(Arc<Project>, ViewOf), Error> {
         let p = self.project(front, root).await?;
-        p.fresh_for_query().await.map_err(project_error)?;
+        // the gate of the base and of the tree runs inside: the view is exact, or says what lags
         let of = if base {
-            ViewOf {
-                view: hrafn::View::Base,
-                worktree: None,
-                root: p.root().to_path_buf(),
-                state: None,
-                checking: false,
-            }
+            p.base_view().await.map_err(project_error)?
         } else {
             // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
             let touched = front.core.runs.git().is_touched(root).await.unwrap_or(true);
@@ -1351,9 +1629,23 @@ impl Hub {
         Ok((p, of))
     }
 
-    /// How current a structural answer from OF is.
-    async fn fresh(&self, p: &Project, of: &ViewOf) -> Result<w::Fresh, Error> {
+    /// How current a structural answer from OF is, once LIVE closed what it could: the owed files LIVE read are no lag
+    /// (their answer is of their bytes now); the ones it did not read are the `owed` lag (their rows are out of the answer).
+    async fn fresh(
+        &self,
+        p: &Project,
+        of: &ViewOf,
+        live: &hrafn::live::Live,
+    ) -> Result<w::Fresh, Error> {
         let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
+        let mut view_fresh = of.fresh.clone();
+        view_fresh.lags.retain(|l| l.why != hrafn::LagWhy::Owed);
+        if !live.unread.is_empty() {
+            view_fresh.lags.push(hrafn::Lagging::with_files(
+                hrafn::LagWhy::Owed,
+                live.unread.clone(),
+            ));
+        }
         Ok(w::Fresh {
             files_pending: lag.dirty_files,
             view: w::QueryView {
@@ -1363,6 +1655,9 @@ impl Hub {
                     .state
                     .map_or("base", hrafn::TreeState::as_str)
                     .to_string(),
+                at: of.fresh.at.clone(),
+                base: of.fresh.base.clone(),
+                lags: wire_lags(&view_fresh),
             },
         })
     }
@@ -1414,10 +1709,11 @@ impl Hub {
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
+        let live = p.live_of(&of).await.map_err(project_error)?;
         let mut groups = Vec::new();
         for name in asked {
             f.name = name.clone();
-            let found = hrafn::symbols::find(p.store(), of.view, &f)
+            let found = hrafn::symbols::find_in(p.store(), of.view, &f, &live)
                 .await
                 .map_err(symbols_error)?;
             groups.push(w::SymbolsOfName {
@@ -1426,7 +1722,7 @@ impl Hub {
                 symbols: found.hits.into_iter().map(wire_hit).collect(),
             });
         }
-        let fresh = self.fresh(&p, &of).await?;
+        let fresh = self.fresh(&p, &of, &live).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::SymbolsAnswer {
@@ -1454,7 +1750,8 @@ impl Hub {
         let (p, of) = self
             .view_of(front, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let o = hrafn::symbols::outline(p.store(), of.view, &a.path)
+        let live = p.live_of(&of).await.map_err(project_error)?;
+        let o = hrafn::symbols::outline_in(p.store(), of.view, &a.path, &live)
             .await
             .map_err(symbols_error)?;
         let docs = a.docs != Some(false);
@@ -1469,7 +1766,7 @@ impl Hub {
                     ..wire_entry(e)
                 })
                 .collect(),
-            fresh: self.fresh(&p, &of).await?,
+            fresh: self.fresh(&p, &of, &live).await?,
         })
     }
 
@@ -1490,11 +1787,14 @@ impl Hub {
         let base = Self::base_for(front, &real).await.map_err(unread)?;
         let base = base.unwrap_or(real);
         let config = self.config_for(front, &base).await.map_err(unread)?;
-        let deny = norn::deny::DenyList::load(&dirs.home, &dirs.config);
+        let (home, config_dir) = (dirs.home.clone(), dirs.config.clone());
         let (root, path) = (base.clone(), a.path.clone());
-        let d = crate::clock::blocking(move || {
-            let allow = |p: &str| deny.check(&root.join(p)) == norn::deny::Verdict::Allowed;
-            hrafn::files::why(&root, &hrafn::GitCli, &config, &allow, &path)
+        let d = crate::clock::blocking(move |b| {
+            let deny = norn::deny::DenyList::load(b, &home, &config_dir);
+            let allow = |b: &saman::Blocking, p: &str| {
+                deny.check(b, &root.join(p)) == norn::deny::Verdict::Allowed
+            };
+            hrafn::files::why(b, &root, &hrafn::GitCli, &config, &allow, &path)
         })
         .await
         .map_err(internal)?
@@ -1579,7 +1879,8 @@ impl Hub {
                 .collect(),
             tokens: m.tokens as u32,
             files_total: m.files_total as u32,
-            fresh: self.fresh(&p, &of).await?,
+            // the map is the index's ranking: the owed files are the lag it says, none of them closed
+            fresh: self.fresh(&p, &of, &hrafn::live::Live::default()).await?,
         })
     }
 
@@ -1616,18 +1917,28 @@ impl Hub {
             },
         };
         let page = a.k.unwrap_or(20) as usize;
+        let globs = path_globs(a.include.as_deref(), a.exclude.as_deref())?;
+        // a glob cuts the list after it is read: the places are read in full (the most the index answers), then paged
+        let read = if globs.is_empty() {
+            from + page + 1
+        } else {
+            USAGES_READ_ALL
+        };
+        let live = p.live_of(&of).await.map_err(project_error)?;
         let mut next = None;
         let mut groups = Vec::new();
         for name in asked {
-            let mut u = hrafn::map::usages(
+            let mut u = hrafn::map::usages_in(
                 p.store(),
                 of.view,
                 &name,
                 a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
-                from + page + 1,
+                read,
+                &live,
             )
             .await
             .map_err(symbols_error)?;
+            u.usages.retain(|x| globs.allows(&x.path));
             if one {
                 let rest: Vec<_> = u.usages.drain(..).skip(from).collect();
                 if rest.len() > page {
@@ -1654,7 +1965,7 @@ impl Hub {
                     .collect(),
             });
         }
-        let fresh = self.fresh(&p, &of).await?;
+        let fresh = self.fresh(&p, &of, &live).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::UsagesAnswer {
@@ -1884,26 +2195,16 @@ impl Hub {
         let per_class = p
             .store()
             .handle()
-            .read(|c| {
-                let mut st = c.prepare(
-                    "select f.class, count(*), coalesce(sum(n.n), 0) from file f
-                     left join (select parse, count(*) as n from chunk group by parse) n
-                       on n.parse = f.parse
-                     where f.tree = 0 group by f.class order by f.class",
-                )?;
-                let classes = st
-                    .query_map([], |r| {
-                        Ok(w::ClassCount {
-                            class: r.get(0)?,
-                            files: r.get::<_, i64>(1)?.try_into().unwrap_or(0),
-                            chunks: r.get::<_, i64>(2)?.try_into().unwrap_or(0),
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(classes)
-            })
+            .read(|c| Ok(hrafn::class_counts(c)?))
             .await
-            .map_err(internal)?;
+            .map_err(internal)?
+            .into_iter()
+            .map(|(class, files, chunks)| w::ClassCount {
+                class,
+                files,
+                chunks,
+            })
+            .collect::<Vec<_>>();
         // the vectors of this project's keys in each cache the hub has open (one per fingerprint)
         let mut models: Vec<w::ModelCount> = Vec::new();
         for cache in p.caches().opened().await {
@@ -1924,7 +2225,8 @@ impl Hub {
             if n > 0 {
                 models.push(w::ModelCount {
                     model: cache.fp_hex().to_string(),
-                    label: None,
+                    // the name in the cache's own record, for a model no embedder states now
+                    label: cache.model_id().await,
                     vectors: n.try_into().unwrap_or(0),
                 });
             }
@@ -1948,7 +2250,7 @@ impl Hub {
         let models: Vec<w::ModelCount> = models
             .into_iter()
             .map(|m| w::ModelCount {
-                label: known.get(&m.model).cloned(),
+                label: known.get(&m.model).cloned().or(m.label),
                 ..m
             })
             .collect();
@@ -1973,7 +2275,8 @@ impl Hub {
             .find(|(r, _)| r == p.root())
             .and_then(|(_, w)| w.upgrade())
             .map_or(0, |s| saman::lock(&s).watched as u64);
-        let limit: Option<u64> = eitri::fs::read_to_string(MAX_USER_WATCHES)
+        let limit: Option<u64> = eitri::fs::read_to_string_async(MAX_USER_WATCHES)
+            .await
             .ok()
             .and_then(|t| t.trim().parse().ok());
         let watch = w::SearchWatch {
@@ -1983,6 +2286,7 @@ impl Hub {
             unwatched: trees.iter().filter(|t| !t.watched).count() as u64,
         };
         Ok(w::StatusAnswer {
+            id: p.id().to_owned(),
             files: per_class.iter().map(|c| c.files).sum(),
             chunks: per_class.iter().map(|c| c.chunks).sum(),
             per_class,
@@ -2007,8 +2311,8 @@ impl Hub {
                 .collect(),
             worker: worker_status(builtin.as_deref()),
             tier2: tier2_name(&st.tier2).to_string(),
-            state: p.state().name().to_owned(),
-            why: wire_why(p.state()),
+            stores: p.store_pressures().await,
+            state: (&p.state()).into(),
             embedded: st.embedded,
             trees,
             watch,
@@ -2016,8 +2320,12 @@ impl Hub {
     }
 
     async fn typing(&self) {
-        for o in self.projects.lock().await.values() {
-            o.project.note_typing();
+        for slot in self.projects.all() {
+            // a project that opens now has no typing to note yet (its state is out of the slot), and its call must
+            // not wait for the open
+            if let Some(project) = slot.peek(|o| o.project.clone()) {
+                project.note_typing();
+            }
         }
     }
 
@@ -2029,7 +2337,7 @@ impl Hub {
             return Ok(hrafn::View::Tree(t.id));
         }
         let base = p.base_root().to_path_buf();
-        let current = clock::blocking(move || scope::bases(&base))
+        let current = clock::blocking(move |b| scope::bases(b, &base))
             .await
             .map_err(internal)?
             .ok()
@@ -2066,7 +2374,7 @@ impl Hub {
     pub(crate) async fn list(&self) -> Result<w::ListAnswer, Error> {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
-        let ids = dirs.caches.stores();
+        let ids = dirs.caches.stores_async().await.map_err(internal)?;
         let mut roots = Vec::new();
         for id in ids {
             if let Some(r) = self.root_info(&state, &id).await {
@@ -2079,23 +2387,18 @@ impl Hub {
     /// Store ID's row: its counts read-only, its state from the open project or from what the user set.
     async fn root_info(&self, state: &Path, id: &str) -> Option<w::RootInfo> {
         let path = hrafn::CodeStore::path_of(state, id);
-        let bytes: u64 = super::manage::store_files(state, id)
-            .iter()
-            .filter_map(|f| std::fs::metadata(f).ok())
-            .map(|m| m.len())
-            .sum();
+        let mut bytes = 0u64;
+        for f in super::manage::store_files(state, id) {
+            bytes += eitri::fs::metadata_async(f).await.map_or(0, |m| m.len());
+        }
         let p2 = path.clone();
-        let (root, user, files, chunks) = crate::clock::blocking(move || {
+        let (root, user, files, chunks) = crate::clock::blocking(move |_b| {
             let c = urdr::open_readonly(&p2).ok()?;
             let root = urdr::meta(&c, super::project::META_BASE_ROOT).ok()??;
             let user = urdr::meta(&c, super::manage::META_STATE).ok().flatten();
-            let count = |sql: &str| {
-                c.query_row(sql, [], |r| r.get::<_, i64>(0))
-                    .unwrap_or(0)
-                    .max(0) as u64
-            };
-            let files = count("select count(*) from file where tree = 0");
-            let chunks = count("select count(*) from chunk");
+            let counts = hrafn::class_counts(&c).unwrap_or_default();
+            let files: u64 = counts.iter().map(|(_, f, _)| f).sum();
+            let chunks: u64 = counts.iter().map(|(_, _, n)| n).sum();
             Some((root, user, files, chunks))
         })
         .await
@@ -2112,8 +2415,7 @@ impl Hub {
         Some(w::RootInfo {
             root,
             id: id.to_owned(),
-            state: st.name().to_owned(),
-            why: wire_why(st),
+            state: (&st).into(),
             open: open.is_some(),
             files,
             chunks,
@@ -2146,7 +2448,7 @@ impl Hub {
                     .id()
                     .to_owned(),
             ],
-            None => dirs.caches.stores(),
+            None => dirs.caches.stores_async().await.map_err(internal)?,
         };
         let user = match verb {
             "pause" => super::manage::UserState::Paused,
@@ -2163,7 +2465,11 @@ impl Hub {
                 }
                 .map_err(project_error)?,
                 None => {
-                    let store = hrafn::CodeStore::open_project(&state, &id, dirs.parsers.clone())
+                    let (caches, parsers, at) =
+                        (dirs.caches.clone(), dirs.parsers.clone(), id.clone());
+                    let store = crate::clock::blocking(move |b| caches.open_store(b, &at, parsers))
+                        .await
+                        .map_err(internal)?
                         .map_err(internal)?;
                     // the user's state written, `index now` kept
                     let was = store
@@ -2207,7 +2513,7 @@ impl Hub {
                 Some("root"),
             )
         })?;
-        if !hrafn::CodeStore::path_of(&state, &id).exists() {
+        if !eitri::fs::present_async(&hrafn::CodeStore::path_of(&state, &id)).await {
             return Err(error(
                 ErrorCode::InvalidParams,
                 "no index of this root",
@@ -2215,18 +2521,31 @@ impl Hub {
             ));
         }
         // closed first: its tier 2 ends with it
-        let base = match self.projects.lock().await.remove(&id) {
-            Some(o) => {
-                let base = o.project.base_root().to_path_buf();
-                o.project.stop().await.map_err(project_error)?;
-                base
-            }
-            None => real.clone(),
-        };
+        let slot = self.projects.slot(&id);
         let caches = self.dirs()?.caches.clone();
-        let gone = super::manage::delete_root(&caches, &id, Some(&base))
+        let (at, named) = (real.clone(), id.clone());
+        // the project's own turn: its close, its files' removal and nothing else of it run between
+        let gone = slot
+            .turn(move |open| async move {
+                let base = match open {
+                    Some(o) => {
+                        let base = o.project.base_root().to_path_buf();
+                        if let Err(e) = o.project.stop().await {
+                            return (None, Err(project_error(e)));
+                        }
+                        // its store closed and awaited before the files go
+                        o.project.close().await;
+                        base
+                    }
+                    None => at,
+                };
+                let gone = super::manage::delete_root(&caches, &named, Some(&base))
+                    .await
+                    .map_err(internal);
+                (None, gone)
+            })
             .await
-            .map_err(internal)?;
+            .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
         let record = json!({
             "root": real, "reason": "the user's search/delete", "at": clock::wall_secs() as i64,
             "bytes": gone.bytes, "vectors": gone.vectors, "packs": gone.packs,
@@ -2249,7 +2568,7 @@ impl Hub {
     async fn packs_reload(&self) -> Result<bool, Error> {
         let dirs = self.dirs()?;
         let env = dirs.env.clone();
-        let next = crate::clock::blocking(move || crate::parse_worker::load(&env))
+        let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env))
             .await
             .map_err(internal)?;
         let replaced = dirs.parsers.replace(next);
@@ -2262,38 +2581,29 @@ impl Hub {
     }
 
     /// `search/forget-pin`: the provider's pinned certificate forgotten (the next answer pins anew).
-    async fn forget_pin(&self, front: &Front, p: w::ForgetPinParams) -> Result<bool, Error> {
-        let db = front
-            .gate
-            .runtime_db()
-            .ok_or_else(|| internal("runtime.db is not open"))?;
-        Ok(crate::gateway::kv_del(&db, &super::remote::pin_key(&p.provider)).await)
+    async fn forget_pin(&self, _front: &Front, p: w::ForgetPinParams) -> Result<bool, Error> {
+        let db = self.dirs()?.kept.clone();
+        Ok(super::kept::del_pin(&db, &p.provider).await)
     }
+}
+
+/// The notice of an answer the built-in worker's vectors took part in, when that worker lost its GPU and runs on the CPU
+/// path ([`WorkerFacts::fallback`]): none while it runs on the device it chose.
+pub fn cpu_fallback_notice(facts: &muninn::search::worker::WorkerFacts) -> Option<hrafn::Notice> {
+    let reason = facts.fallback_reason()?;
+    Some(hrafn::Notice::new(
+        hrafn::NoticeKind::CpuFallback,
+        format!("the built-in model lost its GPU and runs on the CPU: {reason}"),
+    ))
 }
 
 /// What a query's `vectors: not used` notice says: the engine's own wait when the chain names it (it is the source
-/// that would have answered), else the built-in model's state; then the servers that did not answer.
-pub fn no_vectors_reason(
-    engine_wait: Option<&str>,
-    builtin: impl FnOnce() -> String,
-    down: &[String],
-) -> String {
-    let mut why = match engine_wait {
+/// that would have answered), else the built-in model's state. A server that did not answer is a notice of its own.
+pub fn no_vectors_reason(engine_wait: Option<&str>, builtin: impl FnOnce() -> String) -> String {
+    match engine_wait {
         Some(w) => format!("the engine waits: {w}"),
         None => builtin(),
-    };
-    if !down.is_empty() {
-        why = format!("{why}; servers that did not answer: {}", down.join("; "));
     }
-    why
-}
-
-/// Why a root waits, as the wire has it.
-fn wire_why(st: RootState) -> Option<w::PauseReason> {
-    st.why().map(|why| w::PauseReason {
-        name: why.name().to_owned(),
-        text: why.text(),
-    })
 }
 
 fn tier2_name(t: &Tier2) -> &'static str {
@@ -2305,6 +2615,7 @@ fn tier2_name(t: &Tier2) -> &'static str {
         Tier2::Waiting(Wait::Battery) => "battery",
         Tier2::Waiting(Wait::Load) => "load",
         Tier2::Waiting(Wait::DiskFloor) => "disk-floor",
+        Tier2::Waiting(Wait::StoreSlow(_)) => "store-slow",
         Tier2::Waiting(Wait::NoSource(_)) => "no-source",
         Tier2::Failed { .. } => "failed",
     }
@@ -2352,18 +2663,150 @@ async fn symbol_at(
     }
     let path = Path::new(a.root.as_str()).join(rel);
     let set = set.clone();
-    let name = crate::clock::blocking(move || {
-        let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
+    let name = crate::clock::blocking(move |b| {
+        let small =
+            eitri::fs::metadata(b, &path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
-            std::fs::read(&path).ok()?
+            eitri::fs::read(b, &path).ok()?
         } else {
             return None;
         };
-        hrafn::chunk::symbol_at_line(&set, &a.file, &String::from_utf8_lossy(&bytes), a.line)
+        hrafn::chunk::symbol_at_line(b, &set, &a.file, &String::from_utf8_lossy(&bytes), a.line)
     })
     .await
     .unwrap_or(None);
     Ok(w::SymbolAt { name })
+}
+
+/// The paths `search/files` answers when the call does not say, and the most it answers.
+const FILES_N: u32 = 100;
+const FILES_MAX: u32 = 200;
+
+/// `search/files` (MCP tiers design §5): ROOT's names ranked for QUERY off the runtime's threads, as an agent sees them
+/// (no dot path, no secret-looking name), less the `ignore` globs of ROOT's `.drgnx/search.toml`. The view path's
+/// fields (`view`, `exclude`, `ignore`) are refused: no compiled view takes rows.
+pub(crate) async fn files(p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
+    let refused = |path: &str| {
+        Err(error(
+            ErrorCode::InvalidParams,
+            "rows for a view come back with the Living Document UI: leave it out for the paths",
+            Some(path),
+        ))
+    };
+    if p.view.is_some() {
+        return refused("view");
+    }
+    if p.exclude.is_some() {
+        return refused("exclude");
+    }
+    if p.ignore.is_some() {
+        return refused("ignore");
+    }
+    let n = p.n.unwrap_or(FILES_N);
+    if !(1..=FILES_MAX).contains(&n) {
+        return Err(error(ErrorCode::InvalidParams, "1 to 200", Some("n")));
+    }
+    let root = PathBuf::from(p.root.as_str());
+    if !eitri::fs::is_dir_async(&root).await {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "an existing folder",
+            Some("root"),
+        ));
+    }
+    let (query, by_name) = (p.query, p.name.unwrap_or(false));
+    crate::clock::blocking(move |b| {
+        let exclude = config_file(b, &root).map(|c| c.ignore).unwrap_or_default();
+        let list = hrafn::rank::names(b, &root, false, hrafn::files::Caller::Agent, &exclude)
+            .map_err(internal)?;
+        let list = hrafn::rank::NameList::new(list);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let top = if by_name {
+            list.top_names(&query, n as usize, &cancel)
+        } else {
+            list.top(&query, n as usize, &cancel)
+        };
+        Ok(w::FilesAnswer {
+            files: top
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| r.path)
+                .collect(),
+        })
+    })
+    .await
+    .map_err(internal)?
+}
+
+/// How many places `search/usages` reads of a name when a glob cuts the list.
+const USAGES_READ_ALL: usize = 5_000;
+
+/// The globs of a question (`include` and `exclude`): at most 20 each, 1 to 200 characters, no NUL.
+fn path_globs(
+    include: Option<&[String]>,
+    exclude: Option<&[String]>,
+) -> Result<hrafn::files::PathGlobs, Error> {
+    for (name, list) in [("include", include), ("exclude", exclude)] {
+        let list = list.unwrap_or_default();
+        if list.len() > 20
+            || list
+                .iter()
+                .any(|g| g.trim().is_empty() || g.chars().count() > 200 || g.contains('\0'))
+        {
+            return Err(error(
+                ErrorCode::InvalidParams,
+                "at most 20 globs of 1 to 200 characters",
+                Some(name),
+            ));
+        }
+    }
+    Ok(hrafn::files::PathGlobs::new(
+        include.unwrap_or_default(),
+        exclude.unwrap_or_default(),
+    ))
+}
+
+/// What narrows a query's files: its globs, and the files of its git scope (relative to the root). The exact group
+/// reads only the files that stay (`ExactQuery::paths`), and the ranked hits are cut to them.
+async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error> {
+    let globs = path_globs(q.include.as_deref(), q.exclude.as_deref())?;
+    if q.git_base.is_some() && q.git_scope != Some(w::GitScopeKind::Branch) {
+        return Err(error(
+            ErrorCode::InvalidParams,
+            "a base goes with `git_scope: branch`",
+            Some("git_base"),
+        ));
+    }
+    let Some(kind) = q.git_scope else {
+        return Ok(globs);
+    };
+    let root = PathBuf::from(q.root.as_str());
+    let scope_kind = match kind {
+        w::GitScopeKind::Changed => w::ScopeKind::Changed,
+        w::GitScopeKind::Staged => w::ScopeKind::Staged,
+        w::GitScopeKind::Branch => w::ScopeKind::Branch,
+    };
+    let (at, base) = (root.clone(), q.git_base.clone());
+    let list = crate::clock::blocking(move |b| scope::files(b, &at, scope_kind, base.as_deref()))
+        .await
+        .map_err(internal)?
+        .map_err(|e| {
+            let path = match &e {
+                scope::ScopeError::NeedsBase(_) => "git_base",
+                _ if kind == w::GitScopeKind::Branch && q.git_base.is_some() => "git_base",
+                _ => "git_scope",
+            };
+            error(ErrorCode::InvalidParams, e.to_string(), Some(path))
+        })?;
+    // git names files under its canonical top level
+    let real = eitri::fs::canonicalize_async(&root).await.unwrap_or(root);
+    Ok(globs.only(
+        list.files
+            .iter()
+            .filter_map(|f| f.strip_prefix(&real).ok())
+            .map(|r| r.to_string_lossy().into_owned())
+            .collect(),
+    ))
 }
 
 /// A saved search's name: 1 to 200 characters, one line.
@@ -2379,102 +2822,124 @@ fn saved_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// P served by the search methods, or handed back (not one of theirs).
+/// P served by the search methods, or handed back (not one of theirs).  Every arm that awaits is an [`arm!`]: its
+/// future is made on the heap, never in this frame, where a debug build gives each arm's future a slot of its own (the
+/// slots of all the arms add up, and a request on a small stack overflowed it).
 pub async fn serve(
     front: &Front,
     _caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
+    use crate::agent_core::arm;
     let hub = &front.search;
     Ok(match p {
-        Params::SearchQuery(q) => hub.query(front, &q).await.map(|a| json!(a)),
-        Params::SearchStatus(r) => hub
-            .status(front, Path::new(r.root.as_str()))
-            .await
-            .map(|s| json!(s)),
-        Params::SearchIndex(i) => hub.index(front, i).await.map(|s| json!(s)),
-        Params::SearchEmbedders(_) => hub.embedders(front).await.map(|e| json!(e)),
+        Params::SearchQuery(q) => arm!(hub.query(front, &q).await.map(|a| json!(a))),
+        Params::SearchStatus(r) => arm!(
+            hub.status(front, Path::new(r.root.as_str()))
+                .await
+                .map(|s| json!(s))
+        ),
+        Params::SearchIndex(i) => arm!(hub.index(front, i).await.map(|s| json!(s))),
+        Params::SearchEmbedders(_) => arm!(hub.embedders(front).await.map(|e| json!(e))),
         Params::SearchEmbedRetry(_) => {
             hub.embed
                 .retry
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(json!(true))
         }
-        Params::SearchModelDownload(d) => hub.model_download(front, d).await.map(|s| json!(s)),
-        Params::SearchModelImport(i) => hub.model_import(front, i).await.map(|s| json!(s)),
-        Params::SearchSymbolAt(a) => symbol_at(&hub.parsers().current(), a)
-            .await
-            .map(|s| json!(s)),
-        Params::SearchSymbols(a) => hub.symbols(front, a).await.map(|s| json!(s)),
-        Params::SearchOutline(a) => hub.outline(front, a).await.map(|o| json!(o)),
-        Params::SearchWhy(a) => hub.why(front, a).await.map(|o| json!(o)),
-        Params::SearchMap(a) => hub.map(front, a).await.map(|m| json!(m)),
-        Params::SearchUsages(a) => hub.usages(front, a).await.map(|u| json!(u)),
-        Params::SearchCommits(a) => hub.commits(front, a).await.map(|c| json!(c)),
-        Params::SearchCommit(a) => hub.commit(front, a).await.map(|c| json!(c)),
-        Params::SearchRecent(r) => hub.saved().map(|s| {
-            json!(w::RecentAnswer {
-                recent: s.recent(Path::new(r.root.as_str()), crate::clock::now()),
-            })
-        }),
-        Params::SearchSavedList(r) => hub.saved().map(|s| {
-            let (saved, problems) = s.list(Path::new(r.root.as_str()));
-            json!(w::SavedList { saved, problems })
-        }),
-        Params::SearchSavedPut(p) => saved_name(&p.name).and_then(|()| {
-            hub.saved()?
-                .put(
-                    Path::new(p.root.as_str()),
-                    &p.name,
-                    p.search,
-                    p.pinned.unwrap_or(false),
-                )
-                .map(|()| json!(true))
-                .map_err(internal)
-        }),
-        Params::SearchSavedDelete(p) => hub.saved().and_then(|s| {
-            s.delete(Path::new(p.root.as_str()), &p.name)
-                .map(|gone| json!(gone))
-                .map_err(internal)
-        }),
-        Params::SearchSavedShare(p) => {
-            let s = hub.saved();
-            match s.map(|s| s.share(Path::new(p.root.as_str()), &p.name)) {
-                Ok(Ok(path)) => runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
-                    .map(|path| json!(w::SavedShared { path }))
-                    .map_err(internal),
-                Ok(Err(e @ saved::ShareError::Io(_))) => Err(internal(e)),
-                Ok(Err(e)) => Err(error(ErrorCode::InvalidParams, e.to_string(), Some("name"))),
-                Err(e) => Err(e),
-            }
+        Params::SearchModelDownload(d) => {
+            arm!(hub.model_download(front, d).await.map(|s| json!(s)))
         }
-        Params::SearchScopeBases(r) => {
-            let root = PathBuf::from(r.root.as_str());
-            crate::clock::blocking(move || scope::bases(&root))
-                .await
-                .map_err(internal)
-                .and_then(|b| {
-                    b.map(|b| json!(b))
-                        .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
+        Params::SearchModelImport(i) => arm!(hub.model_import(front, i).await.map(|s| json!(s))),
+        Params::SearchSymbolAt(a) => arm!(hub.symbol_at(a).await.map(|s| json!(s))),
+        Params::SearchSymbols(a) => arm!(hub.symbols(front, a).await.map(|s| json!(s))),
+        Params::SearchOutline(a) => arm!(hub.outline(front, a).await.map(|o| json!(o))),
+        Params::SearchWhy(a) => arm!(hub.why(front, a).await.map(|o| json!(o))),
+        Params::SearchMap(a) => arm!(hub.map(front, a).await.map(|m| json!(m))),
+        Params::SearchUsages(a) => arm!(hub.usages(front, a).await.map(|u| json!(u))),
+        Params::SearchCommits(a) => arm!(hub.commits(front, a).await.map(|c| json!(c))),
+        Params::SearchCommit(a) => arm!(hub.commit(front, a).await.map(|c| json!(c))),
+        Params::SearchRecent(r) => arm!(hub.recent(&r).await.map(|a| json!(a))),
+        Params::SearchSavedList(r) => arm!(hub.saved_list(&r).await.map(|a| json!(a))),
+        Params::SearchSavedPut(p) => match saved_name(&p.name) {
+            Err(e) => Err(e),
+            Ok(()) => arm!({
+                hub.on_saved(move |b, s| {
+                    s.put(
+                        b,
+                        Path::new(p.root.as_str()),
+                        &p.name,
+                        p.search,
+                        p.pinned.unwrap_or(false),
+                    )
+                    .map(|()| json!(true))
+                    .map_err(internal)
                 })
-        }
-        Params::SearchExport(p) => hub.export(front, p).await.map(|a| json!(a)),
-        Params::SearchImport(p) => hub.import(front, p).await.map(|a| json!(a)),
-        Params::SearchTyping(_) => {
+                .await
+            }),
+        },
+        Params::SearchSavedDelete(p) => arm!({
+            hub.on_saved(move |b, s| {
+                s.delete(b, Path::new(p.root.as_str()), &p.name)
+                    .map(|gone| json!(gone))
+                    .map_err(internal)
+            })
+            .await
+        }),
+        Params::SearchSavedShare(p) => arm!({
+            hub.on_saved(
+                move |b, s| match s.share(b, Path::new(p.root.as_str()), &p.name) {
+                    Ok(path) => runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
+                        .map(|path| json!(w::SavedShared { path }))
+                        .map_err(internal),
+                    Err(e @ saved::ShareError::Io(_)) => Err(internal(e)),
+                    Err(e) => Err(error(ErrorCode::InvalidParams, e.to_string(), Some("name"))),
+                },
+            )
+            .await
+        }),
+        Params::SearchScopeBases(r) => arm!(hub.scope_bases(&r).await.map(|b| json!(b))),
+        Params::SearchFiles(p) => arm!(files(p).await.map(|a| json!(a))),
+        Params::SearchExport(p) => arm!(hub.export(front, p).await.map(|a| json!(a))),
+        Params::SearchImport(p) => arm!(hub.import(front, p).await.map(|a| json!(a))),
+        Params::SearchTyping(_) => arm!({
             hub.typing().await;
             Ok(json!({}))
-        }
-        Params::SearchList(_) => hub.list().await.map(|a| json!(a)),
-        Params::SearchPause(p) => hub.manage(front, "pause", p).await.map(|a| json!(a)),
-        Params::SearchExtraGpus(p) => hub.extra_gpus(front, p).await.map(|a| json!(a)),
-        Params::SearchResume(p) => hub.manage(front, "resume", p).await.map(|a| json!(a)),
-        Params::SearchStop(p) => hub.manage(front, "stop", p).await.map(|a| json!(a)),
-        Params::SearchDelete(p) => hub.delete(front, p).await.map(|a| json!(a)),
-        Params::SearchForgetPin(p) => hub.forget_pin(front, p).await.map(|a| json!(a)),
-        Params::SearchPacksReload(_) => hub.packs_reload().await.map(|a| json!(a)),
-        Params::EmbedServeStart(p) => hub.serve_start(front, p).await.map(|a| json!(a)),
-        Params::EmbedServeStop(_) => Ok(json!(hub.serve_stop().await)),
-        Params::EmbedServeToken(_) => hub.serve_token().await.map(|a| json!(a)),
+        }),
+        Params::SearchList(_) => arm!(hub.list().await.map(|a| json!(a))),
+        Params::SearchPause(p) => arm!(hub.manage(front, "pause", p).await.map(|a| json!(a))),
+        Params::SearchExtraGpus(p) => arm!(hub.extra_gpus(front, p).await.map(|a| json!(a))),
+        Params::SearchResume(p) => arm!(hub.manage(front, "resume", p).await.map(|a| json!(a))),
+        Params::SearchStop(p) => arm!(hub.manage(front, "stop", p).await.map(|a| json!(a))),
+        Params::SearchDelete(p) => arm!(hub.delete(front, p).await.map(|a| json!(a))),
+        Params::SearchForgetPin(p) => arm!(hub.forget_pin(front, p).await.map(|a| json!(a))),
+        Params::SearchPacksReload(_) => arm!(hub.packs_reload().await.map(|a| json!(a))),
+        Params::EmbedServeStart(p) => arm!(hub.serve_start(front, p).await.map(|a| json!(a))),
+        Params::EmbedServeStop(_) => arm!(Ok(json!(hub.serve_stop().await))),
+        Params::EmbedServeToken(_) => arm!(hub.serve_token().await.map(|a| json!(a))),
         other => return Err(Box::new(other)),
     })
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod end_tests {
+    use super::{Projects, end_search};
+    use crate::search::caches::Caches;
+    use crate::search::{TEST_TINY, builtin_identity};
+
+    /// Pattern D. The hub's stop for search ends the vector caches: a cache opened before it is closed after it. Without
+    /// the caches' end the cache is open still (its thread runs to the process's exit).
+    #[test]
+    fn the_stop_for_search_ends_the_vector_caches() {
+        saman::block_on_current(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::new(state.path());
+            let c = caches.get(&builtin_identity(&TEST_TINY)).await.unwrap();
+            assert!(!c.is_closed());
+            let tree = saman::tree::Tree::strict("search-end-test", saman::tree::Mode::Together);
+            let projects: Projects = std::sync::Arc::new(super::slots::Slots::new(&tree));
+            end_search(&projects, Some(&caches)).await;
+            assert!(c.is_closed(), "the stop ended the cache");
+        })
+    }
 }

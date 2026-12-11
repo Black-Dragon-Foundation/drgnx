@@ -20,6 +20,17 @@ A read takes `&Rd`, which exists only while a formula runs, and a write takes `&
 reply, a pool job) comes back as a write: through `saman::ui::UiQueue::post`, or the engine's own pool jobs
 (`List::filter_by`). Time is a clock cell (`Engine::clock`), which has a timer only while something reads it.
 
+Two more shapes are cells too, not a second mechanism:
+
+- **A resource** (`Engine::resource(s, key, loader)`) is a value that has to be fetched: a cell of `Load<T>` (`Pending`
+  with the last ready value beside it, `Ready`, `Failed` with the error). Nothing loads until a reader pulls it; a new
+  key cancels the old load (its `saman::Task` is dropped), and a result for an old key is never shown.
+  `Resource::retry` loads the same key again.
+- **A reaction** (`Engine::on_change(s, cell, |w, v| …)`) is a side effect after a change: it runs in the next frame's
+  write phase, after the transaction committed, once with the last value, with its own `&mut Wr`. It cannot read as a
+  formula does (it has no `&Rd`). A reaction that writes the cell it watches is refused and removed; one that keeps
+  running through others stops after 3 runs in a frame. Both leave a notice (`Engine::take_notices`).
+
 **Enforced by:** two scan rules in every `ui` crate and every file under `crates/ui/`, outside `tafl`:
 
 - `no-ui-observer`: a closure given to a formula or a collection operator (`formula`, `filter`, `filter_by`, `sort_by`)

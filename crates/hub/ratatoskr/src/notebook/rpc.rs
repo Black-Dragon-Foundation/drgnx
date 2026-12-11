@@ -38,23 +38,31 @@ fn err(message: impl ToString) -> Error {
 
 /// The folder the notebooks' private folder is made in: XDG_RUNTIME_DIR when it is an absolute path, else FALLBACK (the user's own
 /// folder in /tmp), which must itself be ours, private and not a link.
-pub(crate) fn runtime_dir(xdg: Option<PathBuf>, fallback: &Path) -> villa::Result<PathBuf> {
+pub(crate) fn runtime_dir(
+    b: &saman::Blocking,
+    xdg: Option<PathBuf>,
+    fallback: &Path,
+) -> villa::Result<PathBuf> {
     match xdg.filter(|p| p.is_absolute()) {
         Some(p) => Ok(p),
-        None => spec::private_folder(fallback),
+        None => spec::private_folder(b, fallback),
     }
 }
 
-fn make(front: &Front) -> villa::Result<Notebooks> {
+fn make(
+    b: &saman::Blocking,
+    editors: Arc<crate::settings::agents::Editors>,
+) -> villa::Result<Notebooks> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let runtime = runtime_dir(
+        b,
         std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
         Path::new(&format!("/tmp/drgnx-{uid}")),
     )?;
-    let folder = spec::private_folder(&runtime.join("drgnx-notebooks"))?;
+    let folder = spec::private_folder(b, &runtime.join("drgnx-notebooks"))?;
     // connection files of kernels that are gone: this hub has none running yet
-    spec::sweep(&folder, &[]);
+    spec::sweep(b, &folder, &[]);
     let home = std::env::var_os(stig::HOME_VAR)
         .map(PathBuf::from)
         .unwrap_or_default();
@@ -63,17 +71,21 @@ fn make(front: &Front) -> villa::Result<Notebooks> {
         std::env::var("JUPYTER_PATH").ok().as_deref(),
         std::env::var(stig::SYSTEM_DATA_DIRS_VAR).ok().as_deref(),
     );
-    Ok(Notebooks::new(
-        front.editors.clone(),
-        folder,
-        dirs,
-        Timeouts::default(),
-    ))
+    Ok(Notebooks::new(editors, folder, dirs, Timeouts::default()))
 }
 
 impl Hub {
-    fn get(&self, front: &Front) -> Result<Arc<Notebooks>, Error> {
-        self.get_with(|| make(front))
+    /// The notebooks; the first call makes them on a blocking thread (the private folder is made on disk).
+    async fn get(&self, front: &Front) -> Result<Arc<Notebooks>, Error> {
+        if let Some(nb) = saman::lock(&self.nb).clone() {
+            return Ok(nb);
+        }
+        let editors = front.editors.clone();
+        let made = crate::clock::blocking(move |b| make(b, editors))
+            .await
+            .and_then(|r| r);
+        // a call that made them while this one did keeps its notebooks: one set for the hub
+        self.get_with(|| made)
     }
 
     /// The notebooks, made by MAKE the first time it works: an error is not kept.
@@ -148,7 +160,7 @@ pub async fn serve(
     caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
-    let nb = match front.notebooks.get(front) {
+    let nb = match front.notebooks.get(front).await {
         Ok(nb) => nb,
         Err(e) => return Ok(Err(e)),
     };
@@ -176,7 +188,10 @@ pub async fn serve(
             ok(nb.save(conn, &p.id, cells.as_deref()).await)
         }
         Params::NotebookKernels(_) => {
-            let (specs, skipped) = nb.kernels_with_skips();
+            let (specs, skipped) = match nb.kernels_with_skips().await {
+                Ok(found) => found,
+                Err(e) => return Ok(Err(err(e))),
+            };
             Ok(json!(NotebookKernels {
                 kernels: specs
                     .into_iter()
@@ -262,39 +277,43 @@ mod tests {
     #[test]
     fn the_fallback_folder_must_be_the_users_own_private_one_and_a_runtime_folder_is_taken_as_it_is()
      {
-        let t = tempfile::tempdir().unwrap();
-        let fallback = t.path().join("drgnx-1000");
-        // made 0700 when missing
-        let made = runtime_dir(None, &fallback).unwrap();
-        assert_eq!(
-            std::fs::metadata(&made).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        // a loose one, or a link, is refused
-        std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(
-            runtime_dir(None, &fallback)
-                .unwrap_err()
-                .message()
-                .contains("0700")
-        );
-        let link = t.path().join("link");
-        std::os::unix::fs::symlink(&made, &link).unwrap();
-        assert!(
-            runtime_dir(None, &link)
-                .unwrap_err()
-                .message()
-                .contains("link")
-        );
-        // a runtime folder is not looked at, a relative one is not used
-        assert_eq!(
-            runtime_dir(Some(PathBuf::from("/run/user/1000")), &fallback).unwrap(),
-            PathBuf::from("/run/user/1000")
-        );
-        assert!(
-            runtime_dir(Some(PathBuf::from("relative")), &link).is_err(),
-            "falls to the fallback, which is refused"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let fallback = t.path().join("drgnx-1000");
+            // made 0700 when missing
+            let made = runtime_dir(b, None, &fallback).unwrap();
+            assert_eq!(
+                eitri::fs::metadata(b, &made).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            // a loose one, or a link, is refused
+            eitri::fs::set_permissions(b, &fallback, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            assert!(
+                runtime_dir(b, None, &fallback)
+                    .unwrap_err()
+                    .message()
+                    .contains("0700")
+            );
+            let link = t.path().join("link");
+            eitri::fs::symlink(b, &made, &link).unwrap();
+            assert!(
+                runtime_dir(b, None, &link)
+                    .unwrap_err()
+                    .message()
+                    .contains("link")
+            );
+            // a runtime folder is not looked at, a relative one is not used
+            assert_eq!(
+                runtime_dir(b, Some(PathBuf::from("/run/user/1000")), &fallback).unwrap(),
+                PathBuf::from("/run/user/1000")
+            );
+            assert!(
+                runtime_dir(b, Some(PathBuf::from("relative")), &link).is_err(),
+                "falls to the fallback, which is refused"
+            );
+        })
+        .unwrap();
     }
 
     #[test]

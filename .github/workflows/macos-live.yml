@@ -16,6 +16,8 @@ name: macOS live session
 on:
   push:
     branches: ["scratch/mac-live"]
+  # `gh workflow run macos-live.yml --ref scratch/mac-live` names the run's id at once (needs the file on the default branch)
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,7 +26,7 @@ jobs:
   live:
     name: macOS live session
     # a push without the marker takes no runner
-    if: ${{ endsWith(github.event.head_commit.message, '[drgnx-live]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || endsWith(github.event.head_commit.message, '[drgnx-live]') }}
     runs-on: xcode-27
     # the job's group: a newer [drgnx-live] push replaces the older session
     concurrency:
@@ -92,10 +94,21 @@ jobs:
             echo "reach: $h dns $ip tcp/$p $t"
           done
           if [ "$ok" != 1 ]; then echo "::error title=live session::unreachable (the reach: lines above)"; exit 1; fi
+      # The session's host command is $SHELL; upterm ends the session, and the job with it, when that command exits (a
+      # client's EOF or `exit` did). The wrapper keeps a GNU-screen shell for the client to attach to, and starts it
+      # again when the client leaves; the session ends with `touch /tmp/live-end` and then `exit`, when no one joined
+      # for 30 minutes, or at the job's timeout.
+      - name: A session shell that survives a client that leaves
+        run: |
+          rm -f /tmp/live-end
+          printf '%s\n' '#!/bin/bash' \
+            'while [ ! -e /tmp/live-end ]; do /usr/bin/screen -xRR live /bin/bash -l; done' > "$RUNNER_TEMP/live-shell.sh"
+          chmod +x "$RUNNER_TEMP/live-shell.sh"
       # pinned by commit (action v2.7.0) and upterm itself by version; the actor's public keys only
       - name: Session (upterm, the pushing user's keys only)
         id: upterm
         env:
+          SHELL: ${{ runner.temp }}/live-shell.sh
           ACTIONS_RUNTIME_TOKEN: ""
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ""
         uses: owenthereal/action-upterm@b9dfa526f890bbd5162d781f8d9c69b97731d73d # v2.7.0

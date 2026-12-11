@@ -31,7 +31,7 @@ struct Shell {
 
 impl Core for Shell {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b2: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let Ev::Check {
             a,
             b,
@@ -67,37 +67,40 @@ impl Core for Shell {
 /// change merges cleanly: one card, for the conflicting pair.
 #[test]
 fn every_order_one_card_per_pair() {
-    let check = |a, b, path, conflicts, at| Ev::Check {
-        a,
-        b,
-        path,
-        conflicts,
-        at,
-    };
-    let mut p = Partial::new();
-    p.source(
-        "a",
-        vec![
-            check("s1", "s2", "x.rs", 1, 0.0),
-            check("s1", "s2", "y.rs", 2, 1.0),
-        ],
-    );
-    p.source(
-        "b",
-        vec![
-            check("s2", "s1", "x.rs", 1, 0.5),
-            check("s2", "s1", "x.rs", 1, 45.0),
-        ],
-    );
-    p.source("c", vec![check("s1", "s3", "x.rs", 0, 2.0)]);
-    let r = every_order(&p, Bound::default(), Shell::default, |s, order| {
-        if s.cards != ["conflict:s1:s2"] {
-            return Err(format!("{order:?}: cards {:?}", s.cards));
-        }
-        Ok(())
-    });
-    assert_eq!(r.mode, Mode::Exhaustive);
-    assert!(r.orders > 20, "{} orders", r.orders);
+    saman::entry(|b2| {
+        let check = |a, b, path, conflicts, at| Ev::Check {
+            a,
+            b,
+            path,
+            conflicts,
+            at,
+        };
+        let mut p = Partial::new();
+        p.source(
+            "a",
+            vec![
+                check("s1", "s2", "x.rs", 1, 0.0),
+                check("s1", "s2", "y.rs", 2, 1.0),
+            ],
+        );
+        p.source(
+            "b",
+            vec![
+                check("s2", "s1", "x.rs", 1, 0.5),
+                check("s2", "s1", "x.rs", 1, 45.0),
+            ],
+        );
+        p.source("c", vec![check("s1", "s3", "x.rs", 0, 2.0)]);
+        let r = every_order(b2, &p, Bound::default(), Shell::default, |s, order| {
+            if s.cards != ["conflict:s1:s2"] {
+                return Err(format!("{order:?}: cards {:?}", s.cards));
+            }
+            Ok(())
+        });
+        assert_eq!(r.mode, Mode::Exhaustive);
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// [D] The gate: once per (A, B, path) per 30 s of the hub's clock, each direction and file on its own.
@@ -190,13 +193,13 @@ fn a_clean_same_file_merge_is_no_clash() {
 
 // ---- the texts ----
 
-fn sh(dir: &Path, script: &str) {
+fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     let ok = crate::proc::Command::new("sh")
         .args(["-c", script])
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .status()
+        .status(b)
         .unwrap()
         .success();
     assert!(ok, "{script}");
@@ -206,47 +209,51 @@ fn sh(dir: &Path, script: &str) {
 /// they conflict.  A tree that left the file as it was is no prediction.
 #[test]
 fn uncommitted_work_counts() {
-    let d = tempfile::tempdir().unwrap();
-    let (main, wt) = (d.path().join("main"), d.path().join("wt"));
-    std::fs::create_dir_all(&main).unwrap();
-    sh(
-        &main,
-        "git init -q -b main && echo one > x.rs && git add x.rs && \
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let (main, wt) = (d.path().join("main"), d.path().join("wt"));
+        eitri::fs::create_dir_all(b2, &main).unwrap();
+        sh(
+            b2,
+            &main,
+            "git init -q -b main && echo one > x.rs && git add x.rs && \
          git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt",
-    );
-    let head = String::from_utf8(
-        crate::proc::Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(&main)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_owned();
-    assert_eq!(
-        texts(&main, (&main, &head), (&wt, &head), "x.rs"),
-        None,
-        "neither changed it"
-    );
-    eitri::fs::write(main.join("x.rs"), "from a\n").unwrap();
-    assert_eq!(
-        texts(&main, (&main, &head), (&wt, &head), "x.rs"),
-        None,
-        "b did not change it"
-    );
-    eitri::fs::write(wt.join("x.rs"), "from b\n").unwrap();
-    let (base, a, b) = texts(&main, (&main, &head), (&wt, &head), "x.rs").unwrap();
-    assert_eq!(
-        (base.as_str(), a.as_str(), b.as_str()),
-        ("one\n", "from a\n", "from b\n")
-    );
-    assert_eq!(check(&base, &a, &b).unwrap(), 1);
-    assert_eq!(
-        crate::work::presence::main_checkout(&wt.join("x.rs")),
-        std::fs::canonicalize(&main).ok()
-    );
+        );
+        let head = String::from_utf8(
+            crate::proc::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&main)
+                .output(b2)
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        assert_eq!(
+            texts(b2, &main, (&main, &head), (&wt, &head), "x.rs"),
+            None,
+            "neither changed it"
+        );
+        eitri::fs::write(b2, main.join("x.rs"), "from a\n").unwrap();
+        assert_eq!(
+            texts(b2, &main, (&main, &head), (&wt, &head), "x.rs"),
+            None,
+            "b did not change it"
+        );
+        eitri::fs::write(b2, wt.join("x.rs"), "from b\n").unwrap();
+        let (base, a, b) = texts(b2, &main, (&main, &head), (&wt, &head), "x.rs").unwrap();
+        assert_eq!(
+            (base.as_str(), a.as_str(), b.as_str()),
+            ("one\n", "from a\n", "from b\n")
+        );
+        assert_eq!(check(&base, &a, &b).unwrap(), 1);
+        assert_eq!(
+            crate::work::presence::main_checkout(b2, &wt.join("x.rs")),
+            eitri::fs::canonicalize(b2, &main).ok()
+        );
+    })
+    .unwrap();
 }
 
 /// [D] A check's bases come from `work.db` when the session's row is there, and from the edit history when it is not
@@ -255,19 +262,46 @@ fn uncommitted_work_counts() {
 #[test]
 fn a_tree_whose_base_row_is_not_written_yet_has_a_base() {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let fx = crate::agents::session::attach_tests::Fx::new();
+    let fx = crate::agents::session::attach_tests::Fx::open().await;
     let (main, wt) = (fx.work(), fx.dir.path().join("wt-b"));
-    sh(
-        &main,
-        "git init -q -b main && echo one > x.rs && git add x.rs && \
-         git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt-b",
-    );
-    let head = crate::timeline::snapshot::head_of(&main).unwrap();
+    let at = main.clone();
+    let head = crate::clock::blocking(move |b| {
+        sh(
+            b,
+            &at,
+            "git init -q -b main && echo one > x.rs && git add x.rs && \
+             git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt-b",
+        );
+        crate::timeline::snapshot::head_of(b, &at).unwrap()
+    })
+    .await
+    .unwrap();
     let got = bases(&fx.front, vec![main.clone(), wt.clone()]).await;
     let want: BTreeMap<String, String> = [&main, &wt]
         .iter()
         .map(|t| (t.to_string_lossy().into_owned(), head.clone()))
         .collect();
     assert_eq!(got, want);
+    fx.front.end_now().await;
 })
+}
+
+/// [D] The count is the one `git merge-file` gives: each hunk both sides changed, in three fixtures carried from the old
+/// edit history's tests (two conflicts, one, none, and the same change on both sides) and a change on a line next to
+/// the other side's, which git also conflicts.
+#[test]
+fn predict_counts_the_same_conflicts_as_git_merge_file() {
+    const BASE: &str = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    let ours = BASE.replace("b\n", "B ours\n").replace("g\n", "G ours\n");
+    let theirs = BASE
+        .replace("b\n", "B theirs\n")
+        .replace("g\n", "G theirs\n");
+    assert_eq!(check(BASE, &ours, &theirs).unwrap(), 2, "both hunks differ");
+    let one = BASE.replace("g\n", "G theirs\n");
+    assert_eq!(check(BASE, &ours, &one).unwrap(), 1, "one hunk differs");
+    let (left, right) = (BASE.replace("b\n", "B\n"), BASE.replace("g\n", "G\n"));
+    assert_eq!(check(BASE, &left, &right).unwrap(), 0, "far apart: clean");
+    assert_eq!(check(BASE, &left, &left).unwrap(), 0, "the same change");
+    let (next, over) = (BASE.replace("b\n", "B\n"), BASE.replace("c\n", "C\n"));
+    assert_eq!(check(BASE, &next, &over).unwrap(), 1, "next to each other");
 }

@@ -33,11 +33,11 @@ thread_local! {
     static THREAD: std::cell::RefCell<Option<Arc<dyn Provider>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The clock of this thread until the guard drops: for a test on a current-thread runtime (`#[tokio::test]`), whose every
-/// task, spawned ones too, runs on its thread, so a clock no other test of the process sees reaches them all.
+/// The clock of this thread until the guard drops, which gives the thread back the clock it had before (a reused pool
+/// thread keeps its own): for a test on a current-thread runtime (`#[tokio::test]`), whose every task, spawned ones too,
+/// runs on its thread, and for saman's starters, which carry the caller's [`local_provider`] to the work they start.
 pub fn on_this_thread(p: Arc<dyn Provider>) -> ThreadClock {
-    THREAD.with(|t| *t.borrow_mut() = Some(p));
-    ThreadClock(())
+    ThreadClock(THREAD.with(|t| t.replace(Some(p))))
 }
 
 /// P as this thread's clock (None: the process's again), with no guard: for a test runtime's worker threads
@@ -51,19 +51,30 @@ pub fn current_provider() -> Option<Arc<dyn Provider>> {
     current()
 }
 
-/// See [`on_this_thread`].
-pub struct ThreadClock(());
+/// The caller's own clock, which work it starts carries (saman's thread, blocking and task starters): the scope's,
+/// else this thread's. Never the installed one, which every thread reads anyway. None in a release build.
+pub fn local_provider() -> Option<Arc<dyn Provider>> {
+    LOCAL
+        .try_with(Arc::clone)
+        .ok()
+        .or_else(|| THREAD.with(|t| t.borrow().clone()))
+}
+
+/// See [`on_this_thread`]: the clock the thread had before.
+pub struct ThreadClock(Option<Arc<dyn Provider>>);
 
 impl Drop for ThreadClock {
     fn drop(&mut self) {
-        THREAD.with(|t| *t.borrow_mut() = None);
+        let before = self.0.take();
+        THREAD.with(|t| *t.borrow_mut() = before);
     }
 }
 
 /// F with P as its clock: only the timers F itself waits on (not the tasks it spawns: wrap those in `scope` too) read
-/// P, so a test's clock reaches no other test of the process.
-pub async fn scope<F: Future>(p: Arc<dyn Provider>, f: F) -> F::Output {
-    LOCAL.scope(p, f).await
+/// P, so a test's clock reaches no other test of the process.  F is kept once, in place (an async fn would keep its
+/// argument and the scope's copy of it).
+pub fn scope<F: Future>(p: Arc<dyn Provider>, f: F) -> impl Future<Output = F::Output> {
+    LOCAL.scope(p, f)
 }
 
 /// Install P as the clock (replacing any); every timer through this crate reads it from now on.
@@ -283,13 +294,26 @@ pub mod real {
         Instant::now()
     }
 
+    /// The CPU time the calling thread has used so far: for a budget of CPU work (a Luau formula's), which a thread
+    /// that waits for a core on a loaded machine must not use up. Only differences between two readings on one thread
+    /// mean anything.
+    pub fn thread_cpu() -> Duration {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        Duration::new(
+            u64::try_from(t.tv_sec).unwrap_or(0),
+            u32::try_from(t.tv_nsec).unwrap_or(0),
+        )
+    }
+
     /// F, or [`super::Elapsed`] once D has passed on tokio's clock (the system's, or the paused one inside a test that
-    /// paused tokio's time), whatever clock is installed: for a limit on something outside the process.
-    pub async fn timeout<F: std::future::Future>(
+    /// paused tokio's time), whatever clock is installed: for a limit on something outside the process.  F is kept
+    /// once, on the heap (see [`super::timeout`]).
+    pub fn timeout<F: std::future::Future>(
         d: Duration,
         f: F,
-    ) -> Result<F::Output, super::Elapsed> {
-        tokio::time::timeout(d, f).await.map_err(|_| super::Elapsed)
+    ) -> impl std::future::Future<Output = Result<F::Output, super::Elapsed>> {
+        let f = Box::pin(f);
+        async move { tokio::time::timeout(d, f).await.map_err(|_| super::Elapsed) }
     }
 
     /// Ticks every PERIOD of tokio's clock, the first at once; a late tick moves the next ones.
@@ -337,23 +361,27 @@ impl std::fmt::Display for Elapsed {
 
 impl std::error::Error for Elapsed {}
 
-/// F, or [`Elapsed`] once D has passed on the installed clock, else tokio's.
-pub async fn timeout<F: Future>(d: Duration, f: F) -> Result<F::Output, Elapsed> {
-    match current() {
-        None => tokio::time::timeout(d, f).await.map_err(|_| Elapsed),
-        Some(p) => {
-            let mut f = std::pin::pin!(f);
-            let mut s = p.sleep(d);
-            std::future::poll_fn(|cx| {
-                if let std::task::Poll::Ready(v) = f.as_mut().poll(cx) {
-                    return std::task::Poll::Ready(Ok(v));
-                }
-                match s.as_mut().poll(cx) {
-                    std::task::Poll::Ready(()) => std::task::Poll::Ready(Err(Elapsed)),
-                    std::task::Poll::Pending => std::task::Poll::Pending,
-                }
-            })
-            .await
+/// F, or [`Elapsed`] once D has passed on the installed clock, else tokio's.  F is kept once, on the heap: an async
+/// fn would keep its argument and then each branch's copy of it, and a debug build gives every copy room again in each
+/// caller's frame (a 24 KB future under the hub's timeout once overflowed the stack a request is served on).
+pub fn timeout<F: Future>(d: Duration, f: F) -> impl Future<Output = Result<F::Output, Elapsed>> {
+    let mut f = Box::pin(f);
+    async move {
+        match current() {
+            None => tokio::time::timeout(d, f).await.map_err(|_| Elapsed),
+            Some(p) => {
+                let mut s = p.sleep(d);
+                std::future::poll_fn(|cx| {
+                    if let std::task::Poll::Ready(v) = f.as_mut().poll(cx) {
+                        return std::task::Poll::Ready(Ok(v));
+                    }
+                    match s.as_mut().poll(cx) {
+                        std::task::Poll::Ready(()) => std::task::Poll::Ready(Err(Elapsed)),
+                        std::task::Poll::Pending => std::task::Poll::Pending,
+                    }
+                })
+                .await
+            }
         }
     }
 }

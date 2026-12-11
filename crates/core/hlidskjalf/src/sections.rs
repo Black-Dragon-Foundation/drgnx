@@ -17,13 +17,9 @@ pub struct Section {
     pub name: Box<str>,
 }
 
-/// The characters in BYTES: every byte for a unibyte text, else every byte that does not continue a character.
-pub fn chars(bytes: &[u8], multibyte: bool) -> u64 {
-    if multibyte {
-        bytes.iter().filter(|&&b| b & 0xc0 != 0x80).count() as u64
-    } else {
-        bytes.len() as u64
-    }
+/// The characters in BYTES: every byte that does not continue a character.
+pub fn chars(bytes: &[u8]) -> u64 {
+    bytes.iter().filter(|&&b| b & 0xc0 != 0x80).count() as u64
 }
 
 fn name_of(re: &Regex, line: &str) -> Option<Box<str>> {
@@ -41,7 +37,7 @@ fn name_of(re: &Regex, line: &str) -> Option<Box<str>> {
 }
 
 /// The sections of TEXT (whole lines), whose first character is at position POS.
-pub fn scan(re: &Regex, text: &[u8], pos: u64, multibyte: bool) -> Vec<Section> {
+pub fn scan(re: &Regex, text: &[u8], pos: u64) -> Vec<Section> {
     let mut out = Vec::new();
     let mut at = pos;
     for line in text.split_inclusive(|&b| b == b'\n') {
@@ -53,21 +49,21 @@ pub fn scan(re: &Regex, text: &[u8], pos: u64, multibyte: bool) -> Vec<Section> 
             }
             out.push(Section { pos: at, name });
         }
-        at += chars(line, multibyte);
+        at += chars(line);
     }
     out
 }
 
 /// The whole lines from position LS, OLD characters of them, became NEW (their new text): the sections in them go,
 /// those after shift, and NEW's are found.
-pub fn edit(list: &mut Vec<Section>, re: &Regex, ls: u64, old: u64, new: &[u8], multibyte: bool) {
-    let new_chars = chars(new, multibyte);
+pub fn edit(list: &mut Vec<Section>, re: &Regex, ls: u64, old: u64, new: &[u8]) {
+    let new_chars = chars(new);
     let a = list.partition_point(|s| s.pos < ls);
     let b = list.partition_point(|s| s.pos < ls + old);
     for s in &mut list[b..] {
         s.pos = s.pos - old + new_chars;
     }
-    let found = scan(re, new, ls, multibyte);
+    let found = scan(re, new, ls);
     list.splice(a..b, found);
     list.truncate(MAX);
 }
@@ -87,7 +83,7 @@ mod tests {
     fn the_default_finds_each_kind_of_section_header() {
         let re = Regex::new(DEFAULT).unwrap();
         let text = b"// MARK: - Parsing\nfn a() {}\n#pragma mark Drawing\n  // region Helpers\n#region Io\n;;;; Commands\n# %% Load the data\n/* MARK: Old */\nlet mark = 1; // not one\n;; a comment\n";
-        let v = scan(&re, text, 1, true);
+        let v = scan(&re, text, 1);
         let n: Vec<&str> = v.iter().map(|s| &*s.name).collect();
         assert_eq!(
             n,
@@ -108,55 +104,69 @@ mod tests {
     #[test]
     fn positions_count_characters_not_bytes() {
         let re = Regex::new(DEFAULT).unwrap();
-        let v = scan(&re, "é\n// MARK: Ü\n".as_bytes(), 10, true);
+        let v = scan(&re, "é\n// MARK: Ü\n".as_bytes(), 10);
         assert_eq!(names(&v), [(12, "Ü")]);
-        // unibyte: every byte a character
-        let v = scan(&re, "é\n// MARK: x\n".as_bytes(), 10, false);
-        assert_eq!(names(&v), [(13, "x")]);
     }
 
     #[test]
     fn an_edit_drops_the_lines_it_replaced_shifts_the_rest_and_finds_the_new() {
         let re = Regex::new(DEFAULT).unwrap();
         let text = b"// MARK: A\nx\n// MARK: B\ny\n// MARK: C\n";
-        let mut v = scan(&re, text, 1, true);
+        let mut v = scan(&re, text, 1);
         assert_eq!(names(&v), [(1, "A"), (14, "B"), (27, "C")]);
         // line 3 ("// MARK: B\n", 11 chars at 14) becomes two lines, one a section
-        edit(&mut v, &re, 14, 11, b"// MARK: B2\nz\n", true);
+        edit(&mut v, &re, 14, 11, b"// MARK: B2\nz\n");
         assert_eq!(names(&v), [(1, "A"), (14, "B2"), (30, "C")]);
         // a section header typed into a plain line
-        edit(&mut v, &re, 12, 2, b"#region R\n", true);
+        edit(&mut v, &re, 12, 2, b"#region R\n");
         assert_eq!(names(&v), [(1, "A"), (12, "R"), (22, "B2"), (38, "C")]);
         // deleted
-        edit(&mut v, &re, 1, 11, b"", true);
+        edit(&mut v, &re, 1, 11, b"");
         assert_eq!(names(&v), [(1, "R"), (11, "B2"), (27, "C")]);
     }
 
     #[test]
     fn the_model_keeps_its_sections_through_builds_and_edits() {
-        let text: &[u8] = b"a\n// MARK: One\nb\n";
-        let mut m = crate::Model::build(&[text], true, 8, false);
-        assert!(
-            m.sections(0, u64::MAX).is_empty(),
-            "no expression: none looked for"
-        );
-        assert!(m.set_section_regex(Some("(")).is_err());
-        m.set_section_regex(Some(DEFAULT)).unwrap();
-        m.rebuild(&[text], false);
-        assert_eq!(names(m.sections(0, u64::MAX)), [(3, "One")]);
-        // a line typed above shifts it
-        m.edit(1, 1, 3, &[b"x\na\n"]).unwrap();
-        assert_eq!(names(m.sections(0, u64::MAX)), [(5, "One")]);
-        // a section typed into the last line
-        m.edit(18, 19, 29, &[b"#region Two\n"]).unwrap();
-        assert_eq!(names(m.sections(0, u64::MAX)), [(5, "One"), (18, "Two")]);
-        assert_eq!(names(m.sections(6, 19)), [(18, "Two")]);
-        // a background build finds them too, with the edits made meanwhile
-        let mut b = crate::Model::build(&[b"x\n"], true, 8, false);
-        b.set_section_regex(Some(DEFAULT)).unwrap();
-        b.rebuild(&[text], true);
-        b.edit(1, 1, 3, &[b"x\na\n"]).unwrap();
-        b.poll(true);
-        assert_eq!(names(b.sections(0, u64::MAX)), [(5, "One")]);
+        saman::entry(|b| {
+            use vefr::{Buffer, Edit, Stamp, WriterKey};
+            let text: &[u8] = b"a\n// MARK: One\nb\n";
+            let mut buf = Buffer::from_bytes(text);
+            let mut m = crate::Model::build(&buf, 8);
+            assert!(
+                m.sections(b, 0, u64::MAX).is_empty(),
+                "no expression: none looked for"
+            );
+            assert!(m.set_section_regex(Some("(")).is_err());
+            m.set_section_regex(Some(DEFAULT)).unwrap();
+            m.rebuild(&buf);
+            assert_eq!(names(m.sections(b, 0, u64::MAX)), [(2, "One")]);
+            let mut seq = 0;
+            let mut put = |buf: &mut Buffer, at: usize, del: usize, ins: &str| {
+                buf.apply(
+                    Edit {
+                        at,
+                        del,
+                        ins: ins.into(),
+                    },
+                    Stamp {
+                        writer: WriterKey([1; 16]),
+                        seq,
+                    },
+                )
+                .unwrap();
+                seq += 1;
+            };
+            // a line typed above shifts it
+            put(&mut buf, 0, 0, "x\n");
+            m.edit(b, 0, 0, 2, &buf).unwrap();
+            assert_eq!(names(m.sections(b, 0, u64::MAX)), [(4, "One")]);
+            // a section typed into the last line
+            let end = buf.len_chars() as u64;
+            put(&mut buf, end as usize, 0, "#region Two\n");
+            m.edit(b, end, end, end + 12, &buf).unwrap();
+            assert_eq!(names(m.sections(b, 0, u64::MAX)), [(4, "One"), (19, "Two")]);
+            assert_eq!(names(m.sections(b, 5, 20)), [(19, "Two")]);
+        })
+        .unwrap();
     }
 }

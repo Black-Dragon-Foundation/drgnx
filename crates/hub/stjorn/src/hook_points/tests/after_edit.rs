@@ -14,14 +14,14 @@ use crate::settings::overrides::Override;
 struct NoKv;
 
 impl Kv for NoKv {
-    fn get(&self, _: &str) -> Option<Vec<u8>> {
-        None
+    fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async { None })
     }
-    fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
-        Err("no store".into())
+    fn put<'a>(&'a self, _: &'a str, _: &'a [u8]) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
-    fn delete(&self, _: &str) -> Result<(), String> {
-        Err("no store".into())
+    fn delete<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
 }
 
@@ -44,23 +44,34 @@ pub(super) struct Rig {
     pub(super) dir: tempfile::TempDir,
     pub(super) plugins: Plugins,
     _store: urdr::Store,
+    _decisions: urdr::Store,
+    /// The tree of the settings' owner of turns, which runs on the test's runtime.
+    _owners: saman::tree::Tree,
 }
 
 pub(super) async fn rig(approved: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let (store, db, decisions, kept) = super::open_dbs(dir.path()).await;
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
+    let owners = saman::tree::Tree::strict("hooks-test", saman::tree::Mode::Together);
+    settings.start_turns(&owners);
     settings.refresh().await;
     let plugins = Plugins::default();
     let root = dir.path().join("data").join("plugins");
-    plugins.open(root.clone(), db, settings.clone());
+    plugins.open(root.clone(), db, kept, settings.clone());
     for name in approved {
-        let from = fixture(name);
+        let named = name.to_string();
+        let from = crate::clock::blocking(move |b| fixture(b, &named))
+            .await
+            .unwrap();
         let to = root.join(name);
-        std::fs::create_dir_all(&to).unwrap();
+        eitri::fs::create_dir_all_async(&to).await.unwrap();
         for f in ["plugin.json", "plugin.wasm"] {
-            std::fs::copy(from.join(f), to.join(f)).unwrap();
+            eitri::fs::copy_async(from.join(f), to.join(f))
+                .await
+                .unwrap();
         }
     }
     settings
@@ -83,6 +94,8 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
         dir,
         plugins,
         _store: store,
+        _decisions: decisions,
+        _owners: owners,
     }
 }
 

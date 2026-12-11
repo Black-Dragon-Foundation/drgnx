@@ -1,0 +1,68 @@
+[package]
+name = "kvedja"
+description = "Kvedja, the greeting: the command-line client of the hub (the hub lock, the blocking client, the control socket's client, supervise, update and the command files)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# `version --json` says whether this is a test build; ratatoskr's `test-hooks` turns it on.
+test-hooks = []
+
+[dependencies]
+annall.workspace = true
+draugr.workspace = true  # the lock's pid and start time
+eitri.workspace = true   # the lock file
+libc.workspace = true
+eykt = { path = "../eykt", version = "0.1.0" }  # the clock (`eykt::clock`)
+runstav = { path = "../runstav", version = "0.1.0" }
+stofn = { path = "../stofn", version = "0.1.0" }  # `peer`: the process that listens on a socket; `proc`, `exe`
+mimir = { path = "../mimir", version = "0.1.0" }  # the MCP tools (`mcp`) and the bridge's local tools (`control::mcp`)
+serde.workspace = true   # the search tools' arguments
+serde_path_to_error.workspace = true  # where in a tool's arguments a mistake is
+stig.workspace = true    # the supervisor's variable names
+stund = { path = "../stund", version = "0.1.0" }
+kanna = { path = "../kanna", version = "0.1.0" }  # `browser install|list`
+leidangr = { path = "../leidangr", version = "0.1.0" }  # the runners' commands
+muninn = { path = "../muninn", version = "0.1.0" }  # Hrafn's commands: search, embed, eval
+stjorn = { path = "../stjorn", version = "0.1.0" }  # plugins, records
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # `version`: the runner protocol
+urdr = { path = "../urdr", version = "0.1.0" }  # `version`: the schema numbers; `store`
+saman.workspace = true
+lexopt.workspace = true  # until the commands read `heiti`
+hulda.workspace = true
+regex.workspace = true
+sha2.workspace = true
+toml_edit = { workspace = true }
+tokio = { workspace = true, features = ["io-std"] }
+dromi = { path = "../dromi", version = "0.1.0" }  # the sandbox's check (`SandboxCheckArgs`)
+forseti = { path = "../forseti", version = "0.1.0" }  # `jobs`: the queue's order and placement
+gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the sandbox helpers' arguments
+straumr = { path = "../straumr", version = "0.1.0" }
+vordr = { path = "../vordr", version = "0.1.0" }  # `jobs`: job rows and failure classes
+hattr = { path = "../hattr", version = "0.1.0" }
+hlaup = { path = "../hlaup", version = "0.1.0" }  # files written and then run
+norn = { path = "../norn", version = "0.1.0" }
+skald = { path = "../skald", version = "0.1.0" }  # `packs check`
+vitni = { path = "../vitni", version = "0.1.0" }
+spurn = { path = "../../std/spurn", version = "0.1.0" }  # the terminal's yes or no
+huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }  # the job packs' plans, as data
+villa.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
+annall = { workspace = true, features = ["test-support"] }
+
+[build-dependencies]
+annall.workspace = true
+villa.workspace = true
+
+[lints]
+workspace = true

@@ -159,7 +159,7 @@ impl Hub {
         {
             return Ok(w::Started { started: false });
         }
-        super::super::store_consent(&dirs.runtime, &consent).await;
+        super::super::store_consent(&dirs.kept, &consent).await;
         let total = download_bytes(spec);
         saman::lock(&self.download).insert(spec.id.to_owned(), Progress { have: 0, total });
         let (progress_state, projects) = (self.download.clone(), self.projects.clone());
@@ -203,7 +203,7 @@ impl Hub {
             &front.settings.current().loaded.values,
         );
         let search = self.search.get().ok_or_else(|| internal("search"))?;
-        let machine = search.machine();
+        let machine = search.machine().await;
         let installs = search.installs().clone();
         let cache = paths::cache_dir(&dirs.env);
         // the assets the install row names: what an earlier install holds (the download skips what it holds)
@@ -213,8 +213,9 @@ impl Hub {
         };
         let resolved = {
             let (cache, st) = (cache.clone(), settings.clone());
-            clock::blocking(move || {
+            clock::blocking(move |b| {
                 super::super::engine_setup::resolve(
+                    b,
                     &cache,
                     &machine,
                     &super::super::engine_pick::Visible::from_env(),
@@ -277,7 +278,7 @@ impl Hub {
             bytes: total,
             at: clock::wall_secs(),
         };
-        super::super::store_engine_consent(&dirs.runtime, &consent).await;
+        super::super::store_engine_consent(&dirs.kept, &consent).await;
         let (state, projects) = (self.download.clone(), self.projects.clone());
         let front_weak = self.front.get().cloned();
         let models = super::super::models_root(&dirs.env);
@@ -350,7 +351,7 @@ impl Hub {
         let installs = search.installs().clone();
         let model = p.model.as_str().to_owned();
         let from = PathBuf::from(p.from.as_str());
-        if !from.is_dir() {
+        if !eitri::fs::is_dir_async(&from).await {
             return Err(error(
                 ErrorCode::InvalidParams,
                 format!("{} is not a folder", from.display()),
@@ -364,10 +365,11 @@ impl Hub {
             let settings = super::super::engine_setup::EngineSettings::from_values(
                 &front.settings.current().loaded.values,
             );
-            let machine = search.machine();
+            let machine = search.machine().await;
             let c = cache.clone();
-            let resolved = clock::blocking(move || {
+            let resolved = clock::blocking(move |b| {
                 super::super::engine_setup::resolve(
+                    b,
                     &c,
                     &machine,
                     &super::super::engine_pick::Visible::from_env(),
@@ -406,9 +408,9 @@ impl Hub {
         let placed: Result<(String, Vec<String>), ImportError> = match spec {
             Some(spec) => {
                 let (from, dir) = (from.clone(), model_dir(&models, spec));
-                clock::blocking(move || {
+                clock::blocking(move |b| {
                     for f in spec.files {
-                        super::super::install::place(&from, &dir, f)?;
+                        super::super::install::place(b, &from, &dir, f)?;
                     }
                     Ok((spec.revision.to_owned(), Vec::new()))
                 })
@@ -417,8 +419,8 @@ impl Hub {
             }
             None => {
                 let (f, dir) = (from.clone(), models.join(gguf.id));
-                let mut got = clock::blocking(move || {
-                    super::super::install::place(&f, &dir, &gguf.model_file()).map(|_| ())
+                let mut got = clock::blocking(move |b| {
+                    super::super::install::place(b, &f, &dir, &gguf.model_file()).map(|_| ())
                 })
                 .await
                 .unwrap_or_else(|e| Err(ImportError::Io(e.to_string())));
@@ -468,7 +470,7 @@ impl Hub {
                 bytes,
                 at: clock::wall_secs(),
             };
-            super::super::store_engine_consent(&dirs.runtime, &consent).await;
+            super::super::store_engine_consent(&dirs.kept, &consent).await;
         }
         installs
             .apply(

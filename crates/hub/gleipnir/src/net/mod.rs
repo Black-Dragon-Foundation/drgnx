@@ -2,6 +2,7 @@
 //! policy of a browser session's proxy ([`policy`], pure), the CONNECT allowlist proxy outside the sandbox ([`proxy`])
 //! and the relay inside it ([`relay`]).
 
+mod active;
 pub mod host;
 pub mod policy;
 pub mod proxy;

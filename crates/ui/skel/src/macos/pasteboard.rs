@@ -3,7 +3,8 @@
 //! primary selection on macOS: a request for any selection but `CLIPBOARD` answers nothing.
 
 use crate::api::{ShellError, ShellResult};
-use crate::pasteboard::{lisp_string, uti_for_target, word_and_text};
+use crate::macos::lisp::{lisp_string, word_and_text};
+use crate::pasteboard::uti_for_target;
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::NSString;
 use std::cell::Cell;

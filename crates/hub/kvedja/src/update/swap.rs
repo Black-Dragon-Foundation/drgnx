@@ -1,0 +1,118 @@
+//! The install's layout and its two links (design §6.1): `versions/<id>/`, `current`, `previous` and the stable
+//! `bin/ratatoskr`. A link is made beside the old one and renamed over it, so a reader finds one version or the other.
+
+use std::path::{Path, PathBuf};
+
+/// The folders of one install, under the data folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub root: PathBuf,
+}
+
+/// The name of a version's folder.
+pub fn version_id(commit: &str, build_id: &str) -> String {
+    format!("{commit}-{build_id}")
+}
+
+impl Layout {
+    pub fn new(root: &Path) -> Layout {
+        Layout {
+            root: root.to_path_buf(),
+        }
+    }
+
+    pub fn versions(&self) -> PathBuf {
+        self.root.join("versions")
+    }
+
+    pub fn version(&self, id: &str) -> PathBuf {
+        self.versions().join(id)
+    }
+
+    /// Where a version is made before it takes its name.
+    pub fn staging(&self, id: &str) -> PathBuf {
+        self.versions().join(format!("{id}.new"))
+    }
+
+    pub fn current(&self) -> PathBuf {
+        self.root.join("current")
+    }
+
+    pub fn previous(&self) -> PathBuf {
+        self.root.join("previous")
+    }
+
+    /// The path that the user, the supervisor and the editor run.
+    pub fn stable(&self) -> PathBuf {
+        self.root.join("bin").join("ratatoskr")
+    }
+
+    pub fn backup_root(&self) -> PathBuf {
+        self.root.join("backup")
+    }
+
+    pub fn lock(&self) -> PathBuf {
+        self.root.join("update.lock")
+    }
+
+    /// The version folder the link LINK names (none: no link, or not a link into `versions/`).
+    fn target_of(&self, b: &saman::Blocking, link: &Path) -> Option<String> {
+        let to = eitri::fs::read_link(b, link).ok()?;
+        to.file_name().map(|n| n.to_string_lossy().into_owned())
+    }
+
+    pub fn current_id(&self, b: &saman::Blocking) -> Option<String> {
+        self.target_of(b, &self.current())
+    }
+
+    pub fn previous_id(&self, b: &saman::Blocking) -> Option<String> {
+        self.target_of(b, &self.previous())
+    }
+}
+
+/// The link NAME in the folder DIR made to hold TARGET, renamed over an old one.
+fn set_link(b: &saman::Blocking, dir: &Path, name: &str, target: &str) -> villa::Result<()> {
+    eitri::fs::create_dir_all(b, dir)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+    let pinned = eitri::open_path(b, dir, eitri::Kind::Dir)?;
+    eitri::symlink_beneath(
+        b,
+        std::os::fd::AsFd::as_fd(&pinned.fd),
+        Path::new(name),
+        target.as_bytes(),
+    )?;
+    Ok(())
+}
+
+/// `current` made to name version ID, the version it named before now `previous`, and the stable path made (it is the
+/// same link every time: `bin/ratatoskr -> ../current/bin/ratatoskr`). The version folder must be there.
+pub fn swap(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()> {
+    if !eitri::fs::is_dir(b, layout.version(id)) {
+        return Err(villa::Error::invalid(format!(
+            "no version {id} under {}",
+            layout.versions().display()
+        )));
+    }
+    // previous first: a crash in between leaves `current` and `previous` the same, never a `current` that has no
+    // `previous` to go back to
+    if let Some(old) = layout.current_id(b)
+        && old != id
+    {
+        set_link(b, &layout.root, "previous", &format!("versions/{old}"))?;
+    }
+    set_link(b, &layout.root, "current", &format!("versions/{id}"))?;
+    set_link(
+        b,
+        &layout.root.join("bin"),
+        "ratatoskr",
+        "../current/bin/ratatoskr",
+    )
+}
+
+/// `previous` made current again, and the version that was current now `previous` (so another `--back` returns).
+pub fn swap_back(b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+    let Some(back) = layout.previous_id(b) else {
+        return Err(villa::Error::invalid("there is no previous version"));
+    };
+    swap(b, layout, &back)
+}

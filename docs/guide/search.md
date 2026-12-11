@@ -5,12 +5,56 @@ indexes on the CPU unless you say so.
 
 ## Agents that work in a worktree
 
-An agent's search tools (`search`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`) answer for the
-project folder the
-agent started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
-to get answers from the worktree: its uncommitted and branch changes over the base, and the last line says "worktree: N
-files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
-is refused, so an agent cannot search another project.
+An agent's search tools (`search`, `files`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`,
+`index_list`, `index_status`, `why`, `symbol_at`, `scope_bases`, `searches`) answer for the project folder the agent
+started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
+to get answers from the worktree: its uncommitted and branch changes over the base. Only a worktree that `git worktree list` names for the project is accepted; any other path
+is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
+checkout's files) even in a worktree; `search`, `symbols`, `outline`, `repo_map` and `find_usages` take it.
+
+### Every answer is exact, or says that it lags
+
+Before an answer, Hrafn reads the git state of the base and of your worktree as it is now (the commit HEAD names and
+the index file's status) and brings the index up to it. No event has to arrive first, and no quiet period applies to a
+query. The answer's view line then says what it was made from and whether it is exact:
+
+- `worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact`: the rows are of that commit, and
+  nothing lags.
+- `lags: ...`: the answer is the last one Hrafn could make, and the line names why and, where it knows them, the files:
+  the worktree is being indexed for the first time (the base answers), its check did not end within 2 seconds (its
+  stored rows answer), git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not
+  parsed yet (the text and regex modes still find them).
+
+A file that changed after the snapshot is searched in the bytes it has now. Past 64 changed files in one query the
+rest are named in `changed since the index read them, past the read budget, not searched`, and the answer is not
+complete.
+
+`outline`, `symbols` and `find_usages` do the same for a file that was saved and is not parsed yet: they parse it from
+its bytes as they are on disk at that moment, so its definitions are in the answer at the lines they have now. At most
+32 such files and 150 ms of parsing go into one answer; a file past that is left out of the answer, and the lag
+`saved files are not parsed yet` names it.
+
+## Narrowing a search: globs and git scopes
+
+`search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one
+with a trailing `/` is everything below that folder (`src/`), `*` stays in one folder level and `**` crosses them, and
+one string may hold several globs, comma-separated. A file stays when it matches an `include` (any file, when there is
+none) and no `exclude`. `find_usages` takes the same two lists for the files that use a name.
+
+`git_scope` keeps only the files git sees as `changed` (modified, added or untracked), `staged`, or changed on the
+`branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `scope_bases` tool lists the
+current branch, its upstream and the recent branches. The globs and the git scope cut the exact modes (`text`, `regex`,
+`name`, `pattern`) before they read, so the answer is still complete for the files in scope. The ranked hits are the top
+100 of the fused list, cut to the files in scope, then to `k`. A `git_base` without `git_scope: branch`, and a base
+that is no branch, are refused on `git_base`.
+
+More read-only tools: `files` finds a file by its name (the paths that hold every word of `query`, a name that starts
+with the first word first, at most 100; the same files and ignore rules as the Explorer, with no dot path and no
+secret-looking name); `why` says which layer (built-in, repo, user) and which rule decide whether a file is indexed;
+`symbol_at` names the definition around a line of a file (read from disk, up to 2 MB); `scope_bases`, above; `searches`
+lists the searches you ran (`recent`) or saved (`kind: saved`, with the project's own) in the Search view;
+`index_list` and `index_status` show the state of the indexes. No tool saves, deletes or runs a replacement, and none
+pauses, stops or deletes an index: those stay yours.
 
 ## Symbols need the language grammars
 
@@ -69,7 +113,7 @@ answer is the one a search of every file gives; it is built with the rest of the
 
 A file you just saved is found by the next text or regex search, with no wait. Its symbols, chunks and references come
 with the next indexing pass, a moment later; until then the other modes (`name`, `meaning`, `symbols`) do not have the
-new version, and the answer says `pending: N saved files not parsed yet`. How it works:
+new version, and the answer's view line says `lags: saved files not parsed yet: ...`. How it works:
 [Hrafn's exact index and snapshot](../develop/hrafn-index.md).
 
 `find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
@@ -136,6 +180,11 @@ for your GPU, and the total is the sum:
 `ratatoskr doctor` names the build chosen for your machine and why a vendor build was not used (an old driver, no
 `/dev/kfd`, an AMD card outside ROCm's list).
 
+Your consent and the record of what is installed stay across updates. The hub keeps them in their own file, `search.db`
+in its state folder, and an update never makes that file again: it only moves it forward. A hub update does not ask
+you to consent again, and it does not download the model or the engine again. The first hub that has this file takes
+over what an older hub kept in `runtime.db` (your consent, the install records and the pinned server certificates), once.
+
 ## The air-gapped install
 
 On a machine without the network, copy the model's files into a folder (from a machine that downloaded them, or from
@@ -200,6 +249,15 @@ A question asked right after an edit embeds the edited files' missing chunks fir
 (150 ms by default; 0 turns it off). What doesn't fit is answered from the vectors there are, and the lag line says
 `pending: N chunks newer than the vectors`. Chunks without a vector yet are never silently missing: the lag line says
 `vectors: pending: N chunks in M files`, and exact, keyword and symbol search already find them.
+
+## When a part does not answer
+
+A part that is down or reduced is named, never skipped quietly. An answer lists each one as a notice, with its kind and
+reason, at the end of its vectors line: `no-model` (no embedding model answered), `embed-down` (an embedder that was
+asked did not answer, with its error, also when another one gave the vectors), `rerank` (the reranker is missing or
+failed, and the fused order stands) and `cpu-fallback` (the built-in model lost its GPU and runs on the CPU). The same
+rows are in `ratatoskr doctor --json` as `degraded`, with the machine's job admission (`probe-down`, `probe-missing`:
+jobs are admitted by count) and in `jobs --once` under the machine.
 
 The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
 milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model

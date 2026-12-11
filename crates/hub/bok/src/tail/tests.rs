@@ -158,7 +158,7 @@ fn half_a_million_styled_lines_cost_only_the_rows_shown() {
     // built on a thread that is waited for with a deadline: a build that walks every line fails the test instead of hanging it
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let s2 = slot.clone();
-    saman::spawn_thread("ratatoskr:tests", move || {
+    saman::spawn_thread("ratatoskr:tests", move |_b| {
         *saman::lock(&s2) = Some(build("c", &run, 1))
     })
     .unwrap();

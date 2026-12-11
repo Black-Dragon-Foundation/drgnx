@@ -49,6 +49,39 @@ fn dropped_task_is_cancelled() {
     assert_eq!(rx.recv_timeout(WAIT), Ok(()));
 }
 
+// a task with no recorded frame says so in one line, never an empty entry
+#[test]
+fn a_task_dump_entry_with_no_frames_says_so() {
+    let text = saman::task_lines([
+        ("7".to_string(), String::new()),
+        ("8".to_string(), "frame a\nframe b".to_string()),
+    ]);
+    assert!(text.contains("task 7: no frames"), "{text}");
+    assert!(text.contains("task 8:\nframe a\nframe b"), "{text}");
+    assert!(!text.contains("task 7:\n\n"), "{text}");
+}
+
+// a task parked on a tokio timer has frames in the runtime's dump (builds with the dump only)
+#[cfg(all(
+    tokio_unstable,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn a_task_parked_on_a_timer_has_frames_in_the_dump() {
+    let ex = Executor::new(2).unwrap();
+    let (tx, rx) = mpsc::channel();
+    ex.spawn("parked-on-a-timer", async move {
+        tx.send(()).unwrap_or_default();
+        tokio::sync::Notify::new().notified().await;
+    })
+    .detach("the test ends with its runtime");
+    assert_eq!(rx.recv_timeout(WAIT), Ok(()));
+    let text = ex.block_on(ex.handle().task_dump());
+    assert!(!text.contains(": no frames"), "{text}");
+    ex.shutdown_background();
+}
+
 #[test]
 fn a_task_gives_its_output_and_a_detached_one_runs_on() {
     let ex = Executor::new(2).unwrap();
@@ -159,7 +192,7 @@ fn watchdog_reports_slow_handler() {
 
 #[test]
 fn a_spawned_thread_has_its_name_and_gives_its_result() {
-    let t = saman::spawn_thread("saman-test-thread", || {
+    let t = saman::spawn_thread("saman-test-thread", |_| {
         std::thread::current().name().map(str::to_owned)
     })
     .unwrap();
@@ -184,7 +217,7 @@ fn a_pool_ended_with_a_timeout_has_dropped_its_tasks() {
 fn a_thread_gets_the_stack_it_asked_for() {
     // 3 MiB of frame (a debug build copies it a time or two) does not fit the default 2 MiB stack of a spawned thread,
     // and does in 16 MiB
-    let t = saman::spawn_thread_with_stack("saman-test-stack", Some(16 << 20), || {
+    let t = saman::spawn_thread_with_stack("saman-test-stack", Some(16 << 20), |_| {
         let frame = std::hint::black_box([1u8; 3 << 20]);
         frame.iter().map(|b| u64::from(*b)).sum::<u64>()
     })
@@ -199,7 +232,7 @@ fn an_ambient_task_runs_on_the_callers_runtime_and_is_cancelled_when_dropped() {
     let out = ex.block_on(async {
         let task = saman::spawn("ambient", async { 7 });
         assert_eq!(task.name(), "ambient");
-        let blocking = saman::spawn_blocking("ambient-blocking", || 8);
+        let blocking = saman::spawn_blocking("ambient-blocking", |_| 8);
         let flag = Flag(tx);
         let held = saman::spawn("held", async move {
             let _flag = flag;
@@ -305,11 +338,21 @@ fn shutting_a_pool_down_does_not_wait_for_a_task_that_never_yields() {
     .detach("the test ends it through the channel");
     assert_eq!(started_rx.recv_timeout(WAIT), Ok(()));
     let (done_tx, done_rx) = mpsc::channel();
-    saman::spawn_thread("shutter", move || {
+    saman::spawn_thread("shutter", move |_| {
         pool.shutdown_background();
         done_tx.send(()).unwrap_or_default();
     })
     .unwrap();
     assert_eq!(done_rx.recv_timeout(WAIT), Ok(()));
     release_tx.send(()).unwrap_or_default();
+}
+
+#[test]
+fn the_ui_wait_ends_when_its_descriptor_is_readable() {
+    use std::os::fd::AsFd;
+    let (_quiet_tx, quiet) = std::os::unix::net::UnixStream::pair().unwrap();
+    let (mut tx, rx) = std::os::unix::net::UnixStream::pair().unwrap();
+    // the second is readable already: the wait returns at once rather than block the test
+    tx.write_all(b"x").unwrap();
+    saman::ui::wait_readable(&[quiet.as_fd(), rx.as_fd()]).unwrap();
 }

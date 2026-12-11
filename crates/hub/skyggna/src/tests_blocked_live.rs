@@ -46,9 +46,9 @@ impl Terminals for NoTerms {
 
 /// The socket inodes held open by the processes this container can see (the test, the adapter and the debuggee's whole
 /// tree): what `/proc/<pid>/fd` names as `socket:[INODE]`.
-fn owned_sockets() -> std::collections::HashSet<u64> {
+fn owned_sockets(b2: &saman::Blocking) -> std::collections::HashSet<u64> {
     let mut out = std::collections::HashSet::new();
-    let Ok(procs) = std::fs::read_dir("/proc") else {
+    let Ok(procs) = eitri::fs::read_dir(b2, "/proc") else {
         return out;
     };
     for p in procs.flatten() {
@@ -60,11 +60,11 @@ fn owned_sockets() -> std::collections::HashSet<u64> {
         {
             continue;
         }
-        let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else {
+        let Ok(fds) = eitri::fs::read_dir(b2, p.path().join("fd")) else {
             continue;
         };
         for fd in fds.flatten() {
-            if let Ok(link) = std::fs::read_link(fd.path())
+            if let Ok(link) = eitri::fs::read_link(b2, fd.path())
                 && let Some(inode) = link
                     .to_string_lossy()
                     .strip_prefix("socket:[")
@@ -81,11 +81,11 @@ fn owned_sockets() -> std::collections::HashSet<u64> {
 /// Every TCP port listening in this network namespace that a process of this container holds: a listener of the
 /// namespace that none of them owns is somebody else's (Docker's embedded DNS answers on a high port in the netns of a
 /// job container on a user network), and no debuggee of the block's.
-fn listeners() -> Vec<u16> {
-    let owned = owned_sockets();
+fn listeners(b: &saman::Blocking) -> Vec<u16> {
+    let owned = owned_sockets(b);
     let mut out = vec![];
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(t) = eitri::fs::read_to_string(f) else {
+        let Ok(t) = eitri::fs::read_to_string(b, f) else {
             continue;
         };
         for line in t.lines().skip(1) {
@@ -138,9 +138,9 @@ async fn ended(ev: &Events) {
     panic!("the session did not end");
 }
 
-fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+async fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
     let p = dir.join(name);
-    eitri::fs::write(&p, text).unwrap();
+    eitri::fs::write_async(&p, text).await.unwrap();
     p
 }
 
@@ -160,13 +160,21 @@ async fn run(
 ) -> (i64, Vec<u16>, Vec<u16>, PathBuf) {
     let table = Table::builtin();
     let adapter = table.by_id(id).unwrap();
-    let blocks = Blocks::new(super::ports::RANGE, len);
-    let block = blocks.claim().unwrap();
+    let (_blocks, block) = saman::blocking::FS
+        .run("skyggna-test-claim", move |b| {
+            let blocks = Blocks::new(super::ports::RANGE, len);
+            let block = blocks.claim(b).unwrap();
+            (blocks, block)
+        })
+        .await
+        .unwrap();
     let ports = block.ports();
     let tmp = dir.join("tmp");
-    std::fs::create_dir_all(&tmp).unwrap();
+    eitri::fs::create_dir_all_async(&tmp).await.unwrap();
     let preload = tmp.join(blocked::PRELOAD_NAME);
-    eitri::fs::write(&preload, blocked::PRELOAD).unwrap();
+    eitri::fs::write_async(&preload, blocked::PRELOAD)
+        .await
+        .unwrap();
     let env = Env {
         path: vec![],
         tools: dir.to_path_buf(),
@@ -209,13 +217,13 @@ async fn run(
     let stopped = stop_in(&ev, &file).await;
     if let Some(f) = wait_for {
         for _ in 0..3000 {
-            if f.exists() {
+            if eitri::fs::present_async(&f).await {
                 break;
             }
             crate::clock::sleep(Duration::from_millis(20)).await;
         }
     }
-    let held = listeners();
+    let held = crate::clock::blocking(listeners).await.unwrap();
     d.control(
         &sid,
         Op::Stop {
@@ -235,27 +243,30 @@ async fn run(
     (stopped, held, ports, tmp)
 }
 
-fn live_dir(name: &str) -> PathBuf {
+fn live_dir(b: &saman::Blocking, name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("drgnx-debug-live-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(&d).unwrap()
+    eitri::fs::create_dir_all(b, &d).unwrap();
+    eitri::fs::canonicalize(b, &d).unwrap()
 }
 
 #[test]
 #[ignore = "live: debugpy in the adapter image, alone (see the module's doc)"]
 fn debugpy_stops_in_a_subprocess_with_every_listener_in_the_block() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("py");
+    let dir = live_dir(b, "py");
     write(
         &dir,
         "parent.py",
         "import subprocess, sys, os\nsubprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'child.py')], check=True)\n",
-    );
+    )
+    .await;
     let child = write(
         &dir,
         "child.py",
         "total = 0\nfor i in range(5):\n    total += i\nprint(total)\n",
-    );
+    )
+    .await;
     let python = std::env::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|_| "python3".into());
     let config = json!({"type": "debugpy", "request": "launch", "name": "py",
                         "program": dir.join("parent.py"), "cwd": dir, "justMyCode": true});
@@ -276,24 +287,28 @@ fn debugpy_stops_in_a_subprocess_with_every_listener_in_the_block() {
         "listeners outside the block {ports:?}: {held:?}"
     );
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: js-debug in the adapter image, alone (see the module's doc)"]
 fn js_debug_stops_in_a_child_forked_at_once_with_every_listener_in_the_block() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("js");
+    let dir = live_dir(b, "js");
     // the fork is the program's first statement: no wait for js-debug's bootloader
     write(
         &dir,
         "parent.js",
         "const c = require('child_process').fork(require('path').join(__dirname, 'child.js'));\nc.on('exit', (code) => process.exit(code ?? 0));\n",
-    );
+    )
+    .await;
     let child = write(
         &dir,
         "child.js",
         "let total = 0;\nfor (let i = 0; i < 5; i++) total += i;\nconsole.log(total);\n",
-    );
+    )
+    .await;
     let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
         .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
     let config = json!({"type": "pwa-node", "request": "launch", "name": "js",
@@ -315,7 +330,7 @@ fn js_debug_stops_in_a_child_forked_at_once_with_every_listener_in_the_block() {
         "listeners outside the block {ports:?}: {held:?}"
     );
     // the child's inspector took a block port through the preload
-    let claims: Vec<String> = std::fs::read_dir(tmp.join(blocked::CLAIMS_DIR))
+    let claims: Vec<String> = eitri::fs::read_dir_async(tmp.join(blocked::CLAIMS_DIR)).await
         .map(|r| {
             r.flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -324,13 +339,15 @@ fn js_debug_stops_in_a_child_forked_at_once_with_every_listener_in_the_block() {
         .unwrap_or_default();
     assert_eq!(claims, [format!("port-{}", ports[2])]);
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: js-debug in the adapter image, alone (see the module's doc)"]
 fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("js7");
+    let dir = live_dir(b, "js7");
     // a block of three ports: the adapter's, the program's, one child's. The first child takes it (it has said
     // "up" once its debugger is there), the second gets none
     write(
@@ -339,17 +356,20 @@ fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
         "const cp = require('child_process'), path = require('path');\n\
          const a = cp.fork(path.join(__dirname, 'child.js'));\n\
          a.once('message', () => cp.fork(path.join(__dirname, 'second.js')));\n",
-    );
+    )
+    .await;
     let child = write(
         &dir,
         "child.js",
         "process.send('up');\nlet total = 0;\nfor (let i = 0; i < 5; i++) total += i;\nconsole.log(total);\n",
-    );
+    )
+    .await;
     write(
         &dir,
         "second.js",
         "require('fs').writeFileSync(require('path').join(__dirname, 'second.out'), String(require('inspector').url()));\n",
-    );
+    )
+    .await;
     let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
         .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
     let config = json!({"type": "pwa-node", "request": "launch", "name": "js",
@@ -372,8 +392,8 @@ fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
         "{ports:?}: {held:?}"
     );
     // the second child ran, with no inspector, and said why
-    assert_eq!(eitri::fs::read_to_string(&out).unwrap(), "undefined");
-    let refused: Vec<String> = std::fs::read_dir(tmp.join(blocked::CLAIMS_DIR))
+    assert_eq!(eitri::fs::read_to_string_async(&out).await.unwrap(), "undefined");
+    let refused: Vec<String> = eitri::fs::read_dir_async(tmp.join(blocked::CLAIMS_DIR)).await
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -381,4 +401,5 @@ fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
         .collect();
     assert_eq!(refused.len(), 1, "{refused:?}");
 })
+}).unwrap();
 }

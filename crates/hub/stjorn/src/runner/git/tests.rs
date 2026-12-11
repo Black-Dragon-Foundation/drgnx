@@ -11,7 +11,7 @@ struct Env {
     root: PathBuf,
 }
 
-fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
+fn sh_in(b: &saman::Blocking, env: &Path, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -21,7 +21,7 @@ fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -31,17 +31,29 @@ fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn env() -> Env {
+/// git ARGS in DIR with HOME at ENV, on a blocking thread: its output.
+async fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
+    let (env, dir) = (env.to_owned(), dir.to_owned());
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        sh_in(b, &env, &dir, &args)
+    })
+    .await
+    .unwrap()
+}
+
+fn env_in(b: &saman::Blocking) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let repo = dir.path().join("repo");
     let root = dir.path().join("trees");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::create_dir_all(&repo).unwrap();
-    sh(&home, &repo, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
-    sh(&home, &repo, &["add", "-A"]);
-    sh(&home, &repo, &["commit", "-q", "-m", "base"]);
+    eitri::fs::create_dir_all(b, &home).unwrap();
+    eitri::fs::create_dir_all(b, &repo).unwrap();
+    sh_in(b, &home, &repo, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
+    sh_in(b, &home, &repo, &["add", "-A"]);
+    sh_in(b, &home, &repo, &["commit", "-q", "-m", "base"]);
     Env {
         _dir: dir,
         home,
@@ -50,18 +62,45 @@ fn env() -> Env {
     }
 }
 
-fn commit(e: &Env, tree: &TaskTree, file: &str, body: &str) {
-    let p = tree.path.join(file);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(p, body).unwrap();
-    sh(&e.home, &tree.path, &["add", "-A"]);
-    sh(&e.home, &tree.path, &["commit", "-q", "-m", file]);
+/// [`env_in`] for an async test: made on a blocking thread.
+async fn env() -> Env {
+    crate::clock::blocking(env_in).await.unwrap()
 }
 
-fn base(e: &Env) -> String {
-    sh(&e.home, &e.repo, &["rev-parse", "HEAD"])
+/// FILE with BODY committed in TREE, on a blocking thread.
+async fn commit(e: &Env, tree: &TaskTree, file: &str, body: &str) {
+    let (home, path) = (e.home.clone(), tree.path.clone());
+    let (file, body) = (file.to_owned(), body.to_owned());
+    crate::clock::blocking(move |b| {
+        let p = path.join(&file);
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+        eitri::fs::write(b, p, body).unwrap();
+        sh_in(b, &home, &path, &["add", "-A"]);
+        sh_in(b, &home, &path, &["commit", "-q", "-m", &file]);
+    })
+    .await
+    .unwrap();
+}
+
+fn base_in(b: &saman::Blocking, e: &Env) -> String {
+    sh_in(b, &e.home, &e.repo, &["rev-parse", "HEAD"])
         .trim()
         .to_owned()
+}
+
+/// The repository's HEAD, on a blocking thread.
+async fn base(e: &Env) -> String {
+    sh(&e.home, &e.repo, &["rev-parse", "HEAD"])
+        .await
+        .trim()
+        .to_owned()
+}
+
+/// A work store at PATH, opened on a blocking thread.
+async fn store_at(path: PathBuf) -> CoordDb {
+    crate::clock::blocking(move |b| CoordDb::spawn(b, path))
+        .await
+        .unwrap()
 }
 
 #[derive(Default)]
@@ -94,11 +133,23 @@ impl GatePolicy for Policy {
     }
 }
 
+/// The git, with its owners started on the runtime the test runs in, in a strict tree that the git keeps and that drops
+/// with it (the git's drop asks the owners to end).
+fn started(h: HubGit) -> HubGit {
+    h.start(&saman::tree::Tree::strict(
+        "test-git",
+        saman::tree::Mode::Together,
+    ));
+    h
+}
+
 fn hub(e: &Env, mode: TreeMode, p: Policy, db: Option<urdr::Handle>) -> HubGit {
-    HubGit::new(e.root.clone(), mode, Box::new(p), db).with_env(vec![(
-        stig::HOME_VAR.into(),
-        e.home.to_string_lossy().into_owned(),
-    )])
+    started(
+        HubGit::new(e.root.clone(), mode, Box::new(p), db).with_env(vec![(
+            stig::HOME_VAR.into(),
+            e.home.to_string_lossy().into_owned(),
+        )]),
+    )
 }
 
 /// Accept every path of the task as it is now.
@@ -123,6 +174,17 @@ fn shared(
     p: Policy,
     db: Option<urdr::Handle>,
 ) -> (HubGit, std::sync::Arc<Policy>) {
+    let (h, p) = shared_unstarted(e, mode, p, db);
+    (started(h), p)
+}
+
+/// [`shared`] with the owners not started: for a row that runs outside any runtime and starts them on its own.
+fn shared_unstarted(
+    e: &Env,
+    mode: TreeMode,
+    p: Policy,
+    db: Option<urdr::Handle>,
+) -> (HubGit, std::sync::Arc<Policy>) {
     let p = std::sync::Arc::new(p);
     let h = HubGit::new(e.root.clone(), mode, Box::new(Shared(p.clone())), db).with_env(vec![(
         stig::HOME_VAR.into(),
@@ -134,9 +196,9 @@ fn shared(
 #[test]
 fn ci_workflow_change_is_a_card() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let dbdir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dbdir.path().join("work.db"));
+        let db = store_at(dbdir.path().join("work.db")).await;
         let (h, p) = shared(
             &e,
             TreeMode::Worktree,
@@ -147,19 +209,19 @@ fn ci_workflow_change_is_a_card() {
             None,
         );
         let t = h
-            .task_worktree(&e.repo, "r1", "t1", &base(&e))
+            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &t, ".github/workflows/ci.yml", "on: push\n");
+        commit(&e, &t, ".github/workflows/ci.yml", "on: push\n").await;
         accept_all(&h, &e, &t, &p.marks).await;
         let g = h.merge_gate(&e.repo, &t).await.unwrap();
         assert!(matches!(g, Gate::Ask(_)), "{g:?}");
         // a plain source change is allowed
         let t2 = h
-            .task_worktree(&e.repo, "r1", "t2", &base(&e))
+            .task_worktree(&e.repo, "r1", "t2", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &t2, "src/a.rs", "fn a() {}\n");
+        commit(&e, &t2, "src/a.rs", "fn a() {}\n").await;
         accept_all(&h, &e, &t2, &p.marks).await;
         assert_eq!(h.merge_gate(&e.repo, &t2).await.unwrap(), Gate::Allow);
         let n: i64 = db
@@ -181,9 +243,9 @@ fn ci_workflow_change_is_a_card() {
 #[test]
 fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let dbdir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dbdir.path().join("work.db"));
+        let db = store_at(dbdir.path().join("work.db")).await;
         let (h, p) = shared(
             &e,
             TreeMode::Worktree,
@@ -193,7 +255,7 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
             },
             None,
         );
-        let b = base(&e);
+        let b = base(&e).await;
         for (i, file) in ["test/affected.eld", "test/frozen.eld", "test/flaky.eld"]
             .iter()
             .enumerate()
@@ -202,7 +264,7 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
                 .task_worktree(&e.repo, "r1", &format!("p{i}"), &b)
                 .await
                 .unwrap();
-            commit(&e, &t, file, "()\n");
+            commit(&e, &t, file, "()\n").await;
             accept_all(&h, &e, &t, &p.marks).await;
             let g = h.merge_gate(&e.repo, &t).await.unwrap();
             assert!(matches!(g, Gate::Ask(_)), "{file}: {g:?}");
@@ -214,7 +276,8 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
             &t,
             "test/frozen.eld",
             "((\"test/unit/x-test.el\" :tests (x/one x/two)))\n",
-        );
+        )
+        .await;
         let tip =
             crate::orch::policy::Policy::at(&e.repo, &t.branch, &vordr::pack::Pack::default())
                 .await
@@ -237,13 +300,13 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
 #[test]
 fn protected_config_change_refused() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let (h, p) = shared(&e, TreeMode::Worktree, Policy::default(), None);
         let t = h
-            .task_worktree(&e.repo, "r1", "t1", &base(&e))
+            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &t, ".claude/settings.json", "{}\n");
+        commit(&e, &t, ".claude/settings.json", "{}\n").await;
         accept_all(&h, &e, &t, &p.marks).await;
         match h.merge_gate(&e.repo, &t).await.unwrap() {
             Gate::Never(why) => assert!(why.contains(".claude/settings.json"), "{why}"),
@@ -257,14 +320,14 @@ fn protected_config_change_refused() {
 #[test]
 fn a_protected_file_stub_in_the_branch_is_refused() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let (h, p) = shared(&e, TreeMode::Worktree, Policy::default(), None);
         let t = h
-            .task_worktree(&e.repo, "r1", "t1", &base(&e))
+            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &t, ".envrc", "");
-        commit(&e, &t, "src/a.rs", "fn a() {}\n");
+        commit(&e, &t, ".envrc", "").await;
+        commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         accept_all(&h, &e, &t, &p.marks).await;
         match h.merge_gate(&e.repo, &t).await.unwrap() {
             Gate::Never(why) => assert!(why.contains(".envrc") && !why.contains("a.rs"), "{why}"),
@@ -286,38 +349,43 @@ fn mkfifo(p: &Path) {
 /// never read, so neither the tip's read nor a task asked for again blocks the hub.
 #[test]
 fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
-    let (tx, rx) = std::sync::mpsc::channel();
-    saman::spawn_thread("ratatoskr:tests", move || {
-        let e = env();
-        let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
-        let rt = saman::Executor::new(1).unwrap();
-        let a = rt
-            .block_on(h.task_worktree(&e.repo, "r1", "a", &base(&e)))
-            .unwrap();
-        let dot = a.path.join(".git");
-        let loose = dot.join("refs/heads").join(&a.branch);
-        annall::done(std::fs::remove_file(&loose), "std::fs::remove_file");
-        mkfifo(&loose);
-        let tip = snapshot_tip(&a.path, &a.branch);
-        std::fs::remove_file(&loose).unwrap();
-        annall::done(
-            std::fs::remove_file(dot.join("packed-refs")),
-            "std::fs::remove_file",
-        );
-        mkfifo(&dot.join("packed-refs"));
-        let packed = snapshot_tip(&a.path, &a.branch);
-        // whatever it answers (the branch is gone, so the tree is made again), it answers
-        annall::done(
-            rt.block_on(h.task_worktree(&e.repo, "r1", "a", &base(&e))),
-            "tests",
-        );
-        tx.send((tip, packed)).unwrap();
+    saman::entry(|b2| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        saman::spawn_thread("ratatoskr:tests", move |b| {
+            let e = env_in(b);
+            let (h, _) = shared_unstarted(&e, TreeMode::Snapshot, Policy::default(), None);
+            let rt = saman::Executor::new(1).unwrap();
+            // the owners run on the runtime this row makes
+            let owners = saman::tree::Tree::strict("test-git", saman::tree::Mode::Together);
+            rt.block_on(async { h.start(&owners) });
+            let a = rt
+                .block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e)))
+                .unwrap();
+            let dot = a.path.join(".git");
+            let loose = dot.join("refs/heads").join(&a.branch);
+            annall::done(eitri::fs::remove_file(b, &loose), "std::fs::remove_file");
+            mkfifo(&loose);
+            let tip = snapshot_tip(b, &a.path, &a.branch);
+            eitri::fs::remove_file(b, &loose).unwrap();
+            annall::done(
+                eitri::fs::remove_file(b, dot.join("packed-refs")),
+                "std::fs::remove_file",
+            );
+            mkfifo(&dot.join("packed-refs"));
+            let packed = snapshot_tip(b, &a.path, &a.branch);
+            // whatever it answers (the branch is gone, so the tree is made again), it answers
+            annall::done(
+                rt.block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e))),
+                "tests",
+            );
+            tx.send((tip, packed)).unwrap();
+        })
+        .unwrap();
+        let got = saman::recv_timeout(b2, &rx, Duration::from_secs(60))
+            .expect("a FIFO at a ref file blocked the hub's read");
+        assert_eq!(got, (None, None));
     })
     .unwrap();
-    let got = rx
-        .recv_timeout(Duration::from_secs(60))
-        .expect("a FIFO at a ref file blocked the hub's read");
-    assert_eq!(got, (None, None));
 }
 
 /// A snapshot task asked for again (a review begins, a mark is made) is the same tree: the agent's commits survive,
@@ -326,24 +394,27 @@ fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
 #[test]
 fn a_snapshot_task_is_not_remade_and_its_branch_is_imported_for_a_trial() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
         let a = h
-            .task_worktree(&e.repo, "r1", "a", &base(&e))
+            .task_worktree(&e.repo, "r1", "a", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &a, "a.txt", "A\n");
+        commit(&e, &a, "a.txt", "A\n").await;
         let again = h
-            .task_worktree(&e.repo, "r1", "a", &base(&e))
+            .task_worktree(&e.repo, "r1", "a", &base(&e).await)
             .await
             .unwrap();
         assert_eq!(again, a);
-        assert!(a.path.join("a.txt").is_file(), "the agent's work was reset");
+        assert!(
+            eitri::fs::is_file_async(&a.path.join("a.txt")).await,
+            "the agent's work was reset"
+        );
         let b = h
-            .task_worktree(&e.repo, "r1", "b", &base(&e))
+            .task_worktree(&e.repo, "r1", "b", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &b, "b.txt", "B\n");
+        commit(&e, &b, "b.txt", "B\n").await;
         assert!(
             h.trial_merge(&e.repo, std::slice::from_ref(&a.branch))
                 .await
@@ -359,7 +430,7 @@ fn a_snapshot_task_is_not_remade_and_its_branch_is_imported_for_a_trial() {
             .unwrap();
         assert!(r.clean, "{r:?}");
         // the source repository got the two branches and nothing else
-        assert_eq!(sh(&e.home, &e.repo, &["status", "--porcelain"]), "");
+        assert_eq!(sh(&e.home, &e.repo, &["status", "--porcelain"]).await, "");
     })
 }
 
@@ -367,9 +438,9 @@ fn a_snapshot_task_is_not_remade_and_its_branch_is_imported_for_a_trial() {
 fn a_runs_tasks_made_at_once_share_one_store() {
     saman::block_on_current(async move {
         // the runner starts a run's ready tasks together: the first ones each cloned the store, and all but one failed
-        let e = env();
+        let e = env().await;
         let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
-        let b = base(&e);
+        let b = base(&e).await;
         let (t1, t2, t3) = tokio::join!(
             h.task_worktree(&e.repo, "r1", "1", &b),
             h.task_worktree(&e.repo, "r1", "2", &b),
@@ -377,7 +448,10 @@ fn a_runs_tasks_made_at_once_share_one_store() {
         );
         for t in [t1, t2, t3] {
             let t = t.unwrap();
-            assert!(t.path.join("x.txt").is_file(), "{t:?}");
+            assert!(
+                eitri::fs::is_file_async(&t.path.join("x.txt")).await,
+                "{t:?}"
+            );
         }
     })
 }
@@ -385,44 +459,45 @@ fn a_runs_tasks_made_at_once_share_one_store() {
 #[test]
 fn a_rebuilt_snapshot_trees_base_is_read_against_the_repository_now() {
     saman::block_on_current(async move {
-        let e = env();
-        sh(&e.home, &e.repo, &["branch", "integ", "HEAD"]);
+        let e = env().await;
+        sh(&e.home, &e.repo, &["branch", "integ", "HEAD"]).await;
         let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
         let w = h
-            .task_worktree(&e.repo, "m1", "w1", &base(&e))
+            .task_worktree(&e.repo, "m1", "w1", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &w, "a.txt", "A\n");
+        commit(&e, &w, "a.txt", "A\n").await;
         let tip = sh(&e.home, &w.path, &["rev-parse", "HEAD"])
+            .await
             .trim()
             .to_owned();
         // the manager merged the worker: the repository's integration branch is at the worker's tip
         h.import(&e.repo, &w).await.unwrap();
-        sh(&e.home, &e.repo, &["branch", "-f", "integ", &w.branch]);
+        sh(&e.home, &e.repo, &["branch", "-f", "integ", &w.branch]).await;
         // the tree's own copy of the integration branch is where it was: a merge-base read there is stale
         let stale = super::super::tick::git(&w.path, &["merge-base", &w.branch, "integ"])
             .await
             .unwrap();
-        assert_eq!(stale, base(&e));
+        assert_eq!(stale, base(&e).await);
         let got = h
             .rebuilt_base(&e.repo, &w.path, &w.branch, "integ")
             .await
             .unwrap();
         assert_eq!(got, tip);
-        assert_eq!(sh(&e.home, &e.repo, &["status", "--porcelain"]), "");
+        assert_eq!(sh(&e.home, &e.repo, &["status", "--porcelain"]).await, "");
     })
 }
 
 #[test]
 fn tip_moved_after_check_refused() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let (h, p) = shared(&e, TreeMode::Worktree, Policy::default(), None);
         let t = h
-            .task_worktree(&e.repo, "r1", "t1", &base(&e))
+            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &t, "src/a.rs", "fn a() {}\n");
+        commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         // not accepted yet: waits
         assert!(matches!(
             h.merge_gate(&e.repo, &t).await.unwrap(),
@@ -430,7 +505,7 @@ fn tip_moved_after_check_refused() {
         ));
         accept_all(&h, &e, &t, &p.marks).await;
         assert_eq!(h.merge_gate(&e.repo, &t).await.unwrap(), Gate::Allow);
-        commit(&e, &t, "src/b.rs", "fn b() {}\n");
+        commit(&e, &t, "src/b.rs", "fn b() {}\n").await;
         let r = h.merge(&e.repo, &t).await.unwrap_err();
         assert!(r.stderr.contains("moved"), "{r:?}");
         // the new diff is not accepted against its hash, and the old acceptance of a.rs does not cover b.rs
@@ -441,7 +516,7 @@ fn tip_moved_after_check_refused() {
         accept_all(&h, &e, &t, &p.marks).await;
         assert_eq!(h.merge_gate(&e.repo, &t).await.unwrap(), Gate::Allow);
         assert_eq!(h.merge(&e.repo, &t).await.unwrap(), MergeOutcome::Merged);
-        assert!(e.repo.join("src/b.rs").exists());
+        assert!(eitri::fs::present_async(&e.repo.join("src/b.rs")).await);
     })
 }
 
@@ -450,21 +525,22 @@ fn tip_moved_after_check_refused() {
 #[test]
 fn the_merge_takes_only_the_tip_the_gates_judged() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let (h, p) = shared(&e, TreeMode::Worktree, Policy::default(), None);
         let t = h
-            .task_worktree(&e.repo, "r1", "t1", &base(&e))
+            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &t, "src/a.rs", "fn a() {}\n");
+        commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         accept_all(&h, &e, &t, &p.marks).await;
         assert_eq!(h.merge_gate(&e.repo, &t).await.unwrap(), Gate::Allow);
         let t1 = sh(&e.home, &t.path, &["rev-parse", "HEAD"])
+            .await
             .trim()
             .to_owned();
         assert_eq!(h.checked_tip(&t.branch), Some(t1.clone()));
         let r = h
-            .merge_with(&e.repo, &t, None, Some(&base(&e)))
+            .merge_with(&e.repo, &t, None, Some(&base(&e).await))
             .await
             .unwrap_err();
         assert!(r.stderr.contains("judged"), "{r:?}");
@@ -478,15 +554,15 @@ fn the_merge_takes_only_the_tip_the_gates_judged() {
 #[test]
 fn trial_shows_conflicts() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let h = hub(&e, TreeMode::Worktree, Policy::default(), None);
-        let b = base(&e);
+        let b = base(&e).await;
         let a = h.task_worktree(&e.repo, "r1", "a", &b).await.unwrap();
         let c = h.task_worktree(&e.repo, "r1", "c", &b).await.unwrap();
         let d = h.task_worktree(&e.repo, "r1", "d", &b).await.unwrap();
-        commit(&e, &a, "x.txt", "one\nA\nthree\n");
-        commit(&e, &c, "x.txt", "one\nC\nthree\n");
-        commit(&e, &d, "y.txt", "y\n");
+        commit(&e, &a, "x.txt", "one\nA\nthree\n").await;
+        commit(&e, &c, "x.txt", "one\nC\nthree\n").await;
+        commit(&e, &d, "y.txt", "y\n").await;
         let r = h
             .trial_merge(&e.repo, &[a.branch.clone(), c.branch.clone()])
             .await
@@ -499,21 +575,25 @@ fn trial_shows_conflicts() {
             .unwrap();
         assert!(r.clean && r.conflicts.is_empty());
         // the scratch worktree is gone and the repo untouched
-        assert!(!sh(&e.home, &e.repo, &["worktree", "list"]).contains(".trial"));
-        assert_eq!(sh(&e.home, &e.repo, &["status", "--porcelain"]), "");
+        assert!(
+            !sh(&e.home, &e.repo, &["worktree", "list"])
+                .await
+                .contains(".trial")
+        );
+        assert_eq!(sh(&e.home, &e.repo, &["status", "--porcelain"]).await, "");
     })
 }
 
 #[test]
 fn snapshot_bundle_fsck() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let (h, p) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
-        let b = base(&e);
+        let b = base(&e).await;
         let t = h.task_worktree(&e.repo, "r1", "t1", &b).await.unwrap();
         assert_eq!(t.mode, TreeMode::Snapshot);
-        assert!(t.path.join("x.txt").exists());
-        commit(&e, &t, "src/a.rs", "fn a() {}\n");
+        assert!(eitri::fs::present_async(&t.path.join("x.txt")).await);
+        commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         h.write_bundle(&t, true).await.unwrap();
         // the gate reads the trusted repository only: the branch is imported, the folder is never looked at
         accept_all(&h, &e, &t, &p.marks).await;
@@ -522,7 +602,8 @@ fn snapshot_bundle_fsck() {
             &e.home,
             &e.repo,
             &["rev-parse", "--verify", &format!("refs/heads/{}", t.branch)],
-        );
+        )
+        .await;
         // a damaged bundle is refused and no ref is written
         let t2 = h.task_worktree(&e.repo, "r1", "t2", &b).await.unwrap();
         commit(
@@ -530,12 +611,13 @@ fn snapshot_bundle_fsck() {
             &t2,
             "src/b.rs",
             "fn b() { /* padding padding padding */ }\n",
-        );
+        )
+        .await;
         let bundle = h.write_bundle(&t2, true).await.unwrap();
-        let mut bytes = std::fs::read(&bundle).unwrap();
+        let mut bytes = eitri::fs::read_async(&bundle).await.unwrap();
         let n = bytes.len();
         bytes[n - 5] ^= 0xff;
-        eitri::fs::write(&bundle, bytes).unwrap();
+        eitri::fs::write_async(&bundle, bytes).await.unwrap();
         assert!(h.inspect(&e.repo, &t2).await.is_err());
         let missing = crate::proc::Command::new("git")
             .args([
@@ -546,7 +628,8 @@ fn snapshot_bundle_fsck() {
             ])
             .current_dir(&e.repo)
             .env(stig::HOME_VAR, &e.home)
-            .status()
+            .status_async()
+            .await
             .unwrap();
         assert!(!missing.success());
     })
@@ -555,15 +638,19 @@ fn snapshot_bundle_fsck() {
 #[test]
 fn no_plain_git_in_a_ledger_folder() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let dir = tempfile::tempdir().unwrap();
-        let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let at = dir.path().to_path_buf();
+        let (store, db) = crate::clock::blocking(move |b| crate::runtime_db::open(b, &at))
+            .await
+            .unwrap()
+            .unwrap();
         let h = hub(&e, TreeMode::Snapshot, Policy::default(), Some(db));
         let t = h
-            .task_worktree(&e.repo, "r1", "t1", &base(&e))
+            .task_worktree(&e.repo, "r1", "t1", &base(&e).await)
             .await
             .unwrap();
-        commit(&e, &t, "src/a.rs", "fn a() {}\n");
+        commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         assert!(
             h.write_bundle(&t, false).await.is_ok(),
             "an untouched folder"
@@ -572,7 +659,7 @@ fn no_plain_git_in_a_ledger_folder() {
         let r = h.write_bundle(&t, false).await.unwrap_err();
         assert!(r.stderr.contains("sandboxed"), "{r:?}");
         assert!(h.write_bundle(&t, true).await.is_ok());
-        crate::clock::blocking(move || store.shutdown())
+        crate::clock::blocking(move |_b| store.shutdown())
             .await
             .unwrap();
     })
@@ -592,13 +679,13 @@ fn hunks_give_the_lines_a_diff_touches() {
 fn two_tasks_in_review_on_one_file_clash_with_their_lines() {
     saman::block_on_current(async move {
         use crate::runner::clash::{self, Rule};
-        let e = env();
+        let e = env().await;
         let h = hub(&e, TreeMode::Worktree, Policy::default(), None);
-        let b = base(&e);
+        let b = base(&e).await;
         let t1 = h.task_worktree(&e.repo, "r1", "t1", &b).await.unwrap();
         let t2 = h.task_worktree(&e.repo, "r1", "t2", &b).await.unwrap();
-        commit(&e, &t1, "x.txt", "one\n2 by t1\nthree\n");
-        commit(&e, &t2, "x.txt", "one\n2 by t2\nthree\nfour\n");
+        commit(&e, &t1, "x.txt", "one\n2 by t1\nthree\n").await;
+        commit(&e, &t2, "x.txt", "one\n2 by t2\nthree\nfour\n").await;
         let d1 = h.diffs(&e.repo, &t1).await.unwrap();
         let d2 = h.diffs(&e.repo, &t2).await.unwrap();
         assert_eq!(d1["x.txt"].ranges, vec![(2, 3)]);
@@ -635,9 +722,9 @@ fn two_tasks_in_review_on_one_file_clash_with_their_lines() {
 #[test]
 fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let dbdir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dbdir.path().join("work.db"));
+        let db = store_at(dbdir.path().join("work.db")).await;
         let (h, p) = shared(
             &e,
             TreeMode::Worktree,
@@ -647,9 +734,9 @@ fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
             },
             None,
         );
-        let b = base(&e);
+        let b = base(&e).await;
         let yes = h.task_worktree(&e.repo, "r1", "t1", &b).await.unwrap();
-        commit(&e, &yes, ".github/workflows/ci.yml", "on: push\n");
+        commit(&e, &yes, ".github/workflows/ci.yml", "on: push\n").await;
         accept_all(&h, &e, &yes, &p.marks).await;
         assert!(matches!(
             h.merge_gate(&e.repo, &yes).await.unwrap(),
@@ -660,7 +747,7 @@ fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
             .await
             .unwrap_err();
         assert!(r.stderr.contains("not cleared"), "{r:?}");
-        assert!(!e.repo.join(".github/workflows/ci.yml").exists());
+        assert!(!eitri::fs::present_async(&e.repo.join(".github/workflows/ci.yml")).await);
         // answered yes: the branch is cleared and exactly that tip merges
         RunGit::clear_gate(&h, &yes.branch);
         assert_eq!(
@@ -669,10 +756,10 @@ fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
                 .unwrap(),
             MergeOutcome::Merged
         );
-        assert!(e.repo.join(".github/workflows/ci.yml").exists());
+        assert!(eitri::fs::present_async(&e.repo.join(".github/workflows/ci.yml")).await);
         // another task whose card is answered no (never cleared) does not merge, however often it is tried
         let no = h.task_worktree(&e.repo, "r1", "t2", &b).await.unwrap();
-        commit(&e, &no, "Makefile", "all:\n");
+        commit(&e, &no, "Makefile", "all:\n").await;
         accept_all(&h, &e, &no, &p.marks).await;
         assert!(matches!(
             h.merge_gate(&e.repo, &no).await.unwrap(),
@@ -685,33 +772,34 @@ fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
                     .is_err()
             );
         }
-        assert!(!e.repo.join("Makefile").exists());
+        assert!(!eitri::fs::present_async(&e.repo.join("Makefile")).await);
     })
 }
 
 #[test]
 fn prepare_writes_a_snapshot_tasks_bundle_and_only_that() {
     saman::block_on_current(async move {
-        let e = env();
+        let e = env().await;
         let h = hub(&e, TreeMode::Snapshot, Policy::default(), None);
-        let b = base(&e);
+        let b = base(&e).await;
         let t = h.task_worktree(&e.repo, "r1", "t1", &b).await.unwrap();
-        commit(&e, &t, "src/a.rs", "fn a() {}\n");
+        commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         let bundle = HubGit::bundle_path(&t);
         assert!(bundle.to_string_lossy().ends_with("1.bundle"), "{bundle:?}");
-        assert!(!bundle.exists());
+        assert!(!eitri::fs::present_async(&bundle).await);
         RunGit::ready_tree(&h, &t).await.unwrap();
-        assert!(bundle.exists());
+        assert!(eitri::fs::present_async(&bundle).await);
         // the trusted repository verifies it: its prerequisite is there
         sh(
             &e.home,
             &e.repo,
             &["bundle", "verify", "-q", &bundle.to_string_lossy()],
-        );
+        )
+        .await;
         // a worktree-mode task has no bundle
         let h2 = hub(&e, TreeMode::Worktree, Policy::default(), None);
         let w = h2.task_worktree(&e.repo, "r2", "t1", &b).await.unwrap();
         RunGit::ready_tree(&h2, &w).await.unwrap();
-        assert!(!HubGit::bundle_path(&w).exists());
+        assert!(!eitri::fs::present_async(&HubGit::bundle_path(&w)).await);
     })
 }

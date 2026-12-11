@@ -159,7 +159,7 @@ fn ct_font(arg: &str) -> ShellResult<String> {
         "(:size {:?} :family {} :mono {} :ascent {:?} :descent {:?} :leading {:?} :underline-position {:?} \
          :underline-thickness {:?} :glyphs ({}))",
         m.size,
-        crate::pasteboard::lisp_string(&m.family),
+        crate::macos::lisp::lisp_string(&m.family),
         // kCTFontMonoSpaceTrait
         if m.symbolic & (1 << 10) != 0 {
             "t"
@@ -175,16 +175,29 @@ fn ct_font(arg: &str) -> ShellResult<String> {
     ))
 }
 
-/// `(FILE)`: ImageIO's own decode of FILE's first frame in sRGB, premultiplied ARGB words (`images::decode`, the
-/// GUI rows' oracle for what an image puts on the surface): `(W H [PIXELS...])`, rows top down; nil when ImageIO
-/// cannot read it.  FILE is the rest of the argument list (a path without blanks).
+/// `(HEX)`: ImageIO's own decode of the image file whose bytes are HEX (two digits a byte) in its first frame in sRGB,
+/// premultiplied ARGB words (`images::decode`, the GUI rows' oracle for what an image puts on the surface): `(W H
+/// [PIXELS...])`, rows top down; nil when ImageIO cannot read it.  The caller reads the file: the UI thread reads no
+/// file (it holds no token).
 fn imageio_pixels(arg: &str) -> ShellResult<String> {
-    let path = arg
+    let hex = arg
         .trim()
         .trim_start_matches('(')
         .trim_end_matches(')')
         .trim();
-    let bytes = std::fs::read(path).map_err(|_| ShellError::Arg)?;
+    let digits = hex.as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return Err(ShellError::Arg);
+    }
+    let bytes = digits
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|p| u8::from_str_radix(p, 16).ok())
+        })
+        .collect::<Option<Vec<u8>>>()
+        .ok_or(ShellError::Arg)?;
     Ok(match super::super::images::decode(&bytes, 0) {
         Some(d) => {
             let px: Vec<String> = d.argb.iter().map(u32::to_string).collect();
@@ -204,7 +217,7 @@ fn ct_cascade(arg: &str) -> ShellResult<String> {
         .iter()
         .map(|&c| {
             super::super::text::cascade_family(handle, c as u32)
-                .map_or_else(|| "nil".into(), |f| crate::pasteboard::lisp_string(&f))
+                .map_or_else(|| "nil".into(), |f| crate::macos::lisp::lisp_string(&f))
         })
         .collect();
     Ok(format!("({})", names.join(" ")))
@@ -384,7 +397,7 @@ impl MacShell {
             ),
             // "(NAME TEXT)": another application's Services request, as AppKit hands it to the provider
             "test-service-request" => Some(
-                crate::pasteboard::word_and_text(arg)
+                crate::macos::lisp::word_and_text(arg)
                     .ok_or(ShellError::Arg)
                     .map(|(name, text)| {
                         super::super::services::test_request(&self.app, name, text)

@@ -34,10 +34,6 @@ use std::time::Duration;
 
 /// The largest capture of one stop, in bytes of JSON.
 pub const CAPTURE_MAX: usize = 64 * 1024;
-/// How long an ended run is kept.
-pub const RETENTION: Duration = Duration::from_secs(14 * 24 * 3600);
-/// The run files one project keeps at most, in bytes.
-pub const PROJECT_CAP: u64 = 2 * 1024 * 1024 * 1024;
 /// How often the batched hits go to the editors.
 pub const HITS_EVERY: Duration = Duration::from_millis(50);
 /// The largest file text `debug/run/stop` sends.
@@ -127,9 +123,9 @@ pub struct RunInfo {
 
 /// The runs, by id.
 pub trait Runs: Send + Sync {
-    fn run(&self, id: &str) -> Option<RunInfo>;
+    fn run(&self, b: &saman::Blocking, id: &str) -> Option<RunInfo>;
     /// What run ID recorded at its stop INDEX (the capture: frames, scopes), when it has that stop.
-    fn capture(&self, _id: &str, _index: u64) -> Option<Value> {
+    fn capture(&self, _b: &saman::Blocking, _id: &str, _index: u64) -> Option<Value> {
         None
     }
 }
@@ -245,7 +241,6 @@ pub struct Opts {
     pub task_open: Arc<dyn Fn(String) -> super::BoxFut<'static, bool> + Send + Sync>,
     /// A run file's cap.
     pub file_cap: u64,
-    pub project_cap: u64,
     /// The runs' key (spec §19.2): the hub's is the user's keyring ([`super::runkey::os`]); by default one in
     /// memory, made on the first run (tests).
     pub key: Arc<dyn super::runkey::KeyStore>,
@@ -261,7 +256,6 @@ impl Opts {
             store: Arc::new(NoRecords),
             task_open: Arc::new(|_| Box::pin(async { false })),
             file_cap: runfile::CAP,
-            project_cap: PROJECT_CAP,
             key: Arc::new(super::runkey::Memory::default()),
         }
     }
@@ -356,10 +350,35 @@ fn top(stop: &Stop) -> (String, u32) {
     )
 }
 
+/// A recording run's file, apart from the run's data ([`Live`]). The file's steps wait on the disk, so they take the
+/// token, and no data lock may be held across them (`concurrency/no-guard-across-token`).
+struct Writing {
+    /// The order of the steps on the file (an append, a flush, a read back, the end): one at a time. A step takes its
+    /// seq under the short `live` lock inside its turn and writes before the turn ends, so the frames reach the disk in
+    /// seq order (a heap graph with the stop it was read at). Every step on the file takes it: `stop`, `heap_at`,
+    /// `hits`, `send_hits`, `end` and `reader`.
+    turn: saman::Serial,
+    /// The file between steps. A step, inside the turn, takes it out under this short lock, writes with no lock held,
+    /// and puts it back ([`Writing::step`]). Only a holder of the turn takes it, so it is here when no step runs; none
+    /// after the run's end.
+    file: Mutex<Option<RunFile>>,
+}
+
+impl Writing {
+    /// F on the file, inside TURN (this run's turn); none when the run has ended.
+    fn step<R>(&self, _turn: &saman::Turn<'_>, f: impl FnOnce(&mut RunFile) -> R) -> Option<R> {
+        let mut file = lock(&self.file).take()?;
+        let r = f(&mut file);
+        *lock(&self.file) = Some(file);
+        Some(r)
+    }
+}
+
 /// A run being recorded.
 struct Live {
     meta: RunMeta,
-    file: RunFile,
+    /// The run's file and the order of its steps.
+    writing: Arc<Writing>,
     /// When the recording started: [`Live::t_ms`] counts from here.
     t0: stund::Pace,
     seq: u64,
@@ -391,7 +410,7 @@ pub struct Records {
     sending: AtomicBool,
     next: AtomicU64,
     /// One launch snapshot at a time (they share the shadow repository's index).
-    snap: Arc<Mutex<()>>,
+    snap: Arc<saman::Serial>,
     /// The keyring's key, once read (none: the runs on disk cannot be read and nothing is recorded).
     key: Mutex<Option<runkey::Key>>,
     /// What the sessions' events record (stops, steps, hits, ends), in order and off the hub's workers: those write
@@ -419,7 +438,7 @@ impl Records {
             pending: Mutex::new(BTreeMap::new()),
             sending: AtomicBool::new(false),
             next: AtomicU64::new(0),
-            snap: Arc::new(Mutex::new(())),
+            snap: Arc::new(saman::Serial::new()),
             key: Mutex::new(None),
             disk: crate::disk::Ordered::reporting(
                 "debug:record",
@@ -428,11 +447,16 @@ impl Records {
         })
     }
 
-    /// F on the recorder after everything queued before it, off the hub's workers (it may write the run files).
-    pub fn later(self: &Arc<Self>, what: &str, f: impl FnOnce(&Arc<Records>) + Send + 'static) {
+    /// F on the recorder after everything queued before it, off the hub's workers (it may write the run files): it
+    /// gets the disk thread's own token.
+    pub fn later(
+        self: &Arc<Self>,
+        what: &str,
+        f: impl FnOnce(&saman::Blocking, &Arc<Records>) + Send + 'static,
+    ) {
         let me = self.clone();
-        self.disk.push(what.to_owned(), move || {
-            f(&me);
+        self.disk.push(what.to_owned(), move |b| {
+            f(b, &me);
             Ok(())
         });
     }
@@ -447,15 +471,23 @@ impl Records {
     }
 
     /// F on ROOT's probes.
-    pub fn probes<R>(&self, root: &str, f: impl FnOnce(&mut Probes) -> R) -> R {
+    pub fn probes<R>(
+        &self,
+        b: &saman::Blocking,
+        root: &str,
+        f: impl FnOnce(&mut Probes) -> R,
+    ) -> R {
         let mut all = lock(&self.probes);
         let p = all.entry(root.to_owned()).or_insert_with(|| {
-            Probes::open(self.opts.probes.as_ref().map(|d| {
-                d.join(format!(
-                    "{:016x}.json",
-                    xxhash_rust::xxh3::xxh3_64(root.as_bytes())
-                ))
-            }))
+            Probes::open(
+                b,
+                self.opts.probes.as_ref().map(|d| {
+                    d.join(format!(
+                        "{:016x}.json",
+                        xxhash_rust::xxh3::xxh3_64(root.as_bytes())
+                    ))
+                }),
+            )
         });
         f(p)
     }
@@ -485,7 +517,33 @@ impl Records {
                 return id;
             }
         };
-        let n = self.list(root).iter().map(|m| m.n).max().unwrap_or(0) + 1;
+        // the run's number, its probes and the tree's head: file and git reads, on a blocking thread
+        let (me, at) = (self.clone(), root.to_owned());
+        let read = crate::clock::blocking(move |b| {
+            let n = me.list(b, &at).iter().map(|m| m.n).max().unwrap_or(0) + 1;
+            let probes: Vec<RunProbe> = me.probes(b, &at, |p| {
+                p.list()
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|p| RunProbe {
+                        id: p.id.clone(),
+                        path: p.path.clone(),
+                        line: p.line,
+                        expr: p.expr.clone(),
+                    })
+                    .collect()
+            });
+            let head = crate::timeline::snapshot::head_of(b, Path::new(&at));
+            (n, probes, head)
+        })
+        .await;
+        let (n, probes, head) = match read {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(target: "drgnx::debug", "run {id} not recorded: {e}");
+                return id;
+            }
+        };
         let snapshot = self.snapshot(root, &id).await;
         let hash_seed = if probes::lang(&start.adapter_id) == probes::Lang::Python
             && start.request == super::session::Request::Launch
@@ -494,18 +552,6 @@ impl Records {
         } else {
             None
         };
-        let probes: Vec<RunProbe> = self.probes(root, |p| {
-            p.list()
-                .iter()
-                .filter(|p| p.enabled)
-                .map(|p| RunProbe {
-                    id: p.id.clone(),
-                    path: p.path.clone(),
-                    line: p.line,
-                    expr: p.expr.clone(),
-                })
-                .collect()
-        });
         let meta = RunMeta {
             id: id.clone(),
             n,
@@ -520,7 +566,7 @@ impl Records {
             config_hash: launch.config_hash,
             start: launch.start,
             snapshot,
-            head: crate::timeline::snapshot::head_of(Path::new(root)),
+            head,
             unsaved: launch.unsaved,
             hash_seed,
             started: crate::clock::wall_secs(),
@@ -530,21 +576,40 @@ impl Records {
             fork: launch.fork,
             ..RunMeta::default()
         };
-        let file = match RunFile::create(&self.file(&id, "drun"), self.opts.file_cap, &key) {
-            Ok(f) => f,
+        // the run file made and its meta written, on a blocking thread
+        let (me, path, cap, m) = (
+            self.clone(),
+            self.file(&id, "drun"),
+            self.opts.file_cap,
+            meta.clone(),
+        );
+        let made = crate::clock::blocking(move |b| {
+            let f = RunFile::create(b, &path, cap, &key)?;
+            me.write_meta(b, &m);
+            Ok::<_, std::io::Error>(f)
+        })
+        .await;
+        let file = match made {
+            Ok(Ok(f)) => f,
+            Ok(Err(e)) => {
+                tracing::warn!(target: "drgnx::debug", "run {id} not recorded: {e}");
+                return id;
+            }
             Err(e) => {
                 tracing::warn!(target: "drgnx::debug", "run {id} not recorded: {e}");
                 return id;
             }
         };
-        self.write_meta(&meta);
         self.put(&meta);
         let rate = Rate::new((!launch.fork).then(|| probes::cap(&start.adapter_id)));
         lock(&self.live).insert(
             id.clone(),
             Live {
                 meta,
-                file,
+                writing: Arc::new(Writing {
+                    turn: saman::Serial::new(),
+                    file: Mutex::new(Some(file)),
+                }),
                 t0: stund::Pace::sent_at(crate::clock::now()),
                 seq: 0,
                 rate,
@@ -569,9 +634,9 @@ impl Records {
             format!("refs/drgnx/debug/{id}"),
         );
         let held = self.snap.clone();
-        let r = crate::clock::blocking(move || {
-            let _one = lock(&held);
-            crate::timeline::snapshot::take_kept(&c, &s, "debug", &name)
+        let r = crate::clock::blocking(move |b| {
+            let _turn = held.enter(b);
+            crate::timeline::snapshot::take_kept(b, &c, &s, "debug", &name)
         })
         .await;
         match r {
@@ -600,6 +665,11 @@ impl Records {
         lock(&self.sessions).get(session).cloned()
     }
 
+    /// Run RUN's file and its turn, while it records.
+    fn writing(&self, run: &str) -> Option<Arc<Writing>> {
+        lock(&self.live).get(run).map(|l| l.writing.clone())
+    }
+
     /// The session asked for OP: steps are kept for the next stops (a fork repeats them).
     pub fn op(&self, session: &str, op: &Op) {
         let step = match op {
@@ -620,10 +690,13 @@ impl Records {
     }
 
     /// SESSION stopped (STOP): recorded once per stop.
-    pub fn stop(&self, session: &str, stop: &Stop) {
+    pub fn stop(&self, b: &saman::Blocking, session: &str, stop: &Stop) {
         let Some(run) = self.run_of(session) else {
             return;
         };
+        let Some(w) = self.writing(&run) else { return };
+        // the stop's seq and its frame in one turn: the frames reach the file in seq order
+        let turn = w.turn.enter(b);
         let rs = {
             let mut live = lock(&self.live);
             let Some(l) = live.get_mut(&run) else { return };
@@ -660,14 +733,20 @@ impl Records {
             }
             l.meta.stops += 1;
             l.last_stop.insert(session.to_owned(), (stop.epoch, l.seq));
-            l.file.append(Frame::Stop {
-                stop: rs.clone(),
-                capture: capture(stop),
-            });
-            // a stop is read back at once (the strip's newest): its block is written now
-            l.file.flush();
             rs
         };
+        w.step(&turn, |f| {
+            f.append(
+                b,
+                Frame::Stop {
+                    stop: rs.clone(),
+                    capture: capture(stop),
+                },
+            );
+            // a stop is read back at once (the strip's newest): its block is written now
+            f.flush(b);
+        });
+        drop(turn);
         self.publish(&run, Some(&rs));
     }
 
@@ -677,22 +756,31 @@ impl Records {
             return;
         };
         let session = session.to_owned();
-        self.later("heap graph", move |r| {
-            let mut live = lock(&r.live);
-            let Some(l) = live.get_mut(&run) else { return };
-            let Some(&(e, stop)) = l.last_stop.get(&session) else {
+        self.later("heap graph", move |b, r| {
+            r.heap_at(b, &run, &session, epoch, graph);
+        });
+    }
+
+    /// The heap graph GRAPH read at SESSION's stop EPOCH, written to run RUN's file with that stop.
+    fn heap_at(&self, b: &saman::Blocking, run: &str, session: &str, epoch: u64, graph: Value) {
+        let Some(w) = self.writing(run) else { return };
+        // the seq read and the frame written in one turn: no frame with a later seq is before it in the file
+        let turn = w.turn.enter(b);
+        let (seq, stop) = {
+            let live = lock(&self.live);
+            let Some(l) = live.get(run) else { return };
+            let Some(&(e, stop)) = l.last_stop.get(session) else {
                 return;
             };
             // read at a stop the run has moved past: it is not that stop's
             if e != epoch {
                 return;
             }
-            l.file.append(Frame::Heap {
-                seq: l.seq,
-                stop,
-                graph,
-            });
-            l.file.flush();
+            (l.seq, stop)
+        };
+        w.step(&turn, |f| {
+            f.append(b, Frame::Heap { seq, stop, graph });
+            f.flush(b);
         });
     }
 
@@ -708,7 +796,7 @@ impl Records {
             return Some(body.clone());
         }
         if let Some(run) = self.run_of(session) {
-            self.later("probe hits", move |r| r.hits(&run, hits));
+            self.later("probe hits", move |b, r| r.hits(b, &run, hits));
         }
         if rest.is_empty() {
             return None;
@@ -718,11 +806,14 @@ impl Records {
         Some(b)
     }
 
-    fn hits(self: &Arc<Self>, run: &str, hits: Vec<(String, String, String)>) {
-        let mut sent = vec![];
-        {
+    fn hits(self: &Arc<Self>, b: &saman::Blocking, run: &str, hits: Vec<(String, String, String)>) {
+        let Some(w) = self.writing(run) else { return };
+        // the hits' seqs and their frames in one turn: the frames reach the file in seq order
+        let turn = w.turn.enter(b);
+        let admitted: Vec<RunHit> = {
             let mut live = lock(&self.live);
             let Some(l) = live.get_mut(run) else { return };
+            let mut admitted = vec![];
             for (probe, thread, value) in hits {
                 let t_ms = l.t_ms();
                 if !l.rate.admit(Duration::from_millis(t_ms)) {
@@ -730,14 +821,31 @@ impl Records {
                     continue;
                 }
                 l.seq += 1;
-                let h = RunHit {
+                admitted.push(RunHit {
                     probe,
                     thread,
                     value,
                     seq: l.seq,
                     t_ms,
-                };
-                if l.file.append(Frame::Hit(h.clone())) {
+                });
+            }
+            admitted
+        };
+        let written: Vec<(RunHit, bool)> = w
+            .step(&turn, |f| {
+                admitted
+                    .into_iter()
+                    .map(|h| {
+                        let kept = f.append(b, Frame::Hit(h.clone()));
+                        (h, kept)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut sent = vec![];
+        if let Some(l) = lock(&self.live).get_mut(run) {
+            for (h, kept) in written {
+                if kept {
                     l.meta.hits += 1;
                     sent.push(json!({"probe": h.probe, "thread": h.thread, "value": h.value, "seq": h.seq, "t": h.t_ms}));
                 } else {
@@ -745,6 +853,7 @@ impl Records {
                 }
             }
         }
+        drop(turn);
         if sent.is_empty() {
             return;
         }
@@ -756,18 +865,25 @@ impl Records {
             let me = self.clone();
             crate::clock::spawn("debug:probe-hits", async move {
                 crate::clock::sleep(HITS_EVERY).await;
-                me.send_hits();
+                // on the recorder's thread: the file's drops are read in the run's turn
+                me.later("probe hits sent", |b, r| r.send_hits(b));
             });
         }
     }
 
-    /// The batched hits go to the editors (`debug-probe-hits`), one event per run.
-    fn send_hits(&self) {
+    /// The batched hits go to the editors (`debug-probe-hits`), one event per run. It takes the runs' turns: the
+    /// caller holds none.
+    fn send_hits(&self, b: &saman::Blocking) {
         self.sending.store(false, Ordering::Release);
         let batches = std::mem::take(&mut *lock(&self.pending));
         for (run, hits) in batches {
+            // the hits the file dropped: read in the run's turn (between steps the file is in its place)
+            let in_file = self.writing(&run).and_then(|w| {
+                let turn = w.turn.enter(b);
+                w.step(&turn, |f| f.index().dropped)
+            });
             let (thinned, dropped) = lock(&self.live).get(&run).map_or((0, 0), |l| {
-                (l.meta.thinned, l.meta.dropped + l.file.index().dropped)
+                (l.meta.thinned, l.meta.dropped + in_file.unwrap_or(0))
             });
             self.sink.broadcast(
                 "debug-probe-hits",
@@ -778,36 +894,39 @@ impl Records {
     }
 
     /// SESSION ended (END): a run's own session ends the run (and the runs past their time go).
-    pub fn end(self: &Arc<Self>, session: &str, end: &End) {
+    pub fn end(self: &Arc<Self>, b: &saman::Blocking, session: &str, end: &End) {
         let Some(run) = lock(&self.sessions).remove(session) else {
             return;
         };
-        let Some(mut l) = ({
-            let mut live = lock(&self.live);
-            if live.get(&run).is_some_and(|l| l.meta.session == session) {
-                live.remove(&run)
-            } else {
-                None
-            }
-        }) else {
+        let Some(w) = lock(&self.live)
+            .get(&run)
+            .filter(|l| l.meta.session == session)
+            .map(|l| l.writing.clone())
+        else {
+            return;
+        };
+        // the batched hits first: it takes the runs' turns
+        self.send_hits(b);
+        // the end in the run's turn: a step or a read back that waits for it finds the file ended and written
+        let turn = w.turn.enter(b);
+        let Some(mut l) = lock(&self.live).remove(&run) else {
             return;
         };
         lock(&self.sessions).retain(|_, r| *r != run);
-        self.send_hits();
-        l.file.flush();
+        let Some(mut file) = lock(&w.file).take() else {
+            return;
+        };
+        file.flush(b);
+        drop(turn);
         l.meta.ended = Some(crate::clock::wall_secs());
         l.meta.outcome = Some(end.reason.clone());
         l.meta.exit_code = end.exit_code;
-        l.meta.dropped += l.file.index().dropped;
-        l.meta.size = l.file.size();
-        self.write_meta(&l.meta);
+        l.meta.dropped += file.index().dropped;
+        l.meta.size = file.size();
+        self.write_meta(b, &l.meta);
         self.put(&l.meta);
         self.sink
             .broadcast("debug-run", run_event(&l.meta, "ended", None), None);
-        let me = self.clone();
-        crate::clock::spawn("debug:prune-runs", async move {
-            me.prune(crate::clock::wall_secs()).await;
-        });
     }
 
     fn publish(&self, run: &str, stop: Option<&RunStop>) {
@@ -827,9 +946,9 @@ impl Records {
     }
 
     /// META to its record on disk; false: no key to seal it with.
-    fn write_meta(&self, meta: &RunMeta) -> bool {
+    fn write_meta(&self, b: &saman::Blocking, meta: &RunMeta) -> bool {
         annall::done(
-            std::fs::create_dir_all(&self.opts.runs),
+            eitri::fs::create_dir_all(b, &self.opts.runs),
             "std::fs::create_dir_all",
         );
         let Some(key) = lock(&self.key).clone() else {
@@ -838,20 +957,20 @@ impl Records {
         let mut sealed = meta.clone();
         sealed.start = seal_start(&key, &meta.start);
         let text = serde_json::to_string(&sealed).unwrap_or_default();
-        if let Err(e) = eitri::fs::write_atomic(&self.file(&meta.id, "json"), &text) {
+        if let Err(e) = eitri::fs::write_atomic(b, &self.file(&meta.id, "json"), &text) {
             tracing::warn!(target: "drgnx::debug", "run {}: {e}", meta.id);
         }
         true
     }
 
-    fn read_meta(&self, id: &str) -> Option<RunMeta> {
+    fn read_meta(&self, b: &saman::Blocking, id: &str) -> Option<RunMeta> {
         if !safe(id) {
             return None;
         }
         if let Some(l) = lock(&self.live).get(id) {
             return Some(l.meta.clone());
         }
-        let t = eitri::fs::read_to_string(self.file(id, "json")).ok()?;
+        let t = eitri::fs::read_to_string(b, self.file(id, "json")).ok()?;
         serde_json::from_str(&t).ok().map(|m| self.opened(m))
     }
 
@@ -886,49 +1005,57 @@ impl Records {
     }
 
     /// Every run's record (ROOT's only, unless empty), newest first.
-    pub fn list(&self, root: &str) -> Vec<RunMeta> {
-        let live = lock(&self.live);
-        let mut v: Vec<RunMeta> = std::fs::read_dir(&self.opts.runs)
+    pub fn list(&self, b2: &saman::Blocking, root: &str) -> Vec<RunMeta> {
+        let on_disk: Vec<RunMeta> = eitri::fs::read_dir(b2, &self.opts.runs)
             .into_iter()
             .flatten()
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| eitri::fs::read_to_string(e.path()).ok())
+            .filter_map(|e| eitri::fs::read_to_string(b2, e.path()).ok())
             .filter_map(|t| serde_json::from_str::<RunMeta>(&t).ok())
             .filter(|m| root.is_empty() || m.root == root)
+            .collect();
+        let live = lock(&self.live);
+        let mut v: Vec<RunMeta> = on_disk
+            .into_iter()
             .map(|mut m| {
                 // the summary: its start stays sealed
                 m.start = Value::Null;
                 live.get(&m.id).map_or(m, |l| l.meta.clone())
             })
             .collect();
+        drop(live);
         v.sort_by(|a, b| b.started.total_cmp(&a.started).then(b.n.cmp(&a.n)));
         v
     }
 
-    /// Run ID's file read back (a live run's pending frames written first).
-    fn reader(&self, id: &str) -> villa::Result<Reader> {
+    /// Run ID's file read back. A live run's file is read in its turn, its pending frames written first: no step writes
+    /// during the read, so it reads a prefix of the run's frames in seq order.
+    fn reader(&self, b: &saman::Blocking, id: &str) -> villa::Result<Reader> {
         if !safe(id) {
             return Err(villa::Error::not_found(format!("no run {id}")));
         }
-        if let Some(l) = lock(&self.live).get_mut(id) {
-            l.file.flush();
-        }
+        let w = self.writing(id);
+        let _turn = w.as_ref().map(|w| {
+            let turn = w.turn.enter(b);
+            w.step(&turn, |f| f.flush(b));
+            turn
+        });
         let Some(key) = lock(&self.key).clone() else {
             return Err(villa::Error::unavailable(format!(
                 "run {id} cannot be read until the keyring unlocks"
             )));
         };
-        Reader::open(&self.file(id, "drun"), &key).map_err(|e| match e {
+        Reader::open(b, &self.file(id, "drun"), &key).map_err(|e| match e {
             runfile::Unread::Io(_) => villa::Error::not_found(format!("run {id} has no file")),
             e @ runfile::Unread::Sealed => villa::Error::refused(format!("run {id} {e}")),
         })
     }
 
     /// Pin or unpin run ID (a pinned run is kept past the retention).
-    pub fn pin(&self, id: &str, pinned: bool) -> villa::Result<()> {
+    pub fn pin(&self, b: &saman::Blocking, id: &str, pinned: bool) -> villa::Result<()> {
         let mut meta = self
-            .read_meta(id)
+            .read_meta(b, id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         if lock(&self.key).is_none() {
             return Err(villa::Error::invalid(format!(
@@ -939,7 +1066,7 @@ impl Records {
         if let Some(l) = lock(&self.live).get_mut(id) {
             l.meta.pinned = pinned;
         }
-        self.write_meta(&meta);
+        self.write_meta(b, &meta);
         self.put(&meta);
         Ok(())
     }
@@ -947,13 +1074,19 @@ impl Records {
     /// Run ID for the strip: its record, its stops FROM (0-based) up to COUNT, and the probes' lanes with the hits
     /// between the first and the last of those stops (all of them when the page reaches the run's end), at most
     /// LANE_MAX a probe (the newest).
-    pub fn get(&self, id: &str, from: usize, count: usize) -> villa::Result<Value> {
+    pub fn get(
+        &self,
+        b2: &saman::Blocking,
+        id: &str,
+        from: usize,
+        count: usize,
+    ) -> villa::Result<Value> {
         const LANE_MAX: usize = 2000;
         let meta = self
-            .read_meta(id)
+            .read_meta(b2, id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         let r = self
-            .reader(id)
+            .reader(b2, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let all = &r.index.stops;
         let page: Vec<&RunStop> = all.iter().skip(from).take(count).collect();
@@ -1007,12 +1140,18 @@ impl Records {
 
     /// Stop INDEX of run ID: its capture, the snapshot's tree, and FILE's text as it ran (the stop's top frame's file
     /// when none), marked when it was unsaved in the editor at the launch.
-    pub fn past_stop(&self, id: &str, index: u64, file: Option<&str>) -> villa::Result<Value> {
+    pub fn past_stop(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        index: u64,
+        file: Option<&str>,
+    ) -> villa::Result<Value> {
         let meta = self
-            .read_meta(id)
+            .read_meta(b, id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         let r = self
-            .reader(id)
+            .reader(b, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let (stop, capture) = r
             .stop(index)
@@ -1021,6 +1160,7 @@ impl Records {
         let source = meta.snapshot.as_ref().and_then(|s| {
             let rel = Path::new(&path).strip_prefix(&s.source).ok()?;
             let bytes = crate::timeline::snapshot::blob(
+                b,
                 &s.checkpoints,
                 &s.source,
                 &s.tree,
@@ -1038,90 +1178,92 @@ impl Records {
             "source": {"path": path, "text": source, "not_what_ran": meta.unsaved.contains(&path)},
         }))
     }
+}
 
-    /// Runs past their time, and a project's oldest past its cap, removed with their snapshot refs: NOW in seconds
-    /// since the epoch. Live, pinned and open-task runs are kept.
-    pub async fn prune(&self, now: f64) -> Vec<String> {
-        let all = self.list("");
-        let live: BTreeSet<String> = lock(&self.live).keys().cloned().collect();
-        let tasks: BTreeSet<String> = all.iter().filter_map(|m| m.task.clone()).collect();
-        let mut open = BTreeSet::new();
-        for t in tasks {
-            if (self.opts.task_open)(t.clone()).await {
-                open.insert(t);
-            }
-        }
-        let keep = |m: &RunMeta| {
-            live.contains(&m.id)
-                || m.ended.is_none()
-                || m.pinned
-                || m.task.as_ref().is_some_and(|t| open.contains(t))
+impl Records {
+    /// Run ID's record from disk, with its start opened (none: no such run, or no key to open it).
+    pub fn run_meta(&self, b: &saman::Blocking, id: &str) -> Option<RunMeta> {
+        self.read_meta(b, id).map(|m| self.opened(m))
+    }
+
+    /// Whether run ID is being recorded now.
+    pub fn is_recording(&self, id: &str) -> bool {
+        lock(&self.live).contains_key(id)
+    }
+
+    /// The ids of the runs the disk engine never plans (they are its active pins): a run being recorded, one whose end
+    /// was not recorded, a pinned one and one whose task is still open.
+    pub async fn kept_ids(self: &Arc<Self>) -> BTreeSet<String> {
+        let me = self.clone();
+        let Ok(all) = crate::clock::blocking(move |b| me.list(b, "")).await else {
+            return BTreeSet::new();
         };
-        let mut gone = vec![];
-        let mut by_root: BTreeMap<String, Vec<&RunMeta>> = BTreeMap::new();
-        for m in &all {
-            if !keep(m) && m.ended.is_some_and(|e| now - e > RETENTION.as_secs_f64()) {
-                gone.push(m.id.clone());
-            } else {
-                by_root.entry(m.root.clone()).or_default().push(m);
-            }
-        }
-        for runs in by_root.values() {
-            let size = |m: &RunMeta| {
-                std::fs::metadata(self.file(&m.id, "drun")).map_or(m.size, |x| x.len())
-            };
-            let mut total: u64 = runs.iter().map(|m| size(m)).sum();
-            // newest first: the oldest are at the end
-            for m in runs.iter().rev() {
-                if total <= self.opts.project_cap {
-                    break;
-                }
-                if keep(m) {
-                    continue;
-                }
-                total = total.saturating_sub(size(m));
-                gone.push(m.id.clone());
-            }
-        }
-        let files: Vec<PathBuf> = gone
+        let live: BTreeSet<String> = lock(&self.live).keys().cloned().collect();
+        let mut open_tasks = BTreeSet::new();
+        for t in all
             .iter()
-            .flat_map(|id| ["drun", "drun.idx", "json"].map(|ext| self.file(id, ext)))
-            .collect();
-        annall::done(
-            crate::clock::blocking(move || {
-                for f in files {
-                    annall::done(std::fs::remove_file(f), "std::fs::remove_file");
-                }
-            })
-            .await,
-            "the runs' files removed",
-        );
-        for id in &gone {
-            let meta = all.iter().find(|m| &m.id == id);
-            if let Some(s) = meta.and_then(|m| m.snapshot.as_ref()) {
-                annall::done(
-                    crate::timeline::snapshot::drop_kept(
-                        &s.checkpoints,
-                        &s.source,
-                        &format!("refs/drgnx/debug/{id}"),
-                    ),
-                    "crate::timeline::snapshot::drop_kept",
-                );
+            .filter_map(|m| m.task.clone())
+            .collect::<BTreeSet<_>>()
+        {
+            if (self.opts.task_open)(t.clone()).await {
+                open_tasks.insert(t);
             }
-            self.opts.store.gone(id);
         }
-        gone
+        all.iter()
+            .filter(|m| {
+                live.contains(&m.id)
+                    || m.ended.is_none()
+                    || m.pinned
+                    || m.task.as_ref().is_some_and(|t| open_tasks.contains(t))
+            })
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Run ID removed: its three files and its snapshot ref, the record told it is gone. The bytes the files held. The
+    /// disk engine decides which run goes ([`RunMeta`] says what keeps one); this is only the removal, which needs git
+    /// for the ref.
+    pub fn remove_run(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+        if !safe(id) {
+            return Err(villa::Error::refused(format!("{id:?} is not a run's name")));
+        }
+        let snapshot = self.read_meta(b, id).and_then(|m| m.snapshot);
+        let mut freed = 0;
+        for ext in ["drun", "drun.idx", "json"] {
+            let file = self.file(id, ext);
+            match eitri::fs::metadata(b, &file) {
+                Ok(m) => {
+                    freed += m.len();
+                    eitri::fs::remove_file(b, &file)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if let Some(s) = snapshot {
+            annall::done(
+                crate::timeline::snapshot::drop_kept(
+                    b,
+                    &s.checkpoints,
+                    &s.source,
+                    &format!("refs/drgnx/debug/{id}"),
+                ),
+                "crate::timeline::snapshot::drop_kept",
+            );
+        }
+        self.opts.store.gone(id);
+        Ok(freed)
     }
 }
 
 impl Runs for Records {
-    fn capture(&self, id: &str, index: u64) -> Option<Value> {
-        self.reader(id).ok()?.stop(index).map(|(_, c)| c)
+    fn capture(&self, b: &saman::Blocking, id: &str, index: u64) -> Option<Value> {
+        self.reader(b, id).ok()?.stop(index).map(|(_, c)| c)
     }
 
-    fn run(&self, id: &str) -> Option<RunInfo> {
-        let r = self.reader(id).ok()?;
-        let meta = self.read_meta(id)?;
+    fn run(&self, b: &saman::Blocking, id: &str) -> Option<RunInfo> {
+        let r = self.reader(b, id).ok()?;
+        let meta = self.read_meta(b, id)?;
         let hits = r
             .frames()
             .into_iter()
@@ -1225,4 +1367,147 @@ fn seed(args: &mut Value, want: Option<u32>, id: &str) -> u32 {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    //! The run file's order with writers and readers on other threads: the run's turn ([`Writing`]).
+    use super::*;
+
+    const HITS: u64 = 400;
+    const HEAPS: usize = 200;
+
+    /// Records with run `r1` recording into a file under D, its session `s1` stopped at epoch 1 (stop 0).
+    fn recording(b: &saman::Blocking, d: &Path) -> Arc<Records> {
+        let rec = Records::new(
+            Opts::new(d.join("runs"), d.join("cp")),
+            Arc::new(crate::tests_record::Events::default()),
+        );
+        let key = runkey::random_key();
+        *lock(&rec.key) = Some(key.clone());
+        let file = RunFile::create(b, &rec.file("r1", "drun"), runfile::CAP, &key).unwrap();
+        lock(&rec.live).insert(
+            "r1".into(),
+            Live {
+                meta: RunMeta {
+                    id: "r1".into(),
+                    session: "s1".into(),
+                    ..RunMeta::default()
+                },
+                writing: Arc::new(Writing {
+                    turn: saman::Serial::new(),
+                    file: Mutex::new(Some(file)),
+                }),
+                t0: stund::Pace::sent_at(crate::clock::now()),
+                seq: 0,
+                rate: Rate::new(None),
+                bp_hits: BTreeMap::new(),
+                steps: vec![],
+                seen: BTreeSet::new(),
+                last_stop: BTreeMap::from([("s1".to_owned(), (1, 0))]),
+            },
+        );
+        lock(&rec.sessions).insert("s1".into(), "r1".into());
+        // the hits' batch to the editors is not under test (it runs on a runtime): marked as already on its way
+        rec.sending.store(true, Ordering::Release);
+        rec
+    }
+
+    fn hit(i: u64) -> Vec<(String, String, String)> {
+        vec![("p1".into(), "1".into(), format!("{i}"))]
+    }
+
+    /// The run file's frames, read back through the recorder.
+    fn frames(b: &saman::Blocking, rec: &Records) -> Vec<Frame> {
+        rec.reader(b, "r1").unwrap().frames()
+    }
+
+    /// The order every read must show: seqs never go back, and the hits are 1..=HITS, each once.
+    fn assert_in_order(frames: &[Frame]) {
+        assert!(
+            frames.windows(2).all(|w| w[0].seq() <= w[1].seq()),
+            "the frames are in seq order: {:?}",
+            frames.iter().map(Frame::seq).collect::<Vec<_>>()
+        );
+        let hits: Vec<u64> = frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Hit(h) => Some(h.seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hits,
+            (1..=HITS).collect::<Vec<_>>(),
+            "every hit, once, in seq order"
+        );
+    }
+
+    /// Probe hits and heap graphs written to one run from two threads at once: the file's frames are in seq order and
+    /// none is lost. Catches a seq taken in another turn than its frame's write (a heap graph read at seq N reaches the
+    /// file after hit N+1), a step that writes without the run's turn (the file taken out by two steps: a frame lost),
+    /// and a read back that does not write the pending frames first (the last hits missing).
+    #[test]
+    fn two_writers_on_one_run_keep_the_seq_order() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let rec = recording(b, d.path());
+            let h = rec.clone();
+            let hits = saman::spawn_thread("record-hits", move |b| {
+                for i in 0..HITS {
+                    h.hits(b, "r1", hit(i));
+                }
+            })
+            .unwrap();
+            let g = rec.clone();
+            let heaps = saman::spawn_thread("record-heaps", move |b| {
+                for i in 0..HEAPS {
+                    g.heap_at(b, "r1", "s1", 1, json!({"graph": "g", "n": i}));
+                }
+            })
+            .unwrap();
+            saman::join(b, hits).unwrap();
+            saman::join(b, heaps).unwrap();
+            let all = frames(b, &rec);
+            assert_in_order(&all);
+            assert_eq!(
+                all.iter()
+                    .filter(|f| matches!(f, Frame::Heap { .. }))
+                    .count(),
+                HEAPS,
+                "every heap graph"
+            );
+        })
+        .unwrap();
+    }
+
+    /// Reads back while a writer appends: each read is a prefix of the run's last frames. Catches a read back that
+    /// flushes without the run's turn (it takes the file out from under the writer: hits lost) and a read that a
+    /// write runs into (a frame in it that the last read does not have at that place).
+    #[test]
+    fn a_read_during_appends_reads_a_prefix() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let rec = recording(b, d.path());
+            let h = rec.clone();
+            let writer = saman::spawn_thread("record-writer", move |b| {
+                for i in 0..HITS {
+                    h.hits(b, "r1", hit(i));
+                    if i % 10 == 0 {
+                        h.heap_at(b, "r1", "s1", 1, json!({"graph": "g", "n": i}));
+                    }
+                }
+            })
+            .unwrap();
+            let reads: Vec<Vec<Frame>> = (0..50).map(|_| frames(b, &rec)).collect();
+            saman::join(b, writer).unwrap();
+            let all = frames(b, &rec);
+            assert_in_order(&all);
+            for (n, r) in reads.iter().enumerate() {
+                assert!(r.len() <= all.len(), "read {n} is longer than the run");
+                assert_eq!(r[..], all[..r.len()], "read {n} is a prefix of the run");
+            }
+        })
+        .unwrap();
+    }
 }

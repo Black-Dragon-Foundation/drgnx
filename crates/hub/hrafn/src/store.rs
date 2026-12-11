@@ -6,13 +6,11 @@
 //! is for reads: its closures run with `query_only` set, so a read that tries to write fails. The methods below that
 //! write (`put_file`, `write_file`, `tree_mark`, …) are shapes of one [`Change`] each.
 
-use crate::schema::{MIGRATIONS, SCHEMA_VERSION};
 use crate::snapshot::{Change, Content, Outcome};
 use crate::tree::View;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use urdr::{Handle, Mode, Store, StoreSpec};
@@ -27,6 +25,9 @@ pub enum StoreError {
     Busy(String),
     /// The vector cache's file is of another fingerprint than the one asked for.
     Mismatch(String),
+    /// A blocking class did not run the work (`saman::blocking`: its queue was full, or the task ended): the villa
+    /// error, kind and context kept.
+    Blocking(villa::Error),
 }
 
 impl fmt::Display for StoreError {
@@ -37,6 +38,7 @@ impl fmt::Display for StoreError {
             StoreError::Io(e) => write!(f, "code store: {e}"),
             StoreError::Busy(why) => write!(f, "vector cache: {why}"),
             StoreError::Mismatch(why) => write!(f, "vector cache: {why}"),
+            StoreError::Blocking(e) => write!(f, "code store: {e}"),
         }
     }
 }
@@ -52,6 +54,12 @@ impl From<urdr::Error> for StoreError {
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         StoreError::Io(e)
+    }
+}
+
+impl From<villa::Error> for StoreError {
+    fn from(e: villa::Error) -> Self {
+        StoreError::Blocking(e)
     }
 }
 
@@ -237,7 +245,8 @@ impl Reader {
 }
 
 pub struct CodeStore {
-    store: Option<Store>,
+    /// The store thread, until [`CodeStore::closer`] takes it to end it.
+    store: Mutex<Option<Store>>,
     reader: Reader,
     /// The store thread's one writer: only `snapshot.rs` and its children can call it (the type's methods are private
     /// there), so no other module writes a row.
@@ -285,67 +294,44 @@ pub(crate) fn ensure_vc(c: &Connection, attached: &Attached, path: &Path) -> rus
     Ok(())
 }
 
-/// The store at PATH removed (with its WAL and shared-memory files) when its schema is not [`SCHEMA_VERSION`] (an
-/// unreadable one counts as another), so it is made anew.
-fn rebuild_if_other_schema(path: &Path) -> Result<(), StoreError> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let found = urdr::open_readonly(path)
-        .ok()
-        .and_then(|c| urdr::meta(&c, "schema").ok().flatten());
-    if found.as_deref() == Some(SCHEMA_VERSION.to_string().as_str()) {
-        return Ok(());
-    }
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(());
-    };
-    let dir = eitri::open_path(dir, eitri::Kind::Dir).map_err(|e| StoreError::Io(e.into()))?;
-    for suffix in ["", "-wal", "-shm"] {
-        let mut leaf = name.to_os_string();
-        leaf.push(suffix);
-        eitri::remove_beneath(dir.fd.as_fd(), Path::new(&leaf))
-            .map_err(|e| StoreError::Io(e.into()))?;
-    }
-    Ok(())
-}
-
 impl CodeStore {
     /// Open (creating) the store at `path`, WAL, mode 0600. The binary passes `<state>/code/<project-id>.db`. A store
     /// of another schema version is not migrated: it is removed and made anew, and the next pass rebuilds it from the
-    /// tree (no migrations before the launch; [`crate::schema`]).
+    /// tree (no migrations before the launch; [`crate::schema`]). urdr's open decides that, as for every store
+    /// (`urdr::reset_unless_schema`): only a schema read as another number resets the file; one that cannot be read
+    /// fails the open and stays.
     ///
     /// This is the text-only open: its parser set has no grammar, so every file reads as text. It stays `pub` for the
     /// integration tests (ten files open a store this way); product code opens through [`CodeStore::open_with`], which
     /// takes the hub's shared parsers.
-    pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
-        CodeStore::open_with(path, Arc::new(crate::chunk::Parsers::text_only()))
+    pub fn open(b: &saman::Blocking, path: &Path) -> Result<CodeStore, StoreError> {
+        CodeStore::open_with(b, path, Arc::new(crate::chunk::Parsers::text_only()))
     }
 
     /// [`CodeStore::open`] with PARSERS, the holder of the parser set its passes chunk with (the hub's, shared by every
     /// store; a store opened without one reads every file as text).
     pub fn open_with(
+        b: &saman::Blocking,
         path: &Path,
         parsers: Arc<crate::chunk::Parsers>,
     ) -> Result<CodeStore, StoreError> {
-        rebuild_if_other_schema(path)?;
         let spec = || StoreSpec {
             path: path.to_path_buf(),
             mode: Mode::ReadWrite {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            migrations: MIGRATIONS,
+            schema: Some(&crate::schema::SCHEMA_CHAIN),
         };
         // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads
         {
-            let c = urdr::open_store(&spec())?;
+            let c = urdr::open_store(b, &spec())?;
             crate::snapshot::drop_building(&c)?;
         }
-        let (store, handle) = Store::spawn(spec())?;
+        let (store, handle) = Store::spawn(b, spec())?;
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
-            store: Some(store),
+            store: Mutex::new(Some(store)),
             writer: crate::snapshot::Writer::new(handle.clone()),
             reader: Reader(handle),
             memo: Default::default(),
@@ -373,6 +359,8 @@ impl CodeStore {
             &self.instance_id().await?,
             self.epoch().await?,
         );
+        // the store thread's pressure is a fact on the same bus (`store-pressure/code/<id>.db`)
+        self.reader.0.publish_pressure(&bus);
         if self.bus.set((bus, store)).is_err() {
             tracing::warn!("{name}: the store publishes on a bus already");
         }
@@ -438,6 +426,23 @@ impl CodeStore {
     /// The store's reads (closures on the store thread, read-only).
     pub fn handle(&self) -> &Reader {
         &self.reader
+    }
+
+    /// What the store thread says of its disk now (the pressure and when it last measured it): the thread is its one
+    /// writer, and a producer reads it (`urdr::pressure`).
+    pub fn pressure(&self) -> urdr::pressure::Reading {
+        self.reader.0.pressure()
+    }
+
+    /// The thread's readings for a producer that waits on them (read the value, then wait for a change).
+    pub fn pressure_watch(&self) -> urdr::pressure::Watch {
+        self.reader.0.pressure_watch()
+    }
+
+    /// The store thread takes EVENT as a measurement of its own: a test's way to put the store under pressure.
+    #[cfg(feature = "test-hooks")]
+    pub async fn observe_pressure(&self, event: urdr::pressure::Event) -> Result<(), StoreError> {
+        Ok(self.reader.0.observe(event).await?)
     }
 
     /// The published snapshot and the read pool (`reads.rs`).
@@ -550,10 +555,78 @@ impl CodeStore {
     }
 
     /// Stop the store thread and close the connection. Blocking: not for an async worker.
-    pub fn shutdown(mut self) {
-        if let Some(s) = self.store.take() {
+    pub fn shutdown(self) {
+        let taken = saman::lock(&self.store).take();
+        if let Some(s) = taken {
             s.shutdown();
         }
+        self.shared().close_pool();
+    }
+
+    /// What ends this store's thread, whoever else holds the store: [`Closer::close`] queues the stop behind the writes
+    /// already queued, waits for the thread to end and so for the connection to close. It blocks, so it runs on a
+    /// blocking pool and never on an async worker. After it every call on the store (any clone of its `Arc`) is
+    /// `Closed`, and [`CodeStore::is_closed`] is true.
+    pub fn closer(&self) -> Closer {
+        Closer(saman::lock(&self.store).take(), self.shared())
+    }
+
+    /// Whether the store's thread has ended (or is ending): a closed store answers no call, and its file is free for
+    /// another opener.
+    pub fn is_closed(&self) -> bool {
+        saman::lock(&self.store).is_none()
+    }
+}
+
+/// The end of one store's thread ([`CodeStore::closer`]).
+pub struct Closer(Option<Store>, Arc<crate::reads::Shared>);
+
+impl Closer {
+    /// Queue the stop and wait for the thread to end, then end the read pool (a read in flight ends first, a read that
+    /// begins after is refused): when this returns the store holds no connection on its file. Blocking.
+    pub fn close(self) {
+        if let Some(s) = self.0 {
+            s.shutdown();
+        }
+        self.1.close_pool();
+    }
+}
+
+/// The open code stores of one state, by file: the one owner of "which handle is on this file". While a store of a file is
+/// open, a second open gets that store and not a second thread on the file; a closed store ([`CodeStore::closer`]) is
+/// never handed out. The hub's caches hold one ([`CodeStores::open_project`] is the project's, the manager's and the packs'
+/// sweep's one opener).
+#[derive(Default)]
+pub struct CodeStores {
+    open: Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<CodeStore>>>,
+    /// The open of a store, one opener at a time.
+    opening: saman::Serial,
+}
+
+impl CodeStores {
+    /// Project ID's store under STATE as [`CodeStore::open_project`] opens it, or the one already open on that file.
+    pub fn open_project(
+        &self,
+        b: &saman::Blocking,
+        state: &Path,
+        id: &str,
+        parsers: Arc<crate::chunk::Parsers>,
+    ) -> Result<Arc<CodeStore>, StoreError> {
+        let path = CodeStore::path_of(state, id);
+        // one opener at a time (`opening`): two openers of one file never both open it. The map is locked to look and to
+        // enter, never over the open.
+        let _turn = self.opening.enter(b);
+        let held = {
+            let mut open = saman::lock(&self.open);
+            open.retain(|_, w| w.upgrade().is_some_and(|s| !s.is_closed()));
+            open.get(&path).and_then(std::sync::Weak::upgrade)
+        };
+        if let Some(store) = held {
+            return Ok(store);
+        }
+        let store = Arc::new(CodeStore::open_project(b, state, id, parsers)?);
+        saman::lock(&self.open).insert(path, Arc::downgrade(&store));
+        Ok(store)
     }
 }
 

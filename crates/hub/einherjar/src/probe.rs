@@ -66,16 +66,23 @@ pub async fn probe(
     let wait = Duration::from_secs(p.wait_s.unwrap_or(WAIT_S));
     let sid = format!("probe{}", &new_sid()?[1..9]);
     let env = runstav::paths::Env::process();
-    let cwd = crate::launch::scratch_dir(&env, &sid)
+    let (made_in, made_for) = (env.clone(), sid.clone());
+    let cwd = crate::clock::blocking(move |b| crate::launch::scratch_dir(b, &made_in, &made_for))
+        .await
+        .map_err(|e| internal(format!("scratch directory: {e}")))?
         .map_err(|r| internal(format!("scratch directory: {}", r.message)))?;
     let result = run(front, &profile, &sid, &cwd, wait).await;
     // the sandboxed launch made its session dir (and, on macOS, its profile file in it)
-    let session = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid).ok();
     annall::done(
-        crate::clock::blocking(move || {
-            annall::done(std::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
+        crate::clock::blocking(move |b| {
+            let session =
+                runstav::paths::session_dir(&env, &runstav::paths::socket_path(b, &env), &sid).ok();
+            annall::done(
+                eitri::fs::remove_dir_all(b, &cwd),
+                "std::fs::remove_dir_all",
+            );
             if let Some(dir) = session {
-                annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
+                annall::done(eitri::fs::remove_dir_all(b, dir), "std::fs::remove_dir_all");
             }
         })
         .await,
@@ -91,15 +98,31 @@ async fn run(
     cwd: &std::path::Path,
     wait: Duration,
 ) -> Result<ProbeResult, Error> {
-    let prep = prepare(front, profile, Role::Chat, sid, cwd, None, &[]).await?;
+    let prep = prepare(front, profile, Role::Chat, sid, cwd, (None, None, &[]), &[]).await?;
     let command = profile.command.join(" ");
+    // the spec goes in and comes back: a spec with `pass_fds` is never cloned
+    let (tap, spec) = {
+        let (sid, name, spec, cwd) = (
+            sid.to_owned(),
+            profile.name.clone(),
+            prep.spec,
+            cwd.to_path_buf(),
+        );
+        crate::clock::blocking(move |b| {
+            let tap = crate::recording::acp_tap(b, &sid, None, &name, &spec, &cwd);
+            (tap, spec)
+        })
+        .await
+        .map_err(|e| internal(format!("the recording's tap: {e}")))?
+    };
     let opts = ConnOpts {
         deadline: wait,
         stderr_tail: STDERR_MAX,
-        tap: crate::recording::acp_tap(sid, None, &profile.name, &prep.spec, cwd),
+        tap,
         v2: false,
+        gateway_auth: false,
     };
-    let (conn, mut events) = match Conn::spawn(prep.spec, opts).await {
+    let (conn, mut events) = match Conn::spawn(spec, opts).await {
         Ok(c) => c,
         Err(e) => return Ok(failed(format!("{command}: {e}"), None)),
     };
@@ -112,7 +135,7 @@ async fn run(
     // the sandbox helper reports on a pipe; a launch whose status is not read hangs
     if let Some(fd) = prep.status {
         let stderr = conn.stderr();
-        let read = crate::clock::blocking(move || {
+        let read = crate::clock::blocking(move |_b| {
             gleipnir::read_status(fd, &|| stderr.get(), Duration::from_secs(20))
         })
         .await;
@@ -163,11 +186,9 @@ async fn run(
                 }
                 None
             })
-            .await
-            .ok()
-            .flatten();
+            .await;
             match exit {
-                Some((code, signal, stderr)) => {
+                Ok(Some((code, signal, stderr))) => {
                     let status = match (code, signal) {
                         (Some(c), _) => format!("exit {c}"),
                         (None, Some(s)) => format!("signal {s}"),
@@ -178,7 +199,8 @@ async fn run(
                         tail_of(&stderr),
                     )
                 }
-                None => failed(e.to_string(), None),
+                // no exit seen (the events ended, or we stopped waiting): the error that ended the probe is what is told
+                Ok(None) | Err(_) => failed(e.to_string(), None),
             }
         }
     };

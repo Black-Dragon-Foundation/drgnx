@@ -1,7 +1,7 @@
 //! The merge queue's tools for a bound outside agent (work tracking §7): `queue_read` (the queue, in order, with each
 //! merge's tasks and waits) and `queue_write` (add, order, gating, ready, refuse), in `runstav::methods::queue`'s shapes.
-//! A write is the manager's: the user's binding of the caller's kind and folder must say `manager`, read again at
-//! every call (`crate::bindings::role_for`, the folder and each one above it).
+//! A write is the manager's: the guard reads the caller's role again at every call (the tool table's `Manager` row;
+//! `crate::bindings::role_at`, the nearest binding of the folder or one above it).
 
 use mimir::BoxFuture;
 use mimir::Tool;
@@ -11,11 +11,7 @@ use serde_json::json;
 
 use super::guard::{CoordTool, guarded};
 use super::{Coord, Identity};
-use crate::matrix::Role;
 use crate::write::merges::{self, NewMerge};
-
-/// The refusal of a queue write by anyone but a manager.
-pub const MANAGERS_ONLY: &str = "the merge queue is the manager's: the user binds an agent as manager (`ratatoskr outside bind --role manager`)";
 
 fn rows(conn: &urdr::Connection) -> Result<serde_json::Value, crate::store::CoordError> {
     let all: Vec<serde_json::Value> = merges::list(conn)?
@@ -54,20 +50,6 @@ impl CoordTool for QueueRead {
                 .map_err(|e| e.to_string())
         })
     }
-}
-
-/// Whether the outside agent WHO is the user's manager in its folder (or one above it).
-fn is_manager(conn: &urdr::Connection, who: &Identity) -> bool {
-    let Identity::Outside {
-        kind,
-        home: Some(home),
-        ..
-    } = who
-    else {
-        return false;
-    };
-    home.ancestors()
-        .any(|dir| crate::bindings::role_for(conn, kind, dir).ok().flatten() == Some(Role::Manager))
 }
 
 /// `queue_write`'s arguments: one object for every op (an MCP tool's input is an object).
@@ -158,25 +140,18 @@ impl CoordTool for QueueWriteTool {
             let repo = match &args {
                 QueueWrite::Add { repo, .. } => {
                     let dir = std::path::PathBuf::from(repo);
-                    let found =
-                        saman::spawn_blocking("queue-repo", move || crate::project::repo_of(&dir))
-                            .await
-                            .map_err(|e| format!("git: {e}"))?
-                            .map_err(|e| format!("git: {e}"))?;
+                    let found = saman::spawn_blocking("queue-repo", move |b| {
+                        crate::project::repo_of(b, &dir)
+                    })
+                    .await
+                    .map_err(|e| format!("git: {e}"))?
+                    .map_err(|e| format!("git: {e}"))?;
                     Some(found.ok_or_else(|| format!("{repo} is not in a git repository"))?)
                 }
                 _ => None,
             };
+            // only a manager gets here: the guard read the role (the tool table's `Manager` row)
             let watched = integration_branches(coord);
-            let w = who.clone();
-            let ok = coord
-                .db()
-                .read(move |c| Ok(is_manager(c, &w)))
-                .await
-                .map_err(|e| e.to_string())?;
-            if !ok {
-                return Err(MANAGERS_ONLY.into());
-            }
             let caller =
                 crate::scope::Caller::from_identity(who, &crate::project::ProjectCache::default());
             let id = coord
@@ -246,41 +221,104 @@ fn integration_branches(coord: &Coord) -> Vec<String> {
         .unwrap_or_else(|| vec!["main".to_owned(), "master".to_owned()])
 }
 
-/// This file's tools, in the order of [`super::OUTSIDE_WORK_TOOLS`].
+/// This file's tools.
 pub fn tools() -> Vec<Box<dyn Tool<super::Ctx>>> {
     vec![guarded(QueueRead), guarded(QueueWriteTool)]
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::guard::MANAGERS_ONLY;
     use super::*;
+    use crate::matrix::Role;
     use crate::scope::testkit::{db, user, write};
     use std::path::PathBuf;
+
+    /// A hub session writes the queue when the hub says its role is manager; a worker's call is the managers-only refusal.
+    #[test]
+    fn a_manager_session_writes_the_queue_and_a_worker_session_does_not() {
+        use crate::tools::SessionRow;
+        use std::sync::Arc;
+
+        struct Roles;
+        impl crate::tools::Hub for Roles {
+            fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
+                Box::pin(async { None })
+            }
+            fn notify(&self) {}
+            fn session_role(&self, sid: &str) -> Option<Role> {
+                match sid {
+                    "m1" => Some(Role::Manager),
+                    "w1" => Some(Role::Worker),
+                    _ => None,
+                }
+            }
+        }
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let coord = Arc::new(Coord::new(
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                Arc::new(Roles),
+            ));
+            let session = |sid: &str| Identity::Session {
+                agent: "ada".into(),
+                sid: sid.into(),
+                profile: None,
+                job: None,
+                task: None,
+                home: dir.path().to_path_buf(),
+            };
+            // through the guard, as every call comes
+            let write = guarded(QueueWriteTool);
+            let call = |sid: &'static str| {
+                let ctx = (coord.clone(), session(sid));
+                let write = &write;
+                async move {
+                    match write
+                        .call(
+                            &ctx,
+                            json!({"op": "order", "id": "merge:none", "position": 1}),
+                        )
+                        .await
+                    {
+                        mimir::ToolResult::Err(text) => Err(text),
+                        _ => Ok(()),
+                    }
+                }
+            };
+            let refused =
+                |r: &Result<(), String>| r.as_ref().is_err_and(|e| e.contains(MANAGERS_ONLY));
+            let worker = call("w1").await;
+            assert!(refused(&worker), "{worker:?}");
+            let unknown = call("x9").await;
+            assert!(refused(&unknown), "{unknown:?}");
+            // the manager passes the check: what it asked for (a merge that is not there) is what fails
+            let manager = call("m1").await;
+            assert!(manager.is_err() && !refused(&manager), "{manager:?}");
+        })
+    }
 
     /// Only an outside agent the user bound as manager (in its folder or one above) writes the queue.
     #[test]
     fn only_a_bound_manager_writes_the_queue() {
         let (_d, _p, mut conn) = db();
         let root = PathBuf::from("/w/org");
-        let who = |home: &str| Identity::Outside {
-            id: "ext:claude:1-ab".into(),
-            kind: "claude".into(),
-            home: Some(PathBuf::from(home)),
-            role: None,
+        let is_manager = |conn: &urdr::Connection, home: &str| {
+            crate::bindings::role_at(conn, "claude", &PathBuf::from(home)).unwrap()
+                == Some(Role::Manager)
         };
-        assert!(!is_manager(&conn, &who("/w/org/drgnx")));
+        assert!(!is_manager(&conn, "/w/org/drgnx"));
         write(&mut conn, user(), |tx| {
             crate::bindings::bind(tx, "claude", &root, Role::Worker)
         })
         .unwrap();
-        assert!(!is_manager(&conn, &who("/w/org/drgnx")), "a worker binding");
+        assert!(!is_manager(&conn, "/w/org/drgnx"), "a worker binding");
         write(&mut conn, user(), |tx| {
             crate::bindings::bind(tx, "claude", &root, Role::Manager)
         })
         .unwrap();
-        assert!(is_manager(&conn, &who("/w/org/drgnx")));
-        assert!(is_manager(&conn, &who("/w/org")));
-        assert!(!is_manager(&conn, &who("/w/other")));
-        assert!(!is_manager(&conn, &Identity::None));
+        assert!(is_manager(&conn, "/w/org/drgnx"));
+        assert!(is_manager(&conn, "/w/org"));
+        assert!(!is_manager(&conn, "/w/other"));
     }
 }

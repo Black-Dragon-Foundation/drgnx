@@ -1,0 +1,30 @@
+mod saman {
+    pub struct Blocking;
+
+    pub fn entry<T>(f: impl FnOnce(&Blocking) -> T) -> Result<T, String> {
+        Ok(f(&Blocking))
+    }
+}
+
+mod eitri {
+    pub mod fs {
+        pub fn read_to_string(_b: &crate::saman::Blocking, path: &str) -> String {
+            path.to_string()
+        }
+    }
+}
+
+fn load(b: &saman::Blocking, name: &str) -> String {
+    eitri::fs::read_to_string(b, name)
+}
+
+fn twice(b: &saman::Blocking, name: &str) -> String {
+    format!("{}{}", load(b, name), load(b, name))
+}
+
+pub fn main() {
+    saman::entry(|b| {
+        println!("{}", twice(b, "a"));
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+}

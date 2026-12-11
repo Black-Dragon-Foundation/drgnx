@@ -45,11 +45,11 @@ pub struct Guard {
 }
 
 /// Logging to `<state>/log/drgnx.log` (or stderr, by `cfg.sink`), for the rest of the process. A second call is a [`villa::Kind::Conflict`].
-pub fn init(cfg: LogConfig) -> villa::Result<Guard> {
+pub fn init(b: &saman::Blocking, cfg: LogConfig) -> villa::Result<Guard> {
     let (writer, worker) = match cfg.sink {
         Sink::File => {
             let dir = stig::state().join("log");
-            std::fs::create_dir_all(&dir).map_err(|e| {
+            eitri::fs::create_dir_all(b, &dir).map_err(|e| {
                 villa::Error::from(e)
                     .with_detail(format!("creating the log folder {}", dir.display()))
             })?;
@@ -123,9 +123,17 @@ pub fn done<T, E>(r: Result<T, E>, what: &str) -> bool {
     ok
 }
 
+/// Whether [`err_line`]'s lines go into the process's log ([`daily::route_lines`]).
+static ROUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// [`cli_err`] for a line that has nobody to tell when it cannot be written (the pipe is closed): the failure is logged
-/// at debug and the caller goes on.
+/// at debug and the caller goes on. Once [`daily::route_lines`] is called, the line is a warning in the process's log
+/// instead (whose worker also writes it to stderr), so a stderr that does not drain holds no thread.
 pub fn err_line(line: &str) {
+    if ROUTED.load(std::sync::atomic::Ordering::SeqCst) {
+        tracing::warn!("{line}");
+        return;
+    }
     done(cli_err(line), "a line to stderr");
 }
 

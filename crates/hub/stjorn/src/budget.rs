@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use stofn::origin::HoldSource;
 use tokio::sync::mpsc;
+use vitni::decisions_db;
 
 /// The window a pace is read over, in seconds.
 pub const PACE_WINDOW: f64 = 24.0 * 3600.0;
@@ -259,7 +260,8 @@ fn old_run_scope(sc: &BudgetScope) -> Option<BudgetScope> {
     runstav::types::Id::new(job).ok().map(BudgetScope::Run)
 }
 
-/// What `runtime.db` keeps.
+/// What `decisions.db` keeps (the limits are the user's; the spend and the meters are kept beside them, so a limit never
+/// meets a spend that was lost).
 #[derive(Default, Serialize, Deserialize)]
 pub struct Saved {
     /// [`SAVED_VERSION`] when written; a row saved before has none.
@@ -288,6 +290,9 @@ struct Inner {
     tx: mpsc::UnboundedSender<Note>,
     rx: Mutex<Option<mpsc::UnboundedReceiver<Note>>>,
     db: std::sync::OnceLock<urdr::Handle>,
+    /// The saves in flight, one owner of the hub's stop tree: ended before the store's thread, so no save queues a write
+    /// behind its stop. Set with `db`.
+    saves: std::sync::OnceLock<crate::clock::Shots>,
 }
 
 /// The budgets, their spend and the meters.  A handle: clones share one state.
@@ -302,11 +307,16 @@ impl Default for Budgets {
             tx,
             rx: Mutex::new(Some(rx)),
             db: std::sync::OnceLock::new(),
+            saves: std::sync::OnceLock::new(),
         }))
     }
 }
 
+/// The `kv` key of `runtime.db` an older hub kept the budgets under.
 const KV: &str = "budgets";
+
+/// The budgets' one row in `decisions.db`.
+const ROW: &str = "all";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     saman::lock(m)
@@ -452,9 +462,22 @@ impl Budgets {
         }
     }
 
-    /// `runtime.db` (once): what it kept is read back.
-    pub async fn open_store(&self, db: urdr::Handle) {
-        if let Some(text) = vitni::kv::kv_get(&db, KV).await {
+    /// `decisions.db` (once): what it kept is read back. The state an older hub kept in RUNTIME's `kv` (`runtime.db`)
+    /// moves there first, once: only when `decisions.db` holds none, in one write, and then leaves `kv`.
+    /// Its saves are owned by TREE (the hub's stop tree), one owner for all of them.
+    pub async fn open_store(
+        &self,
+        runtime: urdr::Handle,
+        kept: urdr::Handle,
+        tree: &saman::tree::Tree,
+    ) {
+        if !decisions_db::holds(&kept, decisions_db::BUDGET).await
+            && let Some(old) = vitni::kv::kv_get(&runtime, KV).await
+            && decisions_db::put(&kept, decisions_db::BUDGET, ROW, &old).await
+        {
+            vitni::kv::kv_del(&runtime, KV).await;
+        }
+        if let Some(text) = decisions_db::get(&kept, decisions_db::BUDGET, ROW).await {
             match serde_json::from_str::<Saved>(&text) {
                 Ok(s) => {
                     self.restore(s);
@@ -462,7 +485,14 @@ impl Budgets {
                 Err(e) => tracing::warn!("the saved budgets do not read: {e}"),
             }
         }
-        annall::done(self.0.db.set(db), "budget");
+        annall::done(
+            self.0
+                .saves
+                .set(crate::clock::Shots::new(tree, "budget:save"))
+                .map_err(|_| "set"),
+            "budget",
+        );
+        annall::done(self.0.db.set(kept), "budget");
     }
 
     /// Read S back; the number of entries migrated (an old state's per-job `plan` scopes, now `run`).
@@ -569,17 +599,25 @@ impl Budgets {
         }
     }
 
-    /// Write the state to `runtime.db` in the background (a hub with no store keeps it in memory).
+    /// Write the state to `decisions.db` in the background (a hub with no store keeps it in memory).
     pub fn save(&self) {
-        let Some(db) = self.0.db.get().cloned() else {
+        // `db` is set after `saves`: a store that is open has its owner
+        let (Some(_), Some(saves)) = (self.0.db.get(), self.0.saves.get()) else {
+            return;
+        };
+        let me = self.clone();
+        saves.spawn("budget:save", async move { me.write().await });
+    }
+
+    /// The state as it is now, written to `decisions.db` and awaited ([`Budgets::save`] does it in the background).
+    pub async fn write(&self) {
+        let Some(db) = self.0.db.get() else {
             return;
         };
         let Ok(text) = serde_json::to_string(&self.saved()) else {
             return;
         };
-        crate::clock::spawn_untracked(module_path!(), async move {
-            vitni::kv::kv_set(&db, KV, &text).await
-        });
+        decisions_db::put(db, decisions_db::BUDGET, ROW, &text).await;
     }
 
     /// SCOPE's limits are LIMITS (empty clears); the limits already reached are reported again.
@@ -606,10 +644,16 @@ impl Budgets {
         st.hit.retain(|(hk, _)| *hk != k);
         if limits.is_empty() {
             st.limits.remove(&k);
+            drop(st);
+            self.save();
             return Vec::new();
         }
         st.limits.insert(k.clone(), limits);
-        reached(&mut st, &k, None)
+        let hits = reached(&mut st, &k, None);
+        drop(st);
+        // a limit is the user's decision: kept as it is set, not at the next spend
+        self.save();
+        hits
     }
 
     /// SCOPE's LIMITS over its own: a unit LIMITS names is replaced, the others stay (a raise of `usd` keeps the
@@ -1568,3 +1612,6 @@ async fn reached_limit(f: &dyn Host, h: &Hit) {
         Err(e) => tracing::warn!("a budget card was not made: {e}"),
     }
 }
+
+#[cfg(test)]
+mod kept_tests;

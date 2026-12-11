@@ -16,7 +16,6 @@ stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
 hattr = { path = "../hattr", version = "0.1.0" }  # the agent profiles (config, explain)
 las = { path = "../las", version = "0.1.0" }  # the lock's allowed modes
-stjorn = { path = "../stjorn", version = "0.1.0" }  # the checkout a folder is in (identity)
 runstav = { path = "../runstav", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }  # the past sessions' reads, the transcripts' mode-0600 files
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP calls a mode or model switch makes (config)
@@ -30,6 +29,7 @@ saman.workspace = true
 villa.workspace = true
 annall.workspace = true
 tracing.workspace = true
+inventory.workspace = true  # the past sessions' `Schema` in urdr's registry
 
 [dev-dependencies]
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }

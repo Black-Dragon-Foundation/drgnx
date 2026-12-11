@@ -1,14 +1,22 @@
 #!/usr/bin/env bash
 # The runner bundle (sleipnir, drgnx-key, drgnx-px): static musl binaries, into target/bundle/<arch>/
 # (docs/develop/sleipnir.md). Run from the repository root:  bash xtask/runner-bundle.sh [--arch x86_64|aarch64]
+# [--install [DIR]]  (DIR: the whole build for `ratatoskr update --from DIR`; target/install without one)
+# [--check]  (clippy -D warnings on the same packages and targets, no build: the check script's `ship` stage)
 # Needs the Rust target <arch>-unknown-linux-musl (rustup target add …); another architecture links with rust-lld.
 set -euo pipefail
 manifest=Cargo.toml
 target=target
 arch=$(uname -m)
+install=
+check=
 while (($#)); do
   case $1 in
+    --check) check=1 ;;
     --arch) arch=${2:?--arch needs x86_64 or aarch64}; shift ;;
+    --install)
+      install=$target/install
+      case ${2:-} in "" | --*) ;; *) install=$2; shift ;; esac ;;
     *) echo "runner-bundle: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -19,6 +27,33 @@ if [ "$arch" != "$(uname -m)" ]; then
   if [ "$arch" = aarch64 ]; then l=AARCH64; else l=X86_64; fi
   export "CARGO_TARGET_${l}_UNKNOWN_LINUX_MUSL_LINKER=rust-lld"
 fi
+# ring (the TLS of bifrost's client, which sleipnir downloads with) compiles C for the musl target. With no musl C
+# compiler named or installed, zig's builds it (zig is in the CI image and mise.toml): a small wrapper, because cc-rs
+# passes clang a `--target=<rust triple>` that zig does not know.
+tv=${triple//-/_}
+cc_var=CC_$tv
+if [ -z "${!cc_var:-}" ] && ! command -v "$arch-linux-musl-gcc" >/dev/null && command -v zig >/dev/null; then
+  mkdir -p "$target"
+  zcc=$(cd "$target" && pwd)/zig-cc-$arch
+  printf '%s\n' '#!/usr/bin/env bash' 'a=()' \
+    'for x in "$@"; do case $x in --target=*) ;; *) a+=("$x") ;; esac; done' \
+    "exec zig cc -target $arch-linux-musl \"\${a[@]}\"" > "$zcc.new"
+  printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > "$zcc-ar.new"
+  chmod 755 "$zcc.new" "$zcc-ar.new" && mv -f "$zcc.new" "$zcc" && mv -f "$zcc-ar.new" "$zcc-ar"
+  export "$cc_var=$zcc" "AR_$tv=$zcc-ar"
+fi
+if [ -n "$check" ]; then
+  # --check: the same packages, targets and flags as the build below, type-checked and linted instead of built (the
+  # check script's `ship` stage). The shipped packages build alone, so they get their own feature set; a path that only
+  # compiles in it is seen here and nowhere in the workspace build.
+  CARGO_TARGET_DIR=$target/bundle-build cargo clippy --locked --keep-going --target "$triple" --manifest-path "$manifest" \
+    -p sleipnir -p ferja --bins -- -D warnings
+  if [ "$arch" = "$(uname -m)" ]; then
+    cargo clippy --locked --keep-going --manifest-path "$manifest" -p ratatoskr --bin ratatoskr -- -D warnings
+  fi
+  echo "runner-bundle: $arch checked"
+  exit 0
+fi
 CARGO_TARGET_DIR=$target/bundle-build cargo build --release --locked --target "$triple" --manifest-path "$manifest" \
   -p sleipnir -p ferja --bins
 dir=$target/bundle/$arch
@@ -26,9 +61,21 @@ mkdir -p "$dir"
 for b in sleipnir drgnx-key drgnx-px; do
   n=$b; [ "$b" != drgnx-px ] || n=drgnx-px-$arch-linux-musl   # the name the hub looks for (image::binary_for)
   cp "$target/bundle-build/$triple/release/$b" "$dir/$n.new" && chmod 755 "$dir/$n.new" && mv -f "$dir/$n.new" "$dir/$n"
-  case $(file -b -L "$dir/$n") in
-    *"statically linked"* | *"static-pie linked"*) ;;
-    *) echo "runner-bundle: $dir/$n is not a static binary" >&2; exit 1 ;;
-  esac
+  # static: an ELF file with no program interpreter (PT_INTERP); readelf is in binutils, which gcc brings in
+  if ! ph=$(readelf -lW "$dir/$n" 2>/dev/null) || printf '%s\n' "$ph" | grep -q 'INTERP'; then
+    echo "runner-bundle: $dir/$n is not a static binary" >&2; exit 1
+  fi
 done
 echo "runner-bundle: $arch in $dir"
+# --install: the build `ratatoskr update --from target/install` takes: bin/ratatoskr, bundle/<arch>/ and manifest.json,
+# the manifest written by the binary itself (`ratatoskr version --manifest`: its commit, build id, protocols, schemas
+# and the sha256 of every file)
+if [ -n "$install" ]; then
+  cargo build --release --locked --manifest-path "$manifest" -p ratatoskr --bin ratatoskr
+  rm -rf "${install:?}"
+  mkdir -p "$install/bin" "$install/bundle"
+  cp "$target/release/ratatoskr" "$install/bin/ratatoskr" && chmod 755 "$install/bin/ratatoskr"
+  cp -R "$dir" "$install/bundle/$arch"
+  "$install/bin/ratatoskr" version --manifest "$install"
+  echo "runner-bundle: the build to install is in $install"
+fi

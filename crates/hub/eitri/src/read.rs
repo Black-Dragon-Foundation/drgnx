@@ -14,7 +14,7 @@ use crate::{FsError, Meta};
 /// The open is `O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` with the same resolution as `open_beneath`, so a FIFO
 /// opens at once and is then refused by `fstat` (`NotRegular`), never read. At most `cap + 1` bytes are read; the
 /// one past `cap` means `TooLarge`.
-pub fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+pub(crate) fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
     checked_rel(rel)?;
     let (fd, st) = open_regular(dir, rel)?;
     read_all(&fd, &st, cap)
@@ -71,7 +71,7 @@ pub fn read_file(abs: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
             "the path names no file",
         )));
     };
-    let parent = crate::open_path(parent, crate::Kind::Dir)?;
+    let parent = crate::open::open_path(parent, crate::Kind::Dir)?;
     read_regular(parent.fd.as_fd(), Path::new(name), cap)
 }
 
@@ -159,25 +159,28 @@ mod tests {
 
     #[test]
     fn fifo_never_blocks() {
-        let (root, fd) = root();
-        let fifo = root.path().canonicalize().unwrap().join("p");
-        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: a valid NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("fifo-reader", move || {
-            let read = read_regular(fd.as_fd(), Path::new("p"), 16).map(drop);
-            let pin = crate::open_beneath(fd.as_fd(), Path::new("p"), crate::Kind::File).map(drop);
-            let pin_abs = crate::open_path(&fifo, crate::Kind::File).map(drop);
-            tx.send((read, pin, pin_abs)).unwrap();
+        saman::entry(|b| {
+            let (root, fd) = root();
+            let fifo = root.path().canonicalize().unwrap().join("p");
+            let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let (tx, rx) = mpsc::channel();
+            saman::spawn_thread("fifo-reader", move |_| {
+                let read = read_regular(fd.as_fd(), Path::new("p"), 16).map(drop);
+                let pin = crate::open::open_beneath(fd.as_fd(), Path::new("p"), crate::Kind::File)
+                    .map(drop);
+                let pin_abs = crate::open::open_path(&fifo, crate::Kind::File).map(drop);
+                tx.send((read, pin, pin_abs)).unwrap();
+            })
+            .unwrap();
+            let (read, pin, pin_abs) =
+                saman::recv_timeout(b, &rx, Duration::from_secs(1)).expect("a FIFO blocked");
+            assert!(matches!(read, Err(FsError::NotRegular)), "{read:?}");
+            assert!(matches!(pin, Err(FsError::NotRegular)), "{pin:?}");
+            assert!(matches!(pin_abs, Err(FsError::NotRegular)), "{pin_abs:?}");
         })
         .unwrap();
-        let (read, pin, pin_abs) = rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("a FIFO blocked");
-        assert!(matches!(read, Err(FsError::NotRegular)), "{read:?}");
-        assert!(matches!(pin, Err(FsError::NotRegular)), "{pin:?}");
-        assert!(matches!(pin_abs, Err(FsError::NotRegular)), "{pin_abs:?}");
     }
 
     /// GL-T1-2: refusing a FIFO must not open it. A writer blocked in `open(O_WRONLY)` is released by any reader's
@@ -186,33 +189,38 @@ mod tests {
     #[test]
     #[ignore = "timing: a writer blocked in open(2) stays blocked after a refused read"]
     fn a_refused_fifo_is_never_opened() {
-        let (root, fd) = root();
-        let fifo = root.path().canonicalize().unwrap().join("p");
-        let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: a valid NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let (tx, rx) = mpsc::channel();
-        let path = fifo.clone();
-        let writer = saman::spawn_thread("fifo-writer", move || {
-            let f = fs::OpenOptions::new().write(true).open(&path); // blocks until a reader opens
-            tx.send(f.is_ok()).unwrap();
+        saman::entry(|b2| {
+            let (root, fd) = root();
+            let fifo = root.path().canonicalize().unwrap().join("p");
+            let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let (tx, rx) = mpsc::channel();
+            let path = fifo.clone();
+            let writer = saman::spawn_thread("fifo-writer", move |_b| {
+                let f = fs::OpenOptions::new().write(true).open(&path); // blocks until a reader opens
+                tx.send(f.is_ok()).unwrap();
+            })
+            .unwrap();
+            stund::real::sleep_blocking(Duration::from_millis(200)); // the writer is inside open(2)
+            let r = read_regular(fd.as_fd(), Path::new("p"), 16);
+            assert!(matches!(r, Err(FsError::NotRegular)), "{r:?}");
+            // a look after a pause, not a wait whose end decides: nothing came from the writer
+            stund::real::sleep_blocking(Duration::from_millis(500));
+            assert!(
+                rx.try_recv().is_err(),
+                "the refusal opened the FIFO and released its writer"
+            );
+            // let the writer go
+            drop(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo),
+            );
+            saman::join(b2, writer).unwrap();
         })
         .unwrap();
-        stund::real::sleep_blocking(Duration::from_millis(200)); // the writer is inside open(2)
-        let r = read_regular(fd.as_fd(), Path::new("p"), 16);
-        assert!(matches!(r, Err(FsError::NotRegular)), "{r:?}");
-        assert!(
-            rx.recv_timeout(Duration::from_millis(500)).is_err(),
-            "the refusal opened the FIFO and released its writer"
-        );
-        // let the writer go
-        drop(
-            fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&fifo),
-        );
-        writer.join().unwrap();
     }
 
     #[test]
@@ -312,8 +320,8 @@ mod under_tests {
         let (root, out) = (d.path().join("sys"), d.path().join("out"));
         std::fs::create_dir_all(root.join("devices")).unwrap();
         std::fs::create_dir_all(&out).unwrap();
-        crate::replace_file(&root.join("devices/vendor"), b"0x10de\n").unwrap();
-        crate::replace_file(&out.join("secret"), b"no\n").unwrap();
+        crate::write::replace_file(&root.join("devices/vendor"), b"0x10de\n").unwrap();
+        crate::write::replace_file(&out.join("secret"), b"no\n").unwrap();
         symlink(root.join("devices"), root.join("class")).unwrap();
         symlink(out.join("secret"), root.join("devices/leak")).unwrap();
         assert_eq!(

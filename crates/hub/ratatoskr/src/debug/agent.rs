@@ -168,17 +168,34 @@ fn arg<'a>(args: &'a Value, k: &str) -> villa::Result<&'a str> {
 
 /// The hub's side of session SID's debugger tool OP with ARGS.
 pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
-    let me = f
-        .core
-        .agents
-        .find_process(sid)
-        .map_err(|e| e.message)
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    // a session the hub runs, or a bound outside agent (`ext:…`: its binding is read now, the caps apply)
+    let (who, base) = if crate::outside::is_ext(sid) {
+        let caller = crate::dispatch::Caller {
+            class: runstav::registry::Class::Agent,
+            sid: Some(sid.to_owned()),
+            job: None,
+            conn_id: 0,
+        };
+        crate::outside::who_for(f, &caller)
+            .await
+            .map_err(|e| villa::Error::invalid(e.message))?
+    } else {
+        let me = f
+            .core
+            .agents
+            .find_process(sid)
+            .map_err(|e| e.message)
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+        (
+            me.who(),
+            crate::matrix_gate::ActionCtx::of_session(&stjorn::host::Host::runs(f).scopes(), sid),
+        )
+    };
     let a = action_of(op, &args)
         .ok_or_else(|| villa::Error::invalid(format!("no debugger tool {op}")))?;
     let stages = crate::stages::Stages::new(op, sid);
     let facts = crate::manager::call_facts(op, &args);
-    crate::manager::gate(f, sid, &me.who(), a, None, &facts).await?;
+    crate::manager::gate_in(f, sid, &who, base, a, None, &facts).await?;
     stages.at("the matrix gate");
     let v = match op {
         "debug_read" => read(f, &args).await?,
@@ -208,7 +225,7 @@ async fn runs(f: &Front, p: Params) -> villa::Result<Value> {
 }
 
 async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f);
+    let d = f.debug.debug(f)?;
     match arg(args, "what")? {
         "sessions" => Ok(json!({"sessions": d.list().into_iter().map(|(id, parent)| {
             let stop = d.stop_of(&id).map(|s| json!({
@@ -253,7 +270,7 @@ async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
             )
             .await
         }
-        "fork" => forks(f).view(arg(args, "fork")?),
+        "fork" => forks(f)?.view(arg(args, "fork")?),
         "heap" => {
             let session = arg(args, "debug_session")?;
             let epoch = d.stop_of(session).map(|s| s.epoch);
@@ -275,7 +292,7 @@ async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
 }
 
 async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f);
+    let d = f.debug.debug(f)?;
     let root = arg(args, "root")?;
     let line = || {
         args.get("line")
@@ -288,19 +305,21 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
             let rec = d
                 .records()
                 .ok_or_else(|| villa::Error::invalid("runs are not recorded"))?;
-            let (path, line, expr) = (arg(args, "path")?.to_owned(), line()?, arg(args, "expr")?);
-            let (path, id) = rec.probes(root, |s| {
-                let (path, id) = s.apply(super::probes::Op::Add {
-                    path,
-                    line,
-                    expr: expr.to_owned(),
-                })?;
+            let (path, line, expr) = (
+                arg(args, "path")?.to_owned(),
+                line()?,
+                arg(args, "expr")?.to_owned(),
+            );
+            let who = sid.to_owned();
+            let (path, id) = on_probes(rec, root, move |s| {
+                let (path, id) = s.apply(super::probes::Op::Add { path, line, expr })?;
                 let id = id.ok_or_else(|| villa::Error::invalid("no probe was added"))?;
-                s.mark(&id, sid)?;
+                s.mark(&id, &who)?;
                 Ok::<_, villa::Error>((path, id))
-            })?;
+            })
+            .await??;
             d.probes_changed(root, &path).await;
-            probes_event(f, root);
+            probes_event(f, root).await;
             Ok(json!({"probe": id}))
         }
         "breakpoint" => {
@@ -323,7 +342,7 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
                 .get("added")
                 .and_then(Value::as_u64)
                 .ok_or_else(|| villa::Error::invalid("that line has a breakpoint already"))?;
-            d.mark_breakpoint(root, id, sid);
+            d.mark_breakpoint(root, id, sid).await;
             Ok(json!({"breakpoint": format!("b{id}")}))
         }
         "remove" => {
@@ -331,7 +350,7 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
             if let Some(n) = id.strip_prefix('b').and_then(|n| n.parse::<u64>().ok()) {
                 may_remove(
                     &format!("breakpoint {id}"),
-                    d.breakpoint_owner(root, n).as_deref(),
+                    d.breakpoint_owner(root, n).await.as_deref(),
                     sid,
                 )?;
                 d.breakpoints(root, Some(super::breakpoints::Op::Remove { id: n }), None)
@@ -341,20 +360,22 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
             let rec = d
                 .records()
                 .ok_or_else(|| villa::Error::invalid("runs are not recorded"))?;
-            let path = rec.probes(root, |s| {
+            let (pid, who) = (id.to_owned(), sid.to_owned());
+            let path = on_probes(rec, root, move |s| {
                 may_remove(
-                    &format!("probe {id}"),
+                    &format!("probe {pid}"),
                     s.list()
                         .iter()
-                        .find(|p| p.id == id)
+                        .find(|p| p.id == pid)
                         .and_then(|p| p.agent.as_deref()),
-                    sid,
+                    &who,
                 )?;
-                s.apply(super::probes::Op::Remove { id: id.to_owned() })
+                s.apply(super::probes::Op::Remove { id: pid })
                     .map(|(p, _)| p)
-            })?;
+            })
+            .await??;
             d.probes_changed(root, &path).await;
-            probes_event(f, root);
+            probes_event(f, root).await;
             Ok(json!({"removed": id}))
         }
         o => Err(villa::Error::invalid(format!(
@@ -363,17 +384,31 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
     }
 }
 
+/// F on ROOT's probes in REC, on a blocking thread (the probes' file is read there on first use).
+async fn on_probes<R: Send + 'static>(
+    rec: std::sync::Arc<super::record::Records>,
+    root: &str,
+    f: impl FnOnce(&mut super::probes::Probes) -> R + Send + 'static,
+) -> villa::Result<R> {
+    let root = root.to_owned();
+    crate::clock::blocking(move |b| rec.probes(b, &root, f)).await
+}
+
 /// ROOT's probes changed by an agent: the editors draw them again (`debug-probes`, `debug/probe/op`'s answer).
-fn probes_event(f: &Front, root: &str) {
-    let Some(rec) = f.debug.debug(f).records() else {
+async fn probes_event(f: &Front, root: &str) {
+    let Some(rec) = f.debug.debug(f).ok().and_then(|d| d.records()) else {
         return;
     };
-    let probes: Vec<Value> = rec.probes(root, |s| {
+    let Ok(probes) = on_probes(rec, root, |s| {
         s.list()
             .iter()
             .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
-            .collect()
-    });
+            .collect::<Vec<Value>>()
+    })
+    .await
+    else {
+        return;
+    };
     f.editors
         .broadcast("debug-probes", json!({"root": root, "probes": probes}));
 }
@@ -414,7 +449,7 @@ async fn fork(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
         .map_err(|e| e.message)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     if let Some(id) = v.get("fork").and_then(Value::as_str) {
-        forks(f).mark(id, sid);
+        forks(f)?.mark(id, sid);
         return Ok(
             json!({"fork": id, "then": "debug_read what=fork for its view once it is done"}),
         );
@@ -430,7 +465,7 @@ async fn fork(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
 }
 
 async fn live(f: &Front, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f);
+    let d = f.debug.debug(f)?;
     let session = arg(args, "debug_session")?;
     let read = args
         .get("epoch")
@@ -487,13 +522,15 @@ async fn hypothesis(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> 
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
         ),
     };
+    // an outside agent writes as its own id, class `ext`; a session as `agent:SID`
+    let (actor, class) = if crate::outside::is_ext(sid) {
+        (sid.to_owned(), urdr::graph::Class::Ext)
+    } else {
+        (format!("agent:{sid}"), urdr::graph::Class::Agent)
+    };
     let tm = urdr::graph::TxMeta {
         session: Some(sid.to_owned()),
-        ..urdr::graph::TxMeta::new(
-            format!("agent:{sid}"),
-            urdr::graph::Class::Agent,
-            "mcp:debug_hypothesis",
-        )
+        ..urdr::graph::TxMeta::new(actor, class, "mcp:debug_hypothesis")
     };
     let (i, s, r, t, st, ev) = (
         id.clone(),
@@ -538,11 +575,12 @@ async fn fix(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
     if files.is_empty() {
         return Err(villa::Error::invalid("a fix changes at least one file"));
     }
-    let info = forks(f)
-        .recorded(&run)
-        .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = super::fork_wire::resolved_for(f, &info)?;
-    let end = forks(f)
+    let info = forks(f)?
+        .recorded_on(&run)
+        .await
+        .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
+    let resolved = super::fork_wire::resolved_for(f, &info).await?;
+    let end = forks(f)?
         .check_fix(&run, resolved, &files, p.watch.clone(), FIX_LIMIT)
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;

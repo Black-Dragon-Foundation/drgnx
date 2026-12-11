@@ -1,0 +1,14 @@
+# .NET: the NuGet packages of every project, offline (`deps = true`): `dotnet restore --locked-mode` fills a packages
+# folder from the lock files; the stage mounts it `cow` and restores again from it.
+tools = ["dotnet"]
+
+[fetch]
+shape = "cache"
+pins = ["**/*.csproj", "**/packages.lock.json", "Directory.Packages.props"]
+config = ["nuget.config", "NuGet.Config", "global.json"]
+hosts = ["api.nuget.org:443"]
+steps = [["sh", "-c", 'for p in $(find . -name "*.csproj"); do dotnet restore --locked-mode --packages "$0" "$p" || exit 1; done', "{out}"]]
+use = { mode = "cow" }
+use-env = { NUGET_PACKAGES = "{art}", DOTNET_CLI_TELEMETRY_OPTOUT = "1" }
+prepare = [["sh", "-c", 'for p in $(find . -name "*.csproj"); do dotnet restore --locked-mode --source "$0" "$p" || exit 1; done', "{art}"]]
+pinned = "nuget"

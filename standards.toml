@@ -21,7 +21,8 @@
 [crates]
 villa = { clean = true, state = true }
 annall = { clean = true, state = true }
-stig = { clean = true, state = true }
+stig = { clean = true, state = true, places = true }
+heiti = { clean = true, state = true, places = true }
 raun = { clean = true, state = true }
 saman = { clean = true, state = true }
 hulda = { clean = true, state = true }
@@ -60,6 +61,7 @@ eitri = { clean = true, state = true }
 draugr = { clean = true, state = true }
 ratatoskr = { clean = true, state = true }
 stofn = { clean = true, state = true }
+kvedja = { clean = true, state = true }
 eykt = { clean = true, state = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
@@ -82,16 +84,26 @@ hrafn-embed = { clean = true, state = true }
 hermod = { clean = true, state = true }
 huginn = { clean = true, state = true }
 hlidskjalf = { clean = true, state = true }
+vefr = { clean = true, state = true }
+skra = { clean = true, state = true }
+skjal = { clean = true, ui = true, state = true }
+spor = { clean = true, state = true }
+bru = { clean = true, state = true }
 ritari = { clean = true, state = true }
 skel = { clean = true, state = true }
 glitnir = { clean = true, state = true }
+logi = { clean = true, state = true }
 sja = { clean = true, state = true }
 smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
-drgnx = { clean = true, state = true }
+mynd = { clean = true, ui = true, state = true }
+greidi = { clean = true, ui = true }
+stafr = { clean = true, ui = true, state = true }
+skuggsja = { clean = true, ui = true, state = true }
+erindi = { clean = true, ui = true, state = true }
+drgnx ={ clean = true, ui = true, state = true }
 skald = { clean = true, state = true }
-verdandi = { clean = true, state = true }
 vag = { clean = true, state = true }
 rodd = { clean = true, state = true }
 xtask = { clean = true, state = true }
@@ -101,7 +113,6 @@ hrista = { clean = true, state = true }
 plugin-fixtures = { clean = true, state = true }
 my-plugin = { clean = true, state = true }
 glitnir-fuzz = { clean = true, state = true }
-sja-fuzz = { clean = true, state = true }
 smidja-fuzz = { clean = true, state = true }
 
 [[standard]]
@@ -125,6 +136,23 @@ owner = "stig"
 clippy = ["std::env::home_dir"]
 scan = ["no-env-home"]
 conformance = "crates/std/stig/tests/conformance.rs"
+
+# Places: where the system expects a file (a man folder, a shell's rc file, a desktop-file folder, a system bin folder).
+# One owner asks the system (probes, run by draugr) and holds the per-system fallback table. The rule is enforced on a
+# crate marked `places` in [crates]; the others list their sites with a count until the audit's task (docs/plans) moves
+# each one.
+[[standard]]
+id = "places"
+owner = "stig"
+scan = ["no-system-place"]
+conformance = "crates/std/stig/tests/places.rs"
+
+# The command line: one table per program drives the parser, the help, the man pages and the shell completion. The scanner
+# rule that refuses argv walking outside heiti comes with the migration of the programs (no program has moved yet).
+[[standard]]
+id = "cli"
+owner = "heiti"
+conformance = "crates/std/heiti/tests/parse.rs"
 
 [[standard]]
 id = "test-harness"
@@ -154,20 +182,53 @@ clippy_types = [
     "tokio::time::Interval",
     "tokio::time::Sleep",
 ]
-scan = ["no-calendar-math"]
+scan = ["no-calendar-math", "no-timeout-verdict"]
 conformance = "crates/hub/stund/tests/conformance.rs"
 
 [[standard]]
 id = "files"
 owner = "eitri"
-co_owners = ["hlaup"]
+# `saman` sits under eitri (eitri takes its token), so its own reads of procfs cannot go through eitri
+co_owners = ["hlaup", "saman"]
 clippy = [
     "std::fs::write",
     "std::fs::read_to_string",
     "std::fs::File::create",
     "std::fs::rename",
     "std::fs::OpenOptions::open",
+    # the blocking calls of `std::fs` (lint E, docs/develop/standards/files.md): each has a token form in `eitri::fs`
+    "std::fs::read",
+    "std::fs::read_dir",
+    "std::fs::read_link",
+    "std::fs::metadata",
+    "std::fs::symlink_metadata",
+    "std::fs::exists",
+    "std::fs::canonicalize",
+    "std::fs::copy",
+    "std::fs::hard_link",
+    "std::os::unix::fs::symlink",
+    "std::fs::set_permissions",
+    "std::fs::create_dir",
+    "std::fs::create_dir_all",
+    "std::fs::remove_file",
+    "std::fs::remove_dir",
+    "std::fs::remove_dir_all",
+    "std::fs::File::open",
+    # the same questions asked of a path (`Path` and, by deref, `PathBuf`): each stats or reads the disk. `ReadDir::next` needs
+# no entry (only a banned call makes a `ReadDir`). The wasm plugin guests (crates/hub/plugins/fixtures, a separate target,
+# not a workspace crate) are outside this row: they run in a sandbox with no host disk and eitri cannot build for them.
+    "std::path::Path::exists",
+    "std::path::Path::try_exists",
+    "std::path::Path::is_dir",
+    "std::path::Path::is_file",
+    "std::path::Path::is_symlink",
+    "std::path::Path::metadata",
+    "std::path::Path::symlink_metadata",
+    "std::path::Path::canonicalize",
+    "std::path::Path::read_dir",
+    "std::path::Path::read_link",
 ]
+scan = ["no-tree-walk"]
 conformance = "crates/hub/eitri/tests/conformance.rs"
 
 [[standard]]
@@ -176,6 +237,19 @@ owner = "draugr"
 co_owners = ["hlaup"]
 clippy = ["std::process::Command::new", "tokio::process::Command::new"]
 conformance = "crates/hub/draugr/tests/conformance.rs"
+
+# Sockets: a connect or a bind that blocks its thread takes the token (`eitri::socket`); the session socket (remove, bind,
+# chmod) is `stofn::socket::bind_socket`, built on it. eitri sits under every crate that binds or connects, so it owns the row.
+[[standard]]
+id = "sockets"
+owner = "eitri"
+clippy = [
+    "std::os::unix::net::UnixListener::bind",
+    "std::os::unix::net::UnixStream::connect",
+    "std::net::TcpStream::connect",
+    "std::net::TcpStream::connect_timeout",
+]
+conformance = "crates/hub/eitri/tests/sockets.rs"
 
 [[standard]]
 id = "concurrency"
@@ -190,9 +264,47 @@ clippy = [
     "tokio::runtime::Builder::new_multi_thread",
     "tokio::runtime::Builder::new_current_thread",
     "std::sync::Mutex::lock",
+    # the waits of `std` that block (lint E): `saman::join`, `saman::recv` and `saman::recv_timeout` take the token
+    "std::thread::JoinHandle::join",
+    "std::sync::mpsc::Receiver::recv",
+    "std::sync::mpsc::Receiver::recv_timeout",
 ]
-scan = ["no-blocking-recv-on-ui"]
+# `no-runtime-under-token`: a function that takes `&saman::Blocking` starts no runtime on its caller's thread (a
+# `block_on` there panics when the caller is under one); its async work goes through `saman::apart`, the only form
+# `join-in-drop`: an `impl Drop` never joins a thread or waits on a `blocking_send`; a thread's owner ends through
+# `saman::owner::ThreadEnd`, ended by its holder, and its drop only reports
+# `no-token-in-drop`: an `impl Drop` makes no token (`saman::entry`, `Blocking::new`, a `block_on`); `saman::unwinding`
+# is its one form, a token only while the thread unwinds from a panic
+# `no-lazy-open`: the closure of a `get_or_init` or `LazyLock::new` opens nothing named in `[concurrency.opens]`; the
+# owner opens at its start, before it serves
+# `no-guard-across-token`: a `saman::lock` guard that is alive while a call takes the token (a wait, a file read, a
+# process) holds every other taker of the lock behind that step; the guard ends first, the step runs, the lock is taken
+# again, or the owner of the state does the step
+scan = [
+    "no-blocking-recv-on-ui",
+    "no-runtime-under-token",
+    "join-in-drop",
+    "no-token-in-drop",
+    "no-lazy-open",
+    "no-guard-across-token",
+]
 conformance = "crates/std/saman/tests/conformance.rs"
+
+# The APIs that open a store, a file, a socket or a child (`no-lazy-open`). The table names APIs, never call sites; the
+# last segment may end in `*`.
+[concurrency.opens]
+apis = [
+    "urdr::open_store",
+    "urdr::open_readonly",
+    "urdr::Store::spawn",
+    "rusqlite::Connection::open*",
+    "eitri::open_*",
+    "eitri::create_*",
+    "eitri::fs::open*",
+    "eitri::fs::create*",
+    "stofn::bind_socket*",
+    "draugr::spawn*",
+]
 
 [[standard]]
 id = "data-hygiene"
@@ -251,18 +363,38 @@ owner = "tafl"
 scan = ["no-ui-observer", "no-dependency-list-api"]
 conformance = "crates/ui/tafl/tests/conformance.rs"
 
+# Lists and views: a drawing primitive is built only by the list and view layer (mynd's display items) and the
+# compositor's own frames (glitnir).
+[[standard]]
+id = "lists-views"
+owner = "mynd"
+co_owners = ["glitnir"]
+scan = ["prim-outside-owner"]
+conformance = "crates/ui/mynd/tests/lists_conformance.rs"
+
+# Accessibility: every interactive block has a name; one AccessKit tree per window (greidi), built from mynd's blocks.
+[[standard]]
+id = "accessibility"
+owner = "greidi"
+conformance = "crates/ui/mynd/tests/a11y_conformance.rs"
+
 # The state rules (data-flow design §5): one owner, one writer. Their findings are enforced on a crate marked `state` in
 # [crates]; the others list them with a count until their plan's batch fixes them. The store map is [[store]] below.
 [[standard]]
 id = "state"
 owner = "saman"
 co_owners = ["stund"]
-lints = ["await_holding_lock", "await_holding_refcell_ref"]
+lints = [
+    "await_holding_lock",
+    "await_holding_refcell_ref",
+    "await_holding_invalid_type",
+]
 scan = [
     "no-global-state",
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
     "one-writer",
@@ -273,13 +405,29 @@ scan = [
 ]
 conformance = "crates/std/saman/tests/conformance.rs"
 
+# Guards that no `.await` may sit under (docs/develop/standards/concurrency.md, "A lock across an await"). Clippy's
+# `await_holding_invalid_type` reads these types from the generated clippy.toml of every crate and of the root, with no
+# crate excepted: a guard across an await has one owner instead (an actor or an ordered writer), or the lock is taken
+# after the await with no await inside. `std::sync` guards and `RefCell` borrows have their own lints (`lints` above).
+[concurrency.await_holding]
+types = [
+    "tokio::sync::MutexGuard",
+    "tokio::sync::OwnedMutexGuard",
+    "tokio::sync::RwLockReadGuard",
+    "tokio::sync::RwLockWriteGuard",
+    "tokio::sync::OwnedRwLockReadGuard",
+    "tokio::sync::OwnedRwLockWriteGuard",
+    "saman::stall::OwnWork",
+]
+
 # The store map (docs/develop/standards/state.md; docs/develop/store-map.md is generated from it). One row per store:
 #
 #   name        the store
 #   owner       the crate that owns it
 #   class       source (the truth), derived (rebuilt from a source), live (state of a running thing, persisted)
 #   db          the database file or folder pattern, named on every store whose table names another store also uses
-#   schema      the schema version the binary writes
+#               (the schema number of a database is read from the dumps `<crate>/schema/<file>/<N>.sql`: the store map's
+#               Schema column is generated, never written here)
 #   tables      the tables it owns; `kinds` the graph kinds with a lifecycle (their raw writes sit in the writers)
 #   writers     the modules (a file, a folder, or `prefix*`) that write it: no other file writes these tables
 #   migrations  the modules that create its schema
@@ -296,9 +444,8 @@ name = "graph"
 owner = "urdr"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["entity", "entity_hist", "entity_fts", "entity_vec", "entity_vec_skip", "link", "link_stat", "tx", "excise_log", "project_alias", "meta"]
-writers = ["crates/hub/urdr/src/graph/", "crates/hub/urdr/src/open.rs", "crates/hub/urdr/src/migrate.rs"]
+writers = ["crates/hub/urdr/src/graph/", "crates/hub/urdr/src/open.rs", "crates/hub/urdr/src/migrate.rs", "crates/hub/urdr/src/schema.rs", "crates/hub/urdr/src/schema/"]
 migrations = ["crates/hub/urdr/src/graph/schema.rs", "crates/hub/norn/src/schema.rs"]
 version = "tx.id, one per committed write transaction"
 restart = "read from the file; the writer thread starts empty"
@@ -307,7 +454,7 @@ restart = "read from the file; the writer thread starts empty"
 name = "outbox"
 owner = "urdr"
 class = "live"
-db = "runtime.db and history.db"
+db = "runtime.db, jobs.db and history.db"
 tables = ["outbox"]
 writers = ["crates/hub/urdr/src/outbox.rs"]
 migrations = ["crates/hub/urdr/src/outbox.rs"]
@@ -318,7 +465,7 @@ restart = "unsent rows are sent again, in order"
 name = "versions"
 owner = "urdr"
 class = "source"
-db = "runtime.db and history.db"
+db = "runtime.db, jobs.db and history.db"
 tables = ["version"]
 writers = ["crates/hub/urdr/src/version.rs"]
 migrations = ["crates/hub/urdr/src/version.rs"]
@@ -329,7 +476,7 @@ restart = "read from the file"
 name = "commands"
 owner = "urdr"
 class = "source"
-db = "runtime.db and history.db"
+db = "runtime.db, jobs.db and history.db"
 tables = ["req"]
 writers = ["crates/hub/urdr/src/req.rs"]
 migrations = ["crates/hub/urdr/src/req.rs"]
@@ -341,7 +488,6 @@ name = "cards"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["card"]
 writers = ["crates/hub/norn/src/lifecycle/card.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -353,7 +499,6 @@ name = "messages"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["message"]
 writers = ["crates/hub/norn/src/write/messages.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -365,7 +510,6 @@ name = "events"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["event"]
 writers = ["crates/hub/norn/src/write/event.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -377,7 +521,6 @@ name = "parsed-files"
 owner = "norn"
 class = "derived"
 db = "work.db"
-schema = 20
 tables = ["parsed_file"]
 writers = ["crates/hub/norn/src/parsed.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -389,7 +532,6 @@ name = "held-copies"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["held_copy"]
 writers = ["crates/hub/norn/src/privacy.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -401,7 +543,6 @@ name = "steps"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["step", "step_detail", "worktree_base"]
 writers = ["crates/hub/norn/src/write/steps.rs", "crates/hub/norn/src/write/work.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -413,7 +554,6 @@ name = "work-jobs"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["job"]
 writers = ["crates/hub/norn/src/write/jobs.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -425,7 +565,6 @@ name = "agents"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["agent"]
 writers = ["crates/hub/norn/src/write/agents.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -437,8 +576,7 @@ name = "spend"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
-tables = ["spend"]
+tables = ["spend", "spend_day"]
 writers = ["crates/hub/norn/src/write/spend.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
 version = "the row id"
@@ -449,7 +587,6 @@ name = "review-marks"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["review_mark"]
 writers = ["crates/hub/norn/src/write/review.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -461,7 +598,6 @@ name = "forecast-samples"
 owner = "norn"
 class = "derived"
 db = "work.db"
-schema = 20
 tables = ["forecast_made", "forecast_sample"]
 writers = ["crates/hub/norn/src/forecast/sample.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -473,7 +609,6 @@ name = "work-kv"
 owner = "norn"
 class = "source"
 db = "work.db"
-schema = 20
 tables = ["kv"]
 writers = ["crates/hub/norn/src/write/meta.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -485,7 +620,6 @@ name = "mirror"
 owner = "stjorn"
 class = "derived"
 db = "work.db"
-schema = 20
 tables = ["mirror", "mirror_claim", "mirror_edit"]
 writers = ["crates/hub/stjorn/src/records/mirror.rs"]
 migrations = ["crates/hub/norn/src/schema.rs"]
@@ -549,30 +683,42 @@ writers = ["crates/hub/norn/src/lifecycle/merge.rs"]
 version = "the graph's tx.id"
 restart = "read from the graph"
 
-# runtime.db: vitni creates the schema, each store's owner writes its tables
+# jobs.db (since runtime.db's step 12): vitni creates the schema, the runners' owner writes its tables
 [[store]]
 name = "runners"
 owner = "leidangr"
 class = "source"
-db = "runtime.db"
-schema = 5
+db = "jobs.db"
 tables = [
     "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing",
-    "job_unit_pass", "job_artifact", "job_presence", "attempt", "runner_health", "runner_allow",
+    "job_unit_pass", "attempt", "runner_health", "runner_allow",
     "local_feature", "disk_fs", "disk_items", "disk_evictions", "graph_event",
     "rq_rows", "rq_history",
 ]
 writers = ["crates/hub/leidangr/src/runners/"]
-migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+migrations = ["crates/hub/vitni/src/jobs_db.rs", "crates/hub/vitni/src/runtime_db.rs"]
 version = "the job row's own version, bumped by transition()"
 restart = "queued jobs are kept; running attempts end as lost and are requeued by their rule"
+
+# artifacts across machines (placement spec §5.2): one row per artifact, one per copy; the copy's state changes only by
+# its transition, in the artifact store's apply
+[[store]]
+name = "runner-artifacts"
+owner = "leidangr"
+class = "source"
+db = "jobs.db"
+tables = ["artifact", "artifact_copy"]
+writers = ["crates/hub/leidangr/src/runners/artifact/store.rs"]
+migrations = ["crates/hub/vitni/src/jobs_db.rs", "crates/hub/vitni/src/runtime_db.rs"]
+retired = ["job_artifact", "job_presence"]
+version = "the copy row's state, changed by transition() in one transaction"
+restart = "rows are kept; a copy that waits on a job follows that job's restart story; the next hello lists the rest"
 
 [[store]]
 name = "sessions"
 owner = "einherjar"
 class = "live"
 db = "runtime.db"
-schema = 5
 tables = ["asession", "delegation", "wake"]
 writers = ["crates/hub/einherjar/src/session/store.rs", "crates/hub/einherjar/src/wake.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -584,7 +730,6 @@ name = "hub-sessions"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 5
 tables = ["msession"]
 writers = ["crates/hub/ratatoskr/src/sessions.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -596,7 +741,6 @@ name = "registrations"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 5
 tables = ["registration"]
 writers = ["crates/hub/ratatoskr/src/gateway.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -608,9 +752,8 @@ name = "hub-procs"
 owner = "ratatoskr"
 class = "live"
 db = "runtime.db"
-schema = 5
 tables = ["proc"]
-writers = ["crates/hub/ratatoskr/src/server.rs"]
+writers = ["crates/hub/ratatoskr/src/proc_record.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the row id"
 restart = "rows of processes that are gone are deleted at start"
@@ -620,7 +763,6 @@ name = "runtime-meta"
 owner = "vitni"
 class = "source"
 db = "runtime.db"
-schema = 5
 tables = ["meta"]
 writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/ratatoskr/src/server.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -632,7 +774,6 @@ name = "runtime-kv"
 owner = "vitni"
 class = "source"
 db = "runtime.db"
-schema = 5
 tables = ["kv"]
 writers = ["crates/hub/vitni/src/kv.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -644,7 +785,6 @@ name = "plugins"
 owner = "stjorn"
 class = "source"
 db = "runtime.db"
-schema = 5
 tables = ["plugin", "plugin_kv"]
 writers = ["crates/hub/stjorn/src/plugins.rs", "crates/hub/stjorn/src/plugins/io.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
@@ -656,25 +796,23 @@ name = "git-ops"
 owner = "stjorn"
 class = "live"
 db = "runtime.db"
-schema = 5
 tables = ["op"]
 writers = ["crates/hub/stjorn/src/runner/git.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the op's id"
 restart = "ops not done end as failed"
 
-# history.db (one per project): the edit history, one writer thread
+# streams.db: the event streams' index, seals, causes and the writers' registry; the events themselves are in the segments
 [[store]]
-name = "edit-history"
-owner = "verdandi"
+name = "streams"
+owner = "spor"
 class = "source"
-db = "history/<project>/history.db"
-schema = 10
-tables = ["anchor", "branch", "doc", "doc_cut", "doc_snapshot", "doc_update", "op", "op_parent", "peer", "pending", "preview", "provenance"]
-writers = ["crates/hub/verdandi/src/"]
-migrations = ["crates/hub/verdandi/src/schema.rs"]
-version = "the op's id"
-restart = "read from the file; previews are dropped"
+db = "streams/streams.db"
+tables = ["streams", "writers", "doc_index", "seals", "causes", "journal_pos", "stream_setting", "stream_worktree", "seq_floor", "reverts", "quarantine"]
+writers = ["crates/hub/spor/src/stream_state.rs", "crates/hub/spor/src/writers.rs"]
+migrations = ["crates/hub/spor/src/schema.rs"]
+version = "urdr::version counter `streams`"
+restart = "read from the file; segment bytes past the last committed offset are cut; an unacknowledged push ends lost"
 
 # hub history (past sessions): fylgja
 [[store]]
@@ -682,7 +820,6 @@ name = "past"
 owner = "fylgja"
 class = "derived"
 db = "hub/history.db"
-schema = 1
 tables = ["session", "turn"]
 writers = ["crates/hub/fylgja/src/past.rs"]
 migrations = ["crates/hub/fylgja/src/past.rs"]
@@ -695,7 +832,6 @@ name = "code-index"
 owner = "hrafn"
 class = "derived"
 db = "code.db"
-schema = 14
 tables = ["file", "tree", "chunk", "chunk_fts", "symbol", "symbol_fts", "ref", "path_key", "key_state", "dirty", "gone", "ngram_seg", "ngram_blob", "ngram_post", "meta"]
 writers = ["crates/hub/hrafn/src/snapshot.rs", "crates/hub/hrafn/src/snapshot/ngram.rs", "crates/hub/hrafn/src/snapshot/tier1.rs"]
 migrations = ["crates/hub/hrafn/src/schema.rs"]
@@ -707,7 +843,6 @@ name = "vector-cache"
 owner = "hrafn"
 class = "derived"
 db = "vectors/<fingerprint>.db"
-schema = 1
 tables = ["chunk_vec", "path_vec", "held", "holder", "meta"]
 writers = ["crates/hub/hrafn/src/cache.rs"]
 migrations = ["crates/hub/hrafn/src/cache.rs"]
@@ -730,22 +865,43 @@ name = "commit-history"
 owner = "muninn"
 class = "derived"
 db = "history/<id>.db"
-schema = 3
 tables = ["commits", "files", "fts", "hunks", "syms", "tip"]
 writers = ["crates/hub/muninn/src/search/history/store.rs"]
 migrations = ["crates/hub/muninn/src/search/history/store.rs"]
 version = "the branch tip's commit"
 restart = "rebuilt from git when the tip moved"
 
+# search.db: what the user decided about Hrafn (consents, install rows, server pins), kept across an update that makes
+# runtime.db again
+[[store]]
+name = "search-kept"
+owner = "muninn"
+class = "source"
+db = "search.db"
+tables = ["kept"]
+writers = ["crates/hub/muninn/src/search/kept.rs"]
+migrations = ["crates/hub/muninn/src/search/kept.rs"]
+version = "the row's own body"
+restart = "read from the file; an install row of an earlier run that was cut off ends as failed at start"
+
+# decisions.db: what the user decided in the hub (the editor's settings sets, the budgets, the plugin approvals), kept across an
+# update that makes runtime.db again; each owner carries over once what runtime.db held
+[[store]]
+name = "decisions"
+owner = "vitni"
+class = "source"
+db = "decisions.db"
+tables = ["decision"]
+writers = ["crates/hub/vitni/src/decisions_db.rs"]
+migrations = ["crates/hub/vitni/src/decisions_db.rs"]
+version = "the row's own body"
+restart = "read from the file"
+
 # Raw graph writes (`entity::create`, `link::add`, `EntityNew`): only the graph and norn's typed writers make them
 [raw_graph]
 writers = ["crates/hub/urdr/", "crates/hub/norn/"]
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
-[[layer]]
-crate = "drgnx"
-may_not_depend = ["glitnir"]
-
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not read huginn themselves.
 # The token table has no settings: it sits under glitnir, skel, sja and smidja, which may use it (the switch is skipan's).
 [[layer]]
@@ -769,6 +925,12 @@ may_not_depend = ["huginn", "glitnir"]
 crate = "skel"
 may_not_depend = ["huginn"]
 
+# The text stack takes its fonts as a plain value (`FontSettings`); the editor maps its settings in (`app/src/fonts.rs`).
+# It knows no settings store, no hub wire and no view crate.
+[[layer]]
+crate = "stafr"
+may_not_depend = ["skipan", "runstav", "smidja", "huginn"]
+
 [[layer]]
 crate = "ritari"
 may_not_depend = ["huginn"]
@@ -777,39 +939,58 @@ may_not_depend = ["huginn"]
 # comes back through saman's UiQueue.
 [[layer]]
 crate = "mot"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "glitnir"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "sja"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "smidja"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "skel"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "ritari"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "tafl"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "stafr"
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "skuggsja"
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "erindi"
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
+
+# The editor's hub client is async and its own (docs/develop/hub-client.md): it never takes the hub's blocking client,
+# which is the CLI's.
+[[layer]]
+crate = "erindi"
+may_not_depend = ["ratatoskr"]
+dev = true
 
 [[layer]]
 crate = "hlidskjalf"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "rodd"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 # The ratatoskr split (docs/plans/drgnx/2026-11-24-ratatoskr-split.md, section 3): the base crates depend on nothing above
 # them in the table, so a crate that is cut out never calls back into ratatoskr or a later crate. `dev = true`: a
@@ -912,4 +1093,11 @@ dev = true
 [[layer]]
 crate = "einherjar"
 may_not_depend = ["ratatoskr"]
+dev = true
+
+# kvedja (the command-line client, docs/plans/drgnx/2026-12-08-cli-registry.md Task 6) sits under ratatoskr and beside
+# the hub's own layers: it reaches the clock, the foundation and (later) the crates the commands read, never the sessions.
+[[layer]]
+crate = "kvedja"
+may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar"]
 dev = true

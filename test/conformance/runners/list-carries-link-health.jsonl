@@ -1,0 +1,6 @@
+{"scenario": "runners/list-carries-link-health", "requires": ["v1", "test-hooks"], "doc": "[B] runners/list answers the place of the `runners` store on the change bus (`at`), read before the rows, so a client that follows the store from there misses no change; each runner row has the key `link` (null until the hub heard the runner and read its clock). With no runner yet the rows are empty."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"runners": [], "at": {"store": "runners", "instance_id": "$string"}}}, "within_ms": 10000}

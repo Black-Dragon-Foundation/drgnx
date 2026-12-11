@@ -49,8 +49,23 @@
     "agents.trace-opens",
     "ai.providers",
     "ai.roles",
+    "jobs.checks-shown",
+    "jobs.ended-days",
+    "jobs.quiet-minutes",
     "jobs.wait-limit",
     "recordings.root",
+    "retention.disk-evictions-days",
+    "retention.disk-evictions-rows",
+    "retention.event-days",
+    "retention.event-rows",
+    "retention.graph-event-days",
+    "retention.job-check-days",
+    "retention.message-days",
+    "retention.outbox-days",
+    "retention.req-days",
+    "retention.spend-days",
+    "retention.step-days",
+    "retention.step-detail-days",
     "runners.heavy",
     "runners.image",
     "runners.job-keys",
@@ -78,10 +93,13 @@
     "search.no-gpu",
     "search.rerank",
     "search.vram-limit",
+    "streams.mirror-remote",
+    "streams.retention-days",
     "work.only-user-closes"
   ],
   "prefixes": [
-    ":"
+    ":",
+    "disk."
   ],
   "suffixes": [
     "-args",

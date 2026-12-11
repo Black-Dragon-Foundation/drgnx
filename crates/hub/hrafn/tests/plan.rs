@@ -4,11 +4,11 @@
 //! test-pattern: pure (D) for the plan and the sets; a real repository in a temp dir for the store's counts and reads.
 
 use crate::exact::Repo;
-use hrafn::exact::{ExactQuery, need, scan_with};
+use hrafn::View;
+use hrafn::exact::{ExactQuery, need};
 use hrafn::ngram::plan::{DROP_SHARE, GALLOP, STOP_AT, keep_reading, order};
 use hrafn::ngram::sets::{intersect, union};
 use hrafn::snapshot::PlanRead;
-use hrafn::{GitCli, View};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
@@ -20,7 +20,7 @@ fn q(pattern: &str) -> ExactQuery {
 }
 
 /// A repository of 40 files: one of them holds the rare word, thirty hold the common words, ten hold neither.
-async fn corpus() -> Repo {
+async fn corpus(b2: &saman::Blocking) -> Repo {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for i in 0..30 {
         files.push((
@@ -42,7 +42,7 @@ async fn corpus() -> Repo {
         .iter()
         .map(|(p, b)| (p.as_str(), b.as_slice()))
         .collect();
-    Repo::new(&refs).await
+    Repo::new(b2, &refs).await
 }
 
 /// Each gram a plan read: the blobs holding it, and the blobs there are.
@@ -125,147 +125,156 @@ proptest! {
 /// indexed blobs as a meta row, and `wild` is a gram, not a column.
 #[test]
 fn a_posting_row_carries_its_count_and_the_store_its_total() {
-    saman::block_on_current(async {
-        let r = corpus().await;
-        let (columns, total, rows, blobs) = r
-            .store
-            .handle()
-            .read(|c| {
-                let columns: Vec<String> = c
-                    .prepare("select name from pragma_table_info('ngram_post')")?
-                    .query_map([], |r| r.get(0))?
-                    .collect::<Result<_, _>>()?;
-                let blob_columns: Vec<String> = c
-                    .prepare("select name from pragma_table_info('ngram_blob')")?
-                    .query_map([], |r| r.get(0))?
-                    .collect::<Result<_, _>>()?;
-                let total: Option<String> = urdr::meta(c, "ngram_total")?;
-                let rows: Vec<(Vec<u8>, i64)> = c
-                    .prepare("select ids, n from ngram_post")?
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<_, _>>()?;
-                let blobs: i64 =
-                    c.query_row("select count(*) from ngram_blob", [], |r| r.get(0))?;
-                Ok(((columns, blob_columns), total, rows, blobs))
-            })
-            .await
-            .unwrap();
-        assert!(columns.0.iter().any(|c| c == "n"), "{:?}", columns.0);
-        assert!(
-            !columns.1.iter().any(|c| c == "wild"),
-            "wild is a posting list: {:?}",
-            columns.1
-        );
-        assert_eq!(total, Some(blobs.to_string()), "the writer keeps the total");
-        assert!(!rows.is_empty());
-        for (ids, n) in rows {
-            // a varint ends at the byte whose high bit is clear: one per id
-            let ids_in = ids.iter().filter(|b| **b < 0x80).count() as i64;
-            assert_eq!(n, ids_in, "a row's `n` is the ids it holds");
-        }
-    });
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let r = corpus(b2).await;
+            let (columns, total, rows, blobs) = r
+                .store
+                .handle()
+                .read(|c| {
+                    let columns: Vec<String> = c
+                        .prepare("select name from pragma_table_info('ngram_post')")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    let blob_columns: Vec<String> = c
+                        .prepare("select name from pragma_table_info('ngram_blob')")?
+                        .query_map([], |r| r.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    let total: Option<String> = urdr::meta(c, "ngram_total")?;
+                    let rows: Vec<(Vec<u8>, i64)> = c
+                        .prepare("select ids, n from ngram_post")?
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<Result<_, _>>()?;
+                    let blobs: i64 =
+                        c.query_row("select count(*) from ngram_blob", [], |r| r.get(0))?;
+                    Ok(((columns, blob_columns), total, rows, blobs))
+                })
+                .await
+                .unwrap();
+            assert!(columns.0.iter().any(|c| c == "n"), "{:?}", columns.0);
+            assert!(
+                !columns.1.iter().any(|c| c == "wild"),
+                "wild is a posting list: {:?}",
+                columns.1
+            );
+            assert_eq!(total, Some(blobs.to_string()), "the writer keeps the total");
+            assert!(!rows.is_empty());
+            for (ids, n) in rows {
+                // a varint ends at the byte whose high bit is clear: one per id
+                let ids_in = ids.iter().filter(|b| **b < 0x80).count() as i64;
+                assert_eq!(n, ids_in, "a row's `n` is the ids it holds");
+            }
+        });
+    })
+    .unwrap();
 }
 
 /// A folded need reads the `wild` posting list (not a table), and the blob that holds the Kelvin sign is a candidate.
 #[test]
 fn a_folded_need_reads_the_wild_list() {
-    saman::block_on_current(async {
-        let r = Repo::new(&[
-            ("w/kelvin.txt", "the \u{212A}elvin sign\n".as_bytes()),
-            ("a/one.txt", b"nothing special here\n"),
-            ("a/two.txt", b"nothing else either\n"),
-            ("a/three.txt", b"a third plain file\n"),
-            ("a/four.txt", b"a fourth plain file\n"),
-            ("a/five.txt", b"a fifth plain file\n"),
-            ("a/six.txt", b"a sixth plain file\n"),
-            ("a/seven.txt", b"a seventh plain file\n"),
-            ("a/eight.txt", b"an eighth plain file\n"),
-            ("a/nine.txt", b"a ninth plain file\n"),
-            ("a/ten.txt", b"a tenth plain file\n"),
-        ])
-        .await;
-        let n = r
-            .store
-            .snapshot_planned(View::Base, need(&q("kelvin")))
-            .await
-            .unwrap();
-        assert!(n.reads.contains(&PlanRead::Wild), "{:?}", n.reads);
-        let narrow = n.narrow.expect("a rare folded literal narrows");
-        let kelvin = n.snap.get("w/kelvin.txt").unwrap();
-        assert!(narrow.admits(kelvin), "the wild blob is a candidate");
-        let one = n.snap.get("a/one.txt").unwrap();
-        assert!(
-            !narrow.admits(one),
-            "a plain blob that lacks the grams is not"
-        );
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(
+                b,
+                &[
+                    ("w/kelvin.txt", "the \u{212A}elvin sign\n".as_bytes()),
+                    ("a/one.txt", b"nothing special here\n"),
+                    ("a/two.txt", b"nothing else either\n"),
+                    ("a/three.txt", b"a third plain file\n"),
+                    ("a/four.txt", b"a fourth plain file\n"),
+                    ("a/five.txt", b"a fifth plain file\n"),
+                    ("a/six.txt", b"a sixth plain file\n"),
+                    ("a/seven.txt", b"a seventh plain file\n"),
+                    ("a/eight.txt", b"an eighth plain file\n"),
+                    ("a/nine.txt", b"a ninth plain file\n"),
+                    ("a/ten.txt", b"a tenth plain file\n"),
+                ],
+            )
+            .await;
+            let n = r
+                .store
+                .snapshot_planned(View::Base, need(&q("kelvin")))
+                .await
+                .unwrap();
+            assert!(n.reads.contains(&PlanRead::Wild), "{:?}", n.reads);
+            let narrow = n.narrow.expect("a rare folded literal narrows");
+            let kelvin = n.snap.get("w/kelvin.txt").unwrap();
+            assert!(narrow.admits(kelvin), "the wild blob is a candidate");
+            let one = n.snap.get("a/one.txt").unwrap();
+            assert!(
+                !narrow.admits(one),
+                "a plain blob that lacks the grams is not"
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// The plan names its reads: the grams in ascending count, none held by more than half of the blobs; a common gram is
 /// never read, and a need of only common grams is a scan.
 #[test]
 fn the_plan_reads_the_rare_grams_first_and_never_a_common_one() {
-    saman::block_on_current(async {
-        let r = corpus().await;
-        let counts = |reads: Vec<PlanRead>| counts_of(&r.store, reads);
-        let rare = r
-            .store
-            .snapshot_planned(View::Base, need(&q("zanzibar tapestry")))
-            .await
-            .unwrap();
-        assert!(rare.narrow.is_some(), "a literal one file holds narrows");
-        let read = counts(rare.reads).await;
-        assert!(!read.is_empty(), "the plan read lists");
-        assert!(
-            read.windows(2).all(|w| w[0].0 <= w[1].0),
-            "ascending by count: {read:?}"
-        );
-        assert!(
-            read.iter().all(|(n, total)| n * 100 <= total * 50),
-            "none over half of the blobs: {read:?}"
-        );
-        // thirty of forty files hold these words: every gram of the literal is common
-        let common = r
-            .store
-            .snapshot_planned(View::Base, need(&q("shared everyday words")))
-            .await
-            .unwrap();
-        assert!(common.narrow.is_none(), "a common literal is a scan");
-        assert!(
-            common.reads.is_empty(),
-            "no common gram is read: {:?}",
-            common.reads
-        );
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = corpus(b).await;
+            let counts = |reads: Vec<PlanRead>| counts_of(&r.store, reads);
+            let rare = r
+                .store
+                .snapshot_planned(View::Base, need(&q("zanzibar tapestry")))
+                .await
+                .unwrap();
+            assert!(rare.narrow.is_some(), "a literal one file holds narrows");
+            let read = counts(rare.reads).await;
+            assert!(!read.is_empty(), "the plan read lists");
+            assert!(
+                read.windows(2).all(|w| w[0].0 <= w[1].0),
+                "ascending by count: {read:?}"
+            );
+            assert!(
+                read.iter().all(|(n, total)| n * 100 <= total * 50),
+                "none over half of the blobs: {read:?}"
+            );
+            // thirty of forty files hold these words: every gram of the literal is common
+            let common = r
+                .store
+                .snapshot_planned(View::Base, need(&q("shared everyday words")))
+                .await
+                .unwrap();
+            assert!(common.narrow.is_none(), "a common literal is a scan");
+            assert!(
+                common.reads.is_empty(),
+                "no common gram is read: {:?}",
+                common.reads
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// Candidates are ids the snapshot maps, not names: every indexed file's entry carries the id of its blob, and the
 /// scan with them answers what the scan without them answers.
 #[test]
 fn candidates_are_ids_and_the_answer_is_the_same() {
-    saman::block_on_current(async {
-        let r = corpus().await;
-        let n = r
-            .store
-            .snapshot_planned(View::Base, need(&q("zanzibar")))
-            .await
-            .unwrap();
-        assert!(
-            n.snap.files().all(|(_, e)| e.nid.is_some()),
-            "every blob is indexed"
-        );
-        let narrow = n.narrow.as_ref().expect("narrows");
-        assert_eq!(narrow.len(), 1);
-        let with = scan_with(
-            &n.snap,
-            &r.root,
-            &GitCli,
-            &|_| true,
-            &q("zanzibar"),
-            Some(narrow),
-        )
-        .unwrap();
-        assert_eq!(with.hits.len(), 1);
-        assert_eq!(with, r.scan(&q("zanzibar")).await);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = corpus(b).await;
+            let n = r
+                .store
+                .snapshot_planned(View::Base, need(&q("zanzibar")))
+                .await
+                .unwrap();
+            assert!(
+                n.snap.files().all(|(_, e)| e.nid.is_some()),
+                "every blob is indexed"
+            );
+            let narrow = n.narrow.as_ref().expect("narrows");
+            assert_eq!(narrow.len(), 1);
+            let with = crate::scan_on(&n.snap, &r.root, |_, _| true, &q("zanzibar"), Some(narrow))
+                .await
+                .unwrap();
+            assert_eq!(with.hits.len(), 1);
+            assert_eq!(with, r.scan(&q("zanzibar")).await);
+        });
+    })
+    .unwrap();
 }

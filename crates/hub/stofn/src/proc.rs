@@ -58,6 +58,7 @@ pub struct Command {
     cwd: Option<PathBuf>,
     deadline: Duration,
     new_session: bool,
+    pass_fds: Vec<draugr::PassFd>,
 }
 
 impl Command {
@@ -70,7 +71,20 @@ impl Command {
             cwd: None,
             deadline: DEADLINE,
             new_session: false,
+            pass_fds: Vec::new(),
         }
+    }
+
+    /// The child gets the open file behind FD as its descriptor TARGET (3 or more; each target once), and nothing else
+    /// above 2 ([`Command::output`] and [`Command::status`]). The file stays open in this process: a `flock` on it is
+    /// the same lock in the child.
+    pub fn pass_fd(
+        &mut self,
+        fd: std::sync::Arc<std::os::fd::OwnedFd>,
+        target: i32,
+    ) -> &mut Command {
+        self.pass_fds.push(draugr::PassFd { fd, target });
+        self
     }
 
     /// The program this command starts.
@@ -176,46 +190,48 @@ impl Command {
         vars.into_iter().collect()
     }
 
-    /// Run to the end, its stdout and the tail of its stderr kept; its stdin is closed.
-    pub fn output(&mut self) -> io::Result<Output> {
-        let spec = draugr::Spec {
+    /// What draugr starts: this command with its stdin closed.
+    fn spec(&self) -> draugr::Spec {
+        draugr::Spec {
             program: self.program.clone().into(),
             args: self.args.clone(),
             env: self.environment(),
             cwd: self.cwd.clone(),
             stdin_null: true,
-            pass_fds: Vec::new(),
+            pass_fds: self.pass_fds.clone(),
             new_session: self.new_session,
-        };
-        // on a thread of its own: `draugr::run` starts a runtime, which a caller already inside one cannot
-        let deadline = self.deadline;
-        saman::spawn_thread("proc-run", move || draugr::run(spec, deadline))
-            .map_err(io::Error::other)?
-            .join()
-            .map_err(|_| io::Error::other("the thread running the child panicked"))?
+        }
     }
 
-    /// Run to the end and give its status (its output is kept and dropped).
-    pub fn status(&mut self) -> io::Result<ExitStatus> {
-        self.output().map(|o| o.status)
+    /// Run to the end, its stdout and the tail of its stderr kept; its stdin is closed. The thread waits, so the caller
+    /// shows the [`saman::Blocking`] token; an async caller awaits [`Command::output_async`].
+    pub fn output(&mut self, b: &saman::Blocking) -> io::Result<Output> {
+        draugr::run(b, self.spec(), self.deadline)
     }
 
-    /// [`Command::output`] for an async caller: the child runs on a thread of its own, and the caller awaits it.
+    /// Run to the end and give its status, as `std`'s `status` does: the child's stdout and stderr are this process's own
+    /// streams (a job's log keeps them), its stdin is closed, and its group is ended when the deadline passes. The thread
+    /// waits, so the caller shows the [`saman::Blocking`] token; an async caller awaits [`Command::status_async`]. The
+    /// wait is on a thread and a runtime of its own (`saman::apart`), so under any caller.
+    pub fn status(&mut self, b: &saman::Blocking) -> io::Result<ExitStatus> {
+        saman::apart(b, "stofn-status", self.status_async()).map_err(io::Error::other)?
+    }
+
+    /// [`Command::output`] for an async caller: the child is awaited on the caller's runtime, and no thread waits.
     pub async fn output_async(&mut self) -> io::Result<Output> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut me = self.clone();
-        saman::spawn_thread("proc-run", move || {
-            saman::delivered(tx.send(me.output()), "a child's output");
-        })
-        .map_err(io::Error::other)?;
-        rx.await
-            .map_err(|_| io::Error::other("the thread running the child ended without an answer"))?
+        draugr::run_async(self.spec(), self.deadline).await
     }
 
     /// Start the child and give it back (a `std` child: its pipes are the std ones), in a process group of its own, for
     /// a child the caller waits on, feeds or ends itself (`draugr::spawn_std`). STDIN, STDOUT and STDERR say where its
     /// streams go. Nothing ends the child but the caller.
-    pub fn spawn(&mut self, stdin: Io, stdout: Io, stderr: Io) -> io::Result<std::process::Child> {
+    pub fn spawn(
+        &mut self,
+        b: &saman::Blocking,
+        stdin: Io,
+        stdout: Io,
+        stderr: Io,
+    ) -> io::Result<std::process::Child> {
         let mut spec = draugr::Spec {
             program: self.program.clone().into(),
             args: self.args.clone(),
@@ -234,13 +250,13 @@ impl Command {
             spec.stdin_null = false;
             opts.stdin = Some(fd);
         }
-        draugr::spawn_std(&spec, &opts)
+        draugr::spawn_std(b, &spec, &opts)
     }
 
     /// Start the child with its stdin and stdout as async pipes (its stderr is ours): for a child that is a control
     /// channel (an `ssh`), inside a runtime. It is killed when the [`Piped`] is dropped.
-    pub fn spawn_piped(&mut self) -> io::Result<Piped> {
-        let mut child = self.spawn(Io::Pipe, Io::Pipe, Io::Inherit)?;
+    pub fn spawn_piped(&mut self, b: &saman::Blocking) -> io::Result<Piped> {
+        let mut child = self.spawn(b, Io::Pipe, Io::Pipe, Io::Inherit)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(io::Error::other("the child has no pipes"));
         };
@@ -251,9 +267,18 @@ impl Command {
         })
     }
 
-    /// [`Command::status`] for an async caller.
+    /// [`Command::status`] for an async caller: the child is awaited on the caller's runtime, and no thread waits.
     pub async fn status_async(&mut self) -> io::Result<ExitStatus> {
-        self.output_async().await.map(|o| o.status)
+        let opts = draugr::Opts {
+            stdout: draugr::Redirect::Inherit,
+            stderr: draugr::Redirect::Inherit,
+            ..draugr::Opts::default()
+        };
+        let mut child = draugr::spawn_with(self.spec(), &opts).await?;
+        child
+            .wait_deadline(self.deadline)
+            .await?
+            .ok_or_else(|| io::Error::other("the child was already waited for"))
     }
 }
 
@@ -274,7 +299,7 @@ impl Piped {
         // SAFETY: the child leads a group of its own (draugr), so its pid names only it and what it started.
         unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
         // the group is killed: the reap is immediate, on the blocking pool; the child is the pool's from here on
-        saman::spawn_blocking("piped-reap", move || child.wait().map(|_| ()))
+        saman::spawn_blocking("piped-reap", move |_| child.wait().map(|_| ()))
             .await
             .map_err(io::Error::other)?
     }
@@ -296,91 +321,211 @@ mod tests {
 
     #[test]
     fn a_piped_child_answers_over_its_pipes_and_dies_with_its_handle() {
-        saman::block_on_current(async {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut c = Command::new("cat").spawn_piped().unwrap();
-            let (mut w, mut r) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
-            w.write_all(b"ping").await.unwrap();
-            let mut got = [0u8; 4];
-            r.read_exact(&mut got).await.unwrap();
-            assert_eq!(&got, b"ping");
-            c.kill().await.unwrap();
-            // killed: its output ends
-            let mut rest = Vec::new();
-            r.read_to_end(&mut rest).await.unwrap();
-            assert!(rest.is_empty());
-        });
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut c = Command::new("cat").spawn_piped(b).unwrap();
+                let (mut w, mut r) = (c.stdin.take().unwrap(), c.stdout.take().unwrap());
+                w.write_all(b"ping").await.unwrap();
+                let mut got = [0u8; 4];
+                r.read_exact(&mut got).await.unwrap();
+                assert_eq!(&got, b"ping");
+                c.kill().await.unwrap();
+                // killed: its output ends
+                let mut rest = Vec::new();
+                r.read_to_end(&mut rest).await.unwrap();
+                assert!(rest.is_empty());
+            });
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_child_gives_its_output_and_status() {
-        let out = Command::new("sh")
-            .args(["-c", "printf out; printf err >&2; exit 3"])
-            .output()
-            .unwrap();
-        assert_eq!(out.stdout, b"out");
-        assert_eq!(out.stderr, b"err");
-        assert_eq!(out.status.code(), Some(3));
-        assert!(Command::new("true").status().unwrap().success());
+        saman::entry(|b| {
+            let out = Command::new("sh")
+                .args(["-c", "printf out; printf err >&2; exit 3"])
+                .output(b)
+                .unwrap();
+            assert_eq!(out.stdout, b"out");
+            assert_eq!(out.stderr, b"err");
+            assert_eq!(out.status.code(), Some(3));
+            assert!(Command::new("true").status(b).unwrap().success());
+        })
+        .unwrap();
+    }
+
+    const STATUS_HELPER: &str = "STOFN_STATUS_HELPER";
+
+    /// [D] the child of this test: it runs only when the next test starts it, and `status()` is all it calls.
+    #[test]
+    fn status_helper_runs_a_child_with_status() {
+        saman::entry(|b| {
+            if std::env::var_os(STATUS_HELPER).is_none() {
+                return;
+            }
+            let st = Command::new("sh")
+                .args(["-c", "echo to-out; echo to-err >&2; exit 3"])
+                .status(b)
+                .unwrap();
+            assert_eq!(st.code(), Some(3));
+        })
+        .unwrap();
+    }
+
+    /// [D] `status()` lets the child's stdout and stderr go to this process's own streams, as `std`'s does: a job's log is
+    /// those streams, and the switch proof of 2026-12-07 lost every line domr's re-run wrote because `status()` dropped them.
+    #[test]
+    fn status_lets_the_childs_output_reach_our_streams() {
+        saman::entry(|b| {
+            let me = std::env::current_exe().unwrap();
+            let out = Command::new(me)
+                .args([
+                    "--exact",
+                    "proc::tests::status_helper_runs_a_child_with_status",
+                    "--nocapture",
+                ])
+                .env(STATUS_HELPER, "1")
+                .output(b)
+                .unwrap();
+            assert!(out.status.success(), "{}", out.stderr_text());
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("to-out"),
+                "stdout: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            assert!(
+                out.stderr_text().contains("to-err"),
+                "{}",
+                out.stderr_text()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_environment_is_ours_less_what_is_removed_and_plus_what_is_added() {
-        let sh = |c: &mut Command| {
-            let out = c
-                .args(["-c", "printf '%s|%s' \"$PATH\" \"$PROC_TEST\""])
-                .output()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap()
-        };
-        let ours = std::env::var("PATH").unwrap();
-        assert_eq!(
-            sh(Command::new("sh").env("PROC_TEST", "yes")),
-            format!("{ours}|yes")
-        );
-        assert_eq!(
-            sh(Command::new("sh")
-                .env("PROC_TEST", "gone")
-                .env_remove("PROC_TEST")),
-            format!("{ours}|")
-        );
-        // with the environment cleared the child has none of ours (a shell makes its own PATH, so look at HOME)
-        let home = |c: &mut Command| {
-            let out = c
-                .args(["-c", "printf '%s' \"${HOME-unset}\""])
-                .output()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap()
-        };
-        if let Ok(ours) = std::env::var(stig::HOME_VAR) {
-            assert_eq!(home(&mut Command::new("/bin/sh")), ours);
-        }
-        assert_eq!(home(Command::new("/bin/sh").env_clear()), "unset");
+        saman::entry(|b| {
+            let sh = |c: &mut Command| {
+                let out = c
+                    .args(["-c", "printf '%s|%s' \"$PATH\" \"$PROC_TEST\""])
+                    .output(b)
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap()
+            };
+            let ours = std::env::var("PATH").unwrap();
+            assert_eq!(
+                sh(Command::new("sh").env("PROC_TEST", "yes")),
+                format!("{ours}|yes")
+            );
+            assert_eq!(
+                sh(Command::new("sh")
+                    .env("PROC_TEST", "gone")
+                    .env_remove("PROC_TEST")),
+                format!("{ours}|")
+            );
+            // with the environment cleared the child has none of ours (a shell makes its own PATH, so look at HOME)
+            let home = |c: &mut Command| {
+                let out = c
+                    .args(["-c", "printf '%s' \"${HOME-unset}\""])
+                    .output(b)
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap()
+            };
+            if let Ok(ours) = std::env::var(stig::HOME_VAR) {
+                assert_eq!(home(&mut Command::new("/bin/sh")), ours);
+            }
+            assert_eq!(home(Command::new("/bin/sh").env_clear()), "unset");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_child_runs_in_the_directory_it_is_given() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = Command::new("pwd")
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        let got = String::from_utf8(out.stdout).unwrap();
-        assert_eq!(
-            std::fs::canonicalize(got.trim()).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap()
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let out = Command::new("pwd")
+                .current_dir(dir.path())
+                .output(b)
+                .unwrap();
+            let got = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(
+                eitri::fs::canonicalize(b, got.trim()).unwrap(),
+                eitri::fs::canonicalize(b, dir.path()).unwrap()
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_passed_descriptor_reaches_the_child_at_its_number_and_no_other_does() {
+        saman::entry(|b| {
+            use std::io::Read;
+            let (mut reader, writer) = std::io::pipe().unwrap();
+            let (_unpassed_reader, unpassed) = std::io::pipe().unwrap();
+            let mut cmd = Command::new("sh");
+            cmd.args([
+                "-c",
+                "echo given >&3; if [ -e /proc/self/fd/4 ]; then echo leaked; fi",
+            ])
+            .pass_fd(std::sync::Arc::new(writer.into()), 3);
+            let out = cmd.output(b).unwrap();
+            assert!(out.status.success(), "{:?}", out.status);
+            assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+            // the pipe's last writer is in the command: dropped, the read ends
+            drop(cmd);
+            let mut got = String::new();
+            reader.read_to_string(&mut got).unwrap();
+            assert_eq!(got, "given\n");
+            drop(unpassed);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_missing_program_is_an_error_not_a_status() {
-        assert!(Command::new("/nonexistent/program").output().is_err());
+        saman::entry(|b| {
+            assert!(Command::new("/nonexistent/program").output(b).is_err());
+        })
+        .unwrap();
+    }
+
+    /// The async forms never hold their worker: on a runtime of one thread, another task runs to its end while the
+    /// child still runs.
+    #[test]
+    fn the_async_forms_leave_the_worker_free_while_the_child_runs() {
+        let order = std::sync::Mutex::new(Vec::new());
+        saman::block_on_current(async {
+            let output = async {
+                let out = Command::new("sh")
+                    .args(["-c", "sleep 0.3; printf done"])
+                    .output_async()
+                    .await
+                    .unwrap();
+                assert_eq!(out.stdout, b"done");
+                saman::lock(&order).push("output");
+            };
+            let status = async {
+                let st = Command::new("sh")
+                    .args(["-c", "sleep 0.3"])
+                    .status_async()
+                    .await
+                    .unwrap();
+                assert!(st.success());
+                saman::lock(&order).push("status");
+            };
+            let other = async {
+                saman::lock(&order).push("other");
+            };
+            tokio::join!(output, status, other);
+        });
+        assert_eq!(saman::lock(&order).first(), Some(&"other"));
     }
 
     #[test]
     fn it_runs_from_inside_a_runtime_too() {
         saman::block_on_current(async {
-            assert!(Command::new("true").status().unwrap().success());
+            assert!(Command::new("true").status_async().await.unwrap().success());
         });
     }
 }

@@ -58,14 +58,14 @@ const FULL: Kind = Kind {
 };
 
 /// One browser at a time: both kinds use the one own dir.
-static SERIAL: Mutex<()> = Mutex::new(());
+static SERIAL: saman::Serial = saman::Serial::new();
 
 fn mock() -> PathBuf {
     Path::new(RATATOSKR).with_file_name("ratatoskr-mock")
 }
 
 /// Asked for (`DRGNX_TEST_REAL_BROWSER=1`), and everything it needs is here; asked for but missing is a failure.
-fn wanted(kind: &Kind) -> bool {
+fn wanted(b: &saman::Blocking, kind: &Kind) -> bool {
     if std::env::var("DRGNX_TEST_REAL_BROWSER").as_deref() != Ok("1") {
         annall::err_line(&format!(
             "browser_real {}: not run (DRGNX_TEST_REAL_BROWSER is not 1)",
@@ -82,7 +82,7 @@ fn wanted(kind: &Kind) -> bool {
         mock.as_path(),
     ] {
         assert!(
-            need.exists(),
+            eitri::fs::present(b, need),
             "DRGNX_TEST_REAL_BROWSER=1, but {} is missing: run this test in the browser image \
              (test/container/browser/Containerfile), with ratatoskr-mock built beside ratatoskr",
             need.display()
@@ -110,7 +110,7 @@ fn relay(
     dir: &'static str,
     rec: Recording,
 ) {
-    saman::spawn_thread("relay", move || {
+    saman::spawn_thread("relay", move |_b| {
         let mut dec = FrameDecoder::new(MAX_MESSAGE + 64);
         let mut buf = vec![0u8; 64 * 1024];
         while let Ok(n) = from.read(&mut buf) {
@@ -130,6 +130,7 @@ fn relay(
 
 /// The browser host for `kind`, through the recording relay: the host process, the broker's end of the stream.
 fn start_host(
+    b: &saman::Blocking,
     kind: &Kind,
     rec: &Recording,
 ) -> (std::process::Child, std::os::unix::net::UnixStream) {
@@ -184,7 +185,7 @@ fn start_host(
         stderr: draugr::Redirect::Inherit,
         ..draugr::Opts::default()
     };
-    let child = draugr::spawn_std(&spec, &opts).expect("ratatoskr browser-host");
+    let child = draugr::spawn_std(b, &spec, &opts).expect("ratatoskr browser-host");
     drop(spec);
     let mut line = String::new();
     ready_r.read_to_string(&mut line).unwrap();
@@ -215,10 +216,10 @@ async fn tcp_front(sock: PathBuf) -> u16 {
 }
 
 /// `ratatoskr-mock http-serve 0 TEXT`: the process and its port.
-fn http_serve(text: &str) -> (std::process::Child, u16) {
+fn http_serve(b: &saman::Blocking, text: &str) -> (std::process::Child, u16) {
     let mut c = Command::new(mock())
         .args(["http-serve", "0", text])
-        .spawn(Io::Null, Io::Pipe, Io::Inherit)
+        .spawn(b, Io::Null, Io::Pipe, Io::Inherit)
         .unwrap();
     let mut out = std::io::BufReader::new(c.stdout.take().unwrap());
     let mut line = String::new();
@@ -360,13 +361,14 @@ fn elide(v: &mut Value) {
     }
 }
 
-fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
+fn write_recording(b: &saman::Blocking, kind: &Kind, product: &str, rec: &Recording) {
     let Some(dir) = std::env::var_os("DRGNX_TEST_RECORD_DIR") else {
         return;
     };
-    let pw: Value =
-        serde_json::from_str(&eitri::fs::read_to_string(format!("{PW_MCP}/package.json")).unwrap())
-            .unwrap();
+    let pw: Value = serde_json::from_str(
+        &eitri::fs::read_to_string(b, format!("{PW_MCP}/package.json")).unwrap(),
+    )
+    .unwrap();
     let mut out = json!({"note": format!(
         "Recorded by ratatoskr's tests/browser_real.rs: {product} ({}) with Playwright MCP {} as the agent; \
          the browser side only (what the broker sent, what the browser answered), strings over 300 bytes elided",
@@ -382,7 +384,7 @@ fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
         out.push('\n');
     }
     let path = Path::new(&dir).join(format!("real-{}.jsonl", kind.name));
-    eitri::fs::write(&path, out).unwrap();
+    eitri::fs::write(b, &path, out).unwrap();
     annall::err_line(&format!(
         "browser_real {}: recorded {}",
         kind.name,
@@ -390,21 +392,24 @@ fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
     ));
 }
 
-fn run(kind: &Kind) {
-    if !wanted(kind) {
+fn run(b: &saman::Blocking, kind: &Kind) {
+    if !wanted(b, kind) {
         return;
     }
-    let _one = saman::lock(&SERIAL);
-    annall::done(std::fs::remove_dir_all(OWN_DIR), "std::fs::remove_dir_all");
+    let _turn = SERIAL.enter(b);
+    annall::done(
+        eitri::fs::remove_dir_all(b, OWN_DIR),
+        "std::fs::remove_dir_all",
+    );
     let tmp = tempfile::tempdir().unwrap();
     let sock = tmp.path().join("cdp.sock");
     let rec: Recording = Arc::default();
-    let (mut host, broker_end) = start_host(kind, &rec);
+    let (mut host, broker_end) = start_host(b, kind, &rec);
     let text = format!("{}-page", kind.name);
-    let (mut site, site_port) = http_serve(&text);
+    let (mut site, site_port) = http_serve(b, &text);
     let rt = saman::Executor::new(2).unwrap();
-    let product = rt.block_on(async {
-        let secret = Secret::new().unwrap();
+    let product = rt.drive(async {
+        let secret = Secret::new(b).unwrap();
         let path = format!("{}{}", broker::PATH_PREFIX, secret.hex());
         let secret = secret.0;
         let gate: GateFn = Arc::new(|| Box::pin(async { Gate::Allow }) as BoxFuture<'static, Gate>);
@@ -438,7 +443,7 @@ fn run(kind: &Kind) {
             .stdin(std::process::Stdio::null());
         let out = timeout(
             Duration::from_secs(240),
-            saman::spawn_blocking("cdp-drive", move || drive.output().unwrap()),
+            saman::spawn_blocking("cdp-drive", move |b| drive.output(b).unwrap()),
         )
         .await
         .expect("cdp-drive ends within 240 s")
@@ -508,7 +513,7 @@ fn run(kind: &Kind) {
         .expect("the download's broker event within 10 s");
         assert_eq!(event, format!("{}/{guid}", heimdall::DOWNLOAD_DIR));
         assert_eq!(
-            eitri::fs::read_to_string(format!("{OWN_DIR}/downloads/{guid}")).unwrap(),
+            eitri::fs::read_to_string_async(format!("{OWN_DIR}/downloads/{guid}")).await.unwrap(),
             text
         );
 
@@ -647,15 +652,14 @@ fn run(kind: &Kind) {
     });
     // the broker's end closed: the host stops Chromium and exits 0, and nothing of Chromium is left
     let (tx, rx) = std::sync::mpsc::channel();
-    saman::spawn_thread("host-wait", move || tx.send(host.wait().unwrap()))
+    saman::spawn_thread("host-wait", move |_b| tx.send(host.wait().unwrap()))
         .expect("the host-wait thread");
-    let status = rx
-        .recv_timeout(Duration::from_secs(20))
+    let status = saman::recv_timeout(b, &rx, Duration::from_secs(20))
         .expect("the browser host exits within 20 s of the broker's close");
     assert_eq!(status.code(), Some(0), "the browser host's exit");
     let left = ratatoskr::proc::Command::new("pgrep")
         .args(["-f", "--", &format!("--user-data-dir={OWN_DIR}/profile")])
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         !left.status.success(),
@@ -664,15 +668,21 @@ fn run(kind: &Kind) {
     );
     annall::done(site.kill(), "browser_real");
     annall::done(site.wait(), "browser_real");
-    write_recording(kind, &product, &rec);
+    write_recording(b, kind, &product, &rec);
 }
 
 #[test]
 fn the_headless_shell_is_driven_by_playwright_mcp() {
-    run(&HEADLESS_SHELL);
+    saman::entry(|b| {
+        run(b, &HEADLESS_SHELL);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_full_chromium_is_driven_by_playwright_mcp() {
-    run(&FULL);
+    saman::entry(|b| {
+        run(b, &FULL);
+    })
+    .unwrap();
 }

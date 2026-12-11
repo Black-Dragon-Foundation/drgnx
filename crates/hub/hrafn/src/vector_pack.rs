@@ -220,15 +220,17 @@ pub async fn export_keys(
 
 /// ROWS written to OUT as a pack with HEADER (an existing OUT is replaced), mode 0600. The sha256 of the file.
 pub fn write_pack(
+    b: &saman::Blocking,
     out: &Path,
     header: &PackHeader,
     rows: impl Iterator<Item = (KeyKind, QuantRow)>,
 ) -> Result<[u8; 32], StoreError> {
-    write_pack_with_history(out, header, rows, &[])
+    write_pack_with_history(b, out, header, rows, &[])
 }
 
 /// [`write_pack`] with HISTORY's rows too (a commit's sha, the kind and key of a vector it uses); no rows, no table.
 pub fn write_pack_with_history(
+    b2: &saman::Blocking,
     out: &Path,
     header: &PackHeader,
     rows: impl Iterator<Item = (KeyKind, QuantRow)>,
@@ -243,12 +245,12 @@ pub fn write_pack_with_history(
     let mut rows: Vec<(i64, QuantRow)> = rows.map(|(k, r)| (k.as_i64(), r)).collect();
     rows.sort_by_key(|a| (a.0, a.1.key));
     rows.dedup_by(|a, b| a.0 == b.0 && a.1.key == b.1.key);
-    match std::fs::remove_file(out) {
+    match eitri::fs::remove_file(b2, out) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    if !eitri::create_new(out, 0o600).map_err(|e| StoreError::Io(io::Error::other(e)))? {
+    if !eitri::create_new(b2, out, 0o600).map_err(|e| StoreError::Io(io::Error::other(e)))? {
         return Err(StoreError::Io(io::ErrorKind::AlreadyExists.into()));
     }
     {
@@ -291,7 +293,7 @@ pub fn write_pack_with_history(
         tx.commit()?;
         c.close().map_err(|(_, e)| e)?;
     }
-    Ok(Sha256::digest(std::fs::read(out)?).into())
+    Ok(Sha256::digest(eitri::fs::read(b2, out)?).into())
 }
 
 /// The table or column names `pragma`/`sqlite_master` give, sorted.
@@ -306,8 +308,8 @@ fn names(c: &Connection, sql: &str) -> Result<Vec<String>, StoreError> {
 
 /// PATH's header and rows. Refused: a file that is not a pack, a format other than [`PACK_FORMAT`], a table, a column
 /// or a header field the format does not define.
-pub fn read_pack(path: &Path) -> Result<(PackHeader, PackReader), StoreError> {
-    if !path.is_file() {
+pub fn read_pack(b: &saman::Blocking, path: &Path) -> Result<(PackHeader, PackReader), StoreError> {
+    if !eitri::fs::is_file(b, path) {
         return Err(refuse(format!("{}: no such file", path.display())));
     }
     let c = urdr::open_readonly(path)?;

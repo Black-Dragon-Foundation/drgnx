@@ -1,0 +1,20 @@
+# A test that hangs fails: nextest marks it slow each minute and ends it after 10 minutes, reported as a timeout. Without
+# this, a deadlocked test held a check run until the slot guard's 90-minute wall (its SLOW lines count as output). No
+# test may need this long; a test that waits must bound its own wait (docs/develop/testing.md).
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# nextest's profiles. `ci` writes the JUnit report the runners read: the cargo preset's `results.report`,
+# `target/nextest/ci/junit.xml` under the stage's `target` output (`.drgnx/jobs.toml`, the `nextest` stage).
+[profile.ci.junit]
+path = "junit.xml"
+
+# The tests that drive lavapipe (the check image's software Vulkan) run one at a time: each device starts a thread per
+# core, so several devices at once put many threads on every core, and a run waits for a core past logi's 10 s bound
+# on the device (`no answer in 10s`). One at a time, a run gets the cores it was made for.
+[test-groups]
+lavapipe = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "package(logi) & binary(gpu)"
+test-group = "lavapipe"

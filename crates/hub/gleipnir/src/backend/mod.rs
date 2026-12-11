@@ -148,19 +148,20 @@ impl Sandbox {
     ///
     /// `helper` is the inner helper (the `ratatoskr` binary) and how it is started.
     pub fn detect(
+        b: &saman::Blocking,
         tier: Tier,
         helper: InnerCommand,
         bwrap_override: Option<PathBuf>,
     ) -> Result<Sandbox, Refusal> {
         #[cfg(target_os = "linux")]
         {
-            linux::detect(tier, helper, bwrap_override)
+            linux::detect(b, tier, helper, bwrap_override)
         }
         // macOS: one backend. Android: not this branch (see below).
         #[cfg(target_os = "macos")]
         {
             drop(bwrap_override);
-            let program = macos::find()?;
+            let program = macos::find(b)?;
             Ok(Sandbox {
                 kind: BackendKind::Seatbelt,
                 tier,
@@ -204,6 +205,7 @@ impl Sandbox {
     /// [`crate::bwrap::BROWSER_FD`], and the inner helper hands it to the browser host alone.
     pub fn prepare(
         &self,
+        b: &saman::Blocking,
         spec: ValidSpec,
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
@@ -245,20 +247,23 @@ impl Sandbox {
                 message: "the command is empty".into(),
             });
         }
-        self.run_on(spec, command, browser_hub, hooks)
+        self.run_on(b, spec, command, browser_hub, hooks)
     }
 
     #[cfg(target_os = "linux")]
     fn run_on(
         &self,
+        b: &saman::Blocking,
         spec: ValidSpec,
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
         hooks: Hooks,
     ) -> Result<Prepared, Refusal> {
         match self.kind {
-            BackendKind::Bwrap => linux::prepare_full(self, spec, command, browser_hub, hooks),
-            BackendKind::Reduced => linux::prepare_reduced(self, spec, command, browser_hub, hooks),
+            BackendKind::Bwrap => linux::prepare_full(b, self, spec, command, browser_hub, hooks),
+            BackendKind::Reduced => {
+                linux::prepare_reduced(b, self, spec, command, browser_hub, hooks)
+            }
             BackendKind::Seatbelt | BackendKind::None => Err(none::refusal("not on this system")),
         }
     }
@@ -338,16 +343,27 @@ fn seatbelt_prepared(run: macos::Run) -> Prepared {
     }
 }
 
-/// The bwrap this host has and its version, for the check's facts: root-owned only, any version (Linux; else `None`).
+/// What the look for the host's bwrap found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Probed {
+    /// A root-owned bwrap, and the version it prints.
+    Found(PathBuf, (u32, u32, u32)),
+    /// None is root-owned, or its version cannot be read.
+    Absent,
+    /// Its `--version` did not finish in time: nothing is known of the bwrap (we stopped waiting).
+    Late,
+}
+
+/// The bwrap this host has and its version, for the check's facts: root-owned only, any version (Linux; else absent).
 #[cfg(target_os = "linux")]
-pub(crate) fn host_bwrap(only: Option<&std::path::Path>) -> Option<(PathBuf, (u32, u32, u32))> {
-    linux::bwrap::probe(only)
+pub(crate) fn host_bwrap(b: &saman::Blocking, only: Option<&std::path::Path>) -> Probed {
+    linux::bwrap::probe(b, only)
 }
 
 /// The bwrap this host has: none off Linux.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn host_bwrap(_only: Option<&std::path::Path>) -> Option<(PathBuf, (u32, u32, u32))> {
-    None
+pub(crate) fn host_bwrap(_only: Option<&std::path::Path>) -> Probed {
+    Probed::Absent
 }
 
 /// Whether this host is macOS, and then whether `/usr/bin/sandbox-exec` is there where only root can change it.

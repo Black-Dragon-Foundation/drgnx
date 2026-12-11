@@ -9,6 +9,7 @@ pub mod bisect_wire;
 pub mod fork_wire;
 pub mod heap_wire;
 pub mod origin_wire;
+pub mod runs_disk;
 pub mod runs_wire;
 pub mod wire;
 

@@ -25,8 +25,12 @@ ratatoskr outside unbind binding:claude-0123456789ab
 - `--root` is any folder of the project; drgnx binds the project's top-level (for a linked worktree, its main
   repository), so the binding covers every worktree of it. Your home folder, `/` and a folder outside any git
   repository cannot be bound.
-- `--role` is a column of the permissions matrix: `worker` (the usual choice), `manager` or `chat`. A chat never
-  changes anything.
+- `--role` is a column of the permissions matrix: `worker` (the usual choice), `manager` or `chat`. A chat changes no
+  record of the project: it reads, reports, asks and sends messages, and every tool that changes a record refuses it
+  with that reason.
+- `--kind any` binds every outside agent of the project, whatever kind its bridge says (`ratatoskr outside bind --kind
+  any --root DIR --role worker`; its id is `binding:any-…`). A binding for one kind wins over the `any` binding of the
+  same project for that kind. No bridge has the kind `any`.
 - A binding is yours alone: no agent can write one, and one an agent's change touched no longer counts.
 - An unbind applies at the agent's next call; it does not need to restart.
 - `--json` prints the answer as JSON.
@@ -41,8 +45,33 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   another change and asks again; so does the same call after the window or after it went through once. Your no
   refuses that call for the same window, so a no given by mistake is undone by waiting: after the window the
   agent's retry makes a new card you can answer again.
-- It never marks a task done (unless you gave it a `status.done` write grant, below), approves a record, pushes,
-  merges, starts or steers agents, or spends, whatever the matrix says for its role.
+- Marking a task done, approving a record, pushing, merging, starting or steering agents, spending, changing a setting
+  and the debugger's probes are an Ask for it at most (a card), whatever the matrix says for its role: an Allow in any
+  layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
+  It claims a task with `claim_task` (a card, like any change to a task it did not make) unless a task of the same
+  wave that is claimed or dispatched owns a path it owns.
+- Every tier also has two tools that the bridge answers itself, from the hub's control socket: `hub_status` (each
+  beat's age and state, the queue, the sessions, the open files) and `hub_stacks` (one dump of the hub's threads, with
+  its path). They answer when the hub is stalled or restarting. Both only read.
+- A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
+  the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
+  `full` adds the debugger's six tools (`debug_read`, `debug_probe`, `debug_fork`, `debug_live`, `debug_hypothesis`,
+  `debug_fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
+  read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). A debugger call
+changes no record of the project, so a chat may make one too (the partner agent of your own debug session); the
+matrix's `debug.*` cells decide. The debugger's
+  tools follow the same rule as a hub session's: a `full` bridge gets them only when its project has something to debug
+  (a `.vscode/launch.json` in its folder or a folder above, a live debug session or a recorded run). If the project
+  begins to debug while the bridge is connected, the hub adds them and tells the client (`tools/list_changed`). A client
+  that does not read that message gets them when its bridge connects again. The conflict tools need no condition.
+- Some tools of the agents drgnx runs stay theirs, each for a reason: the job tools (`job_start` and the other three: a
+  job ends the agent's turn and wakes the session with its result, and runs in the session's own worktree; an outside
+  agent has its shell and `ratatoskr jobs`), `report_submit` (it ends a job's task: report with `report_edit` and
+  `report_test`), `procedure_get` (the rule pack of a job), `extensions_suggest` (its card goes when the suggesting
+  session ends), `huddle_reply` and `comment_reply` (the hub can tell a huddle or a comment only to a session it
+  runs), the manager tools and the pair tools (they work through a hub session's children and its editor port).
+  The tool table below names them (tier `hub`), and a test keeps a hub session's list equal to an outside agent's
+  `full` list plus these.
 - It never changes a setting by itself. Its `settings_change` makes a card ("ext:claude:… asks to set fill-column to
   100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
   `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
@@ -87,6 +116,107 @@ Resource links to the entities are sent only when the agent asks for them with `
 When a bound tool is refused, the answer says why and what to do instead; an unbound agent is told the
 `ratatoskr outside bind` command to ask you for.
 
+### The tool table
+
+Each tool of the hub has one row: its tier (`core`, `process` and `full` each add to the one before; `hub` is a tool
+only drgnx's own sessions get) and who may call it for an effect. The role is read again at every call, before the
+tool runs, and the permissions matrix still decides after that: a role never lets through what the matrix refuses.
+The role changes what a call may do, never which tools the agent sees.
+
+- `-`: it only reads; every caller that has the tool may call it.
+- `any`: every caller, an unbound one too (a report, a question, a message).
+- `bound`: an agent you bound, in any role.
+- `bound, not chat`: an agent you bound as `worker` or `manager`.
+- `manager`: an agent you bound as `manager` only.
+
+<!-- tool table -->
+| Tool | Tier | Writes | Why |
+|---|---|---|---|
+| `hello` | core | - | registers the caller and reads its brief |
+| `list_agents` | core | - | every agent sees who works |
+| `read_inbox` | core | - | the caller's own messages |
+| `ack` | core | - | marks the caller's own inbox only |
+| `read_decisions` | core | - | the decisions that touch the work |
+| `task_status` | core | - | a task's state |
+| `work_status` | core | - | the plans and their progress |
+| `task_read` | core | - | the tracker's tasks |
+| `graph_read` | core | - | the work graph |
+| `my_grants` | core | - | the caller's own grants |
+| `settings_get` | core | - | the settings in force |
+| `report_edit` | core | any | a claim about the caller's own work; the rate guard limits it |
+| `report_test` | core | any | a claim about the caller's own run; the rate guard limits it |
+| `ask_user` | core | any | asking changes no record |
+| `send_message` | core | any | telling changes no record |
+| `escalate` | core | any | telling changes no record |
+| `note_add` | core | any | a note is the caller's own words |
+| `access_request` | core | any | asks the user for a grant: a card, never a change |
+| `settings_change` | core | bound | always a card; the deny-list is refused outright |
+| `task_write` | core | bound, not chat | a task change is graph.change |
+| `claim_task` | core | bound, not chat | graph.change, and the claim overlap check |
+| `update_task` | core | bound, not chat | graph.change |
+| `complete_task` | core | bound, not chat | task.done is an ask at most: a card |
+| `record_decision` | core | bound, not chat | a proposal; only a manager records the user's words |
+| `plan_read` | process | - | the plans of the caller's project |
+| `plan_write` | process | bound, not chat | graph.change; another's plan is an ask |
+| `records_read` | process | - | the records of the caller's project |
+| `records_write` | process | bound, not chat | graph.change; another's record is an ask |
+| `queue_read` | process | - | the merge queue is shared work state |
+| `queue_write` | process | manager | the queue's order is the manager's |
+| `lane_read` | process | - | resume briefs |
+| `lane_write` | process | bound, not chat | a lane is the caller's own branch state |
+| `flake_read` | process | - | the flake register |
+| `memory_write` | process | bound, not chat | a record of the project's memory |
+| `memory_forget` | process | bound, not chat | a record of the project's memory |
+| `memory_read` | process | - | recall |
+| `recap_write` | process | bound, not chat | a record of the project's memory |
+| `dead_end_add` | process | bound, not chat | a record of the project's memory |
+| `entity_write` | process | bound, not chat | a record of the project's memory |
+| `memory_recall` | process | - | recall in layers |
+| `research_recall` | process | - | recall in layers |
+| `why` | process | - | why a record is what it is |
+| `source_add` | process | bound, not chat | a record of the project's research |
+| `research_write` | process | bound, not chat | a record of the project's research |
+| `finding_add` | process | bound, not chat | a record of the project's research |
+| `work_next` | process | - | the next step of the loop |
+| `dispatch` | process | bound, not chat | the loop as records; a stage moves only through its owner |
+| `impl_report` | process | bound, not chat | the loop as records |
+| `review_finding_add` | process | bound, not chat | the loop as records |
+| `review_done` | process | bound, not chat | the loop as records |
+| `ruling_add` | process | bound, not chat | the loop as records |
+| `stream_read` | process | - | a file of the caller's stream |
+| `stream_edit` | process | bound, not chat | the caller's own writer on its task's paths |
+| `stream_write` | process | bound, not chat | the caller's own writer on its task's paths |
+| `debug_read` | full | - | listed only where there is something to debug |
+| `debug_probe` | full | bound | an ask at most: a card |
+| `debug_fork` | full | bound | an ask at most: a card |
+| `debug_live` | full | bound | an ask at most: a card |
+| `debug_hypothesis` | full | bound | an ask at most: a card |
+| `debug_fix` | full | bound | an ask at most: a card |
+| `record_conflict_read` | full | - | a conflicted record's two texts |
+| `record_conflict_resolve` | full | bound, not chat | graph.change on another's record is an ask |
+| `job_start` | hub | any | a job ends the session's turn and wakes it with the result |
+| `job_result` | hub | any | a job of a hub session |
+| `job_log` | hub | any | a job of a hub session |
+| `job_stop` | hub | any | a job of a hub session |
+| `report_submit` | hub | any | it ends a job's task |
+| `procedure_get` | hub | - | the rule pack frozen with a job |
+| `extensions_suggest` | hub | any | its card ends with the suggesting session |
+| `huddle_reply` | hub | any | the hub opens huddles between sessions it runs |
+| `comment_reply` | hub | any | the hub steers a comment to the session that wrote the record |
+| `agent_start` | hub | manager | the manager owns hub-run workers by its session |
+| `agent_message` | hub | manager | the manager owns hub-run workers by its session |
+| `agent_pause` | hub | manager | the manager owns hub-run workers by its session |
+| `agent_stop` | hub | manager | the manager owns hub-run workers by its session |
+| `agent_move` | hub | manager | the manager owns hub-run workers by its session |
+| `report_read` | hub | manager | the manager reads its workers' reports |
+| `transcript_slice` | hub | manager | the manager reads its workers' transcripts |
+| `trial_merge` | hub | manager | merges go to the manager session's branch |
+| `merge` | hub | manager | merges go to the manager session's branch |
+| `read_file` | hub | - | a pair chat reads through its session's editor port |
+| `edit_file` | hub | any | a pair chat writes through its session's editor port |
+| `write_file` | hub | any | a pair chat writes through its session's editor port |
+<!-- end tool table -->
+
 ## Answering and closing from a terminal
 
 What an agent asks, and the closing of work, is yours; these commands do it without the editor. Each one calls the
@@ -101,6 +231,7 @@ ratatoskr task list --status open --label docs   # tracker tasks by words (--que
 ratatoskr task ready --project aa          # the tasks nothing blocks and nobody holds, by priority then age
 ratatoskr task show task:aa-00001 [--history]   # one task: its fields, links and notes (and every version)
 ratatoskr task status task:aa-00001 done   # set a task's status (a status the tracker knows)
+ratatoskr task approve task:aa-00001 plan  # approve a task's spec or plan: only you can; the task moves on by itself
 ratatoskr plan status plan:aa-00002 3 done # set a task of a plan; done also ticks its steps in the file
 ratatoskr records status                   # the record files and their conflicts
 ratatoskr records conflict spec:aa-00004   # a conflicted record: the file's text and the graph's
@@ -131,6 +262,10 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
 - A task that comes from a plan file (imported or scanned) changes only through `plan status`, which writes the file's
   ticks as well; `task status` tells you which file it comes from.
 - A task changed by someone since `task status` read it is refused with a conflict: run it again.
+- A task of the process loop rests in its brainstorm, spec or plan stage until you approve: `task approve ID spec`
+  lets a design task go from brainstorm through spec to its plan, and `task approve ID plan` lets it go to its build.
+  The stages that the hub's own runs decide (a bugfix's debug, a final review) move on by themselves when the run is
+  recorded. No agent can approve.
 - `graph forget` retires what files that moved or were deleted still hold in the store (see `docs/develop/records.md`).
 
 ## Known limits
@@ -143,6 +278,8 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
   call, so a bridge started elsewhere, or one that moved, gets no rights and is told both folders. On other systems
   the folder is taken as the bridge names it. The kind (`--kind`) is the bridge's word: drgnx cannot check it, so a
   program running as you could start a bridge as another kind in a bound folder.
-- "Its own" records are those made by the same agent process; a new Claude Code session is a new process, so
-  yesterday's plans count as another's.
+- "Its own" records are those made under the same binding: by any outside agent that acts under that binding, whatever
+  its process, session or kind. A new Claude Code session counts as the same agent as yesterday's, and a record of
+  yours, of a drgnx agent or of an agent under another binding is another's. Messages, reports and history keep each
+  process's own `ext:` identity. An agent whose id is its pid alone (the system gave no start time) owns nothing.
 - Two MCP connections from one agent process share one identity; the folder of the latest one counts.

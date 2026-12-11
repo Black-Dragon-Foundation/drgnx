@@ -10,8 +10,8 @@ use hrafn::{
 };
 use std::collections::HashMap;
 use std::io;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The fingerprint every vector here is of.
 const FP: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed";
@@ -38,8 +38,8 @@ struct Tree {
 }
 
 impl Tree {
-    fn new(files: &[(&str, &str)]) -> Tree {
-        Tree {
+    fn new(files: &[(&str, &str)]) -> Arc<Tree> {
+        Arc::new(Tree {
             files: Mutex::new(
                 files
                     .iter()
@@ -47,7 +47,7 @@ impl Tree {
                     .collect(),
             ),
             reads: AtomicU32::new(0),
-        }
+        })
     }
 
     fn set(&self, path: &str, text: &str) {
@@ -83,27 +83,35 @@ impl std::ops::Deref for Fx {
 
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
-    let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+    eitri::fs::create_dir_all_async(dir.path().join("code"))
+        .await
+        .unwrap();
+    let s = crate::open_store_on(&dir.path().join("code/a.db"))
+        .await
+        .unwrap();
+    let c = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+        .await
+        .unwrap();
     Fx { dir, s, c }
 }
 
 impl Fx {
     /// Another repo store over the same cache.
-    fn other(&self, id: &str) -> CodeStore {
-        crate::open_store(&self.dir.path().join(format!("code/{id}.db"))).unwrap()
+    async fn other(&self, id: &str) -> CodeStore {
+        crate::open_store_on(self.dir.path().join(format!("code/{id}.db")))
+            .await
+            .unwrap()
     }
 }
 
-async fn run(s: &Fx, tree: &Tree, listed: &[Listed]) -> Refresh {
+async fn run(s: &Fx, tree: &Arc<Tree>, listed: &[Listed]) -> Refresh {
     run_in(&s.s, &s.c, tree, listed).await
 }
 
-async fn run_in(s: &CodeStore, c: &VectorCache, tree: &Tree, listed: &[Listed]) -> Refresh {
-    refresh(s, listed, &|p: &str| tree.read(p), &[c])
-        .await
-        .unwrap()
+async fn run_in(s: &CodeStore, c: &VectorCache, tree: &Arc<Tree>, listed: &[Listed]) -> Refresh {
+    let tree = Arc::clone(tree);
+    let read = hrafn::read_with(move |_, p| tree.read(p));
+    refresh(s, listed, &read, &[c]).await.unwrap()
 }
 
 type Missing = Vec<(KeyKind, [u8; 32], String)>;
@@ -206,7 +214,7 @@ fn two_repos_share_one_vector() {
         ]);
         run(&s, &tree, &[el("lisp/util.el", "u"), el("a.el", "a1")]).await;
         assert!(embed_all(&s).await >= 2);
-        let b = s.other("b");
+        let b = s.other("b").await;
         let r = run_in(&b, &s.c, &tree, &[el("util.el", "u"), el("b.el", "b1")]).await;
         let b_only = keys_of(&b, "b.el").await;
         assert_eq!(
@@ -309,7 +317,7 @@ fn a_store_of_another_schema_is_rebuilt() {
             )
             .unwrap();
         }
-        let s = crate::open_store(&file).unwrap();
+        let s = crate::open_store_on(&file).await.unwrap();
         let (tables, schema): (i64, Option<String>) = s
             .handle()
             .read(|c| {
@@ -327,7 +335,9 @@ fn a_store_of_another_schema_is_rebuilt() {
         // made anew: the schema's version, and nothing of the old file
         let latest = hrafn::schema::SCHEMA_VERSION.to_string();
         assert_eq!((tables, schema), (0, Some(latest)));
-        let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+        let cache = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+            .await
+            .unwrap();
         let tree = Tree::new(&[("a.el", A), ("b.el", B)]);
         let r = run_in(&s, &cache, &tree, &[el("a.el", "a1"), el("b.el", "b1")]).await;
         assert_eq!(r.keys_missing, r.chunks_written, "every chunk embeds again");
@@ -486,7 +496,7 @@ fn path_route_finds_the_path_though_no_chunk_has_it() {
             },
             hrafn::View::Base,
             None,
-            &|_: &str| None,
+            &hrafn::now_with(|_, _| None),
         )
         .await
         .unwrap();
@@ -785,54 +795,80 @@ mod fresh {
     use hrafn::{Config, GitCli, list};
     use std::path::Path;
 
-    fn git(dir: &Path, args: &[&str]) {
-        crate::gitfx::git(dir, args);
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+        crate::gitfx::git(b, dir, args);
     }
 
     /// Under the temp dir's real path: a root with a link in its path is refused (macOS's /var is one).
-    fn repo(files: &[(&str, &str)]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-        git(dir.path(), &["init", "-q"]);
+    fn repo(b: &saman::Blocking, files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir_in(eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap())
+            .unwrap();
+        git(b, dir.path(), &["init", "-q"]);
         for (p, c) in files {
-            eitri::replace_file(&dir.path().join(p), c.as_bytes()).unwrap();
+            eitri::replace_file(b, &dir.path().join(p), c.as_bytes()).unwrap();
         }
-        git(dir.path(), &["add", "-A"]);
-        git(dir.path(), &["commit", "-q", "-m", "one"]);
+        git(b, dir.path(), &["add", "-A"]);
+        git(b, dir.path(), &["commit", "-q", "-m", "one"]);
         dir
     }
 
-    fn listed(dir: &Path, config: &Config) -> Vec<Listed> {
-        list(dir, &GitCli, config, &|_: &str| true).unwrap()
+    /// [`repo`] for an async test, on [`crate::on_class`].
+    async fn repo_async(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let files: Vec<(String, String)> = files
+            .iter()
+            .map(|(p, c)| (p.to_string(), c.to_string()))
+            .collect();
+        crate::on_class(move |b| {
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(p, c)| (p.as_str(), c.as_str()))
+                .collect();
+            repo(b, &files)
+        })
+        .await
     }
 
-    async fn index(s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
-        let read = |p: &str| std::fs::read(dir.join(p));
+    /// The listing of DIR, on the blocking class.
+    async fn listed(dir: &Path, config: &Config) -> Vec<Listed> {
+        let (dir, config) = (dir.to_path_buf(), config.clone());
+        crate::on_class(move |b| list(b, &dir, &GitCli, &config, &|_, _| true))
+            .await
+            .unwrap()
+    }
+
+    async fn index(_b: &saman::Blocking, s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
+        let dir = dir.to_path_buf();
+        let read = hrafn::read_with(move |b, p| eitri::fs::read(b, dir.join(p)));
         refresh(s, l, &read, &[&s.c]).await.unwrap()
     }
 
     /// Pattern D.
     #[test]
     fn uncommitted_edit_counts() {
-        saman::block_on_current(async {
-            let d = repo(&[("a.el", A)]);
-            let s = store().await;
-            let first = listed(d.path(), &Config::default());
-            index(&s, d.path(), &first).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = repo_async(&[("a.el", A)]).await;
+                let s = store().await;
+                let first = listed(d.path(), &Config::default()).await;
+                index(b, &s, d.path(), &first).await;
 
-            eitri::replace_file(
-                &d.path().join("a.el"),
-                format!("{A}(defun a-three () 3)\n").as_bytes(),
-            )
-            .unwrap();
-            let edited = listed(d.path(), &Config::default());
-            assert_ne!(
-                edited[0].blob, first[0].blob,
-                "the working tree's content counts"
-            );
-            let r = index(&s, d.path(), &edited).await;
-            assert_eq!(r.files_changed, 1);
-            assert!(r.keys_missing > 0);
+                eitri::replace_file_async(
+                    &d.path().join("a.el"),
+                    format!("{A}(defun a-three () 3)\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+                let edited = listed(d.path(), &Config::default()).await;
+                assert_ne!(
+                    edited[0].blob, first[0].blob,
+                    "the working tree's content counts"
+                );
+                let r = index(b, &s, d.path(), &edited).await;
+                assert_eq!(r.files_changed, 1);
+                assert!(r.keys_missing > 0);
+            })
         })
+        .unwrap();
     }
 
     /// Sixty Lisp files: half with a `name.el --- Title` first line, half with only the file name and the cookie.
@@ -854,29 +890,38 @@ mod fresh {
 
     /// A repository of [`sixty`] files, indexed with every key embedded, then 50 of them moved by `git mv` (half into
     /// another directory under their name, half renamed too) and indexed again. The new paths.
-    async fn moved() -> (tempfile::TempDir, Fx, Vec<String>) {
+    async fn moved(b: &saman::Blocking) -> (tempfile::TempDir, Fx, Vec<String>) {
         let files = sixty();
         let refs: Vec<(&str, &str)> = files
             .iter()
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
         let d = {
-            let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-            git(dir.path(), &["init", "-q"]);
+            let dir = tempfile::tempdir_in(
+                eitri::fs::canonicalize_async(&std::env::temp_dir())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            git(b, dir.path(), &["init", "-q"]);
             for (p, c) in &refs {
                 let f = dir.path().join(p);
-                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-                eitri::replace_file(&f, c.as_bytes()).unwrap();
+                eitri::fs::create_dir_all_async(f.parent().unwrap())
+                    .await
+                    .unwrap();
+                eitri::replace_file_async(&f, c.as_bytes()).await.unwrap();
             }
-            git(dir.path(), &["add", "-A"]);
-            git(dir.path(), &["commit", "-q", "-m", "one"]);
+            git(b, dir.path(), &["add", "-A"]);
+            git(b, dir.path(), &["commit", "-q", "-m", "one"]);
             dir
         };
         let s = store().await;
-        index(&s, d.path(), &listed(d.path(), &Config::default())).await;
+        index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(embed_all(&s).await >= 60);
         assert!(missing(&s, &s.c, 1000).await.unwrap().is_empty());
-        std::fs::create_dir_all(d.path().join("moved")).unwrap();
+        eitri::fs::create_dir_all_async(d.path().join("moved"))
+            .await
+            .unwrap();
         let mut new = Vec::new();
         for i in 0..50 {
             let to = if i % 2 == 0 {
@@ -884,11 +929,11 @@ mod fresh {
             } else {
                 format!("moved/renamed{i}.el")
             };
-            git(d.path(), &["mv", &format!("lisp/f{i}.el"), &to]);
+            git(b, d.path(), &["mv", &format!("lisp/f{i}.el"), &to]);
             new.push(to);
         }
-        git(d.path(), &["commit", "-q", "-m", "move"]);
-        let r = index(&s, d.path(), &listed(d.path(), &Config::default())).await;
+        git(b, d.path(), &["commit", "-q", "-m", "move"]);
+        let r = index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(r.files_changed >= 50, "{r:?}");
         (d, s, new)
     }
@@ -896,80 +941,98 @@ mod fresh {
     /// Pattern D (Hrafn redesign Task 8). 50 files moved: every chunk keeps its key, so no chunk is embedded again.
     #[test]
     fn a_move_embeds_no_chunk() {
-        saman::block_on_current(async {
-            let (_d, s, _new) = moved().await;
-            assert_eq!(chunk_keys(&s).await.len(), 0);
-            let behind = lag(&s, Some(&s.c), hrafn::View::Base)
-                .await
-                .unwrap()
-                .chunks_behind;
-            assert_eq!(behind, 0, "and the lag counts no chunk behind");
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (_d, s, _new) = moved(b).await;
+                assert_eq!(chunk_keys(&s).await.len(), 0);
+                let behind = lag(&s, Some(&s.c), hrafn::View::Base)
+                    .await
+                    .unwrap()
+                    .chunks_behind;
+                assert_eq!(behind, 0, "and the lag counts no chunk behind");
+            })
         })
+        .unwrap();
     }
 
     /// Pattern D (Hrafn redesign Task 9). 50 files moved: tier 2 is offered exactly one path key per new path, and
     /// nothing else (no chunk, no path that did not change).
     #[test]
     fn a_move_embeds_one_path_key_per_new_path() {
-        saman::block_on_current(async {
-            let (_d, s, new) = moved().await;
-            let keys = missing_with(&s, &s.c, 1000, false).await.unwrap();
-            let mut offered = offered_paths(&keys);
-            offered.sort();
-            let mut want = new.clone();
-            want.sort();
-            assert_eq!(offered, want);
-            assert_eq!(keys.len(), 50, "path keys only");
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (_d, s, new) = moved(b).await;
+                let keys = missing_with(&s, &s.c, 1000, false).await.unwrap();
+                let mut offered = offered_paths(&keys);
+                offered.sort();
+                let mut want = new.clone();
+                want.sort();
+                assert_eq!(offered, want);
+                assert_eq!(keys.len(), 50, "path keys only");
+            })
         })
+        .unwrap();
     }
 
     /// Pattern D.
     #[test]
     fn excluded_only_commit_is_not_stale() {
-        saman::block_on_current(async {
-            let d = repo(&[("a.el", A), ("notes.txt", "one\n")]);
-            let config = Config {
-                user: hrafn::rules::RuleSet {
-                    ignore: vec!["*.txt".into()],
-                    ..Default::default()
-                },
-                ..Config::default()
-            };
-            let s = store().await;
-            index(&s, d.path(), &listed(d.path(), &config)).await;
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = repo_async(&[("a.el", A), ("notes.txt", "one\n")]).await;
+                let config = Config {
+                    user: hrafn::rules::RuleSet {
+                        ignore: vec!["*.txt".into()],
+                        ..Default::default()
+                    },
+                    ..Config::default()
+                };
+                let s = store().await;
+                index(b, &s, d.path(), &listed(d.path(), &config).await).await;
 
-            eitri::replace_file(&d.path().join("notes.txt"), b"two\n").unwrap();
-            git(d.path(), &["commit", "-q", "-am", "notes only"]);
-            let now = listed(d.path(), &config);
-            assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
-            assert_eq!(index(&s, d.path(), &now).await.files_changed, 0);
+                eitri::replace_file_async(&d.path().join("notes.txt"), b"two\n")
+                    .await
+                    .unwrap();
+                git(b, d.path(), &["commit", "-q", "-am", "notes only"]);
+                let now = listed(d.path(), &config).await;
+                assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
+                assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 0);
+            })
         })
+        .unwrap();
     }
 
     /// Pattern D. Without watches, the query's own diff of blobs finds the edit.
     #[test]
     fn no_watches_falls_back_to_the_hash_diff() {
-        saman::block_on_current(async {
-            let d = repo(&[("a.el", A), ("b.el", B)]);
-            let s = store().await;
-            index(&s, d.path(), &listed(d.path(), &Config::default())).await;
-            assert!(
-                diff(&s, &listed(d.path(), &Config::default()), 1000)
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let d = repo_async(&[("a.el", A), ("b.el", B)]).await;
+                let s = store().await;
+                index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
+                assert!(
+                    diff(&s, &listed(d.path(), &Config::default()).await, 1000)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
 
-            eitri::replace_file(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n").unwrap();
-            std::fs::remove_file(d.path().join("a.el")).unwrap();
-            let now = listed(d.path(), &Config::default());
-            let changes = diff(&s, &now, 1000).await.unwrap();
-            assert_eq!(changes.changed, ["b.el"]);
-            assert_eq!(changes.gone, ["a.el"]);
-            // the diff is bounded: past its limit it says so, and the caller refreshes everything
-            let capped = diff(&s, &now, 1).await.unwrap();
-            assert!(capped.capped);
-            assert_eq!(index(&s, d.path(), &now).await.files_changed, 2);
+                eitri::replace_file_async(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n")
+                    .await
+                    .unwrap();
+                eitri::fs::remove_file_async(d.path().join("a.el"))
+                    .await
+                    .unwrap();
+                let now = listed(d.path(), &Config::default()).await;
+                let changes = diff(&s, &now, 1000).await.unwrap();
+                assert_eq!(changes.changed, ["b.el"]);
+                assert_eq!(changes.gone, ["a.el"]);
+                // the diff is bounded: past its limit it says so, and the caller refreshes everything
+                let capped = diff(&s, &now, 1).await.unwrap();
+                assert!(capped.capped);
+                assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 2);
+            })
         })
+        .unwrap();
     }
 }

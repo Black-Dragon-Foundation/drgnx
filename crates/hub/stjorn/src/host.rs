@@ -59,7 +59,7 @@ pub trait Host: Send + Sync + 'static {
     fn mark_manager(&self, sid: &str);
     /// The plugins' MCP tools changed: the connections are told.
     fn plugins_refresh(&self);
-    /// The queue of every machine, opening the job runner first when it is not open yet (`exec::queue`).
+    /// The queue of every machine, once the job runner is open (`exec::queue`; it opens at the hub's start).
     fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error>;
     /// `exec/start` of the sealed job S, made by the hub (`exec::start_sealed`).
     fn start_sealed<'a>(
@@ -293,7 +293,7 @@ pub trait Timeline: Send + Sync {
     /// The task session SID ended: the checkpoint cap may prune its snapshots.
     fn session_finished(&self, sid: &str);
     /// A step row as the wire's step.
-    fn wire_for(&self, s: norn::read::steps::Step) -> runstav::methods::timeline::Step;
+    fn wire_for(&self, s: norn::read::steps::Step) -> Boxed<'_, runstav::methods::timeline::Step>;
 }
 
 /// The edit history (`history`, compiled until B1a Task 15b re-implements these calls).
@@ -313,8 +313,14 @@ pub trait History: Send + Sync {
         state: PathBuf,
         trees: Vec<PathBuf>,
     ) -> Boxed<'static, Vec<(String, String)>>;
-    /// The newest history record session SID made of the text of REL in the tree at TREE (the comments' writer).
-    fn newest_write(&self, tree: &Path, rel: &str, sid: &str) -> Option<i64>;
+    /// The newest history record session SID made of the text of REL in the tree at TREE (the comments' writer),
+    /// asked of the history's own thread.
+    fn newest_write<'a>(
+        &'a self,
+        tree: &'a Path,
+        rel: &'a str,
+        sid: &'a str,
+    ) -> Boxed<'a, Option<i64>>;
     /// The files session SID edited (its worktree's changes since its base; none: no record).
     fn edited_files<'a>(&'a self, sid: &'a str) -> Boxed<'a, Vec<String>>;
 }

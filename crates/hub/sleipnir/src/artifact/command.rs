@@ -8,7 +8,6 @@
 //! - **Commit.** [`finish`] commits the part when the job passed and drops it when it did not, so a failed build leaves
 //!   nothing the store answers.
 
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use forseti::Keep;
@@ -31,8 +30,17 @@ pub fn container_argv(steps: &[Vec<String>], ctx: &Ctx) -> villa::Result<Vec<Str
         ));
     }
     let mut script = String::new();
-    for s in steps {
+    for (i, s) in steps.iter().enumerate() {
         let argv = expand(s, ctx)?;
+        // with more than one step, the script names each as it begins: a failed attempt's result says which one ended it
+        // (`drgnx-step N of M`, read by the runner's judge of the run)
+        if steps.len() > 1 {
+            script.push_str(&format!(
+                "echo 'drgnx-step {} of {}' >&2\n",
+                i + 1,
+                steps.len()
+            ));
+        }
         script.push_str(&argv.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "));
         script.push('\n');
     }
@@ -50,7 +58,7 @@ fn plain(p: &str) -> bool {
 /// Copies the files of BUILD/`keep.from` whose path (relative to `from`, `/`-separated) matches one of `keep.paths`
 /// into OUT, keeping their folders and modes; returns how many. A link is never followed or copied. A `from` or a
 /// pattern outside the build folder is refused.
-pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
+pub fn keep(b: &saman::Blocking, build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
     if !(k.from == "." || plain(&k.from))
         || k.paths.is_empty()
         || k.paths
@@ -70,7 +78,7 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
     let mut n = 0;
     let mut stack: Vec<PathBuf> = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
-        let Ok(rd) = fs::read_dir(from.join(&rel)) else {
+        let Ok(rd) = eitri::fs::read_dir(b, from.join(&rel)) else {
             continue;
         };
         for e in rd.flatten() {
@@ -83,10 +91,10 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
                 if k.paths.iter().any(|g| forseti::artifact::glob_match(g, &s)) {
                     let to = out.join(&r);
                     if let Some(d) = to.parent() {
-                        fs::create_dir_all(d)
+                        eitri::fs::create_dir_all(b, d)
                             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
                     }
-                    fs::copy(e.path(), &to)
+                    eitri::fs::copy(b, e.path(), &to)
                         .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
                     n += 1;
                 }
@@ -99,6 +107,7 @@ pub fn keep(build: &Path, k: &Keep, out: &Path) -> villa::Result<usize> {
 /// Ends a command artifact's build: PASSED (the job's verdict) with the build folder BUILD, and `keep` KEEP if the entry
 /// has one, commits PART into REG at NOW and returns its folder; a job that did not pass drops the part and returns none.
 pub fn finish(
+    b: &saman::Blocking,
     part: PartDir,
     passed: bool,
     build: &Path,
@@ -107,24 +116,30 @@ pub fn finish(
     now: u64,
 ) -> villa::Result<Option<PathBuf>> {
     if !passed {
+        part.abandon(b);
         return Ok(None);
     }
-    if let Some(k) = kept {
-        keep(build, k, part.path())?;
+    if let Some(k) = kept
+        && let Err(e) = keep(b, build, k, part.path())
+    {
+        part.abandon(b);
+        return Err(e);
     }
-    part.commit(reg, now).map(Some)
+    part.commit(b, reg, now).map(Some)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::artifact::store::Store;
-    use forseti::{ArtifactKey, Role};
+    use forseti::ArtifactKey;
+    use forseti::artifact::Variant;
     use std::time::Duration;
 
     /// Runs ARGV (its first word a program) as the container would, and says how it ended.
-    fn run(argv: &[String]) -> std::process::ExitStatus {
+    fn run(b: &saman::Blocking, argv: &[String]) -> std::process::ExitStatus {
         crate::tool::limited(
+            b,
             Path::new(&argv[0]),
             &argv[1..],
             &[],
@@ -151,51 +166,63 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn a_failed_step_stops_the_rest_and_commits_nothing() {
-        let t = tempfile::tempdir().unwrap();
-        let d = |n: &str| t.path().join(n).display().to_string();
-        let steps = vec![
-            step(&["touch", &d("one")]),
-            step(&["false"]),
-            step(&["touch", &d("three")]),
-        ];
-        let argv = container_argv(&steps, &ctx()).unwrap();
-        assert_eq!(&argv[..2], ["/bin/sh", "-ec"]);
-        let status = run(&argv);
-        assert_eq!(
-            status.code(),
-            Some(1),
-            "the failing step's status is the job's"
-        );
-        assert!(t.path().join("one").exists(), "the step before it ran");
-        assert!(
-            !t.path().join("three").exists(),
-            "the step after it never ran"
-        );
-        // and the build commits nothing
-        let root = t.path().join("runner");
-        fs::create_dir_all(&root).unwrap();
-        let store = Store::at(&root);
-        let mut reg = Register::open(&root).unwrap();
-        let k = ArtifactKey("e".repeat(64));
-        let part = store
-            .begin("p", Role::Gate, "command", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        let got = finish(part, false, t.path(), None, &mut reg, 1).unwrap();
-        assert_eq!(got, None);
-        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
-        assert!(reg.items().is_empty());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let d = |n: &str| t.path().join(n).display().to_string();
+            let steps = vec![
+                step(&["touch", &d("one")]),
+                step(&["false"]),
+                step(&["touch", &d("three")]),
+            ];
+            let argv = container_argv(&steps, &ctx()).unwrap();
+            assert_eq!(&argv[..2], ["/bin/sh", "-ec"]);
+            let status = run(b, &argv);
+            assert_eq!(
+                status.code(),
+                Some(1),
+                "the failing step's status is the job's"
+            );
+            assert!(
+                eitri::fs::present(b, t.path().join("one")),
+                "the step before it ran"
+            );
+            assert!(
+                !eitri::fs::present(b, t.path().join("three")),
+                "the step after it never ran"
+            );
+            // and the build commits nothing
+            let root = t.path().join("runner");
+            eitri::fs::create_dir_all(b, &root).unwrap();
+            let store = Store::at(&root);
+            let mut reg = Register::open(b, &root).unwrap();
+            let k = ArtifactKey("e".repeat(64));
+            let part = store
+                .begin(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let got = finish(b, part, false, t.path(), None, &mut reg, 1).unwrap();
+            assert_eq!(got, None);
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
+            assert!(reg.items().is_empty());
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_step_is_an_argv_never_shell_text() {
-        let t = tempfile::tempdir().unwrap();
-        let hit = t.path().join("injected");
-        let word = format!("a'; touch {}; echo '", hit.display());
-        let argv = container_argv(&[step(&["echo", &word])], &ctx()).unwrap();
-        assert!(run(&argv).success());
-        assert!(!hit.exists(), "a quote in a word closed nothing");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let hit = t.path().join("injected");
+            let word = format!("a'; touch {}; echo '", hit.display());
+            let argv = container_argv(&[step(&["echo", &word])], &ctx()).unwrap();
+            assert!(run(b, &argv).success());
+            assert!(
+                !eitri::fs::present(b, &hit),
+                "a quote in a word closed nothing"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
@@ -213,87 +240,107 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn keep_copies_only_the_named_paths() {
-        let t = tempfile::tempdir().unwrap();
-        let build = t.path().join("build");
-        for f in [
-            "inst/bin/tool",
-            "inst/bin/notes.txt",
-            "inst/lib/x.so",
-            "other/y",
-        ] {
-            let p = build.join(f);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&f)).unwrap();
-        }
-        let out = t.path().join("out");
-        fs::create_dir(&out).unwrap();
-        let k = Keep {
-            from: "inst".into(),
-            paths: vec!["bin/tool".into(), "lib/**".into()],
-        };
-        assert_eq!(keep(&build, &k, &out).unwrap(), 2);
-        let mut got: Vec<String> = vec![];
-        let mut stack = vec![out.clone()];
-        while let Some(d) = stack.pop() {
-            for e in fs::read_dir(&d).unwrap().flatten() {
-                if e.file_type().unwrap().is_dir() {
-                    stack.push(e.path());
-                } else {
-                    got.push(e.path().strip_prefix(&out).unwrap().display().to_string());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let build = t.path().join("build");
+            for f in [
+                "inst/bin/tool",
+                "inst/bin/notes.txt",
+                "inst/lib/x.so",
+                "other/y",
+            ] {
+                let p = build.join(f);
+                eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+                eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&f))
+                    .unwrap();
+            }
+            let out = t.path().join("out");
+            eitri::fs::create_dir(b, &out).unwrap();
+            let k = Keep {
+                from: "inst".into(),
+                paths: vec!["bin/tool".into(), "lib/**".into()],
+            };
+            assert_eq!(keep(b, &build, &k, &out).unwrap(), 2);
+            let mut got: Vec<String> = vec![];
+            let mut stack = vec![out.clone()];
+            while let Some(d) = stack.pop() {
+                for e in eitri::fs::read_dir(b, &d).unwrap().flatten() {
+                    if e.file_type().unwrap().is_dir() {
+                        stack.push(e.path());
+                    } else {
+                        got.push(e.path().strip_prefix(&out).unwrap().display().to_string());
+                    }
                 }
             }
-        }
-        got.sort();
-        assert_eq!(got, ["bin/tool", "lib/x.so"]);
-        // a keep that leaves the build folder is refused
-        for bad in [
-            Keep {
-                from: "../x".into(),
-                paths: vec!["*".into()],
-            },
-            Keep {
-                from: "/etc".into(),
-                paths: vec!["*".into()],
-            },
-            Keep {
-                from: "inst".into(),
-                paths: vec!["../*".into()],
-            },
-            Keep {
-                from: "inst".into(),
-                paths: vec![],
-            },
-        ] {
-            assert!(keep(&build, &bad, &out).is_err(), "{bad:?}");
-        }
+            got.sort();
+            assert_eq!(got, ["bin/tool", "lib/x.so"]);
+            // a keep that leaves the build folder is refused
+            for bad in [
+                Keep {
+                    from: "../x".into(),
+                    paths: vec!["*".into()],
+                },
+                Keep {
+                    from: "/etc".into(),
+                    paths: vec!["*".into()],
+                },
+                Keep {
+                    from: "inst".into(),
+                    paths: vec!["../*".into()],
+                },
+                Keep {
+                    from: "inst".into(),
+                    paths: vec![],
+                },
+            ] {
+                assert!(keep(b, &build, &bad, &out).is_err(), "{bad:?}");
+            }
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_passed_build_commits_what_keep_chose() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("runner");
-        let build = t.path().join("build");
-        fs::create_dir_all(build.join("bin")).unwrap();
-        eitri::replace_file(std::path::Path::new(&build.join("bin/hub")), "x".as_bytes()).unwrap();
-        eitri::replace_file(std::path::Path::new(&build.join("scratch")), "y".as_bytes()).unwrap();
-        fs::create_dir_all(&root).unwrap();
-        let store = Store::at(&root);
-        let mut reg = Register::open(&root).unwrap();
-        let k = ArtifactKey("f".repeat(64));
-        let part = store
-            .begin("p", Role::Gate, "command", &k)
-            .unwrap()
-            .part()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let build = t.path().join("build");
+            eitri::fs::create_dir_all(b, build.join("bin")).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&build.join("bin/hub")),
+                "x".as_bytes(),
+            )
             .unwrap();
-        let kept = Keep {
-            from: ".".into(),
-            paths: vec!["bin/*".into()],
-        };
-        let done = finish(part, true, &build, Some(&kept), &mut reg, 9)
-            .unwrap()
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&build.join("scratch")),
+                "y".as_bytes(),
+            )
             .unwrap();
-        assert!(done.join("bin/hub").exists() && !done.join("scratch").exists());
-        assert_eq!(store.path("p", Role::Gate, "command", &k), Some(done));
+            eitri::fs::create_dir_all(b, &root).unwrap();
+            let store = Store::at(&root);
+            let mut reg = Register::open(b, &root).unwrap();
+            let k = ArtifactKey("f".repeat(64));
+            let part = store
+                .begin(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let kept = Keep {
+                from: ".".into(),
+                paths: vec!["bin/*".into()],
+            };
+            let done = finish(b, part, true, &build, Some(&kept), &mut reg, 9)
+                .unwrap()
+                .unwrap();
+            assert!(
+                eitri::fs::present(b, done.join("bin/hub"))
+                    && !eitri::fs::present(b, done.join("scratch"))
+            );
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), Some(done));
+        })
+        .unwrap();
     }
 }

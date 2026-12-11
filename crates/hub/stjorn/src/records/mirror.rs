@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use urdr::graph::entity;
 use urdr::graph::{Class, TxMeta};
 
@@ -412,6 +413,14 @@ fn coord(e: CoordError) -> villa::Error {
     villa_of(fail(e))
 }
 
+/// F in a store writer's transaction, with the token of that thread: the writer's thread is no runtime's, so it takes
+/// its own.
+fn with_token<T>(
+    f: impl FnOnce(&saman::Blocking) -> Result<T, CoordError>,
+) -> Result<T, CoordError> {
+    saman::entry(f).map_err(|e| CoordError::Sql(e.to_string()))?
+}
+
 fn hub_meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "records:mirror")
 }
@@ -425,8 +434,14 @@ fn now() -> f64 {
 }
 
 /// The bytes at PATH now (none: no file, or not text).
-fn disk(path: &Path) -> Option<String> {
-    eitri::fs::read_to_string(path).ok()
+fn disk(b: &saman::Blocking, path: &Path) -> Option<String> {
+    eitri::fs::read_to_string(b, path).ok()
+}
+
+/// [`disk`] on a blocking class: for a task of the hub, whose worker never waits for the disk.
+async fn disk_now(path: &Path) -> villa::Result<Option<String>> {
+    let p = path.to_path_buf();
+    crate::clock::blocking(move |b| disk(b, &p)).await
 }
 
 fn json_err(e: serde_json::Error) -> CoordError {
@@ -655,12 +670,103 @@ pub async fn edits(db: &CoordDb, path: &Path) -> villa::Result<Vec<Edit>> {
 
 /// What the mirrors keep beside their rows: the queue, and a test's hooks. [`super::Mirrors`] owns the one the hub
 /// holds (made once, where the hub starts the records side), and every move takes it as a parameter.
-#[derive(Default)]
-pub struct MirrorLane {
-    /// Every public move holds it, so moves run one at a time, in the order they came (tokio's mutex is fair).
-    queue: tokio::sync::Mutex<()>,
+#[derive(Clone, Default)]
+pub struct MirrorLane(Arc<Lane>);
+
+impl std::ops::Deref for MirrorLane {
+    type Target = Lane;
+
+    fn deref(&self) -> &Lane {
+        &self.0
+    }
+}
+
+/// What a [`MirrorLane`] holds: the handle is cheap to clone, so a move's job owns its lane.
+pub struct Lane {
+    /// Every public move is one job of it, so moves run one at a time, in the order they came. A move that was queued
+    /// runs to its end when its caller is dropped. It starts with the records side ([`MirrorLane::start`]); before that,
+    /// a move is refused.
+    queue: saman::ordered::Ordered,
     #[cfg(any(test, feature = "test-support"))]
     hooks: std::sync::Mutex<Vec<(PathBuf, Step, HookFn)>>,
+    #[cfg(any(test, feature = "test-support"))]
+    files: std::sync::Mutex<Option<FileHold>>,
+}
+
+impl Default for Lane {
+    fn default() -> Lane {
+        Lane {
+            queue: saman::ordered::Ordered::new("records-mirrors"),
+            #[cfg(any(test, feature = "test-support"))]
+            hooks: std::sync::Mutex::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            files: std::sync::Mutex::default(),
+        }
+    }
+}
+
+impl Drop for Lane {
+    /// Only asks: the owner of the moves ends by itself, and nothing waits for it here.
+    fn drop(&mut self) {
+        self.queue.stop();
+    }
+}
+
+impl Lane {
+    /// The owner of the moves started in TREE, on the runtime the caller runs in, before the first move.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.queue.start(tree);
+    }
+
+    /// F as one move: after every move queued before it, before the next. The owner's end is an error of the move.
+    async fn turn<T: Send + 'static>(
+        &self,
+        f: impl std::future::Future<Output = villa::Result<T>> + Send + 'static,
+    ) -> villa::Result<T> {
+        self.queue.run(f).await.and_then(|r| r)
+    }
+}
+
+/// What a test's wait at the file steps of a render is ([`hold_files`]).
+#[cfg(any(test, feature = "test-support"))]
+type FileHold = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// The file steps of a render: each one calls [`Files::hit`], where a test holds it ([`hold_files`]).  The steps run on
+/// a blocking class, so a hold there never stops the runtime.
+#[derive(Clone)]
+pub(super) struct Files {
+    #[cfg(any(test, feature = "test-support"))]
+    hold: Option<FileHold>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Files {
+    pub(super) fn of(lane: &MirrorLane) -> Files {
+        Files {
+            hold: saman::lock(&lane.files).clone(),
+        }
+    }
+
+    pub(super) fn hit(&self) {
+        if let Some(h) = &self.hold {
+            h();
+        }
+    }
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+impl Files {
+    pub(super) fn of(_: &MirrorLane) -> Files {
+        Files {}
+    }
+
+    pub(super) fn hit(&self) {}
+}
+
+/// A test's wait at every file step of a render in LANE (the hold runs on the thread that does the step).
+#[cfg(any(test, feature = "test-support"))]
+pub fn hold_files(lane: &MirrorLane, f: impl Fn() + Send + Sync + 'static) {
+    *saman::lock(&lane.files) = Some(std::sync::Arc::new(f));
 }
 
 /// The steps of a render and an apply a test can stop at.
@@ -775,6 +881,17 @@ fn render_in(
         let title = e.title.clone().unwrap_or_else(|| format!("Decision {n}"));
         return Ok((super::render::decision_text(&e, &title), BTreeMap::new()));
     }
+    // a memory, a research and `MEMORY.md` are rendered from their records (`super::memories`), read-only like a decision
+    if [
+        super::memories::MEMORY,
+        super::memories::RESEARCH,
+        super::memories::MEMORY_INDEX,
+    ]
+    .contains(&row.kind.as_str())
+    {
+        let text = super::memories::text_of(tx.sql(), &row.kind, &row.head)?;
+        return Ok((text, BTreeMap::new()));
+    }
     sync_bodies_in(tx, &row.path)?;
     let ps = pieces_in(tx.sql(), &row.path)?;
     let stamps = ps
@@ -800,13 +917,15 @@ fn pushed(renders: &[Digest], d: &Digest) -> Vec<Digest> {
 /// the file already holds it (then the mirror is clean).  A file that became git-ignored is detached instead, in this
 /// move, and never written (RF5); an adoption is not asked (the import adopts no ignored file).
 fn begin_render(
+    b: &saman::Blocking,
     tx: &mut WTx<'_>,
     row: &Row,
     event: &'static str,
     cause: Cause,
     base: Base,
 ) -> Result<Option<String>, CoordError> {
-    if event != "adopt" && super::ignore::git_ignored(row.root.as_deref().map(Path::new), &row.path)
+    if event != "adopt"
+        && super::ignore::git_ignored(b, row.root.as_deref().map(Path::new), &row.path)
     {
         put(
             tx,
@@ -855,22 +974,22 @@ fn swap_of(path: &Path) -> PathBuf {
 }
 
 /// The swap file of PATH removed, when it is there.
-fn remove_swap(path: &Path) -> villa::Result<()> {
+fn remove_swap(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
     let swap = swap_of(path);
     let (Some(dir), Some(name)) = (swap.parent(), swap.file_name()) else {
         return Ok(());
     };
-    if disk_bytes(&swap).is_none() {
+    if disk_bytes(b, &swap).is_none() {
         return Ok(());
     }
-    let d = eitri::open_path(dir, eitri::Kind::Dir)?;
+    let d = eitri::open_path(b, dir, eitri::Kind::Dir)?;
     use std::os::fd::AsFd;
-    eitri::remove_beneath(d.fd.as_fd(), Path::new(name))?;
+    eitri::remove_beneath(b, d.fd.as_fd(), Path::new(name))?;
     Ok(())
 }
 
-fn disk_bytes(path: &Path) -> Option<Vec<u8>> {
-    eitri::fs::read(path).ok()
+fn disk_bytes(b: &saman::Blocking, path: &Path) -> Option<Vec<u8>> {
+    eitri::fs::read(b, path).ok()
 }
 
 fn io(path: &Path, e: impl std::fmt::Display) -> villa::Error {
@@ -886,24 +1005,39 @@ async fn write_render(
     text: String,
 ) -> villa::Result<()> {
     reached(lane, path, Step::RenderingCommitted).await?;
-    let swap = swap_of(path);
-    if let Some(dir) = path.parent() {
-        let at = dir.to_path_buf();
-        crate::clock::blocking(move || std::fs::create_dir_all(&at).map_err(|e| io(&at, e)))
-            .await??;
-    }
-    eitri::fs::write(&swap, &text).map_err(|e| io(&swap, e))?;
+    // each file step runs on a blocking class: the disk may take its time, and no worker waits for it
+    let (files, swap) = (Files::of(lane), swap_of(path));
+    let (p, s, f) = (path.to_path_buf(), swap.clone(), files.clone());
+    crate::clock::blocking(move |b| -> villa::Result<()> {
+        f.hit();
+        if let Some(dir) = p.parent() {
+            eitri::fs::create_dir_all(b, dir).map_err(|e| io(dir, e))?;
+        }
+        eitri::fs::write(b, &s, &text).map_err(|e| io(&s, e))
+    })
+    .await??;
     reached(lane, path, Step::BeforeSwap).await?;
-    let exchanged = if disk_bytes(path).is_some() {
-        eitri::exchange(&swap, path)?;
-        true
-    } else {
-        eitri::fs::rename(&swap, path).map_err(|e| io(path, e))?;
-        false
-    };
+    let (p, s, f) = (path.to_path_buf(), swap.clone(), files.clone());
+    let exchanged = crate::clock::blocking(move |b| -> villa::Result<bool> {
+        f.hit();
+        if disk_bytes(b, &p).is_some() {
+            eitri::exchange(b, &s, &p)?;
+            Ok(true)
+        } else {
+            eitri::fs::rename(b, &s, &p).map_err(|e| io(&p, e))?;
+            Ok(false)
+        }
+    })
+    .await??;
     reached(lane, path, Step::Swapped).await?;
-    let displaced = if exchanged { disk(&swap) } else { None };
-    remove_swap(path)?;
+    let (p, f) = (path.to_path_buf(), files);
+    let displaced = crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
+        f.hit();
+        let displaced = if exchanged { disk(b, &swap) } else { None };
+        remove_swap(b, &p)?;
+        Ok(displaced)
+    })
+    .await??;
     written(lane, db, path, displaced).await
 }
 
@@ -992,7 +1126,7 @@ async fn render(
     let p = path.to_path_buf();
     let text = db
         .write(meta, move |tx| match row_of(tx.sql(), &p)? {
-            Some(row) => begin_render(tx, &row, event, cause, base),
+            Some(row) => with_token(|b| begin_render(b, tx, &row, event, cause, base)),
             None => Ok(None),
         })
         .await
@@ -1243,7 +1377,9 @@ fn decide(
 async fn apply(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()> {
     let p = path.to_path_buf();
     let text = db
-        .write(user_meta("records:mirror"), move |tx| apply_in(tx, &p))
+        .write(user_meta("records:mirror"), move |tx| {
+            with_token(|b| apply_in(b, tx, &p))
+        })
         .await
         .map_err(coord)?;
     match text {
@@ -1253,7 +1389,11 @@ async fn apply(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()
 }
 
 /// [`apply`]'s transaction: the text to write next, when the apply ends in a render.
-fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError> {
+fn apply_in(
+    b: &saman::Blocking,
+    tx: &mut WTx<'_>,
+    path: &Path,
+) -> Result<Option<String>, CoordError> {
     let Some(row) = row_of(tx.sql(), path)? else {
         return Ok(None);
     };
@@ -1269,7 +1409,14 @@ fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError>
     };
     let Some((text, _)) = edit_text(tx.sql(), edit)? else {
         // the edit is gone (it cannot be, but nothing is lost): the file is rendered from the records
-        return begin_render(tx, &row, "file-seen", Cause::Applied, disk.unwrap_or(base));
+        return begin_render(
+            b,
+            tx,
+            &row,
+            "file-seen",
+            Cause::Applied,
+            disk.unwrap_or(base),
+        );
     };
     match decide(tx, &row, &text, &author, &base, force)? {
         Outcome::Hold(why) => {
@@ -1283,7 +1430,7 @@ fn apply_in(tx: &mut WTx<'_>, path: &Path) -> Result<Option<String>, CoordError>
                 .execute("delete from mirror_edit where id = ?1", [edit])?;
             let now_base = disk.unwrap_or(on_disk);
             let row = row_of(tx.sql(), path)?.unwrap_or(row);
-            begin_render(tx, &row, "file-seen", Cause::Applied, now_base)
+            begin_render(b, tx, &row, "file-seen", Cause::Applied, now_base)
         }
     }
 }
@@ -1344,9 +1491,12 @@ pub async fn file_seen(
     path: &Path,
     author: Author,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    file_seen_in(lane, db, path, author).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        file_seen_in(&l, &db, &path, author).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 async fn file_seen_in(
@@ -1366,7 +1516,7 @@ async fn file_seen_in(
         Box::pin(settle(lane, db, path)).await?;
         return Box::pin(file_seen_in(lane, db, path, author)).await;
     }
-    let text = disk(path);
+    let text = disk_now(path).await?;
     match (&r.state, text) {
         (State::Clean { .. }, None) => {
             let base = r.state.clean_base().unwrap_or_default();
@@ -1413,9 +1563,12 @@ async fn file_seen_in(
 /// The records of the mirror at PATH changed: rendered when the mirror is clean (a change of the file not seen yet is
 /// taken first, so a render never writes over it).
 pub async fn records_changed(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    records_changed_in(lane, db, path).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        records_changed_in(&l, &db, &path).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 async fn records_changed_in(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()> {
@@ -1425,7 +1578,7 @@ async fn records_changed_in(lane: &MirrorLane, db: &CoordDb, path: &Path) -> vil
     match &r.state {
         State::Rendering { .. } | State::Applying { .. } => Box::pin(settle(lane, db, path)).await,
         State::Clean { rendered, .. } => {
-            if disk(path).map(|t| view::digest(&t)).as_ref() != Some(rendered) {
+            if disk_now(path).await?.map(|t| view::digest(&t)).as_ref() != Some(rendered) {
                 let who = author_at(db, path).await?;
                 return file_seen_in(lane, db, path, who).await;
             }
@@ -1452,7 +1605,17 @@ pub async fn resolve(
     path: &Path,
     r: Resolution,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move { resolved(&l, &db, &path, r).await })
+        .await
+}
+
+async fn resolved(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    path: &Path,
+    r: Resolution,
+) -> villa::Result<State> {
     let Some(row) = row(db, path).await? else {
         return Err(villa::Error::invalid(format!(
             "{} is no mirror",
@@ -1509,16 +1672,19 @@ pub async fn resolve(
                     let row = row_of(tx.sql(), &p)?.ok_or_else(|| {
                         CoordError::Refused(format!("{} is no mirror", p.display()))
                     })?;
-                    begin_render(
-                        tx,
-                        &row,
-                        "resolve",
-                        Cause::Resolved,
-                        Base {
-                            on_disk: held,
-                            ..base
-                        },
-                    )
+                    with_token(|b| {
+                        begin_render(
+                            b,
+                            tx,
+                            &row,
+                            "resolve",
+                            Cause::Resolved,
+                            Base {
+                                on_disk: held,
+                                ..base
+                            },
+                        )
+                    })
                 })
                 .await
                 .map_err(coord)?;
@@ -1537,17 +1703,20 @@ pub async fn forget(
     path: &Path,
     why: DetachWhy,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    let p = path.to_path_buf();
-    db.write(hub_meta(), move |tx| {
-        if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
-            put(tx, &p, "forget", &State::Detached { why })?;
-        }
-        Ok(())
+    let (db, path) = (db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        let p = path.clone();
+        db.write(hub_meta(), move |tx| {
+            if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
+                put(tx, &p, "forget", &State::Detached { why })?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(coord)?;
+        now_state(&db, &path).await
     })
     .await
-    .map_err(coord)?;
-    now_state(db, path).await
 }
 
 /// The file at PATH (under ROOT, showing the records whose head is HEAD, of row kind KIND) becomes a mirror, or one
@@ -1560,9 +1729,17 @@ pub async fn attach(
     kind: &str,
     root: Option<&Path>,
 ) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    attach_in(lane, db, path, head, kind, root).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    let (head, kind, root) = (
+        head.to_owned(),
+        kind.to_owned(),
+        root.map(Path::to_path_buf),
+    );
+    lane.turn(async move {
+        attach_in(&l, &db, &path, &head, &kind, root.as_deref()).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 async fn attach_in(
@@ -1573,7 +1750,7 @@ async fn attach_in(
     kind: &str,
     root: Option<&Path>,
 ) -> villa::Result<()> {
-    let now_disk = disk(path).map(|t| view::digest(&t));
+    let now_disk = disk_now(path).await?.map(|t| view::digest(&t));
     let (p, head, kind, root) = (
         path.to_path_buf(),
         head.to_owned(),
@@ -1582,7 +1759,7 @@ async fn attach_in(
     );
     let text = db
         .write(user_meta("records:mirror"), move |tx| {
-            attach_row(tx, &p, head, kind, root, now_disk)
+            with_token(|b| attach_row(b, tx, &p, head, kind, root, now_disk))
         })
         .await
         .map_err(coord)?;
@@ -1595,6 +1772,7 @@ async fn attach_in(
 /// [`attach_in`]'s transaction: the row of P (HEAD, KIND, ROOT; the file holding NOW_DISK) made or taken again, and its
 /// first render committed: the text to write next.  A mirror that is one already is left as it is.
 fn attach_row(
+    b: &saman::Blocking,
     tx: &mut WTx<'_>,
     p: &Path,
     head: String,
@@ -1625,6 +1803,7 @@ fn attach_row(
         },
     };
     begin_render(
+        b,
         tx,
         &row,
         "adopt",
@@ -1650,8 +1829,22 @@ pub async fn create<T: Send + 'static>(
     meta: TxMeta,
     import: impl FnOnce(&mut WTx<'_>) -> Result<(String, T), CoordError> + Send + 'static,
 ) -> villa::Result<(State, T)> {
-    let _queue = lane.queue.lock().await;
-    let now_disk = disk(path).map(|t| view::digest(&t));
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    let (kind, root) = (kind.to_owned(), root.map(Path::to_path_buf));
+    lane.turn(async move { created(&l, &db, &path, &kind, root.as_deref(), meta, import).await })
+        .await
+}
+
+async fn created<T: Send + 'static>(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    path: &Path,
+    kind: &str,
+    root: Option<&Path>,
+    meta: TxMeta,
+    import: impl FnOnce(&mut WTx<'_>) -> Result<(String, T), CoordError> + Send + 'static,
+) -> villa::Result<(State, T)> {
+    let now_disk = disk_now(path).await?.map(|t| view::digest(&t));
     let (p, kind, root) = (
         path.to_path_buf(),
         kind.to_owned(),
@@ -1660,7 +1853,8 @@ pub async fn create<T: Send + 'static>(
     let (text, t) = db
         .write(meta, move |tx| {
             let (head, t) = import(tx)?;
-            Ok((attach_row(tx, &p, head, kind, root, now_disk)?, t))
+            let row = with_token(|b| attach_row(b, tx, &p, head, kind, root, now_disk))?;
+            Ok((row, t))
         })
         .await
         .map_err(coord)?;
@@ -1681,13 +1875,14 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
     let Some(r) = row(db, path).await? else {
         return Ok(());
     };
-    let now = disk(path);
+    let now = disk_now(path).await?;
     let d = now.as_deref().map(view::digest);
     match r.state.clone() {
         State::Rendering { target, base, .. } => {
             // the swap file: the render's own bytes (cut before the swap) or the ones it displaced
-            let swapped = disk(&swap_of(path));
-            remove_swap(path)?;
+            let swapped = disk_now(&swap_of(path)).await?;
+            let p = path.to_path_buf();
+            crate::clock::blocking(move |b| remove_swap(b, &p)).await??;
             let displaced = swapped.filter(|t| view::digest(t) != target);
             if d.as_ref() == Some(&target) {
                 return written(lane, db, path, displaced).await;
@@ -1762,13 +1957,30 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
 
 /// The hub's start: every open claim ended, every mirror brought on from its row.
 pub async fn restart(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
-    let _queue = lane.queue.lock().await;
-    db.write(hub_meta(), |tx| {
-        tx.sql().execute("delete from mirror_claim", [])?;
-        Ok(())
-    })
-    .await
-    .map_err(coord)?;
+    let (l, db) = (lane.clone(), db.clone());
+    lane.turn(async move { restarted(&l, &db).await }).await
+}
+
+async fn restarted(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBuf, State)>> {
+    // a start with no claim left writes nothing: an idle store's version does not move because a hub started
+    let open: bool = db
+        .read(|c| {
+            Ok(
+                c.query_row("select exists(select 1 from mirror_claim)", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await
+        .map_err(coord)?;
+    if open {
+        db.write(hub_meta(), |tx| {
+            tx.sql().execute("delete from mirror_claim", [])?;
+            Ok(())
+        })
+        .await
+        .map_err(coord)?;
+    }
     for (p, _) in all(db).await? {
         settle(lane, db, &p).await?;
     }
@@ -1777,9 +1989,12 @@ pub async fn restart(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(Path
 
 /// The mirror at PATH as at the hub's start (the worker's `Restart`).
 pub async fn restart_one(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<State> {
-    let _queue = lane.queue.lock().await;
-    settle(lane, db, path).await?;
-    now_state(db, path).await
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
+    lane.turn(async move {
+        settle(&l, &db, &path).await?;
+        now_state(&db, &path).await
+    })
+    .await
 }
 
 // ---- claims ----
@@ -1791,11 +2006,22 @@ pub async fn claim_open(
     agent: &str,
     paths: &[PathBuf],
 ) -> villa::Result<u64> {
-    let _queue = lane.queue.lock().await;
-    let got: Vec<(PathBuf, Option<Digest>)> = paths
-        .iter()
-        .map(|p| (p.clone(), disk(p).map(|t| view::digest(&t))))
-        .collect();
+    let (db, agent, paths) = (db.clone(), agent.to_owned(), paths.to_vec());
+    lane.turn(async move { claimed(&db, &agent, &paths).await })
+        .await
+}
+
+async fn claimed(db: &CoordDb, agent: &str, paths: &[PathBuf]) -> villa::Result<u64> {
+    let ps = paths.to_vec();
+    let got: Vec<(PathBuf, Option<Digest>)> = crate::clock::blocking(move |b| {
+        ps.into_iter()
+            .map(|p| {
+                let d = disk(b, &p).map(|t| view::digest(&t));
+                (p, d)
+            })
+            .collect()
+    })
+    .await?;
     let agent = agent.to_owned();
     db.write(hub_meta(), move |tx| {
         let mut n = 0;
@@ -1821,7 +2047,17 @@ pub async fn claim_release(
     agent: &str,
     paths: &[PathBuf],
 ) -> villa::Result<u64> {
-    let _queue = lane.queue.lock().await;
+    let (l, db, agent, paths) = (lane.clone(), db.clone(), agent.to_owned(), paths.to_vec());
+    lane.turn(async move { released(&l, &db, &agent, &paths).await })
+        .await
+}
+
+async fn released(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    agent: &str,
+    paths: &[PathBuf],
+) -> villa::Result<u64> {
     let (a, ps) = (agent.to_owned(), paths.to_vec());
     let ended: Vec<(PathBuf, i64, Option<Digest>)> = db
         .write(hub_meta(), move |tx| {
@@ -1846,7 +2082,7 @@ pub async fn claim_release(
         .map_err(coord)?;
     let n = ended.len() as u64;
     for (p, claim, before) in ended {
-        if disk(&p).map(|t| view::digest(&t)) != before {
+        if disk_now(&p).await?.map(|t| view::digest(&t)) != before {
             file_seen_in(
                 lane,
                 db,
@@ -1864,15 +2100,17 @@ pub async fn claim_release(
 
 /// Every claim of AGENT ended (its session ended): how many.
 pub async fn claims_end(lane: &MirrorLane, db: &CoordDb, agent: &str) -> villa::Result<u64> {
-    let _queue = lane.queue.lock().await;
-    let a = agent.to_owned();
-    db.write(hub_meta(), move |tx| {
-        Ok(tx
-            .sql()
-            .execute("delete from mirror_claim where agent = ?1", [&a])? as u64)
+    let (db, a) = (db.clone(), agent.to_owned());
+    lane.turn(async move {
+        db.write(hub_meta(), move |tx| {
+            Ok(tx
+                .sql()
+                .execute("delete from mirror_claim where agent = ?1", [&a])? as u64)
+        })
+        .await
+        .map_err(coord)
     })
     .await
-    .map_err(coord)
 }
 
 fn author_in(conn: &urdr::Connection, path: &Path) -> Result<Author, CoordError> {

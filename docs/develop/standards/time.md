@@ -14,6 +14,16 @@ match stund::timeout(Duration::from_secs(5), reply).await {
 }
 ```
 
+- **No clock decides a result.** When a wait runs out ([`stund::Elapsed`]), the only truth is "we stopped waiting"; the
+  thing waited for may still be running, may have finished, may be slow because the machine is loaded. So the expiry
+  gives one of four things and no other: the timeout error (`villa::Error::timeout`, a sentence that says we gave up
+  waiting, never that the thing failed), the same `Elapsed` passed up, another wait, or a retry. It is never turned into
+  `not_found`, `unavailable`, `io`, a `false`, a `None`, an `Ok` default, a state change (job failed, runner lost, file
+  absent) or a verdict about a peer. Liveness (is the hub up, did the worker die, is the job still running) comes only
+  from a beat (`saman::Beat`, read through `hub_status` and `debug stacks`: `Idle`, `Busy`, `Slow`, `Dead`, each with its
+  age) or from the process's exit; a caller that needs an answer after an expiry reads that, and a `Slow` beat is not a
+  dead one. A test that fails because a reply was late is wrong too: tests move the virtual clock, they never judge
+  by wall time.
 - Code with no executor (a polling loop, a test's thread) uses `stund::Instant` (`now()`, `elapsed()`, `+`/`-` with a
   `Duration`, `checked_duration_since`) and `stund::sleep_blocking(d)`, which read and wait on the same installed
   clock, so no code names `std::time::Instant` or `std::thread::sleep`. A calloop or smithay API that wants a
@@ -21,6 +31,11 @@ match stund::timeout(Duration::from_secs(5), reply).await {
 - With no clock installed these are tokio's. A test's `raun::Sandbox` installs a virtual clock; every timer then waits
   on virtual time that `sb.advance(d)` moves, so no test depends on how fast the machine is.
 - Waiting for something outside the clock (a child's exit, a socket) is an event wait and stays real.
+- **A wrapper keeps its future once.** `timeout` (stund's, `stund::real`'s, the hub's `eykt::clock::timeout` and
+  `real_timeout`) puts F on the heap once, and `scope` keeps it in place. A wrapper written as an `async fn` that takes F
+  by value keeps the argument and each branch's copy of it, and a debug build gives each copy room again in every
+  caller's frame: three copies of a 24 KB future overflowed the small stack a hub request is served on. A new wrapper of a
+  generic future in these crates is a plain `fn` that returns the future.
 - `stund::real` is the system's clock whatever is installed (`instant()` and its type `stund::real::Instant`, `wall()`,
   `sleep()`, `sleep_blocking()`, `timeout()`, `interval()`): only for what must not follow a virtual clock, such as a
   virtual clock's own starting point, a limit on a process outside, or a test's guard on a real wait.
@@ -50,7 +65,12 @@ and `stund::days_from_civil(y, m, d)` (proleptic Gregorian, days since 1970-01-0
 year, a month's length or a weekday is worked out from those two, never written again in another crate.
 
 **Enforced by:** clippy's `disallowed-methods` on the calls above and `disallowed-types` on the instants (xtask's test
-`a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), and the scan rule `no-calendar-math` (a function
+`a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), the scan rule `no-timeout-verdict` (the result of an awaited `timeout(..)` or `real_timeout(..)`, or of a channel's
+`recv_timeout(..)` (a condition variable's `wait_timeout` is not one: its `Err` is a poisoned lock; `Err(Disconnected)` is
+the other end's own end and is liveness), that is read in place
+and turned into another error, a flag (`.is_ok()`, `.ok()`, `.unwrap_or*`) or an absent value; the `Err` arm of a match
+or `if let` that gives `Err(Error::not_found(..))`, `false`, `None`, `Some(..)` or `Ok(..)`; xtask's test
+`an_expired_wait_is_never_an_answer` shows it), and the scan rule `no-calendar-math` (a function
 named `civil_from_days`, `days_from_civil`, `is_leap`, `is_leap_year`, `leap_year`, `days_in_month`, `rfc3339`,
 `parse_rfc3339` or `format_rfc3339` outside `stund`; xtask's test `calendar_arithmetic_is_stunds` shows it rejected).
 Owner: `stund` (in `crates/hub/stund`; its move into `crates/std` and its approved name, `stund`, come with the crate

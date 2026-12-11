@@ -149,7 +149,7 @@ fn output_goes_to_the_bottom_unless_a_group_is_given() {
 fn open_never_splits_or_touches_sides_or_selection() {
     let (mut wb, w) = wb_1920();
     wb.select(w, "file", "x", Source::Left, U).unwrap();
-    wb.show_context(w, Target::Agents, false, U).unwrap();
+    wb.show_context(w, tgt("agents", None), false, U).unwrap();
     let before = win(&wb, w).clone();
     open(&mut wb, w, file("a"), How::Preview);
     open(&mut wb, w, file("b"), How::Pin);

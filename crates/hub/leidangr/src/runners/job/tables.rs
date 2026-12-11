@@ -3,9 +3,90 @@
 //! now a row of the store's own, written by the store's connection, so the store has one writer and `kv` holds none of
 //! the runners' state.
 
+use std::path::Path;
+
 use super::store::{Store, db, decode, encode};
 
+/// One allow-list as the store keeps it: `(project, class, values)`.
+pub type AllowRow = (String, String, Vec<String>);
+
+/// Whether the file of CONN has a `runner_allow` table (runtime.db's numbers 7 to 11 all have the one table).
+fn has_allow_table(c: &urdr::Connection) -> villa::Result<bool> {
+    c.query_row(
+        "select count(*) from sqlite_schema where type = 'table' and name = 'runner_allow'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .map_err(db)
+}
+
 impl Store {
+    /// Whether the file at PATH exists and has the allow-lists' table (`runtime.db` at the numbers 7 to 11, `jobs.db`).
+    pub fn holds_allow_at(b: &saman::Blocking, path: &Path) -> bool {
+        eitri::fs::present(b, path)
+            && urdr::open_readonly(path)
+                .map_err(db)
+                .and_then(|c| has_allow_table(&c))
+                .unwrap_or(false)
+    }
+
+    /// Every allow-list of the `runtime.db` or `jobs.db` file at PATH, read without a write and at any schema number; none
+    /// when the file is missing or has no such table. The hub must not run (a stopped hub's file is whole).
+    pub fn allow_rows_at(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<AllowRow>> {
+        if !eitri::fs::present(b, path) {
+            return Ok(vec![]);
+        }
+        let c = urdr::open_readonly(path).map_err(db)?;
+        if !has_allow_table(&c)? {
+            return Ok(vec![]);
+        }
+        allow_rows_in(&c)
+    }
+
+    /// ROWS written into the `runtime.db` file at PATH by [`Store::put_allow`], the file kept at the schema number it
+    /// has (nothing is migrated: the file may belong to an older build than this one, put back by `update --back`). Each
+    /// row that could not be written is returned with its reason; `Err` when the file does not open or has no
+    /// `runner_allow` table, and then no row was written.
+    pub fn carry_allow_at(
+        b: &saman::Blocking,
+        path: &Path,
+        rows: &[AllowRow],
+    ) -> villa::Result<Vec<(String, String, villa::Error)>> {
+        let found: u32 = urdr::open_readonly(path)
+            .map_err(db)?
+            .query_row("select value from meta where key = 'schema'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(db)?
+            .parse()
+            .map_err(db)?;
+        let c = urdr::open_store(
+            b,
+            &urdr::StoreSpec {
+                path: path.to_path_buf(),
+                mode: urdr::Mode::ReadWriteExisting {
+                    expect_schema: found,
+                    synchronous_full: true,
+                },
+                schema: None,
+            },
+        )
+        .map_err(db)?;
+        if !has_allow_table(&c)? {
+            return Err(villa::Error::invalid(format!(
+                "runtime.db at schema {found} has no runner_allow table"
+            )));
+        }
+        let mut failed = Vec::new();
+        for (project, class, values) in rows {
+            if let Err(e) = put_allow_in(&c, project, class, values) {
+                failed.push((project.clone(), class.clone(), e));
+            }
+        }
+        Ok(failed)
+    }
+
     /// PROJECT's CLASS allow-list is VALUES now (empty: the list is gone with its row).
     pub fn put_allow(
         &mut self,
@@ -13,86 +94,106 @@ impl Store {
         class: &str,
         values: &[String],
     ) -> villa::Result<()> {
-        if values.is_empty() {
-            self.c
-                .execute(
-                    "delete from runner_allow where project = ?1 and class = ?2",
-                    [project, class],
-                )
-                .map_err(db)?;
-        } else {
-            self.c
-                .execute(
-                    "insert into runner_allow(project, class, body) values (?1, ?2, ?3) \
-                     on conflict(project, class) do update set body = excluded.body",
-                    (project, class, encode(&values)?),
-                )
-                .map_err(db)?;
-        }
+        let (project, class, values) = (project.to_string(), class.to_string(), values.to_vec());
+        self.stage_op(super::store::row_op(move |tx| {
+            put_allow_in(tx, &project, &class, &values)
+        }));
         Ok(())
-    }
-
-    /// Every allow-list kept: `(project, class, values)`, by project and class.
-    pub fn allow_rows(&self) -> Vec<(String, String, Vec<String>)> {
-        let read = || -> villa::Result<Vec<(String, String, Vec<String>)>> {
-            let mut st = self
-                .c
-                .prepare("select project, class, body from runner_allow order by project, class")
-                .map_err(db)?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(db)?;
-            rows.map(|r| {
-                let (p, c, b) = r.map_err(db)?;
-                Ok((p, c, decode(&b)?))
-            })
-            .collect()
-        };
-        read().unwrap_or_default()
     }
 
     /// This machine's opt-in features for PROJECT are FEATURES now (empty: none, and no row).
     pub fn put_local_features(&mut self, project: &str, features: &[String]) -> villa::Result<()> {
-        if features.is_empty() {
-            self.c
-                .execute("delete from local_feature where project = ?1", [project])
-                .map_err(db)?;
-        } else {
-            self.c
-                .execute(
+        let (project, features) = (project.to_string(), features.to_vec());
+        self.stage_op(super::store::row_op(move |tx| {
+            if features.is_empty() {
+                tx.execute("delete from local_feature where project = ?1", [&project])
+                    .map_err(db)?;
+            } else {
+                tx.execute(
                     "insert into local_feature(project, body) values (?1, ?2) \
                      on conflict(project) do update set body = excluded.body",
-                    (project, encode(&features)?),
+                    (&project, encode(&features)?),
                 )
                 .map_err(db)?;
-        }
+            }
+            Ok(())
+        }));
         Ok(())
+    }
+}
+
+/// The readers the tests of the store itself use.
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// Every allow-list kept: `(project, class, values)`, by project and class.
+    pub fn allow_rows(&self) -> Vec<AllowRow> {
+        self.read_sync(|c| allow_rows_in(c).unwrap_or_default())
     }
 
     /// This machine's opt-in features by project, as kept.
     pub fn local_feature_rows(&self) -> Vec<(String, Vec<String>)> {
-        let read = || -> villa::Result<Vec<(String, Vec<String>)>> {
-            let mut st = self
-                .c
-                .prepare("select project, body from local_feature order by project")
-                .map_err(db)?;
-            let rows = st
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(db)?;
-            rows.map(|r| {
-                let (p, b) = r.map_err(db)?;
-                Ok((p, decode(&b)?))
-            })
-            .collect()
-        };
-        read().unwrap_or_default()
+        self.read_sync(|c| feature_rows_in(c).unwrap_or_default())
     }
+}
+
+/// PROJECT's CLASS allow-list is VALUES now on C (empty: the list is gone with its row).
+pub(super) fn put_allow_in(
+    c: &urdr::Connection,
+    project: &str,
+    class: &str,
+    values: &[String],
+) -> villa::Result<()> {
+    if values.is_empty() {
+        c.execute(
+            "delete from runner_allow where project = ?1 and class = ?2",
+            [project, class],
+        )
+        .map_err(db)?;
+    } else {
+        c.execute(
+            "insert into runner_allow(project, class, body) values (?1, ?2, ?3) \
+             on conflict(project, class) do update set body = excluded.body",
+            (project, class, encode(&values)?),
+        )
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// Every allow-list on C: `(project, class, values)`, by project and class.
+pub(super) fn allow_rows_in(c: &urdr::Connection) -> villa::Result<Vec<AllowRow>> {
+    let mut st = c
+        .prepare("select project, class, body from runner_allow order by project, class")
+        .map_err(db)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db)?;
+    rows.map(|r| {
+        let (p, c, b) = r.map_err(db)?;
+        Ok((p, c, decode(&b)?))
+    })
+    .collect()
+}
+
+/// This machine's opt-in features by project on C.
+pub(super) fn feature_rows_in(c: &urdr::Connection) -> villa::Result<Vec<(String, Vec<String>)>> {
+    let mut st = c
+        .prepare("select project, body from local_feature order by project")
+        .map_err(db)?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(db)?;
+    rows.map(|r| {
+        let (p, b) = r.map_err(db)?;
+        Ok((p, decode(&b)?))
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -104,45 +205,48 @@ mod tests {
     // none of it
     #[test]
     fn health_allow_lists_and_features_are_the_stores_own_rows_not_kv() {
-        let dir = tempfile::tempdir().unwrap();
-        {
-            let mut s = store(dir.path());
-            s.set_health("r1", Some(&Health::Unproven)).unwrap();
-            s.put_allow("p1", "image", &["sha256:aa".into(), "sha256:bb".into()])
-                .unwrap();
-            s.put_allow("p1", "host", &["h".into()]).unwrap();
-            s.put_allow("p2", "image", &["sha256:cc".into()]).unwrap();
-            s.put_local_features("p1", &["podman".into()]).unwrap();
-            assert_eq!(s.kv_count(), 0, "no kv row of the runners' state");
-        }
-        let mut s = reload(dir.path());
-        assert_eq!(s.health("r1"), Health::Unproven);
-        assert_eq!(
-            s.allow_rows(),
-            vec![
-                ("p1".to_string(), "host".to_string(), vec!["h".to_string()]),
-                (
-                    "p1".to_string(),
-                    "image".to_string(),
-                    vec!["sha256:aa".to_string(), "sha256:bb".to_string()]
-                ),
-                (
-                    "p2".to_string(),
-                    "image".to_string(),
-                    vec!["sha256:cc".to_string()]
-                ),
-            ]
-        );
-        assert_eq!(
-            s.local_feature_rows(),
-            vec![("p1".to_string(), vec!["podman".to_string()])]
-        );
-        // an emptied list and a runner gone leave no row
-        s.put_allow("p2", "image", &[]).unwrap();
-        s.put_local_features("p1", &[]).unwrap();
-        s.set_health("r1", None).unwrap();
-        assert_eq!(s.allow_rows().len(), 2);
-        assert!(s.local_feature_rows().is_empty());
-        assert_eq!(s.kv_count(), 0);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let mut s = store(b, dir.path());
+                s.set_health("r1", Some(&Health::Unproven)).unwrap();
+                s.put_allow("p1", "image", &["sha256:aa".into(), "sha256:bb".into()])
+                    .unwrap();
+                s.put_allow("p1", "host", &["h".into()]).unwrap();
+                s.put_allow("p2", "image", &["sha256:cc".into()]).unwrap();
+                s.put_local_features("p1", &["podman".into()]).unwrap();
+                assert_eq!(s.kv_count(), 0, "no kv row of the runners' state");
+            }
+            let mut s = reload(b, dir.path());
+            assert_eq!(s.health("r1"), Health::Unproven);
+            assert_eq!(
+                s.allow_rows(),
+                vec![
+                    ("p1".to_string(), "host".to_string(), vec!["h".to_string()]),
+                    (
+                        "p1".to_string(),
+                        "image".to_string(),
+                        vec!["sha256:aa".to_string(), "sha256:bb".to_string()]
+                    ),
+                    (
+                        "p2".to_string(),
+                        "image".to_string(),
+                        vec!["sha256:cc".to_string()]
+                    ),
+                ]
+            );
+            assert_eq!(
+                s.local_feature_rows(),
+                vec![("p1".to_string(), vec!["podman".to_string()])]
+            );
+            // an emptied list and a runner gone leave no row
+            s.put_allow("p2", "image", &[]).unwrap();
+            s.put_local_features("p1", &[]).unwrap();
+            s.set_health("r1", None).unwrap();
+            assert_eq!(s.allow_rows().len(), 2);
+            assert!(s.local_feature_rows().is_empty());
+            assert_eq!(s.kv_count(), 0);
+        })
+        .unwrap();
     }
 }

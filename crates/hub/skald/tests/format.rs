@@ -349,93 +349,106 @@ fn highlights_use_only_the_portable_subset() {
     );
 }
 
-fn write(dir: &std::path::Path, rel: &str, text: &str) {
+fn write(b: &saman::Blocking, dir: &std::path::Path, rel: &str, text: &str) {
     let p = dir.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(&p, text.as_bytes()).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+    eitri::replace_file(b, &p, text.as_bytes()).unwrap();
 }
 
 #[test]
 fn a_pack_folder_is_checked_whole() {
-    let d = tempfile::tempdir().unwrap();
-    write(d.path(), "pack.eld", &scala());
-    write(
-        d.path(),
-        "queries/tags.scm",
-        "(function_declaration) @definition.function",
-    );
-    write(d.path(), "queries/chunks.scm", "");
-    write(
-        d.path(),
-        "queries/highlights.scm",
-        r#"((a) @b (#eq? @b "x"))"#,
-    );
-    let r = check_dir(d.path(), Source::Fetched, &Claims::default());
-    assert!(r.problems.is_empty(), "{:?}", r.problems);
-    assert_eq!(r.manifest.unwrap().pack, "scala");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        write(b, d.path(), "pack.eld", &scala());
+        write(
+            b,
+            d.path(),
+            "queries/tags.scm",
+            "(function_declaration) @definition.function",
+        );
+        write(b, d.path(), "queries/chunks.scm", "");
+        write(
+            b,
+            d.path(),
+            "queries/highlights.scm",
+            r#"((a) @b (#eq? @b "x"))"#,
+        );
+        let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(r.manifest.unwrap().pack, "scala");
 
-    // a named query that is missing
-    std::fs::remove_file(d.path().join("queries/chunks.scm")).unwrap();
-    let r = check_dir(d.path(), Source::Fetched, &Claims::default());
-    assert!(
-        r.problems.iter().any(|p| p.path == "hrafn.chunks"),
-        "{:?}",
-        r.problems
-    );
+        // a named query that is missing
+        eitri::fs::remove_file(b, d.path().join("queries/chunks.scm")).unwrap();
+        let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
+        assert!(
+            r.problems.iter().any(|p| p.path == "hrafn.chunks"),
+            "{:?}",
+            r.problems
+        );
 
-    // a generic mode needs highlights.scm; a bad predicate in it is refused with its file
-    write(d.path(), "queries/chunks.scm", "");
-    write(
-        d.path(),
-        "queries/highlights.scm",
-        r#"((a) @b (#lua-match? @b "x"))"#,
-    );
-    let r = check_dir(d.path(), Source::Fetched, &Claims::default());
-    assert!(
-        r.problems
-            .iter()
-            .any(|p| p.kind == ProblemKind::Highlights && p.path == "queries/highlights.scm")
-    );
-    std::fs::remove_file(d.path().join("queries/highlights.scm")).unwrap();
-    let r = check_dir(d.path(), Source::Fetched, &Claims::default());
-    assert!(
-        r.problems
-            .iter()
-            .any(|p| p.path == "queries/highlights.scm")
-    );
+        // a generic mode needs highlights.scm; a bad predicate in it is refused with its file
+        write(b, d.path(), "queries/chunks.scm", "");
+        write(
+            b,
+            d.path(),
+            "queries/highlights.scm",
+            r#"((a) @b (#lua-match? @b "x"))"#,
+        );
+        let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.kind == ProblemKind::Highlights && p.path == "queries/highlights.scm")
+        );
+        eitri::fs::remove_file(b, d.path().join("queries/highlights.scm")).unwrap();
+        let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.path == "queries/highlights.scm")
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_symlink_leaving_the_pack_is_refused() {
-    let d = tempfile::tempdir().unwrap();
-    let outside = tempfile::tempdir().unwrap();
-    write(outside.path(), "secret.scm", "");
-    write(d.path(), "pack.eld", &scala());
-    write(d.path(), "queries/chunks.scm", "");
-    write(d.path(), "queries/highlights.scm", "");
-    std::fs::create_dir_all(d.path().join("queries")).unwrap();
-    std::os::unix::fs::symlink(
-        outside.path().join("secret.scm"),
-        d.path().join("queries/tags.scm"),
-    )
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(b, outside.path(), "secret.scm", "");
+        write(b, d.path(), "pack.eld", &scala());
+        write(b, d.path(), "queries/chunks.scm", "");
+        write(b, d.path(), "queries/highlights.scm", "");
+        eitri::fs::create_dir_all(b, d.path().join("queries")).unwrap();
+        eitri::fs::symlink(
+            b,
+            outside.path().join("secret.scm"),
+            d.path().join("queries/tags.scm"),
+        )
+        .unwrap();
+        let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.path == "hrafn.tags" && p.message.contains("symlink")),
+            "{:?}",
+            r.problems
+        );
+    })
     .unwrap();
-    let r = check_dir(d.path(), Source::Fetched, &Claims::default());
-    assert!(
-        r.problems
-            .iter()
-            .any(|p| p.path == "hrafn.tags" && p.message.contains("symlink")),
-        "{:?}",
-        r.problems
-    );
 }
 
 #[test]
 fn a_missing_manifest_is_one_problem() {
-    let d = tempfile::tempdir().unwrap();
-    let r = check_dir(d.path(), Source::Fetched, &Claims::default());
-    assert!(r.manifest.is_none());
-    assert_eq!(r.problems.len(), 1);
-    assert_eq!(r.problems[0].path, "pack.eld");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let r = check_dir(b, d.path(), Source::Fetched, &Claims::default());
+        assert!(r.manifest.is_none());
+        assert_eq!(r.problems.len(), 1);
+        assert_eq!(r.problems[0].path, "pack.eld");
+    })
+    .unwrap();
 }
 
 const LSP_ADAPTER: &str = r#":adapters ((:id "jv" :name "Java" :types ("java") :find (:tools "jv/x.jar")

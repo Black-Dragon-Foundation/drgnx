@@ -20,3 +20,15 @@ name = "the package"
 parser = "junit"
 report = "junit.xml"
 unit = "package"
+
+# The modules a stage builds with, offline (`deps = true`): `go mod vendor` writes the `vendor/` folder, which a stage
+# sees at `vendor/` (the fetch's module cache is removed).
+[fetch]
+shape = "vendor"
+pins = ["**/go.mod", "**/go.sum"]
+config = ["go.work", "go.work.sum"]
+hosts = ["proxy.golang.org:443", "sum.golang.org:443"]
+steps = [["sh", "-c", 'export GOMODCACHE="$0/.gomod" && go mod vendor -o "$0/.v" && cp -a "$0/.v/." "$0/" && chmod -R u+w "$0/.gomod" && rm -r "$0/.gomod" "$0/.v"', "{out}"]]
+use = { mode = "ro", at = "vendor" }
+use-env = { GOFLAGS = "-mod=vendor", GOPROXY = "off" }
+pinned = "go.sum"

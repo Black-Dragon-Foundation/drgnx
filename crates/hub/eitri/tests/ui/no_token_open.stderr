@@ -1,0 +1,15 @@
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+ --> tests/ui/no_token_open.rs:5:26
+  |
+5 |     std::hint::black_box(eitri::open_read(std::path::Path::new("/etc/hostname")));
+  |                          ^^^^^^^^^^^^^^^^ ------------------------------------- argument #1 of type `&saman::token::Blocking` is missing
+  |
+note: function defined here
+ --> src/lib.rs
+  |
+  | pub fn open_read(_b: &Blocking, abs: &Path) -> Result<File, FsError> {
+  |        ^^^^^^^^^
+help: provide the argument
+  |
+5 |     std::hint::black_box(eitri::open_read(/* &Blocking */, std::path::Path::new("/etc/hostname")));
+  |                                           ++++++++++++++++

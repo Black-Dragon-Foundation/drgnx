@@ -169,7 +169,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<HostArgs
 }
 
 /// `ratatoskr browser-host …`: parse, check the layer, take the two fds, [`serve`]. Its exit code.
-pub fn main(args: Vec<OsString>) -> i32 {
+pub fn main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
@@ -179,7 +179,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     };
     // before anything else: an unlayered host touches no fd and makes no dir
     if !a.unconfined
-        && let Err(why) = check_layered()
+        && let Err(why) = check_layered(b)
     {
         annall::err_line(&format!(
             "ratatoskr browser-host: refusing to run outside the browser layer: {why}"
@@ -193,13 +193,13 @@ pub fn main(args: Vec<OsString>) -> i32 {
             return EXIT_FAILED;
         }
     };
-    serve(&a.cfg, hub, ready)
+    serve(b, &a.cfg, hub, ready)
 }
 
 /// Whether this process runs under the browser layer: `no_new_privs` is set (`/proc/self/status`), and a TCP bind on
 /// loopback is refused. The browser layer binds no port at all; the agent's own layer and an unsandboxed process may.
-pub fn check_layered() -> villa::Result<()> {
-    let status = eitri::fs::read_to_string("/proc/self/status")
+pub fn check_layered(b: &saman::Blocking) -> villa::Result<()> {
+    let status = eitri::fs::read_to_string(b, "/proc/self/status")
         .map_err(|e| villa::Error::io(format!("cannot read /proc/self/status: {e}")))?;
     let nnp = status
         .lines()
@@ -278,7 +278,7 @@ pub fn chromium_env(cfg: &HostCfg) -> Vec<(String, String)> {
 
 /// The host's work after the checks: make the dirs, say `ready` on `ready`, then serve the hub on `hub` until it
 /// closes. Its exit code: [`EXIT_OK`] after the hub's EOF, [`EXIT_FAILED`] when the stream broke.
-pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
+pub fn serve(b2: &saman::Blocking, cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
     let fail = |what: String| {
         annall::err_line(&format!("ratatoskr browser-host: {what}"));
         EXIT_FAILED
@@ -296,7 +296,9 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
             .recursive(true)
             .mode(0o700)
             .create(&d)
-            .and_then(|()| std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)));
+            .and_then(|()| {
+                eitri::fs::set_permissions(b2, &d, std::fs::Permissions::from_mode(0o700))
+            });
         if let Err(e) = made {
             return fail(format!("{}: {e}", d.display()));
         }
@@ -318,7 +320,7 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
     // and its closing is seen at once; the frames are acted on here, in order, once the stop is done.
     let (to_main, from_hub) = mpsc::channel::<FromHub>();
     annall::done(
-        saman::spawn_thread("ratatoskr:host", move || {
+        saman::spawn_thread("ratatoskr:host", move |_b| {
             let mut buf = vec![0u8; 64 * 1024];
             let end = loop {
                 let n = match input.read(&mut buf) {
@@ -351,7 +353,7 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
     );
     let mut browser: Option<Browser> = None;
     let code = loop {
-        let frames = match from_hub.recv() {
+        let frames = match saman::recv(b2, &from_hub) {
             Ok(FromHub::Frames(f)) => f,
             Ok(FromHub::End(code)) => break code,
             Err(_) => break EXIT_OK,
@@ -367,7 +369,7 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
                         "ratatoskr browser-host: a CDP message while no browser runs: dropped",
                     ),
                 },
-                KIND_CONTROL => control(cfg, &f.payload, &mut browser, &out, &sink),
+                KIND_CONTROL => control(b2, cfg, &f.payload, &mut browser, &out, &sink),
                 k => annall::err_line(&format!(
                     "ratatoskr browser-host: a frame of unknown kind {k}: dropped"
                 )),
@@ -375,7 +377,7 @@ pub fn serve(cfg: &HostCfg, hub: OwnedFd, ready: OwnedFd) -> i32 {
         }
     };
     if let Some(b) = browser.take() {
-        b.stop("hub");
+        b.stop(b2, "hub");
     }
     code
 }
@@ -388,6 +390,7 @@ enum FromHub {
 
 /// One control frame from the hub.
 fn control(
+    b2: &saman::Blocking,
     cfg: &HostCfg,
     payload: &[u8],
     browser: &mut Option<Browser>,
@@ -399,11 +402,11 @@ fn control(
         Some("start") => match browser {
             // a start that crossed an `exited` on its way gets the running one
             Some(b) => out.control(json!({"ev": "started", "pid": b.pid})),
-            None => *browser = Browser::start(cfg, out, sink),
+            None => *browser = Browser::start(b2, cfg, out, sink),
         },
         Some("stop") => {
             if let Some(b) = browser.take() {
-                b.stop(v["why"].as_str().unwrap_or("unknown"));
+                b.stop(b2, v["why"].as_str().unwrap_or("unknown"));
             }
         }
         _ => annall::err_line(&format!(
@@ -482,32 +485,40 @@ impl StderrSink {
 
     /// One line (without its newline). It is sent when no line was sent in the last [`STDERR_EVERY`], and the tail
     /// file is written then.
-    fn line(&self, line: &[u8]) {
-        let mut st = saman::lock(&self.state);
-        let Tail { bytes, sent } = &mut *st;
-        bytes.extend(line);
-        bytes.push_back(b'\n');
-        let over = bytes.len().saturating_sub(STDERR_TAIL_MAX);
-        bytes.drain(..over);
-        if sent.is_none_or(|t| t.elapsed() >= STDERR_EVERY) {
-            // the browser host is its own process, outside the hub's clock
-            *sent = Some(crate::clock::real_now());
+    fn line(&self, b: &saman::Blocking, line: &[u8]) {
+        // the tail is copied out of the lock: the file is written after it is let go
+        let due = {
+            let mut st = saman::lock(&self.state);
+            let Tail { bytes, sent } = &mut *st;
+            bytes.extend(line);
+            bytes.push_back(b'\n');
+            let over = bytes.len().saturating_sub(STDERR_TAIL_MAX);
+            bytes.drain(..over);
+            if sent.is_none_or(|t| t.elapsed() >= STDERR_EVERY) {
+                // the browser host is its own process, outside the hub's clock
+                *sent = Some(crate::clock::real_now());
+                Some(bytes.make_contiguous().to_vec())
+            } else {
+                None
+            }
+        };
+        if let Some(tail) = due {
             // the file first: whoever reads the event finds the line in it
-            write_tail(&self.path, bytes);
+            write_tail(b, &self.path, &tail);
             self.out
                 .control(json!({"ev": "stderr", "line": String::from_utf8_lossy(line)}));
         }
     }
 
     /// At the end of a stderr: the tail file holds every line.
-    fn flush(&self) {
-        let mut st = saman::lock(&self.state);
-        write_tail(&self.path, &mut st.bytes);
+    fn flush(&self, b: &saman::Blocking) {
+        let tail = saman::lock(&self.state).bytes.make_contiguous().to_vec();
+        write_tail(b, &self.path, &tail);
     }
 }
 
-fn write_tail(path: &Path, tail: &mut VecDeque<u8>) {
-    if let Err(e) = eitri::fs::write(path, tail.make_contiguous()) {
+fn write_tail(b: &saman::Blocking, path: &Path, tail: &[u8]) {
+    if let Err(e) = eitri::fs::write(b, path, tail) {
         annall::err_line(&format!("ratatoskr browser-host: {}: {e}", path.display()));
     }
 }
@@ -532,8 +543,13 @@ struct Browser {
 
 impl Browser {
     /// Start Chromium and its threads; on failure, `exited` with `error` (and the exec's code), and `None`.
-    fn start(cfg: &HostCfg, out: &Out, sink: &Arc<StderrSink>) -> Option<Browser> {
-        match spawn(cfg) {
+    fn start(
+        b: &saman::Blocking,
+        cfg: &HostCfg,
+        out: &Out,
+        sink: &Arc<StderrSink>,
+    ) -> Option<Browser> {
+        match spawn(b, cfg) {
             Ok(s) => Some(Browser::run(cfg, s, out, sink)),
             Err((code, e)) => {
                 annall::err_line(&format!(
@@ -558,7 +574,7 @@ impl Browser {
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let mut to = File::from(s.to_chrome);
         annall::done(
-            saman::spawn_thread("ratatoskr:host", move || {
+            saman::spawn_thread("ratatoskr:host", move |_b| {
                 for msg in rx {
                     if let Err(e) = to.write_all(&msg) {
                         annall::err_line(&format!(
@@ -587,7 +603,7 @@ impl Browser {
         };
         let (o, l) = (out.clone(), live.clone());
         annall::done(
-            saman::spawn_thread("ratatoskr:host", move || {
+            saman::spawn_thread("ratatoskr:host", move |_b| {
                 let mut nul = Nul::new(max);
                 let mut take = |bytes: &[u8]| {
                     for m in nul.push(bytes) {
@@ -646,7 +662,7 @@ impl Browser {
         let err = File::from(s.stderr);
         let sk = sink.clone();
         annall::done(
-            saman::spawn_thread("ratatoskr:host", move || {
+            saman::spawn_thread("ratatoskr:host", move |b| {
                 let mut r = BufReader::new(err);
                 let mut line = Vec::new();
                 loop {
@@ -661,11 +677,11 @@ impl Browser {
                             if line.last() == Some(&b'\n') {
                                 line.pop();
                             }
-                            sk.line(&line);
+                            sk.line(b, &line);
                         }
                     }
                 }
-                sk.flush();
+                sk.flush(b);
             }),
             "thread",
         );
@@ -675,7 +691,7 @@ impl Browser {
         #[cfg(test)]
         let bdir = cfg.dir.clone();
         annall::done(
-            saman::spawn_thread("ratatoskr:host", move || {
+            saman::spawn_thread("ratatoskr:host", move |b| {
                 let (code, signal) = wait_and_clear(pid, group, || {
                     let Some(mut g) = gone_w else { return };
                     let mut held: libc::c_int = 0;
@@ -686,7 +702,7 @@ impl Browser {
                         annall::done(g.write_all(&held.to_ne_bytes()), "host");
                     }
                 });
-                annall::done(drained.recv_timeout(DRAIN), "host");
+                annall::done(saman::recv_timeout(b, &drained, DRAIN), "host");
                 live.store(false, Ordering::Release);
                 annall::err_line(&format!(
                     "ratatoskr browser-host: the browser exited (code {code:?}, signal {signal:?})"
@@ -698,7 +714,7 @@ impl Browser {
                     },
                 );
                 #[cfg(test)]
-                tests::exited_delay(&bdir);
+                tests::exited_delay(b, &bdir);
                 annall::done(done_tx.send(()), "done_tx send");
             }),
             "thread",
@@ -735,15 +751,18 @@ impl Browser {
     /// SIGTERM, close the pipe, SIGKILL after [`STOP_GRACE`]; returns once `exited` is sent.  The signal goes first:
     /// with the pipe closed first, a browser that ends at the pipe's end (as Chromium does) could exit 0 before the
     /// signal came, and a stop read as the browser leaving by itself.
-    fn stop(mut self, why: &str) {
+    fn stop(mut self, b: &saman::Blocking, why: &str) {
         annall::err_line(&format!(
             "ratatoskr browser-host: stopping the browser ({why})"
         ));
         self.signal(libc::SIGTERM);
         drop(self.to_chrome.take());
-        if let Err(RecvTimeoutError::Timeout) = self.done.recv_timeout(self.grace) {
+        if let Err(RecvTimeoutError::Timeout) = saman::recv_timeout(b, &self.done, self.grace) {
             self.signal(libc::SIGKILL);
-            annall::done(self.done.recv_timeout(Duration::from_secs(5)), "host");
+            annall::done(
+                saman::recv_timeout(b, &self.done, Duration::from_secs(5)),
+                "host",
+            );
         }
     }
 
@@ -918,7 +937,7 @@ extern "C" fn child_main(arg: *mut libc::c_void) -> libc::c_int {
 /// exec'd or exited (CLONE_VFORK): nothing is read from a pipe to learn that, so a fork another thread makes between
 /// this one's pipes and its exec, holding copies of them until its own exec, holds nothing back. A failed exec is
 /// reported in `Child::errno`. The error is `(exit code, text)`: 127 not found, else 126.
-fn spawn(cfg: &HostCfg) -> Result<Spawned, (i32, String)> {
+fn spawn(_b: &saman::Blocking, cfg: &HostCfg) -> Result<Spawned, (i32, String)> {
     let setup = |e: String| (126, e);
     let argv = chromium_argv(cfg)
         .iter()
@@ -1061,8 +1080,8 @@ mod tests {
             };
             let (hub, end) = UnixStream::pair().unwrap();
             let (ready, ready_w) = std::io::pipe().unwrap();
-            let host = saman::spawn_thread("ratatoskr:host", move || {
-                serve(&cfg, end.into(), ready_w.into())
+            let host = saman::spawn_thread("ratatoskr:host", move |b| {
+                serve(b, &cfg, end.into(), ready_w.into())
             })
             .unwrap();
             Fx {
@@ -1143,22 +1162,22 @@ mod tests {
         }
 
         /// The host's exit code, within `within`.
-        fn host_exit(&mut self, within: Duration) -> i32 {
+        fn host_exit(&mut self, b: &saman::Blocking, within: Duration) -> i32 {
             let h = self.host.take().unwrap();
             skuld::wait_until("the host's exit", within.as_secs().max(1), || {
                 h.is_finished().then_some(())
             });
-            h.join().unwrap()
+            saman::join(b, h).unwrap()
         }
     }
 
     /// The waiter held between `exited` and its word to the host's loop while the test keeps `exited-hold` in the
     /// browser's dir: a waiter thread that a loaded machine runs late.
-    pub(super) fn exited_delay(dir: &Path) {
+    pub(super) fn exited_delay(b: &saman::Blocking, dir: &Path) {
         let hold = dir.join("exited-hold");
-        if hold.exists() {
+        if eitri::fs::present(b, &hold) {
             skuld::wait_until("the test lets the waiter go", 30, || {
-                (!hold.exists()).then_some(())
+                (!eitri::fs::present(b, &hold)).then_some(())
             });
         }
     }
@@ -1169,14 +1188,14 @@ mod tests {
 
     /// No live process is left in `pid`'s group, within 2 s (it panics otherwise). Read from `/proc`, since a killed
     /// orphan stays a zombie in the group until the namespace's init reaps it, and a container's may never.
-    fn group_gone(pid: libc::pid_t) -> bool {
+    fn group_gone(b: &saman::Blocking, pid: libc::pid_t) -> bool {
         let pgrp = pid.to_string();
         skuld::wait_until("no live process in the group", 2, || {
-            let alive = std::fs::read_dir("/proc")
+            let alive = eitri::fs::read_dir(b, "/proc")
                 .unwrap()
                 .filter_map(Result::ok)
                 .any(|e| {
-                    let Ok(stat) = eitri::fs::read_to_string(e.path().join("stat")) else {
+                    let Ok(stat) = eitri::fs::read_to_string(b, e.path().join("stat")) else {
                         return false;
                     };
                     // after the command's ")": state ppid pgrp …
@@ -1191,43 +1210,46 @@ mod tests {
 
     #[test]
     fn ready_then_start_then_relay() {
-        let mut fx = Fx::new();
-        let mut line = String::new();
-        fx.ready.read_to_string(&mut line).unwrap();
-        assert_eq!(line, "ready\n", "ready, then the pipe closed");
-        for sub in ["profile", "downloads"] {
-            let m = std::fs::metadata(fx.bdir().join(sub)).unwrap();
-            assert!(m.is_dir());
-            assert_eq!(m.permissions().mode() & 0o777, 0o700, "{sub}");
-        }
-        let pid = fx.start();
-        assert!(pid > 0);
-        fx.cdp(r#"{"id":1,"method":"Browser.getVersion"}"#);
-        let r = fx.reply(1);
-        assert_eq!(r["result"]["echo"]["method"], "Browser.getVersion", "{r}");
-        let e = fx.event("stderr", Duration::from_secs(5));
-        assert_eq!(e["line"], "fake-chromium: up");
-        let tail = eitri::fs::read_to_string(fx.bdir().join(STDERR_TAIL_FILE)).unwrap();
-        assert!(tail.contains("fake-chromium: up"), "{tail:?}");
-        let argv = std::fs::read(fx.bdir().join("argv")).unwrap();
-        let argv: Vec<String> = argv
-            .split(|&b| b == 0)
-            .filter(|a| !a.is_empty())
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect();
-        let cfg = HostCfg {
-            program: stand_in(),
-            dir: fx.bdir(),
-            web_port: 3130,
-            max_message: 1,
-            headless_shell: false,
-            stop_grace: STOP_GRACE,
-        };
-        assert_eq!(argv, chromium_argv(&cfg)[1..], "the flags, exactly");
-        fx.control(json!({"op": "stop", "why": "idle"}));
-        fx.event("exited", Duration::from_secs(20));
-        assert!(group_gone(pid));
-        drop(fx.hub);
+        saman::entry(|b2| {
+            let mut fx = Fx::new();
+            let mut line = String::new();
+            fx.ready.read_to_string(&mut line).unwrap();
+            assert_eq!(line, "ready\n", "ready, then the pipe closed");
+            for sub in ["profile", "downloads"] {
+                let m = eitri::fs::metadata(b2, fx.bdir().join(sub)).unwrap();
+                assert!(m.is_dir());
+                assert_eq!(m.permissions().mode() & 0o777, 0o700, "{sub}");
+            }
+            let pid = fx.start();
+            assert!(pid > 0);
+            fx.cdp(r#"{"id":1,"method":"Browser.getVersion"}"#);
+            let r = fx.reply(1);
+            assert_eq!(r["result"]["echo"]["method"], "Browser.getVersion", "{r}");
+            let e = fx.event("stderr", Duration::from_secs(5));
+            assert_eq!(e["line"], "fake-chromium: up");
+            let tail = eitri::fs::read_to_string(b2, fx.bdir().join(STDERR_TAIL_FILE)).unwrap();
+            assert!(tail.contains("fake-chromium: up"), "{tail:?}");
+            let argv = eitri::fs::read(b2, fx.bdir().join("argv")).unwrap();
+            let argv: Vec<String> = argv
+                .split(|&b| b == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            let cfg = HostCfg {
+                program: stand_in(),
+                dir: fx.bdir(),
+                web_port: 3130,
+                max_message: 1,
+                headless_shell: false,
+                stop_grace: STOP_GRACE,
+            };
+            assert_eq!(argv, chromium_argv(&cfg)[1..], "the flags, exactly");
+            fx.control(json!({"op": "stop", "why": "idle"}));
+            fx.event("exited", Duration::from_secs(20));
+            assert!(group_gone(b2, pid));
+            drop(fx.hub);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1256,32 +1278,29 @@ mod tests {
     /// `exited` gets on: never the dead one, whose messages would be dropped.
     #[test]
     fn a_start_after_exited_gets_a_fresh_browser() {
-        let mut fx = Fx::new();
-        let mut line = String::new();
-        fx.ready.read_to_string(&mut line).unwrap();
-        let hold = fx.bdir().join("exited-hold");
-        eitri::fs::write(&hold, "").unwrap();
-        struct Release(PathBuf);
-        impl Drop for Release {
-            fn drop(&mut self) {
-                annall::done(std::fs::remove_file(&self.0), "std::fs::remove_file");
-            }
-        }
-        let release = Release(hold);
-        let pid = fx.start();
-        fx.cdp(r#"{"id":1,"method":"Fake.crash"}"#);
-        fx.event("exited", Duration::from_secs(5));
-        // the hub read `exited` and starts again while the waiter has not got on yet
-        fx.control(json!({"op": "start"}));
-        let again = fx.event("started", Duration::from_secs(5));
-        drop(release);
-        assert_ne!(
-            again["pid"].as_i64(),
-            Some(i64::from(pid)),
-            "a fresh browser, not the one that exited: {again}"
-        );
-        fx.cdp(r#"{"id":2,"method":"Page.enable"}"#);
-        fx.reply(2);
+        saman::entry(|b| {
+            let mut fx = Fx::new();
+            let mut line = String::new();
+            fx.ready.read_to_string(&mut line).unwrap();
+            let hold = fx.bdir().join("exited-hold");
+            eitri::fs::write(b, &hold, "").unwrap();
+            let pid = fx.start();
+            fx.cdp(r#"{"id":1,"method":"Fake.crash"}"#);
+            fx.event("exited", Duration::from_secs(5));
+            // the hub read `exited` and starts again while the waiter has not got on yet
+            fx.control(json!({"op": "start"}));
+            let again = fx.event("started", Duration::from_secs(5));
+            // the hold is released: the file goes (a failed test leaves it in the fixture's own folder)
+            annall::done(eitri::fs::remove_file(b, &hold), "std::fs::remove_file");
+            assert_ne!(
+                again["pid"].as_i64(),
+                Some(i64::from(pid)),
+                "a fresh browser, not the one that exited: {again}"
+            );
+            fx.cdp(r#"{"id":2,"method":"Page.enable"}"#);
+            fx.reply(2);
+        })
+        .unwrap();
     }
 
     /// A fork of another thread (a test's, here; in the hub any `Command` spawn) made between `spawn`'s pipes and its
@@ -1309,7 +1328,7 @@ mod tests {
             }
         }
         HOLDER.store(pid, Ordering::SeqCst);
-        saman::spawn_thread("ratatoskr:host", move || {
+        saman::spawn_thread("ratatoskr:host", move |_b| {
             let mut st = 0;
             // SAFETY: reaps the child made above.
             unsafe { libc::waitpid(pid, &mut st, 0) };
@@ -1376,21 +1395,24 @@ mod tests {
 
     #[test]
     fn stop_kills_the_browser_by_sigkill_after_the_grace() {
-        let mut fx = Fx::new();
-        let pid = fx.start();
-        // it ignores SIGTERM and the pipe's end from here on: only the SIGKILL after the grace ends it
-        fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
-        fx.reply(1);
-        fx.control(json!({"op": "stop", "why": "idle"}));
-        // by the SIGKILL after the grace (a SIGTERM did not end it); the bound is a generous one, the order is the test
-        let e = fx.event("exited", Duration::from_secs(20));
-        assert_eq!(e["signal"], libc::SIGKILL, "{e}");
-        assert!(group_gone(pid), "nothing of its group is left");
-        // a stopped browser starts again
-        let again = fx.start();
-        assert_ne!(again, pid);
-        fx.cdp(r#"{"id":2,"method":"Page.enable"}"#);
-        fx.reply(2);
+        saman::entry(|b| {
+            let mut fx = Fx::new();
+            let pid = fx.start();
+            // it ignores SIGTERM and the pipe's end from here on: only the SIGKILL after the grace ends it
+            fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
+            fx.reply(1);
+            fx.control(json!({"op": "stop", "why": "idle"}));
+            // by the SIGKILL after the grace (a SIGTERM did not end it); the bound is a generous one, the order is the test
+            let e = fx.event("exited", Duration::from_secs(20));
+            assert_eq!(e["signal"], libc::SIGKILL, "{e}");
+            assert!(group_gone(b, pid), "nothing of its group is left");
+            // a stopped browser starts again
+            let again = fx.start();
+            assert_ne!(again, pid);
+            fx.cdp(r#"{"id":2,"method":"Page.enable"}"#);
+            fx.reply(2);
+        })
+        .unwrap();
     }
 
     /// A copy of the pipe's write end in a process outside the browser's group (in a test run, any fork beside the host
@@ -1399,169 +1421,193 @@ mod tests {
     /// never passed on.
     #[test]
     fn a_stray_copy_of_the_pipe_is_never_read_after_the_end() {
-        let mut fx = Fx::new();
-        let pid = fx.start();
-        fx.cdp(r#"{"id":1,"method":"Fake.stray"}"#);
-        fx.reply(1);
-        let stray = skuld::wait_until("the stray's pid", 5, || {
-            eitri::fs::read_to_string(fx.bdir().join("stray"))
-                .ok()
-                .and_then(|p| p.trim().parse::<libc::pid_t>().ok())
-        });
-        struct Kill(libc::pid_t);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                // SAFETY: SIGKILL to the stray this test made (not our child: init reaps it)
-                unsafe { libc::kill(self.0, libc::SIGKILL) };
+        saman::entry(|b| {
+            let mut fx = Fx::new();
+            let pid = fx.start();
+            fx.cdp(r#"{"id":1,"method":"Fake.stray"}"#);
+            fx.reply(1);
+            let stray = skuld::wait_until("the stray's pid", 5, || {
+                eitri::fs::read_to_string(b, fx.bdir().join("stray"))
+                    .ok()
+                    .and_then(|p| p.trim().parse::<libc::pid_t>().ok())
+            });
+            struct Kill(libc::pid_t);
+            impl Drop for Kill {
+                fn drop(&mut self) {
+                    // SAFETY: SIGKILL to the stray this test made (not our child: init reaps it)
+                    unsafe { libc::kill(self.0, libc::SIGKILL) };
+                }
             }
-        }
-        let _stray = Kill(stray);
-        fx.control(json!({"op": "stop", "why": "idle"}));
-        let e = fx.event("exited", Duration::from_secs(20));
-        assert_eq!(e["signal"], libc::SIGTERM, "{e}");
-        assert!(group_gone(pid), "nothing of its group is left");
-        // the stray wrote once the browser was reaped: nothing of it came before `exited`, nor comes after
-        skuld::wait_until("the stray's write", 5, || {
-            fx.bdir().join("stray-wrote").exists().then_some(())
-        });
-        let stray_said =
-            |f: &Frame| f.kind == KIND_CDP && f.payload.windows(9).any(|w| w == b"fromStray");
-        // a frame through the host after the write: the stream goes on, and holds nothing of the stray
-        fx.start();
-        fx.cdp(r#"{"id":2,"method":"Page.enable"}"#);
-        fx.reply(2);
-        assert!(!fx.backlog.iter().any(stray_said), "{:?}", fx.backlog);
+            let _stray = Kill(stray);
+            fx.control(json!({"op": "stop", "why": "idle"}));
+            let e = fx.event("exited", Duration::from_secs(20));
+            assert_eq!(e["signal"], libc::SIGTERM, "{e}");
+            assert!(group_gone(b, pid), "nothing of its group is left");
+            // the stray wrote once the browser was reaped: nothing of it came before `exited`, nor comes after
+            skuld::wait_until("the stray's write", 5, || {
+                eitri::fs::present(b, fx.bdir().join("stray-wrote")).then_some(())
+            });
+            let stray_said =
+                |f: &Frame| f.kind == KIND_CDP && f.payload.windows(9).any(|w| w == b"fromStray");
+            // a frame through the host after the write: the stream goes on, and holds nothing of the stray
+            fx.start();
+            fx.cdp(r#"{"id":2,"method":"Page.enable"}"#);
+            fx.reply(2);
+            assert!(!fx.backlog.iter().any(stray_said), "{:?}", fx.backlog);
+        })
+        .unwrap();
     }
 
     #[test]
     fn eof_on_the_hub_fd_ends_everything() {
-        let mut fx = Fx::new();
-        let pid = fx.start();
-        fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
-        fx.reply(1);
-        // the hub is gone
-        fx.hub.shutdown(std::net::Shutdown::Both).unwrap();
-        assert_eq!(fx.host_exit(Duration::from_secs(20)), EXIT_OK);
-        assert!(group_gone(pid), "no browser process is left");
+        saman::entry(|b| {
+            let mut fx = Fx::new();
+            let pid = fx.start();
+            fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
+            fx.reply(1);
+            // the hub is gone
+            fx.hub.shutdown(std::net::Shutdown::Both).unwrap();
+            assert_eq!(fx.host_exit(b, Duration::from_secs(20)), EXIT_OK);
+            assert!(group_gone(b, pid), "no browser process is left");
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_hub_closing_with_lines_unread_ends_everything_too() {
-        use std::os::fd::AsRawFd;
-        let mut fx = Fx::new();
-        let pid = fx.start();
-        fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
-        fx.reply(1);
-        // the next reply is in the hub's queue, unread, when the hub closes: the host's read is a reset, not an EOF
-        fx.cdp(r#"{"id":2,"method":"Browser.getVersion"}"#);
-        let fd = fx.hub.as_raw_fd();
-        skuld::wait_until("the reply, queued", 5, || {
-            let mut n: libc::c_int = 0;
-            // SAFETY: FIONREAD writes one c_int to the pointer, which lives across the call
-            let r = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut n) };
-            (r == 0 && n > 0).then_some(())
-        });
-        drop(fx.hub);
-        let h = fx.host.take().unwrap();
-        skuld::wait_until("the host's exit", 20, || h.is_finished().then_some(()));
-        assert_eq!(h.join().unwrap(), EXIT_OK);
-        assert!(group_gone(pid), "no browser process is left");
+        saman::entry(|b| {
+            use std::os::fd::AsRawFd;
+            let mut fx = Fx::new();
+            let pid = fx.start();
+            fx.cdp(r#"{"id":1,"method":"Fake.stubborn"}"#);
+            fx.reply(1);
+            // the next reply is in the hub's queue, unread, when the hub closes: the host's read is a reset, not an EOF
+            fx.cdp(r#"{"id":2,"method":"Browser.getVersion"}"#);
+            let fd = fx.hub.as_raw_fd();
+            skuld::wait_until("the reply, queued", 5, || {
+                let mut n: libc::c_int = 0;
+                // SAFETY: FIONREAD writes one c_int to the pointer, which lives across the call
+                let r = unsafe { libc::ioctl(fd, libc::FIONREAD, &mut n) };
+                (r == 0 && n > 0).then_some(())
+            });
+            drop(fx.hub);
+            let h = fx.host.take().unwrap();
+            skuld::wait_until("the host's exit", 20, || h.is_finished().then_some(()));
+            assert_eq!(saman::join(b, h).unwrap(), EXIT_OK);
+            assert!(group_gone(b, pid), "no browser process is left");
+        })
+        .unwrap();
     }
 
     #[test]
     fn crash_is_reported_as_exited() {
-        let mut fx = Fx::new();
-        let pid = fx.start();
-        fx.cdp(r#"{"id":1,"method":"Fake.crash"}"#);
-        let e = fx.event("exited", Duration::from_secs(20));
-        assert_eq!(e["signal"], libc::SIGKILL, "{e}");
-        assert_eq!(e["code"], Value::Null, "{e}");
-        assert!(group_gone(pid));
-        // the next start is a fresh browser through the same host
-        let again = fx.start();
-        assert_ne!(again, pid);
-        fx.cdp(r#"{"id":2,"method":"Browser.getVersion"}"#);
-        fx.reply(2);
+        saman::entry(|b| {
+            let mut fx = Fx::new();
+            let pid = fx.start();
+            fx.cdp(r#"{"id":1,"method":"Fake.crash"}"#);
+            let e = fx.event("exited", Duration::from_secs(20));
+            assert_eq!(e["signal"], libc::SIGKILL, "{e}");
+            assert_eq!(e["code"], Value::Null, "{e}");
+            assert!(group_gone(b, pid));
+            // the next start is a fresh browser through the same host
+            let again = fx.start();
+            assert_ne!(again, pid);
+            fx.cdp(r#"{"id":2,"method":"Browser.getVersion"}"#);
+            fx.reply(2);
+        })
+        .unwrap();
     }
 
     #[test]
     fn env_is_only_its_own() {
-        let mut fx = Fx::new();
-        fx.start();
-        fx.cdp(r#"{"id":1,"method":"Browser.getVersion"}"#);
-        fx.reply(1);
-        let raw = std::fs::read(fx.bdir().join("environ")).unwrap();
-        let mut env: Vec<String> = raw
-            .split(|&b| b == 0)
-            .filter(|a| !a.is_empty())
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect();
-        env.sort();
-        let d = fx.bdir().to_string_lossy().into_owned();
-        assert_eq!(
-            env,
-            [
-                format!("HOME={d}"),
-                format!("TMPDIR={d}"),
-                format!("{}={d}", stig::Xdg::Cache.var())
-            ]
-        );
+        saman::entry(|b2| {
+            let mut fx = Fx::new();
+            fx.start();
+            fx.cdp(r#"{"id":1,"method":"Browser.getVersion"}"#);
+            fx.reply(1);
+            let raw = eitri::fs::read(b2, fx.bdir().join("environ")).unwrap();
+            let mut env: Vec<String> = raw
+                .split(|&b| b == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+            env.sort();
+            let d = fx.bdir().to_string_lossy().into_owned();
+            assert_eq!(
+                env,
+                [
+                    format!("HOME={d}"),
+                    format!("TMPDIR={d}"),
+                    format!("{}={d}", stig::Xdg::Cache.var())
+                ]
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_program_that_cannot_start_is_exited_with_its_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = HostCfg {
-            program: dir.path().join("no-such-chromium"),
-            dir: dir.path().join("browser"),
-            web_port: 3130,
-            max_message: 1 << 20,
-            headless_shell: false,
-            stop_grace: STOP_GRACE,
-        };
-        let (out, mut hub) = UnixStream::pair().unwrap();
-        let sink = Arc::new(StderrSink::new(
-            dir.path().join("t"),
-            Out(Arc::new(Mutex::new(File::from(OwnedFd::from(out))))),
-        ));
-        let o = sink.out.clone();
-        assert!(Browser::start(&cfg, &o, &sink).is_none());
-        drop((o, sink));
-        let mut bytes = vec![];
-        hub.read_to_end(&mut bytes).unwrap();
-        let f = FrameDecoder::new(1 << 20).push(&bytes).unwrap();
-        let v = control_ev(&f[0]).unwrap();
-        assert_eq!(v["ev"], "exited");
-        assert_eq!(v["code"], 127);
-        assert!(
-            v["error"].as_str().unwrap().contains("no-such-chromium"),
-            "{v}"
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = HostCfg {
+                program: dir.path().join("no-such-chromium"),
+                dir: dir.path().join("browser"),
+                web_port: 3130,
+                max_message: 1 << 20,
+                headless_shell: false,
+                stop_grace: STOP_GRACE,
+            };
+            let (out, mut hub) = UnixStream::pair().unwrap();
+            let sink = Arc::new(StderrSink::new(
+                dir.path().join("t"),
+                Out(Arc::new(Mutex::new(File::from(OwnedFd::from(out))))),
+            ));
+            let o = sink.out.clone();
+            assert!(Browser::start(b, &cfg, &o, &sink).is_none());
+            drop((o, sink));
+            let mut bytes = vec![];
+            hub.read_to_end(&mut bytes).unwrap();
+            let f = FrameDecoder::new(1 << 20).push(&bytes).unwrap();
+            let v = control_ev(&f[0]).unwrap();
+            assert_eq!(v["ev"], "exited");
+            assert_eq!(v["code"], 127);
+            assert!(
+                v["error"].as_str().unwrap().contains("no-such-chromium"),
+                "{v}"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn refuses_to_run_unlayered_without_the_flag() {
-        let why = check_layered().expect_err("a test process holds no browser layer");
-        assert!(
-            why.message().contains("no_new_privs") || why.message().contains("allowed"),
-            "{why}"
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path().join("browser");
-        let args = [
-            "--hub-fd",
-            "3",
-            "--ready-fd",
-            "4",
-            "--program",
-            "/usr/bin/true",
-            "--dir",
-            d.to_str().unwrap(),
-            "--web-port",
-            "3130",
-        ];
-        assert_eq!(main(args.map(OsString::from).to_vec()), EXIT_FAILED);
-        assert!(!d.exists(), "refused before it made anything");
+        saman::entry(|b| {
+            let why = check_layered(b).expect_err("a test process holds no browser layer");
+            assert!(
+                why.message().contains("no_new_privs") || why.message().contains("allowed"),
+                "{why}"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path().join("browser");
+            let args = [
+                "--hub-fd",
+                "3",
+                "--ready-fd",
+                "4",
+                "--program",
+                "/usr/bin/true",
+                "--dir",
+                d.to_str().unwrap(),
+                "--web-port",
+                "3130",
+            ];
+            assert_eq!(main(b, args.map(OsString::from).to_vec()), EXIT_FAILED);
+            assert!(
+                !eitri::fs::present(b, &d),
+                "refused before it made anything"
+            );
+        })
+        .unwrap();
     }
 
     #[test]

@@ -1,0 +1,155 @@
+//! The registry's test transport: one runner whose sessions take places in a budget, and a `serve` played in the test.
+
+use super::super::link::tests::Held;
+use super::super::transport::{Channel, Reader};
+use super::*;
+use mimir::BoxFuture;
+
+/// The queue's clock in these rows (seconds since the epoch).
+pub(super) const NOW: u64 = 1_000_000;
+
+/// A transport to one runner whose sessions take places in a budget of three, as `OpensshTransport` does (a second
+/// `open` while they are held is refused the same way), and whose control channel is a `serve` played here
+/// ([`fake_serve`]).
+pub(super) struct Budgeted {
+    pub(super) budget: Arc<tokio::sync::Semaphore>,
+    /// Each command it opened, in order (`serve`'s argv, or `sh -c SCRIPT`).
+    pub(super) opened: Arc<Mutex<Vec<Vec<String>>>>,
+    /// What every `sh -c` prints before it fails (exit 1); none: each one passes. A test may change it meanwhile.
+    pub(super) sh_fail: Arc<Mutex<Option<String>>>,
+    /// Each copy's `sh -c` answers only once it takes a place here (a copy that is still running): none: at once. A
+    /// question of a part's size (`wc -c`) is no copy: it answers at once.
+    pub(super) gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// The size of every `.part` file the runner holds, as its `wc -c` answers (none: no part).
+    pub(super) part: Arc<Mutex<Option<u64>>>,
+    /// Each `sh -c`'s script and the bytes of its input, in order.
+    pub(super) inputs: Arc<Mutex<Vec<(String, usize)>>>,
+}
+
+impl Transport for Budgeted {
+    fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
+        Box::pin(async move {
+            let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {
+                LinkError::Refused(format!("{}'s sessions are open already", r.name))
+            })?;
+            saman::lock(&self.opened).push(r.remote.control.clone());
+            let (p1, p2) = (p.split(1).unwrap(), p.split(1).unwrap());
+            let (hub_tx, mut serve_rx) = tokio::io::duplex(1 << 16);
+            let (mut serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
+            if r.remote.control.first().is_some_and(|c| c == "sh") {
+                // a shell: it reads its input to the end, then prints its exit code as `wrapped` has it print
+                let fail = saman::lock(&self.sh_fail).clone();
+                let script = r.remote.control.get(2).cloned().unwrap_or_default();
+                let size = script.contains("wc -c");
+                let gate = self.gate.clone().filter(|_| !size);
+                let part = *saman::lock(&self.part);
+                let inputs = self.inputs.clone();
+                drop(crate::clock::spawn("test:sh", async move {
+                    let mut input = vec![];
+                    annall::done(serve_rx.read_to_end(&mut input).await, "test sh");
+                    saman::lock(&inputs).push((script, input.len()));
+                    if let Some(g) = gate {
+                        annall::done(g.acquire().await.map(|p| p.forget()), "test sh gate");
+                    }
+                    let text = match fail {
+                        Some(why) => format!("{why}\n{EXIT}1\n"),
+                        None if size => format!("{}\n{EXIT}0\n", part.unwrap_or(0)),
+                        None => format!("\n{EXIT}0\n"),
+                    };
+                    annall::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
+                    annall::done(serve_tx.shutdown().await, "test sh");
+                }));
+            } else {
+                drop(crate::clock::spawn(
+                    "test:serve",
+                    fake_serve(serve_rx, serve_tx),
+                ));
+            }
+            let bulk = |p| {
+                Channel::new(
+                    Box::new(tokio::io::sink()),
+                    Box::new(Held::new(tokio::io::empty(), p)),
+                )
+            };
+            Ok(Channels {
+                control: Channel::new(Box::new(hub_tx), Box::new(Held::new(hub_rx, p1))),
+                bulk_in: bulk(p2),
+                bulk_out: bulk(p),
+            })
+        })
+    }
+    fn round_trip<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Duration, LinkError>> {
+        Box::pin(async { Err(LinkError::Lost) })
+    }
+    fn replace_master<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok`, the hub's `ping` a `pong`
+/// with the hub's own time (its clock), a
+/// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass.
+async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream) {
+    let mut rx = BufReader::new(Box::new(rx) as Reader);
+    while let Ok(Some(f)) = link::read_frame(&mut rx).await {
+        let answers = match f {
+            Frame::Hello { hub_id, .. } => vec![Frame::HelloOk {
+                version: PROTO_VERSION,
+                bundle: String::new(),
+                hub_id,
+                runner_id: String::new(),
+                boot_id: String::new(),
+                linger: true,
+                attempts: vec![],
+                missing: vec![],
+            }],
+            // its clock is the hub's
+            Frame::Ping { at, ms } => vec![Frame::Pong {
+                at,
+                ms,
+                now_ms: ms,
+                slow: None,
+            }],
+            Frame::Probe => vec![Frame::ProbeResult {
+                facts: Some(sleipnir::proto::Facts {
+                    disk_free_gb: 100,
+                    ..Default::default()
+                }),
+                missing: vec![],
+                limits: None,
+                features: vec![],
+                mem_available_mib: 8192,
+            }],
+            Frame::Offer { r, .. } => vec![Frame::Admit {
+                r,
+                grant: forseti::Grant {
+                    cores: 1,
+                    mem_cap_mib: 256,
+                    reserve_mib: 64,
+                },
+            }],
+            Frame::Start { r, .. } => vec![
+                Frame::Started {
+                    r: r.clone(),
+                    unit: "u".into(),
+                    at: NOW,
+                },
+                Frame::Finished {
+                    r,
+                    result: serde_json::json!({"verdict": "Pass"}),
+                },
+            ],
+            _ => vec![],
+        };
+        for f in answers {
+            let mut w = FrameWriter::new(Vec::new());
+            w.write(&f).unwrap();
+            if tx.write_all(&w.into_inner()).await.is_err() {
+                return;
+            }
+        }
+    }
+}

@@ -69,6 +69,7 @@ fn a_subscription_sessions_steps_name_its_cli() {
         provider,
         job_safe: false,
         acp_v2: None,
+        login: None,
     };
     let gemini = p(None, Some(Provider::Gemini), "/bin/mock");
     assert_eq!(step_provider(&gemini).as_deref(), Some("gemini"));
@@ -235,6 +236,17 @@ fn a_tool_call_update_changes_its_entry() {
     assert_eq!(st.entries[0].rest["status"], "completed");
     assert_eq!(st.entries[0].rest["title"], "Read x");
     assert_eq!(st.entries[0].rest["id"], "t1");
+}
+
+/// ACP leaves out a new call's `pending` status (its default): the entry says it all the same.
+#[test]
+fn a_tool_call_sent_without_a_status_is_pending() {
+    let mut st = State::new();
+    st.apply(&upd(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+            "title": "Run x", "kind": "execute"}),
+    ));
+    assert_eq!(st.entries[0].rest["status"], "pending");
 }
 
 /// F6: a tool call that completes after its entry reached the transcript file is written again, so the file says
@@ -414,7 +426,7 @@ fn a_steps_row_carries_the_sessions_machine() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, _seen) = tokio::sync::broadcast::channel(4);
@@ -484,7 +496,7 @@ fn closed_steps_reach_the_step_table_in_order_and_are_announced() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let editors = Arc::new(crate::settings::agents::Editors::default());
@@ -595,7 +607,7 @@ fn queued_steps_are_written_in_one_transaction() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, mut seen) = tokio::sync::broadcast::channel(64);
@@ -677,7 +689,7 @@ fn the_step_event_carries_the_unit() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, mut seen) = tokio::sync::broadcast::channel(16);
@@ -751,14 +763,18 @@ fn the_step_event_carries_the_unit() {
 fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        eitri::fs::write(dir.path().join("not-a-folder"), "").unwrap();
+        eitri::fs::write_async(dir.path().join("not-a-folder"), "")
+            .await
+            .unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("not-a-folder/work.db")),
+            db: coord_db(dir.path().join("not-a-folder/work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let wt = dir.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("a.txt"), "edited").unwrap();
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
+        eitri::fs::write_async(wt.join("a.txt"), "edited")
+            .await
+            .unwrap();
         let snap = crate::timeline::Snap::for_test(
             dir.path().join("cp"),
             Arc::new(crate::settings::Settings::new()),
@@ -825,12 +841,13 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
         // so the agent's next write takes no tree for it
         snap.before_write("a1", &wt, vec![cell]).await;
         let repo = eykt::snapshot::repo_of(&dir.path().join("cp"), &wt);
-        let refs = if repo.exists() {
+        let refs = if eitri::fs::present_async(&repo).await {
             let out = crate::proc::Command::new("git")
                 .arg("--git-dir")
                 .arg(&repo)
                 .args(["for-each-ref", "--format=%(refname)"])
-                .output()
+                .output_async()
+                .await
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         } else {
@@ -840,16 +857,27 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
     })
 }
 
+/// The work store at FILE, with its own graph writer (the store opens on a blocking thread).
+async fn coord_db(file: PathBuf) -> norn::store::CoordDb {
+    crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, file))
+        .await
+        .unwrap()
+}
+
 /// Three steps of a turn through the writer: a think, an edit tool call, the turn's last think (with the turn id).
 async fn written_turn(dir: &Path) -> (crate::coord::Writer, Vec<norn::read::steps::Step>, PathBuf) {
     let writer = crate::coord::Writer {
-        db: norn::store::CoordDb::spawn(dir.join("work.db")),
+        db: coord_db(dir.join("work.db")).await,
         signals: Arc::new(crate::coord::Signals::default()),
     };
     let wt = dir.join("wt");
-    std::fs::create_dir_all(&wt).unwrap();
-    eitri::fs::write(wt.join("a.txt"), "edited").unwrap();
-    eitri::fs::write(wt.join(".env"), "KEY=1").unwrap();
+    eitri::fs::create_dir_all_async(&wt).await.unwrap();
+    eitri::fs::write_async(wt.join("a.txt"), "edited")
+        .await
+        .unwrap();
+    eitri::fs::write_async(wt.join(".env"), "KEY=1")
+        .await
+        .unwrap();
     let settings = Arc::new(crate::settings::Settings::new());
     let sink = StepSink {
         writer: writer.clone(),
@@ -941,7 +969,8 @@ fn timeline_every_step_has_its_anchors() {
             .args(["--git-dir"])
             .arg(&repo)
             .args(["ls-tree", "-r", "--name-only", &tree])
-            .output()
+            .output_async()
+            .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "a.txt");
     })
@@ -1133,6 +1162,92 @@ fn commands_and_usage_are_state_not_entries() {
     assert_eq!(st.core().status(), SessionStatus::Starting);
 }
 
+/// [D] An agent that sends every field of ACP v1 (Antigravity CLI is built to show them all) loses none: its thinking is
+/// a `thought` entry; a tool call keeps its raw output and its own `_meta` beside the input and the locations; its
+/// title is `info`; a mode or option change is the connection's (no entry); and an update kind this code does not
+/// know shows as a notice with its text, never nothing.
+#[test]
+fn every_field_an_agent_sends_has_a_place() {
+    let mut st = State::new();
+    st.apply(&upd(
+        json!({"sessionUpdate": "agent_thought_chunk", "messageId": "m1",
+        "content": {"type": "text", "text": "hmm"}}),
+    ));
+    st.apply(&upd(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run ls",
+        "kind": "execute", "status": "pending", "rawInput": {"command": "ls"},
+        "locations": [{"path": "a.rs", "line": 3}],
+        "_meta": {"agy": {"id": 7}, "claudeCode": {"toolName": "Bash"}}}),
+    ));
+    st.apply(&upd(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
+        "status": "completed", "rawOutput": {"stdout": "a.rs\n", "exit": 0}}),
+    ));
+    let tool = st
+        .entries
+        .iter()
+        .find(|e| e.kind == EntryType::Tool)
+        .unwrap();
+    assert_eq!(
+        tool.rest["rawOutput"],
+        json!({"stdout": "a.rs\n", "exit": 0})
+    );
+    assert_eq!(tool.rest["rawInput"], json!({"command": "ls"}));
+    assert_eq!(tool.rest["locations"][0]["line"], 3);
+    assert_eq!(tool.rest["meta"], json!({"agy": {"id": 7}}));
+    assert!(
+        st.entries.iter().any(|e| e.kind == EntryType::Thought),
+        "{:?}",
+        st.entries
+    );
+
+    st.apply(&upd(
+        json!({"sessionUpdate": "session_info_update", "title": "Fix the build",
+        "updatedAt": "2026-11-29T10:00:00Z", "_meta": {"k": 1}}),
+    ));
+    assert_eq!(st.info["title"], "Fix the build");
+    assert_eq!(st.info["updatedAt"], "2026-11-29T10:00:00Z");
+    assert_eq!(st.info["_meta"], json!({"k": 1}));
+    // a null title clears the title and keeps the rest; an absent one changes nothing
+    st.apply(&upd(
+        json!({"sessionUpdate": "session_info_update", "title": null}),
+    ));
+    assert!(st.info.get("title").is_none(), "{:?}", st.info);
+    assert_eq!(st.info["updatedAt"], "2026-11-29T10:00:00Z");
+
+    let before = st.entries.len();
+    st.apply(&upd(
+        json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+    ));
+    st.apply(&upd(
+        json!({"sessionUpdate": "config_option_update", "configOptions": []}),
+    ));
+    assert_eq!(
+        st.entries.len(),
+        before,
+        "a mode or option change is no entry"
+    );
+
+    st.apply(&upd(
+        json!({"sessionUpdate": "a_kind_of_the_future", "x": 1}),
+    ));
+    let note = st.entries.last().unwrap();
+    assert_eq!(note.kind, EntryType::Notice);
+    let text = note.rest["text"].as_str().unwrap();
+    assert!(
+        text.contains("a_kind_of_the_future") && text.contains("\"x\":1"),
+        "{text}"
+    );
+    st.unrecognised("session/elicitation", &json!({"question": "which?"}));
+    let note = st.entries.last().unwrap();
+    assert_eq!(note.kind, EntryType::Notice);
+    let text = note.rest["text"].as_str().unwrap();
+    assert!(
+        text.contains("session/elicitation") && text.contains("which?"),
+        "{text}"
+    );
+}
+
 /// [D] Only a chat in a project goes to the pair door: a worker's or a manager's `fs/write_text_file` keeps the
 /// session fence and its inline write, as do a chat in its scratch folder and a brainstorm.
 #[test]
@@ -1151,42 +1266,48 @@ fn a_workers_fs_write_keeps_the_fence() {
         read_only: false,
         held: false,
     };
-    assert!(
-        f.check(&dir.path().join("a.rs").to_string_lossy(), true)
-            .is_ok()
-    );
+    saman::entry(|b| {
+        assert!(
+            f.check(b, &dir.path().join("a.rs").to_string_lossy(), true)
+                .is_ok()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_fence_keeps_files_inside_the_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("work");
-    std::fs::create_dir(&cwd).unwrap();
-    eitri::fs::write(dir.path().join("secret"), "x").unwrap();
-    std::os::unix::fs::symlink(dir.path().join("secret"), cwd.join("link")).unwrap();
-    let f = Fence {
-        cwd: cwd.clone(),
-        document: None,
-        read_only: false,
-        held: false,
-    };
-    let s = |p: &Path| p.to_string_lossy().into_owned();
-    assert!(f.check(&s(&cwd.join("a.txt")), true).is_ok());
-    assert!(f.check(&s(&cwd.join("sub/new.txt")), true).is_ok());
-    assert!(f.check(&s(&dir.path().join("secret")), false).is_err());
-    assert!(f.check(&s(&cwd.join("../secret")), false).is_err());
-    assert!(f.check(&s(&cwd.join("link")), false).is_err());
-    assert!(f.check("relative.txt", false).is_err());
-    // while the user holds the wheel nothing is written; reads stay
-    let held = Fence {
-        cwd: cwd.clone(),
-        document: None,
-        read_only: false,
-        held: true,
-    };
-    let refused = held.check(&s(&cwd.join("a.txt")), true).unwrap_err();
-    assert!(refused.contains(wheel::HELD), "{refused}");
-    assert!(held.check(&s(&cwd.join("a.txt")), false).is_ok());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("work");
+        eitri::fs::create_dir(b, &cwd).unwrap();
+        eitri::fs::write(b, dir.path().join("secret"), "x").unwrap();
+        eitri::fs::symlink(b, dir.path().join("secret"), cwd.join("link")).unwrap();
+        let f = Fence {
+            cwd: cwd.clone(),
+            document: None,
+            read_only: false,
+            held: false,
+        };
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert!(f.check(b, &s(&cwd.join("a.txt")), true).is_ok());
+        assert!(f.check(b, &s(&cwd.join("sub/new.txt")), true).is_ok());
+        assert!(f.check(b, &s(&dir.path().join("secret")), false).is_err());
+        assert!(f.check(b, &s(&cwd.join("../secret")), false).is_err());
+        assert!(f.check(b, &s(&cwd.join("link")), false).is_err());
+        assert!(f.check(b, "relative.txt", false).is_err());
+        // while the user holds the wheel nothing is written; reads stay
+        let held = Fence {
+            cwd: cwd.clone(),
+            document: None,
+            read_only: false,
+            held: true,
+        };
+        let refused = held.check(b, &s(&cwd.join("a.txt")), true).unwrap_err();
+        assert!(refused.contains(wheel::HELD), "{refused}");
+        assert!(held.check(b, &s(&cwd.join("a.txt")), false).is_ok());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1199,16 +1320,19 @@ fn a_brainstorm_writes_only_its_document() {
         read_only: true,
         held: false,
     };
-    assert!(f.check(&doc.to_string_lossy(), true).is_ok());
-    assert!(
-        f.check(&dir.path().join("src.rs").to_string_lossy(), true)
-            .is_err()
-    );
-    // the project stays readable
-    assert!(
-        f.check(&dir.path().join("src.rs").to_string_lossy(), false)
-            .is_ok()
-    );
+    saman::entry(|b| {
+        assert!(f.check(b, &doc.to_string_lossy(), true).is_ok());
+        assert!(
+            f.check(b, &dir.path().join("src.rs").to_string_lossy(), true)
+                .is_err()
+        );
+        // the project stays readable
+        assert!(
+            f.check(b, &dir.path().join("src.rs").to_string_lossy(), false)
+                .is_ok()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1221,9 +1345,12 @@ fn a_chat_in_a_project_reads_it_and_writes_nothing() {
         held: false,
     };
     let src = dir.path().join("src.rs");
-    assert!(f.check(&src.to_string_lossy(), false).is_ok());
-    let refused = f.check(&src.to_string_lossy(), true).unwrap_err();
-    assert!(refused.contains("writes nothing"), "{refused}");
+    saman::entry(|b| {
+        assert!(f.check(b, &src.to_string_lossy(), false).is_ok());
+        let refused = f.check(b, &src.to_string_lossy(), true).unwrap_err();
+        assert!(refused.contains("writes nothing"), "{refused}");
+    })
+    .unwrap();
 }
 
 /// The editor's agents panel and review start a session with a profile and a project cwd and nothing else: that
@@ -1290,4 +1417,62 @@ fn a_rejection_prefers_reject_once() {
     assert_eq!(pick_reject(&opts).as_deref(), Some("r"));
     assert_eq!(pick_reject(&opts[..2]).as_deref(), Some("ra"));
     assert_eq!(pick_reject(&opts[..1]), None);
+}
+
+/// Doc B §1.1: a gateway Codex session signs in at the relay's port inside the sandbox (`127.0.0.1:GATEWAY_PORT/v1`),
+/// whatever the plan's environment says; unsandboxed, at the gateway's own URL (the last `ANTHROPIC_BASE_URL`, its
+/// trailing `/` dropped) with `/v1`. Either way its own token is the `Authorization`, and `drgnx` the provider's name.
+#[test]
+fn the_gateway_sign_in_url_is_the_relay_inside_the_sandbox() {
+    let env = vec![
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            "http://127.0.0.1:1/".to_string(),
+        ),
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            "http://127.0.0.1:4242/".to_string(),
+        ),
+    ];
+    let meta = |relayed: bool, env: &[(String, String)]| signin_meta(relayed, env, "tok-1");
+    let at = |m: Option<Value>| m.map(|m| m["gateway"]["baseUrl"].clone());
+    assert_eq!(
+        at(meta(true, &env)),
+        Some(json!(format!(
+            "http://127.0.0.1:{}/v1",
+            dromi::GATEWAY_PORT
+        )))
+    );
+    assert_eq!(at(meta(true, &[])), at(meta(true, &env)));
+    assert_eq!(
+        at(meta(false, &env)),
+        Some(json!("http://127.0.0.1:4242/v1"))
+    );
+    // unsandboxed with no gateway URL: no sign-in to give
+    assert_eq!(meta(false, &[]), None);
+    let m = meta(true, &env).unwrap();
+    assert_eq!(
+        m["gateway"]["headers"],
+        json!({"Authorization": "Bearer tok-1"})
+    );
+    assert_eq!(m["gateway"]["providerName"], json!("drgnx"));
+}
+
+/// Doc B §1.1: a codex-acp that offers no `gateway` method cannot sign a gateway Codex session in; the refusal names
+/// the agent and its version, so a wrong pin is plain. One that offers it (among others) is not refused.
+#[test]
+fn a_codex_acp_without_the_gateway_method_is_refused_by_version() {
+    let none = json!([{"id": "chatgpt", "name": "ChatGPT"}, {"id": "apikey", "name": "API key"}]);
+    let why = gateway_offer_refusal(Some("codex-acp"), Some("2.12.0"), &none)
+        .expect("no gateway method: refused");
+    assert!(why.contains("codex-acp 2.12.0"), "{why}");
+    assert!(why.contains("gateway"), "{why}");
+    let why = gateway_offer_refusal(None, None, &json!(null)).expect("no methods at all: refused");
+    assert!(why.contains("(no version)"), "{why}");
+    let offered =
+        json!([{"id": "chatgpt", "name": "ChatGPT"}, {"id": "gateway", "name": "Gateway"}]);
+    assert_eq!(
+        gateway_offer_refusal(Some("codex-acp"), Some("2.13.0"), &offered),
+        None
+    );
 }

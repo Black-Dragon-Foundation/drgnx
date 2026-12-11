@@ -27,6 +27,7 @@ mod tests {
             provider: None,
             job_safe: false,
             acp_v2: None,
+            login: None,
         }
     }
 
@@ -165,13 +166,8 @@ mod tests {
         );
     }
 
-    fn front(dir: &std::path::Path) -> Front {
-        Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            dir.join("hub-x.sock"),
-            crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
-        )
+    async fn front(dir: &std::path::Path) -> Front {
+        crate::runner::graph_plan_tests::front(dir).await
     }
 
     async fn session_entity(front: &Front, sid: &str, data: serde_json::Value) {
@@ -209,7 +205,7 @@ mod tests {
     fn a_sessions_forecast_is_one_task_of_its_role_and_profile() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             session_entity(
                 &f,
                 "s1",
@@ -247,6 +243,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(made, 0);
+            f.end_now().await;
         })
     }
 
@@ -255,7 +252,7 @@ mod tests {
     fn a_priced_session_forecast_has_its_unit() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             session_entity(
                 &f,
                 "s2",
@@ -277,6 +274,7 @@ mod tests {
             assert!(t.cost[0].estimate && t.cost[0].p50 > 0.0);
             assert!(got.unpriced.is_empty());
             assert_eq!(got.prices_as_of, "2026-11-01");
+            f.end_now().await;
         })
     }
 
@@ -309,7 +307,7 @@ mod tests {
         saman::Executor::new(2).unwrap().block_on(async move {
             use norn::write::steps::{StepClass, StepEnd, StepNew, close, open};
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             session_entity(
                 &f,
                 "s1",
@@ -379,6 +377,7 @@ mod tests {
                 None,
                 "no meter readings"
             );
+            f.end_now().await;
         })
     }
 
@@ -531,7 +530,7 @@ mod tests {
     fn the_plan_total_is_calibrated_by_past_plans() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             f.writer
                 .write(&crate::runner::service(), "test/history", |tx| {
                     for k in 1..=9 {
@@ -566,6 +565,7 @@ mod tests {
                 cost.p90
             );
             assert_eq!(cost.p50, plan.cost_p50.unwrap());
+            f.end_now().await;
         })
     }
 
@@ -599,7 +599,7 @@ mod tests {
     fn a_spec_total_is_a_joint_draw_not_a_sum_of_p90s() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let plans = [
                 plan_in("plan:j-a", "1", 4),
                 plan_in("plan:j-b", "1", 4),
@@ -625,6 +625,7 @@ mod tests {
             );
             assert_eq!(joint.forecast.tasks.len(), 12);
             assert!(joint.running.is_empty());
+            f.end_now().await;
         })
     }
 
@@ -634,7 +635,7 @@ mod tests {
     fn a_spec_with_a_running_plan_is_not_summed() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let alone = plan_forecast(&f, vec![plan_in("plan:r-a", "1", 3)])
                 .await
                 .unwrap();
@@ -655,6 +656,7 @@ mod tests {
                 ("plan:r-run", "job-1")
             );
             assert_eq!(both.running[0].remaining, own);
+            f.end_now().await;
         })
     }
 
@@ -667,7 +669,7 @@ mod tests {
     fn forecast_plan_perf() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let plans: Vec<PlanIn> = (0..12)
                 .map(|i| plan_in(&format!("plan:perf-{i}"), "1", 20))
                 .collect();
@@ -688,6 +690,7 @@ mod tests {
                 "miss {miss:?}"
             );
             assert!(hit < std::time::Duration::from_millis(5), "hit p95 {hit:?}");
+            f.end_now().await;
         })
     }
 
@@ -773,7 +776,7 @@ mod tests {
     fn a_half_done_plans_remaining_is_under_its_whole_forecast() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let now = 1_000_000.0;
             half_done_job(&f, 4, &[1, 2], now).await;
             let whole = job_forecast(&f, "J").await.unwrap();
@@ -800,6 +803,7 @@ mod tests {
             assert!(left.tasks[2].start.p50 >= now, "{:?}", left.tasks[2].start);
             // a proposal's forecast has no state on its tasks
             assert!(whole.tasks.iter().all(|t| t.at.is_none()));
+            f.end_now().await;
         })
     }
 
@@ -811,7 +815,7 @@ mod tests {
     fn forecast_remaining_perf() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let now = 1_000_000.0;
             half_done_job(&f, 40, &(1..=20).collect::<Vec<_>>(), now).await;
             let t = crate::clock::real_now();
@@ -819,17 +823,22 @@ mod tests {
             let took = t.elapsed();
             annall::out_line(&format!("forecast-remaining: {took:?}"));
             assert!(took < std::time::Duration::from_millis(300), "{took:?}");
+            f.end_now().await;
         })
     }
 
     /// Pure (D): the runner's tick and the forecast count slots with one function.
     #[test]
     fn the_slot_count_is_the_runners() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
-        assert_eq!(crate::runner::agent_slots(&f), crate::runner::MAX_AGENTS);
-        let tick = include_str!("../../stjorn/src/runner/tick.rs");
-        assert!(tick.contains("agent_slots("));
-        assert!(!tick.contains("count < MAX_AGENTS"));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let f = crate::runner::graph_plan_tests::front_in(b, dir.path());
+            assert_eq!(crate::runner::agent_slots(&f), crate::runner::MAX_AGENTS);
+            let tick = include_str!("../../stjorn/src/runner/tick.rs");
+            assert!(tick.contains("agent_slots("));
+            assert!(!tick.contains("count < MAX_AGENTS"));
+            saman::block_on_current(f.end_now());
+        })
+        .unwrap();
     }
 }

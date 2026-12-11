@@ -1,0 +1,16 @@
+{"scenario": "search/status-state-typed", "requires": ["v1"], "doc": "The index state is one typed value on the wire, never a word to match (viewer Task 25). search/status and search/list give the root's state as an object whose `kind` is idle, running, paused or stopped; a paused root names its reason as `why` (user, battery, load, disk-floor, store-slow, no-embedder, engine, failed) beside the words for a person in `text`; a stopped root has no `why`. With no embedder a new root is paused for the engine; search/pause makes the reason user, search/stop makes the state stopped."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"state": {"kind": "paused", "why": "engine", "text": "$string"}}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 20, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
+{"do": "expect", "conn": "e", "json": {"id": 20, "result": "$any"}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/list"}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"roots": [{"id": "$capture:id", "state": {"kind": "paused", "why": "engine", "text": "$string"}}]}}}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "search/pause", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"roots": [{"state": {"kind": "paused", "why": "user"}}]}}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "search/stop", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"roots": [{"state": {"kind": "stopped", "why": "$absent", "text": "$absent"}}]}}}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": {"id": "$id", "state": {"kind": "stopped"}}}}

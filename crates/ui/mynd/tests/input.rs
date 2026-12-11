@@ -1,0 +1,523 @@
+//! Input (`mynd`'s pointer, keys, focus, fields and drag): a click runs the object's default command, a secondary
+//! click opens its menu, Tab walks document order, a binding's `when` sees the focus's type, a drag lights only the
+//! targets with a command for the pair, fields keep the preedit out of their state, and lists select by key.
+//! test-pattern: open a document, run a frame so the blocks have places, then feed events and read what ran.
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use bod::CommandId;
+use common::{File, Folder, at, engine, file, files, folder, frame, win};
+use kvardi::Lp;
+use lykill::{KeyCode, KeyEvent, Keymap, Named};
+use mynd::{
+    Args, BlockId, Button, Commands, Documents, Handled, Icon, Obj, PointerEv, Present, TextEv, Ui,
+};
+use tafl::{AnyObj, Engine, Origin, Splice};
+
+impl Present for File {
+    fn present(ui: &mut Ui, it: Obj<Self>) {
+        ui.text(move |r| it.name(r).to_string()).width(Lp(120.0));
+    }
+    fn commands(c: &mut Commands<Self>) {
+        c.default("file.open").add("file.rename");
+    }
+}
+
+impl Present for Folder {
+    fn present(ui: &mut Ui, it: Obj<Self>) {
+        ui.text(move |r| format!("{}/", it.name(r)))
+            .width(Lp(120.0));
+    }
+    fn commands(c: &mut Commands<Self>) {
+        c.default("folder.open");
+    }
+}
+
+/// The calls a spy command saw.
+type Calls = Rc<RefCell<Vec<(String, Vec<AnyObj>)>>>;
+
+/// Documents with File and Folder presented, and spy commands `file.open`, `folder.open`, and the drops
+/// `file.move` (and `file.copy` when TWO) taking (File, Folder).
+fn docs_with_spies(two: bool) -> (Documents, Calls) {
+    let calls: Calls = Rc::new(RefCell::new(Vec::new()));
+    let mut docs = Documents::new();
+    docs.present::<File>();
+    docs.present::<Folder>();
+    for id in ["file.open", "file.rename"] {
+        let c = calls.clone();
+        docs.command::<File>(id, move |_, f| {
+            c.borrow_mut().push((id.to_string(), vec![f.erase()]));
+            Ok(())
+        });
+    }
+    let c = calls.clone();
+    docs.command::<Folder>("folder.open", move |_, d| {
+        c.borrow_mut()
+            .push(("folder.open".to_string(), vec![d.erase()]));
+        Ok(())
+    });
+    let drops: &[&'static str] = if two {
+        &["file.move", "file.copy"]
+    } else {
+        &["file.move"]
+    };
+    for &id in drops {
+        let c = calls.clone();
+        docs.command2::<File, Folder>(id, move |_, f, d| {
+            c.borrow_mut()
+                .push((id.to_string(), vec![f.erase(), d.erase()]));
+            Ok(())
+        });
+    }
+    (docs, calls)
+}
+
+/// The centre of block B as last placed.
+fn centre(docs: &Documents, b: BlockId) -> (Lp, Lp) {
+    let r = docs.placed(b).expect("the block is placed").rect;
+    (Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0))
+}
+
+fn click(docs: &mut Documents, e: &mut Engine, at: (Lp, Lp), button: Button) {
+    docs.pointer(
+        e,
+        PointerEv::Down {
+            window: 1,
+            at,
+            button,
+        },
+    );
+    docs.pointer(
+        e,
+        PointerEv::Up {
+            window: 1,
+            at,
+            button,
+        },
+    );
+}
+
+fn key(named: Named) -> KeyEvent {
+    KeyEvent::plain(KeyCode::Named(named))
+}
+
+/// A row of two files and two folders, each in its presentation; returns the instance and the four shows.
+fn shelf(
+    docs: &mut Documents,
+    e: &mut Engine,
+    objs: (Obj<File>, Obj<File>, Obj<Folder>, Obj<Folder>),
+) -> (mynd::InstanceId, Vec<BlockId>) {
+    docs.register("shelf", |ui, a| {
+        let (f0, f1) = (a.obj::<File>(0)?, a.obj::<File>(1)?);
+        let (d0, d1) = (a.obj::<Folder>(2)?, a.obj::<Folder>(3)?);
+        ui.row(|ui| {
+            ui.show(f0);
+            ui.show(f1);
+            ui.show(d0);
+            ui.show(d1);
+        });
+        Ok(())
+    });
+    let args = Args::new()
+        .with_obj(objs.0)
+        .with_obj(objs.1)
+        .with_obj(objs.2)
+        .with_obj(objs.3);
+    let i = docs.open(e, "shelf", args, at(800.0, 100.0)).expect("open");
+    let root = docs.root(i).expect("the instance has a root");
+    (i, docs.find(root, "show"))
+}
+
+#[test]
+fn click_runs_the_default_command_with_the_object() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let objs = (
+            file(&mut e, "a.rs"),
+            file(&mut e, "b.rs"),
+            folder(&mut e, "x"),
+            folder(&mut e, "y"),
+        );
+        let (mut docs, calls) = docs_with_spies(false);
+        let (i, shows) = shelf(&mut docs, &mut e, objs);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let p = centre(&docs, shows[1]);
+        click(&mut docs, &mut e, p, Button::Primary);
+        assert_eq!(
+            *calls.borrow(),
+            vec![("file.open".to_string(), vec![objs.1.erase()])]
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn secondary_click_lists_the_types_commands_default_first() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let objs = (
+            file(&mut e, "a.rs"),
+            file(&mut e, "b.rs"),
+            folder(&mut e, "x"),
+            folder(&mut e, "y"),
+        );
+        let (mut docs, calls) = docs_with_spies(false);
+        let (i, shows) = shelf(&mut docs, &mut e, objs);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let p = centre(&docs, shows[0]);
+        click(&mut docs, &mut e, p, Button::Secondary);
+        let m = docs.menu_open().cloned();
+        assert_eq!(
+            m.map(|m| (m.commands, m.args)),
+            Some((
+                vec![CommandId::from("file.open"), CommandId::from("file.rename")],
+                vec![objs.0.erase()]
+            ))
+        );
+        assert!(calls.borrow().is_empty(), "a secondary click ran a command");
+    })
+    .unwrap();
+}
+
+#[test]
+fn tab_order_is_document_order() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let ids = Rc::new(Cell::new([None::<BlockId>; 3]));
+        let out = ids.clone();
+        let mut docs = Documents::new();
+        docs.register("form", move |ui, _| {
+            let (a, c) = (ui.state("a", String::new()), ui.state("c", String::new()));
+            let mut got = [None; 3];
+            ui.column(|ui| {
+                got[0] = Some(ui.input(a).label("First").id());
+                ui.label("not focusable");
+                got[1] = Some(ui.icon_button(Icon("x"), "Close", "view.close").id());
+                got[2] = Some(ui.input(c).label("Third").id());
+            });
+            out.set(got);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "form", Args::new(), at(400.0, 300.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let want = ids.get().map(|b| b.expect("a block"));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+            seen.push(docs.focused(1));
+        }
+        assert_eq!(
+            seen,
+            vec![Some(want[0]), Some(want[1]), Some(want[2]), Some(want[0])]
+        );
+    })
+    .unwrap();
+}
+
+/// The plan's `focus_is_File_selects_a_binding`, in snake case (rustc's `non_snake_case`).
+#[test]
+fn focus_is_file_selects_a_binding() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let objs = (
+            file(&mut e, "a.rs"),
+            file(&mut e, "b.rs"),
+            folder(&mut e, "x"),
+            folder(&mut e, "y"),
+        );
+        let (mut docs, calls) = docs_with_spies(false);
+        let mut k = Keymap::new();
+        k.bind("ctrl+o", "file.open", "focus == File")
+            .expect("bind");
+        docs.set_keymap(k);
+        let (i, shows) = shelf(&mut docs, &mut e, objs);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        // on a folder the binding does not hold
+        assert!(docs.set_focus(1, shows[2]), "a folder takes no focus");
+        assert_eq!(docs.key(b, &mut e, 1, KeyEvent::ctrl('o')), Handled::No);
+        assert!(calls.borrow().is_empty());
+        // on a file it runs with the file
+        assert!(docs.set_focus(1, shows[0]), "a file takes no focus");
+        assert_eq!(docs.key(b, &mut e, 1, KeyEvent::ctrl('o')), Handled::Yes);
+        assert_eq!(
+            *calls.borrow(),
+            vec![("file.open".to_string(), vec![objs.0.erase()])]
+        );
+    })
+    .unwrap();
+}
+
+/// Press on FROM, move past the threshold onto TO.
+fn drag_onto(docs: &mut Documents, e: &mut Engine, from: (Lp, Lp), to: (Lp, Lp)) {
+    docs.pointer(
+        e,
+        PointerEv::Down {
+            window: 1,
+            at: from,
+            button: Button::Primary,
+        },
+    );
+    docs.pointer(
+        e,
+        PointerEv::Move {
+            window: 1,
+            at: (Lp(from.0.0 + 10.0), from.1),
+        },
+    );
+    docs.pointer(e, PointerEv::Move { window: 1, at: to });
+}
+
+#[test]
+fn a_drag_lights_only_targets_with_a_command() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let objs = (
+            file(&mut e, "a.rs"),
+            file(&mut e, "b.rs"),
+            folder(&mut e, "x"),
+            folder(&mut e, "y"),
+        );
+        let (mut docs, calls) = docs_with_spies(false);
+        let (i, shows) = shelf(&mut docs, &mut e, objs);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (from, to) = (centre(&docs, shows[0]), centre(&docs, shows[2]));
+        drag_onto(&mut docs, &mut e, from, to);
+        assert_eq!(
+            docs.drag().map(|d| (d.ty, d.obj)),
+            Some(("File", objs.0.erase()))
+        );
+        // folders have `file.move` for (File, Folder); files have commands, but none taking a File
+        let mut lit = docs.lit().to_vec();
+        lit.sort();
+        let mut want = vec![shows[2], shows[3]];
+        want.sort();
+        assert_eq!(lit, want);
+        docs.pointer(
+            &mut e,
+            PointerEv::Up {
+                window: 1,
+                at: to,
+                button: Button::Primary,
+            },
+        );
+        assert_eq!(
+            *calls.borrow(),
+            vec![(
+                "file.move".to_string(),
+                vec![objs.0.erase(), objs.2.erase()]
+            )]
+        );
+        assert!(docs.lit().is_empty(), "the targets stay lit after the drop");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_drop_with_two_commands_opens_a_menu() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let objs = (
+            file(&mut e, "a.rs"),
+            file(&mut e, "b.rs"),
+            folder(&mut e, "x"),
+            folder(&mut e, "y"),
+        );
+        let (mut docs, calls) = docs_with_spies(true);
+        let (i, shows) = shelf(&mut docs, &mut e, objs);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (from, to) = (centre(&docs, shows[1]), centre(&docs, shows[3]));
+        drag_onto(&mut docs, &mut e, from, to);
+        docs.pointer(
+            &mut e,
+            PointerEv::Up {
+                window: 1,
+                at: to,
+                button: Button::Primary,
+            },
+        );
+        assert!(
+            calls.borrow().is_empty(),
+            "a drop with two commands ran one"
+        );
+        let m = docs.menu_open().cloned();
+        assert_eq!(
+            m.map(|m| (m.commands, m.args)),
+            Some((
+                vec![CommandId::from("file.copy"), CommandId::from("file.move")],
+                vec![objs.1.erase(), objs.3.erase()]
+            ))
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn field_preedit_never_writes_state_until_commit() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let field = Rc::new(Cell::new(None::<(BlockId, tafl::State<String>)>));
+        let out = field.clone();
+        let mut docs = Documents::new();
+        docs.register("field", move |ui, _| {
+            let q = ui.state("q", String::new());
+            let b = ui.input(q).label("Query").id();
+            out.set(Some((b, q)));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "field", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (b, q) = field.get().expect("the field");
+        assert!(docs.set_focus(1, b), "the field takes no focus");
+        assert_eq!(
+            docs.text_input(b2, &mut e, 1, TextEv::Preedit("ka".into())),
+            Handled::Yes
+        );
+        assert_eq!(e.peek(q), "", "the preedit reached the state");
+        assert_eq!(docs.preedit(b), Some("ka"));
+        assert_eq!(
+            docs.text_input(b2, &mut e, 1, TextEv::Commit("\u{304b}".into())),
+            Handled::Yes
+        );
+        assert_eq!(e.peek(q), "\u{304b}");
+        assert_eq!(docs.preedit(b), None);
+        assert_eq!(
+            docs.text_input(b2, &mut e, 1, TextEv::Commit("x".into())),
+            Handled::Yes
+        );
+        assert_eq!(
+            docs.text_input(
+                b2,
+                &mut e,
+                1,
+                TextEv::DeleteSurrounding {
+                    before: 1,
+                    after: 0
+                }
+            ),
+            Handled::Yes
+        );
+        assert_eq!(e.peek(q), "\u{304b}");
+    })
+    .unwrap();
+}
+
+/// A document of one or two lists of L (the second in the same group when GROUPED); the list blocks.
+fn lists(docs: &mut Documents, two: bool) -> Rc<RefCell<Vec<BlockId>>> {
+    let ids = Rc::new(RefCell::new(Vec::new()));
+    let out = ids.clone();
+    docs.register("lists", move |ui, a| {
+        let l = a.list::<File>(0)?;
+        let mut got = Vec::new();
+        for _ in 0..if two { 2 } else { 1 } {
+            let b = ui
+                .list(l, |ui, f| {
+                    ui.show(f);
+                })
+                .group("files")
+                .max_rows(10)
+                .id();
+            got.push(b);
+        }
+        *out.borrow_mut() = got;
+        Ok(())
+    });
+    ids
+}
+
+#[test]
+fn list_navigation_needs_no_frame_round_trip() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = ids.borrow()[0];
+        assert!(docs.set_focus(1, b), "the list takes no focus");
+        docs.select(b, objs[0].key());
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        // no frame in between: the selection moved inside the event
+        assert_eq!(docs.selection(&mut e, b), Some(objs[1].key()));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::End)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, b), Some(objs[9].key()));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_selection_survives_a_resync_by_id() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = ids.borrow()[0];
+        docs.select(b, objs[4].key());
+        // a resync: the list is reset and filled again with the same objects, in another order
+        e.write(Origin::Model, |wr| {
+            l.splice(wr, Splice::Reset { total: 0, epoch: 1 });
+            let items = objs.iter().rev().map(|o| o.model_ref()).collect();
+            l.splice(wr, Splice::Insert { after: None, items });
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(docs.selection(&mut e, b), Some(objs[4].key()));
+        // an item that left the list is selected no more
+        e.write(Origin::Model, |wr| {
+            l.splice(
+                wr,
+                Splice::Remove {
+                    keys: vec![objs[4].key()],
+                },
+            )
+        });
+        assert_eq!(docs.selection(&mut e, b), None);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_group_shares_one_selection() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, true);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 800.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (a, b) = (ids.borrow()[0], ids.borrow()[1]);
+        docs.select(a, objs[2].key());
+        assert_eq!(docs.selection(&mut e, b), Some(objs[2].key()));
+        docs.select(b, objs[7].key());
+        assert_eq!(docs.selection(&mut e, a), Some(objs[7].key()));
+    })
+    .unwrap();
+}

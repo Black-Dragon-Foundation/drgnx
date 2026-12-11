@@ -1,0 +1,386 @@
+//! The doors of the memory layer (work tracking §5.12, §5.15): `records/mirror-kind`, `memory/write` and `memory/read`,
+//! which the agent hook and `ratatoskr memory` call as the user. The agents' own doors are the tools (`norn::tools`).
+//!
+//! - A hooked file write (`HookWrite`) is an agent's Edit or Write of a memory or research mirror. The hook did not
+//!   let it reach the file: the hub parses the text it would have made and writes the record as the agent, under the
+//!   same rules as the tools (the self-contained rule, no secrets, no rewrite of a rule). The file is rendered from the
+//!   record afterwards, so it is never the agent's bytes.
+//! - Recall, the brief and the check with a recall set need Hrafn: they go through [`norn::tools::Hub::memory_op`].
+
+use std::path::{Path, PathBuf};
+
+use norn::store::CoordError;
+use norn::write::memory::{self as mem, Authority};
+use runstav::methods::memory::{
+    MemoryRead, MemoryRows, MemoryWrite, MemoryWritten, MirrorKind, MirrorKindParams,
+};
+use runstav::wire::{Error, ErrorCode};
+use serde_json::{Value, json};
+use urdr::graph::{Class, TxMeta};
+
+use crate::coord::fail;
+use crate::dispatch::Caller;
+use crate::host::Host;
+use crate::records::{memories, mirror};
+
+fn refused(message: impl ToString) -> Error {
+    Error {
+        code: ErrorCode::NotAllowed,
+        message: message.to_string(),
+        path: None,
+    }
+}
+
+/// A store error as the wire's: a refusal says its words.
+fn wire(e: CoordError) -> Error {
+    match e {
+        CoordError::Refused(m) => refused(m),
+        e => fail(e),
+    }
+}
+
+fn villa_wire(e: villa::Error) -> Error {
+    refused(e)
+}
+
+/// The org folder the memory and research mirrors are in, from the mirror rows.
+async fn org_root(f: &dyn Host) -> Result<Option<PathBuf>, Error> {
+    let live = mirror::live(&f.writer().db).await.map_err(villa_wire)?;
+    Ok(memories::root_of_mirrors(&live))
+}
+
+/// `records/mirror-kind`: what the file is to the records. The memory and research files are known by where they are
+/// under the org folder, even before the first one is a mirror.
+pub async fn mirror_kind(
+    f: &dyn Host,
+    _: &Caller,
+    p: MirrorKindParams,
+) -> Result<MirrorKind, Error> {
+    let path = PathBuf::from(&p.path);
+    let kind = match org_root(f).await? {
+        Some(root) => {
+            if path == root.join("kb/memory/MEMORY.md") {
+                Some(memories::MEMORY_INDEX)
+            } else {
+                memories::mirror_kind_of(&root, &path)
+            }
+        }
+        None => None,
+    };
+    Ok(MirrorKind {
+        kind: kind.map(str::to_owned),
+    })
+}
+
+/// The text a hooked write would have made: CONTENT, or the file's text with OLD changed to NEW.
+fn made_text(
+    b: &saman::Blocking,
+    path: &Path,
+    content: Option<String>,
+    old: Option<String>,
+    new: Option<String>,
+    all: bool,
+) -> Result<String, Error> {
+    if let Some(c) = content {
+        return Ok(c);
+    }
+    let (Some(old), Some(new)) = (old, new) else {
+        return Err(refused("an edit names the old text and the new"));
+    };
+    let text = eitri::fs::read_to_string(b, path)
+        .map_err(|e| refused(format!("the file is not there to edit: {e}")))?;
+    let n = text.matches(&old).count();
+    if n == 0 || (n > 1 && !all) {
+        return Err(refused(format!(
+            "the old text is in the file {n} times: it must be there once (or replace all)"
+        )));
+    }
+    Ok(if all {
+        text.replace(&old, &new)
+    } else {
+        text.replacen(&old, &new, 1)
+    })
+}
+
+/// `memory/write`.
+pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWritten, Error> {
+    let db = &f.writer().db;
+    match p {
+        MemoryWrite::Forget { id, reason } => {
+            let state = db
+                .write(
+                    TxMeta::new("user", Class::User, "memory/write"),
+                    move |tx| {
+                        let caller = norn::lifecycle::caller_of(tx);
+                        let m = mem::read(tx.sql(), &id)?
+                            .ok_or_else(|| CoordError::Refused(format!("no such memory: {id}")))?;
+                        let s = if matches!(
+                            m.state,
+                            norn::lifecycle::validity::State::Candidate { .. }
+                        ) {
+                            mem::drop_candidate(tx, &m.id, &reason, &caller)?
+                        } else {
+                            mem::forget(tx, &m.id, &reason, &caller)?
+                        };
+                        Ok((m.id, s.word()))
+                    },
+                )
+                .await
+                .map_err(wire)?;
+            f.tools().hub().notify();
+            Ok(MemoryWritten {
+                id: Some(state.0),
+                state: Some(state.1.into()),
+                saved: None,
+            })
+        }
+        MemoryWrite::Confirm { id } => {
+            let state = db
+                .write(
+                    TxMeta::new("user", Class::User, "memory/write"),
+                    move |tx| {
+                        let caller = norn::lifecycle::caller_of(tx);
+                        Ok((id.clone(), mem::confirm(tx, &id, &caller)?.word()))
+                    },
+                )
+                .await
+                .map_err(wire)?;
+            f.tools().hub().notify();
+            Ok(MemoryWritten {
+                id: Some(state.0),
+                state: Some(state.1.into()),
+                saved: None,
+            })
+        }
+        MemoryWrite::HookWrite {
+            path,
+            content,
+            old,
+            new,
+            replace_all,
+            agent,
+        } => {
+            let path = PathBuf::from(path);
+            let root = org_root(f)
+                .await?
+                .ok_or_else(|| refused("no memory or research mirror is adopted yet"))?;
+            let kind = memories::mirror_kind_of(&root, &path)
+                .ok_or_else(|| refused("the file is no memory or research"))?;
+            let at = path.clone();
+            let text =
+                crate::clock::blocking(move |b| made_text(b, &at, content, old, new, replace_all))
+                    .await
+                    .map_err(villa_wire)??;
+            let shown = path.to_string_lossy().into_owned();
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            let who = agent.unwrap_or_else(|| "an agent".into());
+            let meta = TxMeta::new(&who, Class::Agent, "memory/write");
+            let saved = if kind == memories::MEMORY {
+                let parsed = saga::memory::parse_memory(&text, &shown)
+                    .map_err(|p| refused(p.first().map(ToString::to_string).unwrap_or_default()))?;
+                let mut fields = memories::memory_fields(&parsed).map_err(refused)?;
+                // an agent's file write is never a rule: a rule needs the user's own words
+                fields.authority = Authority::Fact;
+                fields.source.words = None;
+                fields.source.actor = who.clone();
+                let name = fields.name.clone();
+                db.write(meta, move |tx| {
+                    let caller = norn::lifecycle::caller_of(tx);
+                    mem::write(tx, fields, None, &caller)?;
+                    Ok(())
+                })
+                .await
+                .map_err(wire)?;
+                format!("saved as memory {name}")
+            } else {
+                let parsed = saga::research::parse_research(&text, &shown)
+                    .map_err(|p| refused(p.first().map(ToString::to_string).unwrap_or_default()))?;
+                let title = parsed.title.clone();
+                db.write(meta, move |tx| {
+                    let caller = norn::lifecycle::caller_of(tx);
+                    memories::research_records(tx, &parsed, rel, &caller)?;
+                    Ok(())
+                })
+                .await
+                .map_err(wire)?;
+                format!("saved as research {title}")
+            };
+            memories::render_all(f.records().lane(), db)
+                .await
+                .map_err(villa_wire)?;
+            f.tools().hub().notify();
+            Ok(MemoryWritten {
+                id: None,
+                state: None,
+                saved: Some(saved),
+            })
+        }
+        MemoryWrite::Boundary {
+            session,
+            task,
+            entry,
+        } => {
+            db.write(
+                TxMeta::new("user", Class::User, "memory/write"),
+                move |tx| {
+                    let n = norn::recorded::ensure(
+                        tx,
+                        norn::recorded::Record {
+                            id: format!("note:boundary:{session}"),
+                            kind: "note".into(),
+                            project: None,
+                            title: Some("a recap boundary".into()),
+                            status: None,
+                            body: None,
+                            data: json!({"kind": "boundary"}),
+                            origin: urdr::graph::entity::Origin::Recorded,
+                            source: None,
+                        },
+                    )?;
+                    norn::recorded::mark(tx, n, json!({"task": task, "entry": entry}))?;
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(wire)?;
+            Ok(MemoryWritten {
+                id: None,
+                state: None,
+                saved: None,
+            })
+        }
+    }
+}
+
+/// `memory/read`.
+pub async fn read(f: &dyn Host, _: &Caller, p: MemoryRead) -> Result<MemoryRows, Error> {
+    let db = &f.writer().db;
+    match p {
+        MemoryRead::List { candidates } => {
+            let rows = db
+                .read(move |c| {
+                    let state = candidates.then_some("candidate");
+                    Ok(mem::list(c, None, state)?
+                        .iter()
+                        .map(mem::Memory::to_json)
+                        .collect::<Vec<Value>>())
+                })
+                .await
+                .map_err(wire)?;
+            Ok(rows_of(rows))
+        }
+        MemoryRead::Show { id } => {
+            let row = db
+                .read(move |c| Ok(mem::read(c, &id)?.map(|m| m.to_json())))
+                .await
+                .map_err(wire)?
+                .ok_or_else(|| refused("no such memory"))?;
+            Ok(rows_of(vec![row]))
+        }
+        MemoryRead::Check { recall } => {
+            let root = org_root(f).await?.unwrap_or_default();
+            let now = f.tools().now();
+            let found = crate::health::memory_check(db, &root, now)
+                .await
+                .map_err(villa_wire)?;
+            let rows: Vec<Value> = found
+                .iter()
+                .map(|(id, x)| json!({"id": id, "finding": x.text()}))
+                .collect();
+            let mut out = rows_of(rows);
+            if let Some(file) = recall {
+                let answer = f
+                    .tools()
+                    .hub()
+                    .memory_op("recall-set", json!({"jsonl": file}), Some(root))
+                    .await
+                    .map_err(refused)?;
+                out.recall_at_5 = serde_json::from_str::<Value>(&answer)
+                    .ok()
+                    .and_then(|v| v["recall_at_5"].as_f64());
+            }
+            Ok(out)
+        }
+        MemoryRead::Brief {
+            home,
+            task,
+            first_message,
+        } => {
+            text_of(
+                f,
+                "brief",
+                json!({"task": task, "first_message": first_message}),
+                home,
+            )
+            .await
+        }
+        MemoryRead::Recall {
+            home,
+            query,
+            task,
+            k,
+            tier,
+        } => {
+            text_of(
+                f,
+                "recall",
+                json!({"query": query, "task": task, "k": k.unwrap_or(5), "tier": tier}),
+                home,
+            )
+            .await
+        }
+        MemoryRead::ResearchRecall {
+            home,
+            query,
+            k,
+            grade,
+            since,
+        } => {
+            text_of(
+                f,
+                "research-recall",
+                json!({"query": query, "k": k.unwrap_or(5), "grade": grade, "since": since}),
+                home,
+            )
+            .await
+        }
+        MemoryRead::Why { id } => {
+            let tree = crate::why::why(db, &id)
+                .await
+                .map_err(villa_wire)?
+                .ok_or_else(|| refused("no such record"))?;
+            Ok(MemoryRows {
+                rows: vec![tree.to_json()],
+                text: Some(tree.text()),
+                recall_at_5: None,
+            })
+        }
+    }
+}
+
+fn rows_of(rows: Vec<Value>) -> MemoryRows {
+    MemoryRows {
+        rows,
+        text: None,
+        recall_at_5: None,
+    }
+}
+
+/// The hub's answer to a recall-type read as text (and as the one row it parses to, when it is JSON).
+async fn text_of(f: &dyn Host, op: &str, args: Value, home: String) -> Result<MemoryRows, Error> {
+    let answer = f
+        .tools()
+        .hub()
+        .memory_op(op, args, Some(PathBuf::from(home)))
+        .await
+        .map_err(refused)?;
+    Ok(MemoryRows {
+        rows: serde_json::from_str::<Value>(&answer).into_iter().collect(),
+        text: Some(answer),
+        recall_at_5: None,
+    })
+}

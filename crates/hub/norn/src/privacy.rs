@@ -99,11 +99,11 @@ struct Applied {
 impl Applied {
     /// DENY's state: the opt-ins that open something (an opt-in in the hard tier is ignored), its user entries and
     /// its warnings.
-    fn of(deny: &DenyList) -> Applied {
+    fn of(b: &saman::Blocking, deny: &DenyList) -> Applied {
         let opt_ins = deny
             .opt_ins()
             .iter()
-            .filter(|p| deny.check(p) == Verdict::OptedIn)
+            .filter(|p| deny.check(b, p) == Verdict::OptedIn)
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         let denied = deny
@@ -142,12 +142,18 @@ struct Found {
 
 /// Whether one of the absolute paths the record carries is denied by DENY. A relative path (a `file:` id of a code
 /// file, `~/…`) is not looked at: the doors refuse those, and what a door let in is not removed for its form.
-fn carries_denied(deny: &DenyList, source: Option<&str>, id: &str, data: &Value) -> bool {
+fn carries_denied(
+    b: &saman::Blocking,
+    deny: &DenyList,
+    source: Option<&str>,
+    id: &str,
+    data: &Value,
+) -> bool {
     let source = source.and_then(Source::parse).unwrap_or(Source::Recorded);
     deny::paths_of(&source, id, data)
         .iter()
         .filter(|p| p.is_absolute())
-        .any(|p| matches!(deny.check(p), Verdict::Denied { .. }))
+        .any(|p| matches!(deny.check(b, p), Verdict::Denied { .. }))
 }
 
 /// The applied state in C (none when never applied).
@@ -166,7 +172,11 @@ fn applied_in(c: &urdr::Connection) -> Result<Applied, urdr::SqliteError> {
 }
 
 /// The entities of C that carry a path DENY denies, except those already retired and excised since.
-fn denied_in(c: &urdr::Connection, deny: &DenyList) -> Result<Vec<Found>, urdr::SqliteError> {
+fn denied_in(
+    b: &saman::Blocking,
+    c: &urdr::Connection,
+    deny: &DenyList,
+) -> Result<Vec<Found>, urdr::SqliteError> {
     let mut stmt = c.prepare(
         "select e.n, e.id, e.source, e.data from entity e \
          where (e.source is not null or e.id glob '*:/*' or json_extract(e.data, '$.path') is not null) \
@@ -185,7 +195,7 @@ fn denied_in(c: &urdr::Connection, deny: &DenyList) -> Result<Vec<Found>, urdr::
     for row in rows {
         let (n, id, source, data) = row?;
         let data: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        if carries_denied(deny, source.as_deref(), &id, &data) {
+        if carries_denied(b, deny, source.as_deref(), &id, &data) {
             let source = source
                 .as_deref()
                 .and_then(Source::parse)
@@ -293,7 +303,9 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     let retired = writer
         .write(meta(), move |tx| {
             let old = applied_in(tx.sql())?;
-            let found = denied_in(tx.sql(), &d)?;
+            // the writer's thread is no runtime's: it takes its own token
+            let found = saman::entry(|b| denied_in(b, tx.sql(), &d))
+                .map_err(|e| WriteError::Sql(e.to_string()))??;
             let doomed: Vec<(i64, Option<String>)> =
                 found.iter().map(|f| (f.n, f.source.clone())).collect();
             *saman::lock(&s) = Some((old, found));
@@ -315,7 +327,11 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
     {
         return Err(villa::Error::internal(e.to_string()));
     }
-    let new = Applied::of(&deny);
+    // reads the list's opt-in paths: on a blocking class, never on a runtime worker
+    let listed = Arc::clone(&deny);
+    let new = saman::blocking::FS
+        .run("privacy-applied", move |b| Applied::of(b, &listed))
+        .await?;
     let mut report = PrivacyReport {
         added: minus(&new.opt_ins, &old.opt_ins)
             .into_iter()
@@ -388,8 +404,17 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         if let Err(e) = excise::scrub(writer).await {
             tracing::warn!("the scrub after a personal file's excise failed: {e}");
         }
-        let deletable = deletable_copies(writer.path());
-        for f in excise::holding(&excise::kept_copies(writer.path()), &needles) {
+        // the byte search reads every backup and export: on a blocking class, never on a runtime worker
+        let db = writer.path().to_path_buf();
+        let (deletable, holding) = saman::blocking::FS
+            .run("privacy-copies", move |b| {
+                #[cfg(test)]
+                tests::hooks::copies(&db);
+                let holding = excise::holding(b, &excise::kept_copies(b, &db), &needles);
+                (deletable_copies(b, &db), holding)
+            })
+            .await?;
+        for f in holding {
             if deletable.contains(&f) {
                 report.backups_holding.push(f);
             } else {
@@ -423,9 +448,9 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
 }
 
 /// The copies of WORK_DB a revoke may delete: [`excise::kept_copies`] (the backups) without the exports, which are the user's own files.
-pub fn deletable_copies(work_db: &Path) -> Vec<PathBuf> {
+pub fn deletable_copies(b: &saman::Blocking, work_db: &Path) -> Vec<PathBuf> {
     let export = work_db.parent().unwrap_or(Path::new(".")).join("export");
-    excise::kept_copies(work_db)
+    excise::kept_copies(b, work_db)
         .into_iter()
         .filter(|p| !p.starts_with(&export))
         .collect()
@@ -436,25 +461,28 @@ pub fn deletable_copies(work_db: &Path) -> Vec<PathBuf> {
 /// never delete: a change of the opt-in file by anything else must not cost a backup.
 /// A name counts only when it is absolute with no `.` or `..`, is itself a regular file (not a link), resolves
 /// (`canonicalize`) inside WORK_DB's resolved folder, and is one of the copies as listed.
-pub fn delete_copies(work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
+pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
     use std::path::Component;
-    let Some(data) = work_db.parent().and_then(|d| std::fs::canonicalize(d).ok()) else {
+    let Some(data) = work_db
+        .parent()
+        .and_then(|d| eitri::fs::canonicalize(b, d).ok())
+    else {
         return Vec::new();
     };
     let safe = |p: &PathBuf| {
         p.is_absolute()
             && p.components()
                 .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
-            && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
-            && std::fs::canonicalize(p).is_ok_and(|real| real.starts_with(&data))
+            && eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file())
+            && eitri::fs::canonicalize(b, p).is_ok_and(|real| real.starts_with(&data))
     };
     let wanted: Vec<&PathBuf> = wanted.iter().filter(|p| safe(p)).collect();
     let mut gone = Vec::new();
-    for f in deletable_copies(work_db) {
+    for f in deletable_copies(b, work_db) {
         if !wanted.contains(&&f) {
             continue;
         }
-        match std::fs::remove_file(&f) {
+        match eitri::fs::remove_file(b, &f) {
             Ok(()) => gone.push(f),
             Err(e) => tracing::warn!("cannot delete {}: {e}", f.display()),
         }
@@ -463,8 +491,8 @@ pub fn delete_copies(work_db: &Path, wanted: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// FILE's `(mtime, size)`; `None` when it is missing or cannot be read.
-fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(file).ok()?;
+fn stamp(b: &saman::Blocking, file: &Path) -> Option<(SystemTime, u64)> {
+    let meta = eitri::fs::metadata(b, file).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
 
@@ -478,16 +506,19 @@ pub async fn tick(
     home: &Path,
     config_dir: &Path,
 ) -> Option<PrivacyReport> {
-    let now = (
-        stamp(&config_dir.join(ALLOW_FILE)),
-        stamp(&config_dir.join(DENY_FILE)),
-    );
+    let (allow, deny_file) = (config_dir.join(ALLOW_FILE), config_dir.join(DENY_FILE));
+    let now = saman::blocking::FS
+        .run("privacy-stamps", move |b| {
+            (stamp(b, &allow), stamp(b, &deny_file))
+        })
+        .await
+        .ok()?;
     if watch.started && (watch.seen, watch.deny_seen) == now {
         return None;
     }
     let (h, c) = (home.to_path_buf(), config_dir.to_path_buf());
     let list = Arc::new(
-        saman::spawn_blocking("deny-list-load", move || DenyList::load(&h, &c))
+        saman::spawn_blocking("deny-list-load", move |b| DenyList::load(b, &h, &c))
             .await
             .ok()?,
     );

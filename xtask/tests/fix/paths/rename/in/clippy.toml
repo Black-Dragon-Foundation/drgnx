@@ -1,0 +1,11 @@
+disallowed-methods = [
+    { path = "std::fs::create_dir_all", reason = "files: through eitri" },
+    { path = "std::fs::remove_file", reason = "files: through eitri" },
+    { path = "std::fs::metadata", reason = "files: through eitri" },
+    { path = "std::fs::File::open", reason = "files: through eitri" },
+    { path = "std::path::Path::exists", reason = "files: through eitri" },
+    { path = "std::path::Path::is_dir", reason = "files: through eitri" },
+    { path = "std::thread::JoinHandle::join", reason = "concurrency: through saman" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "concurrency: through saman" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "concurrency: through saman" },
+]

@@ -20,6 +20,9 @@ pub mod project;
 pub mod proposals;
 pub mod ranges;
 
+#[cfg(test)]
+mod changed_tests;
+
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::work::presence::{self, RepoPath};
@@ -33,7 +36,7 @@ use runstav::registry::Class;
 use runstav::wire::Error;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -86,9 +89,9 @@ struct Body {
 }
 
 /// The keys a change of FILE names: the file, and `REPO:REL` (the same file in every worktree of its repository).
-fn keys(front: &Front, file: &str) -> Vec<String> {
+async fn keys(front: &Front, file: &str) -> Vec<String> {
     let mut keys = vec![file.to_string()];
-    if let Some((rel, repo)) = front.core.presence.rel_and_repo(file) {
+    if let Some((rel, repo)) = front.core.presence.rel_and_repo(file).await {
         keys.push(format!("{repo}:{rel}"));
     }
     keys
@@ -114,15 +117,23 @@ impl Buffers {
         self.front.get().and_then(Weak::upgrade)
     }
 
-    /// What is in FILES changed: the views showing them are due (nothing is done while no view is open).
+    /// What is in FILES changed: the views showing them are due (nothing is done while no view is open). The keys of the
+    /// files wait for their projects (the table, and git for a checkout it has not seen), so they are found in a task,
+    /// never on the caller's thread: the presence model calls this from a runtime worker.
     pub fn changed(self: &Arc<Self>, files: &[RepoPath]) {
         if lock(&self.views).is_empty() {
             return;
         }
         let Some(front) = self.front() else { return };
-        let keys: Vec<String> = files.iter().flat_map(|f| keys(&front, f)).collect();
-        let outs = lock(&self.views).step(ViewEv::Changed { keys });
-        self.perform(outs);
+        let (me, files) = (self.clone(), files.to_vec());
+        crate::clock::spawn("editor:changed", async move {
+            let mut keys: Vec<String> = Vec::new();
+            for f in &files {
+                keys.extend(self::keys(&front, f).await);
+            }
+            let outs = lock(&me.views).step(ViewEv::Changed { keys });
+            me.perform(outs);
+        });
     }
 
     /// The core's effects that are timers: the flush, a user change's quiet.
@@ -310,7 +321,12 @@ impl Buffers {
         front: &Front,
         file: &str,
     ) -> Vec<runstav::methods::editor::Proposal> {
-        let Some(top) = presence::checkout_top(Path::new(file)) else {
+        let at = PathBuf::from(file);
+        let Some(top) = crate::clock::blocking(move |b| presence::checkout_top(b, &at))
+            .await
+            .ok()
+            .flatten()
+        else {
             return Vec::new();
         };
         let Ok(rel) = Path::new(file).strip_prefix(&top) else {
@@ -381,15 +397,16 @@ impl Buffers {
         if !agents.iter().any(|a| a.line.is_some()) && gutter.is_empty() {
             return;
         }
-        let Some(text) = text.or_else(|| read_capped(Path::new(file))) else {
-            return;
-        };
         let names = self.names.clone();
         let file = file.to_string();
         // the names are the set's: kept under its version, so a new set misses
         let set = front.search.parsers().current();
         let (mut a, mut g) = (agents.to_vec(), gutter.to_vec());
-        let placed = crate::clock::blocking(move || {
+        let placed = crate::clock::blocking(move |b| {
+            let text = match text {
+                Some(t) => t,
+                None => read_capped(b, Path::new(&file))?,
+            };
             let lines = marks::Lines::of(&text)?;
             let key = {
                 use std::hash::{Hash, Hasher};
@@ -406,7 +423,7 @@ impl Buffers {
                 if let Some(n) = lock(&names).get(&k) {
                     return n.clone();
                 }
-                let n = hrafn::chunk::symbol_at_line(&set, &file, &text, line);
+                let n = hrafn::chunk::symbol_at_line(b, &set, &file, &text, line);
                 let mut cache = lock(&names);
                 if cache.len() >= SYMBOL_CACHE {
                     cache.clear();
@@ -435,7 +452,7 @@ impl Buffers {
         agents: &mut Vec<BufferAgent>,
         gutter: &mut Vec<GutterRange>,
     ) -> Option<project::UserSource> {
-        let (rel, repo) = front.core.presence.rel_and_repo(file)?;
+        let (rel, repo) = front.core.presence.rel_and_repo(file).await?;
         let ids = &front.core.agents.identities;
         let sessions: Vec<(String, std::path::PathBuf)> = front
             .core
@@ -449,22 +466,28 @@ impl Buffers {
         }
         // the checkouts, from their `.git` entries: the user's, and each session's when it is another of the repository
         let user_file = file.to_string();
-        let live = front.core.presence.clone();
-        let Ok((user_top, others)) = crate::clock::blocking(move || {
-            let user_top = presence::checkout_top(Path::new(&user_file));
-            let others: Vec<(String, std::path::PathBuf)> = sessions
-                .into_iter()
-                .filter_map(|(sid, wt)| {
-                    let top = presence::checkout_top(&wt.join(".git"))?;
-                    (live.repo_of(&top)? == repo).then_some((sid, top))
-                })
-                .collect();
-            (user_top, others)
-        })
-        .await
+        let Ok((user_top, tops)) = saman::blocking::FS
+            .run("editor:checkouts", move |b| {
+                let user_top = presence::checkout_top(b, Path::new(&user_file));
+                let tops: Vec<(String, std::path::PathBuf)> = sessions
+                    .into_iter()
+                    .filter_map(|(sid, wt)| {
+                        Some((sid, presence::checkout_top(b, &wt.join(".git"))?))
+                    })
+                    .collect();
+                (user_top, tops)
+            })
+            .await
         else {
             return None;
         };
+        // each checkout's project, from the table (and git for one the table has not seen): the lookups wait for them
+        let mut others: Vec<(String, std::path::PathBuf)> = Vec::new();
+        for (sid, top) in tops {
+            if front.core.presence.repo_of(&top).await.as_deref() == Some(repo.as_str()) {
+                others.push((sid, top));
+            }
+        }
         let mut mirror = mirror;
         let mut user: Option<(Arc<str>, project::UserSource)> = None;
         let mut any = None;
@@ -472,7 +495,7 @@ impl Buffers {
             if Some(&top) == user_top.as_ref() {
                 continue;
             }
-            let theirs = presence::true_name(&top.join(&rel).to_string_lossy());
+            let theirs = presence::true_name_async(&top.join(&rel).to_string_lossy()).await;
             let entry = front
                 .core
                 .presence
@@ -489,8 +512,8 @@ impl Buffers {
                 None => {
                     let (t, p) = (tree.clone(), rel.clone());
                     // not in the base: a new file
-                    let text = crate::clock::blocking(move || {
-                        crate::work::edits::file_blob(&root, &wt, &t, &p)
+                    let text = crate::clock::blocking(move |b| {
+                        crate::work::edits::file_blob(b, &root, &wt, &t, &p)
                             .map(|b| String::from_utf8_lossy(&b).into_owned())
                             .unwrap_or_default()
                     })
@@ -503,8 +526,8 @@ impl Buffers {
             };
             if user.is_none() {
                 let (path, m) = (file.to_string(), mirror.take());
-                user = crate::clock::blocking(move || {
-                    project::user_text(m, || read_capped(Path::new(&path)))
+                user = crate::clock::blocking(move |b| {
+                    project::user_text(m, || read_capped(b, Path::new(&path)))
                 })
                 .await
                 .ok()
@@ -519,8 +542,8 @@ impl Buffers {
                 .and_then(|e| e.line)
                 .map(|line| project::Pos { line });
             let has_entry = entry.is_some();
-            let Ok(Some(p)) = crate::clock::blocking(move || {
-                let agent = read_capped(Path::new(&theirs))?;
+            let Ok(Some(p)) = crate::clock::blocking(move |b| {
+                let agent = read_capped(b, Path::new(&theirs))?;
                 if !has_entry && agent == *base {
                     return None;
                 }
@@ -607,52 +630,61 @@ impl Buffers {
     }
 }
 
-/// What the edit history holds of FILE, when its project's history is open: the lines each author wrote, and the
-/// text of the editor's tracked buffer of it (the mirror).
-async fn history_of(
+/// The streams and the trunk's branch FILE (an absolute path) is in, when its project is open there, and its path in it.
+async fn stream_of(
     front: &Front,
     file: &str,
-) -> (Option<ranges::LinesBy>, Option<String>, Option<u64>) {
-    let hubs = front.core.history.clone();
-    let file = file.to_string();
-    crate::clock::blocking(move || {
-        let top = presence::checkout_top(Path::new(&file))?;
-        let rel = Path::new(&file)
-            .strip_prefix(&top)
-            .ok()?
-            .to_string_lossy()
-            .into_owned();
-        let (hub, tree) = hubs.open_of(&top)?;
-        let kept = hub.lines_by(&tree, &rel).ok().flatten();
-        let mirror = hub.mirror_text(&tree, &rel).ok().flatten();
-        let version = hub.mirror_version(&tree, &rel).ok().flatten();
-        Some((kept, mirror, version))
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or((None, None, None))
-}
-
-/// The lines of FILE (an absolute path) as the buffer positions of the editor's tracked buffer of it (the edit
-/// history's mirror); none when no buffer of it is tracked or its text is over the marks' limit (`marks::Lines::of`).
-pub(crate) fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
-    let top = presence::checkout_top(Path::new(file))?;
+) -> Option<(Arc<crate::streams::Service>, String, String)> {
+    // the checkout is found on disk (its `.git`), on a blocking thread
+    let at = PathBuf::from(file);
+    let top = crate::clock::blocking(move |b| presence::checkout_top(b, &at))
+        .await
+        .ok()??;
     let rel = Path::new(file)
         .strip_prefix(&top)
         .ok()?
         .to_string_lossy()
         .into_owned();
-    let (hub, tree) = front.core.history.open_of(&top)?;
-    let text = hub.mirror_text(&tree, &rel).ok().flatten()?;
-    marks::Lines::of(&text)
+    let svc = crate::streams::service_of(front)?;
+    let branch = svc.opened_branch(&top)?;
+    Some((svc, branch, rel))
+}
+
+/// What the streams hold of FILE, when its project is open there: the lines each author wrote, the text of the editor's
+/// buffer of it (its journal is taken into the trunk) and the trunk's version.
+async fn history_of(
+    front: &Front,
+    file: &str,
+) -> (Option<ranges::LinesBy>, Option<String>, Option<u64>) {
+    let Some((svc, branch, rel)) = stream_of(front, file).await else {
+        return (None, None, None);
+    };
+    match svc
+        .call(move |b, st| crate::streams::work::buffer_of(b, st, &branch, &rel))
+        .await
+    {
+        Ok(Ok(Some(b))) => (Some(b.by), Some(b.text), Some(b.version)),
+        _ => (None, None, None),
+    }
+}
+
+/// The lines of FILE (an absolute path) as the buffer positions of the editor's buffer of it (the trunk's text); none when
+/// the streams hold no such file or its text is over the marks' limit (`marks::Lines::of`).
+pub(crate) async fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
+    let (svc, branch, rel) = stream_of(front, file).await?;
+    let buffer = svc
+        .call(move |b, st| crate::streams::work::buffer_of(b, st, &branch, &rel))
+        .await
+        .ok()?
+        .ok()??;
+    marks::Lines::of(&buffer.text)
 }
 
 /// FILE's text, CRLF and all; none past [`crate::work::detail::EDIT_TEXT_MAX`] bytes, empty when it is not there.
-fn read_capped(file: &Path) -> Option<String> {
-    match std::fs::metadata(file) {
+fn read_capped(b2: &saman::Blocking, file: &Path) -> Option<String> {
+    match eitri::fs::metadata(b2, file) {
         Ok(m) if m.len() > crate::work::detail::EDIT_TEXT_MAX => None,
-        Ok(_) => std::fs::read(file)
+        Ok(_) => eitri::fs::read(b2, file)
             .ok()
             .map(|b| String::from_utf8_lossy(&b).into_owned()),
         Err(_) => Some(String::new()),
@@ -681,12 +713,14 @@ fn frame_of(
 /// `agents/buffer/watch`.
 pub async fn watch(f: &Front, c: &Caller, p: BufferWatch) -> Result<BufferFrame, Error> {
     let b = f.core.buffers.clone();
-    let file = presence::true_name(&p.file);
+    let file = presence::true_name_async(&p.file).await;
+    // the keys wait for the file's project: found before the views' lock is taken
+    let keys = keys(f, &file).await;
     let outs = lock(&b.views).step(ViewEv::Watch {
         conn: c.conn_id,
         view: p.view.clone(),
         file: file.clone(),
-        keys: keys(f, &file),
+        keys,
         doc_version: p.doc_version,
     });
     // the user is typing: the frame already built answers, and the file is projected again after the quiet

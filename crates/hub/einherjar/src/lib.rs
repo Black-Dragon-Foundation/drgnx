@@ -378,13 +378,19 @@ impl Hub {
     /// The turns running now, and the sessions whose last step is not written yet (restart-when-idle waits for these
     /// only; an idle chat does not hold an update).
     pub fn busy_count(&self) -> u64 {
+        self.busy_ids().len() as u64
+    }
+
+    /// The ids of those sessions (`ratatoskr update` names them when it gives up waiting).
+    pub fn busy_ids(&self) -> Vec<String> {
         self.processes()
             .iter()
             .filter(|s| {
                 matches!(s.status(), SessionStatus::Busy | SessionStatus::Starting)
                     || s.steps_pending()
             })
-            .count() as u64
+            .map(|s| s.id.clone())
+            .collect()
     }
 
     /// The hub ends: every session's process group goes, its rows, transcript and queue stay for the next start.
@@ -507,10 +513,4 @@ impl Hub {
     }
 }
 
-/// Test hook (`test-hooks` builds only): the hub dies here, at once, when `DRGNX_TEST_DIE_AT` names POINT, so a row
-/// can stop it between two writes instead of timing it.
-pub fn die_at(point: &str) {
-    if cfg!(feature = "test-hooks") && std::env::var("DRGNX_TEST_DIE_AT").as_deref() == Ok(point) {
-        std::process::exit(9);
-    }
-}
+pub use mimir::die_at;

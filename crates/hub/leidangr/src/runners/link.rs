@@ -23,27 +23,45 @@ pub const LOST_AFTER: Duration = Duration::from_secs(45);
 /// Where a runner's log frames go: the log file of an attempt the hub placed on that runner with that nonce, or
 /// `None` (the frame is ignored with a notice).
 pub trait Route: Send + Sync {
-    fn log_path(&self, runner: &str, r: &JobRef) -> Option<PathBuf>;
+    fn log_path(&self, b: &saman::Blocking, runner: &str, r: &JobRef) -> Option<PathBuf>;
 
-    /// Writes BYTES, which start at OFFSET of the runner's log of R, into the hub's copy: the copy's end after it, in
-    /// the runner's offsets; `None` when the frame is ignored. The queue's own redacts a keyed job's log first.
+    /// Writes BYTES, which start at OFFSET of the runner's log of R and which the runner read at AT_MS (its clock; 0:
+    /// an older runner, so the hub's clock stands), into the hub's copy: what the copy gained, in the copy's offsets;
+    /// `None` when the frame is ignored. The queue's own redacts a keyed job's log first.
     fn write_log(
         &self,
+        b: &saman::Blocking,
         runner: &str,
         r: &JobRef,
         offset: u64,
+        at_ms: u64,
         bytes: &[u8],
-    ) -> Option<std::io::Result<u64>> {
-        let path = self.log_path(runner, r)?;
-        Some(append_at(&path, offset, bytes))
+    ) -> Option<std::io::Result<Appended>> {
+        let path = self.log_path(b, runner, r)?;
+        Some(append_timed(b, &path, offset, at_ms, bytes))
     }
+}
+
+/// What an append gave the hub's copy of a log: its new bytes are FROM to TO of the copy (equal: nothing new), and the
+/// copy now holds the runner's log up to byte UPTO of the runner's offsets (a keyed job's copy is redacted, so its
+/// length may differ from the runner's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Appended {
+    pub from: u64,
+    pub to: u64,
+    pub upto: u64,
 }
 
 /// What a session tells the hub.
 #[derive(Debug)]
 pub enum LinkEvent {
-    /// A frame from the runner (not `log`, `ping` or `pong`, which the session handles).
-    Frame { runner: String, frame: Frame },
+    /// A frame from the runner (not `log`, `ping` or `pong`, which the session handles), read on link LINK
+    /// ([`Session::id`]): a frame of a link the runner's newer one replaced is old news.
+    Frame {
+        runner: String,
+        link: u64,
+        frame: Frame,
+    },
     /// R's log, as the hub holds it, now ends at UPTO.
     Logged {
         runner: String,
@@ -51,9 +69,11 @@ pub enum LinkEvent {
         upto: u64,
     },
     /// The runner's clock against the hub's, read from its `pong` to the hub's `ping`: the health check's clock reading.
+    /// SLOW: the oldest call its `serve` had in flight as it answered (none: none).
     Clock {
         runner: String,
         skew: super::health::Skew,
+        slow: Option<sleipnir::proto::SlowCall>,
     },
     /// The link is lost (no frame for 45 s, an EOF without `bye`, a channel error): never a job's result.
     Lost { runner: String, why: String },
@@ -65,10 +85,17 @@ pub enum LinkEvent {
 #[derive(Clone)]
 pub struct Session(Arc<Shared>);
 
+/// The number the next link takes ([`Session::id`]): one per link in this hub's life.
+static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Shared {
     runner: String,
+    /// This link's number: the frames read on it carry it ([`LinkEvent::Frame`]).
+    id: u64,
     out: mpsc::UnboundedSender<Frame>,
     tasks: std::sync::Mutex<Vec<crate::clock::Spawned<()>>>,
+    /// The queue's ack gate: a frame about a job waits in it for the ack of the batch that decided it.
+    gate: std::sync::Mutex<Option<Arc<super::queue::gate::Gate>>>,
 }
 
 impl Shared {
@@ -100,17 +127,24 @@ impl Session {
             bulk_out,
         } = channels;
         let (out, queued) = mpsc::unbounded_channel();
+        let id = NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx, err, hold) = control.split();
         // the control session's hold lives with the writer: dropping it would end the session under the link
         let writer = crate::clock::spawn(
             "runners:link-write",
             write_loop(tx, queued, (bulk_in, bulk_out, hold)),
         );
+        // the reader never waits for a disk: what follows a frame is queued, in order, for the pump
+        let (seq, pumped) = mpsc::unbounded_channel();
         let reader = crate::clock::spawn(
             "runners:link-read",
-            read_loop(runner.to_string(), rx, route, events, out.clone()),
+            read_loop(runner.to_string(), id, rx, seq, out.clone()),
         );
-        let mut tasks = vec![writer, reader];
+        let pump = crate::clock::spawn(
+            "runners:link-pump",
+            pump_loop(runner.to_string(), route, pumped, events),
+        );
+        let mut tasks = vec![writer, reader, pump];
         // the runner's standard error is read for as long as the link lives: a pipe nobody reads is closed when it is
         // dropped, and a runner that then writes to it (its log lines) ends
         if let Some(mut err) = err {
@@ -123,13 +157,26 @@ impl Session {
         }
         Session(Arc::new(Shared {
             runner: runner.into(),
+            id,
             out,
             tasks: std::sync::Mutex::new(tasks),
+            gate: std::sync::Mutex::new(None),
         }))
+    }
+
+    /// The frames about a job that [`Session::send`] gets go through GATE from now on.
+    pub(crate) fn set_gate(&self, gate: Arc<super::queue::gate::Gate>) {
+        *saman::lock(&self.0.gate) = Some(gate);
     }
 
     pub fn runner(&self) -> &str {
         &self.0.runner
+    }
+
+    /// This link's number, one per link in the hub's life: a frame read on it carries it, so the queue tells a frame
+    /// of a replaced link from one of the runner's current link.
+    pub fn id(&self) -> u64 {
+        self.0.id
     }
 
     /// Whether the link has ended (lost, or closed): nothing more will arrive on it.
@@ -137,8 +184,26 @@ impl Session {
         self.0.tasks().get(1).is_none_or(|t| t.is_finished())
     }
 
-    /// Queues F for the runner; false once the link has ended.
+    /// Queues F for the runner; false once the link has ended. A frame about a job waits for the ack of the batch that
+    /// decided it (the queue's gate, [`Session::set_gate`]); a frame that says nothing of a job goes at once.
     pub fn send(&self, f: Frame) -> bool {
+        let gate = saman::lock(&self.0.gate).clone();
+        match gate {
+            Some(gate) if f.job().is_some() => {
+                let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
+                let this = self.clone();
+                gate.push(Box::new(move |_, _, _| {
+                    this.send_now(f);
+                }));
+                !ended
+            }
+            _ => self.send_now(f),
+        }
+    }
+
+    /// Queues F for the runner at once, whatever the job store's writer has acknowledged: what answers nothing the store
+    /// holds (and the tests' marker frames).
+    pub fn send_now(&self, f: Frame) -> bool {
         let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
         !ended && self.0.out.send(f).is_ok()
     }
@@ -156,7 +221,7 @@ impl Session {
 }
 
 /// The hub's time of day in milliseconds since the epoch.
-fn wall_ms() -> u64 {
+pub(crate) fn wall_ms() -> u64 {
     crate::clock::wall()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -202,15 +267,81 @@ async fn write_loop(
     annall::done(tx.shutdown().await, "link");
 }
 
-/// Reads frames until the channel ends: pings answered, logs appended, the rest passed on; the link lost after
+/// What the reader hands to the pump, in the order it read it: the order of a log's `Logged` and of the frame that
+/// follows it (a job's end) holds.
+#[derive(Debug)]
+enum Seq {
+    Event(LinkEvent),
+    Log {
+        r: JobRef,
+        offset: u64,
+        at_ms: u64,
+        bytes: Vec<u8>,
+    },
+}
+
+/// Does what the reader queued, one by one: a log frame's append (a file thread's work, so the reader never waits for
+/// it: pings stay answered under a slow disk), and the events, which follow the appends before them.
+async fn pump_loop(
+    runner: String,
+    route: Arc<dyn Route>,
+    mut queued: mpsc::UnboundedReceiver<Seq>,
+    events: mpsc::UnboundedSender<LinkEvent>,
+) {
+    while let Some(s) = queued.recv().await {
+        match s {
+            Seq::Event(e) => {
+                annall::done(events.send(e), "events send");
+            }
+            Seq::Log {
+                r,
+                offset,
+                at_ms,
+                bytes,
+            } => {
+                let (route, who, at) = (route.clone(), runner.clone(), r.clone());
+                let written = saman::blocking::FS
+                    .run("link-log", move |b| {
+                        route.write_log(b, &who, &at, offset, at_ms, &bytes)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Some(Err(std::io::Error::other(e.to_string()))));
+                match written {
+                    None => tracing::info!(
+                        "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
+                        r.job,
+                        r.attempt,
+                        r.nonce
+                    ),
+                    Some(Ok(Appended { upto, .. })) => {
+                        annall::done(
+                            events.send(LinkEvent::Logged {
+                                runner: runner.clone(),
+                                r,
+                                upto,
+                            }),
+                            "events send",
+                        );
+                    }
+                    Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
+                }
+            }
+        }
+    }
+}
+
+/// Reads frames until the channel ends: pings answered, logs and the rest queued for [`pump_loop`]; the link lost after
 /// [`LOST_AFTER`] without a frame or at an end without `bye`.
 async fn read_loop(
     runner: String,
+    link: u64,
     rx: Reader,
-    route: Arc<dyn Route>,
-    events: mpsc::UnboundedSender<LinkEvent>,
+    seq: mpsc::UnboundedSender<Seq>,
     out: mpsc::UnboundedSender<Frame>,
 ) {
+    let tell = |e: LinkEvent| {
+        annall::done(seq.send(Seq::Event(e)), "events send");
+    };
     let mut rx = BufReader::new(rx);
     let why = loop {
         let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
@@ -229,57 +360,52 @@ async fn read_loop(
                         at,
                         ms,
                         now_ms: got_ms,
+                        slow: None,
                     }),
                     "out send",
                 );
             }
-            Frame::Pong { ms, now_ms, .. } => {
+            Frame::Pong {
+                ms, now_ms, slow, ..
+            } => {
                 if ms > 0 && now_ms > 0 {
-                    annall::done(
-                        events.send(LinkEvent::Clock {
-                            runner: runner.clone(),
-                            skew: super::health::skew_of(ms, now_ms, got_ms),
-                        }),
-                        "events send",
-                    );
+                    tell(LinkEvent::Clock {
+                        runner: runner.clone(),
+                        skew: super::health::skew_of(ms, now_ms, got_ms),
+                        slow,
+                    });
                 }
             }
             Frame::Unknown => {}
             Frame::Bye { .. } => {
-                annall::done(events.send(LinkEvent::Bye { runner }), "events send");
+                tell(LinkEvent::Bye { runner });
                 return;
             }
-            Frame::Log { r, offset, bytes } => match route.write_log(&runner, &r, offset, &bytes) {
-                None => tracing::info!(
-                    "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
-                    r.job,
-                    r.attempt,
-                    r.nonce
-                ),
-                Some(Ok(upto)) => {
-                    annall::done(
-                        events.send(LinkEvent::Logged {
-                            runner: runner.clone(),
-                            r,
-                            upto,
-                        }),
-                        "events send",
-                    );
-                }
-                Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
-            },
-            frame => {
+            Frame::Log {
+                r,
+                offset,
+                at_ms,
+                bytes,
+            } => {
+                // the append is the pump's: the reader goes on to the next frame (a ping) at once
                 annall::done(
-                    events.send(LinkEvent::Frame {
-                        runner: runner.clone(),
-                        frame,
+                    seq.send(Seq::Log {
+                        r,
+                        offset,
+                        at_ms,
+                        bytes,
                     }),
                     "events send",
                 );
             }
+            frame => tell(LinkEvent::Frame {
+                runner: runner.clone(),
+                link,
+                frame,
+            }),
         }
     };
-    annall::done(events.send(LinkEvent::Lost { runner, why }), "events send");
+    tell(LinkEvent::Lost { runner, why });
 }
 
 /// One frame from RX, through the protocol's codec: its line, then the chunk its `len` announces.
@@ -336,12 +462,19 @@ pub(crate) async fn read_frame(rx: &mut BufReader<Reader>) -> std::io::Result<Op
     }
 }
 
-/// Appends BYTES, which start at OFFSET of the runner's log, to the hub's copy at PATH: only what the copy lacks, so
-/// a chunk sent again after a reconnect is never doubled. A chunk past the copy's end (a gap) is refused. The copy's
-/// length after it.
-pub fn append_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<u64> {
+/// Appends BYTES, which start at OFFSET of the runner's log and which the runner read at AT_MS, to the hub's copy at
+/// PATH: only what the copy lacks, so a chunk sent again after a reconnect is never doubled. A chunk past the copy's end
+/// (a gap) is refused. What the copy gained; when it gained bytes, the time of the chunk is noted beside the copy
+/// ([`note_time`]).
+pub fn append_timed(
+    b: &saman::Blocking,
+    path: &Path,
+    offset: u64,
+    at_ms: u64,
+    bytes: &[u8],
+) -> std::io::Result<Appended> {
     use std::io::Write;
-    let mut f = eitri::fs::append(path, true)?;
+    let mut f = eitri::fs::append(b, path, true)?;
     let len = f.metadata()?.len();
     if offset > len {
         return Err(std::io::Error::new(
@@ -350,10 +483,34 @@ pub fn append_at(path: &Path, offset: u64, bytes: &[u8]) -> std::io::Result<u64>
         ));
     }
     let skip = (len - offset) as usize;
+    let to = len.max(offset + bytes.len() as u64);
     if skip < bytes.len() {
         f.write_all(&bytes[skip..])?;
+        note_time(b, path, to, at_ms)?;
     }
-    Ok(len.max(offset + bytes.len() as u64))
+    Ok(Appended {
+        from: len,
+        to,
+        upto: to,
+    })
+}
+
+/// The file that holds the time of each chunk of the log at PATH: `log.at` beside `log` (`log.3.at` beside `log.3`).
+pub fn times_file(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".at");
+    path.with_file_name(name)
+}
+
+/// Notes that the copy of the log at PATH grew to TO at AT_MS: one 16-byte record, `(to, at_ms)` little endian, in
+/// `log.at` ([`times_file`]). AT_MS 0 stands for the hub's clock now. This is the one writer of that file.
+pub fn note_time(b: &saman::Blocking, path: &Path, to: u64, at_ms: u64) -> std::io::Result<()> {
+    use std::io::Write;
+    let at_ms = if at_ms == 0 { wall_ms() } else { at_ms };
+    let mut record = [0u8; 16];
+    record[..8].copy_from_slice(&to.to_le_bytes());
+    record[8..].copy_from_slice(&at_ms.to_le_bytes());
+    eitri::fs::append(b, times_file(path), true)?.write_all(&record)
 }
 
 #[cfg(test)]
@@ -390,7 +547,7 @@ pub(super) mod tests {
     struct NoRoute;
 
     impl Route for NoRoute {
-        fn log_path(&self, _: &str, _: &JobRef) -> Option<PathBuf> {
+        fn log_path(&self, _b: &saman::Blocking, _: &str, _: &JobRef) -> Option<PathBuf> {
             None
         }
     }
@@ -458,7 +615,13 @@ pub(super) mod tests {
                 ms: 0,
             })
             .unwrap();
-            w.write(&Frame::Pong { at, ms, now_ms: ms }).unwrap();
+            w.write(&Frame::Pong {
+                at,
+                ms,
+                now_ms: ms,
+                slow: None,
+            })
+            .unwrap();
             w.write(&Frame::Bye { why: "done".into() }).unwrap();
             tokio::io::AsyncWriteExt::write_all(&mut answer, &w.into_inner())
                 .await
@@ -478,15 +641,234 @@ pub(super) mod tests {
         })
     }
 
+    struct AtPath(PathBuf);
+
+    impl Route for AtPath {
+        fn log_path(&self, _b: &saman::Blocking, _: &str, _: &JobRef) -> Option<PathBuf> {
+            Some(self.0.clone())
+        }
+    }
+
+    // [C] handshake (a temp log, the file class held): a log frame is written in the file class. The write waits for a
+    // thread as a task, so the link's reader gives its worker back; the frame is logged once the class is free
+    #[test]
+    fn log_frames_are_written_in_the_fs_class() {
+        saman::entry(|b| {
+            use saman::blocking::FS;
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let rt = saman::Executor::new(1).unwrap();
+            let held = raun::hold(&rt.handle(), &FS);
+            let (hub_rx, mut answer) = tokio::io::duplex(1 << 16);
+            let (events, mut heard) = mpsc::unbounded_channel();
+            let _s = rt.block_on(async {
+                let c = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+                let channels = Channels {
+                    control: Channel::new(Box::new(tokio::io::sink()), Box::new(hub_rx)),
+                    bulk_in: c(),
+                    bulk_out: c(),
+                };
+                Session::start("r1", channels, Arc::new(AtPath(log.clone())), events)
+            });
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: sleipnir::proto::Nonce([7; 16]),
+            };
+            let mut w = FrameWriter::new(Vec::new());
+            w.write(&Frame::Log {
+                r,
+                offset: 0,
+                at_ms: 0,
+                bytes: b"hello".to_vec(),
+            })
+            .unwrap();
+            rt.block_on(async {
+                AsyncWriteExt::write_all(&mut answer, &w.into_inner())
+                    .await
+                    .unwrap();
+            });
+            assert!(
+                raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1).is_ok(),
+                "the write waits for a file thread: {:?}",
+                FS.now()
+            );
+            assert!(
+                !eitri::fs::present(b, &log) && heard.try_recv().is_err(),
+                "the write went on without the class"
+            );
+            held.release();
+            let mut upto = None;
+            assert!(
+                raun::wait_for(Duration::from_secs(10), || {
+                    if let Ok(LinkEvent::Logged { upto: u, .. }) = heard.try_recv() {
+                        upto = Some(u);
+                    }
+                    upto.is_some()
+                })
+                .is_ok(),
+                "the frame was logged once the class was free"
+            );
+            assert_eq!(upto, Some(5));
+            assert_eq!(eitri::fs::read(b, &log).unwrap(), b"hello");
+        })
+        .unwrap();
+    }
+
+    // [C] handshake (the file class held): a log frame waits for its append, and the reader does not wait with it: a ping
+    // that follows it is answered at once, and the events that follow the log keep their order behind it
+    #[test]
+    fn a_held_log_append_does_not_hold_the_reader() {
+        use saman::blocking::FS;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let rt = saman::Executor::new(1).unwrap();
+        let held = raun::hold(&rt.handle(), &FS);
+        let (hub_rx, mut answer) = tokio::io::duplex(1 << 16);
+        let (hub_tx, heard_out) = tokio::io::duplex(1 << 16);
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let (pongs_tx, mut pongs) = mpsc::unbounded_channel();
+        let _s = rt.block_on(async {
+            let c = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+            let channels = Channels {
+                control: Channel::new(Box::new(hub_tx), Box::new(hub_rx)),
+                bulk_in: c(),
+                bulk_out: c(),
+            };
+            let s = Session::start("r1", channels, Arc::new(AtPath(log.clone())), events);
+            // what the hub writes, read for its pongs
+            let mut lines = BufReader::new(Box::new(heard_out) as Reader);
+            let _reader = crate::clock::spawn("test:hub-out", async move {
+                while let Ok(Some(f)) = read_frame(&mut lines).await {
+                    if matches!(f, Frame::Pong { .. }) {
+                        annall::done(pongs_tx.send(f), "pongs");
+                    }
+                }
+            });
+            s
+        });
+        let r = JobRef {
+            job: "j1".into(),
+            attempt: 1,
+            nonce: sleipnir::proto::Nonce([7; 16]),
+        };
+        let mut w = FrameWriter::new(Vec::new());
+        w.write(&Frame::Log {
+            r,
+            offset: 0,
+            at_ms: 0,
+            bytes: b"hello".to_vec(),
+        })
+        .unwrap();
+        w.write(&Frame::Ping { at: 1, ms: 0 }).unwrap();
+        w.write(&Frame::Bye { why: "done".into() }).unwrap();
+        rt.block_on(async {
+            AsyncWriteExt::write_all(&mut answer, &w.into_inner())
+                .await
+                .unwrap();
+        });
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1).is_ok(),
+            "the append waits for a file thread: {:?}",
+            FS.now()
+        );
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || pongs.try_recv().is_ok()).is_ok(),
+            "the ping behind the held append was answered"
+        );
+        assert!(
+            heard.try_recv().is_err(),
+            "the bye waits behind the append: events keep their order"
+        );
+        held.release();
+        let mut order = vec![];
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || {
+                while let Ok(ev) = heard.try_recv() {
+                    order.push(match ev {
+                        LinkEvent::Logged { .. } => "logged",
+                        LinkEvent::Bye { .. } => "bye",
+                        _ => "other",
+                    });
+                }
+                order.len() >= 2
+            })
+            .is_ok(),
+            "both events came: {order:?}"
+        );
+        assert_eq!(order, ["logged", "bye"]);
+    }
+
     // [D] pure (a file): a chunk sent again is not doubled, a gap is refused, the rest is appended
     #[test]
     fn append_at_writes_only_what_the_copy_lacks() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        assert_eq!(append_at(&log, 0, b"hello ").unwrap(), 6);
-        assert_eq!(append_at(&log, 0, b"hello ").unwrap(), 6);
-        assert_eq!(append_at(&log, 3, b"lo world").unwrap(), 11);
-        assert!(append_at(&log, 20, b"gap").is_err());
-        assert_eq!(std::fs::read(&log).unwrap(), b"hello world");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let end = |a: Appended| a.to;
+            assert_eq!(end(append_timed(b, &log, 0, 5, b"hello ").unwrap()), 6);
+            assert_eq!(end(append_timed(b, &log, 0, 5, b"hello ").unwrap()), 6);
+            assert_eq!(end(append_timed(b, &log, 3, 5, b"lo world").unwrap()), 11);
+            assert!(append_timed(b, &log, 20, 5, b"gap").is_err());
+            assert_eq!(eitri::fs::read(b, &log).unwrap(), b"hello world");
+        })
+        .unwrap();
+    }
+
+    /// The `log.at` records of the log at LOG, as `(to, at_ms)`.
+    fn times_of(b: &saman::Blocking, log: &Path) -> Vec<(u64, u64)> {
+        eitri::fs::read(b, times_file(log))
+            .unwrap_or_default()
+            .chunks(16)
+            .map(|c| {
+                (
+                    u64::from_le_bytes(c[..8].try_into().unwrap()),
+                    u64::from_le_bytes(c[8..].try_into().unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    // [D] pure (a file): each append that gains bytes notes `(to, at_ms)` in `log.at`, in the same call; a chunk sent
+    // again gains nothing and notes nothing; an `at_ms` of 0 is the hub's clock
+    #[test]
+    fn the_hubs_copy_keeps_a_time_for_each_chunk() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let before = wall_ms();
+            assert_eq!(
+                append_timed(b, &log, 0, 1_000, b"one\n").unwrap(),
+                Appended {
+                    from: 0,
+                    to: 4,
+                    upto: 4
+                }
+            );
+            assert_eq!(
+                append_timed(b, &log, 4, 2_000, b"two\n").unwrap(),
+                Appended {
+                    from: 4,
+                    to: 8,
+                    upto: 8
+                }
+            );
+            assert_eq!(
+                append_timed(b, &log, 4, 2_500, b"two\n").unwrap(),
+                Appended {
+                    from: 8,
+                    to: 8,
+                    upto: 8
+                }
+            );
+            append_timed(b, &log, 8, 0, b"three\n").unwrap();
+            let t = times_of(b, &log);
+            assert_eq!(t.len(), 3, "{t:?}");
+            assert_eq!(&t[..2], &[(4, 1_000), (8, 2_000)]);
+            assert_eq!(t[2].0, 14);
+            assert!(t[2].1 >= before && t[2].1 <= wall_ms(), "{t:?}");
+            assert_eq!(eitri::fs::read(b, &log).unwrap(), b"one\ntwo\nthree\n");
+        })
+        .unwrap();
     }
 }

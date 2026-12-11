@@ -14,7 +14,12 @@
 
 pub mod command;
 pub mod expand;
+pub mod export;
+pub mod fetch;
+#[cfg(feature = "runner")]
+pub mod files;
 pub mod image;
+pub mod import;
 pub mod store;
 
 /// The label every artifact image carries, with the artifact's key as its value.

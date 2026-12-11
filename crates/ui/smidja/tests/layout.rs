@@ -189,7 +189,7 @@ fn nothing_splits_the_center_but_a_user_layout_intent() {
         open(&mut wb, w, r, How::Preview);
         wb.split(g, Side::Right, P).unwrap_err();
         wb.navigate(w, "work", U).unwrap();
-        wb.show_context(w, Target::Agents, true, U).unwrap();
+        wb.show_context(w, tgt("agents", None), true, U).unwrap();
         wb.bottom(w, BottomRef::Kind("problems".into()), Vis::Toggle, U)
             .unwrap();
     }

@@ -25,7 +25,12 @@ fn plain(part: &str) -> bool {
 
 /// ROOT joined with REL when REL is a place a record of KIND may be created at; else what is wrong.  The caller
 /// then creates the file with [`create_new_file`].
-pub(crate) fn planning_path(root: &Path, rel: &str, kind: RecordKind) -> Result<PathBuf, String> {
+pub(crate) fn planning_path(
+    b: &saman::Blocking,
+    root: &Path,
+    rel: &str,
+    kind: RecordKind,
+) -> Result<PathBuf, String> {
     let want = folder(kind).ok_or("that kind of record has no planning folder")?;
     let shape = format!("docs/{want}/<repo>/<name>.md");
     let mut parts = Vec::new();
@@ -58,14 +63,16 @@ pub(crate) fn planning_path(root: &Path, rel: &str, kind: RecordKind) -> Result<
     let mut at = root.to_path_buf();
     for p in &parts[..3] {
         at.push(p);
-        match std::fs::symlink_metadata(&at) {
+        match eitri::fs::symlink_metadata(b, &at) {
             Ok(m) if m.file_type().is_symlink() => {
                 return Err(format!("{} is a link", at.display()));
             }
             // `is_dir` follows a link: a link to a folder is caught by the check above, nothing else
-            Ok(_) if !at.is_dir() => return Err(format!("{} is not a folder", at.display())),
+            Ok(_) if !eitri::fs::is_dir(b, &at) => {
+                return Err(format!("{} is not a folder", at.display()));
+            }
             Ok(_) => {
-                if std::fs::symlink_metadata(at.join(".git")).is_ok() {
+                if eitri::fs::symlink_metadata(b, at.join(".git")).is_ok() {
                     return Err(format!("{} holds a git repository", at.display()));
                 }
             }
@@ -74,7 +81,7 @@ pub(crate) fn planning_path(root: &Path, rel: &str, kind: RecordKind) -> Result<
         }
     }
     let file = root.join(rel);
-    if std::fs::symlink_metadata(&file).is_ok() {
+    if eitri::fs::symlink_metadata(b, &file).is_ok() {
         return Err(format!("{} exists already", file.display()));
     }
     Ok(file)
@@ -82,15 +89,23 @@ pub(crate) fn planning_path(root: &Path, rel: &str, kind: RecordKind) -> Result<
 
 /// TEXT as the new file PATH: its folders made, the file created with `create_new` (it fails on anything already
 /// there, a link planted since the check included), its folder under ROOT as the real filesystem has it.
-pub(crate) fn create_new_file(root: &Path, path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn create_new_file(
+    b: &saman::Blocking,
+    root: &Path,
+    path: &Path,
+    text: &str,
+) -> Result<(), String> {
     let dir = path.parent().ok_or("no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (real_dir, real_root) = (dir.canonicalize(), root.canonicalize());
+    eitri::fs::create_dir_all(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (real_dir, real_root) = (
+        eitri::fs::canonicalize(b, dir),
+        eitri::fs::canonicalize(b, root),
+    );
     match (real_dir, real_root) {
         (Ok(d), Ok(r)) if d.starts_with(&r) => {}
         _ => return Err(format!("{} is not under {}", dir.display(), root.display())),
     }
-    let mut f = eitri::create_exclusive(path, 0o666)
+    let mut f = eitri::create_exclusive(b, path, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     f.write_all(text.as_bytes())
@@ -102,53 +117,56 @@ pub(crate) fn create_new_file(root: &Path, path: &Path, text: &str) -> Result<()
 mod tests {
     use super::*;
 
-    fn root() -> tempfile::TempDir {
+    fn root(b: &saman::Blocking) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("docs/specs/r")).unwrap();
-        std::fs::create_dir_all(d.path().join("docs/plans/r")).unwrap();
+        eitri::fs::create_dir_all(b, d.path().join("docs/specs/r")).unwrap();
+        eitri::fs::create_dir_all(b, d.path().join("docs/plans/r")).unwrap();
         d
     }
 
     #[test]
     fn path_rules_refuse_each_escape() {
-        let d = root();
-        let r = d.path();
-        eitri::fs::write(r.join("docs/specs/r/exists.md"), "x").unwrap();
-        // a symlinked folder, and a nested repository
-        std::fs::create_dir_all(r.join("elsewhere")).unwrap();
-        std::os::unix::fs::symlink(r.join("elsewhere"), r.join("docs/specs/linked")).unwrap();
-        std::fs::create_dir_all(r.join("docs/specs/repo/.git")).unwrap();
-        let spec = RecordKind::Specs;
-        for (rel, kind) in [
-            ("../x.md", spec),
-            ("/abs.md", spec),
-            ("docs/specs/a.md", spec),
-            ("docs/specs/r/a.txt", spec),
-            ("docs/specs/r/a.MD", spec),
-            ("docs/plans/r/a.md", spec),
-            ("docs/specs/r/sub/a.md", spec),
-            ("docs/specs/r/../r/a.md", spec),
-            ("docs/specs/linked/a.md", spec),
-            ("docs/specs/repo/a.md", spec),
-            ("docs/specs/r/exists.md", spec),
-            ("docs/specs/r/a b.md", spec),
-            ("docs/plans/r/a.ledger.md", RecordKind::Plans),
-            ("docs/specs/r/a.md", RecordKind::Ledgers),
-        ] {
-            assert!(planning_path(r, rel, kind).is_err(), "{rel} as {kind:?}");
-        }
-        // what is allowed, a new folder included
-        assert!(planning_path(r, "docs/specs/r/new.md", spec).is_ok());
-        assert!(planning_path(r, "docs/decisions/r/new.md", RecordKind::Decisions).is_ok());
-        assert!(planning_path(r, "docs/plans/fresh/new.md", RecordKind::Plans).is_ok());
-        // a link planted between the check and the create: `create_new` fails and writes nothing
-        let file = planning_path(r, "docs/specs/r/race.md", spec).unwrap();
-        eitri::fs::write(r.join("elsewhere/target.md"), "keep").unwrap();
-        std::os::unix::fs::symlink(r.join("elsewhere/target.md"), &file).unwrap();
-        assert!(create_new_file(r, &file, "text").is_err());
-        assert_eq!(
-            eitri::fs::read_to_string(r.join("elsewhere/target.md")).unwrap(),
-            "keep"
-        );
+        saman::entry(|b| {
+            let d = root(b);
+            let r = d.path();
+            eitri::fs::write(b, r.join("docs/specs/r/exists.md"), "x").unwrap();
+            // a symlinked folder, and a nested repository
+            eitri::fs::create_dir_all(b, r.join("elsewhere")).unwrap();
+            eitri::fs::symlink(b, r.join("elsewhere"), r.join("docs/specs/linked")).unwrap();
+            eitri::fs::create_dir_all(b, r.join("docs/specs/repo/.git")).unwrap();
+            let spec = RecordKind::Specs;
+            for (rel, kind) in [
+                ("../x.md", spec),
+                ("/abs.md", spec),
+                ("docs/specs/a.md", spec),
+                ("docs/specs/r/a.txt", spec),
+                ("docs/specs/r/a.MD", spec),
+                ("docs/plans/r/a.md", spec),
+                ("docs/specs/r/sub/a.md", spec),
+                ("docs/specs/r/../r/a.md", spec),
+                ("docs/specs/linked/a.md", spec),
+                ("docs/specs/repo/a.md", spec),
+                ("docs/specs/r/exists.md", spec),
+                ("docs/specs/r/a b.md", spec),
+                ("docs/plans/r/a.ledger.md", RecordKind::Plans),
+                ("docs/specs/r/a.md", RecordKind::Ledgers),
+            ] {
+                assert!(planning_path(b, r, rel, kind).is_err(), "{rel} as {kind:?}");
+            }
+            // what is allowed, a new folder included
+            assert!(planning_path(b, r, "docs/specs/r/new.md", spec).is_ok());
+            assert!(planning_path(b, r, "docs/decisions/r/new.md", RecordKind::Decisions).is_ok());
+            assert!(planning_path(b, r, "docs/plans/fresh/new.md", RecordKind::Plans).is_ok());
+            // a link planted between the check and the create: `create_new` fails and writes nothing
+            let file = planning_path(b, r, "docs/specs/r/race.md", spec).unwrap();
+            eitri::fs::write(b, r.join("elsewhere/target.md"), "keep").unwrap();
+            eitri::fs::symlink(b, r.join("elsewhere/target.md"), &file).unwrap();
+            assert!(create_new_file(b, r, &file, "text").is_err());
+            assert_eq!(
+                eitri::fs::read_to_string(b, r.join("elsewhere/target.md")).unwrap(),
+                "keep"
+            );
+        })
+        .unwrap();
     }
 }

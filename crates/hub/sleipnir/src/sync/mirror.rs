@@ -12,11 +12,11 @@
 //! Refs land under `refs/origin/` (the origin's branches and tags) and `refs/hub/` (what the hub sent).
 
 use std::ffi::OsStr;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::cred::{self, OriginCred};
 use super::git::{Git, run, set_env, spawn};
+use super::register::Register;
 use super::{Result, refused};
 
 /// A bare mirror under the runner folder.
@@ -86,10 +86,46 @@ pub fn check_url(url: &str) -> Result<()> {
     bad("an origin is an https or ssh URL")
 }
 
+/// Mirror REPO_ID in REG's register, kind `mirror` (`mirror:<id>`, at `git/<id>`), used at NOW: the disk engine keeps
+/// it by its value, and holds it while a slot of the repository is in use.
+pub fn register(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    repo_id: &str,
+    now: u64,
+) -> villa::Result<()> {
+    check_id(repo_id).map_err(|e| villa::Error::refused(e.to_string()))?;
+    let id = format!("mirror:{repo_id}");
+    let item = forseti::disk::DiskItem {
+        id: id.clone(),
+        kind: forseti::disk::ItemKind::Mirror,
+        owner: String::new(),
+        machine: String::new(),
+        bytes: 0,
+        last_used: now,
+        created: now,
+        name: None,
+        budget_bytes: None,
+        trust: forseti::JobTrust::Private,
+    };
+    reg.add(b, item, &Path::new("git").join(repo_id))?;
+    reg.touch(b, &id, now)
+}
+
+/// A job uses mirror REPO_ID of runner folder ROOT: [`register`] at now. A register that can't be written is logged;
+/// the job goes on.
+pub fn used(b: &saman::Blocking, root: &Path, repo_id: &str) {
+    let done = Register::open(b, root)
+        .and_then(|mut reg| register(b, &mut reg, repo_id, super::register::epoch_s()));
+    if let Err(e) = done {
+        tracing::warn!(repo_id, error = %e, "the disk register: the mirror is not registered");
+    }
+}
+
 impl Mirror {
     /// The mirror for `repo_id` under `root`, made bare (with no template, so no sample hook) if it isn't there.
     /// `core.hooksPath=/dev/null` is written into its config every time, besides the hardened git's own `-c`.
-    pub fn ensure(root: &Path, repo_id: &str) -> Result<Mirror> {
+    pub fn ensure(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Mirror> {
         check_id(repo_id)?;
         let m = Mirror {
             root: root.to_path_buf(),
@@ -97,23 +133,28 @@ impl Mirror {
             git_dir: root.join("git").join(repo_id),
             helper: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sleipnir")),
         };
-        if fs::symlink_metadata(m.git_dir.join("HEAD")).is_err() {
-            fs::create_dir_all(&m.git_dir)?;
+        if eitri::fs::symlink_metadata(b, m.git_dir.join("HEAD")).is_err() {
+            eitri::fs::create_dir_all(b, &m.git_dir)?;
             run(
+                b,
                 "make the mirror",
-                m.git().cmd(["init", "-q", "--bare", "--template="]),
+                m.git().cmd(b, ["init", "-q", "--bare", "--template="]),
                 None,
             )?;
         }
         run(
+            b,
             "turn the mirror's hooks off",
-            m.git().cmd([
-                "config",
-                "--local",
-                "--replace-all",
-                "core.hooksPath",
-                "/dev/null",
-            ]),
+            m.git().cmd(
+                b,
+                [
+                    "config",
+                    "--local",
+                    "--replace-all",
+                    "core.hooksPath",
+                    "/dev/null",
+                ],
+            ),
             None,
         )?;
         Ok(m)
@@ -128,23 +169,26 @@ impl Mirror {
     }
 
     /// The mirror holds the commit `commit` (an object id).
-    pub fn has_commit(&self, commit: &str) -> Result<bool> {
+    pub fn has_commit(&self, b2: &saman::Blocking, commit: &str) -> Result<bool> {
         if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(refused(commit.as_bytes(), "not an object id"));
         }
         let ran = spawn(
+            b2,
             self.git()
-                .cmd(["cat-file", "-e", &format!("{commit}^{{commit}}")]),
+                .cmd(b2, ["cat-file", "-e", &format!("{commit}^{{commit}}")]),
             None,
         )?;
         Ok(ran.code == Some(0))
     }
 
     /// The commits the mirror's refs point at, each once: what a bundle from the hub may leave out.
-    pub fn ref_tips(&self) -> Result<Vec<String>> {
+    pub fn ref_tips(&self, b: &saman::Blocking) -> Result<Vec<String>> {
         let out = run(
+            b,
             "list the mirror's refs",
-            self.git().cmd(["for-each-ref", "--format=%(objectname)"]),
+            self.git()
+                .cmd(b, ["for-each-ref", "--format=%(objectname)"]),
             None,
         )?;
         let mut tips: Vec<String> = Vec::new();
@@ -159,11 +203,16 @@ impl Mirror {
     /// Fetches the origin's branches and tags into `refs/origin/`. A token is served to git by `sleipnir
     /// credential-helper` from this process's memory; a deploy key goes into a per-fetch `ssh-agent`, killed after
     /// the fetch. Neither is ever written to a file, and no helper or key from any config is used.
-    pub fn fetch_origin(&self, url: &str, cred: Option<OriginCred>) -> Result<()> {
+    pub fn fetch_origin(
+        &self,
+        b: &saman::Blocking,
+        url: &str,
+        cred: Option<OriginCred>,
+    ) -> Result<()> {
         check_url(url)?;
         let served = cred
             .as_ref()
-            .map(|c| cred::serve(&self.root, c, &self.helper))
+            .map(|c| cred::serve(b, &self.root, c, &self.helper))
             .transpose()?;
         let mut args: Vec<String> = [
             "-c",
@@ -196,29 +245,34 @@ impl Mirror {
             ]
             .map(String::from),
         );
-        let mut c = self.git().cmd(&args);
+        let mut c = self.git().cmd(b, &args);
         if let Some(s) = &served {
             for (k, v) in &s.env {
                 set_env(&mut c, k, v);
             }
         }
-        let r = run("fetch from the origin", c, None);
-        drop(served);
+        let r = run(b, "fetch from the origin", c, None);
+        if let Some(s) = served {
+            s.end(b);
+        }
         r.map(|_| ())
     }
 
     /// Fetches a verified bundle file's refs into `refs/hub/`, every object checked.
-    pub(crate) fn fetch_bundle(&self, file: &Path) -> Result<()> {
-        let c = self.git().cmd([
-            OsStr::new("fetch"),
-            OsStr::new("-q"),
-            OsStr::new("--no-tags"),
-            OsStr::new("--no-write-fetch-head"),
-            OsStr::new("--end-of-options"),
-            file.as_os_str(),
-            OsStr::new("+refs/*:refs/hub/*"),
-        ]);
-        run("fetch the bundle into the mirror", c, None)?;
+    pub(crate) fn fetch_bundle(&self, b: &saman::Blocking, file: &Path) -> Result<()> {
+        let c = self.git().cmd(
+            b,
+            [
+                OsStr::new("fetch"),
+                OsStr::new("-q"),
+                OsStr::new("--no-tags"),
+                OsStr::new("--no-write-fetch-head"),
+                OsStr::new("--end-of-options"),
+                file.as_os_str(),
+                OsStr::new("+refs/*:refs/hub/*"),
+            ],
+        );
+        run(b, "fetch the bundle into the mirror", c, None)?;
         Ok(())
     }
 }
@@ -226,7 +280,7 @@ impl Mirror {
 /// The command `sleipnir git-receive --root ROOT REPO` execs: `git receive-pack` on the mirror REPO names (its id,
 /// or its path `ROOT/git/<id>`), hardened as every git of sleipnir, with the caller's stdin and stdout (the hub's
 /// `git push` over SSH). No hook runs and every object received is checked.
-pub fn git_receive(root: &Path, repo: &str) -> Result<draugr::Spec> {
+pub fn git_receive(b: &saman::Blocking, root: &Path, repo: &str) -> Result<draugr::Spec> {
     let trimmed = repo.trim_end_matches('/');
     let p = Path::new(trimmed);
     let id = p
@@ -234,8 +288,8 @@ pub fn git_receive(root: &Path, repo: &str) -> Result<draugr::Spec> {
         .and_then(OsStr::to_str)
         .ok_or_else(|| refused(repo.as_bytes(), "not a mirror"))?;
     if trimmed.contains('/') {
-        let mirrors = fs::canonicalize(root.join("git")).ok();
-        let parent = p.parent().and_then(|d| fs::canonicalize(d).ok());
+        let mirrors = eitri::fs::canonicalize(b, root.join("git")).ok();
+        let parent = p.parent().and_then(|d| eitri::fs::canonicalize(b, d).ok());
         if mirrors.is_none() || parent != mirrors {
             return Err(refused(
                 repo.as_bytes(),
@@ -243,9 +297,9 @@ pub fn git_receive(root: &Path, repo: &str) -> Result<draugr::Spec> {
             ));
         }
     }
-    let m = Mirror::ensure(root, id)?;
+    let m = Mirror::ensure(b, root, id)?;
     Ok(m.git()
-        .cmd([OsStr::new("receive-pack"), m.git_dir.as_os_str()]))
+        .cmd(b, [OsStr::new("receive-pack"), m.git_dir.as_os_str()]))
 }
 
 #[cfg(test)]
@@ -289,22 +343,26 @@ mod tests {
     // [D] pure (a temp repo, real git)
     #[test]
     fn a_mirror_is_bare_with_hooks_off() {
-        let t = tempfile::tempdir().unwrap();
-        let m = Mirror::ensure(t.path(), "r").unwrap();
-        assert_eq!(m.git_dir, t.path().join("git/r"));
-        assert!(m.git_dir.join("HEAD").is_file());
-        assert!(
-            !m.git_dir.join("hooks").exists(),
-            "no template, so no sample hook"
-        );
-        let out = run(
-            "read the config",
-            m.git().cmd(["config", "--local", "core.hooksPath"]),
-            None,
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let m = Mirror::ensure(b, t.path(), "r").unwrap();
+            assert_eq!(m.git_dir, t.path().join("git/r"));
+            assert!(eitri::fs::is_file(b, m.git_dir.join("HEAD")));
+            assert!(
+                !eitri::fs::present(b, m.git_dir.join("hooks")),
+                "no template, so no sample hook"
+            );
+            let out = run(
+                b,
+                "read the config",
+                m.git().cmd(b, ["config", "--local", "core.hooksPath"]),
+                None,
+            )
+            .unwrap();
+            assert_eq!(out, b"/dev/null\n");
+            let again = Mirror::ensure(b, t.path(), "r").unwrap();
+            assert_eq!(again.git_dir, m.git_dir);
+        })
         .unwrap();
-        assert_eq!(out, b"/dev/null\n");
-        let again = Mirror::ensure(t.path(), "r").unwrap();
-        assert_eq!(again.git_dir, m.git_dir);
     }
 }

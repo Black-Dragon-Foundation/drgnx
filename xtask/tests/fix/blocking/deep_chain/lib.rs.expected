@@ -1,0 +1,67 @@
+mod saman {
+    pub struct Blocking;
+
+    pub fn entry<T>(f: impl FnOnce(&Blocking) -> T) -> Result<T, String> {
+        Ok(f(&Blocking))
+    }
+}
+
+mod eitri {
+    pub mod fs {
+        pub fn read_to_string(_b: &crate::saman::Blocking, path: &str) -> String {
+            path.to_string()
+        }
+    }
+}
+
+// the token goes up eleven calls and then to the root: more rounds than the old fixed limit of eight
+fn f1(b: &saman::Blocking, name: &str) -> String {
+    eitri::fs::read_to_string(b, name)
+}
+
+fn f2(b: &saman::Blocking, name: &str) -> String {
+    f1(b, name)
+}
+
+fn f3(b: &saman::Blocking, name: &str) -> String {
+    f2(b, name)
+}
+
+fn f4(b: &saman::Blocking, name: &str) -> String {
+    f3(b, name)
+}
+
+fn f5(b: &saman::Blocking, name: &str) -> String {
+    f4(b, name)
+}
+
+fn f6(b: &saman::Blocking, name: &str) -> String {
+    f5(b, name)
+}
+
+fn f7(b: &saman::Blocking, name: &str) -> String {
+    f6(b, name)
+}
+
+fn f8(b: &saman::Blocking, name: &str) -> String {
+    f7(b, name)
+}
+
+fn f9(b: &saman::Blocking, name: &str) -> String {
+    f8(b, name)
+}
+
+fn f10(b: &saman::Blocking, name: &str) -> String {
+    f9(b, name)
+}
+
+fn f11(b: &saman::Blocking, name: &str) -> String {
+    f10(b, name)
+}
+
+pub fn main() {
+    saman::entry(|b| {
+        println!("{}", f11(b, "a"));
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+}

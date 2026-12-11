@@ -30,6 +30,7 @@ pub mod jobs_q;
 pub mod lanes;
 pub mod matrix;
 pub mod mcp;
+pub mod memory;
 pub mod notebook;
 pub mod orch;
 pub mod outside;
@@ -44,6 +45,7 @@ pub mod say;
 pub mod scm;
 pub mod search;
 pub mod settings;
+pub mod streams;
 pub mod tasks;
 pub mod term;
 pub mod timeline;
@@ -176,9 +178,11 @@ params! {
     TasksReady(tasks::ReadyParams),
     TasksFind(tasks::FindParams),
     TasksWrite(tasks::WriteParams),
+    TasksApprove(tasks::ApproveParams),
     McpSession(mcp::SessionParams),
     McpSessionClose(mcp::SessionCloseParams),
     McpAttach(mcp::AttachParams),
+    McpSearchAttach(mcp::SearchAttachParams),
     Spend(gateway::SpendParams),
     GatewayRegister(gateway::RegisterParams),
     GatewayUnregister(gateway::UnregisterParams),
@@ -187,6 +191,7 @@ params! {
     GatewaySetBudget(gateway::SetBudgetParams),
     ConfigSettings(config::SettingsParams),
     ConfigSettingsConfirm(config::SettingsConfirmParams),
+    ConfigStyle(config::StyleParams),
     ConfigChanged(Empty),
     GatewayEditorToken(Empty),
     GatewayKeysHeld(Empty),
@@ -245,6 +250,8 @@ params! {
     ExecList(exec::ListParams),
     ExecStop(exec::ById),
     ExecLog(exec::LogParams),
+    ExecLogSubscribe(exec::LogSubscribe),
+    ExecLogUnsubscribe(exec::ById),
     ExecBump(exec::ById),
     OrchEvidence(orch::ByTask),
     MatrixGet(matrix::GetParams),
@@ -290,6 +297,9 @@ params! {
     LanesBrief(lanes::LaneId),
     FlakesList(Empty),
     FlakesWrite(lanes::FlakeWrite),
+    RecordsMirrorKind(memory::MirrorKindParams),
+    MemoryWriteOp(memory::MemoryWrite),
+    MemoryReadOp(memory::MemoryRead),
     OutsideBind(outside::BindParams),
     OutsideUnbind(outside::UnbindParams),
     OutsideBindings(Empty),
@@ -400,6 +410,7 @@ params! {
     GitCheckout(scm::Checkout),
     GitDeleteBranch(scm::DeleteBranch),
     GitStash(scm::Stash),
+    SearchFiles(search::FilesParams),
     SearchSymbolAt(search::SymbolAtParams),
     SearchSymbols(search::SymbolsParams),
     SearchOutline(search::OutlineParams),
@@ -434,10 +445,6 @@ params! {
     RunnersBench(runners::ByName),
     RunnersUpgrade(runners::ByName),
     RunnersSet(runners::SetParams),
-    HistoryRegister(history::RegisterParams),
-    HistoryBatch(history::BatchParams),
-    HistoryResync(history::ResyncParams),
-    HistoryUnregister(history::UnregisterParams),
     HistoryRevertPreview(history::RevertPreviewParams),
     HistoryRevertApply(history::RevertApplyParams),
     HistoryFork(history::ForkParams),
@@ -483,6 +490,7 @@ params! {
     AgentsUnfollow(editor::UnfollowParams),
     // a runner's disk (runners W1, §4.8)
     RunnersDisk(runners::DiskParams),
+    RunnersDiskWhy(runners::DiskWhyParams),
     RunnersReclaim(runners::ReclaimParams),
     RunnersTelemetrySubscribe(runners::TelemetrySubscribe),
     RunnersTelemetryRange(runners::TelemetryRange),
@@ -490,8 +498,12 @@ params! {
     // runner jobs (runners lane A2): checks, status, why, pins, artifacts
     JobsCheck(runners::CheckParams),
     JobsCheckState(runners::CheckRef),
+    JobsChecks(runners::ChecksParams),
     JobsStatus(Empty),
     JobsWhy(exec::ById),
+    JobsTests(runners::TestsParams),
+    JobsTestsSubscribe(runners::TestsSubscribe),
+    JobsTestsUnsubscribe(runners::TestsSubscribe),
     JobsHistory(runners::HistoryParams),
     JobsPeaks(runners::PeaksParams),
     JobsPin(runners::JobsPinParams),
@@ -508,6 +520,20 @@ params! {
     BusSubscribe(bus::SubscribeParams),
     BusUnsubscribe(Empty),
     BusHeads(Empty),
+    // the streams (the editing model, Batch 6)
+    StreamsOpen(streams::OpenParams),
+    StreamsFork(streams::ForkParams),
+    StreamsMerge(streams::MergeParams),
+    StreamsList(streams::ListParams),
+    StreamsStatus(streams::StreamRef),
+    StreamsEvents(streams::EventsParams),
+    StreamsText(streams::TextParams),
+    StreamsUndo(streams::UndoParams),
+    StreamsResolve(streams::ResolveParams),
+    StreamsJournal(streams::JournalParams),
+    StreamsSettingsSet(streams::SettingSetParams),
+    StreamsSettings(streams::StreamRef),
+    StreamsEdit(streams::EditParams),
 }
 
 /// Every method, in no order.
@@ -532,6 +558,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(records::methods());
     v.extend(queue::methods());
     v.extend(lanes::methods());
+    v.extend(memory::methods());
     v.extend(comments::methods());
     v.extend(past::methods());
     v.extend(work::methods());
@@ -556,6 +583,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(notebook::methods());
     v.extend(outside::methods());
     v.extend(bus::methods());
+    v.extend(streams::methods());
     v
 }
 

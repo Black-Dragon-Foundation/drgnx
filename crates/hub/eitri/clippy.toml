@@ -23,10 +23,22 @@ disallowed-methods = [
     { path = "tokio::runtime::Builder::new_multi_thread", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "tokio::runtime::Builder::new_current_thread", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)", allow-invalid = true },
     { path = "std::sync::Mutex::lock", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::thread::JoinHandle::join", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "concurrency: through saman (docs/develop/standards/concurrency.md)" },
 ]
 disallowed-types = [
     { path = "std::time::Instant", reason = "time: through stund (docs/develop/standards/time.md)" },
     { path = "tokio::time::Instant", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
     { path = "tokio::time::Interval", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
     { path = "tokio::time::Sleep", reason = "time: through stund (docs/develop/standards/time.md)", allow-invalid = true },
+]
+await-holding-invalid-types = [
+    { path = "tokio::sync::MutexGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
+    { path = "tokio::sync::OwnedMutexGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
+    { path = "tokio::sync::RwLockReadGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
+    { path = "tokio::sync::RwLockWriteGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
+    { path = "tokio::sync::OwnedRwLockReadGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
+    { path = "tokio::sync::OwnedRwLockWriteGuard", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
+    { path = "saman::stall::OwnWork", reason = "a guard across an await: one owner, or the lock taken after the await (docs/develop/standards/concurrency.md)", allow-invalid = true },
 ]

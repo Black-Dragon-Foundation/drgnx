@@ -649,10 +649,10 @@ mod tests {
     }
 
     impl World {
-        async fn new(hub: EditorHub) -> World {
+        async fn new(b: &saman::Blocking, hub: EditorHub) -> World {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            let db = CoordDb::spawn(&file);
+            let db = crate::store::tests::coord_at(file.clone()).await;
             db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
                 .await
                 .unwrap();
@@ -660,6 +660,7 @@ mod tests {
                 writer: db.graph_writer().unwrap().clone(),
                 pool: ReadPool::open(&file, 2),
                 deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
+                    b,
                     &dir.path().join("home"),
                     &dir.path().join("config"),
                 )))),
@@ -667,7 +668,7 @@ mod tests {
             let hub = Arc::new(hub);
             let coord = Arc::new(Coord::new(db.clone(), hub.clone()).with_graph(graph));
             let home = dir.path().join("alpha");
-            std::fs::create_dir_all(&home).unwrap();
+            eitri::fs::create_dir_all_async(&home).await.unwrap();
             let sha = format!("{:040x}", 0xa1fa_u128);
             saman::lock(coord.projects()).insert(
                 home.clone(),
@@ -798,150 +799,160 @@ mod tests {
 
     #[test]
     fn a_secret_is_refused() {
-        saman::block_on_current(async {
-            let w = World::new(editor(ok())).await;
-            w.grant(
-                Who::Session("s1".into()),
-                What::OptionsGlobal,
-                Access::Options,
-                None,
-            )
-            .await;
-            let me = w.agent("s1");
-            let key = concat!("\"sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9\"");
-            let out = w
-                .call(&me, "settings_change", change("global", "my-api-key", key))
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b, editor(ok())).await;
+                w.grant(
+                    Who::Session("s1".into()),
+                    What::OptionsGlobal,
+                    Access::Options,
+                    None,
+                )
                 .await;
-            assert!(
-                out.err && out.text.starts_with("value: looks like a secret"),
-                "{}",
-                out.text
-            );
-            // inside a printed string too
-            let quoted = concat!(
-                "\"{\\\"api_key\\\": \\\"sk-ant-",
-                "api03-Xy7Kp2Qm9Rt4Vw8Zb3Nc6Hd1Jf5Lg0Ps\\\"}\""
-            );
-            let out = w
-                .call(&me, "settings_change", change("global", "my-json", quoted))
-                .await;
-            assert!(
-                out.err && out.text.starts_with("value: looks like a secret"),
-                "{}",
-                out.text
-            );
-            // a secret as the reason
-            let mut args = change("global", "fill-column", "80");
-            args["reason"] = json!(concat!("ghp_", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3h"));
-            let out = w.call(&me, "settings_change", args).await;
-            assert!(
-                out.err && out.text.starts_with("reason: looks like a secret"),
-                "{}",
-                out.text
-            );
-            untouched(&w);
+                let me = w.agent("s1");
+                let key = concat!("\"sk-or-", "v1-0a1b2c3d4e5f60718293a4b5c6d7e8f9\"");
+                let out = w
+                    .call(&me, "settings_change", change("global", "my-api-key", key))
+                    .await;
+                assert!(
+                    out.err && out.text.starts_with("value: looks like a secret"),
+                    "{}",
+                    out.text
+                );
+                // inside a printed string too
+                let quoted = concat!(
+                    "\"{\\\"api_key\\\": \\\"sk-ant-",
+                    "api03-Xy7Kp2Qm9Rt4Vw8Zb3Nc6Hd1Jf5Lg0Ps\\\"}\""
+                );
+                let out = w
+                    .call(&me, "settings_change", change("global", "my-json", quoted))
+                    .await;
+                assert!(
+                    out.err && out.text.starts_with("value: looks like a secret"),
+                    "{}",
+                    out.text
+                );
+                // a secret as the reason
+                let mut args = change("global", "fill-column", "80");
+                args["reason"] = json!(concat!("ghp_", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3h"));
+                let out = w.call(&me, "settings_change", args).await;
+                assert!(
+                    out.err && out.text.starts_with("reason: looks like a secret"),
+                    "{}",
+                    out.text
+                );
+                untouched(&w);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn a_denied_name_is_refused() {
-        saman::block_on_current(async {
-            let w = World::new(editor(ok())).await;
-            w.grant(
-                Who::Session("s1".into()),
-                What::OptionsGlobal,
-                Access::Options,
-                Some(&["*"]),
-            )
-            .await;
-            let me = w.agent("s1");
-            for name in [
-                "runners.job-keys",
-                "agents.allow-unsandboxed",
-                "agents.profiles",
-                "after-save-hook",
-                "python-shell-interpreter",
-                "ai.providers",
-            ] {
-                let out = w
-                    .call(&me, "settings_change", change("global", name, "null"))
-                    .await;
-                assert!(out.err, "{name}");
-                assert_eq!(out.text, format!("name: {name} {DENY_LISTED}"), "{name}");
-            }
-            untouched(&w);
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b, editor(ok())).await;
+                w.grant(
+                    Who::Session("s1".into()),
+                    What::OptionsGlobal,
+                    Access::Options,
+                    Some(&["*"]),
+                )
+                .await;
+                let me = w.agent("s1");
+                for name in [
+                    "runners.job-keys",
+                    "agents.allow-unsandboxed",
+                    "agents.profiles",
+                    "after-save-hook",
+                    "python-shell-interpreter",
+                    "ai.providers",
+                ] {
+                    let out = w
+                        .call(&me, "settings_change", change("global", name, "null"))
+                        .await;
+                    assert!(out.err, "{name}");
+                    assert_eq!(out.text, format!("name: {name} {DENY_LISTED}"), "{name}");
+                }
+                untouched(&w);
+            })
         })
+        .unwrap();
     }
 
     /// The store's rule refuses a deny-listed name whatever the tool says: each layer has its own test.
     #[test]
     fn the_store_refuses_a_denied_name() {
-        saman::block_on_current(async {
-            let w = World::new(editor(ok())).await;
-            w.grant(
-                Who::Session("s1".into()),
-                What::OptionsGlobal,
-                Access::Options,
-                Some(&["*"]),
-            )
-            .await;
-            let caller = Caller {
-                class: Class::Agent,
-                actor: "agent:s1".into(),
-                session: Some("s1".into()),
-                profile: None,
-                job: None,
-                project: None,
-            };
-            let change = Change {
-                scope: SettingScope::Global,
-                name: "agents.profiles".into(),
-                value: "nil".into(),
-                reason: "r".into(),
-                root: None,
-            };
-            let e = propose(&w.coord, &caller, &change, None, Duration::ZERO)
-                .await
-                .unwrap_err();
-            assert_eq!(e.to_string(), options::DENIED);
-            // a name no variable has (a keyword, nil, the editor's refused characters): the store's rule refuses it as
-            // deny-listed too (the tool refuses it as no name: `value_is_parsed_as_data`), so no grant or card carries it
-            for name in [
-                ":eval",
-                ":mode",
-                ":dir",
-                "nil",
-                "t",
-                "fill(column",
-                "a;b",
-                "a#b",
-                "a[b",
-            ] {
-                assert!(
-                    check_change(name, "nil", "r")
-                        .unwrap_err()
-                        .starts_with("name: a variable's name"),
-                    "{name}"
-                );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b, editor(ok())).await;
+                w.grant(
+                    Who::Session("s1".into()),
+                    What::OptionsGlobal,
+                    Access::Options,
+                    Some(&["*"]),
+                )
+                .await;
+                let caller = Caller {
+                    class: Class::Agent,
+                    actor: "agent:s1".into(),
+                    session: Some("s1".into()),
+                    profile: None,
+                    job: None,
+                    project: None,
+                };
                 let change = Change {
-                    name: name.into(),
-                    ..change.clone()
+                    scope: SettingScope::Global,
+                    name: "agents.profiles".into(),
+                    value: "nil".into(),
+                    reason: "r".into(),
+                    root: None,
                 };
                 let e = propose(&w.coord, &caller, &change, None, Duration::ZERO)
                     .await
                     .unwrap_err();
-                assert_eq!(e.to_string(), options::DENIED, "{name}");
-            }
-            untouched(&w);
+                assert_eq!(e.to_string(), options::DENIED);
+                // a name no variable has (a keyword, nil, the editor's refused characters): the store's rule refuses it as
+                // deny-listed too (the tool refuses it as no name: `value_is_parsed_as_data`), so no grant or card carries it
+                for name in [
+                    ":eval",
+                    ":mode",
+                    ":dir",
+                    "nil",
+                    "t",
+                    "fill(column",
+                    "a;b",
+                    "a#b",
+                    "a[b",
+                ] {
+                    assert!(
+                        check_change(name, "nil", "r")
+                            .unwrap_err()
+                            .starts_with("name: a variable's name"),
+                        "{name}"
+                    );
+                    let change = Change {
+                        name: name.into(),
+                        ..change.clone()
+                    };
+                    let e = propose(&w.coord, &caller, &change, None, Duration::ZERO)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(e.to_string(), options::DENIED, "{name}");
+                }
+                untouched(&w);
+            })
         })
+        .unwrap();
     }
 
     /// R3: a card's "Allow once" grant covers only the hub's proposal of that card's change (its request key), once;
     /// the agent's own change while it lives, with a second value, gets a card of its own.
     #[test]
     fn a_once_grant_covers_only_its_cards_proposal() {
+        saman::entry(|b| {
         saman::block_on_current(async {
-            let w = World::new(editor(ok())).await;
+            let w = World::new(b, editor(ok())).await;
             w.db.write(TxMeta::new("user", Class::User, "test"), |tx| {
                 grants::create_options_once(
                     tx,
@@ -1010,118 +1021,123 @@ mod tests {
             .unwrap();
             assert_eq!(value, "100");
         })
+    }).unwrap();
     }
 
     #[test]
     fn without_a_grant_a_card() {
-        saman::block_on_current(async {
-            let w = World::new(editor(ok())).await;
-            let me = w.agent("s1");
-            let out = w
-                .call(
-                    &me,
-                    "settings_change",
-                    change("shared", "fill-column", "100"),
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b, editor(ok())).await;
+                let me = w.agent("s1");
+                let out = w
+                    .call(
+                        &me,
+                        "settings_change",
+                        change("shared", "fill-column", "100"),
+                    )
+                    .await;
+                assert!(!out.err, "{}", out.text);
+                let card = out.structured["card"].as_i64().unwrap();
+                let (kind, state, title, data): (String, String, String, String) = w
+                    .conn()
+                    .query_row(
+                        "select kind, state, title, data from card where id = ?1",
+                        [card],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .unwrap();
+                assert_eq!((kind.as_str(), state.as_str()), ("access", "open"));
+                assert_eq!(
+                    title,
+                    "s1 (p) in alpha asks to set fill-column to 100 (shared)"
+                );
+                let data: Value = serde_json::from_str(&data).unwrap();
+                assert_eq!(data["choices"], json!(CARD_CHOICES));
+                assert_eq!(data["project_n"], json!(w.project_n()));
+                // the card names the request exactly: the hub settles it into this caller and change
+                let (caller, ch) = card_request(&data).unwrap().unwrap();
+                assert_eq!(
+                    (
+                        caller.class,
+                        caller.actor.as_str(),
+                        caller.session.as_deref(),
+                        caller.profile.as_deref()
+                    ),
+                    (Class::Agent, "agent:s1", Some("s1"), Some("p"))
+                );
+                assert_eq!(caller.project, Some(w.project_n()));
+                assert_eq!(
+                    ch,
+                    Change {
+                        scope: SettingScope::Shared,
+                        name: "fill-column".into(),
+                        value: "100".into(),
+                        reason: "the tests need it".into(),
+                        root: Some(w.home.display().to_string()),
+                    }
+                );
+                // the same request again is the same card; another value is another card
+                let again = w
+                    .call(
+                        &me,
+                        "settings_change",
+                        change("shared", "fill-column", "100"),
+                    )
+                    .await;
+                assert_eq!(again.structured["card"].as_i64(), Some(card));
+                let other = w
+                    .call(
+                        &me,
+                        "settings_change",
+                        change("shared", "fill-column", "90"),
+                    )
+                    .await;
+                assert_ne!(other.structured["card"].as_i64(), Some(card));
+                // a grant for another name, or a read grant, is no grant to change it
+                w.grant(
+                    Who::Session("s1".into()),
+                    What::OptionsProject,
+                    Access::Options,
+                    Some(&["tab-*"]),
                 )
                 .await;
-            assert!(!out.err, "{}", out.text);
-            let card = out.structured["card"].as_i64().unwrap();
-            let (kind, state, title, data): (String, String, String, String) = w
-                .conn()
-                .query_row(
-                    "select kind, state, title, data from card where id = ?1",
-                    [card],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .unwrap();
-            assert_eq!((kind.as_str(), state.as_str()), ("access", "open"));
-            assert_eq!(
-                title,
-                "s1 (p) in alpha asks to set fill-column to 100 (shared)"
-            );
-            let data: Value = serde_json::from_str(&data).unwrap();
-            assert_eq!(data["choices"], json!(CARD_CHOICES));
-            assert_eq!(data["project_n"], json!(w.project_n()));
-            // the card names the request exactly: the hub settles it into this caller and change
-            let (caller, ch) = card_request(&data).unwrap().unwrap();
-            assert_eq!(
-                (
-                    caller.class,
-                    caller.actor.as_str(),
-                    caller.session.as_deref(),
-                    caller.profile.as_deref()
-                ),
-                (Class::Agent, "agent:s1", Some("s1"), Some("p"))
-            );
-            assert_eq!(caller.project, Some(w.project_n()));
-            assert_eq!(
-                ch,
-                Change {
-                    scope: SettingScope::Shared,
-                    name: "fill-column".into(),
-                    value: "100".into(),
-                    reason: "the tests need it".into(),
-                    root: Some(w.home.display().to_string()),
-                }
-            );
-            // the same request again is the same card; another value is another card
-            let again = w
-                .call(
-                    &me,
-                    "settings_change",
-                    change("shared", "fill-column", "100"),
-                )
-                .await;
-            assert_eq!(again.structured["card"].as_i64(), Some(card));
-            let other = w
-                .call(
-                    &me,
-                    "settings_change",
-                    change("shared", "fill-column", "90"),
-                )
-                .await;
-            assert_ne!(other.structured["card"].as_i64(), Some(card));
-            // a grant for another name, or a read grant, is no grant to change it
-            w.grant(
-                Who::Session("s1".into()),
-                What::OptionsProject,
-                Access::Options,
-                Some(&["tab-*"]),
-            )
-            .await;
-            w.grant(Who::Session("s1".into()), What::All, Access::Read, None)
-                .await;
-            let out = w
-                .call(
-                    &me,
-                    "settings_change",
-                    change("shared", "fill-column", "70"),
-                )
-                .await;
-            assert!(out.structured["card"].is_i64(), "{}", out.text);
-            assert_eq!(
-                w.count("select count(*) from entity where kind = 'option'"),
-                0
-            );
-            assert!(saman::lock(&w.hub.proposed).is_empty());
-            // a card that is not a settings card, and one whose change does not check
-            assert!(card_request(&json!({"session": "s1", "target": "beta"})).is_none());
-            let mut bad = data.clone();
-            bad["setting"]["name"] = json!("agents.profiles");
-            assert!(card_request(&bad).unwrap().is_err());
-            let mut bad = data.clone();
-            bad["session"] = json!("");
-            assert!(card_request(&bad).unwrap().is_err());
-            let mut bad = data;
-            bad["setting"]["scope"] = json!("everywhere");
-            assert!(card_request(&bad).unwrap().is_err());
+                w.grant(Who::Session("s1".into()), What::All, Access::Read, None)
+                    .await;
+                let out = w
+                    .call(
+                        &me,
+                        "settings_change",
+                        change("shared", "fill-column", "70"),
+                    )
+                    .await;
+                assert!(out.structured["card"].is_i64(), "{}", out.text);
+                assert_eq!(
+                    w.count("select count(*) from entity where kind = 'option'"),
+                    0
+                );
+                assert!(saman::lock(&w.hub.proposed).is_empty());
+                // a card that is not a settings card, and one whose change does not check
+                assert!(card_request(&json!({"session": "s1", "target": "beta"})).is_none());
+                let mut bad = data.clone();
+                bad["setting"]["name"] = json!("agents.profiles");
+                assert!(card_request(&bad).unwrap().is_err());
+                let mut bad = data.clone();
+                bad["session"] = json!("");
+                assert!(card_request(&bad).unwrap().is_err());
+                let mut bad = data;
+                bad["setting"]["scope"] = json!("everywhere");
+                assert!(card_request(&bad).unwrap().is_err());
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn with_a_grant_a_proposed_tx() {
+        saman::entry(|b| {
         saman::block_on_current(async {
-            let w = World::new(editor(ok())).await;
+            let w = World::new(b, editor(ok())).await;
             w.grant(
                 Who::Session("s1".into()),
                 What::OptionsGlobal,
@@ -1251,11 +1267,23 @@ mod tests {
                 None,
             )
             .await;
+            // bound as a worker by the user (an unbound one is refused before the body: Doc A F1)
+            let root = w.home.clone();
+            w.db.write(TxMeta::new("user", Class::User, "test"), move |tx| {
+                Ok(crate::bindings::bind(
+                    tx,
+                    "claude",
+                    &root,
+                    crate::matrix::Role::Worker,
+                )?)
+            })
+            .await
+            .unwrap();
             let outside = Identity::Outside {
                 id: "ext:claude:1-ab".into(),
                 kind: "claude".into(),
                 home: Some(w.home.clone()),
-                role: None,
+                role: Some(crate::matrix::Role::Worker),
             };
             let out = w
                 .call(
@@ -1277,6 +1305,7 @@ mod tests {
                 .await;
             assert!(out.err);
         })
+    }).unwrap();
     }
 
     /// The bounds of a name and a value: 1 to 256 characters, at most 16 KiB (the mutation check's misses).
@@ -1297,57 +1326,61 @@ mod tests {
 
     #[test]
     fn no_editor_is_pending() {
-        saman::block_on_current(async {
-            let w = World::new(editor(None)).await;
-            w.grant(
-                Who::Session("s1".into()),
-                What::OptionsGlobal,
-                Access::Options,
-                None,
-            )
-            .await;
-            let out = w
-                .call(
-                    &w.agent("s1"),
-                    "settings_change",
-                    change("global", "fill-column", "80"),
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b, editor(None)).await;
+                w.grant(
+                    Who::Session("s1".into()),
+                    What::OptionsGlobal,
+                    Access::Options,
+                    None,
                 )
                 .await;
-            assert!(!out.err, "{}", out.text);
-            let tx = out.structured["pending"].as_i64().unwrap();
-            assert!(out.text.contains("no editor"), "{}", out.text);
-            assert_eq!(
-                w.count(&format!(
-                    "select count(*) from tx where id = {tx} and state = 'proposed'"
-                )),
-                1
-            );
-            // a project setting with no project: refused, nothing written
-            let w = World::new(editor(None)).await;
-            w.grant(
-                Who::Session("s2".into()),
-                What::OptionsProject,
-                Access::Options,
-                None,
-            )
-            .await;
-            // `/`: no repository, so no project (a temp folder might sit inside a checkout)
-            let nowhere = PathBuf::from("/");
-            let out = w
-                .call(
-                    &agent_at("s2", &nowhere),
-                    "settings_change",
-                    change("private", "fill-column", "80"),
+                let out = w
+                    .call(
+                        &w.agent("s1"),
+                        "settings_change",
+                        change("global", "fill-column", "80"),
+                    )
+                    .await;
+                assert!(!out.err, "{}", out.text);
+                let tx = out.structured["pending"].as_i64().unwrap();
+                assert!(out.text.contains("no editor"), "{}", out.text);
+                assert_eq!(
+                    w.count(&format!(
+                        "select count(*) from tx where id = {tx} and state = 'proposed'"
+                    )),
+                    1
+                );
+                // a project setting with no project: refused, nothing written
+                let w = World::new(b, editor(None)).await;
+                w.grant(
+                    Who::Session("s2".into()),
+                    What::OptionsProject,
+                    Access::Options,
+                    None,
                 )
                 .await;
-            assert!(out.err);
-            assert_eq!(out.text, options::NO_PROJECT);
-            untouched(&w);
+                // `/`: no repository, so no project (a temp folder might sit inside a checkout)
+                let nowhere = PathBuf::from("/");
+                let out = w
+                    .call(
+                        &agent_at("s2", &nowhere),
+                        "settings_change",
+                        change("private", "fill-column", "80"),
+                    )
+                    .await;
+                assert!(out.err);
+                assert_eq!(out.text, options::NO_PROJECT);
+                untouched(&w);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn get_without_editor_is_partial() {
+        saman::entry(|b| {
         saman::block_on_current(async {
             let hub = EditorHub {
                 known: vec![
@@ -1356,7 +1389,7 @@ mod tests {
                 ],
                 ..EditorHub::default()
             };
-            let w = World::new(hub).await;
+            let w = World::new(b, hub).await;
             let me = w.agent("s1");
             // no grant: refused
             let out = w
@@ -1420,111 +1453,115 @@ mod tests {
                 .await;
             assert!(out.err && out.text.starts_with("names:"), "{}", out.text);
         })
+    }).unwrap();
     }
 
     #[test]
     fn value_is_parsed_as_data() {
-        saman::block_on_current(async {
-            let w = World::new(editor(ok())).await;
-            w.grant(
-                Who::Session("s1".into()),
-                What::OptionsGlobal,
-                Access::Options,
-                None,
-            )
-            .await;
-            let me = w.agent("s1");
-            for (value, want) in [
-                ("#.(shell-command \"touch x\")", "value: one JSON value"),
-                ("(a b)", "value: one JSON value"),
-                ("[\"a\"", "value: one JSON value"),
-                ("", "value: one JSON value"),
-                ("1 2", "value: one JSON value"),
-                ("nil", "value: one JSON value"),
-            ] {
-                let out = w
-                    .call(
-                        &me,
-                        "settings_change",
-                        change("global", "fill-column", value),
-                    )
-                    .await;
-                assert!(
-                    out.err && out.text.starts_with(want),
-                    "{value:?}: {}",
-                    out.text
-                );
-            }
-            let big = format!("\"{}\"", "x".repeat(MAX_VALUE));
-            let out = w
-                .call(
-                    &me,
-                    "settings_change",
-                    change("global", "fill-column", &big),
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b, editor(ok())).await;
+                w.grant(
+                    Who::Session("s1".into()),
+                    What::OptionsGlobal,
+                    Access::Options,
+                    None,
                 )
                 .await;
-            assert!(
-                out.err && out.text.starts_with("value: at most"),
-                "{}",
-                out.text
-            );
-            untouched(&w);
-            // data is data, whatever it looks like: a list that would be code is still only a value
-            for value in [
-                "[1, \"a\"]",
-                "[\"shell-command\", \"touch x\"]",
-                "\"text\"",
-                "{\"a\": 1}",
-                "null",
-                "true",
-            ] {
+                let me = w.agent("s1");
+                for (value, want) in [
+                    ("#.(shell-command \"touch x\")", "value: one JSON value"),
+                    ("(a b)", "value: one JSON value"),
+                    ("[\"a\"", "value: one JSON value"),
+                    ("", "value: one JSON value"),
+                    ("1 2", "value: one JSON value"),
+                    ("nil", "value: one JSON value"),
+                ] {
+                    let out = w
+                        .call(
+                            &me,
+                            "settings_change",
+                            change("global", "fill-column", value),
+                        )
+                        .await;
+                    assert!(
+                        out.err && out.text.starts_with(want),
+                        "{value:?}: {}",
+                        out.text
+                    );
+                }
+                let big = format!("\"{}\"", "x".repeat(MAX_VALUE));
                 let out = w
                     .call(
                         &me,
                         "settings_change",
-                        change("global", "fill-column", value),
+                        change("global", "fill-column", &big),
                     )
                     .await;
-                assert!(out.structured["changed"].is_i64(), "{value}: {}", out.text);
-                assert_eq!(saman::lock(&w.hub.proposed).last().unwrap().value, value);
-            }
-            // a name that would read as a section, or is no name
-            for name in [
-                "mode/c-mode:fill-column",
-                "dir/src/:x",
-                "fill column",
-                "",
-                ":eval",
-                "nil",
-                "t",
-                "a\"b",
-                "a'b",
-                "a`b",
-                "a,b",
-                "a)b",
-                "a]b",
-                "a\\b",
-            ] {
-                let out = w
-                    .call(&me, "settings_change", change("global", name, "1"))
-                    .await;
-                assert!(out.err, "{name:?}");
-            }
-            // the shape refusals are the tool's own, before any grant or card
-            for name in [":eval", "nil", "t", "a\"b", "a)b", "a]b", "a\\b"] {
-                let out = w
-                    .call(&me, "settings_change", change("global", name, "1"))
-                    .await;
                 assert!(
-                    out.text.starts_with("name: a variable's name"),
-                    "{name:?}: {}",
+                    out.err && out.text.starts_with("value: at most"),
+                    "{}",
                     out.text
                 );
-            }
-            let out = w
-                .call(&me, "settings_change", change("everywhere", "x", "1"))
-                .await;
-            assert!(out.err && out.text.starts_with("scope:"), "{}", out.text);
+                untouched(&w);
+                // data is data, whatever it looks like: a list that would be code is still only a value
+                for value in [
+                    "[1, \"a\"]",
+                    "[\"shell-command\", \"touch x\"]",
+                    "\"text\"",
+                    "{\"a\": 1}",
+                    "null",
+                    "true",
+                ] {
+                    let out = w
+                        .call(
+                            &me,
+                            "settings_change",
+                            change("global", "fill-column", value),
+                        )
+                        .await;
+                    assert!(out.structured["changed"].is_i64(), "{value}: {}", out.text);
+                    assert_eq!(saman::lock(&w.hub.proposed).last().unwrap().value, value);
+                }
+                // a name that would read as a section, or is no name
+                for name in [
+                    "mode/c-mode:fill-column",
+                    "dir/src/:x",
+                    "fill column",
+                    "",
+                    ":eval",
+                    "nil",
+                    "t",
+                    "a\"b",
+                    "a'b",
+                    "a`b",
+                    "a,b",
+                    "a)b",
+                    "a]b",
+                    "a\\b",
+                ] {
+                    let out = w
+                        .call(&me, "settings_change", change("global", name, "1"))
+                        .await;
+                    assert!(out.err, "{name:?}");
+                }
+                // the shape refusals are the tool's own, before any grant or card
+                for name in [":eval", "nil", "t", "a\"b", "a)b", "a]b", "a\\b"] {
+                    let out = w
+                        .call(&me, "settings_change", change("global", name, "1"))
+                        .await;
+                    assert!(
+                        out.text.starts_with("name: a variable's name"),
+                        "{name:?}: {}",
+                        out.text
+                    );
+                }
+                let out = w
+                    .call(&me, "settings_change", change("everywhere", "x", "1"))
+                    .await;
+                assert!(out.err && out.text.starts_with("scope:"), "{}", out.text);
+            })
         })
+        .unwrap();
     }
 }

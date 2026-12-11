@@ -77,7 +77,7 @@ fn foldable(c: &Connection) -> rusqlite::Result<Vec<Stat>> {
 
 /// What a compaction would remove: counted on a read connection, nothing written.
 pub async fn dry_run(pool: &ReadPool) -> Result<Report, WriteError> {
-    pool.with(|c| -> rusqlite::Result<Report> {
+    pool.with(|_b, c| -> rusqlite::Result<Report> {
         let mut report = Report::default();
         let mut cursor = 0;
         loop {
@@ -149,7 +149,7 @@ pub async fn run(
     let mut cursor = 0;
     loop {
         let (ns, doomed) = pool
-            .with(move |c| -> rusqlite::Result<(Vec<i64>, Vec<Doomed>)> {
+            .with(move |_b, c| -> rusqlite::Result<(Vec<i64>, Vec<Doomed>)> {
                 let ns = parsed_with_history(c, cursor)?;
                 let doomed = match (ns.first(), ns.last()) {
                     (Some(&lo), Some(&hi)) => doomed_in(c, lo, hi)?,
@@ -172,7 +172,7 @@ pub async fn run(
             .await?;
     }
     loop {
-        let rows = pool.with(|c| foldable(c)).await.map_err(read)??;
+        let rows = pool.with(|_b, c| foldable(c)).await.map_err(read)??;
         if rows.is_empty() {
             break;
         }
@@ -199,9 +199,12 @@ mod tests {
         TxMeta::new("user", Class::User, "cli:graph-compact")
     }
 
-    fn spawn(dir: &tempfile::TempDir) -> (Writer, WriterHandle, ReadPool, PathBuf) {
+    fn spawn(
+        b: &saman::Blocking,
+        dir: &tempfile::TempDir,
+    ) -> (Writer, WriterHandle, ReadPool, PathBuf) {
         let path = dir.path().join("work.db");
-        let (w, h) = Writer::spawn(&path, opts(16, 1), rule()).unwrap();
+        let (w, h) = Writer::spawn(b, &path, opts(16, 1), rule()).unwrap();
         let pool = ReadPool::open(&path, 2);
         (w, h, pool, path)
     }
@@ -269,113 +272,119 @@ mod tests {
 
     async fn count(pool: &ReadPool, sql: impl Into<String>) -> i64 {
         let sql = sql.into();
-        pool.with(move |c| c.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap())
+        pool.with(move |_b, c| c.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap())
             .await
             .unwrap()
     }
 
     #[test]
     fn compact_never_touches_authored() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (_w, h, pool, _) = spawn(&dir);
-            let days = [0.1, 0.2, 0.3, 1.1, 1.2];
-            let parsed = with_versions(&h, "plan", "plan:a", Origin::Parsed, &days).await;
-            let task = with_versions(&h, "task", "task:a-00001", Origin::Recorded, &days).await;
-            let note = with_versions(&h, "note", "note:1", Origin::Inferred, &days).await;
-            let hist = |n: i64| format!("select count(*) from entity_hist where n = {n}");
-            assert_eq!(count(&pool, hist(parsed)).await, 5);
-            let seen = dry_run(&pool).await.unwrap();
-            assert_eq!(
-                seen,
-                Report {
-                    versions: 2,
-                    link_stats: 0
-                }
-            );
-            assert_eq!(
-                count(&pool, hist(parsed)).await,
-                5,
-                "a dry run changes nothing"
-            );
-            let done = run(&h, &pool, user()).await.unwrap();
-            assert_eq!(done, seen);
-            // the parsed entity keeps the last old version of each day, the authored ones every version
-            assert_eq!(count(&pool, hist(parsed)).await, 3);
-            assert_eq!(count(&pool, hist(task)).await, 5);
-            assert_eq!(count(&pool, hist(note)).await, 5);
-            // the span of a dropped version went to the kept one: no gap
-            let gaps = count(
-                &pool,
-                "select count(*) from entity_hist a join entity_hist b on b.n = a.n
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (_w, h, pool, _) = spawn(b, &dir);
+                let days = [0.1, 0.2, 0.3, 1.1, 1.2];
+                let parsed = with_versions(&h, "plan", "plan:a", Origin::Parsed, &days).await;
+                let task = with_versions(&h, "task", "task:a-00001", Origin::Recorded, &days).await;
+                let note = with_versions(&h, "note", "note:1", Origin::Inferred, &days).await;
+                let hist = |n: i64| format!("select count(*) from entity_hist where n = {n}");
+                assert_eq!(count(&pool, hist(parsed)).await, 5);
+                let seen = dry_run(&pool).await.unwrap();
+                assert_eq!(
+                    seen,
+                    Report {
+                        versions: 2,
+                        link_stats: 0
+                    }
+                );
+                assert_eq!(
+                    count(&pool, hist(parsed)).await,
+                    5,
+                    "a dry run changes nothing"
+                );
+                let done = run(&h, &pool, user()).await.unwrap();
+                assert_eq!(done, seen);
+                // the parsed entity keeps the last old version of each day, the authored ones every version
+                assert_eq!(count(&pool, hist(parsed)).await, 3);
+                assert_eq!(count(&pool, hist(task)).await, 5);
+                assert_eq!(count(&pool, hist(note)).await, 5);
+                // the span of a dropped version went to the kept one: no gap
+                let gaps = count(
+                    &pool,
+                    "select count(*) from entity_hist a join entity_hist b on b.n = a.n
                    and b.ver = (select min(ver) from entity_hist where n = a.n and ver > a.ver)
                  where a.n = (select n from entity where id = 'plan:a') and a.tx_to < b.tx_from",
-            )
-            .await;
-            assert_eq!(gaps, 0);
-            assert_eq!(run(&h, &pool, user()).await.unwrap(), Report::default());
+                )
+                .await;
+                assert_eq!(gaps, 0);
+                assert_eq!(run(&h, &pool, user()).await.unwrap(), Report::default());
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn retired_sessions_stats_fold_into_file_totals() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let (_w, h, pool, _) = spawn(&dir);
-            let file = h
-                .write(user(), |tx: &mut Tx<'_>| {
-                    Ok(entity::create(tx, new("file", "file:/a", Origin::Inferred))?.n)
-                })
-                .await
-                .unwrap()
-                .value;
-            let mut sessions = Vec::new();
-            for id in ["session:1", "session:2", "session:3"] {
-                let n = h
-                    .write(user(), move |tx: &mut Tx<'_>| {
-                        Ok(entity::create(tx, new("session", id, Origin::Recorded))?.n)
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (_w, h, pool, _) = spawn(b, &dir);
+                let file = h
+                    .write(user(), |tx: &mut Tx<'_>| {
+                        Ok(entity::create(tx, new("file", "file:/a", Origin::Inferred))?.n)
                     })
                     .await
                     .unwrap()
                     .value;
-                sessions.push(n);
-                h.write(user(), move |tx: &mut Tx<'_>| {
-                    link::stat_bump(tx, n, "touched", file)?;
-                    link::stat_bump(tx, n, "touched", file)
-                })
-                .await
-                .unwrap();
-            }
-            // sessions 1 and 2 end; 3 is still live
-            for n in &sessions[..2] {
-                let n = *n;
-                h.write(user(), move |tx: &mut Tx<'_>| entity::retire(tx, n))
+                let mut sessions = Vec::new();
+                for id in ["session:1", "session:2", "session:3"] {
+                    let n = h
+                        .write(user(), move |tx: &mut Tx<'_>| {
+                            Ok(entity::create(tx, new("session", id, Origin::Recorded))?.n)
+                        })
+                        .await
+                        .unwrap()
+                        .value;
+                    sessions.push(n);
+                    h.write(user(), move |tx: &mut Tx<'_>| {
+                        link::stat_bump(tx, n, "touched", file)?;
+                        link::stat_bump(tx, n, "touched", file)
+                    })
                     .await
                     .unwrap();
-            }
-            assert_eq!(
-                dry_run(&pool).await.unwrap(),
-                Report {
-                    versions: 0,
-                    link_stats: 2
                 }
-            );
-            assert_eq!(run(&h, &pool, user()).await.unwrap().link_stats, 2);
-            let total = count(
-                &pool,
-                "select count from link_stat where kind = 'touched_total' and src = dst",
-            )
-            .await;
-            assert_eq!(total, 4);
-            assert_eq!(
-                count(
+                // sessions 1 and 2 end; 3 is still live
+                for n in &sessions[..2] {
+                    let n = *n;
+                    h.write(user(), move |tx: &mut Tx<'_>| entity::retire(tx, n))
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(
+                    dry_run(&pool).await.unwrap(),
+                    Report {
+                        versions: 0,
+                        link_stats: 2
+                    }
+                );
+                assert_eq!(run(&h, &pool, user()).await.unwrap().link_stats, 2);
+                let total = count(
                     &pool,
-                    "select count(*) from link_stat where kind = 'touched'"
+                    "select count from link_stat where kind = 'touched_total' and src = dst",
                 )
-                .await,
-                1
-            );
-            assert_eq!(run(&h, &pool, user()).await.unwrap(), Report::default());
+                .await;
+                assert_eq!(total, 4);
+                assert_eq!(
+                    count(
+                        &pool,
+                        "select count(*) from link_stat where kind = 'touched'"
+                    )
+                    .await,
+                    1
+                );
+                assert_eq!(run(&h, &pool, user()).await.unwrap(), Report::default());
+            })
         })
+        .unwrap();
     }
 }

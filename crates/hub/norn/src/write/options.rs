@@ -177,7 +177,6 @@ pub fn record(tx: &mut Tx<'_>, changes: &[OptionChange]) -> Result<(), WriteErro
 mod tests {
     use super::*;
     use crate::scope::testkit::{db, project, user, write};
-    use crate::store::CoordDb;
     use serde_json::json;
     use urdr::graph::Class;
 
@@ -396,7 +395,7 @@ mod tests {
     fn a_retry_is_one_tx() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
             let w = db.graph_writer().unwrap().clone();
             w.tick().await;
             let p = params(
@@ -480,13 +479,14 @@ mod tests {
     /// store; any other value is kept as it is. A redacted value set again in the clear drops the flag.
     #[test]
     fn a_secret_is_never_stored() {
+        saman::entry(|b| {
         let (_d, _p, mut conn) = db();
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
-        let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+        let path = eitri::fs::canonicalize(b, env!("CARGO_MANIFEST_DIR"))
             .unwrap()
             .join("../../../test/fixtures/secret-cases.json");
         let table: Value =
-            serde_json::from_str(&eitri::read_string(&path, 1 << 20).unwrap()).unwrap();
+            serde_json::from_str(&eitri::read_string(b, &path, 1 << 20).unwrap()).unwrap();
         let cases = table["cases"].as_array().unwrap();
         assert!(cases.len() > 30);
         let id = "option:global:my-key";
@@ -544,6 +544,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }).unwrap();
     }
 
     #[test]

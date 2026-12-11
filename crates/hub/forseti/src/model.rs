@@ -148,6 +148,8 @@ pub enum Kind {
     Check,
     Timing,
     Other,
+    /// A health check's canary: the hub's own job, made only by the check, never a user's.
+    Canary,
 }
 
 impl Kind {
@@ -158,6 +160,7 @@ impl Kind {
             Kind::Check => "check",
             Kind::Timing => "timing",
             Kind::Other => "other",
+            Kind::Canary => "canary",
         }
     }
 }
@@ -275,8 +278,11 @@ pub struct ArtifactUse {
     pub name: String,
     /// `image` or `command`.
     pub kind: String,
-    /// `ro`, `seed`, `image` or `toolchain`.
+    /// `ro`, `seed`, `image`, `toolchain` or `cow`.
     pub use_: String,
+    /// Where under the job's tree a `ro` or `cow` use is mounted (`/work/<at>`); none: the use's own place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
     pub key: crate::artifact::ArtifactKey,
     /// Always none: the registry route is not built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,6 +333,10 @@ pub struct Derived {
     /// first path argument.
     #[serde(default)]
     pub unit_from_argv: Option<String>,
+    /// The reader of the job's test output (the stage's `progress`, `sleipnir::linux::testrun::READERS`): its runner
+    /// tells the hub how far the run is. None: no reader.
+    #[serde(default)]
+    pub progress: Option<String>,
     /// The job takes part in the machine's jobserver ([`crate::jobserver`]): it gets its fifo and `MAKEFLAGS`, so its
     /// build parallelism follows the budget while it runs. The pack declares it.
     #[serde(default)]
@@ -363,6 +373,33 @@ pub struct Derived {
     /// The job's own variables, placeholders unexpanded (a value that is exactly `{key:NAME}` is the key NAME).
     #[serde(default)]
     pub env: Vec<(String, String)>,
+    /// The hosts (`host:port`) the job's pack entry declares (`hosts`): the only source of a pack job's `net_hosts`. A
+    /// gate's are the base pack's. Empty: the job has no network.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    /// A networked entry's identity: the full SHA-256 (64 hex digits) over its command or steps, `env`, toolchain and
+    /// hosts. Empty for an entry with no hosts.
+    #[serde(default)]
+    pub net_hash: String,
+    /// An author's networked entry: the base pack's `net_hash` of the entry of that name; none when the base has none.
+    /// A gate's entry is the base's, so it needs none.
+    #[serde(default)]
+    pub net_base: Option<String>,
+    /// A fetch artifact's tree: the files it keeps (see [`FetchKeep`]); none for every other job.
+    #[serde(default)]
+    pub fetch: Option<FetchKeep>,
+}
+
+/// What a fetch artifact's tree holds: only these files of the tree under test, nothing else. Globs, as the pack's
+/// `pins`, `tree` and `config` give them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchKeep {
+    /// The files that fix what is fetched (a lock, a manifest): the branch's own.
+    pub pins: Vec<String>,
+    /// The paths the tool needs to exist and never reads: kept as empty files.
+    pub tree: Vec<String>,
+    /// The files that change how the tool behaves: a gate's come from the base commit.
+    pub config: Vec<String>,
 }
 
 /// The history class of a tree of BYTES: `floor(log2(MiB))`, 0 below 2 MiB.
@@ -564,7 +601,14 @@ pub enum WaitReason {
     SpillIn {
         minutes: u32,
     },
-    DiskLow,
+    /// The disk is below its floor. A pass that frees space says which step it runs and how many bytes it frees (step 0:
+    /// no pass runs now).
+    DiskLow {
+        #[serde(default)]
+        step: u8,
+        #[serde(default)]
+        freeing: u64,
+    },
     OnBattery,
     Pressure {
         #[serde(deserialize_with = "pressure_name")]
@@ -578,16 +622,24 @@ pub enum WaitReason {
     Threads,
     /// The trust table forbids every runner that could take it; the text says why.
     Trust(String),
-    /// Pinned to a machine that can't take it now.
-    Pinned,
+    /// Fixed to the machine named, which can't take it now: a pin (`on`, or local only), not that machine's own limit.
+    Pinned(String),
     NeedsLogin,
     NeedsKeys,
     CloudCap(String),
     Benched,
+    /// Its runner speaks another runner protocol than the hub: it gets no job until `runner upgrade`.
+    OldProtocol,
     /// Its runner's bundle has not passed a health check yet (added, or upgraded): its canary runs first.
     Unproven,
     /// The project's send mode or the runner's accept mode keeps it off.
     Mode,
+    /// The machine takes light jobs only now (its light-only mode, until its window opens): a heavy job waits.
+    LightOnly,
+    /// Its runner's health checks got no answer several times in a row (a slow probe, a late tool, no reading), so its
+    /// health is not known: WHY, in the words of the last check. Not a failure and not a bench; the next check that
+    /// answers ends it.
+    Unanswered(String),
     /// No runner offers the OS the job needs (`macos`: "needs a Mac runner").
     Os(Os),
     /// The runner lacks these features.
@@ -614,12 +666,89 @@ pub enum WaitReason {
     OutputBusy {
         output: String,
     },
+    /// A heavy job whose key has no cold row waits for the machine's probe slot (the job-sizing design §5.4): KEY is
+    /// the history key of the probe that runs.
+    Probe {
+        key: String,
+    },
     /// btrfs has under 4 GiB unallocated: an `io_heavy` job waits (Task 28).
     DiskAlloc,
     /// The work disk is a network filesystem: an `io_heavy` job never places there.
     DiskNetwork,
     /// The work disk went read-only (an `errors=remount-ro` flip): every job that writes there waits.
     DiskReadOnly,
+    /// It is held on MACHINE while the artifacts it uses are made present there, each NAME by its way (artifact
+    /// placement spec §8). Ends when every one is present: then it is offered.
+    InputsMaking {
+        machine: String,
+        inputs: Vec<(String, Way)>,
+    },
+    /// No machine can make its input NAME present, for WHY. Ends when the user gives the consent `why` names, or never
+    /// (`BuildFails`).
+    InputUnreachable {
+        name: String,
+        why: Box<Unreach>,
+    },
+    /// For one tick: a copy of its input NAME it had on MACHINE was evicted; the next plan makes it again.
+    InputEvicted {
+        name: String,
+        machine: String,
+    },
+    /// The hub's job store is behind: DEPTH batches wait for its writer, the oldest for AGE_MS. No new start is decided
+    /// until the writer catches up (a decision with a reason, not a retry); the writer's own bounds end the wait.
+    StoreBehind {
+        depth: u64,
+        age_ms: u64,
+    },
+}
+
+/// How one input of a held job is made present on its machine (artifact placement spec §8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Way {
+    /// It is there.
+    Present,
+    /// A copy from FROM: DONE of TOTAL bytes, ETA_S seconds left.
+    Copying {
+        from: String,
+        done: u64,
+        total: u64,
+        eta_s: f64,
+    },
+    /// Built there by job JOB, ETA_S seconds left.
+    Building { job: String, eta_s: f64 },
+    /// Copied once job JOB on ON (its build) ends.
+    Waiting { job: String, on: String },
+}
+
+/// Why no machine (or one machine, in a refusal) can make an input present (artifact placement spec §8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Unreach {
+    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it.
+    NoGrant {
+        feature: String,
+        machines: Vec<String>,
+        command: String,
+    },
+    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it.
+    NoAllow {
+        class: String,
+        value: String,
+        command: String,
+    },
+    /// MACHINE's trust (TRUST) may not hold it.
+    TrustForbids { machine: String, trust: String },
+    /// Its build JOB failed with ERROR: nothing the user grants changes it.
+    BuildFails { job: String, error: String },
+    /// MACHINE may keep FREE bytes more, and it needs NEED (with what is reserved there).
+    NoRoom {
+        machine: String,
+        need: u64,
+        free: u64,
+    },
+    /// No machine holds it and none may build it.
+    NoSource,
+    /// MACHINE may build it, but can't start its build now (WHY: its light-only rule, its battery, its memory).
+    CantStart { machine: String, why: WaitReason },
 }
 
 /// The pressure names [`WaitReason::Pressure`] carries.

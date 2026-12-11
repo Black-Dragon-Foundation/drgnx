@@ -1,0 +1,19 @@
+{"scenario": "bus/index-pause-publishes", "requires": ["v1"], "doc": "A root's index state is a store on the bus, `hrafn-state/<root id>` (viewer Task 25): its owner publishes one change, with the delta kind `state` naming the root, from the one place that changes the state. A new subscriber gets one resync to the head; search/pause then publishes one change and search/resume another (the state moved from paused-for-the-engine to paused-by-the-user and back), and the second has a newer version than the first."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "search/status", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"state": {"kind": "paused"}}}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 20, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
+{"do": "expect", "conn": "e", "json": {"id": 20, "result": "$any"}, "within_ms": 20000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/list"}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"roots": [{"id": "$capture:id"}]}}}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "bus/subscribe", "params": {"cursors": [{"store": "hrafn-state/$id", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/resync", "data": {"store": {"$text": "hrafn-state/"}, "head": {"instance_id": "$capture:instance", "version": "$capture:before"}}}, "within_ms": 10000}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "search/pause", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"roots": [{"state": {"kind": "paused", "why": "user"}}]}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": {"$text": "hrafn-state/"}, "instance_id": "$instance", "version": "$number", "delta": {"kind": "state", "roots": {"$contains": ["$id"]}}}}, "within_ms": 10000}
+{"do": "send", "conn": "e", "json": {"id": 5, "method": "search/resume", "params": {"root": "$ROOT/p"}}}
+{"do": "expect", "conn": "e", "json": {"id": 5, "result": {"roots": [{"state": {"kind": "paused", "why": "engine"}}]}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": {"$text": "hrafn-state/"}, "instance_id": "$instance", "version": "$number", "delta": {"kind": "state"}}}, "within_ms": 10000}

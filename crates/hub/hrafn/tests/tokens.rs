@@ -94,13 +94,15 @@ async fn texts(s: &CodeStore) -> Vec<String> {
 
 async fn indexed(counter: Option<Arc<Quarter>>) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
-    let s = crate::open_store(&dir.path().join("p.db")).unwrap();
+    let s = crate::open_store_on(&dir.path().join("p.db"))
+        .await
+        .unwrap();
     s.set_token_count(counter.map(|c| c as Arc<dyn TokenCount>));
     let text = source();
     refresh(
         &s,
         &listed(),
-        &move |_: &str| Ok(text.clone().into_bytes()),
+        &hrafn::read_with(move |_, _| Ok(text.clone().into_bytes())),
         &[],
     )
     .await

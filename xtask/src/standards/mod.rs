@@ -13,11 +13,12 @@
 mod allows;
 mod deps;
 mod scan;
+mod schema;
 mod state;
 mod stores;
 mod table;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -29,6 +30,9 @@ const MAX_LINES: usize = 3000;
 
 /// The id of the standard whose scan rules are the state rules (`state.rs`).
 const STATE_ID: &str = "state";
+
+/// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
+const PLACES_ID: &str = "places";
 
 /// One finding: `file:line: [<id>/<rule>] <message> (docs/develop/standards/<id>.md)`.
 pub struct Finding {
@@ -99,14 +103,15 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
-pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let a = parse(args).map_err(villa::Error::invalid)?;
-    let table = Table::load(&a.root)?;
-    let members = table::members(&a.root)?;
-    let separate = table::separate(&a.root);
+    let table = Table::load(b, &a.root)?;
+    let members = table::members(b, &a.root)?;
+    let separate = table::separate(b, &a.root);
     let scanned: Vec<Member> = members.iter().chain(&separate).cloned().collect();
     if let Some(msg) = &a.commit_msg {
         return commit_msg(
+            b,
             &a.root,
             &table,
             &scanned,
@@ -115,15 +120,15 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         );
     }
     if a.write {
-        for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
-            eitri::fs::write(&path, text)
+        for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
+            eitri::fs::write(b, &path, text)
                 .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         }
     }
-    let mut findings = table::check(&a.root, &table, &members, &separate);
-    findings.extend(table::check_separate(&a.root, &table, &separate));
-    for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
-        let on_disk = eitri::fs::read_to_string(&path).unwrap_or_default();
+    let mut findings = table::check(b, &a.root, &table, &members, &separate);
+    findings.extend(table::check_separate(b, &a.root, &table, &separate));
+    for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
+        let on_disk = eitri::fs::read_to_string(b, &path).unwrap_or_default();
         if on_disk != text {
             findings.push(Finding {
                 file: table::rel(&a.root, &path).into(),
@@ -137,8 +142,10 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
             });
         }
     }
-    findings.extend(deps::check(&a.root, &table, &members));
-    for (file, krate) in rust_files(&scanned) {
+    findings.extend(deps::check(b, &a.root, &table, &members));
+    let files = rust_files(b, &scanned);
+    let helpers = guard_helpers(b, &files);
+    for (file, krate) in files {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
             && !changed
@@ -147,7 +154,8 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         {
             continue;
         }
-        findings.extend(scan_file(&a.root, &table, &file, &krate));
+        let guards = helpers.get(&krate).cloned().unwrap_or_default();
+        findings.extend(scan_file(b, &a.root, &table, &file, &krate, guards));
     }
     Ok(report(&table, findings))
 }
@@ -159,6 +167,8 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
         f.krate.as_deref().is_none_or(|k| {
             if f.id == STATE_ID {
                 table.is_state(k)
+            } else if f.id == PLACES_ID {
+                table.is_places(k)
             } else {
                 table.is_clean(k)
             }
@@ -167,6 +177,7 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
     let mut out = String::new();
     let mut later: BTreeMap<String, usize> = BTreeMap::new();
     let mut later_state: BTreeMap<String, usize> = BTreeMap::new();
+    let mut later_places: BTreeMap<String, usize> = BTreeMap::new();
     let mut failed = 0;
     for f in &findings {
         out.push_str(&format!("{f}\n"));
@@ -175,6 +186,8 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
         } else if let Some(k) = &f.krate {
             let counts = if f.id == STATE_ID {
                 &mut later_state
+            } else if f.id == PLACES_ID {
+                &mut later_places
             } else {
                 &mut later
             };
@@ -191,6 +204,11 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
             "standards: {n} state finding(s) in `{k}`, not marked `state` yet (not enforced; its plan's batch owns them)\n"
         ));
     }
+    for (k, n) in &later_places {
+        out.push_str(&format!(
+            "standards: {n} place finding(s) in `{k}`, not marked `places` yet (not enforced; the places audit owns them)\n"
+        ));
+    }
     out.push_str(&format!("standards: {failed} enforced finding(s)\n"));
     annall::out_text(&out);
     if failed > 0 {
@@ -202,7 +220,7 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
 
 /// Every .rs file of the members, with its crate: a file belongs to the deepest member directory holding it, and a
 /// directory with its own Cargo.toml that is not a member (a fixture, a separate workspace) is not walked.
-fn rust_files(members: &[Member]) -> Vec<(PathBuf, String)> {
+fn rust_files(b: &saman::Blocking, members: &[Member]) -> Vec<(PathBuf, String)> {
     let dirs: BTreeMap<PathBuf, String> = members
         .iter()
         .map(|m| (m.dir.clone(), m.name.clone()))
@@ -210,7 +228,7 @@ fn rust_files(members: &[Member]) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     let mut skip = Vec::new();
     for m in members {
-        walk(&m.dir, &m.name, &dirs, &mut skip, &mut out);
+        walk(b, &m.dir, &m.name, &dirs, &mut skip, &mut out);
     }
     out.sort();
     out
@@ -224,8 +242,8 @@ enum Replaced {
 }
 
 /// The `REPLACED.md` in DIR, if there is one.
-fn replaced_in(dir: &Path) -> Option<Replaced> {
-    let text = eitri::fs::read_to_string(dir.join("REPLACED.md")).ok()?;
+fn replaced_in(b: &saman::Blocking, dir: &Path) -> Option<Replaced> {
+    let text = eitri::fs::read_to_string(b, dir.join("REPLACED.md")).ok()?;
     let files = text.lines().find_map(|l| l.strip_prefix("files:"));
     Some(match files {
         None => Replaced::Whole,
@@ -243,18 +261,19 @@ fn replaced_in(dir: &Path) -> Option<Replaced> {
 /// DIR's .rs files and subfolders into OUT, but not what a `REPLACED.md` switches off; SKIP collects the paths those
 /// files name.
 fn walk(
+    b: &saman::Blocking,
     dir: &Path,
     krate: &str,
     members: &BTreeMap<PathBuf, String>,
     skip: &mut Vec<PathBuf>,
     out: &mut Vec<(PathBuf, String)>,
 ) {
-    match replaced_in(dir) {
+    match replaced_in(b, dir) {
         Some(Replaced::Whole) => return,
         Some(Replaced::Files(files)) => skip.extend(files.iter().map(|f| dir.join(f))),
         None => {}
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
@@ -267,24 +286,55 @@ fn walk(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             if name == "target"
                 || name.starts_with('.')
                 || members.contains_key(&p)
-                || p.join("Cargo.toml").is_file()
+                || eitri::fs::is_file(b, p.join("Cargo.toml"))
             {
                 continue;
             }
-            walk(&p, krate, members, skip, out);
+            walk(b, &p, krate, members, skip, out);
         } else if name.ends_with(".rs") {
             out.push((p, krate.to_string()));
         }
     }
 }
 
-fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Finding> {
+/// The names of the helpers that give back a `MutexGuard`, by crate (`no-guard-across-token` sees a guard through them,
+/// whichever file of the crate declares them). A file without the word `MutexGuard` has none.
+fn guard_helpers(
+    b: &saman::Blocking,
+    files: &[(PathBuf, String)],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut by_crate: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (file, krate) in files {
+        let Ok(text) = eitri::fs::read_to_string(b, file) else {
+            continue;
+        };
+        if !text.contains("MutexGuard") {
+            continue;
+        }
+        if let Ok(parsed) = syn::parse_file(&text) {
+            by_crate
+                .entry(krate.clone())
+                .or_default()
+                .extend(scan::guard_helpers(&parsed));
+        }
+    }
+    by_crate
+}
+
+fn scan_file(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    file: &Path,
+    krate: &str,
+    guard_helpers: BTreeSet<String>,
+) -> Vec<Finding> {
     let rel: PathBuf = table::rel(root, file).into();
-    let text = match eitri::fs::read_to_string(file) {
+    let text = match eitri::fs::read_to_string(b, file) {
         Ok(t) => t,
         Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
     };
@@ -311,6 +361,8 @@ fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Findin
     let mut rules = scan::Rules {
         ui: table.is_ui(krate),
         reactive: table.is_ui(krate) || rel.starts_with("crates/ui/"),
+        opens: table.concurrency.opens.apis.clone(),
+        guard_helpers,
         ..Default::default()
     };
     for s in table.standard.iter().filter(|s| !s.owned_by(krate)) {
@@ -383,13 +435,14 @@ fn parse_failure(file: PathBuf, krate: &str, why: String) -> Finding {
 
 /// The freeze (D15): a commit that touches a crate not yet clean must say it is a migration.
 fn commit_msg(
+    b: &saman::Blocking,
     root: &Path,
     table: &Table,
     members: &[Member],
     msg: &Path,
     files: &[PathBuf],
 ) -> villa::Result<ExitCode> {
-    let text = eitri::fs::read_to_string(msg)
+    let text = eitri::fs::read_to_string(b, msg)
         .map_err(|e| villa::Error::from(e).with_detail(msg.display().to_string()))?;
     let subject = text.lines().find(|l| !l.starts_with('#')).unwrap_or("");
     if subject.starts_with("migrate") {

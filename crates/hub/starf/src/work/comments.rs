@@ -225,11 +225,12 @@ async fn fetch_record(db: &CoordDb, id: &str) -> Result<Option<Record>, CoordErr
 }
 
 /// The text a record's paragraphs are read from: its file (the view header left out), else its body.
-fn text_of(r: &Record) -> String {
-    r.file
-        .as_ref()
-        .and_then(|f| eitri::fs::read_to_string(f).ok())
-        .map(|t| saga::view::strip_header(&t).to_owned())
+async fn text_of(r: &Record) -> String {
+    let file = match &r.file {
+        Some(f) => eitri::fs::read_to_string_async(f).await.ok(),
+        None => None,
+    };
+    file.map(|t| saga::view::strip_header(&t).to_owned())
         .unwrap_or_else(|| r.body.clone())
 }
 
@@ -359,7 +360,7 @@ pub async fn add_thread(
     let r = record_of(db, record)
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let paras = paragraphs(&text_of(&r));
+    let paras = paragraphs(&text_of(&r).await);
     let p = find(&paras, a)
         .ok_or_else(|| villa::Error::invalid("no paragraph of the record has that key or text"))?;
     let anchor = anchor_at(p, "here");
@@ -433,7 +434,7 @@ pub async fn reanchor(db: &CoordDb, path: &Path) -> Result<usize, CoordError> {
     if rs.is_empty() {
         return Ok(0);
     }
-    let Ok(raw) = eitri::fs::read_to_string(path) else {
+    let Ok(raw) = eitri::fs::read_to_string_async(path).await else {
         return Ok(0);
     };
     let paras = paragraphs(saga::view::strip_header(&raw));
@@ -460,24 +461,28 @@ pub async fn reanchor(db: &CoordDb, path: &Path) -> Result<usize, CoordError> {
 // ---------------------------------------------------------------------------------------------------------- the hub
 
 /// PATH by its true name (as written when it does not exist).
-fn true_path(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+async fn true_path(p: &Path) -> PathBuf {
+    eitri::fs::canonicalize_async(p)
+        .await
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// The top of the git checkout FILE is in (the first folder up with a `.git`).
-fn checkout_of(file: &Path) -> Option<PathBuf> {
-    file.ancestors()
-        .skip(1)
-        .find(|d| d.join(".git").exists())
-        .map(Path::to_path_buf)
+async fn checkout_of(file: &Path) -> Option<PathBuf> {
+    for d in file.ancestors().skip(1) {
+        if eitri::fs::present_async(d.join(".git")).await {
+            return Some(d.to_path_buf());
+        }
+    }
+    None
 }
 
 /// For each live session, its newest write in FILE (a records file): FILE as the same path in its tree (its own
 /// worktree of the same repository, or the checkout it shares), the newest history record of its text there that the
 /// session made.
-fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
-    let file = true_path(file);
-    let rel_in_repo = checkout_of(&file).and_then(|top| {
+async fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
+    let file = true_path(file).await;
+    let rel_in_repo = checkout_of(&file).await.and_then(|top| {
         file.strip_prefix(&top)
             .ok()
             .map(|r| r.to_string_lossy().into_owned())
@@ -490,17 +495,18 @@ fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
         .collect();
     let mut out = Vec::new();
     for sid in &live {
-        let Some(tree_root) = f.agents().worktree(sid).map(|t| true_path(&t)) else {
+        let Some(tree) = f.agents().worktree(sid) else {
             continue;
         };
+        let tree_root = true_path(&tree).await;
         let rel = match file.strip_prefix(&tree_root) {
             Ok(r) => r.to_string_lossy().into_owned(),
             Err(_) => match &rel_in_repo {
-                Some(r) if tree_root.join(r).exists() => r.clone(),
+                Some(r) if eitri::fs::present_async(&tree_root.join(r)).await => r.clone(),
                 _ => continue,
             },
         };
-        if let Some(op) = f.history().newest_write(&tree_root, &rel, sid) {
+        if let Some(op) = f.history().newest_write(&tree_root, &rel, sid).await {
             out.push((op, sid.clone()));
         }
     }
@@ -568,7 +574,7 @@ async fn send(
 ) -> Option<String> {
     let r = record_of(&f.writer().db, record).await.ok()?;
     let file = r.file.clone()?;
-    let edits = newest_writes(f, &file);
+    let edits = newest_writes(f, &file).await;
     let planned = planned(f, &file).await;
     let sid = writer(&edits, &planned)?;
     let s = f.agents().find(&sid).ok()?;

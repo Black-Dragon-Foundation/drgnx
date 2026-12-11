@@ -24,6 +24,9 @@ pub struct ConnOpts {
     pub tap: Option<Arc<dyn LineTap>>,
     /// Ask the agent for ACP v2 (a draft): an agent that answers 1 gets v1 on the same connection, silently.
     pub v2: bool,
+    /// The client can sign the agent in through a gateway: `initialize` says `auth._meta.gateway: true` in its
+    /// capabilities (codex-acp then offers its `gateway` method, [`crate::Conn::authenticate_with`]).
+    pub gateway_auth: bool,
 }
 
 impl Default for ConnOpts {
@@ -33,6 +36,7 @@ impl Default for ConnOpts {
             stderr_tail: 4000,
             tap: None,
             v2: false,
+            gateway_auth: false,
         }
     }
 }
@@ -51,6 +55,7 @@ impl fmt::Debug for ConnOpts {
             .field("stderr_tail", &self.stderr_tail)
             .field("tap", &self.tap.is_some())
             .field("v2", &self.v2)
+            .field("gateway_auth", &self.gateway_auth)
             .finish()
     }
 }
@@ -62,13 +67,15 @@ pub enum Dir {
     Out,
 }
 
-/// Sees a connection's lines as they pass (a recording).  `line` runs on the connection's own writer or reader task,
-/// before the line is written or handled, so the order of one direction is the wire's and an answer is never seen
-/// before its request; it must not wait long.  `exit` runs once, after the last line, with the child's status and
-/// the stderr tail that [`Event::Exit`] carries.
+/// Sees a connection's lines as they pass (a recording).  `line` runs on the blocking `FS` class with its token,
+/// awaited by the connection's own writer or reader task before the line is written or handled, so the order of one
+/// direction is the wire's and an answer is never seen before its request; the task waits for it.  `exit` runs once, after the last line, with the child's status and
+/// the stderr tail that [`Event::Exit`] carries.  It runs on the same blocking class with its token, awaited before
+/// [`Event::Exit`] is sent: a tap may wait in it for a line that still runs (a reader that did not drain in time is
+/// dropped, but its blocking `line` goes on).
 pub trait LineTap: Send + Sync {
-    fn line(&self, dir: Dir, line: &str, at: Instant);
-    fn exit(&self, _code: Option<i32>, _signal: Option<i32>, _stderr: &str) {}
+    fn line(&self, b: &saman::Blocking, dir: Dir, line: &str, at: Instant);
+    fn exit(&self, _b: &saman::Blocking, _code: Option<i32>, _signal: Option<i32>, _stderr: &str) {}
 }
 
 /// What `initialize` answered.
@@ -111,6 +118,27 @@ pub struct ForkInto {
     pub mcp: Vec<McpServer>,
     pub at: Option<ForkPoint>,
     pub meta: Option<Value>,
+}
+
+/// How a standing instruction text reaches an agent that does not advertise `sessionCapabilities.systemPrompt`
+/// ([`crate::Conn::set_style`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleFallback {
+    /// `_meta.systemPrompt = {append}` on the requests that open a session (the Claude Code adapter's own extension).
+    Meta,
+    /// The text goes before the first prompt of the session, as a block of its own.
+    FirstPrompt,
+}
+
+/// The way a standing instruction text reaches the sessions of a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleRoute {
+    /// The ACP `systemPrompt` field (`mode: append`) of the requests that open a session.
+    SystemPrompt,
+    /// `_meta.systemPrompt = {append}` ([`StyleFallback::Meta`]).
+    Meta,
+    /// A block before the session's first prompt ([`StyleFallback::FirstPrompt`]).
+    FirstPrompt,
 }
 
 /// What a connection tells its owner.  `Exit` comes exactly once, after every update the child wrote.
@@ -156,8 +184,15 @@ pub enum Event {
         update: Value,
     },
     /// A notification outside the schema whose method starts with `_` (an agent's own extension, e.g.
-    /// `_claude/rateLimit`, `_codex/rateLimits`); anything else the schema does not know is dropped.
+    /// `_claude/rateLimit`, `_codex/rateLimits`).
     Ext {
+        method: String,
+        params: Value,
+    },
+    /// Something the agent sent that the schema does not know and no extension claims: a `session/update` that does not
+    /// fit it (an update kind of a later ACP, say), another notification, or a request this client does not serve (the
+    /// agent got a "method not found" for it).  The owner shows it; nothing is dropped.
+    Unrecognised {
         method: String,
         params: Value,
     },

@@ -21,15 +21,20 @@ saman.workspace = true
 stund.workspace = true
 eitri.workspace = true
 tracing.workspace = true
+inventory.workspace = true   # the schema registry (schema::Registered): every file kind's `Schema`
 straumr = { path = "../straumr", version = "0.1.0" }   # work.db's change on the bus (graph::publish)
 # `rt`: `spawn_blocking`, so the read pool and graph/sql never run SQLite on an async worker
 tokio = { workspace = true, features = ["sync", "rt"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest.workspace = true   # the schema manager's property test
 skuld = { path = "../skuld", version = "0.1.0" }   # waits in tests
+stund = { workspace = true, features = ["test-hooks"] }   # `Manual`: the open's busy wait on a clock a test moves
 draugr.workspace = true   # the crash test's child
 annall.workspace = true   # the benches print through it
+# the reader's call rule: a closure given to a store's `read` or `write` cannot hold the blocking token (tests/ui.rs)
+trybuild.workspace = true
 
 [lints]
 workspace = true

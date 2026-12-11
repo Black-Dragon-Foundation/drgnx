@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::cachekey::Feed;
 
 /// The key scheme, fed first: a new scheme never meets an old key.
-pub const SCHEMA: &str = "artifact/3";
+pub const SCHEMA: &str = "artifact/4";
 
 /// The fields that place, size or explain a job and never change what it builds: dropped at every table level before
 /// the entry is fed. Everything else is in the key.
@@ -39,6 +39,8 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "budget-gib",
     "sharing",
     "tmp",
+    "progress",
+    "stats",
 ];
 
 /// Every field of a pack's stages, artifacts, toolchains and caches (their TOML names): what `vordr::jobs` accepts, and
@@ -54,6 +56,7 @@ pub const FIELDS: &[&str] = &[
     "needs",
     "parser",
     "select",
+    "progress",
     "expect",
     "list",
     "mem",
@@ -105,6 +108,14 @@ pub const FIELDS: &[&str] = &[
     "image-digest",
     "path",
     "tmp",
+    "hosts",
+    "pins",
+    "config",
+    "tree",
+    "refresh",
+    "pinned",
+    "deps",
+    "stats",
 ];
 
 /// An artifact's key: 64 hex digits.
@@ -192,6 +203,39 @@ pub struct KeyInputs {
     pub inputs: Vec<(String, String)>,
     /// `(path, sha256)` of the pack overlay's recipe files it reads.
     pub recipe_files: Vec<(String, String)>,
+    /// `floor(now_utc / period)` of the entry's `refresh` ([`period_index`]); 0 for an entry with none. A fetch of data
+    /// that no pin fixes gets a new key each period.
+    pub period: u64,
+}
+
+/// The seconds in REFRESH (`30m`, `24h`, `7d`: digits and one of `s`, `m`, `h`, `d`), never 0.
+pub fn period_of(refresh: &str) -> villa::Result<u64> {
+    let bad = || {
+        villa::Error::invalid(format!(
+            "refresh {refresh:?} is not a period: digits and one of s, m, h, d (`24h`, `7d`), more than 0"
+        ))
+    };
+    let unit = refresh.chars().last().ok_or_else(bad)?;
+    let digits = &refresh[..refresh.len() - unit.len_utf8()];
+    let unit = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3_600,
+        'd' => 86_400,
+        _ => return Err(bad()),
+    };
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(bad());
+    }
+    match digits.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)) {
+        Some(secs) if secs > 0 => Ok(secs),
+        _ => Err(bad()),
+    }
+}
+
+/// `floor(NOW / period)` for REFRESH, NOW in seconds since the epoch (UTC): the number a refreshing entry's key holds.
+pub fn period_index(refresh: &str, now: u64) -> villa::Result<u64> {
+    Ok(now / period_of(refresh)?)
 }
 
 fn pairs(f: &mut Feed, v: &[(String, String)]) {
@@ -218,6 +262,7 @@ pub fn artifact_key(k: &KeyInputs) -> ArtifactKey {
     f.list(&used);
     pairs(&mut f, &k.inputs);
     pairs(&mut f, &k.recipe_files);
+    f.0.update(k.period.to_le_bytes());
     ArtifactKey(f.0.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -265,37 +310,83 @@ fn segment(p: &[u8], s: &[u8]) -> bool {
     }
 }
 
-/// The disk register's id of artifact KEY of PROJECT built in ROLE: `artifact:<role>:<project>:<key>`. The runner
-/// registers a committed artifact under it, and the hub's pins name it, so a key a queued or running job needs is never
-/// evicted. The role and the project are in the id because the key is not (a gate's build and an author's of one key are
-/// two folders, and so are two projects').
-pub fn item_id(role: crate::Role, project: &str, key: &ArtifactKey) -> String {
-    format!("artifact:{}:{project}:{}", role.name(), key.0)
+/// Which build of a key an artifact is (artifact placement spec §9.1, the user's R-C): a `fetch` is shared by key
+/// (`any`: its output is checked against pins inside the build); an `image` or a `command` is kept per role, so a gate's
+/// result never rests on an author's build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variant {
+    Gate,
+    Author,
+    Any,
 }
 
-/// The role, project and key an artifact's register id names ([`item_id`] read back); none for any other id.
-pub fn parse_item_id(id: &str) -> Option<(crate::Role, String, ArtifactKey)> {
+impl Variant {
+    /// The variant's word, as register ids, folder names and `runtime.db` keep it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Variant::Gate => "gate",
+            Variant::Author => "author",
+            Variant::Any => "any",
+        }
+    }
+
+    /// The variant whose word is WORD.
+    pub fn parse(word: &str) -> Option<Variant> {
+        match word {
+            "gate" => Some(Variant::Gate),
+            "author" => Some(Variant::Author),
+            "any" => Some(Variant::Any),
+            _ => None,
+        }
+    }
+}
+
+/// The variant a build of KIND in ROLE makes (R-C): `any` for a `fetch`, the role for an `image` or a `command`.
+pub fn variant_of(kind: &str, role: crate::Role) -> Variant {
+    match (kind, role) {
+        ("fetch", _) => Variant::Any,
+        (_, crate::Role::Gate) => Variant::Gate,
+        (_, crate::Role::Author) => Variant::Author,
+    }
+}
+
+/// The variants that serve a consumer of ROLE that uses an artifact of KIND, best first: a `fetch` is `any`; a gate takes
+/// only a gate's build, an author either, the gate's first.
+pub fn serving(kind: &str, role: crate::Role) -> &'static [Variant] {
+    match (kind, role) {
+        ("fetch", _) => &[Variant::Any],
+        (_, crate::Role::Gate) => &[Variant::Gate],
+        (_, crate::Role::Author) => &[Variant::Gate, Variant::Author],
+    }
+}
+
+/// The disk register's id of artifact KEY of PROJECT in VARIANT: `artifact:<variant>:<project>:<key>`. The runner
+/// registers a committed artifact under it, and the hub's pins name it, so a key a queued or running job needs is never
+/// evicted. The variant and the project are in the id because the key is not (a gate's build and an author's of one
+/// key are two folders, and so are two projects').
+pub fn item_id(variant: Variant, project: &str, key: &ArtifactKey) -> String {
+    format!("artifact:{}:{project}:{}", variant.name(), key.0)
+}
+
+/// The variant, project and key an artifact's register id names ([`item_id`] read back); none for any other id.
+pub fn parse_item_id(id: &str) -> Option<(Variant, String, ArtifactKey)> {
     let mut parts = id.splitn(4, ':');
     if parts.next()? != "artifact" {
         return None;
     }
-    let role = match parts.next()? {
-        "author" => crate::Role::Author,
-        "gate" => crate::Role::Gate,
-        _ => return None,
-    };
+    let variant = Variant::parse(parts.next()?)?;
     let project = parts.next()?.to_string();
     let key = parts.next().filter(|k| !k.is_empty())?;
-    Some((role, project, ArtifactKey(key.to_string())))
+    Some((variant, project, ArtifactKey(key.to_string())))
 }
 
-/// The register ids a job of PROJECT that uses KEY keeps: both roles' (an author's job may be served from the gate's
-/// build).
-pub fn item_ids(project: &str, key: &ArtifactKey) -> [String; 2] {
-    [
-        item_id(crate::Role::Author, project, key),
-        item_id(crate::Role::Gate, project, key),
-    ]
+/// The register ids a job of PROJECT in ROLE that uses KEY of KIND keeps: each serving variant's ([`serving`]).
+pub fn item_ids(project: &str, kind: &str, role: crate::Role, key: &ArtifactKey) -> Vec<String> {
+    serving(kind, role)
+        .iter()
+        .map(|v| item_id(*v, project, key))
+        .collect()
 }
 
 /// What a toolchain is, for the keys that name it: the image's platform digest (`sha256:<64 hex>`), never the index's:
@@ -459,6 +550,7 @@ mod tests {
             used: vec![],
             inputs: vec![],
             recipe_files: vec![],
+            period: 0,
         })
     }
 
@@ -483,8 +575,8 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 18 changed (or added) at the top and inside a cache: the same key
-        assert_eq!(SCHEDULING_ONLY.len(), 18);
+        // [D] pure: each of the 20 changed (or added) at the top and inside a cache: the same key
+        assert_eq!(SCHEDULING_ONLY.len(), 20);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];
@@ -513,6 +605,7 @@ mod tests {
             used: vec![ArtifactKey("k1".into()), ArtifactKey("k2".into())],
             inputs: vec![],
             recipe_files: vec![("r1".into(), "h1".into()), ("r2".into(), "h2".into())],
+            period: 0,
         };
         let mut b = a.clone();
         b.entry = pl(&[("kind", s("command")), ("env", s("A=1"))]);
@@ -544,7 +637,7 @@ mod tests {
                 entry: pl(&[("inputs", Canon::List(globs.iter().map(|g| s(g)).collect()))]),
                 toolchain: "t".into(),
                 blobs: listed(tree),
-                overlay: vec![], used: vec![], inputs: vec![], recipe_files: vec![],
+                overlay: vec![], used: vec![], inputs: vec![], recipe_files: vec![], period: 0,
             });
             let path = files.keys().nth(pick % files.len()).unwrap().clone();
             let mut changed = files.clone();
@@ -655,6 +748,7 @@ mod tests {
                 used: vec![],
                 inputs: vec![],
                 recipe_files: vec![],
+                period: 0,
             })
         };
         let base = tree("l1", "t1", "c1");
@@ -681,6 +775,7 @@ mod tests {
                 used: vec![],
                 inputs: vec![],
                 recipe_files: vec![],
+                period: 0,
             })
         };
         let (id1, id2) = (
@@ -706,16 +801,116 @@ mod tests {
         // [D] pure: the guard and the hub's pins name an artifact by the same id
         let k = ArtifactKey("c".repeat(64));
         assert_eq!(
-            item_id(crate::Role::Gate, "p1", &k),
+            item_id(Variant::Gate, "p1", &k),
             format!("artifact:gate:p1:{}", k.0)
         );
         assert_eq!(
-            item_ids("p1", &k),
+            item_ids("p1", "command", crate::Role::Author, &k),
             [
-                format!("artifact:author:p1:{}", k.0),
-                format!("artifact:gate:p1:{}", k.0)
+                format!("artifact:gate:p1:{}", k.0),
+                format!("artifact:author:p1:{}", k.0)
             ]
         );
-        assert_ne!(item_ids("p1", &k), item_ids("p2", &k));
+        assert_ne!(
+            item_ids("p1", "command", crate::Role::Author, &k),
+            item_ids("p2", "command", crate::Role::Author, &k)
+        );
+        for v in [Variant::Gate, Variant::Author, Variant::Any] {
+            assert_eq!(
+                parse_item_id(&item_id(v, "p1", &k)),
+                Some((v, "p1".to_string(), k.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_fetch_is_any_and_an_image_keeps_its_role() {
+        // [D] pure (placement spec §9.1, the user's R-C): a fetch is shared by key; an image and a command stay per role,
+        // and a gate is served only by a gate's build
+        use crate::Role::{Author, Gate};
+        assert_eq!(variant_of("fetch", Gate), Variant::Any);
+        assert_eq!(variant_of("fetch", Author), Variant::Any);
+        assert_eq!(variant_of("image", Gate), Variant::Gate);
+        assert_eq!(variant_of("command", Author), Variant::Author);
+        assert_eq!(serving("fetch", Gate), [Variant::Any]);
+        assert_eq!(serving("image", Gate), [Variant::Gate]);
+        assert_eq!(serving("command", Author), [Variant::Gate, Variant::Author]);
+        let k = ArtifactKey("f".repeat(64));
+        assert_eq!(
+            item_ids("p", "fetch", Gate, &k),
+            [format!("artifact:any:p:{}", k.0)]
+        );
+    }
+
+    fn refreshing(period: u64) -> ArtifactKey {
+        artifact_key(&KeyInputs {
+            entry: pl(&[("refresh", s("24h")), ("kind", s("fetch"))]),
+            toolchain: "t".into(),
+            blobs: vec![],
+            overlay: vec![],
+            used: vec![],
+            inputs: vec![],
+            recipe_files: vec![],
+            period,
+        })
+    }
+
+    #[test]
+    fn a_refresh_is_a_count_of_seconds() {
+        // [D] pure
+        assert_eq!(period_of("24h").unwrap(), 86_400);
+        assert_eq!(period_of("7d").unwrap(), 7 * 86_400);
+        assert_eq!(period_of("90s").unwrap(), 90);
+        for bad in [
+            "",
+            "h",
+            "0h",
+            "24",
+            "24x",
+            "-1h",
+            "1.5h",
+            "1h30m",
+            "99999999999999999999d",
+        ] {
+            assert!(period_of(bad).is_err(), "{bad:?} was read");
+        }
+        assert_eq!(period_index("24h", 3 * 86_400 + 5).unwrap(), 3);
+    }
+
+    proptest! {
+        /// [D] pure: `refresh` puts `floor(now_utc / period)` into the key: one key in a period, a new one in the next
+        #[test]
+        fn refresh_gives_one_key_per_period(
+            day in 0u64..40_000,
+            a in 0u64..86_400,
+            b in 0u64..86_400,
+            later in 1u64..5,
+        ) {
+            let at = |t: u64| refreshing(period_index("24h", t).unwrap());
+            prop_assert_eq!(at(day * 86_400 + a), at(day * 86_400 + b));
+            prop_assert_ne!(at(day * 86_400 + a), at((day + later) * 86_400 + b));
+        }
+    }
+
+    #[test]
+    fn hosts_pins_config_and_refresh_change_the_key() {
+        // [D] pure: each new field is a schema field, and a change of it is another key (at the top, in a toolchain and
+        // in a cache, as the row over `FIELDS` has it)
+        for f in ["hosts", "pins", "config", "refresh", "tree", "pinned"] {
+            assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
+            assert!(!SCHEDULING_ONLY.contains(&f), "{f} is scheduling-only");
+        }
+        assert_eq!(SCHEMA, "artifact/4");
+        let with = |f: &str, v: &str| {
+            key_of(pl(&[
+                ("kind", s("fetch")),
+                ("steps", Canon::List(vec![s("get")])),
+                (f, Canon::List(vec![s(v)])),
+            ]))
+        };
+        for f in ["hosts", "pins", "config", "tree"] {
+            assert_ne!(with(f, "a"), with(f, "b"), "{f}");
+        }
+        assert_ne!(refreshing(1), refreshing(2));
     }
 }

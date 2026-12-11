@@ -17,19 +17,19 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use forseti::artifact::item_id;
+use forseti::artifact::{Variant, item_id};
 use forseti::disk::{DiskItem, ItemKind};
-use forseti::{ArtifactKey, JobTrust, Role};
+use forseti::{ArtifactKey, JobTrust};
 
 use super::key_ok;
 use crate::sync::cache::component;
-use crate::sync::register::Register;
+use crate::sync::register::{Change, Register};
 
 /// The folder of the store under the runner folder.
 pub const DIR: &str = "artifacts";
 
 /// The kinds a store keeps.
-pub const KINDS: [&str; 2] = ["image", "command"];
+pub const KINDS: [&str; 3] = ["image", "command", "fetch"];
 
 /// The artifacts of the runner folder ROOT.
 #[derive(Clone, Debug)]
@@ -43,9 +43,11 @@ pub struct PartDir {
     part: PathBuf,
     done: PathBuf,
     project: String,
-    role: Role,
+    variant: Variant,
     key: ArtifactKey,
     committed: bool,
+    /// What the build cost, seconds (`max(cpu_s, wall_s)` of its job): the commit records it (runner disk spec §5.1).
+    cost_s: Option<f64>,
 }
 
 /// What [`Store::begin`] answers: a part to build into, or the folder of the key's committed artifact. A key names the
@@ -87,8 +89,9 @@ impl Store {
         self.root.join(DIR)
     }
 
-    fn name(project: &str, role: Role, kind: &str, key: &ArtifactKey) -> String {
-        format!("{}@{}@{kind}@{}", component(project), role.name(), key.0)
+    /// The folder name of artifact KEY of PROJECT, VARIANT and KIND under [`Store::dir`].
+    pub(crate) fn name(project: &str, variant: Variant, kind: &str, key: &ArtifactKey) -> String {
+        format!("{}@{}@{kind}@{}", component(project), variant.name(), key.0)
     }
 
     fn check(kind: &str, key: &ArtifactKey) -> villa::Result<()> {
@@ -110,15 +113,16 @@ impl Store {
     /// that is committed already answers [`Begun::Present`] with its folder.
     pub fn begin(
         &self,
+        b: &saman::Blocking,
         project: &str,
-        role: Role,
+        variant: Variant,
         kind: &str,
         key: &ArtifactKey,
     ) -> villa::Result<Begun> {
         Self::check(kind, key)?;
         let dir = self.dir();
-        let done = dir.join(Self::name(project, role, kind, key));
-        if done.exists() {
+        let done = dir.join(Self::name(project, variant, kind, key));
+        if eitri::fs::present(b, &done) {
             return Ok(Begun::Present(done));
         }
         let part = done.with_file_name(format!(
@@ -127,18 +131,19 @@ impl Store {
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
         ));
-        fs::create_dir_all(&dir).map_err(|e| io_err("making", &dir, e))?;
-        if part.exists() {
-            fs::remove_dir_all(&part).map_err(|e| io_err("clearing", &part, e))?;
+        eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
+        if eitri::fs::present(b, &part) {
+            eitri::fs::remove_dir_all(b, &part).map_err(|e| io_err("clearing", &part, e))?;
         }
-        fs::create_dir(&part).map_err(|e| io_err("making", &part, e))?;
+        eitri::fs::create_dir(b, &part).map_err(|e| io_err("making", &part, e))?;
         Ok(Begun::Part(PartDir {
             part,
             done,
             project: project.to_string(),
-            role,
+            variant,
             key: key.clone(),
             committed: false,
+            cost_s: None,
         }))
     }
 
@@ -147,21 +152,22 @@ impl Store {
     /// [`Begun::Present`]: its `begin` found it there.
     pub fn resume(
         &self,
+        b: &saman::Blocking,
         project: &str,
-        role: Role,
+        variant: Variant,
         kind: &str,
         key: &ArtifactKey,
     ) -> villa::Result<Begun> {
         Self::check(kind, key)?;
-        let done = self.dir().join(Self::name(project, role, kind, key));
+        let done = self.dir().join(Self::name(project, variant, kind, key));
         let part = done.with_file_name(format!(
             "{}.part",
             done.file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default()
         ));
-        if !part.is_dir() {
-            if done.exists() {
+        if !eitri::fs::is_dir(b, &part) {
+            if eitri::fs::present(b, &done) {
                 return Ok(Begun::Present(done));
             }
             return Err(villa::Error::not_found(format!(
@@ -173,23 +179,25 @@ impl Store {
             part,
             done,
             project: project.to_string(),
-            role,
+            variant,
             key: key.clone(),
             committed: false,
+            cost_s: None,
         }))
     }
 
     /// The folder of the committed artifact KEY of PROJECT in ROLE; none while it is only a part, or absent.
     pub fn path(
         &self,
+        b: &saman::Blocking,
         project: &str,
-        role: Role,
+        variant: Variant,
         kind: &str,
         key: &ArtifactKey,
     ) -> Option<PathBuf> {
         Self::check(kind, key).ok()?;
-        let p = self.dir().join(Self::name(project, role, kind, key));
-        fs::symlink_metadata(&p)
+        let p = self.dir().join(Self::name(project, variant, kind, key));
+        eitri::fs::symlink_metadata(b, &p)
             .ok()
             .filter(|m| m.is_dir())
             .map(|_| p)
@@ -209,6 +217,28 @@ impl PartDir {
         self.part.clone()
     }
 
+    /// The build did not commit: the part is removed.
+    pub fn abandon(mut self, b: &saman::Blocking) {
+        self.remove_part(b);
+        self.committed = true;
+    }
+
+    fn remove_part(&self, b: &saman::Blocking) {
+        if let Err(e) = eitri::fs::remove_dir_all(b, &self.part) {
+            tracing::debug!(error = %e, "the artifact store: the part was already gone");
+        }
+    }
+
+    /// What the build cost, seconds: the commit records it with the artifact (none: not measured).
+    pub fn set_cost(&mut self, cost_s: Option<f64>) {
+        self.cost_s = cost_s;
+    }
+
+    /// The register id the commit adds the artifact under ([`forseti::artifact::item_id`]).
+    pub fn item_id(&self) -> String {
+        item_id(self.variant, &self.project, &self.key)
+    }
+
     /// The artifact's committed place (it is not there before [`PartDir::commit`]).
     pub fn done(&self) -> &Path {
         &self.done
@@ -216,17 +246,39 @@ impl PartDir {
 
     /// Makes the part the artifact: every file read-only, the folder renamed into place, the artifact in REG at NOW.
     /// Returns its folder. When another build committed the key first, this part is dropped and that one is returned.
-    pub fn commit(mut self, reg: &mut Register, now: u64) -> villa::Result<PathBuf> {
-        readonly(&self.part)?;
+    pub fn commit(
+        mut self,
+        b: &saman::Blocking,
+        reg: &mut Register,
+        now: u64,
+    ) -> villa::Result<PathBuf> {
+        let placed = self.place(b, reg, now);
+        // a commit that failed before the folder moved leaves no part behind
+        if !self.committed {
+            self.remove_part(b);
+            self.committed = true;
+        }
+        placed
+    }
+
+    fn place(
+        &mut self,
+        b: &saman::Blocking,
+        reg: &mut Register,
+        now: u64,
+    ) -> villa::Result<PathBuf> {
+        readonly(b, &self.part)?;
         match eitri::rename_dir(
+            b,
             std::path::Path::new(&self.part),
             std::path::Path::new(&self.done),
         ) {
             Ok(()) => {}
             // a folder that is not empty: the key was committed meanwhile
-            Err(e) if self.done.exists() => {
+            Err(e) if eitri::fs::present(b, &self.done) => {
                 tracing::debug!(error = %e, "the artifact store: the key was committed first");
-                fs::remove_dir_all(&self.part).map_err(|e| io_err("removing", &self.part, e))?;
+                eitri::fs::remove_dir_all(b, &self.part)
+                    .map_err(|e| io_err("removing", &self.part, e))?;
             }
             Err(e) => return Err(io_err("committing", &self.done, e.into())),
         }
@@ -236,9 +288,11 @@ impl PartDir {
             .strip_prefix(reg.root())
             .map_err(|_| villa::Error::refused("an artifact outside the runner folder"))?
             .to_path_buf();
+        let id = item_id(self.variant, &self.project, &self.key);
         reg.add(
+            b,
             DiskItem {
-                id: item_id(self.role, &self.project, &self.key),
+                id: id.clone(),
                 kind: ItemKind::Artifact,
                 owner: self.project.clone(),
                 machine: String::new(),
@@ -251,34 +305,136 @@ impl PartDir {
             },
             &rel,
         )?;
+        if let Some(c) = self.cost_s {
+            reg.transition(b, &id, Change::Cost(c), now)?;
+        }
+        // its content digest, once: the inventory and the `committed` frame read it from the register
+        reg.transition(b, &id, Change::Digest(content_digest(b, &self.done)?), now)?;
         Ok(self.done.clone())
     }
 }
 
 impl Drop for PartDir {
-    /// A build that did not commit leaves no part behind.
+    /// A part that was neither committed, released nor [`PartDir::abandon`]ed reports; the thread that unwinds from a
+    /// panic removes it (a drop in the normal course never waits on the disk), else the next `begin` of the key does.
     fn drop(&mut self) {
-        if !self.committed
-            && let Err(e) = fs::remove_dir_all(&self.part)
-        {
-            tracing::debug!(error = %e, "the artifact store: the part was already gone");
+        if self.committed {
+            return;
         }
+        tracing::error!("the artifact store: a part was dropped without its end");
+        saman::unwinding(|b| self.remove_part(b));
     }
+}
+
+/// The content digest of a `command` or `fetch` artifact's folder DIR (artifact placement spec §4): `sha256:<hex>` of
+/// its manifest, one line per entry in path order (the path, its mode, its size and the file's `sha256`), so two
+/// folders with the same files have one digest however they were written.
+pub fn content_digest(b: &saman::Blocking, dir: &Path) -> villa::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (rel, path, e) in entries(b, dir)? {
+        let line = match e {
+            Entry::Dir => format!("d\t{rel}\n"),
+            Entry::Link(target) => format!("l {}\t{rel}\n", target.to_string_lossy()),
+            Entry::File { mode, size } => {
+                let mut f = eitri::fs::open(b, &path).map_err(|e| io_err("reading", &path, e))?;
+                let mut fh = Sha256::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = std::io::Read::read(&mut f, &mut buf)
+                        .map_err(|e| io_err("reading", &path, e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    fh.update(&buf[..n]);
+                }
+                format!("f {mode:o} {size} {}\t{rel}\n", hex(&fh.finalize()))
+            }
+        };
+        h.update(line.as_bytes());
+    }
+    Ok(format!("sha256:{}", hex(&h.finalize())))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// One entry of an artifact's folder: what [`content_digest`] and the export's tar stream name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Entry {
+    Dir,
+    /// A regular file: its permission bits and its size.
+    File {
+        mode: u32,
+        size: u64,
+    },
+    /// A link, by its target's text (never followed).
+    Link(PathBuf),
+}
+
+/// Every entry under DIR in path order: its relative `/`-separated path, its path, and what it is. Other file types
+/// (a socket, a device) are no part of an artifact and are left out.
+pub(crate) fn entries(
+    b2: &saman::Blocking,
+    dir: &Path,
+) -> villa::Result<Vec<(String, PathBuf, Entry)>> {
+    fn walk(
+        b: &saman::Blocking,
+        dir: &Path,
+        rel: &str,
+        out: &mut std::collections::BTreeMap<String, (PathBuf, Entry)>,
+    ) -> villa::Result<()> {
+        for e in eitri::fs::read_dir(b, dir).map_err(|e| io_err("reading", dir, e))? {
+            let e = e.map_err(|e| io_err("reading", dir, e))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let at = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let p = e.path();
+            let m = eitri::fs::symlink_metadata(b, &p).map_err(|e| io_err("reading", &p, e))?;
+            if m.is_dir() {
+                out.insert(at.clone(), (p.clone(), Entry::Dir));
+                walk(b, &p, &at, out)?;
+            } else if m.is_symlink() {
+                let target = eitri::fs::read_link(b, &p).map_err(|e| io_err("reading", &p, e))?;
+                out.insert(at, (p, Entry::Link(target)));
+            } else if m.is_file() {
+                let mode = m.permissions().mode() & 0o7777;
+                out.insert(
+                    at,
+                    (
+                        p,
+                        Entry::File {
+                            mode,
+                            size: m.len(),
+                        },
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(b2, dir, "", &mut out)?;
+    Ok(out.into_iter().map(|(rel, (p, e))| (rel, p, e)).collect())
 }
 
 /// Every file under DIR loses its write bits (a link is left as it is); folders stay as they are, so the guard can
 /// remove the artifact later.
-fn readonly(dir: &Path) -> villa::Result<()> {
-    for e in fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
+fn readonly(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+    for e in eitri::fs::read_dir(b, dir).map_err(|e| io_err("reading", dir, e))? {
         let e = e.map_err(|e| io_err("reading", dir, e))?;
         let p = e.path();
         let t = e.file_type().map_err(|e| io_err("reading", &p, e))?;
         if t.is_dir() {
-            readonly(&p)?;
+            readonly(b, &p)?;
         } else if t.is_file() {
-            let m = fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
+            let m = eitri::fs::symlink_metadata(b, &p).map_err(|e| io_err("reading", &p, e))?;
             let mode = m.permissions().mode() & !0o222;
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode))
+            eitri::fs::set_permissions(b, &p, fs::Permissions::from_mode(mode))
                 .map_err(|e| io_err("protecting", &p, e))?;
         }
     }
@@ -288,7 +444,6 @@ fn readonly(dir: &Path) -> villa::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forseti::disk::{DiskRules, Pins};
     use std::collections::BTreeSet;
 
     fn key(c: char) -> ArtifactKey {
@@ -298,185 +453,326 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn a_part_is_never_visible() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let k = key('a');
-        let part = store
-            .begin("p", Role::Gate, "command", &k)
-            .unwrap()
-            .part()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let k = key('a');
+            let part = store
+                .begin(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&part.path().join("out.txt")),
+                "x".as_bytes(),
+            )
             .unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&part.path().join("out.txt")),
-            "x".as_bytes(),
-        )
+            // while it is a part the store answers none, and the part is not at the committed name
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
+            assert!(!eitri::fs::present(b, part.done()));
+            // a build that never commits leaves nothing
+            let gone = part.path().to_path_buf();
+            part.abandon(b);
+            assert!(!eitri::fs::present(b, &gone));
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
+            // a part a crash left is replaced by the next begin
+            let crashed = store
+                .begin(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            std::mem::forget(crashed);
+            let again = store
+                .begin(b, "p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            assert!(
+                eitri::fs::read_dir(b, again.path())
+                    .unwrap()
+                    .next()
+                    .is_none(),
+                "a fresh part is empty"
+            );
+            // only a committed folder is answered
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let done = again.commit(b, &mut reg, 5).unwrap();
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), Some(done));
+            // the role and the project partition the store
+            assert_eq!(store.path(b, "p", Variant::Author, "command", &k), None);
+            assert_eq!(store.path(b, "q", Variant::Gate, "command", &k), None);
+            // the names are checked
+            assert!(
+                store
+                    .begin(b, "p", Variant::Gate, "frobnicate", &k)
+                    .is_err()
+            );
+            assert!(
+                store
+                    .begin(b, "p", Variant::Gate, "image", &ArtifactKey("../x".into()))
+                    .is_err()
+            );
+        })
         .unwrap();
-        // while it is a part the store answers none, and the part is not at the committed name
-        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
-        assert!(!part.done().exists());
-        // a build that never commits leaves nothing
-        let gone = part.path().to_path_buf();
-        drop(part);
-        assert!(!gone.exists());
-        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
-        // a part a crash left is replaced by the next begin
-        let crashed = store
-            .begin("p", Role::Gate, "command", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        std::mem::forget(crashed);
-        let again = store
-            .begin("p", Role::Gate, "command", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        assert!(
-            fs::read_dir(again.path()).unwrap().next().is_none(),
-            "a fresh part is empty"
-        );
-        // only a committed folder is answered
-        let mut reg = Register::open(t.path()).unwrap();
-        let done = again.commit(&mut reg, 5).unwrap();
-        assert_eq!(store.path("p", Role::Gate, "command", &k), Some(done));
-        // the role and the project partition the store
-        assert_eq!(store.path("p", Role::Author, "command", &k), None);
-        assert_eq!(store.path("q", Role::Gate, "command", &k), None);
-        // the names are checked
-        assert!(store.begin("p", Role::Gate, "fetch", &k).is_err());
-        assert!(
-            store
-                .begin("p", Role::Gate, "image", &ArtifactKey("../x".into()))
-                .is_err()
-        );
+    }
+
+    // [D] tmpfs root: a fetch is a kind of its own; a committed fetch is not found as a command (or an image) of its key
+    #[test]
+    fn a_fetch_is_a_store_kind_a_command_lookup_does_not_find() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let k = key('f');
+            let part = store
+                .begin(b, "p", Variant::Gate, "fetch", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let at = part.commit(b, &mut reg, 5).unwrap();
+            assert_eq!(store.path(b, "p", Variant::Gate, "fetch", &k), Some(at));
+            assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
+            assert_eq!(store.path(b, "p", Variant::Gate, "image", &k), None);
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_released_part_is_resumed_and_committed_by_another_process() {
+        saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let store = Store::at(t.path());
         let k = key('9');
         let at = store
-            .begin("p", Role::Gate, "command", &k)
+            .begin(b, "p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap()
             .release();
-        assert!(at.is_dir(), "a released part stays");
-        eitri::replace_file(std::path::Path::new(&at.join("f")), "x".as_bytes()).unwrap();
+        assert!(eitri::fs::is_dir(b, &at), "a released part stays");
+        eitri::replace_file(b, std::path::Path::new(&at.join("f")), "x".as_bytes()).unwrap();
         // the same store, as another process would open it
         let again = Store::at(t.path());
-        let mut reg = Register::open(t.path()).unwrap();
+        let mut reg = Register::open(b, t.path()).unwrap();
         let done = again
-            .resume("p", Role::Gate, "command", &k)
+            .resume(b, "p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap()
-            .commit(&mut reg, 3)
+            .commit(b, &mut reg, 3)
             .unwrap();
-        assert!(done.join("f").exists());
+        assert!(eitri::fs::present(b, done.join("f")));
         // once committed, its part is gone: resume answers where the artifact is
         assert!(
-            matches!(again.resume("p", Role::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
+            matches!(again.resume(b, "p", Variant::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
         );
-        assert!(again.resume("p", Role::Gate, "command", &key('8')).is_err());
+        assert!(
+            again
+                .resume(b, "p", Variant::Gate, "command", &key('8'))
+                .is_err()
+        );
+    }).unwrap();
+    }
+
+    // [D] tmpfs root (runner disk spec §5.1): the commit records what the build cost, so the artifact's value is
+    // measured, not the kind's prior
+    #[test]
+    fn a_commit_records_its_cost() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('c');
+            let mut part = store
+                .begin(b, "proj", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            part.set_cost(Some(321.5));
+            part.commit(b, &mut reg, 7).unwrap();
+            let id = item_id(Variant::Gate, "proj", &k);
+            let again = Register::open(b, t.path()).unwrap();
+            let e = again
+                .entries()
+                .into_iter()
+                .find(|e| e.item.id == id)
+                .expect("registered");
+            assert_eq!(e.cost_s, Some(321.5));
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_committed_artifact_is_registered_and_read_only() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let mut reg = Register::open(t.path()).unwrap();
-        let k = key('b');
-        let part = store
-            .begin("proj", Role::Author, "command", &k)
-            .unwrap()
-            .part()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = key('b');
+            let part = store
+                .begin(b, "proj", Variant::Author, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::fs::create_dir(b, part.path().join("bin")).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&part.path().join("bin/tool")),
+                "#!/bin/sh\n".as_bytes(),
+            )
             .unwrap();
-        fs::create_dir(part.path().join("bin")).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&part.path().join("bin/tool")),
-            "#!/bin/sh\n".as_bytes(),
-        )
-        .unwrap();
-        fs::set_permissions(
-            part.path().join("bin/tool"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-        let done = part.commit(&mut reg, 42).unwrap();
-        let mode = fs::metadata(done.join("bin/tool"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o222, 0, "no write bit: {mode:o}");
-        assert_eq!(mode & 0o111, 0o111, "its executable bits stay: {mode:o}");
-        // an Artifact item under the id the hub's pins use
-        let id = item_id(Role::Author, "proj", &k);
-        let (item, rel) = reg.get(&id).expect("registered");
-        assert_eq!(
-            (item.kind, item.owner.as_str(), item.last_used),
-            (ItemKind::Artifact, "proj", 42)
-        );
-        assert_eq!(done, t.path().join(&rel));
-        // the register is the one on disk: another process reads it
-        assert!(Register::open(t.path()).unwrap().get(&id).is_some());
-        // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
-        // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
-        let tool = fs::read(done.join("bin/tool")).unwrap();
-        match store.begin("proj", Role::Author, "command", &k) {
-            Ok(Begun::Present(at)) => assert_eq!(at, done),
-            other => panic!("a committed key answers Present: {other:?}"),
-        }
-        assert_eq!(fs::read(done.join("bin/tool")).unwrap(), tool);
-        assert!(
-            !done
-                .with_file_name(format!(
+            eitri::fs::set_permissions(
+                b,
+                part.path().join("bin/tool"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let done = part.commit(b, &mut reg, 42).unwrap();
+            let mode = eitri::fs::metadata(b, done.join("bin/tool"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o222, 0, "no write bit: {mode:o}");
+            assert_eq!(mode & 0o111, 0o111, "its executable bits stay: {mode:o}");
+            // an Artifact item under the id the hub's pins use
+            let id = item_id(Variant::Author, "proj", &k);
+            let (item, rel) = reg.get(&id).expect("registered");
+            assert_eq!(
+                (item.kind, item.owner.as_str(), item.last_used),
+                (ItemKind::Artifact, "proj", 42)
+            );
+            assert_eq!(done, t.path().join(&rel));
+            // the register is the one on disk: another process reads it
+            assert!(Register::open(b, t.path()).unwrap().get(&id).is_some());
+            // a second build of the key is the same artifact: begin answers where it is, and the store is unchanged
+            // (w5f step 9: a refusal here turned a runner's passing rebuild into infra)
+            let tool = eitri::fs::read(b, done.join("bin/tool")).unwrap();
+            match store.begin(b, "proj", Variant::Author, "command", &k) {
+                Ok(Begun::Present(at)) => assert_eq!(at, done),
+                other => panic!("a committed key answers Present: {other:?}"),
+            }
+            assert_eq!(eitri::fs::read(b, done.join("bin/tool")).unwrap(), tool);
+            assert!(!eitri::fs::present(
+                b,
+                done.with_file_name(format!(
                     "{}.part",
                     done.file_name().unwrap().to_string_lossy()
                 ))
-                .exists()
-        );
+            ));
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (artifact placement spec §4): the digest is the manifest's, in path order: the order the files were
+    // written in changes nothing, and a path, a mode or a byte changes it
+    #[test]
+    fn the_manifest_digest_is_stable_and_path_ordered() {
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let write = |dir: &Path, files: &[(&str, &str, u32)]| {
+                for (path, text, mode) in files {
+                    let p = dir.join(path);
+                    eitri::fs::create_dir_all(b2, p.parent().unwrap()).unwrap();
+                    eitri::replace_file(b2, &p, text.as_bytes()).unwrap();
+                    eitri::fs::set_permissions(b2, &p, fs::Permissions::from_mode(*mode)).unwrap();
+                }
+            };
+            let files = [
+                ("bin/tool", "#!/bin/sh\n", 0o755),
+                ("a.txt", "a", 0o644),
+                ("lib/z/y", "y", 0o644),
+            ];
+            let (a, b) = (t.path().join("a"), t.path().join("b"));
+            write(&a, &files);
+            let mut reversed = files;
+            reversed.reverse();
+            write(&b, &reversed);
+            let da = content_digest(b2, &a).unwrap();
+            assert!(
+                da.strip_prefix("sha256:")
+                    .is_some_and(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit())),
+                "{da:?}"
+            );
+            assert_eq!(
+                content_digest(b2, &b).unwrap(),
+                da,
+                "the write order is not in it"
+            );
+            assert_eq!(content_digest(b2, &a).unwrap(), da, "stable");
+            // a mode, a byte or a path changes it
+            eitri::fs::set_permissions(b2, a.join("a.txt"), fs::Permissions::from_mode(0o600))
+                .unwrap();
+            let mode = content_digest(b2, &a).unwrap();
+            assert_ne!(mode, da);
+            eitri::replace_file(b2, &b.join("a.txt"), "b".as_bytes()).unwrap();
+            let byte = content_digest(b2, &b).unwrap();
+            assert_ne!(byte, da);
+            let c = t.path().join("c");
+            write(
+                &c,
+                &[
+                    ("bin/tool2", "#!/bin/sh\n", 0o755),
+                    ("a.txt", "a", 0o644),
+                    ("lib/z/y", "y", 0o644),
+                ],
+            );
+            assert_ne!(content_digest(b2, &c).unwrap(), da);
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_needed_key_is_active_for_the_guard() {
-        use crate::sync::guard::{Df, GB, plan};
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let mut reg = Register::open(t.path()).unwrap();
-        let (needed, idle) = (key('c'), key('d'));
-        for k in [&needed, &idle] {
-            store
-                .begin("p", Role::Gate, "command", k)
-                .unwrap()
-                .part()
-                .unwrap()
-                .commit(&mut reg, 0)
-                .unwrap();
-        }
-        let items = reg.items();
-        let low = Df {
-            total: 500 * GB,
-            avail: 10 * GB,
-        };
-        let week = 7 * 24 * 3600;
-        let r = DiskRules::standard();
-        // idle for a week, below the floor: both go
-        let all = plan(low, 0, &items, &Pins::default(), &r, week);
-        assert_eq!(all.len(), 2, "{all:?}");
-        // the hub names one needed (active): only the other goes
-        let pins = Pins {
-            active: BTreeSet::from([item_id(Role::Gate, "p", &needed)]),
-            ..Pins::default()
-        };
-        let some = plan(low, 0, &items, &pins, &r, week);
-        assert_eq!(
-            some.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
-            [item_id(Role::Gate, "p", &idle)]
-        );
+        saman::entry(|b| {
+            use crate::sync::guard::{Df, GB, plan_pass};
+            use forseti::disk::plan::{Pass, PlanPins};
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let (needed, idle) = (key('c'), key('d'));
+            for k in [&needed, &idle] {
+                store
+                    .begin(b, "p", Variant::Gate, "command", k)
+                    .unwrap()
+                    .part()
+                    .unwrap()
+                    .commit(b, &mut reg, 0)
+                    .unwrap();
+            }
+            let policy = forseti::disk::policy::resolve(
+                500 * GB,
+                forseti::Profile::Dedicated,
+                &Default::default(),
+                Default::default(),
+            )
+            .0;
+            // idle for a week, below the stop floor: both go
+            let pass = Pass {
+                df: Df {
+                    total: 500 * GB,
+                    avail: GB,
+                },
+                trash_pending: 0,
+                idle: false,
+                now: 7 * 24 * 3600,
+            };
+            let all = plan_pass(&reg, &policy, &pass, &PlanPins::default());
+            assert_eq!(all.len(), 2, "{all:?}");
+            // the hub names one needed (active): only the other goes
+            let pins = PlanPins {
+                active: BTreeSet::from([item_id(Variant::Gate, "p", &needed)]),
+                ..PlanPins::default()
+            };
+            let some = plan_pass(&reg, &policy, &pass, &pins);
+            assert_eq!(
+                some.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+                [item_id(Variant::Gate, "p", &idle)]
+            );
+        })
+        .unwrap();
     }
 }

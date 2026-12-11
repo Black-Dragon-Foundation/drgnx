@@ -3,7 +3,7 @@
 //! Git is behind the [`Git`] trait (`GitCli` under the `host` feature), file bytes are read through `eitri` (pinned
 //! fds, bounded, never following a link), and the hub's deny-list check is the `allow` closure.
 
-use crate::rules::{Admit, Decision, Layer, List, RuleSet, Rules, Verdict, builtin_rules};
+use crate::rules::{Admit, Allow, Decision, Layer, List, RuleSet, Rules, Verdict, builtin_rules};
 use std::collections::HashSet;
 use std::io;
 use std::os::fd::AsFd;
@@ -134,27 +134,37 @@ pub struct Listed {
 /// What the file list needs of git. Paths are relative to `root`, with `/` separators.
 pub trait Git {
     /// Tracked files and untracked files that are not ignored; never a nested repository (see `nested`).
-    fn ls_files(&self, root: &Path) -> io::Result<Vec<String>>;
+    fn ls_files(&self, b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>>;
     /// The subset of `paths` that [`ls_files`](Self::ls_files) lists (tracked, or untracked and not ignored): what a save
     /// of a path no row names asks, without listing the tree.
-    fn present(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
-        let all: HashSet<String> = self.ls_files(root)?.into_iter().collect();
+    fn present(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> io::Result<Vec<String>> {
+        let all: HashSet<String> = self.ls_files(b, root)?.into_iter().collect();
         Ok(paths.iter().filter(|p| all.contains(*p)).cloned().collect())
     }
     /// The files git ignores, sorted (what an exact query that includes ignored files reads besides the snapshot).
-    fn ignored(&self, root: &Path) -> io::Result<Vec<String>>;
+    fn ignored(&self, b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>>;
     /// The git blob id of each path's working-tree content (so an uncommitted edit changes it).
-    fn blobs(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>>;
-    fn head(&self, root: &Path) -> io::Result<String>;
+    fn blobs(&self, b: &saman::Blocking, root: &Path, paths: &[String]) -> io::Result<Vec<String>>;
+    fn head(&self, b: &saman::Blocking, root: &Path) -> io::Result<String>;
     /// Directories that are repositories of their own (untracked clones and submodules), without a trailing `/`.
-    fn nested(&self, root: &Path) -> io::Result<Vec<String>>;
+    fn nested(&self, b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>>;
     /// The subset of `paths` marked `linguist-generated` or `linguist-vendored` by `.gitattributes`.
-    fn generated(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>>;
+    fn generated(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> io::Result<Vec<String>>;
     /// The last `limit` commits reachable from HEAD that are not merges, newest first, with the lines each changed
     /// (the eval's source of questions).
-    fn history(&self, root: &Path, limit: usize) -> io::Result<Vec<Commit>>;
+    fn history(&self, b: &saman::Blocking, root: &Path, limit: usize) -> io::Result<Vec<Commit>>;
     /// A file's bytes as of `rev`.
-    fn show(&self, root: &Path, rev: &str, path: &str) -> io::Result<Vec<u8>>;
+    fn show(&self, b: &saman::Blocking, root: &Path, rev: &str, path: &str) -> io::Result<Vec<u8>>;
 }
 
 /// One commit of the history.
@@ -248,8 +258,12 @@ pub(crate) mod cli {
     }
 
     /// `git` with no input whose exit 1 means "no answer" (`symbolic-ref -q`, `rev-parse -q --verify`, `config`).
-    pub(crate) fn try_run(root: &Path, args: &[&str]) -> io::Result<Option<Vec<u8>>> {
-        let out = proc::git(root, args, Vec::new())?;
+    pub(crate) fn try_run(
+        b: &saman::Blocking,
+        root: &Path,
+        args: &[&str],
+    ) -> io::Result<Option<Vec<u8>>> {
+        let out = proc::git(b, root, args, Vec::new())?;
         match out.status.code() {
             Some(0) => Ok(Some(out.stdout)),
             Some(1) => Ok(None),
@@ -257,8 +271,13 @@ pub(crate) mod cli {
         }
     }
 
-    pub(crate) fn run(root: &Path, args: &[&str], input: Vec<u8>) -> io::Result<Vec<u8>> {
-        let out = proc::git(root, args, input)?;
+    pub(crate) fn run(
+        b: &saman::Blocking,
+        root: &Path,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> io::Result<Vec<u8>> {
+        let out = proc::git(b, root, args, input)?;
         if !out.status.success() {
             return Err(failed(args, &out));
         }
@@ -266,8 +285,9 @@ pub(crate) mod cli {
     }
 
     /// The directories of ROOT git ignores as a whole (`dir/`, root-relative): what a watcher leaves unwatched.
-    pub fn ignored_dirs(root: &Path) -> io::Result<Vec<String>> {
+    pub fn ignored_dirs(b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
         let out = run(
+            b,
             root,
             &[
                 "ls-files",
@@ -287,8 +307,9 @@ pub(crate) mod cli {
 
     /// The files of ROOT git ignores (root-relative), sorted; never inside a nested repository. `ls-files` runs no
     /// filter or hook, so both doors ask it.
-    pub(crate) fn ignored_files(root: &Path) -> io::Result<Vec<String>> {
+    pub(crate) fn ignored_files(b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
         let out = run(
+            b,
             root,
             &[
                 "ls-files",
@@ -308,10 +329,10 @@ pub(crate) mod cli {
     }
 
     /// Whether git ignores the directory REL (root-relative) of ROOT.
-    pub fn is_ignored_dir(root: &Path, rel: &Path) -> bool {
+    pub fn is_ignored_dir(b: &saman::Blocking, root: &Path, rel: &Path) -> bool {
         let mut dir = rel.to_string_lossy().into_owned();
         dir.push('/');
-        proc::git(root, &["check-ignore", "-q", "--", &dir], Vec::new())
+        proc::git(b, root, &["check-ignore", "-q", "--", &dir], Vec::new())
             .is_ok_and(|o| o.status.success())
     }
 
@@ -324,9 +345,15 @@ pub(crate) mod cli {
     }
 
     impl Git for GitCli {
-        fn history(&self, root: &Path, limit: usize) -> io::Result<Vec<super::Commit>> {
+        fn history(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            limit: usize,
+        ) -> io::Result<Vec<super::Commit>> {
             let n = format!("-n{limit}");
             let out = run(
+                b,
                 root,
                 &[
                     "log",
@@ -344,13 +371,20 @@ pub(crate) mod cli {
             Ok(super::parse_history(&String::from_utf8_lossy(&out)))
         }
 
-        fn show(&self, root: &Path, rev: &str, path: &str) -> io::Result<Vec<u8>> {
-            run(root, &["show", &format!("{rev}:{path}")], vec![])
+        fn show(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            rev: &str,
+            path: &str,
+        ) -> io::Result<Vec<u8>> {
+            run(b, root, &["show", &format!("{rev}:{path}")], vec![])
         }
 
-        fn ls_files(&self, root: &Path) -> io::Result<Vec<String>> {
-            let tracked = run(root, &["ls-files", "-z"], vec![])?;
+        fn ls_files(&self, b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
+            let tracked = run(b, root, &["ls-files", "-z"], vec![])?;
             let others = run(
+                b,
                 root,
                 &["ls-files", "-z", "--others", "--exclude-standard"],
                 vec![],
@@ -365,7 +399,12 @@ pub(crate) mod cli {
             Ok(all)
         }
 
-        fn present(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+        fn present(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            paths: &[String],
+        ) -> io::Result<Vec<String>> {
             if paths.is_empty() {
                 return Ok(vec![]);
             }
@@ -379,7 +418,7 @@ pub(crate) mod cli {
             ];
             args.extend(["--exclude-standard", "--"]);
             args.extend(paths.iter().map(String::as_str));
-            let out = run(root, &args, vec![])?;
+            let out = run(b, root, &args, vec![])?;
             let mut found: Vec<String> = nul_list(&out)
                 .into_iter()
                 .filter(|p| !p.ends_with('/'))
@@ -389,16 +428,26 @@ pub(crate) mod cli {
             Ok(found)
         }
 
-        fn ignored(&self, root: &Path) -> io::Result<Vec<String>> {
-            ignored_files(root)
+        fn ignored(&self, b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
+            ignored_files(b, root)
         }
 
-        fn blobs(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+        fn blobs(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            paths: &[String],
+        ) -> io::Result<Vec<String>> {
             if paths.is_empty() {
                 return Ok(vec![]);
             }
             let input = paths.join("\n") + "\n";
-            let out = run(root, &["hash-object", "--stdin-paths"], input.into_bytes())?;
+            let out = run(
+                b,
+                root,
+                &["hash-object", "--stdin-paths"],
+                input.into_bytes(),
+            )?;
             let ids: Vec<String> = String::from_utf8_lossy(&out)
                 .lines()
                 .map(str::to_string)
@@ -411,14 +460,15 @@ pub(crate) mod cli {
             Ok(ids)
         }
 
-        fn head(&self, root: &Path) -> io::Result<String> {
-            let out = run(root, &["rev-parse", "HEAD"], vec![])?;
+        fn head(&self, b: &saman::Blocking, root: &Path) -> io::Result<String> {
+            let out = run(b, root, &["rev-parse", "HEAD"], vec![])?;
             Ok(String::from_utf8_lossy(&out).trim().to_string())
         }
 
-        fn nested(&self, root: &Path) -> io::Result<Vec<String>> {
+        fn nested(&self, b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
             // An untracked repository is listed as `dir/`; a submodule is a gitlink (mode 160000) in the index.
             let others = run(
+                b,
                 root,
                 &["ls-files", "-z", "--others", "--exclude-standard"],
                 vec![],
@@ -428,7 +478,7 @@ pub(crate) mod cli {
                 .filter(|p| p.ends_with('/'))
                 .map(|p| p.trim_end_matches('/').to_string())
                 .collect();
-            let staged = run(root, &["ls-files", "-z", "-s"], vec![])?;
+            let staged = run(b, root, &["ls-files", "-z", "-s"], vec![])?;
             for rec in nul_list(&staged) {
                 // "<mode> <blob> <stage>\t<path>"
                 if let Some((meta, path)) = rec.split_once('\t')
@@ -442,7 +492,12 @@ pub(crate) mod cli {
             Ok(out)
         }
 
-        fn generated(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+        fn generated(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            paths: &[String],
+        ) -> io::Result<Vec<String>> {
             if paths.is_empty() {
                 return Ok(vec![]);
             }
@@ -452,6 +507,7 @@ pub(crate) mod cli {
                 input.push(0);
             }
             let out = run(
+                b,
                 root,
                 &[
                     "check-attr",
@@ -481,7 +537,7 @@ pub(crate) mod cli {
 
 /// A `drgnx-search-config` glob as tokens: `*` and `?` stay within one path component, `**/` is any number of
 /// directories, `**` anything; a glob without `/` matches at any depth, a trailing `/` means everything below.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tok {
     Lit(char),
     Star,
@@ -559,6 +615,7 @@ pub(crate) fn tok_match(toks: &[Tok], text: &[char]) -> bool {
 
 /// A compiled glob: a configuration glob (the depth rules above) or one taken as written (a `.gitignore` pattern,
 /// placed by its reader).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Glob(Vec<Tok>);
 
 impl Glob {
@@ -573,6 +630,53 @@ impl Glob {
     pub(crate) fn matches(&self, path: &str) -> bool {
         let text: Vec<char> = path.chars().collect();
         tok_match(&self.0, &text)
+    }
+}
+
+/// The globs a query narrows its files with: a path stays when it matches one of INCLUDE (any path when there is none)
+/// and none of EXCLUDE. Each string may hold several globs, comma-separated; a glob has the configuration's depth
+/// rules (no `/`: any depth; a trailing `/`: everything below). With [`PathGlobs::only`] a path must also be one of a
+/// fixed set of files (a git scope's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathGlobs {
+    include: Vec<Glob>,
+    exclude: Vec<Glob>,
+    files: Option<std::collections::HashSet<String>>,
+}
+
+impl PathGlobs {
+    pub fn new(include: &[String], exclude: &[String]) -> PathGlobs {
+        let globs = |list: &[String]| -> Vec<Glob> {
+            list.iter()
+                .flat_map(|s| s.split(','))
+                .map(str::trim)
+                .filter(|g| !g.is_empty())
+                .map(Glob::config)
+                .collect()
+        };
+        PathGlobs {
+            include: globs(include),
+            exclude: globs(exclude),
+            files: None,
+        }
+    }
+
+    /// These globs, and only the paths in FILES.
+    pub fn only(mut self, files: std::collections::HashSet<String>) -> PathGlobs {
+        self.files = Some(files);
+        self
+    }
+
+    /// Whether nothing narrows the paths (every path stays).
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty() && self.files.is_none()
+    }
+
+    /// Whether PATH (relative to the root, `/`-separated) stays.
+    pub fn allows(&self, path: &str) -> bool {
+        (self.include.is_empty() || self.include.iter().any(|g| g.matches(path)))
+            && !self.exclude.iter().any(|g| g.matches(path))
+            && self.files.as_ref().is_none_or(|f| f.contains(path))
     }
 }
 
@@ -829,17 +933,26 @@ fn generated_by_marker(bytes: &[u8]) -> bool {
 
 /// The repo's layer: `.drgnx/search.toml` of the checkout ROOT_FD pins. No file is an empty layer; one that is there but
 /// cannot be read (not a regular file, empty, over 64 KiB, not TOML of the three lists) is an error, never the defaults.
-pub(crate) fn read_repo_fd(root_fd: &eitri::Pinned) -> io::Result<RuleSet> {
+pub(crate) fn read_repo_fd(b2: &saman::Blocking, root_fd: &eitri::Pinned) -> io::Result<RuleSet> {
     let bad = |why: String| io::Error::other(format!(".drgnx/search.toml cannot be read: {why}"));
-    let dir = match eitri::open_beneath(root_fd.fd.as_fd(), Path::new(".drgnx"), eitri::Kind::Dir) {
+    let dir = match eitri::open_beneath(
+        b2,
+        root_fd.fd.as_fd(),
+        Path::new(".drgnx"),
+        eitri::Kind::Dir,
+    ) {
         Ok(d) => d,
         Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(RuleSet::default());
         }
         Err(e) => return Err(bad(e.to_string())),
     };
-    let bytes = match eitri::read_regular(dir.fd.as_fd(), Path::new("search.toml"), SEARCH_TOML_MAX)
-    {
+    let bytes = match eitri::read_regular(
+        b2,
+        dir.fd.as_fd(),
+        Path::new("search.toml"),
+        SEARCH_TOML_MAX,
+    ) {
         Ok(b) => b,
         Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(RuleSet::default());
@@ -854,35 +967,36 @@ pub(crate) fn read_repo_fd(root_fd: &eitri::Pinned) -> io::Result<RuleSet> {
 }
 
 /// [`read_repo_fd`] for the checkout at ROOT.
-pub fn read_repo(root: &Path) -> io::Result<RuleSet> {
-    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+pub fn read_repo(b: &saman::Blocking, root: &Path) -> io::Result<RuleSet> {
+    let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
         .map_err(|e| io::Error::other(format!("project root: {e}")))?;
-    read_repo_fd(&root_fd)
+    read_repo_fd(b, &root_fd)
 }
 
 /// What the rules say of PATH of the checkout ROOT, and why: the three layers, then `.gitattributes` (a file it marks
 /// `linguist-generated` or `linguist-vendored` is ignored by default), then what a read refuses (not a regular file,
 /// over 1 MiB, binary).
 pub fn why(
+    b: &saman::Blocking,
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
     path: &str,
 ) -> io::Result<Decision> {
-    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
         .map_err(|e| io::Error::other(format!("project root: {e}")))?;
-    let repo = read_repo_fd(&root_fd)?;
-    let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(root)?);
+    let repo = read_repo_fd(b, &root_fd)?;
+    let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(b, root)?);
     let d = if config.off {
         refusal("search is off for this project")
     } else {
-        rules.decide(path, allow)
+        rules.decide(b, path, allow)
     };
     if d.verdict == Verdict::Ignored {
         return Ok(d);
     }
-    if !git.generated(root, &[path.to_string()])?.is_empty() {
+    if !git.generated(b, root, &[path.to_string()])?.is_empty() {
         return Ok(Decision {
             verdict: Verdict::Ignored,
             layer: Layer::Builtin,
@@ -890,7 +1004,7 @@ pub fn why(
             list: List::Ignore,
         });
     }
-    if read_admitted(&root_fd, path).is_none() {
+    if read_admitted(b, &root_fd, path).is_none() {
         return Ok(refusal(
             "not a regular file of at most 1 MiB without NUL bytes",
         ));
@@ -909,8 +1023,12 @@ fn refusal(why: &str) -> Decision {
 
 /// PATH's bytes when its content can be indexed: a regular file (a link, a FIFO or a missing file is refused by the
 /// read, which never follows a link), at most [`MAX_FILE_BYTES`], with no NUL among its first bytes.
-pub(crate) fn read_admitted(root_fd: &eitri::Pinned, path: &str) -> Option<Vec<u8>> {
-    match probe(root_fd, path) {
+pub(crate) fn read_admitted(
+    b: &saman::Blocking,
+    root_fd: &eitri::Pinned,
+    path: &str,
+) -> Option<Vec<u8>> {
+    match probe(b, root_fd, path) {
         Probe::Text(bytes) => Some(bytes),
         Probe::Unparsed | Probe::Unreadable => None,
     }
@@ -927,8 +1045,8 @@ pub(crate) enum Probe {
 }
 
 /// PATH read as [`read_admitted`] reads it, saying why when it gives no bytes.
-pub(crate) fn probe(root_fd: &eitri::Pinned, path: &str) -> Probe {
-    match eitri::read_regular(root_fd.fd.as_fd(), Path::new(path), MAX_FILE_BYTES) {
+pub(crate) fn probe(b: &saman::Blocking, root_fd: &eitri::Pinned, path: &str) -> Probe {
+    match eitri::read_regular(b, root_fd.fd.as_fd(), Path::new(path), MAX_FILE_BYTES) {
         Ok(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => Probe::Unparsed,
         Ok(bytes) => Probe::Text(bytes),
         Err(eitri::FsError::TooLarge { .. }) => Probe::Unparsed,
@@ -951,31 +1069,32 @@ pub(crate) fn listed_unparsed(path: String, blob: String, size: u64) -> Listed {
 /// file the listing would leave out or list unparsed (and so a save leaves to the pass). The rules' inputs are read once
 /// for the whole slice.
 pub(crate) fn judge(
+    b: &saman::Blocking,
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
     files: &[(&str, &[u8])],
 ) -> io::Result<Vec<Option<Listed>>> {
     let mut out: Vec<Option<Listed>> = files.iter().map(|_| None).collect();
     if config.off || files.is_empty() {
         return Ok(out);
     }
-    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
         .map_err(|e| io::Error::other(format!("project root: {e}")))?;
-    let repo = read_repo_fd(&root_fd)?;
-    let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(root)?);
+    let repo = read_repo_fd(b, &root_fd)?;
+    let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(b, root)?);
     let mut parse: Vec<(usize, bool)> = Vec::new();
     for (i, (path, bytes)) in files.iter().enumerate() {
         if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
             continue;
         }
-        if let Admit::Parse { embed } = rules.admit(path, allow) {
+        if let Admit::Parse { embed } = rules.admit(b, path, allow) {
             parse.push((i, embed));
         }
     }
     let names: Vec<String> = parse.iter().map(|(i, _)| files[*i].0.to_string()).collect();
-    let attr: HashSet<String> = git.generated(root, &names)?.into_iter().collect();
+    let attr: HashSet<String> = git.generated(b, root, &names)?.into_iter().collect();
     for (i, embed) in parse {
         let (path, bytes) = files[i];
         if !attr.contains(path) {
@@ -1073,14 +1192,15 @@ enum Fresh {
 /// hub's deny-list ALLOW). The rules' layers do not apply (the file is ignored already); names are still shown per
 /// caller ([`visible_name`]).
 pub fn ignored_admitted(
+    b: &saman::Blocking,
     root: &Path,
     git: &dyn Git,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
 ) -> io::Result<Vec<String>> {
     let none = RuleSet::default();
-    let rules = Rules::new(&none, &none, &none, &git.nested(root)?);
-    let mut paths = git.ignored(root)?;
-    paths.retain(|p| !rules.out_whatever(p, allow));
+    let rules = Rules::new(&none, &none, &none, &git.nested(b, root)?);
+    let mut paths = git.ignored(b, root)?;
+    paths.retain(|p| !rules.out_whatever(b, p, allow));
     Ok(paths)
 }
 
@@ -1090,12 +1210,13 @@ pub fn ignored_admitted(
 /// relative to `root`; the rules (`crate::rules`: the built-in defaults, the checkout's `.drgnx/search.toml` and
 /// `config`'s user layer) decide the rest ([`Rules::admit`]).
 pub fn list(
+    b: &saman::Blocking,
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
 ) -> io::Result<Vec<Listed>> {
-    list_with(root, git, config, allow, &mut Snapshot::default())
+    list_with(b, root, git, config, allow, &mut Snapshot::default())
 }
 
 /// [`list`], reusing what SNAP holds of an earlier listing of the same `root` and leaving this one's there: a file
@@ -1103,10 +1224,11 @@ pub fn list(
 /// listing began, is neither read nor hashed again. The paths, the rules, `.gitattributes`' marks and the nested
 /// repositories are asked anew every time.
 pub fn list_with(
+    b2: &saman::Blocking,
     root: &Path,
     git: &dyn Git,
     config: &Config,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &Allow<'_>,
     snap: &mut Snapshot,
 ) -> io::Result<Vec<Listed>> {
     let began = stund::wall()
@@ -1114,29 +1236,35 @@ pub fn list_with(
         .unwrap_or_default()
         .saturating_sub(RACY)
         .as_nanos() as i128;
-    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path(b2, root, eitri::Kind::Dir)
         .map_err(|e| io::Error::other(format!("project root: {e}")))?;
-    let repo = read_repo_fd(&root_fd)?;
+    let repo = read_repo_fd(b2, &root_fd)?;
     if config.off {
         return Ok(vec![]);
     }
-    let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(root)?);
-    let paths = git.ls_files(root)?;
+    let rules = Rules::new(
+        &builtin_rules(),
+        &repo,
+        &config.user,
+        &git.nested(b2, root)?,
+    );
+    let paths = git.ls_files(b2, root)?;
     // a file's status: its directory pinned once for the files in it (ls-files lists them together), then one
     // `fstatat` each
     let mut dir: Option<(String, Option<eitri::Pinned>)> = None;
     let mut stat = |p: &str| -> Option<eitri::Meta> {
         let (parent, name) = p.rsplit_once('/').unwrap_or(("", p));
         if parent.is_empty() {
-            return eitri::stat_in(root_fd.fd.as_fd(), Path::new(name)).ok();
+            return eitri::stat_in(b2, root_fd.fd.as_fd(), Path::new(name)).ok();
         }
         if dir.as_ref().is_none_or(|d| d.0 != parent) {
             let pinned =
-                eitri::open_beneath(root_fd.fd.as_fd(), Path::new(parent), eitri::Kind::Dir).ok();
+                eitri::open_beneath(b2, root_fd.fd.as_fd(), Path::new(parent), eitri::Kind::Dir)
+                    .ok();
             dir = Some((parent.to_string(), pinned));
         }
         let fd = dir.as_ref()?.1.as_ref()?.fd.as_fd();
-        eitri::stat_in(fd, Path::new(name)).ok()
+        eitri::stat_in(b2, fd, Path::new(name)).ok()
     };
     let attributes: Vec<(String, Option<eitri::Meta>)> = paths
         .iter()
@@ -1159,7 +1287,7 @@ pub fn list_with(
         if !seen.insert(path.clone()) {
             continue;
         }
-        match rules.admit(&path, allow) {
+        match rules.admit(b2, &path, allow) {
             Admit::Out => {}
             a => admitted.push((path, a)),
         }
@@ -1169,7 +1297,7 @@ pub fn list_with(
         .filter(|a| a.1 != Admit::Unparsed)
         .map(|a| a.0.clone())
         .collect();
-    let attr: HashSet<String> = git.generated(root, &names)?.into_iter().collect();
+    let attr: HashSet<String> = git.generated(b2, root, &names)?.into_iter().collect();
     let mut embedded: HashSet<String> = HashSet::new();
     for (path, admit) in admitted {
         let parse = match admit {
@@ -1190,7 +1318,7 @@ pub fn list_with(
         let read = match kept {
             Some(read) => Ok(read),
             // a text file of at most the parse cap is parsed; any other readable one is listed by its blob alone
-            None => Err(match (parse, probe(&root_fd, &path)) {
+            None => Err(match (parse, probe(b2, &root_fd, &path)) {
                 (_, Probe::Unreadable) => continue,
                 (Some(_), Probe::Text(bytes)) => Fresh::Bytes(bytes),
                 _ => Fresh::Unparsed(m.size),
@@ -1203,7 +1331,7 @@ pub fn list_with(
         .filter(|c| c.2.is_err())
         .map(|c| c.0.clone())
         .collect();
-    let mut blobs = git.blobs(root, &fresh)?.into_iter();
+    let mut blobs = git.blobs(b2, root, &fresh)?.into_iter();
     let mut out = Vec::with_capacity(cands.len());
     for (path, meta, read) in cands {
         let read = match read {
@@ -1226,4 +1354,32 @@ pub fn list_with(
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
+}
+
+/// The listings of one project: the one [`Snapshot`] they reuse and leave, and one listing at a time on it. The snapshot
+/// is locked to take it out and to put it back, never across the listing (git and a read of every changed file), so
+/// nothing that asks for the snapshot's state waits for a listing; a listing that begins while another runs waits for it
+/// and reuses what it read.
+#[derive(Default)]
+pub struct Listing {
+    snap: std::sync::Mutex<Snapshot>,
+    step: saman::Serial,
+}
+
+impl Listing {
+    /// [`list_with`] on the project's snapshot.
+    pub fn list(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        git: &dyn Git,
+        config: &Config,
+        allow: &Allow<'_>,
+    ) -> io::Result<Vec<Listed>> {
+        let _turn = self.step.enter(b);
+        let mut snap = std::mem::take(&mut *saman::lock(&self.snap));
+        let listed = list_with(b, root, git, config, allow, &mut snap);
+        *saman::lock(&self.snap) = snap;
+        listed
+    }
 }

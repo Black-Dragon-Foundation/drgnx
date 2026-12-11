@@ -1,0 +1,323 @@
+//! Opening a project or a file, and the list of recent projects (docs/guide/projects.md).
+//!
+//! Opening is local and never waits for the hub: the root is found in the file system (a file opens its project, the
+//! nearest folder with a `.git` upwards, else its own folder), made canonical through links, and the window shows it
+//! at once. The project's id is the hub's (it mints it when it first sees the root), so the editor keeps none.
+//!
+//! [`Recent`] is the one writer of `recent.toml` (`schema = 1`, one `[[project]]` row with a `path` per root, the newest
+//! first). The file is read again at every call, so it never has a second copy in memory. A write keeps a last-good copy
+//! beside it (`recent.toml.good`): a file that is not TOML reads from that copy, and a file of another schema is refused
+//! with its line, never replaced.
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+/// The schema of the list's file.
+const SCHEMA: i64 = 1;
+
+/// The most roots the list keeps.
+pub const MAX_RECENT: usize = 50;
+
+/// A project: a folder, and the file the user asked for, when it was a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Project {
+    root: PathBuf,
+    file: Option<PathBuf>,
+}
+
+impl Project {
+    /// The project of PATH: a folder is its own root; a file's root is the nearest folder above it with a `.git`, else the
+    /// file's folder. Both are canonical (no link in them).
+    pub fn open(b: &saman::Blocking, path: &Path) -> villa::Result<Project> {
+        let canon = eitri::fs::canonicalize(b, path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                villa::Error::not_found(format!("There is no file or folder {}.", path.display()))
+            } else {
+                villa::Error::from(e)
+            }
+        })?;
+        if eitri::fs::is_dir(b, &canon) {
+            return Ok(Project {
+                root: canon,
+                file: None,
+            });
+        }
+        let dir = canon
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| villa::Error::invalid(format!("{} has no folder.", canon.display())))?;
+        let root = dir
+            .ancestors()
+            .find(|a| eitri::fs::present(b, a.join(".git")))
+            .map_or(dir.clone(), Path::to_path_buf);
+        Ok(Project {
+            root,
+            file: Some(canon),
+        })
+    }
+
+    /// The project's folder.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The file that was asked for, when a file was.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// The project's name: its folder's name, the window's title.
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map_or_else(|| "drgnx".into(), |n| n.to_string_lossy().into_owned())
+    }
+}
+
+/// The recent projects: the one writer of the list's file.
+pub struct Recent {
+    file: Option<PathBuf>,
+    /// One write at a time: a write reads the file fresh under it, so two opens at once both land.
+    write: saman::Serial,
+}
+
+impl Recent {
+    /// No list: nothing is kept (a test, or a run with no state folder).
+    pub fn none() -> Recent {
+        Recent {
+            file: None,
+            write: saman::Serial::new(),
+        }
+    }
+
+    /// The list kept in FILE.
+    pub fn at(file: PathBuf) -> Recent {
+        Recent {
+            file: Some(file),
+            write: saman::Serial::new(),
+        }
+    }
+
+    /// The roots, the newest first.
+    pub fn list(&self, b: &saman::Blocking) -> villa::Result<Vec<PathBuf>> {
+        match &self.file {
+            Some(file) => read(b, file),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// ROOT is now the newest root. A link to a root is the root; a root already in the list moves to the front.
+    pub fn remember(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
+        let _turn = self.write.enter(b);
+        let mut rows = read(b, file)?;
+        rows.retain(|r| *r != root);
+        rows.insert(0, root);
+        rows.truncate(MAX_RECENT);
+        write(b, file, &rows)
+    }
+}
+
+/// The command's action: the app opens the project or the file after it.
+fn action(kind: &str, key: &str, value: Value) -> villa::Result<Value> {
+    Ok(json!({ "open": kind, key: value }))
+}
+
+fn path_arg(args: &Value, what: &str) -> villa::Result<String> {
+    args["path"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| villa::Error::invalid(format!("{what} needs a `path`.")))
+}
+
+bod::command! {
+    id: "project.open",
+    title: "Open a project",
+    doc: "Open the folder PATH as the project: its name is the window's title, and it is the newest recent project.",
+    args: bod::ArgSpec::of(&[("path", "The project's folder.")]),
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, args| action("project", "path", Value::String(path_arg(&args, "project.open")?)),
+}
+
+bod::command! {
+    id: "project.open-recent",
+    title: "Open a recent project",
+    doc: "Open the recent project at INDEX in the list (0 is the newest).",
+    args: bod::ArgSpec {
+        args: vec![bod::Arg {
+            name: "index".into(),
+            kind: bod::ArgKind::Number,
+            required: true,
+            doc: "The place in the list of recent projects, 0 first.".into(),
+        }],
+    },
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, args| {
+        let index = args["index"].as_u64().ok_or_else(|| {
+            villa::Error::invalid("project.open-recent needs an `index`, a whole number.")
+        })?;
+        action("recent", "index", json!(index))
+    },
+}
+
+bod::command! {
+    id: "file.open",
+    title: "Open a file",
+    doc: "Open the file PATH, read only. Its project is the nearest folder above it with a `.git`, else its folder.",
+    args: bod::ArgSpec::of(&[("path", "The file.")]),
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, args| action("file", "path", Value::String(path_arg(&args, "file.open")?)),
+}
+
+/// What an opening command asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// A folder, or a file: the project of a path.
+    Path(PathBuf),
+    /// The recent project at an index.
+    Recent(usize),
+}
+
+impl Open {
+    /// The action an opening command's handler returned.
+    pub fn parse(v: &Value) -> villa::Result<Open> {
+        match v["open"].as_str() {
+            Some("project" | "file") => v["path"]
+                .as_str()
+                .map(|p| Open::Path(PathBuf::from(p)))
+                .ok_or_else(|| villa::Error::invalid("An open action names no path.")),
+            Some("recent") => v["index"]
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .map(Open::Recent)
+                .ok_or_else(|| villa::Error::invalid("An open action names no index.")),
+            _ => Err(villa::Error::invalid("An open action names no kind.")),
+        }
+    }
+}
+
+/// The last-good copy of FILE.
+fn good(file: &Path) -> PathBuf {
+    let mut name = file
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    name.push(".good");
+    file.with_file_name(name)
+}
+
+/// The roots in FILE: none when there is no file; a file that is not TOML reads from the last-good copy.
+fn read(b: &saman::Blocking, file: &Path) -> villa::Result<Vec<PathBuf>> {
+    let text = match eitri::fs::read_to_string(b, file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(villa::Error::io(format!(
+                "The recent projects {} could not be read.",
+                file.display()
+            ))
+            .with_detail(e.to_string()));
+        }
+    };
+    match parse(&text, file) {
+        Err(e) if e.kind() == villa::Kind::Invalid && !is_schema(&text) => {
+            // the file is damaged: the last-good copy is the list, and the next write replaces the damage
+            match eitri::fs::read_to_string(b, good(file)) {
+                Ok(t) => parse(&t, &good(file)).or(Err(e)),
+                Err(_) => Err(e),
+            }
+        }
+        other => other,
+    }
+}
+
+/// Whether TEXT parses as TOML and says another schema than ours (that is a refusal, not damage).
+fn is_schema(text: &str) -> bool {
+    toml_edit::Document::parse(text.to_string()).is_ok_and(|d| {
+        d.get("schema")
+            .is_some_and(|i| i.as_integer() != Some(SCHEMA))
+    })
+}
+
+/// The line (1 based) of byte offset AT in TEXT.
+fn line_of(text: &str, at: usize) -> u32 {
+    let lines = text.as_bytes()[..at.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count();
+    u32::try_from(lines).map_or(u32::MAX, |n| n.saturating_add(1))
+}
+
+/// The roots of TEXT, the content of FILE.
+fn parse(text: &str, file: &Path) -> villa::Result<Vec<PathBuf>> {
+    let what = "The recent projects could not be read.";
+    let doc = toml_edit::Document::parse(text.to_string()).map_err(|e| {
+        let line = e.span().map_or(1, |s| line_of(text, s.start));
+        villa::Error::invalid(what).with_detail(format!(
+            "{}:{line}: {}",
+            file.display(),
+            e.message()
+        ))
+    })?;
+    match doc.get("schema") {
+        Some(item) if item.as_integer() == Some(SCHEMA) => {}
+        other => {
+            let line = other
+                .and_then(|i| i.span())
+                .map_or(1, |s| line_of(text, s.start));
+            return Err(villa::Error::invalid(what).with_detail(format!(
+                "{}:{line}: `schema` must be {SCHEMA}",
+                file.display()
+            )));
+        }
+    }
+    let mut out = Vec::new();
+    let rows = doc
+        .get("project")
+        .and_then(toml_edit::Item::as_array_of_tables);
+    for row in rows.into_iter().flat_map(|r| r.iter()) {
+        let line = row.span().map_or(1, |s| line_of(text, s.start));
+        let Some(path) = row.get("path").and_then(toml_edit::Item::as_str) else {
+            return Err(villa::Error::invalid(what).with_detail(format!(
+                "{}:{line}: a project needs a `path`, text",
+                file.display()
+            )));
+        };
+        out.push(PathBuf::from(path));
+    }
+    Ok(out)
+}
+
+/// ROWS as the file at FILE, and as its last-good copy.
+fn write(b: &saman::Blocking, file: &Path, rows: &[PathBuf]) -> villa::Result<()> {
+    let mut doc = toml_edit::DocumentMut::new();
+    doc["schema"] = toml_edit::value(SCHEMA);
+    let mut tables = toml_edit::ArrayOfTables::new();
+    for r in rows {
+        let mut t = toml_edit::Table::new();
+        t["path"] = toml_edit::value(r.to_string_lossy().as_ref());
+        tables.push(t);
+    }
+    if !tables.is_empty() {
+        doc["project"] = toml_edit::Item::ArrayOfTables(tables);
+    }
+    let text = doc.to_string();
+    if let Some(dir) = file.parent() {
+        eitri::fs::create_dir_all(b, dir).map_err(villa::Error::from)?;
+    }
+    // the copy first: if the list's own write is cut short, the copy is whole
+    for to in [good(file), file.to_path_buf()] {
+        eitri::replace_file(b, &to, text.as_bytes()).map_err(|e| {
+            villa::Error::io(format!(
+                "The recent projects {} could not be written.",
+                to.display()
+            ))
+            .with_detail(e.to_string())
+        })?;
+    }
+    Ok(())
+}

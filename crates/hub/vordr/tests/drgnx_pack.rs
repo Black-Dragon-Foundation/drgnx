@@ -34,8 +34,9 @@ fn drgnx_project_file_lints_clean() {
 }
 
 /// [D] pure (Task 31): the `build` stage compiles in two steps, so the largest crate's library and its library test
-/// never compile together under the memory cap: the libraries and binaries first at `-j 12`, then every target at `-j 8`
-/// (the desktop's 24 cores; the manager, 2026-11-28).
+/// never compile together under the memory cap: the libraries and binaries first, then every target, both at the `{jobs}`
+/// the runner sizes from the stage's runs (a fixed `-j 12` let the last large crates pass the 22 GiB cap; the switch's
+/// proof run, 2026-12-06).
 #[test]
 fn drgnx_build_runs_in_two_steps() {
     let p = pack();
@@ -44,7 +45,7 @@ fn drgnx_build_runs_in_two_steps() {
         run.find(needle)
             .unwrap_or_else(|| panic!("no {needle:?} in {run}"))
     };
-    let (first, second) = (at("--lib --bins -j 12"), at("--all-targets -j 8"));
+    let (first, second) = (at("--lib --bins -j {jobs}"), at("--all-targets -j {jobs}"));
     assert!(
         first < second,
         "the libraries and binaries come first: {run}"
@@ -122,13 +123,290 @@ fn every_drgnx_check_stage_has_a_stage() {
         t.image,
         vordr::jobs::ImageSrc::Artifact("ci-rust-image".into())
     );
+    // the image's inputs: the system packages, mise and its tools file and lock (the one place that names each version),
+    // and no `rust-version` file or Fedora Rust any more
+    let inputs = &p.entry("ci-rust-image").unwrap().inputs;
+    for want in [
+        "rust-packages.sh",
+        "mise.sh",
+        "mise-tools.sh",
+        "mise.toml",
+        "mise.lock",
+    ] {
+        assert!(
+            inputs.iter().any(|i| i.ends_with(want)),
+            "ci-rust-image does not name {want}"
+        );
+    }
+    // nidhogg is retired: the image neither copies nor downloads it (its download stalled the switch proof of 2026-12-07)
+    for gone in ["rust-version", "zig.sh", "nidhogg.sh"] {
+        assert!(
+            !inputs.iter().any(|i| i.ends_with(gone)),
+            "ci-rust-image still names {gone}"
+        );
+    }
+}
+
+/// [D] pure (pack fetch Task 11): the stages that build read their crates from one `deps-cargo` fetch (made by `deps = true`,
+/// one for all of them), the advisory data and the models are fetches too, and no stage but `fmt` keeps cargo's registry
+/// cache.
+#[test]
+fn drgnx_fetches_its_crates_advisory_data_models_and_grammar_sources() {
+    let p = pack();
+    let fetch = p.entry("deps-cargo").expect("deps = true makes deps-cargo");
+    assert_eq!(fetch.kind.as_deref(), Some("fetch"));
+    assert_eq!(fetch.toolchain.as_deref(), Some("ci-rust"));
+    assert!(fetch.hosts.iter().any(|h| h == "index.crates.io:443"));
+    for name in [
+        "clippy",
+        "build",
+        "nextest",
+        "doctest",
+        "deny",
+        "xtask",
+        "measure",
+        "conformance",
+    ] {
+        let s = p.entry(name).unwrap();
+        assert!(
+            s.uses.iter().any(|u| u.artifact == "deps-cargo"),
+            "{name} does not use deps-cargo"
+        );
+        assert!(
+            !s.caches.iter().any(|c| c == "cargo-home"),
+            "{name} keeps the registry cache"
+        );
+        assert!(s.hosts.is_empty(), "{name} has a network");
+    }
     assert!(
-        p.entry("ci-rust-image")
+        p.entry("fmt")
             .unwrap()
-            .inputs
+            .caches
             .iter()
-            .any(|i| i.ends_with("rust-packages.sh"))
+            .any(|c| c == "cargo-home")
     );
+    // the models are a `files` fetch of the list the hrafn-embed test keeps equal to its table
+    let models = p.entry("test-models").unwrap();
+    assert_eq!(models.kind.as_deref(), Some("fetch"));
+    assert_eq!(models.preset.as_deref(), Some("files"));
+    assert_eq!(models.pins, [".github/ci/models.files"]);
+    // the advisory data is fresh for the day the gate counts a `deny` record
+    let deny = p.entry("deny-data").unwrap();
+    assert_eq!(deny.pinned.as_deref(), Some("none"));
+    assert_eq!(deny.refresh.as_deref(), Some("24h"));
+    // no entry that reaches a network is a stage
+    for s in &p.stages {
+        assert!(s.hosts.is_empty(), "stage {} has a network", s.name);
+    }
+    // the grammars are built from the fetched sources
+    let g = p.entry("hub-grammars").unwrap();
+    for a in ["grammar-sources", "deps-cargo"] {
+        assert!(g.uses.iter().any(|u| u.artifact == a), "hub-grammars: {a}");
+    }
+}
+
+/// The script of an entry's one `sh -c` step (the words after `-c`).
+fn step_script(p: &JobPack, entry: &str) -> String {
+    let steps = p.resolve(entry).unwrap().get("steps").cloned();
+    let Some(forseti::Canon::List(all)) = steps else {
+        panic!("{entry}: no steps");
+    };
+    let Some(forseti::Canon::List(words)) = all.first() else {
+        panic!("{entry}: a step is a list of words");
+    };
+    match words.get(2) {
+        Some(forseti::Canon::Str(s)) => s.clone(),
+        other => panic!("{entry}: no script in {other:?}"),
+    }
+}
+
+/// [D] pure: the `deny-data` step runs in a fetch job's tree, which holds only `deny.toml`, so `cargo deny` finds no
+/// `Cargo.toml` there ("the directory /work doesn't contain a Cargo.toml file": the switch proof of 2026-12-07, where the
+/// `deny` stage ended "infra: needed job failed"). The step must write a manifest of its own, name it with `--manifest-path`,
+/// and take it away again, so `advisory-dbs` is all that `{out}` keeps.
+#[test]
+fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
+    let script = step_script(&pack(), "deny-data");
+    let at = |needle: &str| {
+        script
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {script}"))
+    };
+    let (made, used, gone) = (
+        at("/Cargo.toml"),
+        at("cargo deny --manifest-path"),
+        script.rfind("rm -r").expect("the stub is removed"),
+    );
+    assert!(
+        made < used,
+        "the manifest is written before cargo deny reads it: {script}"
+    );
+    assert!(used < gone, "and removed after: {script}");
+    assert!(
+        script.contains("--manifest-path \"$0/stub/Cargo.toml\""),
+        "{script}"
+    );
+}
+
+const RUST_IMAGE: &str = include_str!("../../../../test/container/Containerfile.rust");
+
+/// [D] pure: the Rust image recipe names no Nidhogg (retired): no `nidhogg.sh` COPY or RUN, no `DRGNX_EMACS`.
+#[test]
+fn the_rust_image_recipe_downloads_no_nidhogg() {
+    assert!(
+        !RUST_IMAGE
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .any(|l| l.to_lowercase().contains("nidhogg") || l.contains("DRGNX_EMACS")),
+        "{RUST_IMAGE}"
+    );
+}
+
+const RUST_PACKAGES: &str = include_str!("../../../../test/container/rust-packages.sh");
+const MISE_TOOLS: &str = include_str!("../../../../test/container/mise-tools.sh");
+
+/// [D] pure: the image's package step uses the runner's package cache (the folder the build mounts at
+/// `/var/cache/drgnx-build`, kept between builds) for dnf, keeps the downloaded packages there, downloads many at once (each
+/// request waits 1 to 2 s for the first byte on the desktop's link), and does not clean the cache out.
+#[test]
+fn the_rust_image_packages_use_the_runners_cache_and_download_in_parallel() {
+    let code: Vec<&str> = RUST_PACKAGES
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let text = code.join("\n");
+    for want in [
+        "cachedir=/var/cache/drgnx-build/dnf",
+        "keepcache=1",
+        "max_parallel_downloads=20",
+        "fastestmirror=1",
+    ] {
+        assert!(
+            text.contains(want),
+            "rust-packages.sh lacks {want}:\n{text}"
+        );
+    }
+    // `dnf clean all` would empty the cache: it runs only where there is none
+    let guard = text.find("[ ! -d /var/cache/drgnx-build ]");
+    let clean = text.find("dnf clean all");
+    assert!(
+        guard.is_some() && clean.is_some() && guard < clean,
+        "`dnf clean all` is not guarded:\n{text}"
+    );
+}
+
+/// [D] pure: mise's downloads (Zig, the tools) go to the runner's package cache too (a link at its `downloads` folder),
+/// and the image's build step holds the cache's lock while it uses it, so two builds on one cache wait for each other
+/// (one lock of ours, whatever locks dnf and mise take inside their own containers).
+#[test]
+fn the_rust_image_keeps_mise_downloads_in_the_cache_and_locks_it() {
+    let tools: String = MISE_TOOLS
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        tools.contains("/var/cache/drgnx-build/mise") && tools.contains("ln -s"),
+        "{tools}"
+    );
+    let recipe: String = RUST_IMAGE
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        recipe.contains("flock /var/cache/drgnx-build/lock"),
+        "the recipe takes no lock:\n{recipe}"
+    );
+    // a build with no cache folder (CI's own image build) runs the same steps unlocked
+    assert!(recipe.contains("[ -d /var/cache/drgnx-build ]"), "{recipe}");
+}
+
+/// [D] pure: every `curl` of the scripts the pack runs (the image's `mise.sh`, the `ghostty-vt-tarballs` fetch) has a connect
+/// timeout and a total time limit, so a stalled link fails with a reason instead of hanging a job (the image build of the
+/// switch proof of 2026-12-07 sat 14 minutes in one download).
+#[test]
+fn every_curl_of_the_packs_scripts_has_time_limits() {
+    let scripts = [
+        (
+            "mise.sh",
+            include_str!("../../../../test/container/mise.sh"),
+        ),
+        (
+            "fetch.sh",
+            include_str!("../../../../crates/hub/ghostty-vt-sys/fetch.sh"),
+        ),
+    ];
+    for (name, text) in scripts {
+        let curls: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#') && l.contains("curl -"))
+            .collect();
+        assert!(!curls.is_empty(), "{name} has no curl: the test is stale");
+        for l in curls {
+            assert!(
+                l.contains("--max-time") && l.contains("--connect-timeout"),
+                "{name}: no time limits in `{l}`"
+            );
+        }
+    }
+}
+
+/// [D] pure: `domr` writes no JUnit report: the `conformance` stage takes the `cargo` preset for its build, whose report is
+/// nextest's file, so it names the `exit` parser as `deny` does (the switch proof of 2026-12-07 ended with the missing
+/// `target/nextest/ci/junit.xml` as the only line the stage said).
+#[test]
+fn the_conformance_stage_reads_the_exit_code_not_a_nextest_report() {
+    let p = pack();
+    assert_eq!(
+        p.entry("conformance").unwrap().parser.as_deref(),
+        Some("exit")
+    );
+}
+
+/// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
+/// line for line (PATH is `NAME/COMMIT`, as `packs sync --sources` reads it), so a pin change that skips it fails here.
+#[test]
+fn gitlinks_equal_the_packs_grammar_pins() {
+    let packs = [
+        include_str!("../../../../packs/c/pack.eld"),
+        include_str!("../../../../packs/cpp/pack.eld"),
+        include_str!("../../../../packs/csharp/pack.eld"),
+        include_str!("../../../../packs/go/pack.eld"),
+        include_str!("../../../../packs/java/pack.eld"),
+        include_str!("../../../../packs/javascript/pack.eld"),
+        include_str!("../../../../packs/json/pack.eld"),
+        include_str!("../../../../packs/python/pack.eld"),
+        include_str!("../../../../packs/rust/pack.eld"),
+        include_str!("../../../../packs/shell/pack.eld"),
+        include_str!("../../../../packs/tsx/pack.eld"),
+        include_str!("../../../../packs/typescript/pack.eld"),
+    ];
+    let quoted = |s: &str, key: &str| -> String {
+        let at = s.find(key).unwrap_or_else(|| panic!("no {key} in {s}")) + key.len();
+        s[at..].split('"').next().unwrap().to_string()
+    };
+    let mut want: Vec<String> = vec![];
+    for text in packs {
+        for part in text.split("(:name ").skip(1) {
+            let name = part.split_whitespace().next().unwrap();
+            // a grammar's name is a symbol; a debug configuration's is a string
+            if name.starts_with('"') {
+                continue;
+            }
+            let repo = quoted(part, ":repo \"");
+            let commit = quoted(part, ":commit \"");
+            want.push(format!("{name}/{commit} {repo} {commit}"));
+        }
+    }
+    want.sort();
+    let mut have: Vec<String> = include_str!("../../../../.gitlinks")
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    have.sort();
+    assert_eq!(have, want);
 }
 
 /// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest conformance

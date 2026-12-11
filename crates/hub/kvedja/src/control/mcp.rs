@@ -1,0 +1,115 @@
+//! The two MCP tools the outside bridge answers itself, from the control socket: `hub_status` and `hub_stacks`. They are
+//! in every tool tier (`norn::tools::BRIDGE_TOOLS`) and the hub never serves them: a hub whose runtime is blocked cannot
+//! answer a tool call, and these are what an agent asks when the hub does not answer.
+//!
+//! - `hub_status`: the control socket's `status`, as the tool's text (JSON).
+//! - `hub_stacks`: the control socket's `stacks` (one dump a call), then the bridge waits at most [`DUMP_WITHIN`] for the
+//!   file: the answer is the path and, when the file is there, its text. The dump is written whole (renamed into place),
+//!   so a file that exists is complete.
+
+use mimir::bridge::Local;
+use mimir::tool::BoxFuture;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long a call waits for the control socket to answer.
+const ASK_WITHIN: Duration = Duration::from_secs(2);
+
+/// How long `hub_stacks` waits for the dump's file.
+pub const DUMP_WITHIN: Duration = Duration::from_secs(5);
+
+/// How often the dump's file is looked for.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// The most of a dump the answer carries.
+const DUMP_CAP: u64 = 4 << 20;
+
+/// The tools, asking the control socket CTL.
+pub struct HubTools {
+    ctl: PathBuf,
+}
+
+impl HubTools {
+    pub fn new(ctl: PathBuf) -> HubTools {
+        HubTools { ctl }
+    }
+}
+
+fn text(t: String, error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": t}], "isError": error})
+}
+
+fn tool(name: &str, doc: &str) -> Value {
+    json!({
+        "name": name,
+        "description": doc,
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        "annotations": {"readOnlyHint": true},
+    })
+}
+
+impl Local for HubTools {
+    fn tools(&self) -> Vec<Value> {
+        runstav::control::ROWS
+            .iter()
+            .filter(|r| r.kind == runstav::control::Kind::Tool)
+            .map(|r| tool(r.name, r.doc))
+            .collect()
+    }
+
+    fn call(&self, name: &str, _args: &Value) -> Option<BoxFuture<'static, Value>> {
+        let ctl = self.ctl.clone();
+        match name {
+            "hub_status" => Some(Box::pin(async move { status(&ctl).await })),
+            "hub_stacks" => Some(Box::pin(async move { stacks(&ctl).await })),
+            _ => None,
+        }
+    }
+}
+
+async fn status(ctl: &Path) -> Value {
+    match super::client::ask_async(ctl, "status", ASK_WITHIN).await {
+        Ok(v) => text(
+            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+            false,
+        ),
+        Err(e) => text(
+            format!("the hub's control socket does not answer: {}", e.message()),
+            true,
+        ),
+    }
+}
+
+async fn stacks(ctl: &Path) -> Value {
+    let asked = super::client::ask_async(ctl, "stacks", ASK_WITHIN).await;
+    let path = match asked {
+        Ok(v) => match v["path"].as_str() {
+            Some(p) => PathBuf::from(p),
+            None => return text("the hub's answer names no dump file".into(), true),
+        },
+        Err(e) => {
+            return text(
+                format!("the hub's control socket does not answer: {}", e.message()),
+                true,
+            );
+        }
+    };
+    let looks = DUMP_WITHIN.as_millis() / LOOK_EVERY.as_millis();
+    for _ in 0..looks {
+        let p = path.clone();
+        if let Ok(Ok(dump)) =
+            eykt::clock::blocking(move |b| eitri::read_string(b, &p, DUMP_CAP)).await
+        {
+            return text(format!("{}\n\n{dump}", path.display()), false);
+        }
+        stund::sleep(LOOK_EVERY).await;
+    }
+    text(
+        format!(
+            "{}\n\nthe dump is not written yet (the hub's dump thread is slow); read the file in a moment",
+            path.display()
+        ),
+        false,
+    )
+}

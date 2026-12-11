@@ -93,7 +93,7 @@ fn resolved(p: &JobPack) -> Resolved {
 #[test]
 fn every_builtin_preset_lints_clean() {
     let names: Vec<_> = builtin_names().collect();
-    assert_eq!(names.len(), 11, "{names:?}");
+    assert_eq!(names.len(), 14, "{names:?}");
     for n in names {
         let text = builtin_text(n).unwrap();
         let p = parse(text, &format!("presets/{n}.toml"), n).unwrap_or_else(|e| {
@@ -108,6 +108,45 @@ fn every_builtin_preset_lints_clean() {
         assert_eq!(p.name, n);
         assert!(builtin(n).is_some());
     }
+}
+
+// [D] pure (runner disk spec §5.3): a cache names its tool's size variable; the compiler caches of the built-in presets
+// name theirs, it reaches the key's canon, and a size-env that is no string is refused with its line
+#[test]
+fn a_preset_size_env_parses() {
+    let p = parse(
+        "[caches.objects]\nkind = \"compiler\"\nsize-env = \"SCCACHE_CACHE_SIZE\"\n",
+        "p.toml",
+        "p",
+    )
+    .unwrap();
+    assert_eq!(p.caches[0].size_env.as_deref(), Some("SCCACHE_CACHE_SIZE"));
+    let size_env = |preset: &str, cache: &str| {
+        builtin(preset)
+            .unwrap()
+            .caches
+            .iter()
+            .find(|c| c.name == cache)
+            .and_then(|c| c.size_env.clone())
+    };
+    assert_eq!(
+        size_env("cargo", "sccache").as_deref(),
+        Some("SCCACHE_CACHE_SIZE")
+    );
+    assert_eq!(
+        size_env("cmake", "ccache").as_deref(),
+        Some("CCACHE_MAXSIZE")
+    );
+    assert_eq!(size_env("cargo", "cargo-home"), None);
+    let Some(Canon::List(caches)) = canon(&p).get("caches").cloned() else {
+        panic!("no caches in the canon");
+    };
+    assert_eq!(
+        caches[0].get("size-env"),
+        Some(&Canon::Str("SCCACHE_CACHE_SIZE".into()))
+    );
+    let e = parse("[caches.o]\nsize-env = 3\n", "p.toml", "p").unwrap_err();
+    assert_eq!(e[0].line, 2, "{e:?}");
 }
 
 #[test]
@@ -332,4 +371,115 @@ fn the_rust_and_node_presets_print_lines() {
             u.command
         );
     }
+}
+
+/// [D] pure: the `[fetch]` table reads every key, and refuses an unknown one, a shape that is neither word and a
+/// `use.mode` that is neither `ro` nor `cow`
+#[test]
+fn a_fetch_table_parses_and_refuses_what_it_does_not_know() {
+    let text = r#"
+[fetch]
+shape = "cache"
+pins = ["**/package.json"]
+tree = ["src/x.js"]
+config = [".npmrc"]
+hosts = ["registry.npmjs.org:443"]
+steps = [["npm", "ci"], ["true"]]
+fetch-env = { npm_config_cache = "{out}" }
+use = { mode = "cow", at = "vendor" }
+use-env = { npm_config_cache = "{art}" }
+prepare = [["npm", "ci", "--offline"]]
+pinned = "integrity"
+"#;
+    let f = parse(text, "p.toml", "p")
+        .unwrap()
+        .fetch
+        .expect("a fetch table");
+    assert_eq!(f.shape, "cache");
+    assert_eq!(f.pins, ["**/package.json"]);
+    assert_eq!(f.tree, ["src/x.js"]);
+    assert_eq!(f.config, [".npmrc"]);
+    assert_eq!(f.hosts, ["registry.npmjs.org:443"]);
+    assert_eq!(f.steps, [vec!["npm", "ci"], vec!["true"]]);
+    assert_eq!(f.fetch_env, [("npm_config_cache".into(), "{out}".into())]);
+    assert_eq!(f.use_mode, "cow");
+    assert_eq!(f.use_at.as_deref(), Some("vendor"));
+    assert_eq!(f.use_env, [("npm_config_cache".into(), "{art}".into())]);
+    assert_eq!(f.prepare, [vec!["npm", "ci", "--offline"]]);
+    assert_eq!(f.pinned.as_deref(), Some("integrity"));
+    for (bad, word) in [
+        ("shape = \"cache\"\nbogus = 1", "bogus"),
+        ("shape = \"tarball\"", "shape"),
+        ("shape = \"cache\"\nuse = { mode = \"rw\" }", "mode"),
+        ("shape = \"cache\"\nsteps = [\"npm\"]", "steps"),
+    ] {
+        let e = parse(&format!("[fetch]\n{bad}\n"), "p.toml", "p").unwrap_err();
+        assert!(e.iter().any(|e| e.msg.contains(word)), "{bad}: {e:?}");
+    }
+}
+
+/// [D] pure: every built-in preset that fetches has its `[fetch]` table, with a shape, hosts (but `files`, whose list
+/// names them) and steps (but `files`), and no preset without one is among them
+#[test]
+fn the_builtin_presets_that_fetch_say_how() {
+    let fetching = [
+        "cargo", "go", "python", "git", "files", "npm", "pnpm", "yarn", "dotnet", "maven",
+        "gradle", "zig",
+    ];
+    for n in fetching {
+        let f = builtin(n)
+            .unwrap_or_else(|| panic!("the preset {n} does not read"))
+            .fetch
+            .unwrap_or_else(|| panic!("{n} has no [fetch]"));
+        assert!(
+            matches!(f.shape.as_str(), "vendor" | "cache"),
+            "{n}: {}",
+            f.shape
+        );
+        assert!(matches!(f.use_mode.as_str(), "ro" | "cow"), "{n}");
+        if n != "files" {
+            assert!(!f.hosts.is_empty(), "{n}: no hosts");
+            assert!(!f.steps.is_empty(), "{n}: no steps");
+        }
+        // a cache shape installs offline before the stage; a vendor shape is read in place
+        if f.shape == "cache" && n != "zig" && n != "maven" && n != "gradle" {
+            assert!(!f.prepare.is_empty(), "{n}: a cache shape needs a prepare");
+        }
+    }
+    for n in ["plain", "cmake"] {
+        assert!(builtin(n).unwrap().fetch.is_none(), "{n}");
+    }
+}
+
+/// [D] pure: the cargo preset's fetch is the vendor shape, `cargo vendor --locked --versioned-dirs`, with the two crates.io
+/// hosts, and its stages set `CARGO_NET_OFFLINE`; go's vendors with `GOFLAGS=-mod=vendor` and no proxy
+#[test]
+fn cargo_and_go_fetch_as_the_spec_says() {
+    let c = builtin("cargo").unwrap().fetch.unwrap();
+    assert_eq!(c.shape, "vendor");
+    assert_eq!(c.hosts, ["index.crates.io:443", "static.crates.io:443"]);
+    let line = c
+        .steps
+        .iter()
+        .map(|s| s.join(" "))
+        .collect::<Vec<_>>()
+        .join(" ; ");
+    assert!(
+        line.contains("cargo vendor --locked --versioned-dirs"),
+        "{line}"
+    );
+    assert!(
+        c.use_env
+            .iter()
+            .any(|(k, v)| k == "CARGO_NET_OFFLINE" && v == "true")
+    );
+    let g = builtin("go").unwrap().fetch.unwrap();
+    assert_eq!(g.shape, "vendor");
+    assert_eq!(g.use_at.as_deref(), Some("vendor"));
+    assert!(
+        g.use_env
+            .iter()
+            .any(|(k, v)| k == "GOFLAGS" && v == "-mod=vendor")
+    );
+    assert!(g.use_env.iter().any(|(k, v)| k == "GOPROXY" && v == "off"));
 }

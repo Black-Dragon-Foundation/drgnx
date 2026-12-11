@@ -39,13 +39,13 @@ sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, 
 vordr = { path = "../vordr", version = "0.1.0" }  # the orchestration gates' pure core: job rows and failure classes
 forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: a forecast's placement
 hrafn = { path = "../hrafn", version = "0.1.0" }  # the graph's code stores (graph)
-verdandi = { path = "../verdandi", version = "0.1.0" }  # the edit history's store (records' backups)
+spor = { path = "../spor", version = "0.1.0" }  # the line merge's conflict count (runner::predict)
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
-gix-ignore = "0.24"
-toml_edit = "0.25"
+gix-ignore = { workspace = true }
+toml_edit = { workspace = true }
 regex.workspace = true
 tokio.workspace = true
-bytes = "1"
+bytes = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
@@ -58,11 +58,11 @@ tracing.workspace = true
 sha2.workspace = true  # the merge gate's diff hashes, a checkout's project id
 hyper.workspace = true
 hyper-util.workspace = true
-http = "1"  # a plugin's requests
+http = { workspace = true }  # a plugin's requests
 http-body-util.workspace = true  # a plugin's download body (plugins::hub_io)
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { workspace = true }
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
 tempfile = { workspace = true, optional = true }  # test-support: the records' fixture folder
 
@@ -75,8 +75,9 @@ brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }
+raun.workspace = true  # a full blocking class (`raun::hold`): the forecast's simulation waits for the CPU class
 tempfile.workspace = true
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { workspace = true }
 
 [lints]
 workspace = true

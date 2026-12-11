@@ -1,0 +1,172 @@
+//! `<state>/hub/jobs.db`: the runners' own store (the queue's, apart from the hub's recovery state in `runtime.db`), through
+//! urdr (0600, WAL, `synchronous=NORMAL`: the one commit an outward effect follows is made durable by the job store before
+//! the effect, `leidangr::runners::job::store`). It has its own file so the commits of a busy queue never wait for the
+//! sessions' and the gateway's, and the other way round (docs/develop/store-map.md).
+//!
+//! Its tables came from `runtime.db` at its step 12 ([`crate::runtime_db`]); a new hub makes it at its own base:
+//!
+//! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job
+//!   as JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass` and
+//!   `job_listing` (views written in the transaction that ends a job), `job_tests`, `job_check`, `runner_health`,
+//!   `runner_allow`, `local_feature`; `graph_event` (the resource graph's edges, pruned at 14 days);
+//! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
+//!   `artifact_copy` (one row per copy on a machine, its state as one body);
+//! - the queue's history: `rq_history` and `rq_rows` (`leidangr::runners::queue`);
+//! - the disk register: `disk_items`, `disk_evictions`, `disk_fs` (`leidangr::runners::disk`);
+//! - the general outbox (data-flow design §8.1), the `version` counters (one row per store of the file, §8.5) and `req`,
+//!   the kept outcomes of `(actor, req)` commands (§8.2).
+
+use std::path::Path;
+
+/// The number jobs.db's chain starts at: it was made whole at once, from the tables `runtime.db` held at its step 11.
+pub const BASE: u32 = 1;
+
+/// The tables jobs.db holds that came from `runtime.db`, in the order they are made; [`MOVED`] names them.
+pub(crate) const TABLES: &str = "\
+create table rq_history(key text not null, machine text not null, warm integer not null, \
+ wall real not null, cpu real not null, peak_mib integer, verdict text not null, at real not null, \
+ io_mib integer not null default 0, censored_mem integer not null default 0, cap_mib integer, \
+ reserve_mib integer, cores integer, jobs integer not null default 0, reuse text not null default 'same-epoch', \
+ predicted text, warm_figure_mib integer not null default 0, censored_cpu integer not null default 0, \
+ units text not null default '[]'); \
+create index rq_history_key on rq_history(key, machine, at); \
+create table rq_rows(job text not null, attempt integer not null, row text not null, \
+ verdict text not null, machine text not null, primary key(job, attempt, row)); \
+create table disk_items(machine text not null, id text not null, kind text not null, owner text not null, \
+ bytes integer not null, last_used integer not null, state text not null, pinned_by text, \
+ primary key(machine, id)); \
+create table disk_evictions(machine text not null, id text not null, kind text not null, \
+ owner text not null, bytes integer not null, why text not null, at integer not null, refused text, \
+ freed integer); \
+create table disk_fs(machine text not null, at integer not null, unallocated integer not null, \
+ data_used integer not null, data_total integer not null, meta_used integer not null, \
+ meta_total integer not null, reclaim_count integer, reclaim_bytes integer, dynamic_reclaim integer, \
+ primary key (machine, at)); \
+create table job_unit_pass(stage text not null, unit text not null, key text not null, \
+ job text not null, at integer not null, tests integer not null, primary key (stage, unit, key)); \
+create index job_unit_pass_job on job_unit_pass(job); \
+create table job_listing(job text primary key, stage text not null, tree text not null, \
+ body text not null); \
+create index job_listing_at on job_listing(stage, tree); \
+create table graph_event(id integer primary key, at integer not null, kind text not null, \
+ src text not null, dst text not null, edge text not null, note text not null default ''); \
+create index graph_event_at on graph_event(at); \
+create index graph_event_src on graph_event(src, at); \
+create table job(id text primary key, phase text not null, ended_at integer, due_at integer, \
+ rev integer not null default 0, body text not null); \
+create index job_phase on job(phase, ended_at); \
+create index job_due on job(due_at); \
+create table artifact(project text not null, key text not null, variant text not null, kind text not null, \
+ use text not null, digest text, bytes integer not null default 0, cost_s real not null default 0, \
+ trust text not null, pins text not null default '[]', last_used integer not null default 0, \
+ primary key(project, key, variant)); \
+create table artifact_copy(project text not null, key text not null, variant text not null, \
+ machine text not null, body text not null, primary key(project, key, variant, machine)); \
+create table job_event(id integer primary key, job text not null, at integer not null, \
+ phase text not null); \
+create index job_event_job on job_event(job, id); \
+create table job_input(job text primary key, body text not null); \
+create table attempt(job text not null, n integer not null, body text not null, primary key(job, n)); \
+create table job_units(job text primary key, body text not null); \
+create table job_tests(job text primary key, ran integer not null, failed integer not null, \
+ rows text not null default '[]'); \
+create table job_check(id text primary key, seq integer not null, rec text not null, \
+ ended text); \
+create table runner_health(name text primary key, body text not null); \
+create table runner_allow(project text not null, class text not null, body text not null, \
+ primary key (project, class)); \
+create table local_feature(project text primary key, body text not null);";
+
+/// The tables `runtime.db` held at its step 11 that jobs.db holds now: its step 12 copies each, then drops it.
+pub(crate) const MOVED: [&str; 20] = [
+    "rq_history",
+    "rq_rows",
+    "disk_items",
+    "disk_evictions",
+    "disk_fs",
+    "job_unit_pass",
+    "job_listing",
+    "graph_event",
+    "job",
+    "artifact",
+    "artifact_copy",
+    "job_event",
+    "job_input",
+    "attempt",
+    "job_units",
+    "job_tests",
+    "job_check",
+    "runner_health",
+    "runner_allow",
+    "local_feature",
+];
+
+/// The store name of the job store in the general outbox, version and request tables: those rows move with it.
+pub(crate) const STORE: &str = "jobs";
+
+/// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
+fn create() -> String {
+    format!(
+        "{TABLES}\n{}\n{}\n{}",
+        urdr::outbox::SCHEMA,
+        urdr::version::SCHEMA,
+        urdr::req::SCHEMA
+    )
+}
+
+/// jobs.db's schema chain: live (backed up, then rebuilt), the number in `meta.schema`.
+pub static SCHEMA: urdr::Schema = urdr::Schema {
+    file: "jobs.db",
+    place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/jobs.db"),
+    class: urdr::schema::Class::Live,
+    number: urdr::schema::NumberIn::Meta,
+    base: BASE,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::None,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA));
+
+/// The spec of the file in HUB_DIR: 0600, WAL, `synchronous=NORMAL` (the job store raises it for the commit an outward
+/// effect follows).
+pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
+    urdr::StoreSpec {
+        path: hub_dir.join("jobs.db"),
+        mode: urdr::Mode::ReadWrite {
+            file_mode: 0o600,
+            synchronous_full: false,
+        },
+        schema: Some(&SCHEMA),
+    }
+}
+
+/// Make (or migrate) `jobs.db` in HUB_DIR and close it again, with no thread: the runners' job store
+/// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards.
+pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<()> {
+    let spec = spec(hub_dir);
+    let path = spec.path.clone();
+    urdr::open_store(b, &spec).map(drop).map_err(|e| match e {
+        urdr::Error::Busy { .. } => {
+            villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
+        }
+        e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
+    })
+}
+
+/// Open (or make) `jobs.db` in HUB_DIR on its own store thread: for a test that reads or writes the file beside the
+/// queue's store, and the one that stands in for it.
+pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+    let spec = spec(hub_dir);
+    let path = spec.path.clone();
+    let fail = |e: urdr::Error| match e {
+        urdr::Error::Busy { .. } => {
+            villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
+        }
+        e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
+    };
+    let (store, handle) = urdr::Store::spawn(b, spec).map_err(fail)?;
+    // a request of jobs.db that stands still stops the queue: the watchdog counts its stall
+    store.beat().set_critical(true);
+    Ok((store, handle))
+}

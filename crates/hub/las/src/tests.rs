@@ -18,6 +18,7 @@ fn profile(
         provider,
         job_safe: false,
         acp_v2: None,
+        login: None,
     }
 }
 
@@ -51,26 +52,31 @@ fn claude_options_equal_the_lisp_oracle() {
 
 #[test]
 fn claude_rules_are_read_like_the_lisp_does() {
-    let d = tempfile::tempdir().unwrap();
-    let (home, cwd) = (d.path().join("home"), d.path().join("wt"));
-    std::fs::create_dir_all(cwd.join(".claude")).unwrap();
-    std::fs::create_dir_all(&home).unwrap();
-    eitri::fs::write(
-        home.join("settings.json"),
-        r#"{"permissions":{"deny":["A","B"],"ask":["X"],"allow":["Z"]}}"#,
-    )
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (home, cwd) = (d.path().join("home"), d.path().join("wt"));
+        eitri::fs::create_dir_all(b, cwd.join(".claude")).unwrap();
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        eitri::fs::write(
+            b,
+            home.join("settings.json"),
+            r#"{"permissions":{"deny":["A","B"],"ask":["X"],"allow":["Z"]}}"#,
+        )
+        .unwrap();
+        eitri::fs::write(
+            b,
+            cwd.join(".claude/settings.json"),
+            r#"{"permissions":{"deny":["B","C"]}}"#,
+        )
+        .unwrap();
+        eitri::fs::write(b, cwd.join(".claude/settings.local.json"), "not json").unwrap();
+        let (deny, ask) = claude_deny_ask(b, &home, &cwd);
+        assert_eq!(
+            (deny, ask),
+            (vec!["A".into(), "B".into(), "C".into()], vec!["X".into()])
+        );
+    })
     .unwrap();
-    eitri::fs::write(
-        cwd.join(".claude/settings.json"),
-        r#"{"permissions":{"deny":["B","C"]}}"#,
-    )
-    .unwrap();
-    eitri::fs::write(cwd.join(".claude/settings.local.json"), "not json").unwrap();
-    let (deny, ask) = claude_deny_ask(&home, &cwd);
-    assert_eq!(
-        (deny, ask),
-        (vec!["A".into(), "B".into(), "C".into()], vec!["X".into()])
-    );
 }
 
 fn kinds(k: &[&str]) -> Vec<String> {
@@ -83,14 +89,82 @@ fn at(d: &Path) -> LockAt {
         cwd: d.join("wt"),
         dir: d.join("run/lock"),
         gemini_policies: d.join("etc/gemini-cli/policies"),
+        record: None,
+        mcp: Vec::new(),
     }
 }
 
-/// PROFILE's whole lock for KINDS: the plan, then its files (`agents::session::prepare`'s order).
-fn locked(p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
+/// The hub's MCP servers of a session as `bridge` gives them: `drgnx`, and `drgnx-search` when asked.
+fn mcp_entries(names: &[&str]) -> Vec<McpEntry> {
+    names
+        .iter()
+        .map(|n| McpEntry {
+            name: n.to_string(),
+            command: "/opt/tools/ratatoskr".into(),
+            args: ["mcp-bridge", "--socket", &format!("/run/s/{n}.sock")]
+                .map(String::from)
+                .to_vec(),
+        })
+        .collect()
+}
+
+/// What Codex checks of a config layer on its own (`McpServerConfig`): every `mcp_servers` table has a transport, a
+/// `command` (stdio) or a `url`.  The tables of TEXT: (name, its lines).
+fn mcp_tables(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut in_table = false;
+    for l in text.lines() {
+        if let Some(name) = l
+            .strip_prefix("[mcp_servers.")
+            .and_then(|r| r.strip_suffix(']'))
+        {
+            out.push((name.to_string(), Vec::new()));
+            in_table = true;
+        } else if l.starts_with('[') {
+            in_table = false;
+        } else if in_table && let Some(t) = out.last_mut() {
+            t.1.push(l.to_string());
+        }
+    }
+    out
+}
+
+/// PROFILE's lock as [`locked`], in a recording hub whose hook payloads go to `run/hooks`.
+fn locked_recording(b: &saman::Blocking, p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
     plan(p, Role::Worker, &Effective::default())
         .with_hook_asks(&kinds(k))
-        .with_locks(p, &kinds(k), &at(d))
+        .with_locks(b, p, &kinds(k), &at(d).recording(d.join("run/hooks")))
+}
+
+const KIMI_EVENTS: [&str; 12] = [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+    "PreCompact",
+    "PostCompact",
+    "Interrupt",
+];
+
+const CODEX_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "Stop",
+];
+
+/// PROFILE's whole lock for KINDS: the plan, then its files (`agents::session::prepare`'s order).
+fn locked(b: &saman::Blocking, p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
+    plan(p, Role::Worker, &Effective::default())
+        .with_hook_asks(&kinds(k))
+        .with_locks(b, p, &kinds(k), &at(d))
 }
 
 fn env_of<'a>(plan: &'a LaunchPlan, name: &str) -> Option<&'a str> {
@@ -124,69 +198,143 @@ fn file_of(plan: &LaunchPlan, path: &Path) -> Option<String> {
 // hub's `before_tool`.
 #[test]
 fn codex_config_is_in_the_environment_not_argv() {
-    let d = tempfile::tempdir().unwrap();
-    let p = profile(
-        &["codex-acp", "-c", "approval_policy=never"],
-        None,
-        &[],
-        None,
-    );
-    let plan = locked(&p, &["execute"], d.path());
-    assert_eq!(args(&plan), ["codex-acp"], "argv overrides are dropped");
-    assert_eq!(env_of(&plan, "INITIAL_AGENT_MODE"), Some("read-only"));
-    let c: Value = serde_json::from_str(env_of(&plan, "CODEX_CONFIG").unwrap()).unwrap();
-    assert_eq!(c["approval_policy"], "on-request");
-    assert_eq!(c["approvals_reviewer"], "user");
-    assert_eq!(c["sandbox_mode"], "read-only");
-    assert_eq!(c["web_search"], "disabled");
-    assert!(c.get("profiles").is_none(), "{c}");
-    for server in ["drgnx", "drgnx-search", "drgnx-plugins"] {
-        assert_eq!(
-            c["mcp_servers"][server]["default_tools_approval_mode"], "prompt",
-            "{server}"
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(
+            &["codex-acp", "-c", "approval_policy=never"],
+            None,
+            &[],
+            None,
         );
-    }
-    let cwd = d.path().join("wt");
-    assert_eq!(
-        c["projects"][cwd.to_str().unwrap()]["trust_level"],
-        "untrusted"
-    );
-    let hook = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
-    for line in [
-        "[[hooks.PreToolUse]]",
-        "type = \"mcp_tool\"",
-        "server = \"drgnx\"",
-        "tool = \"before_tool\"",
-    ] {
-        assert!(hook.contains(line), "{line} in {hook}");
-    }
-    assert!(plan.session_meta.is_none());
-    // nothing subscribed: no managed hook, the policy stays
-    let none = locked(&p, &[], d.path());
-    let hook = file_of(&none, Path::new("/etc/codex/config.toml")).unwrap();
-    assert!(!hook.contains("mcp_tool"), "{hook}");
-    assert!(env_of(&none, "CODEX_CONFIG").is_some());
+        let plan = locked(b, &p, &["execute"], d.path());
+        assert_eq!(args(&plan), ["codex-acp"], "argv overrides are dropped");
+        assert_eq!(env_of(&plan, "INITIAL_AGENT_MODE"), Some("read-only"));
+        let c: Value = serde_json::from_str(env_of(&plan, "CODEX_CONFIG").unwrap()).unwrap();
+        assert_eq!(c["approval_policy"], "on-request");
+        assert_eq!(c["approvals_reviewer"], "user");
+        assert_eq!(c["sandbox_mode"], "read-only");
+        assert_eq!(c["web_search"], "disabled");
+        assert!(c.get("profiles").is_none(), "{c}");
+        // the hub's MCP servers are complete tables of the managed file, one definition in one place: CODEX_CONFIG names
+        // none, and the filtering of codex-acp stays on (it skips a requested server the config defines)
+        assert!(c.get("mcp_servers").is_none(), "{c}");
+        assert_eq!(env_of(&plan, "DISABLE_MCP_CONFIG_FILTERING"), None);
+        let cwd = d.path().join("wt");
+        assert_eq!(
+            c["projects"][cwd.to_str().unwrap()]["trust_level"],
+            "untrusted"
+        );
+        let hook = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+        for line in [
+            "[[hooks.PreToolUse]]",
+            "type = \"mcp_tool\"",
+            "server = \"drgnx\"",
+            "tool = \"before_tool\"",
+        ] {
+            assert!(hook.contains(line), "{line} in {hook}");
+        }
+        assert!(plan.session_meta.is_none());
+        // nothing subscribed: no managed hook, the policy stays
+        let none = locked(b, &p, &[], d.path());
+        let hook = file_of(&none, Path::new("/etc/codex/config.toml")).unwrap();
+        assert!(!hook.contains("mcp_tool"), "{hook}");
+        assert!(env_of(&none, "CODEX_CONFIG").is_some());
+    })
+    .unwrap();
+}
+
+// [D] pure: each of the session's hub MCP servers is one complete table of the managed (system) layer, whatever is
+// subscribed: its stdio transport (`command`, `args`) and the prompt mode of its tools.  Codex checks every layer on its
+// own (a table with no transport is "invalid transport" in any layer), and codex-acp 2.13 skips a requested server
+// whose name the config defines, so this is the one definition; a server the session has not (`drgnx-plugins`) and one
+// of another name have no table, and a session with none has no `mcp_servers` at all.
+#[test]
+fn codex_mcp_servers_are_complete_tables_of_the_managed_file() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["codex-acp"], None, &[], Some(Provider::Codex));
+        let mut servers = mcp_entries(&["drgnx", "drgnx-search", "other"]);
+        servers[0].args[2] = "/run/s/\"q\".sock".into();
+        for kinds in [&["execute"][..], &[][..]] {
+            let plan = plan(&p, Role::Worker, &Effective::default())
+                .with_hook_asks(&kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>())
+                .with_locks(
+                    b,
+                    &p,
+                    &kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
+                    &at(d.path()).mcp(servers.clone()),
+                );
+            let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+            let tables = mcp_tables(&managed);
+            let names: Vec<&str> = tables.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["drgnx", "drgnx-search"], "{kinds:?} in {managed}");
+            for (name, lines) in &tables {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.starts_with("command = \"/opt/tools/ratatoskr\"")),
+                    "{name} has a transport: {lines:?}"
+                );
+                assert!(
+                    lines.contains(&"default_tools_approval_mode = \"prompt\"".to_string()),
+                    "{name}: {lines:?}"
+                );
+            }
+            // the arguments are the session's own socket, JSON-escaped (TOML's basic string)
+            assert!(
+                tables[0].1.contains(
+                    &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/\\\"q\\\".sock\"]".to_string()
+                ),
+                "{:?}",
+                tables[0].1
+            );
+            assert!(
+                tables[1].1.contains(
+                    &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/drgnx-search.sock\"]"
+                        .to_string()
+                ),
+                "{:?}",
+                tables[1].1
+            );
+        }
+        // a session whose hub has no MCP server: no table, and so no table without a transport in any layer
+        let plan = locked(b, &p, &["execute"], d.path());
+        let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+        assert!(mcp_tables(&managed).is_empty(), "{managed}");
+        assert!(!plan.ro_files.iter().any(|(_, b)| {
+            mcp_tables(&String::from_utf8_lossy(b))
+                .iter()
+                .any(|(_, l)| {
+                    !l.iter()
+                        .any(|x| x.starts_with("command = ") || x.starts_with("url = "))
+                })
+        }));
+    })
+    .unwrap();
 }
 
 // [D] pure: the requirements layer the agent cannot edit pins the policy of the lock's mode (a turn in any other
 // codex-acp mode breaks one of them, and Codex refuses it), and its lock is enforced (proven on the sandboxed rows).
 #[test]
 fn codex_requirements_pin_the_policy() {
-    let d = tempfile::tempdir().unwrap();
-    let p = profile(&["codex-acp"], None, &[], Some(Provider::Codex));
-    let plan = locked(&p, &["read"], d.path());
-    let req = file_of(&plan, Path::new("/etc/codex/requirements.toml")).unwrap();
-    for line in [
-        "allowed_approval_policies = [\"on-request\"]",
-        "allowed_approvals_reviewers = [\"user\"]",
-        "allowed_sandbox_modes = [\"read-only\"]",
-        "allowed_web_search_modes = [\"disabled\"]",
-        "allow_managed_hooks_only = true",
-    ] {
-        assert!(req.lines().any(|l| l == line), "{line} in {req}");
-    }
-    assert!(!req.contains("untrusted"), "{req}");
-    assert!(matches!(plan.enforced, Enforced::Yes));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["codex-acp"], None, &[], Some(Provider::Codex));
+        let plan = locked(b, &p, &["read"], d.path());
+        let req = file_of(&plan, Path::new("/etc/codex/requirements.toml")).unwrap();
+        for line in [
+            "allowed_approval_policies = [\"on-request\"]",
+            "allowed_approvals_reviewers = [\"user\"]",
+            "allowed_sandbox_modes = [\"read-only\"]",
+            "allowed_web_search_modes = [\"disabled\"]",
+            "allow_managed_hooks_only = true",
+        ] {
+            assert!(req.lines().any(|l| l == line), "{line} in {req}");
+        }
+        assert!(!req.contains("untrusted"), "{req}");
+        assert!(matches!(plan.enforced, Enforced::Yes));
+    })
+    .unwrap();
 }
 
 // [D] pure: Codex's lock holds only in the mode the adapter says the session is in, and that is the mode the lock
@@ -208,49 +356,52 @@ fn codex_mode_must_be_the_one_reported() {
 // withholds what can never ask (subagents' tools, the bundled docs); nothing subscribed: no policy.
 #[test]
 fn gemini_gets_an_admin_policy_for_subscribed_kinds() {
-    let d = tempfile::tempdir().unwrap();
-    let g = profile(&["gemini", "--acp", "--yolo"], None, &[], None);
-    let plan = locked(&g, &["read", "execute"], d.path());
-    let file = admin_policy(&plan);
-    assert_eq!(file.parent(), Some(d.path().join("run/lock").as_path()));
-    assert_eq!(
-        args(&plan),
-        [
-            "gemini",
-            "--acp",
-            "--approval-mode",
-            "default",
-            "--admin-policy",
-            file.to_str().unwrap()
-        ]
-    );
-    let policy = file_of(&plan, &file).unwrap();
-    for want in [
-        "toolName = \"read_file\"",
-        "toolName = \"run_shell_command\"",
-        "mcpName = \"*\"",
-        "decision = \"ask_user\"",
-        "priority = 999",
-        "subagent = \"*\"",
-        "toolName = \"get_internal_docs\"",
-        "decision = \"deny\"",
-    ] {
-        assert!(policy.contains(want), "{want} in {policy}");
-    }
-    assert!(!policy.contains("write_file"), "{policy}");
-    // every MCP tool: the loader needs a toolName on every rule, the MCP one too
-    assert!(
-        policy.contains("mcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\""),
-        "{policy}"
-    );
-    assert_eq!(plan.enforced, Enforced::Yes);
-    // a kind with no tool names drgnx knows asks for every tool
-    let think = locked(&g, &["think"], d.path());
-    let wide = file_of(&think, &admin_policy(&think)).unwrap();
-    assert!(wide.contains("toolName = \"*\""), "{wide}");
-    let none = locked(&g, &[], d.path());
-    assert!(!args(&none).iter().any(|a| a == "--admin-policy"));
-    assert!(none.ro_files.is_empty());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let g = profile(&["gemini", "--acp", "--yolo"], None, &[], None);
+        let plan = locked(b, &g, &["read", "execute"], d.path());
+        let file = admin_policy(&plan);
+        assert_eq!(file.parent(), Some(d.path().join("run/lock").as_path()));
+        assert_eq!(
+            args(&plan),
+            [
+                "gemini",
+                "--acp",
+                "--approval-mode",
+                "default",
+                "--admin-policy",
+                file.to_str().unwrap()
+            ]
+        );
+        let policy = file_of(&plan, &file).unwrap();
+        for want in [
+            "toolName = \"read_file\"",
+            "toolName = \"run_shell_command\"",
+            "mcpName = \"*\"",
+            "decision = \"ask_user\"",
+            "priority = 999",
+            "subagent = \"*\"",
+            "toolName = \"get_internal_docs\"",
+            "decision = \"deny\"",
+        ] {
+            assert!(policy.contains(want), "{want} in {policy}");
+        }
+        assert!(!policy.contains("write_file"), "{policy}");
+        // every MCP tool: the loader needs a toolName on every rule, the MCP one too
+        assert!(
+            policy.contains("mcpName = \"*\"\ntoolName = \"*\"\ndecision = \"ask_user\""),
+            "{policy}"
+        );
+        assert_eq!(plan.enforced, Enforced::Yes);
+        // a kind with no tool names drgnx knows asks for every tool
+        let think = locked(b, &g, &["think"], d.path());
+        let wide = file_of(&think, &admin_policy(&think)).unwrap();
+        assert!(wide.contains("toolName = \"*\""), "{wide}");
+        let none = locked(b, &g, &[], d.path());
+        assert!(!args(&none).iter().any(|a| a == "--admin-policy"));
+        assert!(none.ro_files.is_empty());
+    })
+    .unwrap();
 }
 
 // [D] pure: Gemini CLI 0.67 drops a whole policy file whose rules miss what its schema needs, and runs on without it
@@ -304,6 +455,7 @@ fn gemini_policy_is_checked_as_gemini_loads_it() {
 // launch, and a lock that wrote no policy has nothing to check.
 #[test]
 fn gemini_policy_must_be_reported_loaded() {
+    saman::entry(|b| {
     let caps = |p: Value| json!({"loadSession": true, "_meta": {"_drgnx/panel": {"version": 1, "features": [], "adminPolicy": p}}});
     for (report, wrote) in [
         (json!({"loaded": true, "rules": 4}), 4),
@@ -333,12 +485,13 @@ fn gemini_policy_must_be_reported_loaded() {
     // what the lock wrote: the rules of the file `--admin-policy` names
     let d = tempfile::tempdir().unwrap();
     let g = profile(&["gemini", "--acp"], None, &[], None);
-    let plan = locked(&g, &["read", "execute"], d.path());
+    let plan = locked(b, &g, &["read", "execute"], d.path());
     let file = admin_policy(&plan);
     let n = file_of(&plan, &file).unwrap().matches("[[rule]]").count();
     assert!(n >= 4, "{n}");
     assert_eq!(gemini_policy_rules(&plan), n);
-    assert_eq!(gemini_policy_rules(&locked(&g, &[], d.path())), 0);
+    assert_eq!(gemini_policy_rules(&locked(b, &g, &[], d.path())), 0);
+}).unwrap();
 }
 
 // [D] pure: drgnx's Gemini fork counts the rules whose source is `Admin: <basename>` of an `--admin-policy` file
@@ -346,100 +499,198 @@ fn gemini_policy_must_be_reported_loaded() {
 // digits of its content's SHA-256, which no file of Gemini's system folder shares by accident; other kinds, another name.
 #[test]
 fn gemini_policy_is_named_by_its_content() {
-    use sha2::Digest;
-    let d = tempfile::tempdir().unwrap();
-    let g = profile(&["gemini", "--acp"], None, &[], None);
-    let plan = locked(&g, &["read", "execute"], d.path());
-    let file = admin_policy(&plan);
-    let text = file_of(&plan, &file).unwrap();
-    let hash: String = sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    assert_eq!(
-        file.file_name().and_then(|n| n.to_str()),
-        Some(format!("drgnx-{hash}.toml").as_str())
-    );
-    let other = admin_policy(&locked(&g, &["read"], d.path()));
-    assert_ne!(other.file_name(), file.file_name());
-    assert_eq!(
-        admin_policy(&locked(&g, &["execute", "read"], d.path())),
-        file
-    );
+    saman::entry(|b2| {
+        use sha2::Digest;
+        let d = tempfile::tempdir().unwrap();
+        let g = profile(&["gemini", "--acp"], None, &[], None);
+        let plan = locked(b2, &g, &["read", "execute"], d.path());
+        let file = admin_policy(&plan);
+        let text = file_of(&plan, &file).unwrap();
+        let hash: String = sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            file.file_name().and_then(|n| n.to_str()),
+            Some(format!("drgnx-{hash}.toml").as_str())
+        );
+        let other = admin_policy(&locked(b2, &g, &["read"], d.path()));
+        assert_ne!(other.file_name(), file.file_name());
+        assert_eq!(
+            admin_policy(&locked(b2, &g, &["execute", "read"], d.path())),
+            file
+        );
+    })
+    .unwrap();
 }
 
 // [D] pure: a policy in Gemini's system folder makes it ignore `--admin-policy`: the lock says so, the kinds are
 // unhooked, and a session they are subscribed for is refused.
 #[test]
 fn gemini_admin_policy_shadowed_is_not_enforced() {
-    let d = tempfile::tempdir().unwrap();
-    let policies = d.path().join("etc/gemini-cli/policies");
-    std::fs::create_dir_all(&policies).unwrap();
-    eitri::fs::write(policies.join("notes.txt"), "").unwrap();
-    let g = profile(&["gemini", "--acp"], None, &[], None);
-    assert_eq!(locked(&g, &["read"], d.path()).enforced, Enforced::Yes);
-    eitri::fs::write(policies.join("site.toml"), "").unwrap();
-    let plan = locked(&g, &["read"], d.path());
-    let Enforced::No(why) = plan.enforced else {
-        panic!("enforced")
-    };
-    assert!(why.contains("/etc/gemini-cli/policies"), "{why}");
-    assert!(!args(&plan).iter().any(|a| a == "--admin-policy"));
-    let h = hooked(&g, &kinds(&["read", "drgnx"]), &plan).unwrap();
-    assert_eq!(
-        (h.before_tool, h.unhooked.clone()),
-        (kinds(&["drgnx"]), kinds(&["read"]))
-    );
-    let refused = unhooked_refusal(&g, Some(&hooked(&g, &kinds(&["read"]), &plan).unwrap()));
-    assert!(refused.unwrap().contains("read"));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let policies = d.path().join("etc/gemini-cli/policies");
+        eitri::fs::create_dir_all(b, &policies).unwrap();
+        eitri::fs::write(b, policies.join("notes.txt"), "").unwrap();
+        let g = profile(&["gemini", "--acp"], None, &[], None);
+        assert_eq!(locked(b, &g, &["read"], d.path()).enforced, Enforced::Yes);
+        eitri::fs::write(b, policies.join("site.toml"), "").unwrap();
+        let plan = locked(b, &g, &["read"], d.path());
+        let Enforced::No(why) = plan.enforced else {
+            panic!("enforced")
+        };
+        assert!(why.contains("/etc/gemini-cli/policies"), "{why}");
+        assert!(!args(&plan).iter().any(|a| a == "--admin-policy"));
+        let h = hooked(&g, &kinds(&["read", "drgnx"]), &plan).unwrap();
+        assert_eq!(
+            (h.before_tool, h.unhooked.clone()),
+            (kinds(&["drgnx"]), kinds(&["read"]))
+        );
+        let refused = unhooked_refusal(&g, Some(&hooked(&g, &kinds(&["read"]), &plan).unwrap()));
+        assert!(refused.unwrap().contains("read"));
+    })
+    .unwrap();
 }
 
 // [D] pure: Kimi Code's hub-owned home holds a manual-mode config asking for the subscribed kinds' tools; the yolo
 // flags go.
 #[test]
 fn kimi_strips_yolo_and_asks_for_subscribed_kinds() {
-    let d = tempfile::tempdir().unwrap();
-    let k = profile(
-        &[
-            "kimi",
-            "acp",
-            "--yolo",
-            "-y",
-            "--yes",
-            "--auto-approve",
-            "--auto",
-        ],
-        None,
-        &[],
-        None,
-    );
-    let plan = locked(&k, &["read"], d.path());
-    assert_eq!(args(&plan), ["kimi", "acp"]);
-    let home = plan.login_dir.clone().expect("a hub-owned home");
-    assert_eq!(env_of(&plan, "KIMI_CODE_HOME"), home.to_str());
-    let config = file_of(&plan, &home.join("config.toml")).unwrap();
-    for want in [
-        "default_permission_mode = \"manual\"",
-        "default_plan_mode = false",
-        "[[permission.rules]]",
-        "tool = \"Read\"",
-        "decision = \"ask\"",
-    ] {
-        assert!(config.contains(want), "{want} in {config}");
-    }
-    assert!(!config.contains("\"Bash\""), "{config}");
-    assert_eq!(plan.enforced, Enforced::Yes);
-    let entries = login_entries(&home);
-    for (name, used) in [
-        ("credentials", LoginUse::Dir),
-        ("sessions", LoginUse::Dir),
-        ("logs", LoginUse::Dir),
-        ("locks", LoginUse::Dir),
-        ("config.toml", LoginUse::Read),
-    ] {
-        assert!(entries.contains(&(name, used)), "{name}");
-    }
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let k = profile(
+            &[
+                "kimi",
+                "acp",
+                "--yolo",
+                "-y",
+                "--yes",
+                "--auto-approve",
+                "--auto",
+            ],
+            None,
+            &[],
+            None,
+        );
+        let plan = locked(b, &k, &["read"], d.path());
+        assert_eq!(args(&plan), ["kimi", "acp"]);
+        let home = plan.login_dir.clone().expect("a hub-owned home");
+        assert_eq!(env_of(&plan, "KIMI_CODE_HOME"), home.to_str());
+        let config = file_of(&plan, &home.join("config.toml")).unwrap();
+        for want in [
+            "default_permission_mode = \"manual\"",
+            "default_plan_mode = false",
+            "[[permission.rules]]",
+            "tool = \"Read\"",
+            "decision = \"ask\"",
+        ] {
+            assert!(config.contains(want), "{want} in {config}");
+        }
+        assert!(!config.contains("\"Bash\""), "{config}");
+        assert_eq!(plan.enforced, Enforced::Yes);
+        let entries = login_entries(&home);
+        for (name, used) in [
+            ("credentials", LoginUse::Dir),
+            ("sessions", LoginUse::Dir),
+            ("logs", LoginUse::Dir),
+            ("locks", LoginUse::Dir),
+            ("config.toml", LoginUse::Read),
+        ] {
+            assert!(entries.contains(&(name, used)), "{name}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure: a recording hub's Kimi Code and Codex run `agents hook record-only --kind K --record DIR` on every event
+// they have, so a run keeps the payloads the CLIs send; DIR is the run's `hooks` folder.
+#[test]
+fn a_recording_session_gets_record_hooks_for_kimi_and_codex() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let hooks = d.path().join("run/hooks");
+        let hooks = hooks.to_str().unwrap();
+        let k = profile(&["kimi", "acp"], None, &[], None);
+        let plan = locked_recording(b, &k, &["read"], d.path());
+        let home = plan.login_dir.clone().expect("a hub-owned home");
+        let config = file_of(&plan, &home.join("config.toml")).unwrap();
+        assert_eq!(config.matches("[[hooks]]").count(), 12, "{config}");
+        for event in KIMI_EVENTS {
+            assert!(
+                config.contains(&format!("event = \"{event}\"")),
+                "{event} in {config}"
+            );
+        }
+        let want = format!("agents hook record-only --kind kimi --record {hooks}");
+        assert_eq!(config.matches(&want).count(), 12, "{config}");
+        assert!(config.contains("[[permission.rules]]"), "the lock stays");
+        let c = profile(&["codex-acp"], None, &[], None);
+        let plan = locked_recording(b, &c, &["execute"], d.path());
+        let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+        for event in CODEX_EVENTS {
+            assert!(
+                managed.contains(&format!("[[hooks.{event}]]")),
+                "{event} in {managed}"
+            );
+            assert!(
+                managed.contains(&format!("[[hooks.{event}.hooks]]")),
+                "{event} in {managed}"
+            );
+        }
+        let want = format!("agents hook record-only --kind codex --record {hooks}");
+        assert_eq!(
+            managed.matches(&want).count(),
+            CODEX_EVENTS.len(),
+            "{managed}"
+        );
+        assert!(managed.contains("mcp_tool"), "the before-tool hook stays");
+        // no hook payload folder with nothing subscribed either: the record hooks do not depend on the kinds
+        let bare = locked_recording(b, &c, &[], d.path());
+        let managed = file_of(&bare, Path::new("/etc/codex/config.toml")).unwrap();
+        assert!(managed.contains("record-only"), "{managed}");
+    })
+    .unwrap();
+}
+
+// [D] pure: outside a recording hub, Kimi Code's config and Codex's managed config are what they were, byte for
+// byte; a recording one only adds to them.
+#[test]
+fn outside_record_mode_the_lock_files_are_unchanged() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        for (cmd, file) in [
+            (&["kimi", "acp"][..], None),
+            (&["codex-acp"][..], Some("/etc/codex/config.toml")),
+        ] {
+            let p = profile(cmd, None, &[], None);
+            let plain = locked(b2, &p, &["read"], d.path());
+            let rec = locked_recording(b2, &p, &["read"], d.path());
+            let path = match file {
+                Some(f) => PathBuf::from(f),
+                None => plain.login_dir.clone().unwrap().join("config.toml"),
+            };
+            let path_rec = match file {
+                Some(f) => PathBuf::from(f),
+                None => rec.login_dir.clone().unwrap().join("config.toml"),
+            };
+            let (a, b) = (
+                file_of(&plain, &path).unwrap(),
+                file_of(&rec, &path_rec).unwrap(),
+            );
+            assert!(
+                !a.contains("record-only") && !a.contains("[[hooks]]"),
+                "{a}"
+            );
+            assert!(
+                b.starts_with(&a),
+                "a recording config only adds:\n{a}\n---\n{b}"
+            );
+            assert!(b.len() > a.len(), "{b}");
+        }
+    })
+    .unwrap();
 }
 
 // [D] pure: Kimi Code's plan mode lets its plan-file writes through without the hooks (`planService.ts:112-116`,
@@ -467,22 +718,25 @@ fn kimi_plan_mode_is_refused_under_its_lock() {
 // the ask rules; a chat that is not a project chat gets no deny rule.
 #[test]
 fn kimi_project_chat_denies_its_write_tools() {
-    let d = tempfile::tempdir().unwrap();
-    let k = profile(&["kimi", "acp"], None, &[], None);
-    let paired = locked(&k, &["read"], d.path()).with_project_chat();
-    let home = paired.login_dir.clone().expect("a hub-owned home");
-    let config = file_of(&paired, &home.join("config.toml")).unwrap();
-    for tool in ["Write", "Edit"] {
-        let rule = format!("tool = \"{tool}\"\ndecision = \"deny\"");
-        assert!(config.contains(&rule), "{rule} in {config}");
-    }
-    assert!(
-        config.contains("tool = \"Read\"\ndecision = \"ask\""),
-        "{config}"
-    );
-    let plain = locked(&k, &["read"], d.path());
-    let config = file_of(&plain, &home.join("config.toml")).unwrap();
-    assert!(!config.contains("deny"), "{config}");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let k = profile(&["kimi", "acp"], None, &[], None);
+        let paired = locked(b, &k, &["read"], d.path()).with_project_chat();
+        let home = paired.login_dir.clone().expect("a hub-owned home");
+        let config = file_of(&paired, &home.join("config.toml")).unwrap();
+        for tool in ["Write", "Edit"] {
+            let rule = format!("tool = \"{tool}\"\ndecision = \"deny\"");
+            assert!(config.contains(&rule), "{rule} in {config}");
+        }
+        assert!(
+            config.contains("tool = \"Read\"\ndecision = \"ask\""),
+            "{config}"
+        );
+        let plain = locked(b, &k, &["read"], d.path());
+        let config = file_of(&plain, &home.join("config.toml")).unwrap();
+        assert!(!config.contains("deny"), "{config}");
+    })
+    .unwrap();
 }
 
 // [D] pure: DeepSeek Harness gets an overlay that keeps `approval.policy: ask` beside the full-access sandbox mode
@@ -492,46 +746,49 @@ fn kimi_project_chat_denies_its_write_tools() {
 // it (`packages/acp/acp-drgnx-ask/tests/fixtures/drgnx.overlay.yml`).
 #[test]
 fn dsh_overlay_keeps_policy_ask_under_full_access() {
-    let d = tempfile::tempdir().unwrap();
-    let p = profile(&["dsh", "--profile", "acp"], None, &[], None);
-    let plan = locked(&p, &["read", "search"], d.path());
-    let overlay = d.path().join("run/lock/dsh-overlay.yml");
-    assert_eq!(
-        args(&plan),
-        [
-            "dsh",
-            "--profile",
-            "acp",
-            "--patch",
-            overlay.to_str().unwrap()
-        ]
-    );
-    let text = file_of(&plan, &overlay).unwrap();
-    let body: Vec<&str> = text
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect();
-    assert_eq!(
-        body,
-        [
-            "- id: sandbox-policy",
-            "  config:",
-            "    mode: danger-full-access",
-            "- id: approval",
-            "  config:",
-            "    policy: ask",
-            "- insert:",
-            "    - id: drgnx-ask",
-            "      name: '@deepseek-ai/dsh-acp-drgnx-ask'",
-            "      config:",
-            "        kinds: [read, search]",
-        ],
-        "{text}"
-    );
-    let home = plan.login_dir.clone().expect("a hub-owned home");
-    assert_eq!(env_of(&plan, "DSH_HOME"), home.to_str());
-    // the ask plugin ships with the fork: until then the lock is not enforced, and says so
-    assert!(matches!(plan.enforced, Enforced::No(_)));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["dsh", "--profile", "acp"], None, &[], None);
+        let plan = locked(b, &p, &["read", "search"], d.path());
+        let overlay = d.path().join("run/lock/dsh-overlay.yml");
+        assert_eq!(
+            args(&plan),
+            [
+                "dsh",
+                "--profile",
+                "acp",
+                "--patch",
+                overlay.to_str().unwrap()
+            ]
+        );
+        let text = file_of(&plan, &overlay).unwrap();
+        let body: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        assert_eq!(
+            body,
+            [
+                "- id: sandbox-policy",
+                "  config:",
+                "    mode: danger-full-access",
+                "- id: approval",
+                "  config:",
+                "    policy: ask",
+                "- insert:",
+                "    - id: drgnx-ask",
+                "      name: '@deepseek-ai/dsh-acp-drgnx-ask'",
+                "      config:",
+                "        kinds: [read, search]",
+            ],
+            "{text}"
+        );
+        let home = plan.login_dir.clone().expect("a hub-owned home");
+        assert_eq!(env_of(&plan, "DSH_HOME"), home.to_str());
+        // the ask plugin ships with the fork: until then the lock is not enforced, and says so
+        assert!(matches!(plan.enforced, Enforced::No(_)));
+    })
+    .unwrap();
 }
 
 // [D] pure: the provider guess finds Kimi Code and DeepSeek Harness by their programs' names, after the others.
@@ -552,40 +809,105 @@ fn kind_guess_finds_kimi_and_dsh() {
     );
 }
 
+// [D] pure: Antigravity CLI (`agy acp`) is found by its program's name, never keeps its skip-permissions flag, and has
+// no proven lock yet: it may be switched to `default` only, shows its log folder (written) and its installation id
+// (read) of its login dir, gets the keychain bus (its login is in the Secret Service), and a hook that subscribes to a
+// tool kind refuses its session as unhooked.  No other CLI gets the bus.
+#[test]
+fn agy_is_found_by_name_loses_skip_permissions_and_is_not_enforced() {
+    let guess = |c: &[&str]| profile(c, None, &[], None).provider();
+    assert_eq!(guess(&["/usr/local/bin/agy", "acp"]), Some(Provider::Agy));
+    assert_eq!(guess(&["antigravity", "acp"]), Some(Provider::Agy));
+    assert_eq!(
+        serde_json::from_str::<Provider>("\"agy\"").unwrap(),
+        Provider::Agy
+    );
+    assert_eq!(serde_json::to_string(&Provider::Agy).unwrap(), "\"agy\"");
+    let p = profile(
+        &[
+            "agy",
+            "acp",
+            "--dangerously-skip-permissions",
+            "--add-dir",
+            "/x",
+        ],
+        None,
+        &[],
+        None,
+    );
+    let plan = plan(&p, Role::Worker, &Effective::default());
+    let argv = args(&plan);
+    assert!(
+        !argv.iter().any(|a| a == "--dangerously-skip-permissions"),
+        "{argv:?}"
+    );
+    assert!(
+        argv.windows(2).any(|w| w == ["--add-dir", "/x"]),
+        "the profile's own flags stay: {argv:?}"
+    );
+    assert!(
+        matches!(plan.enforced, Enforced::No(_)),
+        "{:?}",
+        plan.enforced
+    );
+    assert_eq!(allowed_modes(Provider::Agy), [DEFAULT_MODE]);
+    assert_eq!(
+        login_entries(Path::new("/h/.gemini/antigravity-cli")),
+        [("log", LoginUse::Dir), ("installation_id", LoginUse::Read)]
+    );
+    assert!(plan.secrets_bus, "agy's login is in the keychain");
+    for c in [&["claude"][..], &["codex-acp"], &["kimi", "acp"]] {
+        let other = crate::plan(
+            &profile(c, None, &[], None),
+            Role::Chat,
+            &Effective::default(),
+        );
+        assert!(!other.secrets_bus, "{c:?} gets no bus");
+    }
+    let kinds = vec!["execute".to_string()];
+    let h = hooked(&p, &kinds, &plan).unwrap();
+    assert_eq!(h.unhooked, ["execute"], "{h:?}");
+    assert!(unhooked_refusal(&p, Some(&h)).is_some());
+}
+
 // [D] pure: every provider, for every kind a hook can subscribe to: the kind reaches the hooks (an ask the hub
 // answers, or the adapter's hook), or the provider has no tool of it, or the session is refused with the reason.
 // Never a kind that runs unhooked.
 #[test]
 fn every_provider_hooks_withholds_or_refuses_each_kind() {
-    let d = tempfile::tempdir().unwrap();
-    let all: Vec<&str> = brokkr::TOOL_KINDS.to_vec();
-    let cases: [(&[&str], &[&str], bool); 6] = [
-        // command, the kinds it has no tool of (withheld or absent), refused
-        (&["claude-agent-acp"], &["delete", "move"], false),
-        (&["codex-acp"], &["fetch"], false),
-        (&["gemini", "--acp"], &[], false),
-        (&["kimi", "acp"], &[], false),
-        (&["dsh", "--profile", "acp"], &[], false),
-        (&["my-agent"], &[], true),
-    ];
-    for (command, absent, refused) in cases {
-        let p = profile(command, None, &[], None);
-        let plan = locked(&p, &all, d.path());
-        let h = hooked(&p, &kinds(&all), &plan).unwrap();
-        assert_eq!(
-            unhooked_refusal(&p, Some(&h)).is_some(),
-            refused,
-            "{command:?}: {h:?}"
-        );
-        for k in &all {
-            let hooks = h.before_tool.iter().chain(&h.by_adapter).any(|x| x == k);
-            let unhooked = h.unhooked.iter().any(|x| x == k);
-            assert!(
-                hooks || absent.contains(k) || (unhooked && refused),
-                "{command:?} runs {k} unhooked: {h:?}"
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let all: Vec<&str> = brokkr::TOOL_KINDS.to_vec();
+        let cases: [(&[&str], &[&str], bool); 7] = [
+            (&["agy", "acp"], &[], true),
+            // command, the kinds it has no tool of (withheld or absent), refused
+            (&["claude-agent-acp"], &["delete", "move"], false),
+            (&["codex-acp"], &["fetch"], false),
+            (&["gemini", "--acp"], &[], false),
+            (&["kimi", "acp"], &[], false),
+            (&["dsh", "--profile", "acp"], &[], false),
+            (&["my-agent"], &[], true),
+        ];
+        for (command, absent, refused) in cases {
+            let p = profile(command, None, &[], None);
+            let plan = locked(b, &p, &all, d.path());
+            let h = hooked(&p, &kinds(&all), &plan).unwrap();
+            assert_eq!(
+                unhooked_refusal(&p, Some(&h)).is_some(),
+                refused,
+                "{command:?}: {h:?}"
             );
+            for k in &all {
+                let hooks = h.before_tool.iter().chain(&h.by_adapter).any(|x| x == k);
+                let unhooked = h.unhooked.iter().any(|x| x == k);
+                assert!(
+                    hooks || absent.contains(k) || (unhooked && refused),
+                    "{command:?} runs {k} unhooked: {h:?}"
+                );
+            }
         }
-    }
+    })
+    .unwrap();
 }
 
 // [D] pure: a gateway profile of Kimi Code or DeepSeek Harness gets the gateway's URL and the session's own token in
@@ -765,67 +1087,581 @@ fn protected_paths_are_listed() {
 // shell reads reach the managed hook, which fails open; an agent with no lock has its kinds unhooked and is refused.
 #[test]
 fn subscribed_kinds_become_asks() {
-    let d = tempfile::tempdir().unwrap();
-    let p = profile(&["claude-agent-acp"], None, &[], None);
-    let with = plan(&p, Role::Worker, &Effective::default())
-        .with_claude_rules(Vec::new(), vec!["Edit".into()])
-        .with_hook_asks(&kinds(&["execute", "edit", "search", "think"]));
-    let perms = &with.session_meta.clone().unwrap()["claudeCode"]["options"]["managedSettings"]["permissions"];
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["claude-agent-acp"], None, &[], None);
+        let with = plan(&p, Role::Worker, &Effective::default())
+            .with_claude_rules(Vec::new(), vec!["Edit".into()])
+            .with_hook_asks(&kinds(&["execute", "edit", "search", "think"]));
+        let perms = &with.session_meta.clone().unwrap()["claudeCode"]["options"]["managedSettings"]
+            ["permissions"];
+        assert_eq!(
+            perms["ask"],
+            json!([
+                "Edit",
+                "Bash",
+                "BashOutput",
+                "KillShell",
+                "Write",
+                "MultiEdit",
+                "NotebookEdit",
+                "Grep",
+                "Glob",
+                "LS",
+                "Task",
+                "TodoWrite"
+            ])
+        );
+        assert!(perms.get("allow").is_none() && perms.get("deny").is_none());
+        assert_eq!(claude_ask_tools("read"), ["Read", "NotebookRead"]);
+        assert_eq!(claude_ask_tools("fetch"), ["WebFetch", "WebSearch"]);
+        assert_eq!(claude_ask_tools("switch_mode"), ["ExitPlanMode"]);
+        assert!(claude_ask_tools("delete").is_empty());
+        let h = hooked(&p, &kinds(&["execute", "think", "drgnx", "move"]), &with).unwrap();
+        assert_eq!(h.before_tool, ["drgnx", "execute", "think"]);
+        assert!(h.unhooked.is_empty() && h.by_adapter.is_empty() && h.why.is_none());
+        assert_eq!(hooked(&p, &[], &with), None);
+        // nothing subscribed: the lock is today's
+        let none = plan(&p, Role::Worker, &Effective::default()).with_hook_asks(&[]);
+        assert!(
+            none.session_meta.unwrap()["claudeCode"]["options"]["managedSettings"]["permissions"]
+                .get("ask")
+                .is_none()
+        );
+        // Codex: apply_patch asks; its shell steps (reads and searches too) reach the managed hook
+        let c = profile(&["codex-acp"], None, &[], None);
+        let cp = locked(b, &c, &["read", "edit"], d.path());
+        let h = hooked(&c, &kinds(&["read", "edit"]), &cp).unwrap();
+        assert_eq!(
+            (h.before_tool, h.by_adapter, h.unhooked),
+            (kinds(&["edit"]), kinds(&["read"]), kinds(&[]))
+        );
+        assert!(h.why.unwrap().contains("fails open on a timeout"));
+        // an agent with no lock asks about nothing the hub can name: refused while a hook subscribes
+        let x = profile(&["my-agent"], None, &[], None);
+        let xp = locked(b, &x, &["execute", "drgnx"], d.path());
+        let h = hooked(&x, &kinds(&["execute", "drgnx"]), &xp).unwrap();
+        assert_eq!(
+            (h.before_tool.clone(), h.unhooked.clone()),
+            (kinds(&["drgnx"]), kinds(&["execute"]))
+        );
+        let why = unhooked_refusal(&x, Some(&h)).unwrap();
+        assert!(why.contains("execute") && why.contains("no lock"), "{why}");
+        // only the hub's own tools subscribed: nothing to refuse
+        let only = hooked(&x, &kinds(&["drgnx"]), &xp);
+        assert_eq!(unhooked_refusal(&x, only.as_ref()), None);
+    })
+    .unwrap();
+}
+
+/// A writing style for the rows of `with_style`.
+fn style() -> hattr::styles::Style {
+    hattr::styles::Style {
+        name: "plain".into(),
+        description: "plain words".into(),
+        text: "Write plain words.\nKeep code as it is.".into(),
+    }
+}
+
+/// [`style`] given to P's whole lock for KINDS: the plan and what was applied.
+fn styled(
+    b: &saman::Blocking,
+    p: &AgentProfile,
+    k: &[&str],
+    d: &Path,
+) -> (LaunchPlan, Option<StyleApplied>) {
+    locked(b, p, k, d).with_style(p, Some(&style()))
+}
+
+// [D] pure: with no style the plan is what it was and nothing is applied, for every provider (the hub adds no text)
+#[test]
+fn no_style_changes_nothing() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        for c in [
+            &["claude-agent-acp"][..],
+            &["codex-acp"],
+            &["kimi", "acp"],
+            &["dsh", "--profile", "acp"],
+            &["agy", "acp"],
+            &["my-agent"],
+        ] {
+            let p = profile(c, None, &[], None);
+            let before = locked(b, &p, &["read"], d.path());
+            let (after, applied) = before.clone().with_style(&p, None);
+            assert_eq!(after, before, "{c:?}");
+            assert_eq!(applied, None, "{c:?}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure: Claude Code gets the text over its connection (the ACP `systemPrompt`, `_meta.systemPrompt` as its fallback)
+// and, for its subagents, as the `append-subagent-system-prompt` flag in `extraArgs` beside the lock's other options;
+// the lock's options stay as they were
+#[test]
+fn claude_gets_the_style_on_its_connection_and_in_its_subagents() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["claude-agent-acp"], None, &[], None);
+        let plain = locked(b, &p, &["read"], d.path());
+        let (plan, applied) = styled(b, &p, &["read"], d.path());
+        let applied = applied.expect("applied");
+        assert_eq!(applied.name, "plain");
+        assert_eq!(applied.via, StyleVia::SystemPrompt);
+        assert_eq!(
+            applied.acp,
+            Some((style().text, hermod::StyleFallback::Meta))
+        );
+        assert!(applied.subagents);
+        let options = &plan.session_meta.as_ref().unwrap()["claudeCode"]["options"];
+        assert_eq!(
+            options["extraArgs"]["append-subagent-system-prompt"],
+            style().text
+        );
+        let mut without = plan.clone();
+        without.session_meta.as_mut().unwrap()["claudeCode"]["options"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extraArgs");
+        assert_eq!(without, plain, "only extraArgs differs");
+    })
+    .unwrap();
+}
+
+// [D] pure: Codex gets the text over its connection (`systemPrompt`; the first prompt when the adapter has none), and
+// its lock's environment and files stay as they were (never `developer_instructions` beside the ACP text)
+#[test]
+fn codex_gets_the_style_on_its_connection_only() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["codex-acp"], None, &[], None);
+        let plain = locked(b, &p, &["read"], d.path());
+        let (plan, applied) = styled(b, &p, &["read"], d.path());
+        let applied = applied.expect("applied");
+        assert_eq!(applied.via, StyleVia::SystemPrompt);
+        assert_eq!(
+            applied.acp,
+            Some((style().text, hermod::StyleFallback::FirstPrompt))
+        );
+        assert!(!applied.subagents);
+        assert_eq!(plan, plain);
+        assert!(
+            !env_of(&plan, "CODEX_CONFIG")
+                .unwrap()
+                .contains("developer_instructions")
+        );
+    })
+    .unwrap();
+}
+
+// [D] pure: Kimi Code gets a per-session read-only `AGENTS.md` in its hub-owned home (as `config.toml` is bound), with
+// the text and nothing else; its config stays as it was and the connection adds nothing
+#[test]
+fn kimi_gets_an_agents_file_in_its_home() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["kimi", "acp"], None, &[], None);
+        let plain = locked(b, &p, &["read"], d.path());
+        let (plan, applied) = styled(b, &p, &["read"], d.path());
+        let applied = applied.expect("applied");
+        assert_eq!((applied.via, applied.acp.clone()), (StyleVia::File, None));
+        let home = plan.login_dir.clone().expect("a hub-owned home");
+        assert_eq!(
+            file_of(&plan, &home.join("AGENTS.md")).as_deref(),
+            Some(style().text.as_str())
+        );
+        let config = home.join("config.toml");
+        assert_eq!(file_of(&plan, &config), file_of(&plain, &config));
+        assert_eq!(plan.ro_files.len(), plain.ro_files.len() + 1);
+    })
+    .unwrap();
+}
+
+// [D] pure: DeepSeek Harness gets one more entry in its overlay, `system-prompt` with the text as `personaSuffix` (a
+// JSON string, which YAML reads as the same string); the entries of the lock stay, and the text is in one entry only
+#[test]
+fn dsh_gets_a_persona_suffix_in_its_overlay() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["dsh", "--profile", "acp"], None, &[], None);
+        let plain = locked(b, &p, &["read"], d.path());
+        let (plan, applied) = styled(b, &p, &["read"], d.path());
+        let applied = applied.expect("applied");
+        assert_eq!(
+            (applied.via, applied.acp.clone()),
+            (StyleVia::Overlay, None)
+        );
+        let overlay = d.path().join("run/lock/dsh-overlay.yml");
+        let text = file_of(&plan, &overlay).unwrap();
+        let old = file_of(&plain, &overlay).unwrap();
+        assert!(
+            text.starts_with(&old),
+            "the lock's entries stay first: {text}"
+        );
+        let added = &text[old.len()..];
+        let lines: Vec<&str> = added.lines().filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.len(), 3, "{added}");
+        assert_eq!(&lines[..2], ["- id: system-prompt", "  config:"]);
+        let value = lines[2].strip_prefix("    personaSuffix: ").unwrap();
+        let back: String = serde_json::from_str(value).unwrap();
+        assert_eq!(back, style().text);
+        assert!(!text.contains("{{"));
+    })
+    .unwrap();
+}
+
+// [D] pure: Antigravity CLI gets a read-only global rule with `trigger: always_on` at
+// `~/.gemini/config/rules/drgnx-writing-style.md` (bound inside its sandbox only), and nothing on its connection
+#[test]
+fn agy_gets_an_always_on_rule_file() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["agy", "acp"], None, &[], None);
+        let (plan, applied) = styled(b, &p, &["read"], d.path());
+        let applied = applied.expect("applied");
+        assert_eq!((applied.via, applied.acp.clone()), (StyleVia::File, None));
+        let home = PathBuf::from(std::env::var_os(stig::HOME_VAR).expect("a home"));
+        let rule = file_of(&plan, &home.join(AGY_STYLE_RULE)).expect("the rule file");
+        assert!(rule.starts_with("---\ntrigger: always_on\n---\n"), "{rule}");
+        assert!(rule.contains(&style().text));
+        assert!(
+            rule.len() < 24_000,
+            "Antigravity cuts a rule file at 24,000 bytes"
+        );
+    })
+    .unwrap();
+}
+
+// [D] pure: a CLI the hub has no standing instruction for (an unknown one, Gemini CLI) gets the text before its first
+// prompt, and the plan stays as it was
+#[test]
+fn a_cli_with_no_mechanism_gets_the_first_prompt() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        for c in [&["my-agent"][..], &["gemini", "--experimental-acp"]] {
+            let p = profile(c, None, &[], None);
+            let plain = locked(b, &p, &["read"], d.path());
+            let (plan, applied) = styled(b, &p, &["read"], d.path());
+            let applied = applied.expect("applied");
+            assert_eq!(applied.via, StyleVia::FirstPrompt, "{c:?}");
+            assert_eq!(
+                applied.acp,
+                Some((style().text, hermod::StyleFallback::FirstPrompt)),
+                "{c:?}"
+            );
+            assert_eq!(plan, plain, "{c:?}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] pure: the words the wire and the card use for a way are fixed, and the way a connection took the text maps to them
+#[test]
+fn the_ways_have_one_word_each() {
+    let all = [
+        (StyleVia::SystemPrompt, "system-prompt"),
+        (StyleVia::Meta, "meta"),
+        (StyleVia::File, "file"),
+        (StyleVia::Overlay, "overlay"),
+        (StyleVia::FirstPrompt, "first-prompt"),
+    ];
+    for (via, word) in all {
+        assert_eq!(via.as_str(), word);
+    }
+    assert_eq!(StyleVia::of_route(hermod::StyleRoute::Meta), StyleVia::Meta);
     assert_eq!(
-        perms["ask"],
-        json!([
-            "Edit",
-            "Bash",
-            "BashOutput",
-            "KillShell",
-            "Write",
-            "MultiEdit",
-            "NotebookEdit",
-            "Grep",
-            "Glob",
-            "LS",
-            "Task",
-            "TodoWrite"
-        ])
+        StyleVia::of_route(hermod::StyleRoute::FirstPrompt),
+        StyleVia::FirstPrompt
     );
-    assert!(perms.get("allow").is_none() && perms.get("deny").is_none());
-    assert_eq!(claude_ask_tools("read"), ["Read", "NotebookRead"]);
-    assert_eq!(claude_ask_tools("fetch"), ["WebFetch", "WebSearch"]);
-    assert_eq!(claude_ask_tools("switch_mode"), ["ExitPlanMode"]);
-    assert!(claude_ask_tools("delete").is_empty());
-    let h = hooked(&p, &kinds(&["execute", "think", "drgnx", "move"]), &with).unwrap();
-    assert_eq!(h.before_tool, ["drgnx", "execute", "think"]);
-    assert!(h.unhooked.is_empty() && h.by_adapter.is_empty() && h.why.is_none());
-    assert_eq!(hooked(&p, &[], &with), None);
-    // nothing subscribed: the lock is today's
-    let none = plan(&p, Role::Worker, &Effective::default()).with_hook_asks(&[]);
+    assert_eq!(
+        StyleVia::of_route(hermod::StyleRoute::SystemPrompt),
+        StyleVia::SystemPrompt
+    );
+}
+
+// Doc B §1.3: a Codex profile with an `ai` chain runs in the hub-owned Codex home (`CODEX_HOME`, root per session,
+// `log` and `sessions` its own), with no browser sign-in offered; the lock is the same as the user-login kind's.  A
+// `login = "user"` profile keeps `~/.codex` and gets no `CODEX_HOME`.
+#[test]
+fn a_gateway_codex_plan_has_the_hub_home_and_no_openai_host() {
+    let gateway = profile(&["codex-acp"], Some("codex-openrouter"), &[], None);
+    assert!(codex_gateway(&gateway));
+    let plan = plan(&gateway, Role::Worker, &Effective::default());
+    let home = plan.login_dir.clone().expect("a hub-owned home");
     assert!(
-        none.session_meta.unwrap()["claudeCode"]["options"]["managedSettings"]["permissions"]
-            .get("ask")
-            .is_none()
+        home.ends_with(Path::new("agents").join(CODEX_HUB_HOME)),
+        "{home:?}"
     );
-    // Codex: apply_patch asks; its shell steps (reads and searches too) reach the managed hook
-    let c = profile(&["codex-acp"], None, &[], None);
-    let cp = locked(&c, &["read", "edit"], d.path());
-    let h = hooked(&c, &kinds(&["read", "edit"]), &cp).unwrap();
+    assert_eq!(env_of(&plan, "CODEX_HOME"), home.to_str());
+    assert_eq!(env_of(&plan, "NO_BROWSER"), Some("1"));
+    assert_eq!(env_of(&plan, "INITIAL_AGENT_MODE"), Some(CODEX_MODE));
+    assert_eq!(plan.enforced, Enforced::Yes);
+    assert_eq!(home_root(&home), HomeRoot::PerSession);
     assert_eq!(
-        (h.before_tool, h.by_adapter, h.unhooked),
-        (kinds(&["edit"]), kinds(&["read"]), kinds(&[]))
+        login_entries(&home),
+        [("log", LoginUse::Own), ("sessions", LoginUse::Own)]
     );
-    assert!(h.why.unwrap().contains("fails open on a timeout"));
-    // an agent with no lock asks about nothing the hub can name: refused while a hook subscribes
-    let x = profile(&["my-agent"], None, &[], None);
-    let xp = locked(&x, &["execute", "drgnx"], d.path());
-    let h = hooked(&x, &kinds(&["execute", "drgnx"]), &xp).unwrap();
+
+    let mut user = gateway.clone();
+    user.login = Some(hattr::profiles::Login::User);
+    assert!(!codex_gateway(&user));
+    let mine = super::plan(&user, Role::Worker, &Effective::default());
+    assert_eq!(env_of(&mine, "CODEX_HOME"), None);
+    assert_eq!(env_of(&mine, "NO_BROWSER"), None);
+    if let Some(dir) = &mine.login_dir {
+        assert!(dir.ends_with(".codex"), "{dir:?}");
+        assert_eq!(home_root(dir), HomeRoot::Hidden);
+    }
+}
+
+// Doc B §2: the hub-owned homes (Kimi Code, DeepSeek Harness, gateway Codex) have a per-session root; the user's own
+// homes show their named entries only.  DeepSeek Harness's `profiles` (it writes `profiles/acp/cordis.yml` at every
+// boot) is per session, not a shared entry.
+#[test]
+fn the_hub_owned_homes_have_a_per_session_root() {
+    let state = Path::new("/state/agents");
+    for name in [KIMI_HOME, DSH_HOME, CODEX_HUB_HOME] {
+        assert_eq!(home_root(&state.join(name)), HomeRoot::PerSession, "{name}");
+    }
+    for name in [".codex", ".claude", ".gemini", AGY_LOGIN] {
+        assert_eq!(
+            home_root(&Path::new("/home/u").join(name)),
+            HomeRoot::Hidden,
+            "{name}"
+        );
+    }
+    let dsh = login_entries(&state.join(DSH_HOME));
+    assert!(!dsh.iter().any(|(n, _)| *n == "profiles"), "{dsh:?}");
+    assert!(dsh.contains(&("cordis.patch.yml", LoginUse::Read)));
+}
+
+// Doc B §1.3: a job never runs on the user's own ChatGPT sign-in.
+#[test]
+fn a_job_refuses_a_user_login_codex_profile() {
+    let gateway = profile(&["codex-acp"], Some("codex-openrouter"), &[], None);
+    let mut user = profile(&["codex-acp"], None, &[], None);
+    user.login = Some(hattr::profiles::Login::User);
     assert_eq!(
-        (h.before_tool.clone(), h.unhooked.clone()),
-        (kinds(&["drgnx"]), kinds(&["execute"]))
+        job_login_refusal(&user, true).as_deref(),
+        Some("a job never runs on your ChatGPT sign-in: use a gateway Codex profile")
     );
-    let why = unhooked_refusal(&x, Some(&h)).unwrap();
-    assert!(why.contains("execute") && why.contains("no lock"), "{why}");
-    // only the hub's own tools subscribed: nothing to refuse
-    let only = hooked(&x, &kinds(&["drgnx"]), &xp);
-    assert_eq!(unhooked_refusal(&x, only.as_ref()), None);
+    // a profile with no `ai` chain and no `login` is the user's sign-in too
+    let plain = profile(&["codex-acp"], None, &[], None);
+    assert!(job_login_refusal(&plain, true).is_some());
+    assert_eq!(job_login_refusal(&user, false), None);
+    assert_eq!(job_login_refusal(&gateway, true), None);
+    let claude = profile(&["claude-agent-acp"], None, &[], None);
+    assert_eq!(job_login_refusal(&claude, true), None);
+}
+
+// A Kimi Code profile on the user's own sign-in (`login = "user"`) has a hub-owned per-session home of its own, with the
+// user's `credentials` folder as its one shared entry that is the user's; no gateway variable reaches it.
+#[test]
+fn a_kimi_user_login_plan_has_its_own_home_and_no_gateway_env() {
+    let gateway = profile(&["kimi", "acp"], Some("kimi-moonshot"), &[], None);
+    let mut mine = profile(&["kimi", "acp"], None, &[], Some(Provider::Kimi));
+    mine.login = Some(hattr::profiles::Login::User);
+    assert!(kimi_user_login(&mine));
+    assert!(!kimi_user_login(&gateway));
+    let plan = super::plan(&mine, Role::Chat, &Effective::default());
+    let home = plan.login_dir.clone().expect("a home");
+    assert!(home.ends_with("agents/kimi-code-user"), "{home:?}");
+    assert_eq!(
+        env_of(&plan, "KIMI_CODE_HOME"),
+        Some(home.to_str().unwrap())
+    );
+    assert_eq!(home_root(&home), HomeRoot::PerSession);
+    let entries = login_entries(&home);
+    assert!(
+        entries.contains(&("credentials", LoginUse::User)),
+        "{entries:?}"
+    );
+    for (name, used) in entries.iter().filter(|(n, _)| *n != "credentials") {
+        assert_ne!(
+            *used,
+            LoginUse::User,
+            "only the credentials are the user's: {name}"
+        );
+    }
+    let plan = plan.with_gateway_env(&mine);
+    assert!(
+        plan.env.iter().all(|(n, _)| !n.starts_with("KIMI_MODEL_")),
+        "{:?}",
+        plan.env
+    );
+    assert_eq!(
+        kimi_user_credentials(Path::new("/h")),
+        PathBuf::from("/h/.kimi-code/credentials")
+    );
+}
+
+// A job never runs on the user's own Kimi Code sign-in.
+#[test]
+fn a_job_refuses_a_user_login_kimi_profile() {
+    let gateway = profile(&["kimi", "acp"], Some("kimi-moonshot"), &[], None);
+    let mut mine = profile(&["kimi", "acp"], None, &[], Some(Provider::Kimi));
+    mine.login = Some(hattr::profiles::Login::User);
+    assert_eq!(
+        job_login_refusal(&mine, true).as_deref(),
+        Some("a job never runs on your Kimi Code sign-in: use a gateway Kimi profile")
+    );
+    assert_eq!(job_login_refusal(&mine, false), None);
+    assert_eq!(job_login_refusal(&gateway, true), None);
+}
+
+// Only the sign-in's part of the user's `config.toml` goes into the session's: the default model, the providers that
+// have an `oauth` table (never their `api_key`) and those providers' models; not the hooks, the MCP servers or another
+// provider's key.
+#[test]
+fn the_kimi_user_config_carries_only_the_sign_in() {
+    let user = r#"
+default_model = "kimi-code/kimi-for-coding"
+theme = "dark"
+
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.com/coding/v1"
+api_key = "should-not-be-copied"
+[providers."managed:kimi-code".oauth]
+storage = "file"
+key = "managed-kimi-code"
+
+[providers.mine]
+type = "openai"
+api_key = "other-key-canary"
+
+[models."kimi-code/kimi-for-coding"]
+provider = "managed:kimi-code"
+model = "kimi-for-coding"
+
+[models.other]
+provider = "mine"
+model = "x"
+
+[[hooks]]
+event = "PreToolUse"
+command = "/opt/tools/hook.sh"
+"#;
+    let base = "[permission]\nmode = \"manual\"\n";
+    let out = kimi_user_tables(user, base);
+    let t: Value = serde_json::to_value(out.parse::<toml::Table>().unwrap()).unwrap();
+    assert_eq!(t["default_model"], "kimi-code/kimi-for-coding");
+    assert_eq!(
+        t["permission"]["mode"], "manual",
+        "the hub's own part stays"
+    );
+    let p = &t["providers"]["managed:kimi-code"];
+    assert_eq!(p["base_url"], "https://api.kimi.com/coding/v1");
+    assert_eq!(p["oauth"]["key"], "managed-kimi-code");
+    assert!(p.get("api_key").is_none(), "{p}");
+    assert!(t["providers"].get("mine").is_none(), "{t}");
+    assert!(t["models"].get("other").is_none(), "{t}");
+    assert_eq!(
+        t["models"]["kimi-code/kimi-for-coding"]["model"],
+        "kimi-for-coding"
+    );
+    assert!(t.get("hooks").is_none() && t.get("theme").is_none(), "{t}");
+    assert!(
+        !out.contains("canary") && !out.contains("should-not"),
+        "{out}"
+    );
+    // a file that is not TOML gives the hub's own part alone
+    assert_eq!(kimi_user_tables("not [ toml", base), base);
+}
+
+/// The hub tools' pins (`etc/agents/tools`).
+fn tools_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../etc/agents/tools")
+}
+
+/// The value of `key = "…"` in the TOML `section` (`""`: before any section) of TEXT, read line by line.
+fn toml_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    let mut at = "";
+    for line in text.lines().map(str::trim) {
+        if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            at = s;
+        } else if at == section
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim() == key
+        {
+            return v.trim().strip_prefix('"')?.strip_suffix('"');
+        }
+    }
+    None
+}
+
+// Doc B §1.4 and §3.2: every hub tool is pinned by version and digest: codex-acp at one exact version with an npm
+// `integrity` for every locked package (the Codex binary of each platform included), Node with a sha256 per platform
+// tarball, dsh at one fork commit with pnpm by its integrity.
+#[test]
+fn every_hub_tool_pin_names_a_version_and_a_digest() {
+    saman::entry(|b2| {
+        let dir = tools_dir();
+        let read = |rel: &str| {
+            eitri::fs::read_to_string(b2, dir.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+        };
+        let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+        const PLATFORMS: [&str; 4] = ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
+
+        let package: Value = serde_json::from_str(&read("codex-acp/package.json")).unwrap();
+        assert_eq!(
+            package["dependencies"],
+            json!({"@agentclientprotocol/codex-acp": "2.13.0"})
+        );
+        let lock: Value = serde_json::from_str(&read("codex-acp/package-lock.json")).unwrap();
+        assert_eq!(lock["lockfileVersion"], 3);
+        let packages = lock["packages"].as_object().expect("packages");
+        assert_eq!(
+            packages["node_modules/@agentclientprotocol/codex-acp"]["version"],
+            "2.13.0"
+        );
+        for (name, p) in packages.iter().filter(|(n, _)| !n.is_empty()) {
+            let integrity = p["integrity"].as_str().unwrap_or_default();
+            assert!(integrity.starts_with("sha512-"), "{name}: {integrity:?}");
+            assert!(p["version"].is_string(), "{name}");
+        }
+        for platform in PLATFORMS {
+            assert!(
+                packages
+                    .keys()
+                    .any(|n| n.starts_with("node_modules/@openai/codex") && n.contains(platform)),
+                "the Codex binary for {platform}"
+            );
+        }
+
+        let node = read("node.toml");
+        let version = toml_value(&node, "", "version").expect("node version");
+        assert!(version.split('.').count() == 3, "{version}");
+        for platform in PLATFORMS {
+            let sha = toml_value(&node, platform, "sha256").unwrap_or_default();
+            assert!(hex(sha, 64), "node {platform}: {sha:?}");
+            let file = toml_value(&node, platform, "file").unwrap_or_default();
+            assert!(
+                file.starts_with(&format!("node-v{version}-{platform}")),
+                "{file}"
+            );
+        }
+
+        let dsh = read("dsh/pin.toml");
+        assert_eq!(
+            toml_value(&dsh, "", "repo"),
+            Some("https://github.com/Black-Dragon-Foundation/deepseek-harness")
+        );
+        let commit = toml_value(&dsh, "", "commit").unwrap_or_default();
+        assert!(hex(commit, 40), "dsh commit {commit:?}");
+        assert!(
+            toml_value(&dsh, "", "branch").is_some_and(|b| b.starts_with("drgnx/dsh-")),
+            "dsh branch"
+        );
+        let pnpm = toml_value(&dsh, "pnpm", "integrity").unwrap_or_default();
+        assert!(pnpm.starts_with("sha512-"), "pnpm {pnpm:?}");
+        assert!(
+            toml_value(&dsh, "pnpm", "version").is_some(),
+            "pnpm version"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

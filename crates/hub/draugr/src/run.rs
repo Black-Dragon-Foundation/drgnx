@@ -26,30 +26,39 @@ impl Output {
 }
 
 /// Start SPEC and wait for it on this thread: its stdout is read to the end, and once DEADLINE has passed on the
-/// installed clock its whole process group is killed. From a thread of a runtime too: the run goes to a thread of its
-/// own (a runtime cannot start another on its own thread), and this one waits for it, so a caller that is async keeps
-/// the wait off its workers with [`spawn`] or a blocking task. [`io::ErrorKind::TimedOut`] when the deadline passed
-/// before the child closed its stdout.
-pub fn run(spec: Spec, deadline: Duration) -> io::Result<Output> {
-    run_with_input(spec, Vec::new(), deadline)
+/// installed clock its whole process group is killed. The thread blocks, so the caller shows the [`saman::Blocking`]
+/// token; an async caller awaits [`run_async`]. [`io::ErrorKind::TimedOut`] when the deadline passed before the child
+/// closed its stdout.
+pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Output> {
+    run_with_input(b, spec, Vec::new(), deadline)
+}
+
+/// [`run`] for an async caller: the child is awaited on the caller's runtime, and no thread waits.
+pub async fn run_async(spec: Spec, deadline: Duration) -> io::Result<Output> {
+    run_with_input_async(spec, Vec::new(), deadline).await
 }
 
 /// [`run`] with INPUT written to the child's stdin (closed after it; SPEC must not have `stdin_null`, or INPUT is
 /// dropped). A child that stops reading early (git failing on its arguments) is not an error here: its status says so.
-pub fn run_with_input(spec: Spec, input: Vec<u8>, deadline: Duration) -> io::Result<Output> {
-    if tokio::runtime::Handle::try_current().is_err() {
-        return run_here(spec, input, deadline);
-    }
-    saman::spawn_thread("draugr-run", move || run_here(spec, input, deadline))
+/// The run is [`run_with_input_async`] on a thread and a runtime of its own (`saman::apart`), so it runs under any
+/// caller, one inside a `block_on` too.
+pub fn run_with_input(
+    b: &saman::Blocking,
+    spec: Spec,
+    input: Vec<u8>,
+    deadline: Duration,
+) -> io::Result<Output> {
+    saman::apart(b, "draugr-run", run_with_input_async(spec, input, deadline))
         .map_err(io::Error::other)?
-        .join()
-        .map_err(|_| io::Error::other("the thread running the child panicked"))?
 }
 
-/// [`run_with_input`] on a thread that is no runtime's: it makes the runtime the run needs.
-fn run_here(spec: Spec, input: Vec<u8>, deadline: Duration) -> io::Result<Output> {
-    let exec = saman::Executor::new(1).map_err(io::Error::other)?;
-    exec.block_on(async {
+/// [`run_with_input`] for an async caller.
+pub async fn run_with_input_async(
+    spec: Spec,
+    input: Vec<u8>,
+    deadline: Duration,
+) -> io::Result<Output> {
+    {
         let mut child = spawn(spec).await?;
         let mut stdout = child.take_stdout();
         let mut stdin = child.take_stdin();
@@ -90,7 +99,7 @@ fn run_here(spec: Spec, input: Vec<u8>, deadline: Duration) -> io::Result<Output
             stdout: bytes?,
             stderr: child.stderr_tail().into_bytes(),
         })
-    })
+    }
 }
 
 #[cfg(test)]
@@ -111,10 +120,14 @@ mod tests {
 
     #[test]
     fn a_run_keeps_stdout_the_stderr_tail_and_the_status() {
-        let out = run(
-            sh("echo out; echo err >&2; exit 3"),
-            Duration::from_secs(30),
-        )
+        let out = saman::entry(|b| {
+            run(
+                b,
+                sh("echo out; echo err >&2; exit 3"),
+                Duration::from_secs(30),
+            )
+        })
+        .unwrap()
         .unwrap();
         assert_eq!(out.stdout, b"out\n");
         assert_eq!(out.stderr_text().trim(), "err");
@@ -123,40 +136,87 @@ mod tests {
 
     #[test]
     fn the_input_reaches_the_childs_stdin_and_a_child_that_ignores_it_is_no_error() {
-        let mut cat = sh("cat");
-        cat.stdin_null = false;
-        let out = run_with_input(cat, b"hello".to_vec(), Duration::from_secs(30)).unwrap();
-        assert_eq!(out.stdout, b"hello");
-        let mut quiet = sh("exit 0");
-        quiet.stdin_null = false;
-        let big = vec![b'x'; 4 << 20];
-        let out = run_with_input(quiet, big, Duration::from_secs(30)).unwrap();
-        assert_eq!(out.status.code(), Some(0));
+        saman::entry(|b| {
+            let mut cat = sh("cat");
+            cat.stdin_null = false;
+            let out = run_with_input(b, cat, b"hello".to_vec(), Duration::from_secs(30)).unwrap();
+            assert_eq!(out.stdout, b"hello");
+            let mut quiet = sh("exit 0");
+            quiet.stdin_null = false;
+            let big = vec![b'x'; 4 << 20];
+            let out = run_with_input(b, quiet, big, Duration::from_secs(30)).unwrap();
+            assert_eq!(out.status.code(), Some(0));
+        })
+        .unwrap();
     }
 
-    /// A caller on a runtime's thread (a test inside `block_on_current`, a sync path the hub's queue runs) gets its run:
-    /// stdout, input and the deadline all as on a plain thread. It used to panic "Cannot start a runtime from within a
-    /// runtime".
+    /// An async caller awaits the async forms: stdout, input and the deadline all as on a plain thread.
     #[test]
     fn a_run_from_inside_a_runtime_gives_the_same_answer() {
         saman::block_on_current(async {
-            let out = run(sh("echo in"), Duration::from_secs(30)).unwrap();
+            let out = run_async(sh("echo in"), Duration::from_secs(30))
+                .await
+                .unwrap();
             assert_eq!(
                 (out.stdout.as_slice(), out.status.code()),
                 (&b"in\n"[..], Some(0))
             );
             let mut cat = sh("cat");
             cat.stdin_null = false;
-            let out = run_with_input(cat, b"hello".to_vec(), Duration::from_secs(30)).unwrap();
+            let out = run_with_input_async(cat, b"hello".to_vec(), Duration::from_secs(30))
+                .await
+                .unwrap();
             assert_eq!(out.stdout, b"hello");
-            let e = run(sh("sleep 600"), Duration::from_millis(200)).unwrap_err();
+            let e = run_async(sh("sleep 600"), Duration::from_millis(200))
+                .await
+                .unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         });
     }
 
+    /// The async form never holds its worker: on a runtime of one thread, another task runs to its end while the child
+    /// still runs.
+    #[test]
+    fn the_async_form_leaves_the_worker_free_while_the_child_runs() {
+        let order = std::sync::Mutex::new(Vec::new());
+        saman::block_on_current(async {
+            let child = async {
+                let e = run_async(sh("sleep 600"), Duration::from_millis(500))
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+                saman::lock(&order).push("child");
+            };
+            let other = async {
+                saman::lock(&order).push("other");
+            };
+            tokio::join!(child, other);
+        });
+        assert_eq!(*saman::lock(&order), ["other", "child"]);
+    }
+
+    /// The sync run under a caller that is inside a `block_on` (a token step of a test body or of a blocking class's
+    /// work): it answers, where a runtime of its own on the caller's thread would panic.
+    #[test]
+    fn a_sync_run_under_a_block_on_answers() {
+        let out = saman::entry(|b| {
+            saman::Executor::new(2)
+                .unwrap()
+                .block_on(async { run(b, sh("echo under"), Duration::from_secs(30)) })
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (out.stdout.as_slice(), out.status.code()),
+            (&b"under\n"[..], Some(0))
+        );
+    }
+
     #[test]
     fn a_child_that_never_finishes_is_killed_at_the_deadline() {
-        let e = run(sh("sleep 600"), Duration::from_millis(200)).unwrap_err();
+        let e = saman::entry(|b| run(b, sh("sleep 600"), Duration::from_millis(200)))
+            .unwrap()
+            .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
     }
 }

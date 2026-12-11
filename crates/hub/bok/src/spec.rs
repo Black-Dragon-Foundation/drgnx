@@ -96,10 +96,13 @@ pub struct Skipped {
 
 /// Every valid kernelspec under DIRS (an earlier directory shadows a later one of the same name), sorted by name, and the ones that
 /// were skipped with the reason: an entry that has a `kernel.json` and is not used is never dropped silently.
-pub fn discover_with_skips(dirs: &[PathBuf]) -> (Vec<Kernelspec>, Vec<Skipped>) {
+pub fn discover_with_skips(
+    b: &saman::Blocking,
+    dirs: &[PathBuf],
+) -> (Vec<Kernelspec>, Vec<Skipped>) {
     let (mut out, mut skipped): (Vec<Kernelspec>, Vec<Skipped>) = (Vec::new(), Vec::new());
     for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else {
+        let Ok(rd) = eitri::fs::read_dir(b, dir) else {
             continue;
         };
         for entry in rd.flatten() {
@@ -107,7 +110,7 @@ pub fn discover_with_skips(dirs: &[PathBuf]) -> (Vec<Kernelspec>, Vec<Skipped>) 
             if out.iter().any(|s| s.name == name) {
                 continue;
             }
-            match read_spec(&entry.path(), &name) {
+            match read_spec(b, &entry.path(), &name) {
                 Ok(spec) => out.push(spec),
                 Err(Some(why)) => skipped.push(Skipped { name, why }),
                 Err(None) => {}
@@ -119,8 +122,8 @@ pub fn discover_with_skips(dirs: &[PathBuf]) -> (Vec<Kernelspec>, Vec<Skipped>) 
 }
 
 /// [`discover_with_skips`], the skipped ones logged.
-pub fn discover(dirs: &[PathBuf]) -> Vec<Kernelspec> {
-    let (specs, skipped) = discover_with_skips(dirs);
+pub fn discover(b: &saman::Blocking, dirs: &[PathBuf]) -> Vec<Kernelspec> {
+    let (specs, skipped) = discover_with_skips(b, dirs);
     for k in skipped {
         tracing::info!(target: "drgnx::notebook", "kernelspec {} not used: {}", k.name, k.why);
     }
@@ -158,16 +161,16 @@ impl Kernelspec {
 }
 
 /// The session's private folder: made 0700 if missing; refused if it is a link, is not ours or is open to others.
-pub fn private_folder(path: &Path) -> villa::Result<PathBuf> {
+pub fn private_folder(b: &saman::Blocking, path: &Path) -> villa::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-    if std::fs::symlink_metadata(path).is_err() {
+    if eitri::fs::symlink_metadata(b, path).is_err() {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(path)
             .map_err(|e| villa::Error::io(format!("cannot make {}: {e}", path.display())))?;
     }
-    let m = std::fs::symlink_metadata(path)
+    let m = eitri::fs::symlink_metadata(b, path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     if m.file_type().is_symlink() {
         return Err(villa::Error::io(format!(
@@ -198,7 +201,7 @@ pub fn private_folder(path: &Path) -> villa::Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-/// A kernel's connection file; the file is deleted when this is dropped.
+/// A kernel's connection file; [`Connection::end`] deletes it (a drop does not: [`sweep`] clears what is left).
 #[derive(Debug)]
 pub struct Connection {
     pub path: PathBuf,
@@ -224,7 +227,12 @@ fn check_id(id: &str) -> Result<(), String> {
 
 impl Connection {
     /// A new file `kernel-<id>.json` in FOLDER (which must be [`private_folder`]'s answer), over ipc.
-    pub fn create(folder: &Path, id: &str, kernel_name: &str) -> villa::Result<Connection> {
+    pub fn create(
+        b: &saman::Blocking,
+        folder: &Path,
+        id: &str,
+        kernel_name: &str,
+    ) -> villa::Result<Connection> {
         check_id(id).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let prefix = folder.join(format!("k-{id}"));
         let prefix_text = prefix
@@ -242,6 +250,7 @@ impl Connection {
             *p = u16::try_from(i + 1).unwrap_or(0);
         }
         Self::write(
+            b,
             folder,
             id,
             kernel_name,
@@ -255,6 +264,7 @@ impl Connection {
 
     /// A new file in FOLDER over tcp: loopback, PORTS (shell, iopub, stdin, control, hb) the hub claimed for this kernel.
     pub fn create_tcp(
+        b: &saman::Blocking,
         folder: &Path,
         id: &str,
         kernel_name: &str,
@@ -262,6 +272,7 @@ impl Connection {
     ) -> villa::Result<Connection> {
         check_id(id).map_err(|e| villa::Error::invalid(e.to_string()))?;
         Self::write(
+            b,
             folder,
             id,
             kernel_name,
@@ -275,6 +286,7 @@ impl Connection {
 
     #[allow(clippy::too_many_arguments)]
     fn write(
+        b: &saman::Blocking,
         folder: &Path,
         id: &str,
         kernel_name: &str,
@@ -297,11 +309,11 @@ impl Connection {
             body[format!("{ch}_port")] = port.into();
         }
         let path = folder.join(format!("kernel-{id}.json"));
-        let mut f = eitri::create_exclusive(&path, 0o600)
+        let mut f = eitri::create_exclusive(b, &path, 0o600)
             .map_err(std::io::Error::from)
             .map_err(|e| villa::Error::io(format!("cannot create {}: {e}", path.display())))?;
         if let Err(e) = f.write_all(body.to_string().as_bytes()) {
-            annall::done(std::fs::remove_file(&path), "std::fs::remove_file");
+            annall::done(eitri::fs::remove_file(b, &path), "std::fs::remove_file");
             return Err(villa::Error::io(format!(
                 "cannot write {}: {e}",
                 path.display()
@@ -330,23 +342,52 @@ impl Connection {
     }
 }
 
-impl Drop for Connection {
-    fn drop(&mut self) {
-        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+impl Connection {
+    /// The connection's end: its file goes, and for ipc the socket files a kernel leaves behind.
+    pub fn end(mut self, b: &saman::Blocking) {
+        self.remove_files(b);
+        self.path = PathBuf::new();
+    }
+
+    /// [`Connection::end`] on the `FS` class, for async code.
+    pub async fn end_async(self) {
+        if let Err(e) = saman::blocking::FS
+            .run("bok-connection-end", move |b| self.end(b))
+            .await
+        {
+            tracing::debug!(error = %e, "a connection file was not removed");
+        }
+    }
+
+    fn remove_files(&self, b: &saman::Blocking) {
+        annall::done(
+            eitri::fs::remove_file(b, &self.path),
+            "std::fs::remove_file",
+        );
         // a real kernel (ipykernel) leaves its ipc socket files behind when it ends
         if self.ports.is_none() {
             for ch in CHANNELS {
                 if let Some(s) = self.socket(ch) {
-                    annall::done(std::fs::remove_file(s), "std::fs::remove_file");
+                    annall::done(eitri::fs::remove_file(b, s), "std::fs::remove_file");
                 }
             }
         }
     }
 }
 
+impl Drop for Connection {
+    /// A drop never touches the disk, except while the thread unwinds from a panic: the files of a connection that was
+    /// not ended are what [`sweep`] removes.
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            saman::unwinding(|b| self.remove_files(b));
+        }
+    }
+}
+
 /// Delete the connection files in FOLDER that are not in LIVE (left by kernels that are gone); how many went.
-pub fn sweep(folder: &Path, live: &[PathBuf]) -> usize {
-    let Ok(rd) = std::fs::read_dir(folder) else {
+pub fn sweep(b: &saman::Blocking, folder: &Path, live: &[PathBuf]) -> usize {
+    let Ok(rd) = eitri::fs::read_dir(b, folder) else {
         return 0;
     };
     let mut gone = 0;
@@ -358,7 +399,7 @@ pub fn sweep(folder: &Path, live: &[PathBuf]) -> usize {
             && name.ends_with(".json")
             && is_file
             && !live.contains(&path)
-            && std::fs::remove_file(&path).is_ok()
+            && eitri::fs::remove_file(b, &path).is_ok()
         {
             gone += 1;
         }
@@ -368,12 +409,12 @@ pub fn sweep(folder: &Path, live: &[PathBuf]) -> usize {
 
 /// Whether the group GID has no member but the user it is the primary group of (a "user private group": files `ipykernel install
 /// --user` writes under umask 0002 are group-writable by it, and nobody else can write them).
-fn private_group(gid: u32) -> bool {
+fn private_group(b: &saman::Blocking, gid: u32) -> bool {
     // SAFETY: geteuid has no preconditions.
     let me = unsafe { libc::geteuid() };
     // a shared primary group (`users`, 100) has no member listed either: it is the user's own only if no other account has it
     let alone = gid == me
-        || eitri::fs::read_to_string("/etc/passwd")
+        || eitri::fs::read_to_string(b, "/etc/passwd")
             .ok()
             .is_some_and(|p| only_primary_of(&p, gid, me));
     alone && group_has_no_members(gid)
@@ -434,17 +475,17 @@ pub(crate) fn trust(
     Ok(())
 }
 
-fn trusted(m: &std::fs::Metadata) -> Result<(), String> {
+fn trusted(b: &saman::Blocking, m: &std::fs::Metadata) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid and getegid have no preconditions.
     let me = unsafe { (libc::geteuid(), libc::getegid()) };
-    trust(m.uid(), m.gid(), m.mode(), me, private_group)
+    trust(m.uid(), m.gid(), m.mode(), me, |gid| private_group(b, gid))
 }
 
 /// KERNEL.JSON opened without following a link and without blocking (a FIFO put there after a check would hold the open), then
 /// looked at: a regular file, small enough, trusted. The file and its metadata, or why not.
-pub(crate) fn open_spec_file(path: &Path) -> Result<std::fs::File, String> {
-    let f = eitri::open_read(path).map_err(|e| match e {
+pub(crate) fn open_spec_file(b: &saman::Blocking, path: &Path) -> Result<std::fs::File, String> {
+    let f = eitri::open_read(b, path).map_err(|e| match e {
         eitri::FsError::NotRegular => "kernel.json is not a regular file".to_string(),
         e => format!("cannot be opened: {e}"),
     })?;
@@ -455,13 +496,13 @@ pub(crate) fn open_spec_file(path: &Path) -> Result<std::fs::File, String> {
     if meta.len() > MAX_SPEC_BYTES {
         return Err("kernel.json is too large".into());
     }
-    trusted(&meta).map_err(|e| format!("kernel.json {e}"))?;
+    trusted(b, &meta).map_err(|e| format!("kernel.json {e}"))?;
     Ok(f)
 }
 
 /// One kernelspec folder: the spec, `Err(None)` for an entry that is not a kernelspec at all, `Err(Some(why))` for one that is and is not
 /// used.
-fn read_spec(dir: &Path, name: &str) -> Result<Kernelspec, Option<String>> {
+fn read_spec(b: &saman::Blocking, dir: &Path, name: &str) -> Result<Kernelspec, Option<String>> {
     use std::io::Read;
     let valid_name = !name.starts_with('.')
         && name
@@ -470,14 +511,14 @@ fn read_spec(dir: &Path, name: &str) -> Result<Kernelspec, Option<String>> {
     if !valid_name {
         return Err(None);
     }
-    let Ok(dm) = std::fs::metadata(dir) else {
+    let Ok(dm) = eitri::fs::metadata(b, dir) else {
         return Err(None);
     };
-    if !dm.is_dir() || !dir.join("kernel.json").exists() {
+    if !dm.is_dir() || !eitri::fs::present(b, dir.join("kernel.json")) {
         return Err(None);
     }
-    trusted(&dm).map_err(|e| Some(format!("its folder {e}")))?;
-    let mut f = open_spec_file(&dir.join("kernel.json")).map_err(Some)?;
+    trusted(b, &dm).map_err(|e| Some(format!("its folder {e}")))?;
+    let mut f = open_spec_file(b, &dir.join("kernel.json")).map_err(Some)?;
     let mut text = Vec::new();
     (&mut f)
         .take(MAX_SPEC_BYTES + 1)

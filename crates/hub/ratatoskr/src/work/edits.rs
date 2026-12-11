@@ -1,46 +1,34 @@
-//! An agent's edited files, with counts and hunks, from the edit history.
+//! An agent's edited files, with counts and hunks, from the streams.
 //!
-//! `work/files`, `work/hunks` and `work/file-at` read the worktree's branch in the project's `history.db` (its
-//! documents against the branch's base commit, `history::views`). The agent's folder is never asked. Text files only:
-//! whole-file versions (binary, large, generated, locks) are not in the document store, so they are not listed.
+//! `work/files`, `work/hunks` and `work/file-at` read the streams of the session's worktree branch (`streams::work`): the
+//! session's own takes against the text now, and the base commit's files. The agent's folder is never asked. Text files
+//! only: whole-file versions (binary, large, generated, locks) are not in the streams, so they are not listed.
 //! The buffer view's gutter and the three-way projection still read the step snapshots ([`changed_lines`],
 //! [`base_of`]).
 
 use crate::dispatch::Caller;
 use crate::front::Front;
-use crate::history::{Hub, Tree};
+use crate::streams::{Service, work as sw};
 use crate::timeline::snapshot::{self, FileCount};
 use norn::read::steps as table;
 use runstav::methods::work::{
     EditedFile, EditedFiles, EditedFilesList, FileAt, FileAtParams, Hunks, HunksParams,
 };
 use runstav::wire::Error;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-
-/// TREE's files the edit history says the agent changed against the branch's base, with the base commit; none while
-/// the history holds no branch for the tree.
-pub fn from_history(hub: &Hub, tree: &Tree) -> villa::Result<Option<(String, Vec<FileCount>)>> {
-    let found = hub
-        .edits_against_base(tree)
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    Ok(found.map(|(base, files)| {
-        let files = files
-            .into_iter()
-            .map(|c| FileCount {
-                path: c.path,
-                plus: c.plus,
-                minus: c.minus,
-                untracked: c.untracked,
-            })
-            .collect();
-        (base, files)
-    }))
-}
+use std::sync::Arc;
 
 /// PATH's bytes in TREE.
-pub fn file_blob(root: &Path, worktree: &Path, tree: &str, path: &str) -> villa::Result<Vec<u8>> {
+pub fn file_blob(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    tree: &str,
+    path: &str,
+) -> villa::Result<Vec<u8>> {
     check_path(path).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    snapshot::blob(root, worktree, tree, path)
+    snapshot::blob(b, root, worktree, tree, path)
 }
 
 /// A path inside the worktree: relative, no `..`, no NUL.
@@ -136,83 +124,160 @@ async fn ground(f: &Front, session: &str) -> Result<Ground, Error> {
     })
 }
 
-/// What the edit history says the session's agent changed against its branch's base: the base commit and the files.
-/// None while the history holds no branch for the session's worktree.
+/// What the streams say the session's agent changed against its branch's base: the base commit and the files.
 pub struct Changed {
     pub base: String,
     pub files: Vec<FileCount>,
 }
 
-/// The history of SESSION's project and its worktree's tree.
-fn history_of(f: &Front, session: &str) -> Result<(std::sync::Arc<Hub>, Tree), Error> {
-    let worktree = f
+/// Where a session's edits are: the streams, its worktree's branch (none: the folder follows no branch) and its base commit.
+struct Where {
+    svc: Arc<Service>,
+    branch: Option<String>,
+    root: PathBuf,
+    base: Option<String>,
+}
+
+async fn where_of(f: &Front, session: &str) -> Result<Where, Error> {
+    let root = f
         .core
         .agents
         .worktree(session)
         .ok_or_else(|| fail(format!("no session {session}")))?;
-    let state = f
-        .dirs
-        .get()
-        .ok_or_else(|| fail("the hub keeps no history here"))?
-        .hub
-        .clone();
-    f.core.history.of_tree(&state, &worktree)
+    let svc = crate::streams::service_of(f).ok_or_else(|| fail("the streams are not started"))?;
+    let branch = svc.branch_at(&root).await;
+    let wt = root.to_string_lossy().into_owned();
+    let row = f
+        .writer
+        .db
+        .read(move |c| norn::read::work::base(c, &wt))
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    let base = match row.and_then(|b| b.base_commit) {
+        Some(b) => Some(b),
+        None => {
+            let r = root.clone();
+            crate::clock::blocking(move |b| snapshot::head_of(b, &r))
+                .await
+                .ok()
+                .flatten()
+        }
+    };
+    Ok(Where {
+        svc,
+        branch,
+        root,
+        base,
+    })
+}
+
+/// The git folder of the checkout at ROOT: its `.git`, or the folder a linked worktree's `.git` file names.
+fn git_dir_of(b: &saman::Blocking, root: &Path) -> PathBuf {
+    let dot = root.join(".git");
+    match eitri::fs::read_to_string(b, &dot) {
+        Ok(text) => text
+            .trim()
+            .strip_prefix("gitdir: ")
+            .map_or(dot, |p| root.join(p)),
+        Err(_) => dot,
+    }
+}
+
+/// The base commit's text of each of PATHS (none where the base lacks the file or holds no text).
+async fn base_texts(w: &Where, paths: Vec<String>) -> BTreeMap<String, Option<String>> {
+    let (root, base) = (w.root.clone(), w.base.clone());
+    crate::clock::blocking(move |b| {
+        let gd = git_dir_of(b, &root);
+        paths
+            .into_iter()
+            .map(|p| {
+                let text = base
+                    .as_deref()
+                    .and_then(|rev| crate::git_actions::blob::text_at(b, &gd, &root, rev, &p))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                (p, text)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn counted(edits: Vec<sw::Edit>) -> Vec<FileCount> {
+    edits
+        .into_iter()
+        .map(|c| FileCount {
+            path: c.path,
+            plus: c.plus,
+            minus: c.minus,
+            untracked: c.untracked,
+        })
+        .collect()
 }
 
 /// The session's changed files now, for the map's `Changed` fact: what its tree holds against the base (the clash and
 /// merge rules read the tree, whoever wrote it).
 pub async fn changed(f: &Front, session: &str) -> Result<Option<Changed>, Error> {
-    let (hub, tree) = history_of(f, session)?;
-    let found = crate::clock::blocking(move || from_history(&hub, &tree))
+    let w = where_of(f, session).await?;
+    let Some(branch) = w.branch.clone() else {
+        return Ok(None);
+    };
+    let b2 = branch.clone();
+    let paths = w
+        .svc
+        .call(move |b, st| sw::paths_of(b, st, &b2))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)?;
-    Ok(found.map(|(base, files)| Changed { base, files }))
-}
-
-/// The files the session's agent edited, for the lists you act on (`work/files`: the panel's ledger, the review). In a
-/// tree it shares with you (your checkout: your uncommitted and untracked files, your typing) only its own records
-/// count; in a tree of its own, the branch against its base.
-pub async fn edited(f: &Front, session: &str) -> Result<Option<Changed>, Error> {
-    let (hub, tree) = history_of(f, session)?;
-    let (sid, now) = (session.to_owned(), crate::clock::wall_secs());
-    let found = crate::clock::blocking(move || {
-        if hub
-            .shared_with(&tree, &sid)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-        {
-            let base = hub
-                .base_commit(&tree)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let files = hub
-                .session_edits(&tree, &sid, now)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?
-                .into_iter()
-                .map(|c| FileCount {
-                    path: c.path,
-                    plus: c.plus,
-                    minus: c.minus,
-                    untracked: c.untracked,
-                })
-                .collect();
-            return Ok(Some((base.unwrap_or_default(), files)));
-        }
-        from_history(&hub, &tree)
-    })
-    .await
-    .map_err(|e| fail(e.to_string()))?
-    .map_err(fail)?;
-    Ok(found.map(|(base, files)| Changed { base, files }))
-}
-
-/// Whether SESSION works in a tree it shares with you ([`crate::history::Hub::shared_with`]).
-pub async fn shared(f: &Front, session: &str) -> Result<bool, Error> {
-    let (hub, tree) = history_of(f, session)?;
-    let sid = session.to_owned();
-    crate::clock::blocking(move || hub.shared_with(&tree, &sid))
+    let texts = base_texts(&w, paths).await;
+    let files = w
+        .svc
+        .call(move |b, st| sw::branch_edits(b, st, &branch, &|p| texts.get(p).cloned().flatten()))
         .await
         .map_err(|e| fail(e.to_string()))?
-        .map_err(|e| fail(e.to_string()))
+        .map_err(fail)?;
+    Ok(Some(Changed {
+        base: w.base.unwrap_or_default(),
+        files: counted(files),
+    }))
+}
+
+/// The files the session's agent edited, for the lists you act on (`work/files`: the panel's ledger, the review): its own
+/// takes against the text now, so your uncommitted and untracked files and your typing are never listed.
+pub async fn edited(f: &Front, session: &str) -> Result<Option<Changed>, Error> {
+    let w = where_of(f, session).await?;
+    let Some(branch) = w.branch.clone() else {
+        return Ok(None);
+    };
+    let sid = session.to_owned();
+    let mut files = w
+        .svc
+        .call(move |b, st| sw::own_edits(b, st, &branch, &sid, &|_| true))
+        .await
+        .map_err(|e| fail(e.to_string()))?
+        .map_err(fail)?;
+    let texts = base_texts(&w, files.iter().map(|e| e.path.clone()).collect()).await;
+    for e in &mut files {
+        e.untracked = texts.get(&e.path).is_none_or(Option::is_none);
+    }
+    Ok(Some(Changed {
+        base: w.base.unwrap_or_default(),
+        files: counted(files),
+    }))
+}
+
+/// Whether SESSION works in a tree it shares with you (its branch's streams hold text that is not its own).
+pub async fn shared(f: &Front, session: &str) -> Result<bool, Error> {
+    let w = where_of(f, session).await?;
+    let Some(branch) = w.branch else {
+        return Ok(false);
+    };
+    let sid = session.to_owned();
+    w.svc
+        .call(move |b, st| sw::shared(b, st, &branch, &sid))
+        .await
+        .map_err(|e| fail(e.to_string()))?
+        .map_err(fail)
 }
 
 /// `work/files`.
@@ -248,34 +313,30 @@ pub struct RecordHunk {
 
 /// SESSION's edit records' hunks on its branch, each with its record's cause.
 pub async fn record_hunks(f: &Front, session: &str) -> Result<Vec<RecordHunk>, Error> {
-    let (hub, tree) = history_of(f, session)?;
-    let (sid, now) = (session.to_owned(), crate::clock::wall_secs());
-    crate::clock::blocking(move || {
-        let listed = hub.op_hunks(&tree, None, Some(&sid), now)?;
-        let mut causes = std::collections::BTreeMap::new();
-        for (h, _) in &listed {
-            if let std::collections::btree_map::Entry::Vacant(e) = causes.entry(h.op.0) {
-                e.insert(hub.cause_of(h.op.0)?);
-            }
-        }
-        Ok::<_, verdandi::Error>(
-            listed
-                .into_iter()
-                .map(|(h, _)| RecordHunk {
-                    op: h.op.0,
-                    live: h.state != verdandi::HunkState::Undone,
-                    decision: causes.get(&h.op.0).and_then(|c| c.decision.clone()),
-                    path: h.path,
-                    index: h.index,
-                    start_line: u32::try_from(h.start_line).unwrap_or(u32::MAX),
-                    end_line: u32::try_from(h.end_line).unwrap_or(u32::MAX),
-                })
-                .collect(),
-        )
-    })
-    .await
-    .map_err(|e| fail(e.to_string()))?
-    .map_err(|e| fail(e.to_string()))
+    let w = where_of(f, session).await?;
+    let Some(branch) = w.branch else {
+        return Ok(Vec::new());
+    };
+    let sid = session.to_owned();
+    let listed = w
+        .svc
+        .call(move |b, st| crate::streams::views::hunks_of(b, st, &branch, None, Some(&sid)))
+        .await
+        .map_err(|e| fail(e.to_string()))?
+        .map_err(|e| fail(e.to_string()))?;
+    let cut = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
+    Ok(listed
+        .into_iter()
+        .map(|h| RecordHunk {
+            op: h.op,
+            live: h.state != runstav::methods::history::HunkState::Undone,
+            decision: h.cause.decision,
+            path: h.path,
+            index: usize::try_from(h.index).unwrap_or(0),
+            start_line: cut(h.start_line),
+            end_line: cut(h.end_line),
+        })
+        .collect())
 }
 
 /// `work/hunks`.
@@ -284,23 +345,20 @@ pub async fn hunks(f: &Front, _: &Caller, p: HunksParams) -> Result<Hunks, Error
     Ok(Hunks { diff })
 }
 
-/// The unified diff of PATH (relative to SESSION's worktree) against the base: the session's own hunks in a tree it
-/// shares with you, else the whole file's.
+/// The unified diff of PATH (relative to SESSION's worktree): the session's own hunks, your lines around them as context.
 pub async fn diff_of(f: &Front, session: &str, path: &str) -> Result<String, Error> {
     let path = path.to_owned();
     check_path(&path).map_err(fail)?;
-    let (hub, tree) = history_of(f, session)?;
-    let (sid, now) = (session.to_owned(), crate::clock::wall_secs());
-    crate::clock::blocking(move || {
-        if hub.shared_with(&tree, &sid)? {
-            hub.session_diff(&tree, &path, &sid, now)
-        } else {
-            hub.diff_against_base(&tree, &path)
-        }
-    })
-    .await
-    .map_err(|e| fail(e.to_string()))?
-    .map_err(|e| fail(e.to_string()))
+    let w = where_of(f, session).await?;
+    let Some(branch) = w.branch else {
+        return Ok(String::new());
+    };
+    let sid = session.to_owned();
+    w.svc
+        .call(move |b, st| sw::own_diff(b, st, &branch, &sid, &path))
+        .await
+        .map_err(|e| fail(e.to_string()))?
+        .map_err(|e| fail(e.to_string()))
 }
 
 /// Where session SESSION's base is: the shadow repositories' root, its worktree and its base tree (read a file of it
@@ -334,8 +392,8 @@ pub async fn changed_lines(
         return Ok(None);
     };
     let (at, path) = (g.last_at, path.to_string());
-    let diff = crate::clock::blocking(move || {
-        snapshot::patch(&g.root, &g.worktree, &g.base, &tree, &path)
+    let diff = crate::clock::blocking(move |b| {
+        snapshot::patch(b, &g.root, &g.worktree, &g.base, &tree, &path)
     })
     .await
     .map_err(|e| fail(e.to_string()))?
@@ -348,12 +406,22 @@ pub async fn changed_lines(
 pub async fn file_at(f: &Front, _: &Caller, p: FileAtParams) -> Result<FileAt, Error> {
     let path = p.path.into_inner();
     check_path(&path).map_err(fail)?;
-    let (hub, tree) = history_of(f, p.session.as_str())?;
-    let (session, seq) = (p.session.as_str().to_owned(), p.seq);
-    let found = crate::clock::blocking(move || hub.file_at_step(&tree, &path, &session, seq))
+    let w = where_of(f, p.session.as_str()).await?;
+    let base = base_texts(&w, vec![path.clone()])
         .await
-        .map_err(|e| fail(e.to_string()))?
-        .map_err(|e| fail(e.to_string()))?;
+        .remove(&path)
+        .flatten()
+        .map(String::into_bytes);
+    let (session, seq) = (p.session.as_str().to_owned(), p.seq);
+    let found = match w.branch.clone() {
+        Some(branch) => w
+            .svc
+            .call(move |b, st| sw::file_at(b, st, &branch, &session, &path, seq, &|| base.clone()))
+            .await
+            .map_err(|e| fail(e.to_string()))?
+            .map_err(|e| fail(e.to_string()))?,
+        None => base.map(|b| (b, 0)),
+    };
     let (bytes, seq) = found.ok_or_else(|| fail("no such file at that step"))?;
     Ok(FileAt {
         bytes: base64(&bytes),
@@ -366,172 +434,30 @@ mod tests {
     use super::*;
     use crate::timeline::snapshot::{take, take_base};
 
-    fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    fn dirs(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all(b, &wt).unwrap();
         (d, root, wt)
-    }
-
-    fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = crate::proc::Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    }
-
-    struct Fx {
-        repo: tempfile::TempDir,
-        _hist: tempfile::TempDir,
-        hub: crate::history::Hub,
-        tree: crate::history::Tree,
-    }
-
-    fn fx(files: &[(&str, &str)]) -> Fx {
-        let repo = tempfile::tempdir().unwrap();
-        git(repo.path(), &["init", "-q", "-b", "main"]);
-        for (p, t) in files {
-            let f = repo.path().join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            eitri::fs::write(f, t).unwrap();
-        }
-        git(repo.path(), &["add", "."]);
-        git(repo.path(), &["commit", "-q", "-m", "base"]);
-        let head = git(repo.path(), &["rev-parse", "HEAD"]);
-        let hist = tempfile::tempdir().unwrap();
-        let hub = crate::history::Hub::open(hist.path()).unwrap();
-        let tree = crate::history::Tree::new(repo.path(), &repo.path().join(".git"), Some(&head));
-        Fx {
-            repo,
-            _hist: hist,
-            hub,
-            tree,
-        }
-    }
-
-    /// The agent writes REL: the file on disk and the history's record of it.
-    fn write(f: &Fx, rel: &str, text: &str, step: &str, at: f64) {
-        let p = f.repo.path().join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(p, text).unwrap();
-        let cause = verdandi::Cause {
-            session: Some("s1".into()),
-            step: Some(step.into()),
-            ..Default::default()
-        };
-        f.hub
-            .on_agent_write(&f.tree, rel, text.as_bytes(), "s1", cause, at)
-            .unwrap();
-    }
-
-    fn counts(f: &Fx) -> Vec<(String, u32, u32, bool)> {
-        from_history(&f.hub, &f.tree)
-            .unwrap()
-            .expect("the branch")
-            .1
-            .into_iter()
-            .map(|c| (c.path, c.plus, c.minus, c.untracked))
-            .collect()
-    }
-
-    /// Pattern D: the history's counts are what git's numstat says of the folder against the base, and a file that
-    /// did not change is not listed.
-    #[test]
-    fn from_history_equals_the_interim_on_the_fixture() {
-        let f = fx(&[("a.txt", "one\ntwo\nthree\n"), ("same.txt", "x\n")]);
-        write(&f, "a.txt", "one\n2\nthree\nfour\n", "1", 10.0);
-        write(&f, "a.txt", "one\n2\nthree\nfour\nfive\n", "2", 11.0);
-        assert_eq!(counts(&f), [("a.txt".to_string(), 3, 1, false)]);
-        let num = git(f.repo.path(), &["diff", "--numstat", "HEAD"]);
-        assert_eq!(num, "3\t1\ta.txt");
-        // the diff of one file is its hunk against the base
-        let d = f.hub.diff_against_base(&f.tree, "a.txt").unwrap();
-        assert!(d.contains("-two\n+2\n"), "{d}");
-        assert!(d.contains("+five\n"), "{d}");
-        // a file at a step is the text after that step's record
-        let at = |seq| f.hub.file_at_step(&f.tree, "a.txt", "s1", seq).unwrap();
-        assert_eq!(at(1), Some((b"one\n2\nthree\nfour\n".to_vec(), 1)));
-        assert_eq!(at(1000).map(|a| a.1), Some(2));
-        // a file nothing touched is the base's, at the newest step
-        let kept = f.hub.file_at_step(&f.tree, "same.txt", "s1", 5).unwrap();
-        assert_eq!(kept, Some((b"x\n".to_vec(), 2)));
-        assert_eq!(
-            f.hub.file_at_step(&f.tree, "none.txt", "s1", 5).unwrap(),
-            None
-        );
-    }
-
-    /// S1-2 (UX audit 2026-11-16): in a tree the agent shares with you, your uncommitted change and your untracked
-    /// file are never its edits, and a file you both changed shows only its lines (yours stay context).
-    #[test]
-    fn shared_tree_lists_only_the_sessions_own_lines() {
-        let f = fx(&[("a.txt", "one\ntwo\n")]);
-        // yours before the session: a changed line and an untracked file, as the watcher records them
-        eitri::fs::write(f.repo.path().join("a.txt"), "one\ntwo\nmine\n").unwrap();
-        f.hub.on_disk_change(&f.tree, "a.txt", 5.0).unwrap();
-        eitri::fs::write(f.repo.path().join("NOTES.txt"), "new\n").unwrap();
-        f.hub.on_disk_change(&f.tree, "NOTES.txt", 6.0).unwrap();
-        // the agent's line below yours
-        write(&f, "a.txt", "one\ntwo\nmine\nagent\n", "1", 10.0);
-        assert!(f.hub.shared_with(&f.tree, "s1").unwrap());
-        let e = f.hub.session_edits(&f.tree, "s1", 20.0).unwrap();
-        let e: Vec<_> = e
-            .iter()
-            .map(|c| (c.path.as_str(), c.plus, c.minus))
-            .collect();
-        assert_eq!(e, [("a.txt", 1, 0)]);
-        let d = f.hub.session_diff(&f.tree, "a.txt", "s1", 20.0).unwrap();
-        assert!(d.contains("+agent\n") && d.contains(" mine\n"), "{d}");
-        assert!(!d.contains("+mine"), "{d}");
-        let notes = f
-            .hub
-            .session_diff(&f.tree, "NOTES.txt", "s1", 20.0)
-            .unwrap();
-        assert!(notes.is_empty(), "{notes}");
-    }
-
-    /// A tree only the agent wrote is its own: its edits stay the branch against the base.
-    #[test]
-    fn own_tree_is_not_shared() {
-        let f = fx(&[("a.txt", "one\n")]);
-        write(&f, "a.txt", "one\ntwo\n", "1", 10.0);
-        assert!(!f.hub.shared_with(&f.tree, "s1").unwrap());
-    }
-
-    /// Pattern D: a file the agent created after the base is listed, marked new, and counted by its lines.
-    #[test]
-    fn untracked_counts_from_history() {
-        let f = fx(&[("a.txt", "one\n")]);
-        write(&f, "sub/new.txt", "a\nb\nc\n", "1", 10.0);
-        assert_eq!(counts(&f), [("sub/new.txt".to_string(), 3, 0, true)]);
     }
 
     /// Pattern D: the diff of one file is its hunk against the base, and the worktree is not asked.
     #[test]
     fn hunks_of_one_file_against_the_base() {
-        let (_d, root, wt) = dirs();
-        eitri::fs::write(wt.join("a.txt"), "one\ntwo\n").unwrap();
-        eitri::fs::write(wt.join("b.txt"), "x\n").unwrap();
-        let base = take_base(&root, &wt, "k").unwrap();
-        eitri::fs::write(wt.join("a.txt"), "one\n2\n").unwrap();
-        eitri::fs::write(wt.join("b.txt"), "y\n").unwrap();
-        let t = take(&root, &wt, "s1", 1, &[]).unwrap();
-        std::fs::remove_dir_all(&wt).unwrap();
-        let d = snapshot::patch(&root, &wt, &base, &t, "a.txt").unwrap();
-        assert!(d.contains("-two\n+2\n"), "{d}");
-        assert!(!d.contains("b.txt"), "{d}");
+        saman::entry(|b| {
+            let (_d, root, wt) = dirs(b);
+            eitri::fs::write(b, wt.join("a.txt"), "one\ntwo\n").unwrap();
+            eitri::fs::write(b, wt.join("b.txt"), "x\n").unwrap();
+            let base = take_base(b, &root, &wt, "k").unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "one\n2\n").unwrap();
+            eitri::fs::write(b, wt.join("b.txt"), "y\n").unwrap();
+            let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            eitri::fs::remove_dir_all(b, &wt).unwrap();
+            let d = snapshot::patch(b, &root, &wt, &base, &t, "a.txt").unwrap();
+            assert!(d.contains("-two\n+2\n"), "{d}");
+            assert!(!d.contains("b.txt"), "{d}");
+        })
+        .unwrap();
     }
 
     /// Pattern D: the encoder pads as the standard does, and the path check refuses what leaves the worktree.
@@ -552,16 +478,19 @@ mod tests {
     /// is an error.
     #[test]
     fn file_at_a_step_is_the_snapshot_blob() {
-        let (_d, root, wt) = dirs();
-        eitri::fs::write(wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
-        let t1 = take(&root, &wt, "s1", 1, &[]).unwrap();
-        eitri::fs::write(wt.join("a.bin"), "later\n").unwrap();
-        let t2 = take(&root, &wt, "s1", 2, &[]).unwrap();
-        assert_eq!(
-            file_blob(&root, &wt, &t1, "a.bin").unwrap(),
-            [0u8, 159, 146, 150, 10]
-        );
-        assert_eq!(file_blob(&root, &wt, &t2, "a.bin").unwrap(), b"later\n");
-        assert!(file_blob(&root, &wt, &t1, "missing.txt").is_err());
+        saman::entry(|b| {
+            let (_d, root, wt) = dirs(b);
+            eitri::fs::write(b, wt.join("a.bin"), [0u8, 159, 146, 150, 10]).unwrap();
+            let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            eitri::fs::write(b, wt.join("a.bin"), "later\n").unwrap();
+            let t2 = take(b, &root, &wt, "s1", 2, &[]).unwrap();
+            assert_eq!(
+                file_blob(b, &root, &wt, &t1, "a.bin").unwrap(),
+                [0u8, 159, 146, 150, 10]
+            );
+            assert_eq!(file_blob(b, &root, &wt, &t2, "a.bin").unwrap(), b"later\n");
+            assert!(file_blob(b, &root, &wt, &t1, "missing.txt").is_err());
+        })
+        .unwrap();
     }
 }

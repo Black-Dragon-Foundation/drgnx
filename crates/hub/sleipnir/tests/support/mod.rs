@@ -43,7 +43,7 @@ pub fn spec<S: AsRef<OsStr>>(
 }
 
 /// SPEC started as a std child: stdin a pipe when STDIN, stdout and stderr as OUT and ERR say.
-pub fn start(spec: &Spec, stdin: bool, out: Redirect, err: Redirect) -> Child {
+pub fn start(b: &saman::Blocking, spec: &Spec, stdin: bool, out: Redirect, err: Redirect) -> Child {
     let mut spec = spec.clone();
     spec.stdin_null = !stdin;
     let opts = Opts {
@@ -51,19 +51,19 @@ pub fn start(spec: &Spec, stdin: bool, out: Redirect, err: Redirect) -> Child {
         stderr: err,
         ..Opts::default()
     };
-    draugr::spawn_std(&spec, &opts).unwrap_or_else(|e| panic!("{}: {e}", spec.program.display()))
+    draugr::spawn_std(b, &spec, &opts).unwrap_or_else(|e| panic!("{}: {e}", spec.program.display()))
 }
 
 /// SPEC run to its end: its status, its stdout and the tail of its stderr.
-pub fn run(spec: Spec) -> Output {
+pub fn run(b: &saman::Blocking, spec: Spec) -> Output {
     let name = spec.program.display().to_string();
-    draugr::run(spec, RUN_LIMIT).unwrap_or_else(|e| panic!("{name}: {e}"))
+    draugr::run(b, spec, RUN_LIMIT).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 /// SPEC run to its end with INPUT on its stdin.
-pub fn run_with_input(mut spec: Spec, input: &[u8]) -> Output {
+pub fn run_with_input(b: &saman::Blocking, mut spec: Spec, input: &[u8]) -> Output {
     spec.stdin_null = false;
     let name = spec.program.display().to_string();
-    draugr::run_with_input(spec, input.to_vec(), RUN_LIMIT)
+    draugr::run_with_input(b, spec, input.to_vec(), RUN_LIMIT)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }

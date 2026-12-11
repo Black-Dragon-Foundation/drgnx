@@ -10,13 +10,11 @@ pub mod predict;
 #[cfg(test)]
 mod price_tests {
     use super::*;
-    use crate::front::Front;
     use norn::read::jobs::Job;
     use norn::write::jobs::NewJob;
     use runstav::methods::timeline::BudgetScope;
     use runstav::types::{Bounded, Id};
     use serde_json::{Value, json};
-    use std::path::Path;
 
     /// Pure (D).
     #[test]
@@ -261,21 +259,14 @@ mod price_tests {
         }
     }
 
-    fn front(dir: &Path) -> Front {
-        Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            dir.join("hub-x.sock"),
-            crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
-        )
-    }
+    use super::graph_plan_tests::front;
 
     /// Pure (D): a temp store.  One forecast row per task and one for the plan are written with the job.
     #[test]
     fn every_forecast_made_is_recorded() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let rows = vec![
                 made("J", "J#1", 10.0),
                 made("J", "J#2", 20.0),
@@ -300,6 +291,7 @@ mod price_tests {
                 .await
                 .unwrap();
             assert_eq!(n, 3);
+            f.end_now().await;
         })
     }
 
@@ -308,7 +300,7 @@ mod price_tests {
     fn the_job_and_its_forecast_are_one_write() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             f.writer
                 .write(&user(), "coord/job-create", |tx| {
                     create_with_forecast(tx, new_job("K"), &[], 1.0)
@@ -325,6 +317,7 @@ mod price_tests {
                 .await;
             assert!(got.is_err());
             assert!(load(&f, "J", false).await.unwrap().is_none());
+            f.end_now().await;
         })
     }
 }
@@ -344,13 +337,30 @@ pub(crate) mod graph_plan_tests {
     use serde_json::{Map, Value, json};
     use std::path::Path;
 
-    pub(crate) fn front(dir: &Path) -> Front {
+    pub(crate) fn front_in(b: &saman::Blocking, dir: &Path) -> Front {
         Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
+            norn::store::CoordDb::spawn(b, dir.join("work.db")),
         )
+    }
+
+    /// [`front_in`] from async code: one blocking hop (the stores open).
+    pub(crate) async fn front(dir: &Path) -> Front {
+        let dir = dir.to_owned();
+        let f = crate::clock::blocking(move |b| front_in(b, &dir))
+            .await
+            .unwrap();
+        f.start_owners();
+        f
+    }
+
+    /// The coordination store on PATH, opened from async code: one blocking hop (the store opens its file).
+    pub(crate) async fn coord(path: std::path::PathBuf) -> norn::store::CoordDb {
+        crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, path))
+            .await
+            .unwrap()
     }
 
     /// The user's profiles: PROFILES, an object of name → plist as JSON.
@@ -395,7 +405,7 @@ pub(crate) mod graph_plan_tests {
     fn the_approved_proposals_pack_is_the_jobs() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let (id, data) = proposed(
                 &f,
                 dir.path(),
@@ -416,6 +426,7 @@ pub(crate) mod graph_plan_tests {
             assert_eq!(read(&f).await, None, "nothing before the approval");
             approve_job(&f, &user(), &id, None).await.unwrap();
             assert_eq!(read(&f).await, Some(crate::orch::policy::default_pack()));
+            f.end_now().await;
         })
     }
 
@@ -426,25 +437,25 @@ pub(crate) mod graph_plan_tests {
     fn the_pack_routes_roles_and_carries_its_procedures() {
         saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         set_profiles(
             &f,
             json!({"sonnet": {"command": ["claude-agent-acp"]}, "opus": {"command": ["claude-agent-acp"]}}),
         )
         .await;
-        std::fs::create_dir(dir.path().join("procedures")).unwrap();
-        eitri::fs::write(
+        eitri::fs::create_dir_async(dir.path().join("procedures")).await.unwrap();
+        eitri::fs::write_async(
             dir.path().join("procedures/red-first.md"),
             "Write the failing test first.\n",
-        )
+        ).await
         .unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
             dir.path().join("pack.eld"),
             "(:name \"t\" :version 1 :rules ((:id \"red-first\" :kind \"enforced\" :doc \"d\"))
               :models ((:role \"implement\" :profiles (\"sonnet\" \"opus\"))
                        (:role \"implement\" :paths (\"runtime/*\") :profiles (\"opus\")))
               :procedures ((:name \"red-first\" :path \"procedures/red-first.md\" :roles (\"implement\"))))\n",
-        )
+        ).await
         .unwrap();
         let plan = |profile: &str| {
             format!(
@@ -457,7 +468,7 @@ pub(crate) mod graph_plan_tests {
             let dir = dir.path().to_owned();
             async move {
                 let file = dir.join("plan.md");
-                eitri::fs::write(&file, text).unwrap();
+                eitri::fs::write_async(&file, text).await.unwrap();
                 let p: ProposeParams = serde_json::from_value(
                     json!({"plan": file.to_string_lossy(), "repo": dir.to_string_lossy()}),
                 )
@@ -484,6 +495,7 @@ pub(crate) mod graph_plan_tests {
         };
         assert_eq!(profile_of(&f, &data, task(1)), "sonnet");
         assert_eq!(profile_of(&f, &data, task(2)), "opus");
+    f.end_now().await;
 })
     }
 
@@ -492,7 +504,7 @@ pub(crate) mod graph_plan_tests {
     fn a_proposed_task_runs_on_its_named_profile() {
         saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         set_profiles(&f, json!({"opus": {"command": ["claude-agent-acp"]}})).await;
         let (id, data) = proposed(
             &f,
@@ -514,6 +526,7 @@ pub(crate) mod graph_plan_tests {
             .unwrap();
         assert_eq!(t2.row.role.as_deref(), Some("review"));
         assert_eq!(profile_of(&f, &data, t2), "opus");
+    f.end_now().await;
 })
     }
 
@@ -523,7 +536,7 @@ pub(crate) mod graph_plan_tests {
     fn a_task_with_model_and_profile_runs_on_the_profile() {
         saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         set_profiles(
             &f,
             json!({"opus": {"command": ["claude-agent-acp"], "model": "claude-opus-5-5"}}),
@@ -555,6 +568,7 @@ pub(crate) mod graph_plan_tests {
         let wants = crate::forecast::wants_from(&f, &id, &data);
         assert_eq!(wants[0].profile, "opus");
         assert_eq!(wants[0].model.as_deref(), Some("claude-opus-5-5"));
+    f.end_now().await;
 })
     }
 
@@ -579,7 +593,7 @@ pub(crate) mod graph_plan_tests {
     fn a_plan_tasks_profile_goes_through_the_jobs_refusal() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             set_profiles(&f, json!({"codex": {"command": ["codex-acp"]}})).await;
             for (profile, why) in [
                 ("codex", "lock is not proven"),
@@ -606,6 +620,7 @@ pub(crate) mod graph_plan_tests {
                 .await
                 .unwrap();
             assert!(jobs.is_empty(), "{jobs:?}");
+            f.end_now().await;
         })
     }
 
@@ -615,7 +630,7 @@ pub(crate) mod graph_plan_tests {
     fn a_tasks_own_profile_is_shown_beside_its_routes() {
         saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         set_profiles(&f, json!({"opus": {"command": ["claude-agent-acp"]}})).await;
         let (_, data) = proposed(
             &f,
@@ -638,6 +653,7 @@ pub(crate) mod graph_plan_tests {
             !warnings.iter().any(|w| w.starts_with("task 1 ")),
             "{warnings:?}"
         );
+    f.end_now().await;
 })
     }
 
@@ -648,7 +664,7 @@ pub(crate) mod graph_plan_tests {
     fn a_dollar_budget_on_a_mixed_plan_binds_the_sum() {
         saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (id, _) = proposed(
             &f,
             dir.path(),
@@ -678,6 +694,7 @@ pub(crate) mod graph_plan_tests {
         assert_eq!(b.usd_left(&id), Some(0.0));
         // one card for the plan, not one per unit
         assert!(b.spend(&scope, Unit::UsdEst, 1.0).is_empty());
+    f.end_now().await;
 })
     }
 
@@ -687,7 +704,7 @@ pub(crate) mod graph_plan_tests {
     fn approve_sets_limit_share_on_the_plan_scope() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let (id, _) = proposed(
                 &f,
                 dir.path(),
@@ -718,6 +735,7 @@ pub(crate) mod graph_plan_tests {
             );
             let s = summary(&f, &id, false).await.unwrap();
             assert_eq!(s.limits.len(), 1);
+            f.end_now().await;
         })
     }
 
@@ -726,7 +744,7 @@ pub(crate) mod graph_plan_tests {
     fn resume_without_limits_keeps_them_and_empty_limits_clear() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let (id, _) = proposed(
                 &f,
                 dir.path(),
@@ -766,6 +784,7 @@ pub(crate) mod graph_plan_tests {
                 .await
                 .unwrap();
             assert!(f.core.budgets.limits(&scope).is_empty());
+            f.end_now().await;
         })
     }
 
@@ -774,7 +793,7 @@ pub(crate) mod graph_plan_tests {
     fn a_model_without_a_profile_is_the_forecasts_model() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let (id, data) = proposed(
                 &f,
                 dir.path(),
@@ -784,6 +803,7 @@ pub(crate) mod graph_plan_tests {
             assert_eq!(data_for(&data, "profiles", &format!("{id}#1")), None);
             let wants = crate::forecast::wants_from(&f, &id, &data);
             assert_eq!(wants[0].model.as_deref(), Some("claude-haiku-5-5"));
+            f.end_now().await;
         })
     }
 }
@@ -793,26 +813,16 @@ mod resume_tests {
     use super::*;
     use crate::dispatch::Caller;
     use crate::front::Front;
-    use crate::store::WorkDb;
     use norn::write::jobs::{self as write_jobs, NewJob};
     use runstav::methods::agents::ById;
     use runstav::methods::jobs::WithLimits;
-    use runstav::proof::Cap;
     use runstav::registry::Class;
     use serde_json::json;
-    use std::path::Path;
     use std::sync::Arc;
 
-    const JOB: &str = "job-20261103-100000";
+    use super::graph_plan_tests::front;
 
-    fn front(dir: &Path) -> Front {
-        Front::new(
-            Cap::generate().unwrap(),
-            dir.join("hub-x.sock"),
-            WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.join("work.db")),
-        )
-    }
+    const JOB: &str = "job-20261103-100000";
 
     fn user() -> Caller {
         Caller {
@@ -861,7 +871,7 @@ mod resume_tests {
     fn a_rejected_proposal_does_not_resume() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let c = user();
             propose(&f, &c).await;
             stop(&f, &c, by_id()).await.unwrap();
@@ -869,6 +879,7 @@ mod resume_tests {
             let e = resume(&f, &c, with_budget()).await.unwrap_err();
             assert!(e.message.contains("was never approved"), "{}", e.message);
             assert_eq!(status_of(&f).await, "stopped");
+            f.end_now().await;
         })
     }
 
@@ -876,7 +887,7 @@ mod resume_tests {
     fn a_stopped_approved_job_resumes() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let c = user();
             propose(&f, &c).await;
             approve_job(&f, &c, JOB, None).await.unwrap();
@@ -884,6 +895,7 @@ mod resume_tests {
             assert_eq!(status_of(&f).await, "stopped");
             resume(&f, &c, with_budget()).await.unwrap();
             assert_eq!(status_of(&f).await, "running");
+            f.end_now().await;
         })
     }
 
@@ -894,7 +906,7 @@ mod resume_tests {
     fn a_stop_waits_for_the_jobs_work_in_flight() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = Arc::new(front(dir.path()));
+            let f = Arc::new(front(dir.path()).await);
             let c = user();
             propose(&f, &c).await;
             approve_job(&f, &c, JOB, None).await.unwrap();
@@ -926,6 +938,7 @@ mod resume_tests {
             // the start ends: the stop answers
             f.core.runs.set_busy(&task, None);
             stopping.await.unwrap().unwrap();
+            f.end_now().await;
         })
     }
 
@@ -935,7 +948,7 @@ mod resume_tests {
     fn a_mark_whose_work_panicked_is_cleared() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = Arc::new(front(dir.path()));
+            let f = Arc::new(front(dir.path()).await);
             let task = format!("{JOB}#1");
             let mark = BusyMark::set(&f.host(), &task, "merging");
             assert_eq!(f.core.runs.busy_of(&task), Some("merging"));
@@ -947,6 +960,7 @@ mod resume_tests {
             assert!(died.is_err());
             assert_eq!(f.core.runs.busy_of(&task), None);
             f.core.runs.settled(JOB).await;
+            f.end_now().await;
         })
     }
 }

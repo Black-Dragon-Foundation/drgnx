@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod inputs;
+
 use crate::history::HistRow;
 use crate::learn::{Learned, Warmth};
 use crate::model::{Job, JobId, JobTrust, Os, Priority, RunnerTrust, Verdict, WaitReason};
@@ -28,10 +30,23 @@ pub enum RunnerState {
     },
     Draining,
     Preempting,
+    /// Its `hello-ok` names another runner protocol than the hub's: linked, but offered no job and checked no more
+    /// until `runner upgrade` gives it a bundle of the hub's protocol.
+    OldProtocol {
+        theirs: u32,
+        ours: u32,
+    },
     /// Added, or given a new bundle, and no health check has passed on it yet: offered no job until its canary passes.
     /// FAILED: why its last check failed.
     Unproven {
         failed: Option<String>,
+    },
+    /// Its health checks got no answer three times in a row since SINCE (a late probe, a late tool, no disk reading),
+    /// and none has answered since: its health is not known. Offered no job, for WHY (the last check's words), and no
+    /// strike: the next check that answers ends it.
+    Unanswered {
+        since: u64,
+        why: String,
     },
 }
 
@@ -163,8 +178,9 @@ const STAGE_MODE: u8 = 4;
 const STAGE_CELL: u8 = 5;
 const STAGE_CLOUD: u8 = 6;
 
-/// Why trust keeps `job` off `c`, in words.
-fn trust_text(job: &Job, c: &Candidate) -> String {
+/// Why trust keeps `job` off `c`, in words. A job made private by AHEAD commits the public origin lacks says so: its
+/// project is not private.
+fn trust_text(job: &Job, c: &Candidate, ahead: u32) -> String {
     let spec = &job.spec;
     if let Some(k) = spec.keys.iter().find(|k| {
         !trust_ok(
@@ -175,6 +191,13 @@ fn trust_text(job: &Job, c: &Candidate) -> String {
         )
     }) {
         return format!("needs key `{k}`, which runner {} may not get", c.name);
+    }
+    if ahead > 0 {
+        let commits = if ahead == 1 { "commit" } else { "commits" };
+        return format!(
+            "{ahead} {commits} not on origin; runner {} is shared",
+            c.name
+        );
     }
     format!(
         "project {} is private; runner {} is shared",
@@ -188,15 +211,17 @@ fn check(
     send: Send,
     machines_cell_allows: bool,
     with_trust: bool,
+    ahead: u32,
 ) -> Result<(), (u8, WaitReason)> {
     let spec = &job.spec;
     if with_trust && !c.local && !trust_ok(spec.trust, &spec.keys, c.trust, &c.keys_allowed) {
-        return Err((STAGE_TRUST, WaitReason::Trust(trust_text(job, c))));
+        return Err((STAGE_TRUST, WaitReason::Trust(trust_text(job, c, ahead))));
     }
     let pinned_away =
         (spec.local_only && !c.local) || spec.on.as_ref().is_some_and(|on| *on != c.name);
     if pinned_away {
-        return Err((STAGE_TRUST, WaitReason::Pinned));
+        let to = spec.on.clone().unwrap_or_else(|| "this machine".into());
+        return Err((STAGE_TRUST, WaitReason::Pinned(to)));
     }
     if spec.os != c.os {
         return Err((STAGE_OS, WaitReason::Os(spec.os)));
@@ -222,6 +247,7 @@ fn check(
     let state = match &c.state {
         RunnerState::Ready => None,
         RunnerState::Benched(_) => Some(WaitReason::Benched),
+        RunnerState::OldProtocol { .. } => Some(WaitReason::OldProtocol),
         RunnerState::NeedsLogin(_) => Some(WaitReason::NeedsLogin),
         RunnerState::NeedsKeys => Some(WaitReason::NeedsKeys),
         RunnerState::AwaitingConfirm => Some(WaitReason::AwaitingConfirm),
@@ -230,6 +256,7 @@ fn check(
         }
         RunnerState::Draining | RunnerState::Preempting => Some(WaitReason::DrainWaits),
         RunnerState::Unproven { .. } => Some(WaitReason::Unproven),
+        RunnerState::Unanswered { why, .. } => Some(WaitReason::Unanswered(why.clone())),
     };
     if let Some(r) = state {
         return Err((STAGE_STATE, r));
@@ -253,14 +280,16 @@ fn check(
 }
 
 /// Whether candidate `c` may take `job`, checked in this order: trust and the pin, features, the runner's state, the
-/// send and accept modes, the matrix cell. The local machine passes trust, the modes and the cell always.
+/// send and accept modes, the matrix cell. The local machine passes trust, the modes and the cell always. AHEAD is the
+/// job's commits the public origin lacks ([`PlaceCtx::commits_not_on_origin`]): a trust refusal names them as its cause.
 pub fn filter(
     job: &Job,
     c: &Candidate,
     send: Send,
     machines_cell_allows: bool,
+    ahead: u32,
 ) -> Result<(), WaitReason> {
-    check(job, c, send, machines_cell_allows, true).map_err(|(_, r)| r)
+    check(job, c, send, machines_cell_allows, true, ahead).map_err(|(_, r)| r)
 }
 
 /// When `job` would finish on `c` by the static rule: its wait, its start, the transfer (`missing_bytes / link_bps`, 0
@@ -349,7 +378,14 @@ pub fn pick_with(
     // (candidate, estimate, cold: a warm start sorts first)
     let mut passing: Vec<(&Candidate, f64, bool)> = Vec::new();
     for c in cands {
-        match check(job, c, ctx.send, ctx.machines_cell_allows, true) {
+        match check(
+            job,
+            c,
+            ctx.send,
+            ctx.machines_cell_allows,
+            true,
+            ctx.commits_not_on_origin,
+        ) {
             Ok(()) => {
                 let w = warmth(c);
                 let total = finish_with(job, c, ctx.now, learned, w).total_s;
@@ -416,7 +452,14 @@ pub fn feature_words(f: &str) -> String {
 pub fn why_missing(job: &Job, cands: &[Candidate], ctx: &PlaceCtx) -> Option<String> {
     let mut lines = vec![];
     for c in cands {
-        match check(job, c, ctx.send, ctx.machines_cell_allows, true) {
+        match check(
+            job,
+            c,
+            ctx.send,
+            ctx.machines_cell_allows,
+            true,
+            ctx.commits_not_on_origin,
+        ) {
             // a Mac's packages and toolchains have their own hints (the machine-wide text says them)
             Err((STAGE_FEATURES, WaitReason::Features(f)))
                 if !f
@@ -437,12 +480,13 @@ pub fn why_missing(job: &Job, cands: &[Candidate], ctx: &PlaceCtx) -> Option<Str
 /// a runner may take it, or something other than trust holds it.
 pub fn why_here(job: &Job, cands: &[Candidate], ctx: &PlaceCtx) -> Option<String> {
     let remote = || cands.iter().filter(|c| !c.local);
-    if remote().any(|c| filter(job, c, ctx.send, ctx.machines_cell_allows).is_ok()) {
+    let ahead = ctx.commits_not_on_origin;
+    if remote().any(|c| filter(job, c, ctx.send, ctx.machines_cell_allows, ahead).is_ok()) {
         return None;
     }
     // The runners that only trust holds back.
     let free: Vec<&Candidate> = remote()
-        .filter(|c| check(job, c, ctx.send, ctx.machines_cell_allows, false).is_ok())
+        .filter(|c| check(job, c, ctx.send, ctx.machines_cell_allows, false, ahead).is_ok())
         .collect();
     if free.is_empty() {
         return None;
@@ -672,7 +716,7 @@ mod tests {
         mac.os = Os::Macos;
         mac.features = vec!["host-jobs".into()];
         assert_eq!(
-            filter(&j, &mac, Send::All, true),
+            filter(&j, &mac, Send::All, true, 0),
             Err(WaitReason::Os(Os::Linux))
         );
         assert_eq!(
@@ -683,11 +727,11 @@ mod tests {
         j.spec.features = vec!["gpu".into()];
         // the OS is reported before the missing feature
         assert_eq!(
-            filter(&j, &cand("box", RunnerTrust::Mine), Send::All, true),
+            filter(&j, &cand("box", RunnerTrust::Mine), Send::All, true, 0),
             Err(WaitReason::Os(Os::Macos))
         );
         assert_eq!(
-            filter(&j, &local(), Send::All, true),
+            filter(&j, &local(), Send::All, true, 0),
             Err(WaitReason::Os(Os::Macos))
         );
         // a Mac lacking the feature came closer than the hub's Linux machine: the job waits on the feature
@@ -696,10 +740,10 @@ mod tests {
             Pick::Wait(WaitReason::Features(vec!["gpu".into()]))
         );
         j.spec.features = vec![];
-        assert_eq!(filter(&j, &mac, Send::All, true), Ok(()));
+        assert_eq!(filter(&j, &mac, Send::All, true, 0), Ok(()));
         j.spec.keys = vec!["GH_TOKEN".into()];
         assert!(matches!(
-            filter(&j, &mac, Send::All, true),
+            filter(&j, &mac, Send::All, true, 0),
             Err(WaitReason::Trust(t)) if t.contains("Mac")
         ));
     }
@@ -735,32 +779,35 @@ mod tests {
         c.state = RunnerState::Benched("disk".into());
         c.accept = Accept::Heavy;
         assert!(matches!(
-            filter(&j, &c, Send::All, false),
+            filter(&j, &c, Send::All, false, 0),
             Err(WaitReason::Trust(_))
         ));
         c.trust = RunnerTrust::Mine;
         assert_eq!(
-            filter(&j, &c, Send::All, false),
+            filter(&j, &c, Send::All, false, 0),
             Err(WaitReason::Features(keys(&["gpu"])))
         );
         c.features.push("gpu".into());
-        assert_eq!(filter(&j, &c, Send::All, false), Err(WaitReason::Benched));
+        assert_eq!(
+            filter(&j, &c, Send::All, false, 0),
+            Err(WaitReason::Benched)
+        );
         c.state = RunnerState::Ready;
-        assert_eq!(filter(&j, &c, Send::All, false), Err(WaitReason::Mode));
+        assert_eq!(filter(&j, &c, Send::All, false, 0), Err(WaitReason::Mode));
         c.accept = Accept::All;
-        assert_eq!(filter(&j, &c, Send::Heavy, false), Err(WaitReason::Mode));
-        assert_eq!(filter(&j, &c, Send::None, false), Err(WaitReason::Mode));
-        assert_eq!(filter(&j, &c, Send::All, false), Err(WaitReason::Matrix));
-        assert_eq!(filter(&j, &c, Send::All, true), Ok(()));
+        assert_eq!(filter(&j, &c, Send::Heavy, false, 0), Err(WaitReason::Mode));
+        assert_eq!(filter(&j, &c, Send::None, false, 0), Err(WaitReason::Mode));
+        assert_eq!(filter(&j, &c, Send::All, false, 0), Err(WaitReason::Matrix));
+        assert_eq!(filter(&j, &c, Send::All, true, 0), Ok(()));
         // The local machine passes trust, the modes and the cell, but not features or its state.
         let mut l = local();
         l.trust = RunnerTrust::Shared;
         assert_eq!(
-            filter(&j, &l, Send::None, false),
+            filter(&j, &l, Send::None, false, 0),
             Err(WaitReason::Features(keys(&["gpu"])))
         );
         l.features.push("gpu".into());
-        assert_eq!(filter(&j, &l, Send::None, false), Ok(()));
+        assert_eq!(filter(&j, &l, Send::None, false, 0), Ok(()));
         // Each state's reason.
         let states = [
             (
@@ -777,12 +824,19 @@ mod tests {
                 RunnerState::Sleeping { since: 6 },
                 WaitReason::DesktopUnreachable { since: 6 },
             ),
+            (
+                RunnerState::Unanswered {
+                    since: 7,
+                    why: "podman took longer than 30s".into(),
+                },
+                WaitReason::Unanswered("podman took longer than 30s".into()),
+            ),
             (RunnerState::Draining, WaitReason::DrainWaits),
             (RunnerState::Preempting, WaitReason::DrainWaits),
         ];
         for (s, want) in states {
             c.state = s;
-            assert_eq!(filter(&j, &c, Send::All, true), Err(want));
+            assert_eq!(filter(&j, &c, Send::All, true, 0), Err(want));
         }
     }
 
@@ -848,6 +902,7 @@ mod tests {
             warm: true,
             disk_gib: None,
             io_mib: 0,
+            sz: Default::default(),
         };
         let mut c = cand("laptop", RunnerTrust::Mine);
         c.speed = 1.5;
@@ -1012,5 +1067,22 @@ mod tests {
         let mut benched = cand("box", RunnerTrust::Shared);
         benched.state = RunnerState::Benched("disk".into());
         assert_eq!(why_here(&j, &[local(), benched], &ctx()), None);
+    }
+
+    /// A job of a public project that is private only by its commits the origin lacks: each machine's refusal names
+    /// those commits, never "project … is private" (the per-machine wait words since the queue's job store).
+    #[test]
+    fn a_trust_refusal_names_the_commits_not_on_origin() {
+        let mut j = job("j", Priority::P3, 0);
+        j.spec.project = "alpha".into();
+        j.spec.trust = JobTrust::Private;
+        let shared = cand("box", RunnerTrust::Shared);
+        let said = |ahead| match filter(&j, &shared, Send::All, true, ahead) {
+            Err(WaitReason::Trust(t)) => t,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said(1), "1 commit not on origin; runner box is shared");
+        assert_eq!(said(3), "3 commits not on origin; runner box is shared");
+        assert_eq!(said(0), "project alpha is private; runner box is shared");
     }
 }

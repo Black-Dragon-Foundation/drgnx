@@ -92,6 +92,9 @@ pub struct TaskWrite {
     // a hint for the forecast when no profile is named: a named profile runs its own model
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Bounded<String, 128>>,
+    // the model tier of the task's process (mechanical, standard or capable): its fix rounds start there
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<Bounded<String, 16>>,
     // the job role (none: implement), the profile (none: the role's route) and the prose the brief starts with; plain
     // comments, not doc comments, so the plan_write tool's schema carries no extra description
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,6 +129,23 @@ pub struct WriteParams {
     /// A new plan's view file, relative to the project root: `docs/plans/<repo>/<name>.md` (an agent's new plan needs it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Bounded<String, 512>>,
+    /// The spec a new plan derives from: it must be approved (a draft spec is refused, naming the gate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<ParsedId>,
+    /// The plan's mutations table (replaces it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutations: Option<Bounded<Vec<MutationWrite>, 128>>,
+}
+
+// One row of a plan's mutations table: the mutation `m` of task `task` (`Task 3`, `3`), what it changes, and the test
+// row that must fail on it. A plain comment, so the plan_write tool's schema carries no extra description.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MutationWrite {
+    pub m: Bounded<String, 16>,
+    pub task: Bounded<String, 32>,
+    pub mutation: Bounded<String, 512>,
+    pub row: Bounded<String, 256>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

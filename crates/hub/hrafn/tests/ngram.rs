@@ -6,21 +6,30 @@
 //! matcher the regex crate's); the store rows use a real repository in a temp dir, as `exact.rs` does.
 
 use crate::exact::Repo;
-use hrafn::exact::{Case, ExactQuery, need, scan_with};
+use hrafn::exact::{Case, ExactQuery, need};
 use hrafn::ngram::{Grams, Need, build_all, covering, need_of_pattern, need_of_text};
 use hrafn::{FileRow, View};
 use proptest::prelude::*;
 use std::path::Path;
 
-fn write(root: &Path, rel: &str, bytes: &[u8]) {
+fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(&p, bytes).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+    eitri::replace_file(b, &p, bytes).unwrap();
 }
 
-fn commit(root: &Path, msg: &str) {
+/// [`write`] from async code: on saman's `FS` class.
+async fn write_async(root: &Path, rel: &str, bytes: &[u8]) {
+    let (root, rel, bytes) = (root.to_path_buf(), rel.to_string(), bytes.to_vec());
+    saman::blocking::FS
+        .run("ngram-test-write", move |b| write(b, &root, &rel, &bytes))
+        .await
+        .unwrap();
+}
+
+fn commit(b: &saman::Blocking, root: &Path, msg: &str) {
     for args in [&["add", "-A", "-f"][..], &["commit", "-q", "-m", msg][..]] {
-        let o = crate::gitfx::out(root, args);
+        let o = crate::gitfx::out(b, root, args);
         assert!(
             o.status.success(),
             "git {args:?}: {}",
@@ -209,33 +218,36 @@ fn a_case_insensitive_query_keeps_the_kelvin_sign_and_long_s() {
 /// short for a gram narrows nothing.
 #[test]
 fn a_pattern_narrows_by_its_literals() {
-    let lang = hrafn::Lang::parse("rust");
-    let p = hrafn::structural::Pattern::new(
-        crate::set(),
-        lang,
-        "fn $NAME($$$ARGS) { foo_bar($A) }",
-        None,
-    )
+    saman::entry(|b| {
+        let lang = hrafn::Lang::parse("rust");
+        let p = hrafn::structural::Pattern::new(
+            crate::set(b),
+            lang,
+            "fn $NAME($$$ARGS) { foo_bar($A) }",
+            None,
+        )
+        .unwrap();
+        assert!(matches!(need_of_pattern(p.literals()), Need::All(g) if !g.is_empty()));
+        assert_eq!(
+            need_of_pattern(p.literals()),
+            Need::literal(b"foo_bar", true)
+        );
+        let p = hrafn::structural::Pattern::new(crate::set(b), lang, "$A + $B", None).unwrap();
+        assert_eq!(need_of_pattern(p.literals()), Need::Any);
+        let names = [
+            "alpha_one".to_string(),
+            "beta_two".to_string(),
+            "x".to_string(),
+        ];
+        assert_eq!(
+            need_of_pattern(&names),
+            Need::and(vec![
+                Need::literal(b"alpha_one", true),
+                Need::literal(b"beta_two", true)
+            ])
+        );
+    })
     .unwrap();
-    assert!(matches!(need_of_pattern(p.literals()), Need::All(g) if !g.is_empty()));
-    assert_eq!(
-        need_of_pattern(p.literals()),
-        Need::literal(b"foo_bar", true)
-    );
-    let p = hrafn::structural::Pattern::new(crate::set(), lang, "$A + $B", None).unwrap();
-    assert_eq!(need_of_pattern(p.literals()), Need::Any);
-    let names = [
-        "alpha_one".to_string(),
-        "beta_two".to_string(),
-        "x".to_string(),
-    ];
-    assert_eq!(
-        need_of_pattern(&names),
-        Need::and(vec![
-            Need::literal(b"alpha_one", true),
-            Need::literal(b"beta_two", true)
-        ])
-    );
 }
 
 fn q(pattern: &str) -> ExactQuery {
@@ -274,256 +286,257 @@ fn files() -> Vec<(&'static str, Vec<u8>)> {
     v
 }
 
-async fn repo() -> Repo {
+async fn repo(b2: &saman::Blocking) -> Repo {
     let owned = files();
     let refs: Vec<(&str, &[u8])> = owned.iter().map(|(p, b)| (*p, b.as_slice())).collect();
-    Repo::new(&refs).await
+    Repo::new(b2, &refs).await
 }
 
 /// The pairing of every query kind: the answer with the index is the answer without it, and the index did narrow.
 #[test]
 fn a_scan_with_the_index_answers_what_a_scan_without_it_answers() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        let mut narrowed = 0;
-        let queries: Vec<ExactQuery> = vec![
-            q("plan:{"),
-            q("search.install"),
-            q("needle"),
-            q("PLAN_KEY"),
-            q("kelvin"),
-            q("basket"),
-            q("café"),
-            q("CAFÉ"),
-            ExactQuery {
-                pattern: "needle".into(),
-                case: Case::Sensitive,
-                ..q("")
-            },
-            ExactQuery {
-                pattern: "alpha\\r?$".into(),
-                regex: true,
-                ..q("")
-            },
-            ExactQuery {
-                pattern: "pl(an|ain)".into(),
-                regex: true,
-                ..q("")
-            },
-            ExactQuery {
-                pattern: "needle|beta".into(),
-                regex: true,
-                ..q("")
-            },
-            ExactQuery {
-                pattern: "some.*common".into(),
-                regex: true,
-                ..q("")
-            },
-            ExactQuery {
-                pattern: "plan".into(),
-                word: true,
-                ..q("")
-            },
-            ExactQuery {
-                pattern: "nothing like this anywhere".into(),
-                ..q("")
-            },
-            ExactQuery {
-                pattern: ".*".into(),
-                regex: true,
-                limit: 20,
-                ..q("")
-            },
-        ];
-        for query in &queries {
-            let (snap, narrow) = r
-                .store
-                .snapshot_narrowed(View::Base, need(query))
-                .await
-                .unwrap();
-            if narrow.is_some() {
-                narrowed += 1;
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo(b).await;
+            let mut narrowed = 0;
+            let queries: Vec<ExactQuery> = vec![
+                q("plan:{"),
+                q("search.install"),
+                q("needle"),
+                q("PLAN_KEY"),
+                q("kelvin"),
+                q("basket"),
+                q("café"),
+                q("CAFÉ"),
+                ExactQuery {
+                    pattern: "needle".into(),
+                    case: Case::Sensitive,
+                    ..q("")
+                },
+                ExactQuery {
+                    pattern: "alpha\\r?$".into(),
+                    regex: true,
+                    ..q("")
+                },
+                ExactQuery {
+                    pattern: "pl(an|ain)".into(),
+                    regex: true,
+                    ..q("")
+                },
+                ExactQuery {
+                    pattern: "needle|beta".into(),
+                    regex: true,
+                    ..q("")
+                },
+                ExactQuery {
+                    pattern: "some.*common".into(),
+                    regex: true,
+                    ..q("")
+                },
+                ExactQuery {
+                    pattern: "plan".into(),
+                    word: true,
+                    ..q("")
+                },
+                ExactQuery {
+                    pattern: "nothing like this anywhere".into(),
+                    ..q("")
+                },
+                ExactQuery {
+                    pattern: ".*".into(),
+                    regex: true,
+                    limit: 20,
+                    ..q("")
+                },
+            ];
+            for query in &queries {
+                let (snap, narrow) = r
+                    .store
+                    .snapshot_narrowed(View::Base, need(query))
+                    .await
+                    .unwrap();
+                if narrow.is_some() {
+                    narrowed += 1;
+                }
+                let with = crate::scan_on(&snap, &r.root, |_, _| true, query, narrow.as_ref())
+                    .await
+                    .unwrap();
+                let without = r.scan(query).await;
+                assert_eq!(with, without, "{:?}", query.pattern);
             }
-            let with = scan_with(
-                &snap,
-                &r.root,
-                &hrafn::GitCli,
-                &|_| true,
-                query,
-                narrow.as_ref(),
-            )
-            .unwrap();
-            let without = r.scan(query).await;
-            assert_eq!(with, without, "{:?}", query.pattern);
-        }
-        assert!(
-            narrowed >= 8,
-            "the index narrowed {narrowed} of {} queries",
-            queries.len()
-        );
-    });
+            assert!(
+                narrowed >= 8,
+                "the index narrowed {narrowed} of {} queries",
+                queries.len()
+            );
+        });
+    })
+    .unwrap();
 }
 
 /// A query only one file can match reads that file: the candidates are that blob alone, not the tree.
 #[test]
 fn a_rare_literal_has_one_candidate() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        let (snap, narrow) = r
-            .store
-            .snapshot_narrowed(View::Base, need(&q("search.install")))
-            .await
-            .unwrap();
-        let narrow = narrow.expect("a rare literal narrows");
-        assert!(
-            narrow.len() <= 2,
-            "{} candidates of {} files",
-            narrow.len(),
-            snap.len()
-        );
-        let (files, indexed) = (snap.len(), snap.files().filter(|(_, e)| e.indexed).count());
-        assert_eq!(files, indexed, "every parsed file is indexed");
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo(b).await;
+            let (snap, narrow) = r
+                .store
+                .snapshot_narrowed(View::Base, need(&q("search.install")))
+                .await
+                .unwrap();
+            let narrow = narrow.expect("a rare literal narrows");
+            assert!(
+                narrow.len() <= 2,
+                "{} candidates of {} files",
+                narrow.len(),
+                snap.len()
+            );
+            let (files, indexed) = (snap.len(), snap.files().filter(|(_, e)| e.indexed).count());
+            assert_eq!(files, indexed, "every parsed file is indexed");
+        });
+    })
+    .unwrap();
 }
 
 /// A literal in nearly every file is not worth the lookups: the answer is "scan", no candidates.
 #[test]
 fn a_common_literal_scans_instead() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        let (snap, narrow) = r
-            .store
-            .snapshot_narrowed(View::Base, need(&q("common")))
-            .await
-            .unwrap();
-        assert!(narrow.is_none(), "{:?}", narrow.map(|n| n.len()));
-        // the need itself does narrow: a blob of the d/ files holds it, the others do not
-        let n = need(&q("common"));
-        assert!(
-            matches!(&n, Need::Folded(inner) if matches!(**inner, Need::All(_))),
-            "{n:?}"
-        );
-        assert!(snap.len() > 10);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo(b).await;
+            let (snap, narrow) = r
+                .store
+                .snapshot_narrowed(View::Base, need(&q("common")))
+                .await
+                .unwrap();
+            assert!(narrow.is_none(), "{:?}", narrow.map(|n| n.len()));
+            // the need itself does narrow: a blob of the d/ files holds it, the others do not
+            let n = need(&q("common"));
+            assert!(
+                matches!(&n, Need::Folded(inner) if matches!(**inner, Need::All(_))),
+                "{n:?}"
+            );
+            assert!(snap.len() > 10);
+        });
+    })
+    .unwrap();
 }
 
 /// A blob the index does not hold is always read: a file written without grams (an edit not yet indexed) is found.
 #[test]
 fn a_blob_the_index_does_not_hold_is_always_read() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        write(&r.root, "new.txt", b"fresh zebra word\n");
-        let o = crate::gitfx::out(&r.root, &["hash-object", "new.txt"]);
-        let blob = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        r.store
-            .write_file(
-                View::Base,
-                FileRow {
-                    path: "new.txt".into(),
-                    blob: Some(blob),
-                    class: "text".into(),
-                    lang: "text".into(),
-                    generated: false,
-                    size: 17,
-                    indexed_at: 0,
-                    parsed: true,
-                },
-                Vec::new(),
-                Vec::new(),
-            )
-            .await
-            .unwrap();
-        let query = q("zebra");
-        let (snap, narrow) = r
-            .store
-            .snapshot_narrowed(View::Base, need(&query))
-            .await
-            .unwrap();
-        assert!(
-            narrow.is_some(),
-            "the rare word narrows, so the unindexed blob is what keeps the file"
-        );
-        assert!(!snap.get("new.txt").unwrap().indexed);
-        let with = scan_with(
-            &snap,
-            &r.root,
-            &hrafn::GitCli,
-            &|_| true,
-            &query,
-            narrow.as_ref(),
-        )
-        .unwrap();
-        assert_eq!(with.hits.len(), 1, "{with:?}");
-        assert_eq!(with.hits[0].path, "new.txt");
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo(b).await;
+            write_async(&r.root, "new.txt", b"fresh zebra word\n").await;
+            let o = crate::gitfx::out(b, &r.root, &["hash-object", "new.txt"]);
+            let blob = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            r.store
+                .write_file(
+                    View::Base,
+                    FileRow {
+                        path: "new.txt".into(),
+                        blob: Some(blob),
+                        class: "text".into(),
+                        lang: "text".into(),
+                        generated: false,
+                        size: 17,
+                        indexed_at: 0,
+                        parsed: true,
+                    },
+                    Vec::new(),
+                    Vec::new(),
+                )
+                .await
+                .unwrap();
+            let query = q("zebra");
+            let (snap, narrow) = r
+                .store
+                .snapshot_narrowed(View::Base, need(&query))
+                .await
+                .unwrap();
+            assert!(
+                narrow.is_some(),
+                "the rare word narrows, so the unindexed blob is what keeps the file"
+            );
+            assert!(!snap.get("new.txt").unwrap().indexed);
+            let with = crate::scan_on(&snap, &r.root, |_, _| true, &query, narrow.as_ref())
+                .await
+                .unwrap();
+            assert_eq!(with.hits.len(), 1, "{with:?}");
+            assert_eq!(with.hits[0].path, "new.txt");
+        });
+    })
+    .unwrap();
 }
 
 /// A segment per pass, merged by level once the owner runs `maintain`: the segments are fewer than the passes and the
 /// answers do not change.
 #[test]
 fn segments_merge_and_the_answers_stay() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        for i in 0..9 {
-            write(
-                &r.root,
-                &format!("m/g{i}.txt"),
-                format!("merge file {i} unique{i}\n").as_bytes(),
-            );
-            commit(&r.root, "more");
-            r.index().await;
-        }
-        // a pass merges nothing: the owner's `maintain` after the commits does, a step at a time
-        hrafn::maintain(&r.store).await.unwrap();
-        let (segments, blobs) = r.store.ngram_stats().await.unwrap();
-        assert!(segments < 9, "{segments} segments after 9 passes");
-        assert!(blobs >= 9, "{blobs} blobs");
-        for i in [0, 4, 8] {
-            let query = q(&format!("unique{i}"));
-            let (snap, narrow) = r
-                .store
-                .snapshot_narrowed(View::Base, need(&query))
-                .await
-                .unwrap();
-            let with = scan_with(
-                &snap,
-                &r.root,
-                &hrafn::GitCli,
-                &|_| true,
-                &query,
-                narrow.as_ref(),
-            )
-            .unwrap();
-            // the one blob, through the merged segments, and the fixture's `wild` blob every folded need admits
-            let n = narrow.as_ref().map(hrafn::ngram::Candidates::len);
-            assert!(
-                matches!(n, Some(1 | 2)),
-                "unique{i} is one blob (and the wild one), not the tree: {n:?}"
-            );
-            assert_eq!(with.hits.len(), 1, "unique{i}: {with:?}");
-        }
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo(b).await;
+            for i in 0..9 {
+                write_async(
+                    &r.root,
+                    &format!("m/g{i}.txt"),
+                    format!("merge file {i} unique{i}\n").as_bytes(),
+                )
+                .await;
+                commit(b, &r.root, "more");
+                r.index(b).await;
+            }
+            // a pass merges nothing: the owner's `maintain` after the commits does, a step at a time
+            hrafn::maintain(&r.store).await.unwrap();
+            let (segments, blobs) = r.store.ngram_stats().await.unwrap();
+            assert!(segments < 9, "{segments} segments after 9 passes");
+            assert!(blobs >= 9, "{blobs} blobs");
+            for i in [0, 4, 8] {
+                let query = q(&format!("unique{i}"));
+                let (snap, narrow) = r
+                    .store
+                    .snapshot_narrowed(View::Base, need(&query))
+                    .await
+                    .unwrap();
+                let with = crate::scan_on(&snap, &r.root, |_, _| true, &query, narrow.as_ref())
+                    .await
+                    .unwrap();
+                // the one blob, through the merged segments, and the fixture's `wild` blob every folded need admits
+                let n = narrow.as_ref().map(hrafn::ngram::Candidates::len);
+                assert!(
+                    matches!(n, Some(1 | 2)),
+                    "unique{i} is one blob (and the wild one), not the tree: {n:?}"
+                );
+                assert_eq!(with.hits.len(), 1, "unique{i}: {with:?}");
+            }
+        });
+    })
+    .unwrap();
 }
 
 /// A reset drops the index with the rows it was built from, and the next pass builds it again.
 #[test]
 fn a_reset_clears_the_index_and_the_next_pass_builds_it() {
-    saman::block_on_current(async {
-        let r = repo().await;
-        assert!(r.store.ngram_stats().await.unwrap().1 > 0);
-        let rare = need(&q("search.install"));
-        let (_, before) = r
-            .store
-            .snapshot_narrowed(View::Base, rare.clone())
-            .await
-            .unwrap();
-        assert!(before.is_some(), "the index narrows before the reset");
-        hrafn::reset(&r.store).await.unwrap();
-        assert_eq!(r.store.ngram_stats().await.unwrap(), (0, 0));
-        r.index().await;
-        assert!(r.store.ngram_stats().await.unwrap().1 > 0);
-        let (_, after) = r.store.snapshot_narrowed(View::Base, rare).await.unwrap();
-        assert!(after.is_some(), "the rebuilt index narrows again");
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = repo(b).await;
+            assert!(r.store.ngram_stats().await.unwrap().1 > 0);
+            let rare = need(&q("search.install"));
+            let (_, before) = r
+                .store
+                .snapshot_narrowed(View::Base, rare.clone())
+                .await
+                .unwrap();
+            assert!(before.is_some(), "the index narrows before the reset");
+            hrafn::reset(&r.store).await.unwrap();
+            assert_eq!(r.store.ngram_stats().await.unwrap(), (0, 0));
+            r.index(b).await;
+            assert!(r.store.ngram_stats().await.unwrap().1 > 0);
+            let (_, after) = r.store.snapshot_narrowed(View::Base, rare).await.unwrap();
+            assert!(after.is_some(), "the rebuilt index narrows again");
+        });
+    })
+    .unwrap();
 }

@@ -593,13 +593,14 @@ struct Run<K> {
 
 impl<K: Kinds> Core for Run<K> {
     type Event = Step<K>;
-    fn step(&mut self, ev: Step<K>) -> Vec<Step<K>> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Step<K>) -> Vec<Step<K>> {
         self.w.apply(&ev.0);
         Vec::new()
     }
 }
 
 fn run<K: Kinds>(
+    b: &saman::Blocking,
     sources: Vec<(&'static str, Vec<Ev>)>,
     make: impl Fn() -> World,
     mut check: impl FnMut(&World, &World) -> Result<(), String>,
@@ -609,6 +610,7 @@ fn run<K: Kinds>(
         p.source(name, steps::<K>(evs));
     }
     every_order(
+        b,
         &p,
         Bound::default(),
         || Run::<K> {
@@ -640,252 +642,272 @@ use At::{O, S};
 /// ends end with nothing counted.
 #[test]
 fn every_order_open_data_fin_reach_the_other_end_once() {
-    kinds!(K: "Accept", "Send", "Eof", "Write", "Read");
-    let r = run::<K>(
-        vec![
-            (
-                "sidecar's job",
-                vec![
-                    Ev::Accept,
-                    Ev::Accept,
-                    Ev::Send {
-                        at: S,
-                        s: 1,
-                        n: 20_000,
-                    },
-                    Ev::Send {
-                        at: S,
-                        s: 3,
-                        n: 100,
-                    },
-                    Ev::Eof { at: S, s: 1 },
-                    Ev::Eof { at: S, s: 3 },
-                ],
-            ),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 4)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 4)),
-            (
-                "owner's upstream",
-                vec![
-                    Ev::Send { at: O, s: 1, n: 30 },
-                    Ev::Eof { at: O, s: 1 },
-                    Ev::Eof { at: O, s: 3 },
-                ],
-            ),
-            ("owner's writer", n_of(Ev::Write { at: O }, 2)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
-        ],
-        World::new,
-        |_, w| {
-            w.no_violation()?;
-            w.whole(1)?;
-            w.whole(3)?;
-            w.all_closed()
-        },
-    );
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        kinds!(K: "Accept", "Send", "Eof", "Write", "Read");
+        let r = run::<K>(
+            b,
+            vec![
+                (
+                    "sidecar's job",
+                    vec![
+                        Ev::Accept,
+                        Ev::Accept,
+                        Ev::Send {
+                            at: S,
+                            s: 1,
+                            n: 20_000,
+                        },
+                        Ev::Send {
+                            at: S,
+                            s: 3,
+                            n: 100,
+                        },
+                        Ev::Eof { at: S, s: 1 },
+                        Ev::Eof { at: S, s: 3 },
+                    ],
+                ),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 4)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 4)),
+                (
+                    "owner's upstream",
+                    vec![
+                        Ev::Send { at: O, s: 1, n: 30 },
+                        Ev::Eof { at: O, s: 1 },
+                        Ev::Eof { at: O, s: 3 },
+                    ],
+                ),
+                ("owner's writer", n_of(Ev::Write { at: O }, 2)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
+            ],
+            World::new,
+            |_, w| {
+                w.no_violation()?;
+                w.whole(1)?;
+                w.whole(3)?;
+                w.all_closed()
+            },
+        );
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 /// [A] A stream reset mid-transfer leaves the other stream whole, in every order.
 #[test]
 fn every_order_rst_mid_stream_leaves_the_other_stream_whole() {
-    kinds!(K: "Accept", "Send", "Eof", "Reset", "Write", "Read");
-    run::<K>(
-        vec![
-            (
-                "sidecar's job",
-                vec![
-                    Ev::Accept,
-                    Ev::Accept,
-                    Ev::Send {
-                        at: S,
-                        s: 1,
-                        n: 20_000,
-                    },
-                    Ev::Send {
-                        at: S,
-                        s: 3,
-                        n: 20_000,
-                    },
-                    Ev::Reset { at: S, s: 1 },
-                    Ev::Eof { at: S, s: 3 },
-                ],
-            ),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 4)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 4)),
-            (
-                "owner's upstream",
-                vec![
-                    Ev::Send {
-                        at: O,
-                        s: 3,
-                        n: 100,
-                    },
-                    Ev::Eof { at: O, s: 3 },
-                    Ev::Send {
-                        at: O,
-                        s: 1,
-                        n: 100,
-                    },
-                ],
-            ),
-            ("owner's writer", n_of(Ev::Write { at: O }, 2)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
-        ],
-        World::new,
-        |_, w| {
-            w.no_violation()?;
-            w.whole(3)?;
-            for end in [&w.s, &w.o] {
-                if !end.dropped.contains(&1) {
-                    return Err(format!("{:?} never dropped stream 1", end.side));
+    saman::entry(|b| {
+        kinds!(K: "Accept", "Send", "Eof", "Reset", "Write", "Read");
+        run::<K>(
+            b,
+            vec![
+                (
+                    "sidecar's job",
+                    vec![
+                        Ev::Accept,
+                        Ev::Accept,
+                        Ev::Send {
+                            at: S,
+                            s: 1,
+                            n: 20_000,
+                        },
+                        Ev::Send {
+                            at: S,
+                            s: 3,
+                            n: 20_000,
+                        },
+                        Ev::Reset { at: S, s: 1 },
+                        Ev::Eof { at: S, s: 3 },
+                    ],
+                ),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 4)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 4)),
+                (
+                    "owner's upstream",
+                    vec![
+                        Ev::Send {
+                            at: O,
+                            s: 3,
+                            n: 100,
+                        },
+                        Ev::Eof { at: O, s: 3 },
+                        Ev::Send {
+                            at: O,
+                            s: 1,
+                            n: 100,
+                        },
+                    ],
+                ),
+                ("owner's writer", n_of(Ev::Write { at: O }, 2)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
+            ],
+            World::new,
+            |_, w| {
+                w.no_violation()?;
+                w.whole(3)?;
+                for end in [&w.s, &w.o] {
+                    if !end.dropped.contains(&1) {
+                        return Err(format!("{:?} never dropped stream 1", end.side));
+                    }
                 }
-            }
-            w.all_closed()
-        },
-    );
+                w.all_closed()
+            },
+        );
+    })
+    .unwrap();
 }
 
 /// [A] Both ways: one end resets a stream while the other's `DATA` for it is in flight. The late `DATA` is
 /// discarded (in some order, at least), there is no violation, and the other stream finishes.
 #[test]
 fn every_order_rst_crossing_data_leaves_the_channel_whole() {
-    kinds!(K: "Send", "Eof", "Reset", "Write", "Read");
-    for (sender, resetter) in [(O, S), (S, O)] {
-        let discarded = Cell::new(0usize);
-        run::<K>(
-            vec![
-                (
-                    "sender",
-                    vec![
-                        Ev::Send {
-                            at: sender,
-                            s: 1,
-                            n: 40_000,
-                        },
-                        Ev::Send {
-                            at: sender,
-                            s: 3,
-                            n: 100,
-                        },
-                        Ev::Eof { at: sender, s: 3 },
-                    ],
-                ),
-                ("sender's writer", n_of(Ev::Write { at: sender }, 4)),
-                ("resetter's reader", n_of(Ev::Read { at: resetter }, 4)),
-                (
-                    "resetter",
-                    vec![
-                        Ev::Reset { at: resetter, s: 1 },
-                        Ev::Eof { at: resetter, s: 3 },
-                    ],
-                ),
-                ("resetter's writer", n_of(Ev::Write { at: resetter }, 2)),
-                ("sender's reader", n_of(Ev::Read { at: sender }, 2)),
-            ],
-            || World::with_streams(2),
-            |_, w| {
-                w.no_violation()?;
-                w.whole(3)?;
-                w.all_closed()?;
-                let late = [&w.s, &w.o]
-                    .iter()
-                    .flat_map(|e| e.discarded.iter())
-                    .filter(|(s, k)| *s == 1 && *k == Kind::Data)
-                    .count();
-                discarded.set(discarded.get() + late);
-                Ok(())
-            },
-        );
-        assert!(
-            discarded.get() > 0,
-            "no order had DATA for stream 1 cross its RST ({sender:?} sends)"
-        );
-    }
+    saman::entry(|b| {
+        kinds!(K: "Send", "Eof", "Reset", "Write", "Read");
+        for (sender, resetter) in [(O, S), (S, O)] {
+            let discarded = Cell::new(0usize);
+            run::<K>(
+                b,
+                vec![
+                    (
+                        "sender",
+                        vec![
+                            Ev::Send {
+                                at: sender,
+                                s: 1,
+                                n: 40_000,
+                            },
+                            Ev::Send {
+                                at: sender,
+                                s: 3,
+                                n: 100,
+                            },
+                            Ev::Eof { at: sender, s: 3 },
+                        ],
+                    ),
+                    ("sender's writer", n_of(Ev::Write { at: sender }, 4)),
+                    ("resetter's reader", n_of(Ev::Read { at: resetter }, 4)),
+                    (
+                        "resetter",
+                        vec![
+                            Ev::Reset { at: resetter, s: 1 },
+                            Ev::Eof { at: resetter, s: 3 },
+                        ],
+                    ),
+                    ("resetter's writer", n_of(Ev::Write { at: resetter }, 2)),
+                    ("sender's reader", n_of(Ev::Read { at: sender }, 2)),
+                ],
+                || World::with_streams(2),
+                |_, w| {
+                    w.no_violation()?;
+                    w.whole(3)?;
+                    w.all_closed()?;
+                    let late = [&w.s, &w.o]
+                        .iter()
+                        .flat_map(|e| e.discarded.iter())
+                        .filter(|(s, k)| *s == 1 && *k == Kind::Data)
+                        .count();
+                    discarded.set(discarded.get() + late);
+                    Ok(())
+                },
+            );
+            assert!(
+                discarded.get() > 0,
+                "no order had DATA for stream 1 cross its RST ({sender:?} sends)"
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// [A] A `CREDIT` the owner wrote after its `FIN` reaches a sidecar that already closed the stream: discarded, in
 /// every order, and never a violation.
 #[test]
 fn every_order_credit_after_both_fins_is_discarded() {
-    kinds!(K: "Send", "Eof", "Drain", "Write", "Read");
-    let late = Cell::new(0usize);
-    run::<K>(
-        vec![
-            (
-                "sidecar's job",
-                vec![
-                    Ev::Send {
-                        at: S,
-                        s: 1,
-                        n: 30_000,
-                    },
-                    Ev::Eof { at: S, s: 1 },
-                ],
-            ),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 3)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 3)),
-            ("owner's consumer", n_of(Ev::Drain { at: O, s: 1 }, 2)),
-            ("owner's upstream", vec![Ev::Eof { at: O, s: 1 }]),
-            ("owner's writer", n_of(Ev::Write { at: O }, 3)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 3)),
-        ],
-        || {
-            let mut w = World::with_streams(1);
-            w.o.auto_drain = false;
-            w
-        },
-        |_, w| {
-            w.no_violation()?;
-            w.whole(1)?;
-            w.all_closed()?;
-            late.set(
-                late.get()
-                    + w.s
-                        .discarded
-                        .iter()
-                        .filter(|(_, k)| *k == Kind::Credit)
-                        .count(),
-            );
-            Ok(())
-        },
-    );
-    assert!(
-        late.get() > 0,
-        "no order had a CREDIT arrive after both FINs"
-    );
+    saman::entry(|b| {
+        kinds!(K: "Send", "Eof", "Drain", "Write", "Read");
+        let late = Cell::new(0usize);
+        run::<K>(
+            b,
+            vec![
+                (
+                    "sidecar's job",
+                    vec![
+                        Ev::Send {
+                            at: S,
+                            s: 1,
+                            n: 30_000,
+                        },
+                        Ev::Eof { at: S, s: 1 },
+                    ],
+                ),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 3)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 3)),
+                ("owner's consumer", n_of(Ev::Drain { at: O, s: 1 }, 2)),
+                ("owner's upstream", vec![Ev::Eof { at: O, s: 1 }]),
+                ("owner's writer", n_of(Ev::Write { at: O }, 3)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 3)),
+            ],
+            || {
+                let mut w = World::with_streams(1);
+                w.o.auto_drain = false;
+                w
+            },
+            |_, w| {
+                w.no_violation()?;
+                w.whole(1)?;
+                w.all_closed()?;
+                late.set(
+                    late.get()
+                        + w.s
+                            .discarded
+                            .iter()
+                            .filter(|(_, k)| *k == Kind::Credit)
+                            .count(),
+                );
+                Ok(())
+            },
+        );
+        assert!(
+            late.get() > 0,
+            "no order had a CREDIT arrive after both FINs"
+        );
+    })
+    .unwrap();
 }
 
 /// [A] A `FIN` and an `RST` for one stream cross: the `FIN` is discarded, in every order, and never a violation.
 #[test]
 fn every_order_fin_crossing_rst_is_discarded() {
-    kinds!(K: "Eof", "Reset", "Write", "Read");
-    let late = Cell::new(0usize);
-    run::<K>(
-        vec![
-            ("sidecar's job", vec![Ev::Eof { at: S, s: 1 }]),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 2)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 2)),
-            ("owner's upstream", vec![Ev::Reset { at: O, s: 1 }]),
-            ("owner's writer", n_of(Ev::Write { at: O }, 2)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
-        ],
-        || World::with_streams(1),
-        |_, w| {
-            w.no_violation()?;
-            w.all_closed()?;
-            late.set(
-                late.get()
-                    + w.o
-                        .discarded
-                        .iter()
-                        .filter(|(_, k)| *k == Kind::Fin)
-                        .count(),
-            );
-            Ok(())
-        },
-    );
-    assert!(late.get() > 0, "no order had the FIN cross the RST");
+    saman::entry(|b| {
+        kinds!(K: "Eof", "Reset", "Write", "Read");
+        let late = Cell::new(0usize);
+        run::<K>(
+            b,
+            vec![
+                ("sidecar's job", vec![Ev::Eof { at: S, s: 1 }]),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 2)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 2)),
+                ("owner's upstream", vec![Ev::Reset { at: O, s: 1 }]),
+                ("owner's writer", n_of(Ev::Write { at: O }, 2)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
+            ],
+            || World::with_streams(1),
+            |_, w| {
+                w.no_violation()?;
+                w.all_closed()?;
+                late.set(
+                    late.get()
+                        + w.o
+                            .discarded
+                            .iter()
+                            .filter(|(_, k)| *k == Kind::Fin)
+                            .count(),
+                );
+                Ok(())
+            },
+        );
+        assert!(late.get() > 0, "no order had the FIN cross the RST");
+    })
+    .unwrap();
 }
 
 /// [A] Both ways: a stream's last 256 KiB and more (a full window, then what waits for credit) and its local EOF,
@@ -893,76 +915,80 @@ fn every_order_fin_crossing_rst_is_discarded() {
 /// `FIN` comes after its stream's last `DATA`, and the peer's `Mux` takes it all with no `DataAfterFin`.
 #[test]
 fn every_order_fin_follows_its_last_data() {
-    kinds!(K: "Send", "Eof", "Drain", "Write", "Read");
-    for (big, peer) in [(S, O), (O, S)] {
-        let total = WINDOW as usize + 20_000;
-        run::<K>(
-            vec![
-                (
-                    "the big stream",
-                    vec![
-                        Ev::Send {
-                            at: big,
-                            s: 1,
-                            n: total,
-                        },
-                        Ev::Eof { at: big, s: 1 },
-                    ],
-                ),
-                ("its writer", n_of(Ev::Write { at: big }, 8)),
-                ("the peer's reader", n_of(Ev::Read { at: peer }, 8)),
-                ("the peer's consumer", n_of(Ev::Drain { at: peer, s: 1 }, 2)),
-                ("the peer's writer", n_of(Ev::Write { at: peer }, 2)),
-                ("its reader", n_of(Ev::Read { at: big }, 2)),
-                (
-                    "the second stream",
-                    vec![
-                        Ev::Send {
-                            at: big,
-                            s: 3,
-                            n: 100,
-                        },
-                        Ev::Send {
-                            at: peer,
-                            s: 3,
-                            n: 100,
-                        },
-                        Ev::Eof { at: big, s: 3 },
-                        Ev::Eof { at: peer, s: 3 },
-                        Ev::Eof { at: peer, s: 1 },
-                    ],
-                ),
-            ],
-            || {
-                let mut w = World::with_streams(2);
-                match peer {
-                    S => w.s.auto_drain = false,
-                    O => w.o.auto_drain = false,
-                }
-                w
-            },
-            |_, w| {
-                w.no_violation()?;
-                for end in [&w.s, &w.o] {
-                    for (i, (s, k)) in end.wire.iter().enumerate() {
-                        if *k == Kind::Fin
-                            && let Some(j) = end.wire[i..]
-                                .iter()
-                                .position(|(t, k)| t == s && *k == Kind::Data)
-                        {
-                            return Err(format!(
-                                "{:?} wrote DATA {s} {j} frames after its FIN",
-                                end.side
-                            ));
+    saman::entry(|b| {
+        kinds!(K: "Send", "Eof", "Drain", "Write", "Read");
+        for (big, peer) in [(S, O), (O, S)] {
+            let total = WINDOW as usize + 20_000;
+            run::<K>(
+                b,
+                vec![
+                    (
+                        "the big stream",
+                        vec![
+                            Ev::Send {
+                                at: big,
+                                s: 1,
+                                n: total,
+                            },
+                            Ev::Eof { at: big, s: 1 },
+                        ],
+                    ),
+                    ("its writer", n_of(Ev::Write { at: big }, 8)),
+                    ("the peer's reader", n_of(Ev::Read { at: peer }, 8)),
+                    ("the peer's consumer", n_of(Ev::Drain { at: peer, s: 1 }, 2)),
+                    ("the peer's writer", n_of(Ev::Write { at: peer }, 2)),
+                    ("its reader", n_of(Ev::Read { at: big }, 2)),
+                    (
+                        "the second stream",
+                        vec![
+                            Ev::Send {
+                                at: big,
+                                s: 3,
+                                n: 100,
+                            },
+                            Ev::Send {
+                                at: peer,
+                                s: 3,
+                                n: 100,
+                            },
+                            Ev::Eof { at: big, s: 3 },
+                            Ev::Eof { at: peer, s: 3 },
+                            Ev::Eof { at: peer, s: 1 },
+                        ],
+                    ),
+                ],
+                || {
+                    let mut w = World::with_streams(2);
+                    match peer {
+                        S => w.s.auto_drain = false,
+                        O => w.o.auto_drain = false,
+                    }
+                    w
+                },
+                |_, w| {
+                    w.no_violation()?;
+                    for end in [&w.s, &w.o] {
+                        for (i, (s, k)) in end.wire.iter().enumerate() {
+                            if *k == Kind::Fin
+                                && let Some(j) = end.wire[i..]
+                                    .iter()
+                                    .position(|(t, k)| t == s && *k == Kind::Data)
+                            {
+                                return Err(format!(
+                                    "{:?} wrote DATA {s} {j} frames after its FIN",
+                                    end.side
+                                ));
+                            }
                         }
                     }
-                }
-                w.whole(1)?;
-                w.whole(3)?;
-                w.all_closed()
-            },
-        );
-    }
+                    w.whole(1)?;
+                    w.whole(3)?;
+                    w.all_closed()
+                },
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// [A] 64 counted streams: one closed by a local `RST`, one by both `FIN`s with the sidecar's held behind a full
@@ -970,48 +996,52 @@ fn every_order_fin_follows_its_last_data() {
 /// owner never counts a 65th and never refuses one; both clients open in the end.
 #[test]
 fn every_order_close_then_open_never_exceeds_64() {
-    kinds!(K: "Send", "Eof", "Reset", "Accept", "Write", "Read");
-    run::<K>(
-        vec![
-            (
-                "sidecar's jobs",
-                vec![
-                    Ev::Send {
-                        at: S,
-                        s: 3,
-                        n: WINDOW as usize,
-                    },
-                    Ev::Eof { at: S, s: 3 },
-                    Ev::Reset { at: S, s: 1 },
-                    Ev::Accept,
-                    Ev::Accept,
-                ],
-            ),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 6)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 6)),
-            ("owner's upstream", vec![Ev::Eof { at: O, s: 3 }]),
-            ("owner's writer", n_of(Ev::Write { at: O }, 2)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
-        ],
-        || World::with_streams(MAX_STREAMS),
-        |_, w| {
-            w.no_violation()?;
-            if w.o.max_counted > MAX_STREAMS || w.o.refused > 0 {
-                return Err(format!(
-                    "the owner counted up to {} and refused {}",
-                    w.o.max_counted, w.o.refused
-                ));
-            }
-            w.whole(3)?;
-            // the 65th and 66th clients, each let in by one of the two closes
-            for s in [2 * MAX_STREAMS as u32 + 1, 2 * MAX_STREAMS as u32 + 3] {
-                if !w.o.known.contains(&s) {
-                    return Err(format!("stream {s} never opened"));
+    saman::entry(|b| {
+        kinds!(K: "Send", "Eof", "Reset", "Accept", "Write", "Read");
+        run::<K>(
+            b,
+            vec![
+                (
+                    "sidecar's jobs",
+                    vec![
+                        Ev::Send {
+                            at: S,
+                            s: 3,
+                            n: WINDOW as usize,
+                        },
+                        Ev::Eof { at: S, s: 3 },
+                        Ev::Reset { at: S, s: 1 },
+                        Ev::Accept,
+                        Ev::Accept,
+                    ],
+                ),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 6)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 6)),
+                ("owner's upstream", vec![Ev::Eof { at: O, s: 3 }]),
+                ("owner's writer", n_of(Ev::Write { at: O }, 2)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
+            ],
+            || World::with_streams(MAX_STREAMS),
+            |_, w| {
+                w.no_violation()?;
+                if w.o.max_counted > MAX_STREAMS || w.o.refused > 0 {
+                    return Err(format!(
+                        "the owner counted up to {} and refused {}",
+                        w.o.max_counted, w.o.refused
+                    ));
                 }
-            }
-            Ok(())
-        },
-    );
+                w.whole(3)?;
+                // the 65th and 66th clients, each let in by one of the two closes
+                for s in [2 * MAX_STREAMS as u32 + 1, 2 * MAX_STREAMS as u32 + 3] {
+                    if !w.o.known.contains(&s) {
+                        return Err(format!("stream {s} never opened"));
+                    }
+                }
+                Ok(())
+            },
+        );
+    })
+    .unwrap();
 }
 
 /// [A] 64 counted streams; the owner resets one (its proxy dropped it) while a 65th client waits at the sidecar. The
@@ -1021,82 +1051,90 @@ fn every_order_close_then_open_never_exceeds_64() {
 /// took it.
 #[test]
 fn every_order_the_owners_rst_frees_its_place_before_the_sidecar_answers() {
-    kinds!(K: "Reset", "Take", "Put", "Ack", "Accept", "Write", "Read");
-    run::<K>(
-        vec![
-            ("owner's upstream", vec![Ev::Reset { at: O, s: 1 }]),
-            (
-                "owner's writer",
-                vec![Ev::Take { at: O }, Ev::Put { at: O }, Ev::Ack { at: O }],
-            ),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 1)),
-            ("the 65th client", vec![Ev::Accept]),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 1)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 1)),
-        ],
-        || World::with_streams(MAX_STREAMS),
-        |_, w| {
-            w.no_violation()?;
-            if w.o.max_counted > MAX_STREAMS || w.o.refused > 0 {
-                return Err(format!(
-                    "the owner counted up to {} and refused {}",
-                    w.o.max_counted, w.o.refused
-                ));
-            }
-            let s65 = 2 * MAX_STREAMS as u32 + 1;
-            if !w.o.known.contains(&s65) {
-                return Err(format!("stream {s65} never opened at the owner"));
-            }
-            Ok(())
-        },
-    );
+    saman::entry(|b| {
+        kinds!(K: "Reset", "Take", "Put", "Ack", "Accept", "Write", "Read");
+        run::<K>(
+            b,
+            vec![
+                ("owner's upstream", vec![Ev::Reset { at: O, s: 1 }]),
+                (
+                    "owner's writer",
+                    vec![Ev::Take { at: O }, Ev::Put { at: O }, Ev::Ack { at: O }],
+                ),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 1)),
+                ("the 65th client", vec![Ev::Accept]),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 1)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 1)),
+            ],
+            || World::with_streams(MAX_STREAMS),
+            |_, w| {
+                w.no_violation()?;
+                if w.o.max_counted > MAX_STREAMS || w.o.refused > 0 {
+                    return Err(format!(
+                        "the owner counted up to {} and refused {}",
+                        w.o.max_counted, w.o.refused
+                    ));
+                }
+                let s65 = 2 * MAX_STREAMS as u32 + 1;
+                if !w.o.known.contains(&s65) {
+                    return Err(format!("stream {s65} never opened at the owner"));
+                }
+                Ok(())
+            },
+        );
+    })
+    .unwrap();
 }
 
 /// [A] Three clients accepted back to back, the writer's passes interleaved with `DATA` and `CREDIT`s: the `OPEN`s on
 /// the wire rise by 2, and the owner sees no `NotRisingByTwo`.
 #[test]
 fn every_order_opens_leave_in_id_order() {
-    kinds!(K: "Accept", "Send", "Write", "Read");
-    run::<K>(
-        vec![
-            (
-                "sidecar's jobs",
-                vec![
-                    Ev::Accept,
-                    Ev::Send {
-                        at: S,
-                        s: 1,
-                        n: 20_000,
-                    },
-                    Ev::Accept,
-                    Ev::Send {
-                        at: S,
-                        s: 3,
-                        n: 100,
-                    },
-                    Ev::Accept,
-                ],
-            ),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 5)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 5)),
-            ("owner's writer", n_of(Ev::Write { at: O }, 2)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
-        ],
-        World::new,
-        |_, w| {
-            w.no_violation()?;
-            let opens: Vec<u32> =
-                w.s.wire
-                    .iter()
-                    .filter(|(_, k)| *k == Kind::Open)
-                    .map(|(s, _)| *s)
-                    .collect();
-            if opens != [1, 3, 5] {
-                return Err(format!("OPENs on the wire: {opens:?}"));
-            }
-            Ok(())
-        },
-    );
+    saman::entry(|b| {
+        kinds!(K: "Accept", "Send", "Write", "Read");
+        run::<K>(
+            b,
+            vec![
+                (
+                    "sidecar's jobs",
+                    vec![
+                        Ev::Accept,
+                        Ev::Send {
+                            at: S,
+                            s: 1,
+                            n: 20_000,
+                        },
+                        Ev::Accept,
+                        Ev::Send {
+                            at: S,
+                            s: 3,
+                            n: 100,
+                        },
+                        Ev::Accept,
+                    ],
+                ),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 5)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 5)),
+                ("owner's writer", n_of(Ev::Write { at: O }, 2)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 2)),
+            ],
+            World::new,
+            |_, w| {
+                w.no_violation()?;
+                let opens: Vec<u32> =
+                    w.s.wire
+                        .iter()
+                        .filter(|(_, k)| *k == Kind::Open)
+                        .map(|(s, _)| *s)
+                        .collect();
+                if opens != [1, 3, 5] {
+                    return Err(format!("OPENs on the wire: {opens:?}"));
+                }
+                Ok(())
+            },
+        );
+    })
+    .unwrap();
 }
 
 /// [A] An accept and its reset before the writer's next pass, against every position of a pass busy with another
@@ -1104,67 +1142,72 @@ fn every_order_opens_leave_in_id_order() {
 /// `AboveHighest`.
 #[test]
 fn every_order_instant_reset_sends_open_first() {
-    kinds!(K: "Accept", "Reset", "Send", "Write", "Read");
-    run::<K>(
-        vec![
-            (
-                "the instant client",
-                vec![Ev::Accept, Ev::Reset { at: S, s: 3 }],
-            ),
-            (
-                "stream 1's job",
-                vec![Ev::Send {
-                    at: S,
-                    s: 1,
-                    n: 40_000,
-                }],
-            ),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 5)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 5)),
-            (
-                "owner's upstream",
-                vec![Ev::Send {
-                    at: O,
-                    s: 1,
-                    n: 100,
-                }],
-            ),
-            ("owner's writer", n_of(Ev::Write { at: O }, 1)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 1)),
-        ],
-        || World::with_streams(1),
-        |_, w| {
-            w.no_violation()?;
-            let of3: Vec<Kind> =
-                w.s.wire
-                    .iter()
-                    .filter(|(s, _)| *s == 3)
-                    .map(|(_, k)| *k)
-                    .collect();
-            if of3 != [Kind::Open, Kind::Rst] {
-                return Err(format!("stream 3 on the wire: {of3:?}"));
-            }
-            // stream 1 stays open; stream 3 counts nowhere
-            if w.s.mux.counted() != 1 || w.o.mux.counted() != 1 {
-                return Err(format!(
-                    "counted: sidecar {}, owner {}",
-                    w.s.mux.counted(),
-                    w.o.mux.counted()
-                ));
-            }
-            Ok(())
-        },
-    );
+    saman::entry(|b| {
+        kinds!(K: "Accept", "Reset", "Send", "Write", "Read");
+        run::<K>(
+            b,
+            vec![
+                (
+                    "the instant client",
+                    vec![Ev::Accept, Ev::Reset { at: S, s: 3 }],
+                ),
+                (
+                    "stream 1's job",
+                    vec![Ev::Send {
+                        at: S,
+                        s: 1,
+                        n: 40_000,
+                    }],
+                ),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 5)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 5)),
+                (
+                    "owner's upstream",
+                    vec![Ev::Send {
+                        at: O,
+                        s: 1,
+                        n: 100,
+                    }],
+                ),
+                ("owner's writer", n_of(Ev::Write { at: O }, 1)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 1)),
+            ],
+            || World::with_streams(1),
+            |_, w| {
+                w.no_violation()?;
+                let of3: Vec<Kind> =
+                    w.s.wire
+                        .iter()
+                        .filter(|(s, _)| *s == 3)
+                        .map(|(_, k)| *k)
+                        .collect();
+                if of3 != [Kind::Open, Kind::Rst] {
+                    return Err(format!("stream 3 on the wire: {of3:?}"));
+                }
+                // stream 1 stays open; stream 3 counts nowhere
+                if w.s.mux.counted() != 1 || w.o.mux.counted() != 1 {
+                    return Err(format!(
+                        "counted: sidecar {}, owner {}",
+                        w.s.mux.counted(),
+                        w.o.mux.counted()
+                    ));
+                }
+                Ok(())
+            },
+        );
+    })
+    .unwrap();
 }
 
 /// [A] Two streams; the owner's consumer of stream 1 never drains. Stream 1 stops at its window and waits; stream 3's
 /// 1 MiB arrives whole and drains, in every order of the sidecar's writes, the owner's reads and their `CREDIT`s.
 #[test]
 fn every_order_a_full_window_stalls_only_its_stream() {
+    saman::entry(|b| {
     kinds!(K: "Send", "Eof", "Write", "Read");
     const MIB: usize = 1 << 20;
     let over = 30_000;
-    run::<K>(
+    run::<K>(b,
         vec![
             (
                 "stream 1's job",
@@ -1212,6 +1255,7 @@ fn every_order_a_full_window_stalls_only_its_stream() {
             Ok(())
         },
     );
+}).unwrap();
 }
 
 /// [A] The sidecar's output ends (its process is gone) while two streams carry bytes both ways, in every order of
@@ -1219,45 +1263,49 @@ fn every_order_a_full_window_stalls_only_its_stream() {
 /// stream it knew went down, by its own close or with the channel. Nothing breaks a rule on the way.
 #[test]
 fn every_order_sidecar_eof_ends_every_stream_and_returns_eof() {
-    kinds!(K: "Accept", "Send", "Close", "Write", "Read");
-    run::<K>(
-        vec![
-            (
-                "sidecar's jobs",
-                vec![
-                    Ev::Accept,
-                    Ev::Send {
-                        at: S,
-                        s: 1,
-                        n: 20_000,
-                    },
-                    Ev::Accept,
-                    Ev::Send {
-                        at: S,
-                        s: 3,
-                        n: 100,
-                    },
-                    Ev::Close { at: S },
-                ],
-            ),
-            ("sidecar's writer", n_of(Ev::Write { at: S }, 4)),
-            ("owner's reader", n_of(Ev::Read { at: O }, 5)),
-            ("owner's upstream", vec![Ev::Send { at: O, s: 1, n: 50 }]),
-            ("owner's writer", n_of(Ev::Write { at: O }, 1)),
-            ("sidecar's reader", n_of(Ev::Read { at: S }, 1)),
-        ],
-        World::new,
-        |_, w| {
-            w.no_violation()?;
-            if !w.o.ended {
-                return Err("the owner's channel never ended".into());
-            }
-            for s in &w.o.known {
-                if !w.o.dropped.contains(s) && !w.o.killed.contains(s) {
-                    return Err(format!("stream {s} outlived the channel"));
+    saman::entry(|b| {
+        kinds!(K: "Accept", "Send", "Close", "Write", "Read");
+        run::<K>(
+            b,
+            vec![
+                (
+                    "sidecar's jobs",
+                    vec![
+                        Ev::Accept,
+                        Ev::Send {
+                            at: S,
+                            s: 1,
+                            n: 20_000,
+                        },
+                        Ev::Accept,
+                        Ev::Send {
+                            at: S,
+                            s: 3,
+                            n: 100,
+                        },
+                        Ev::Close { at: S },
+                    ],
+                ),
+                ("sidecar's writer", n_of(Ev::Write { at: S }, 4)),
+                ("owner's reader", n_of(Ev::Read { at: O }, 5)),
+                ("owner's upstream", vec![Ev::Send { at: O, s: 1, n: 50 }]),
+                ("owner's writer", n_of(Ev::Write { at: O }, 1)),
+                ("sidecar's reader", n_of(Ev::Read { at: S }, 1)),
+            ],
+            World::new,
+            |_, w| {
+                w.no_violation()?;
+                if !w.o.ended {
+                    return Err("the owner's channel never ended".into());
                 }
-            }
-            Ok(())
-        },
-    );
+                for s in &w.o.known {
+                    if !w.o.dropped.contains(s) && !w.o.killed.contains(s) {
+                        return Err(format!("stream {s} outlived the channel"));
+                    }
+                }
+                Ok(())
+            },
+        );
+    })
+    .unwrap();
 }

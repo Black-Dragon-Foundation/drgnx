@@ -1,0 +1,3 @@
+# one job at a time: without `--keep-going`, cargo starts no other crate after the first one that fails
+[build]
+jobs = 1

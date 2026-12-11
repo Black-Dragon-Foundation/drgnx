@@ -4,8 +4,8 @@
 //! older version are ignored.
 
 use crate::model::{
-    Focus, GroupId, Node, OverlayId, OverlayKind, Rect, Ref, Region, SideFold, TabId, Version,
-    WinId, WindowEdge, Workbench,
+    Draft, Focus, GroupId, Node, OverlayId, OverlayKind, Rect, Ref, Region, SideFold, TabId,
+    Version, WinId, WindowEdge,
 };
 
 /// One region of the skeleton: shown or not, folded (the right's strip), its size in device px (cells on a TTY).
@@ -40,7 +40,7 @@ pub struct Realisation {
     pub overlays: Vec<(OverlayId, OverlayKind)>,
 }
 
-impl Workbench {
+impl Draft {
     fn scale_of(&self, wi: usize) -> f32 {
         let w = &self.windows[wi];
         if w.tty { 1.0 } else { w.scale }

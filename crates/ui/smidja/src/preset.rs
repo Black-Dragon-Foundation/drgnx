@@ -7,8 +7,7 @@
 use crate::intent::Intent;
 use crate::layout::LayoutSnapshot;
 use crate::model::{
-    Focus, Node, Origin, Ref, Refusal, RightTab, SavedLayout, TabId, Version, WinId, Workbench,
-    refuse,
+    Draft, Focus, Node, Origin, Ref, Refusal, SavedLayout, TabId, Version, WinId, refuse,
 };
 
 /// What a preset puts in the center.
@@ -44,7 +43,7 @@ pub struct Preset {
     pub hide_chrome: bool,
 }
 
-impl Workbench {
+impl Draft {
     /// Apply a preset by name to an OS window.
     pub fn apply_preset(
         &mut self,
@@ -85,7 +84,7 @@ impl Workbench {
                 CenterSpec::Split(a, b) => ((**a).clone(), Some((**b).clone())),
                 c => (c.clone(), None),
             };
-            let goes_right = |wb: &Workbench, t: &TabId| match &b {
+            let goes_right = |wb: &Draft, t: &TabId| match &b {
                 Some(CenterSpec::Recent) => wb.tabs[t].r.is_text(),
                 Some(CenterSpec::Page(k)) => wb.tabs[t].r.page_kind() == Some(k.as_str()),
                 _ => false,
@@ -141,7 +140,10 @@ impl Workbench {
         match &p.right {
             SideSpec::Show(_) => {
                 win.right.visible = true;
-                win.right.tab = RightTab::Detail;
+                win.right.tab = self
+                    .kinds
+                    .inspector()
+                    .map_or_else(|| self.kinds.first_panel(), |p| p.name.clone());
             }
             SideSpec::Hide => win.right.visible = false,
             SideSpec::AsItWas => {}
@@ -211,6 +213,9 @@ impl Workbench {
             .layout_name
             .as_ref()
             .and_then(|n| names.iter().position(|x| x == n));
+        if names.is_empty() {
+            return refuse("there is no layout to go to");
+        }
         let next = cur.map_or(0, |i| (i + 1) % names.len());
         let name = names[next].clone();
         if next < declared {

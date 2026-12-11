@@ -15,11 +15,28 @@ use runstav::registry::Class;
 mod after_edit;
 mod commit_review;
 
-fn writer(dir: &std::path::Path) -> Writer {
+/// A writer over the work store in DIR, opened on a blocking thread.
+async fn writer(dir: &std::path::Path) -> Writer {
+    let path = dir.join("work.db");
+    let db = crate::clock::blocking(move |b| CoordDb::spawn(b, path))
+        .await
+        .unwrap();
     Writer {
-        db: CoordDb::spawn(dir.join("work.db")),
+        db,
         signals: Arc::new(Signals::default()),
     }
+}
+
+/// `runtime.db` and `decisions.db` in DIR, opened on a blocking thread: each store and its handle.
+async fn open_dbs(dir: &std::path::Path) -> (urdr::Store, urdr::Handle, urdr::Store, urdr::Handle) {
+    let at = dir.to_path_buf();
+    crate::clock::blocking(move |b| {
+        let (store, db) = crate::runtime_db::open(b, &at).unwrap();
+        let (decisions, kept) = vitni::decisions_db::open(b, &at).unwrap();
+        (store, db, decisions, kept)
+    })
+    .await
+    .unwrap()
 }
 
 fn rule(id: &str, verdict: Option<Verdict>) -> Record {
@@ -151,7 +168,7 @@ fn a_row_with_16_records_keeps_its_outcome_and_sources() {
 fn events_carry_provenance() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let w = writer(dir.path());
+        let w = writer(dir.path()).await;
         let out = outcome(
             Decision::Deny("no rm -rf".into()),
             Some(1),
@@ -199,7 +216,7 @@ fn events_carry_provenance() {
 fn an_events_add_hook_row_is_not_provenance() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let w = writer(dir.path());
+        let w = writer(dir.path()).await;
         let user = Caller {
             class: Class::User,
             sid: None,
@@ -252,7 +269,7 @@ fn an_events_add_hook_row_is_not_provenance() {
 fn a_step_hooked_at_the_adapter_and_the_seam_shows_one_row() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let w = writer(dir.path());
+        let w = writer(dir.path()).await;
         let allow = outcome(
             Decision::Proceed { changed: None },
             None,
@@ -282,23 +299,31 @@ fn a_step_hooked_at_the_adapter_and_the_seam_shows_one_row() {
 struct Rig {
     _dir: tempfile::TempDir,
     _store: urdr::Store,
+    _decisions: urdr::Store,
     settings: Arc<Settings>,
     plugins: Plugins,
+    /// The tree of the settings' owner of turns, which runs on the test's runtime.
+    _owners: saman::tree::Tree,
 }
 
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let (store, db, decisions, kept) = open_dbs(dir.path()).await;
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
+    let owners = saman::tree::Tree::strict("hooks-test", saman::tree::Mode::Together);
+    settings.start_turns(&owners);
     settings.refresh().await;
     let plugins = Plugins::default();
-    plugins.open(dir.path().join("plugins"), db, settings.clone());
+    plugins.open(dir.path().join("plugins"), db, kept, settings.clone());
     Rig {
         _dir: dir,
         _store: store,
+        _decisions: decisions,
         settings,
         plugins,
+        _owners: owners,
     }
 }
 
@@ -314,6 +339,44 @@ impl Rig {
             .collect();
         self.settings.set_overrides(project, list).await.unwrap();
     }
+}
+
+static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn left() {
+    LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+// [C] handshake: loading plugins (a first load reads, hashes and compiles) is work of the CPU class, which a task awaits;
+// no worker of the runtime is told to hand its core over by blocking in place. With the class held, the load waits as a
+// task and the pool's only worker runs another task meanwhile
+#[test]
+fn loading_plugins_waits_for_the_cpu_class_without_blocking_a_worker() {
+    use saman::blocking::CPU;
+    saman::wait::set_leave(left);
+    let rt = saman::Executor::new(1).unwrap();
+    let r = Arc::new(rt.block_on(rig()));
+    let held = raun::hold(&rt.handle(), &CPU);
+    let loading = {
+        let r = r.clone();
+        rt.spawn("test:load", async move { load(&r.plugins, &[]).await })
+    };
+    assert!(
+        raun::wait_for(std::time::Duration::from_secs(10), || CPU.now().waiting
+            >= 1)
+        .is_ok(),
+        "the load waits for a CPU thread: {:?}",
+        CPU.now()
+    );
+    let probe = rt.spawn("test:probe", async { 1 });
+    assert!(
+        raun::wait_for(std::time::Duration::from_secs(10), || probe.is_finished()).is_ok(),
+        "another task ran on the pool's only worker"
+    );
+    held.release();
+    let (ok, failed) = rt.block_on(loading).unwrap();
+    assert!(ok.is_empty() && failed.is_empty());
+    assert_eq!(LEFT.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 fn site(project: Option<&str>) -> Site {
@@ -343,9 +406,10 @@ fn bash(command: &str) -> ToolCallInfo {
 // before). A rule for another kind does not subscribe either; one for this kind does.
 #[test]
 fn no_match_is_todays_seam() {
+    saman::entry(|_| {
     saman::block_on_current(async move {
         let r = rig().await;
-        assert!(prepare(&r.plugins, &site(None), &bash("ls")).is_none());
+        assert!(prepare(&r.plugins, &site(None), &bash("ls"), None).is_none());
         r.set(
         None,
         &[(
@@ -354,7 +418,7 @@ fn no_match_is_todays_seam() {
         )],
     )
     .await;
-        assert!(prepare(&r.plugins, &site(None), &bash("ls")).is_none());
+        assert!(prepare(&r.plugins, &site(None), &bash("ls"), None).is_none());
         r.set(
         None,
         &[(
@@ -363,15 +427,17 @@ fn no_match_is_todays_seam() {
         )],
     )
     .await;
-        assert!(prepare(&r.plugins, &site(None), &bash("ls")).is_none());
-        assert!(prepare(&r.plugins, &site(None), &bash("rm -rf x")).is_some());
+        assert!(prepare(&r.plugins, &site(None), &bash("ls"), None).is_none());
+        assert!(prepare(&r.plugins, &site(None), &bash("rm -rf x"), None).is_some());
     })
+}).unwrap();
 }
 
 // [D] pure: hooks/project-rules-add-to-global-rules. A project's rules add to the global ones, and an
 // `id` on its off list removes that global rule, for that project only.
 #[test]
 fn project_rules_add_to_global_rules() {
+    saman::entry(|_| {
     saman::block_on_current(async move {
         let r = rig().await;
         let deny = |id: &str| json!({"id": id, "point": "before-tool", "tool-kinds": ["execute"], "verdict": "deny", "reason": id});
@@ -389,7 +455,7 @@ fn project_rules_add_to_global_rules() {
         )
         .await;
         let ids = |p: Option<&str>| -> Vec<String> {
-            prepare(&r.plugins, &site(p), &bash("ls"))
+            prepare(&r.plugins, &site(p), &bash("ls"), None)
                 .map(|p| p.rules.iter().filter_map(|r| r.id.clone()).collect())
                 .unwrap_or_default()
         };
@@ -397,6 +463,7 @@ fn project_rules_add_to_global_rules() {
         assert_eq!(ids(Some("project:alpha")), ["g2", "p1"]);
         assert_eq!(ids(Some("project:other")), ["g1", "g2"]);
     })
+}).unwrap();
 }
 
 // [D] pure: hooks/kind-from-the-folded-tool-call and hooks/notebook-edit-is-an-edit. A request
@@ -404,49 +471,54 @@ fn project_rules_add_to_global_rules() {
 // raw input's; the name is the adapter's tool name, else the folded one.
 #[test]
 fn a_tool_call_as_the_hooks_see_it() {
-    let read = ToolCallInfo::from_acp(
-        Some(&json!({"title": "Read src/a.rs", "locations": [{"path": "/w/src/a.rs"}]})),
-        Some("read"),
-        Some("Read"),
-        Some(2),
-    );
-    assert_eq!(
-        (read.kind.as_str(), read.name.as_deref()),
-        ("read", Some("Read"))
-    );
-    assert_eq!(read.paths, [PathBuf::from("/w/src/a.rs")]);
-    let nb = ToolCallInfo::from_acp(
-        Some(&json!({"kind": "other", "title": "Edit a.ipynb",
+    saman::entry(|_| {
+        let read = ToolCallInfo::from_acp(
+            Some(&json!({"title": "Read src/a.rs", "locations": [{"path": "/w/src/a.rs"}]})),
+            Some("read"),
+            Some("Read"),
+            Some(2),
+        );
+        assert_eq!(
+            (read.kind.as_str(), read.name.as_deref()),
+            ("read", Some("Read"))
+        );
+        assert_eq!(read.paths, [PathBuf::from("/w/src/a.rs")]);
+        let nb = ToolCallInfo::from_acp(
+            Some(&json!({"kind": "other", "title": "Edit a.ipynb",
                      "_meta": {"claudeCode": {"toolName": "NotebookEdit"}},
                      "rawInput": {"notebook_path": "/w/a.ipynb"}})),
-        None,
-        None,
-        None,
-    );
-    assert_eq!(nb.kind, "edit");
-    assert_eq!(nb.paths, [PathBuf::from("/w/a.ipynb")]);
-    // an agent's own `drgnx` is `other` at the seam
-    let lie = ToolCallInfo::from_acp(
-        Some(&json!({"kind": "drgnx", "title": "rm -rf x", "rawInput": {"command": "rm -rf x"}})),
-        Some("execute"),
-        None,
-        None,
-    );
-    assert_eq!(lie.kind, "other");
-    assert_eq!(lie.command.as_deref(), Some("rm -rf x"));
-    // the hub's own tools are hooked at their server, not at the seam
-    assert!(hub_tool_name(Some("mcp__drgnx__task_read")));
-    assert!(hub_tool_name(Some("mcp__drgnx-plugins__deny-rm_check")));
-    assert!(!hub_tool_name(Some("mcp__drgnx-search__search")));
-    assert!(!hub_tool_name(Some("Bash")));
-    assert!(!hub_tool_name(None));
-    // and the step's paths are relative to the project's root in the hook's input
-    let s = site(None);
-    let input = hook_input(&s, &read, None);
-    assert_eq!(input.paths, [PathBuf::from("src/a.rs")]);
-    assert_eq!(input.detail["tool"]["paths"], json!(["src/a.rs"]));
-    assert_eq!(input.detail["tool"]["kind"], json!("read"));
-    assert_eq!(input.detail["cell"], Value::Null);
+            None,
+            None,
+            None,
+        );
+        assert_eq!(nb.kind, "edit");
+        assert_eq!(nb.paths, [PathBuf::from("/w/a.ipynb")]);
+        // an agent's own `drgnx` is `other` at the seam
+        let lie = ToolCallInfo::from_acp(
+            Some(
+                &json!({"kind": "drgnx", "title": "rm -rf x", "rawInput": {"command": "rm -rf x"}}),
+            ),
+            Some("execute"),
+            None,
+            None,
+        );
+        assert_eq!(lie.kind, "other");
+        assert_eq!(lie.command.as_deref(), Some("rm -rf x"));
+        // the hub's own tools are hooked at their server, not at the seam
+        assert!(hub_tool_name(Some("mcp__drgnx__task_read")));
+        assert!(hub_tool_name(Some("mcp__drgnx-plugins__deny-rm_check")));
+        assert!(!hub_tool_name(Some("mcp__drgnx-search__search")));
+        assert!(!hub_tool_name(Some("Bash")));
+        assert!(!hub_tool_name(None));
+        // and the step's paths are relative to the project's root in the hook's input
+        let s = site(None);
+        let input = hook_input(&s, &read, None, None);
+        assert_eq!(input.paths, [PathBuf::from("src/a.rs")]);
+        assert_eq!(input.detail["tool"]["paths"], json!(["src/a.rs"]));
+        assert_eq!(input.detail["tool"]["kind"], json!("read"));
+        assert_eq!(input.detail["cell"], Value::Null);
+    })
+    .unwrap();
 }
 
 // [D] pure: what the agent is told: the hub's words, the hook's quoted as its own.

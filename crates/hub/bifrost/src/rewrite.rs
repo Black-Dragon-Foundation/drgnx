@@ -15,7 +15,7 @@ use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use zeroize::Zeroizing;
 
 use crate::admit::Refusal;
-use crate::{Auth, Provider, Restrictions};
+use crate::{Auth, Provider, Restrictions, Wire};
 
 /// The provider whose Messages requests carry the restrictions.
 const OPENROUTER: &str = "openrouter";
@@ -23,7 +23,8 @@ const OPENROUTER: &str = "openrouter";
 /// The request's body for one step:
 ///
 /// - `model`, when given, replaces the top-level `"model"` (or is added);
-/// - `restrictions`, for provider `openrouter` on `/v1/messages[?query]` only and when they restrict anything, merge
+/// - `restrictions`, for provider `openrouter` on `/v1/messages[?query]` and `/v1/responses[?query]` only and when they
+///   restrict anything, merge
 ///   into the top-level `"provider"` object, the stricter value winning ([`merge`]);
 /// - with neither, or an empty body, the bytes are returned as they came;
 /// - a body that is not a JSON object stays as it came, unless restrictions apply: then it is a 400, and nothing is
@@ -68,14 +69,16 @@ pub fn body(
         .map_err(|e| Refusal::new(500, "api_error", format!("the gateway failed: {e}")))
 }
 
-/// `^/v1/messages(\?[^#]*)?$`: the one path that takes OpenRouter's `"provider"` object (the token count and the
-/// model list route to no provider).
+/// `^/v1/(messages|responses)(\?[^#]*)?$`: the paths that take OpenRouter's `"provider"` object (the token count and
+/// the model list route to no provider).
 fn messages_path(path: &str) -> bool {
-    match path.strip_prefix("/v1/messages") {
-        Some("") => true,
-        Some(query) => query.starts_with('?') && !query.contains('#'),
-        None => false,
-    }
+    ["/v1/messages", "/v1/responses"]
+        .iter()
+        .any(|p| match path.strip_prefix(p) {
+            Some("") => true,
+            Some(query) => query.starts_with('?') && !query.contains('#'),
+            None => false,
+        })
 }
 
 /// The client's `"provider"` object with drgnx's restrictions merged in, the stricter value winning: `only` is the
@@ -315,18 +318,28 @@ fn join(base: &Uri, prefix: &str, tail: &str) -> villa::Result<Uri> {
     Ok(uri)
 }
 
-/// The upstream request's headers: the client's `content-type`, `accept`, `anthropic-version` and `anthropic-beta`
-/// (each first value, control characters removed), and the provider's auth header with `key` (`x-api-key` for
-/// [`Auth::XApiKey`], else `Authorization: Bearer`; none for a keyless provider or without a key). The key is exposed
-/// only into that header's value, which is marked sensitive (hyper's and http's `Debug` print it as `Sensitive`).
-pub fn headers(parts: &Parts, provider: &Provider, key: Option<&SecretString>) -> HeaderMap {
+/// The upstream request's headers: the client's `content-type`, `accept`, and (on a Messages request or the editor's,
+/// WIRE not [`Wire::Responses`]) `anthropic-version` and `anthropic-beta` (each first value, control characters
+/// removed), and the provider's auth header with `key` (`x-api-key` for [`Auth::XApiKey`], else `Authorization:
+/// Bearer`; none for a keyless provider or without a key). The key is exposed only into that header's value, which is
+/// marked sensitive (hyper's and http's `Debug` print it as `Sensitive`).
+pub fn headers(
+    parts: &Parts,
+    provider: &Provider,
+    key: Option<&SecretString>,
+    wire: Option<Wire>,
+) -> HeaderMap {
     let mut out = HeaderMap::new();
+    let anthropic = wire != Some(Wire::Responses);
     for name in [
         CONTENT_TYPE,
         ACCEPT,
         HeaderName::from_static("anthropic-version"),
         HeaderName::from_static("anthropic-beta"),
-    ] {
+    ]
+    .into_iter()
+    .filter(|n| anthropic || !n.as_str().starts_with("anthropic-"))
+    {
         if let Some(value) = parts.headers.get(&name)
             && let Ok(value) = HeaderValue::from_bytes(&clean(value.as_bytes()))
         {
@@ -411,7 +424,10 @@ mod tests {
             kind: Kind::Openai,
             base: Uri::from_static("https://openrouter.ai/api/v1"),
             auth,
-            messages: true,
+            wires: crate::Wires {
+                messages: true,
+                responses: true,
+            },
             caps: Caps::default(),
             price: None,
         }
@@ -676,7 +692,12 @@ mod tests {
             .unwrap()
             .into_parts()
             .0;
-        let h = headers(&parts, &openrouter(Auth::Bearer), None);
+        let h = headers(
+            &parts,
+            &openrouter(Auth::Bearer),
+            None,
+            Some(Wire::Messages),
+        );
         assert_eq!(h.len(), 4);
         assert_eq!(h[CONTENT_TYPE], "application/json");
         assert_eq!(h[ACCEPT], "ab");
@@ -759,20 +780,93 @@ mod tests {
     fn the_key_header_is_sensitive() {
         let parts = http::Request::builder().body(()).unwrap().into_parts().0;
         let key = SecretString::from("sk-or-test\r\nX: y");
-        let h = headers(&parts, &openrouter(Auth::Bearer), Some(&key));
+        let m = Some(Wire::Messages);
+        let h = headers(&parts, &openrouter(Auth::Bearer), Some(&key), m);
         assert_eq!(h[AUTHORIZATION], "Bearer sk-or-testX: y");
         assert!(h[AUTHORIZATION].is_sensitive());
         assert!(!format!("{h:?}").contains("sk-or-test"));
         assert!(h.get("x-api-key").is_none());
 
-        let h = headers(&parts, &openrouter(Auth::XApiKey), Some(&key));
+        let h = headers(&parts, &openrouter(Auth::XApiKey), Some(&key), m);
         assert_eq!(h["x-api-key"], "sk-or-testX: y");
         assert!(h["x-api-key"].is_sensitive());
         assert!(h.get(AUTHORIZATION).is_none());
 
         // a keyless provider, or no key: no auth header
-        assert!(headers(&parts, &openrouter(Auth::None), Some(&key)).is_empty());
-        assert!(headers(&parts, &openrouter(Auth::Bearer), None).is_empty());
+        assert!(headers(&parts, &openrouter(Auth::None), Some(&key), m).is_empty());
+        assert!(headers(&parts, &openrouter(Auth::Bearer), None, m).is_empty());
+    }
+
+    // Doc B §1.2 step 5: a Responses request goes up with the client's `content-type` and `accept` and the provider's
+    // key; the `anthropic-*` headers are the Messages family's, and codex-acp's own headers are never sent.
+    #[test]
+    fn anthropic_headers_never_go_on_a_responses_request() {
+        let parts = http::Request::builder()
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, "text/event-stream")
+            .header("anthropic-version", "2023-06-01")
+            .header("anthropic-beta", "x")
+            .header("x-client-feature-id", "codex")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let key = SecretString::from("sk-or-test");
+        let h = headers(
+            &parts,
+            &openrouter(Auth::Bearer),
+            Some(&key),
+            Some(Wire::Responses),
+        );
+        let mut names: Vec<&str> = h.keys().map(|n| n.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["accept", "authorization", "content-type"]);
+        // the Messages family and the editor's route keep them
+        for wire in [Some(Wire::Messages), None] {
+            let h = headers(&parts, &openrouter(Auth::Bearer), Some(&key), wire);
+            assert_eq!(h["anthropic-version"], "2023-06-01", "{wire:?}");
+            assert_eq!(h["anthropic-beta"], "x", "{wire:?}");
+            assert!(h.get("x-client-feature-id").is_none(), "{wire:?}");
+        }
+    }
+
+    // Doc B §1.2 step 4: OpenRouter's restrictions merge into a `/v1/responses` body as into a Messages one (the
+    // stricter value wins); the gateway adds nothing else (no `store`, no `previous_response_id`).
+    #[test]
+    fn openrouter_restrictions_reach_a_responses_body() {
+        let text =
+            r#"{"model":"x","input":"hi","stream":true,"provider":{"only":["anthropic","azure"]}}"#;
+        for path in ["/v1/responses", "/v1/responses?a=1"] {
+            let sent = body(
+                Bytes::from(text),
+                Some("m1"),
+                Some(&full()),
+                path,
+                "openrouter",
+            )
+            .unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+            assert_eq!(v["model"], "m1", "{path}");
+            assert_eq!(
+                v["provider"],
+                serde_json::json!({"only": ["anthropic"], "ignore": ["azure"], "data_collection": "deny",
+                    "zdr": true}),
+                "{path}"
+            );
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["input", "model", "provider", "stream"], "{path}");
+        }
+        // a body that is not an object is refused there too, never sent without the restrictions
+        let e = body(
+            Bytes::from("[1]"),
+            None,
+            Some(&full()),
+            "/v1/responses",
+            "openrouter",
+        )
+        .unwrap_err();
+        assert_eq!(e.status, 400);
     }
 
     #[test]

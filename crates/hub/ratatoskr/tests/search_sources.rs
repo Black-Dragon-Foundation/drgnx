@@ -253,53 +253,57 @@ fn cache_hit_sends_nothing() {
 /// `ratatoskr-mock embed` through the gateway.
 #[test]
 fn lookup_before_embed() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let server = Server::start(dir.path());
-        let g = gate(
-            dir.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
-        )
-        .await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let id = DocEmbedder::probe(&e).await.unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
-        // the remote holds the first two keys
-        let theirs = tempfile::tempdir().unwrap();
-        let remote = Caches::shared(theirs.path()).get(&id).await.unwrap();
-        remote
-            .put(
-                KeyKind::Chunk,
-                DIMS as u32,
-                &[([0; 32], vec![0.25; DIMS]), ([1; 32], vec![0.75; DIMS])],
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let server = Server::start(b, dir.path());
+            let g = gate(
+                b,
+                dir.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
-            .await
-            .unwrap();
-        let mut look = Fake::new("look", SourceKind::Lookup, None);
-        look.remote = Some(remote);
-        let look = Arc::new(look);
-        let provider: Arc<dyn Source> = Arc::new(DocSource::new(Arc::new(e)));
-        let mut c = SourceChain::new(id.fp, vec![look.clone(), provider]);
-        let out = c.fill(&cache, &items(0..3), t0()).await;
-        assert_eq!(
-            out,
-            FillOutcome::Filled {
-                n: 3,
-                from: "tei".into()
-            }
-        );
-        assert!(has_all(&cache, 0..3).await);
-        assert_eq!(look.lookups(), [(KeyKind::Chunk, 3)], "keys, asked once");
-        // the server saw the one text the remote could not answer, and none of the others
-        let sent: Vec<String> = server
-            .embeds()
-            .iter()
-            .flat_map(|(_, b)| b["inputs"].as_array().cloned().unwrap_or_default())
-            .map(|t| t.as_str().unwrap().to_owned())
-            .collect();
-        assert_eq!(sent, ["text2"], "{sent:?}");
+            .await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let id = DocEmbedder::probe(&e).await.unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+            // the remote holds the first two keys
+            let theirs = tempfile::tempdir().unwrap();
+            let remote = Caches::shared(theirs.path()).get(&id).await.unwrap();
+            remote
+                .put(
+                    KeyKind::Chunk,
+                    DIMS as u32,
+                    &[([0; 32], vec![0.25; DIMS]), ([1; 32], vec![0.75; DIMS])],
+                )
+                .await
+                .unwrap();
+            let mut look = Fake::new("look", SourceKind::Lookup, None);
+            look.remote = Some(remote);
+            let look = Arc::new(look);
+            let provider: Arc<dyn Source> = Arc::new(DocSource::new(Arc::new(e)));
+            let mut c = SourceChain::new(id.fp, vec![look.clone(), provider]);
+            let out = c.fill(&cache, &items(0..3), t0()).await;
+            assert_eq!(
+                out,
+                FillOutcome::Filled {
+                    n: 3,
+                    from: "tei".into()
+                }
+            );
+            assert!(has_all(&cache, 0..3).await);
+            assert_eq!(look.lookups(), [(KeyKind::Chunk, 3)], "keys, asked once");
+            // the server saw the one text the remote could not answer, and none of the others
+            let sent: Vec<String> = server
+                .embeds(b)
+                .iter()
+                .flat_map(|(_, b)| b["inputs"].as_array().cloned().unwrap_or_default())
+                .map(|t| t.as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(sent, ["text2"], "{sent:?}");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. A lookup source never receives a text, even when it claims it may: the wrapper refuses before the source
@@ -489,115 +493,126 @@ fn backoff_per_source_on_virtual_clock() {
 /// Pattern D. While every source is down and none is due, a step reads no store rows; when one is due it reads again.
 #[test]
 fn all_down_reads_no_store_rows() {
-    saman::block_on_current(async move {
-        let state = tempfile::tempdir().unwrap();
-        let id = ident("all-down");
-        let cache = Caches::shared(state.path()).get(&id).await.unwrap();
-        let store = CodeStore::open(&state.path().join("code.db")).unwrap();
-        let e = Fake::embedder("e", &id).down();
-        let mut c = chain(&id, &[&e]);
-        assert_eq!(
-            c.fill(&cache, &items(0..2), t0()).await,
-            FillOutcome::AllDown
-        );
-        let mut reads = 0;
-        let s = Duration::from_secs;
-        let out = c
-            .step(&store, &cache, &[], t0() + s(10), &mut reads)
-            .await
-            .unwrap();
-        assert_eq!((out, reads), (FillOutcome::AllDown, 0), "down, none due");
-        let out = c
-            .step(&store, &cache, &[], t0() + s(61), &mut reads)
-            .await
-            .unwrap();
-        assert_eq!(
-            (out, reads),
-            (FillOutcome::Nothing, 1),
-            "due: the store is read"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let state = tempfile::tempdir().unwrap();
+            let id = ident("all-down");
+            let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+            let store = CodeStore::open(b, &state.path().join("code.db")).unwrap();
+            let e = Fake::embedder("e", &id).down();
+            let mut c = chain(&id, &[&e]);
+            assert_eq!(
+                c.fill(&cache, &items(0..2), t0()).await,
+                FillOutcome::AllDown
+            );
+            let mut reads = 0;
+            let s = Duration::from_secs;
+            let out = c
+                .step(&store, &cache, &[], t0() + s(10), &mut reads)
+                .await
+                .unwrap();
+            assert_eq!((out, reads), (FillOutcome::AllDown, 0), "down, none due");
+            let out = c
+                .step(&store, &cache, &[], t0() + s(61), &mut reads)
+                .await
+                .unwrap();
+            assert_eq!(
+                (out, reads),
+                (FillOutcome::Nothing, 1),
+                "due: the store is read"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. A remote that is not on this machine and not marked trusted never receives a text (Task 14: loopback
 /// only, until Task 23's `trusted`).
 #[test]
 fn untrusted_remote_never_receives_text() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        for (base, trusted) in [
-            ("http://localhost:8080", true),
-            ("http://127.0.0.1:1", true),
-            ("http://[::1]:5", true),
-            ("https://127.0.0.2/x", true),
-            ("http://tei.example:80", false),
-            ("http://10.0.0.5:8", false),
-            ("http://localhost.evil.example", false),
-        ] {
-            assert_eq!(is_loopback(base), trusted, "{base}");
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let g = gate(dir.path(), json!([tei("http://192.0.2.1:9")])).await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let s = DocSource::new(Arc::new(e));
-        assert_eq!((s.kind(), s.may_send_text()), (SourceKind::Embed, false));
-        let dir2 = tempfile::tempdir().unwrap();
-        let near = Server::start(dir2.path());
-        let g = gate(
-            dir2.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", near.port))]),
-        )
-        .await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let s = DocSource::new(Arc::new(e));
-        assert_eq!(
-            (s.kind(), s.may_send_text(), s.max_batch()),
-            (SourceKind::Embed, true, 8)
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            for (base, trusted) in [
+                ("http://localhost:8080", true),
+                ("http://127.0.0.1:1", true),
+                ("http://[::1]:5", true),
+                ("https://127.0.0.2/x", true),
+                ("http://tei.example:80", false),
+                ("http://10.0.0.5:8", false),
+                ("http://localhost.evil.example", false),
+            ] {
+                assert_eq!(is_loopback(base), trusted, "{base}");
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let g = gate(b, dir.path(), json!([tei("http://192.0.2.1:9")])).await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let s = DocSource::new(Arc::new(e));
+            assert_eq!((s.kind(), s.may_send_text()), (SourceKind::Embed, false));
+            let dir2 = tempfile::tempdir().unwrap();
+            let near = Server::start(b, dir2.path());
+            let g = gate(
+                b,
+                dir2.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", near.port))]),
+            )
+            .await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let s = DocSource::new(Arc::new(e));
+            assert_eq!(
+                (s.kind(), s.may_send_text(), s.max_batch()),
+                (SourceKind::Embed, true, 8)
+            );
+        })
     })
+    .unwrap()
 }
 
 // ---- Task 15: the chains of a project, one pass at a time
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
 
 /// A project of N one-chunk Lisp files, tier 1 done; no tier 2 runs: the test steps the chains itself.
-async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
+async fn project(b: &saman::Blocking, n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
-    std::fs::create_dir_all(root.join("core")).unwrap();
-    git(&root, &["init", "-q"]);
+    eitri::fs::create_dir_all_async(root.join("core"))
+        .await
+        .unwrap();
+    git(b, &root, &["init", "-q"]);
     for i in 0..n {
-        eitri::fs::write(
+        eitri::fs::write_async(
             root.join(format!("core/f{i}.el")),
             format!(";;; f{i}.el\n(defun f{i}-run () \"Run number {i}.\" {i})\n"),
         )
+        .await
         .unwrap();
     }
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "one"]);
+    git(b, &root, &["add", "-A"]);
+    git(b, &root, &["commit", "-q", "-m", "one"]);
     let p = Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(state.path()),
+        door: norn::project::Door::in_dir(b, state.path()),
         root,
         caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),
         home: home.path().to_path_buf(),
         config_dir: home.path().join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(),
+        parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: Path::new("/nonexistent").to_path_buf(),
         base: None,
         test_permits: None,
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     })
     .await
     .unwrap();
@@ -613,200 +628,215 @@ async fn slot(p: &Project, id: &Identity, sources: &[&Arc<Fake>]) -> Slot {
 /// fills batches, the built-in one is not asked, and it starts in the pass the main one finishes in.
 #[test]
 fn builtin_never_runs_while_main_has_work() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_h, _s, p) = project(20).await;
-        let (main_id, own_id) = (ident("main"), ident("builtin"));
-        let main = Fake::embedder("main", &main_id);
-        let builtin = Arc::new(Fake::new(
-            "builtin",
-            SourceKind::Builtin,
-            Some(own_id.clone()),
-        ));
-        let mut slots = vec![
-            slot(&p, &main_id, &[&main]).await,
-            slot(&p, &own_id, &[&builtin]).await,
-        ];
-        let mut reads = 0;
-        let mut main_done = false;
-        for pass in 0..12 {
-            let before = main.embeds().len();
-            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
-                .await
-                .unwrap();
-            if main.embeds().len() > before {
-                assert!(
-                    builtin.embeds().is_empty(),
-                    "pass {pass}: the built-in chain ran while the main one had work"
-                );
-            } else {
-                main_done = true;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_h, _s, p) = project(b, 20).await;
+            let (main_id, own_id) = (ident("main"), ident("builtin"));
+            let main = Fake::embedder("main", &main_id);
+            let builtin = Arc::new(Fake::new(
+                "builtin",
+                SourceKind::Builtin,
+                Some(own_id.clone()),
+            ));
+            let mut slots = vec![
+                slot(&p, &main_id, &[&main]).await,
+                slot(&p, &own_id, &[&builtin]).await,
+            ];
+            let mut reads = 0;
+            let mut main_done = false;
+            for pass in 0..12 {
+                let before = main.embeds().len();
+                let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+                    .await
+                    .unwrap();
+                if main.embeds().len() > before {
+                    assert!(
+                        builtin.embeds().is_empty(),
+                        "pass {pass}: the built-in chain ran while the main one had work"
+                    );
+                } else {
+                    main_done = true;
+                }
+                if main_done && out.filled {
+                    break;
+                }
             }
-            if main_done && out.filled {
-                break;
-            }
-        }
-        assert!(main_done);
-        let main_cache = p.cache(&main_id).await.unwrap();
-        assert!(
-            hrafn::missing(p.store(), &main_cache, 1000)
-                .await
-                .unwrap()
-                .is_empty(),
-            "the main model covers everything first"
-        );
-        assert!(!builtin.embeds().is_empty(), "then the built-in one fills");
+            assert!(main_done);
+            let main_cache = p.cache(&main_id).await.unwrap();
+            assert!(
+                hrafn::missing(p.store(), &main_cache, 1000)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "the main model covers everything first"
+            );
+            assert!(!builtin.embeds().is_empty(), "then the built-in one fills");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (MP-15). With the main source down, the built-in chain fills in the same pass; the main one is not asked
 /// again before its backoff is over.
 #[test]
 fn builtin_fills_while_main_is_down() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_h, _s, p) = project(6).await;
-        let (main_id, own_id) = (ident("main"), ident("builtin"));
-        let main = Fake::embedder("main", &main_id).down();
-        let builtin = Arc::new(Fake::new(
-            "builtin",
-            SourceKind::Builtin,
-            Some(own_id.clone()),
-        ));
-        let mut slots = vec![
-            slot(&p, &main_id, &[&main]).await,
-            slot(&p, &own_id, &[&builtin]).await,
-        ];
-        let mut reads = 0;
-        let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_h, _s, p) = project(b, 6).await;
+            let (main_id, own_id) = (ident("main"), ident("builtin"));
+            let main = Fake::embedder("main", &main_id).down();
+            let builtin = Arc::new(Fake::new(
+                "builtin",
+                SourceKind::Builtin,
+                Some(own_id.clone()),
+            ));
+            let mut slots = vec![
+                slot(&p, &main_id, &[&main]).await,
+                slot(&p, &own_id, &[&builtin]).await,
+            ];
+            let mut reads = 0;
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+                .await
+                .unwrap();
+            assert!(out.filled, "{out:?}");
+            // a down source is asked three times (the batch and its two halves: F6, a key refused alone is no failure)
+            assert_eq!((main.embeds().len(), builtin.embeds().len()), (3, 1));
+            run_pass(
+                &mut slots,
+                p.store(),
+                &[],
+                t0() + Duration::from_secs(5),
+                &mut reads,
+            )
             .await
             .unwrap();
-        assert!(out.filled, "{out:?}");
-        // a down source is asked three times (the batch and its two halves: F6, a key refused alone is no failure)
-        assert_eq!((main.embeds().len(), builtin.embeds().len()), (3, 1));
-        run_pass(
-            &mut slots,
-            p.store(),
-            &[],
-            t0() + Duration::from_secs(5),
-            &mut reads,
-        )
-        .await
-        .unwrap();
-        assert_eq!(main.embeds().len(), 3, "waits its backoff");
-        assert_eq!(builtin.embeds().len(), 2);
+            assert_eq!(main.embeds().len(), 3, "waits its backoff");
+            assert_eq!(builtin.embeds().len(), 2);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (MP-14). The paths named in the order come first.
 #[test]
 fn open_files_first() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_h, _s, p) = project(20).await;
-        let id = ident("main");
-        let main = Fake::embedder("main", &id);
-        let mut slots = vec![slot(&p, &id, &[&main]).await];
-        let mut reads = 0;
-        let order = vec!["core/f13.el".to_string()];
-        run_pass(&mut slots, p.store(), &order, t0(), &mut reads)
-            .await
-            .unwrap();
-        let first = &main.embeds()[0];
-        assert!(first[0].contains("f13-run"), "{first:?}");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_h, _s, p) = project(b, 20).await;
+            let id = ident("main");
+            let main = Fake::embedder("main", &id);
+            let mut slots = vec![slot(&p, &id, &[&main]).await];
+            let mut reads = 0;
+            let order = vec!["core/f13.el".to_string()];
+            run_pass(&mut slots, p.store(), &order, t0(), &mut reads)
+                .await
+                .unwrap();
+            let first = &main.embeds()[0];
+            assert!(first[0].contains("f13-run"), "{first:?}");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. The chain reads the next window while the last is filled and from a cursor: every key is embedded once,
 /// none is left, and the next window is not the same keys again.
 #[test]
 fn windows_read_ahead_embed_each_key_once() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_h, _s, p) = project(40).await;
-        let id = ident("main");
-        let main = Fake::embedder("main", &id);
-        let mut slots = vec![slot(&p, &id, &[&main]).await];
-        let mut reads = 0;
-        let order = vec!["core/f13.el".to_string()];
-        for _ in 0..200 {
-            if !run_pass(&mut slots, p.store(), &order, t0(), &mut reads)
-                .await
-                .unwrap()
-                .filled
-            {
-                break;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_h, _s, p) = project(b, 40).await;
+            let id = ident("main");
+            let main = Fake::embedder("main", &id);
+            let mut slots = vec![slot(&p, &id, &[&main]).await];
+            let mut reads = 0;
+            let order = vec!["core/f13.el".to_string()];
+            for _ in 0..200 {
+                if !run_pass(&mut slots, p.store(), &order, t0(), &mut reads)
+                    .await
+                    .unwrap()
+                    .filled
+                {
+                    break;
+                }
             }
-        }
-        let texts: Vec<String> = main.embeds().into_iter().flatten().collect();
-        let mut once = texts.clone();
-        once.sort();
-        once.dedup();
-        assert_eq!(once.len(), texts.len(), "a text was embedded twice");
-        let cache = p.cache(&id).await.unwrap();
-        assert!(
-            hrafn::missing(p.store(), &cache, 1000)
-                .await
-                .unwrap()
-                .is_empty(),
-            "nothing is left"
-        );
+            let texts: Vec<String> = main.embeds().into_iter().flatten().collect();
+            let mut once = texts.clone();
+            once.sort();
+            once.dedup();
+            assert_eq!(once.len(), texts.len(), "a text was embedded twice");
+            let cache = p.cache(&id).await.unwrap();
+            assert!(
+                hrafn::missing(p.store(), &cache, 1000)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "nothing is left"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (MP-15). On battery the local sources wait and the remote ones do not; `index now` lets the local ones
 /// run.
 #[test]
 fn battery_holds_local_not_remote() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (_h, _s, p) = project(10).await;
-        let (main_id, own_id) = (ident("main"), ident("builtin"));
-        let main = Fake::embedder("main", &main_id);
-        let builtin = Arc::new(Fake::new(
-            "builtin",
-            SourceKind::Builtin,
-            Some(own_id.clone()),
-        ));
-        let mut slots = vec![
-            slot(&p, &main_id, &[&main]).await,
-            slot(&p, &own_id, &[&builtin]).await,
-        ];
-        for s in &mut slots {
-            s.chain.set_gates(true, false);
-        }
-        let mut reads = 0;
-        // the remote fills on battery
-        let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
-            .await
-            .unwrap();
-        assert!(out.filled && !main.embeds().is_empty());
-        // with the remote down too, only the local one could fill: it is held, and says so
-        main.set_up(false);
-        let mut later = t0() + Duration::from_secs(10 * 60);
-        for _ in 0..4 {
-            let out = run_pass(&mut slots, p.store(), &[], later, &mut reads)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_h, _s, p) = project(b, 10).await;
+            let (main_id, own_id) = (ident("main"), ident("builtin"));
+            let main = Fake::embedder("main", &main_id);
+            let builtin = Arc::new(Fake::new(
+                "builtin",
+                SourceKind::Builtin,
+                Some(own_id.clone()),
+            ));
+            let mut slots = vec![
+                slot(&p, &main_id, &[&main]).await,
+                slot(&p, &own_id, &[&builtin]).await,
+            ];
+            for s in &mut slots {
+                s.chain.set_gates(true, false);
+            }
+            let mut reads = 0;
+            // the remote fills on battery
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
                 .await
                 .unwrap();
-            if out.held {
-                break;
+            assert!(out.filled && !main.embeds().is_empty());
+            // with the remote down too, only the local one could fill: it is held, and says so
+            main.set_up(false);
+            let mut later = t0() + Duration::from_secs(10 * 60);
+            for _ in 0..4 {
+                let out = run_pass(&mut slots, p.store(), &[], later, &mut reads)
+                    .await
+                    .unwrap();
+                if out.held {
+                    break;
+                }
+                later += Duration::from_secs(10 * 60);
             }
-            later += Duration::from_secs(10 * 60);
-        }
-        assert!(
-            builtin.embeds().is_empty(),
-            "the built-in model ran on battery"
-        );
-        // `index now`
-        for s in &mut slots {
-            s.chain.set_gates(true, true);
-        }
-        let out = run_pass(
-            &mut slots,
-            p.store(),
-            &[],
-            later + Duration::from_secs(3600),
-            &mut reads,
-        )
-        .await
-        .unwrap();
-        assert!(out.filled && !builtin.embeds().is_empty(), "{out:?}");
+            assert!(
+                builtin.embeds().is_empty(),
+                "the built-in model ran on battery"
+            );
+            // `index now`
+            for s in &mut slots {
+                s.chain.set_gates(true, true);
+            }
+            let out = run_pass(
+                &mut slots,
+                p.store(),
+                &[],
+                later + Duration::from_secs(3600),
+                &mut reads,
+            )
+            .await
+            .unwrap();
+            assert!(out.filled && !builtin.embeds().is_empty(), "{out:?}");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (Task 23). A `vectors` remote that does not answer is marked down (Task 14's backoff) and the same keys go

@@ -1,0 +1,26 @@
+# The rows the editor ships for the VS Code profile: the zoom keys. Ctrl zooms the focused pane, Ctrl+Alt the window.
+schema = 1
+
+[[bind]]
+command = "zoom.pane-in"
+keys = "ctrl+="
+
+[[bind]]
+command = "zoom.pane-out"
+keys = "ctrl+-"
+
+[[bind]]
+command = "zoom.pane-reset"
+keys = "ctrl+0"
+
+[[bind]]
+command = "zoom.window-in"
+keys = "ctrl+alt+="
+
+[[bind]]
+command = "zoom.window-out"
+keys = "ctrl+alt+-"
+
+[[bind]]
+command = "zoom.window-reset"
+keys = "ctrl+alt+0"

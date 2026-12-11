@@ -1,0 +1,5 @@
+{"scenario": "jobs/checks-empty", "requires": ["v1"], "doc": "jobs/checks on a hub that ran no check: an empty checks list (an array, never null) and the jobs store's place on the change bus (`at`)."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/checks", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"checks": [], "at": {"store": "jobs", "instance_id": "$any", "version": "$any"}}}, "within_ms": 5000}

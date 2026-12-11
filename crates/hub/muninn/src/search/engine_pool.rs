@@ -28,6 +28,11 @@ pub trait Lane: Send + Sync + 'static {
     fn count<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
         Box::pin(async { Err(EmbedError("this engine has no tokenizer to ask".into())) })
     }
+    /// The lane ends for good (the hub's stop): a process it runs ends, and so does its owner. A lane with none has
+    /// nothing to end.
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// How much of a new measurement the rate takes.
@@ -179,6 +184,16 @@ impl EnginePool {
     /// The reranking lane, when the reranker is installed.
     pub fn reranker(&self) -> Option<Arc<super::engine::RerankEngine>> {
         self.reranker.clone()
+    }
+
+    /// Every member's engine and the reranking lane end for good (the hub's stop): their processes end, and each owner.
+    pub async fn stop(&self) {
+        for m in &self.members {
+            m.lane.stop().await;
+        }
+        if let Some(r) = &self.reranker {
+            r.stop().await;
+        }
     }
 
     pub fn identity(&self) -> Identity {

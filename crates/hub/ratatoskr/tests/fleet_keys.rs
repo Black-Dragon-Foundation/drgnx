@@ -26,7 +26,6 @@ use runstav::methods::runners::AuditKind;
 use secrecy::SecretString;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// How long a row waits on any one announced state before it fails (a key that never comes takes 60 s to say so).
@@ -41,11 +40,11 @@ fn ssh_config() -> String {
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
-fn sh(runner: &str, script: &str) -> String {
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -57,21 +56,22 @@ fn sh(runner: &str, script: &str) -> String {
 
 /// A fresh runner root at ~/NAME on RUNNER: the shared bundle (`sleipnir`, `drgnx-key` and the static relay sidecar
 /// `serve` builds a job's proxy image from) as bundle `test`, and the quiet machine.
-fn root(runner: &str, name: &str) -> String {
+fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
     let bundle = ["sleipnir", "drgnx-key", px.as_str()];
     for b in bundle {
         assert!(
-            PathBuf::from(&share).join(b).exists(),
+            eitri::fs::present(b2, PathBuf::from(&share).join(b)),
             "fleet.sh test puts {b} in the share"
         );
     }
     let from: Vec<String> = bundle.iter().map(|b| format!("/fleet/share/{b}")).collect();
-    let home = sh(runner, "echo $HOME");
+    let home = sh(b2, runner, "echo $HOME");
     let root = format!("{home}/{name}");
     sh(
+        b2,
         runner,
         &format!(
             "rm -rf {root} && mkdir -p {root}/bin/test && cp {} {root}/bin/test/ && printf %s '{QUIET_MACHINE}' > \
@@ -83,8 +83,9 @@ fn root(runner: &str, name: &str) -> String {
 }
 
 /// The fake runner's base image, by digest.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -92,13 +93,19 @@ fn image(runner: &str) -> String {
 }
 
 /// `serve` in ROOT on RUNNER over one `ssh`: its stdin and stdout are the control channel.
-fn serve(runner: &str, root: &str, prefix: &str, hub: &str) -> (Channels, ratatoskr::proc::Piped) {
+fn serve(
+    b: &saman::Blocking,
+    runner: &str,
+    root: &str,
+    prefix: &str,
+    hub: &str,
+) -> (Channels, ratatoskr::proc::Piped) {
     let mut child = ratatoskr::proc::Command::new("ssh")
             .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
             .arg(format!(
                 "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
             ))
-            .spawn_piped()
+            .spawn_piped(b)
             .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
@@ -221,6 +228,7 @@ async fn drive<T>(
 
 /// A queue on DIR whose one local slot a job holds, and runner r1 of TRUST (serve in ROOT).
 fn queue_r1(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
@@ -228,41 +236,66 @@ fn queue_r1(
     img: &str,
     trust: RunnerTrust,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    queue_r1_with(dir, root, prefix, hub, img, trust, false)
+    let r1 = R1 {
+        root,
+        prefix,
+        hub,
+        img,
+        trust,
+        drop_keys: false,
+    };
+    queue_r1_with(b, dir, &r1)
 }
 
-/// [`queue_r1`], with the `key` frames the hub sends held back on the way when DROP_KEYS.
-fn queue_r1_with(
-    dir: &Path,
-    root: &str,
-    prefix: &str,
-    hub: &str,
-    img: &str,
+/// Runner r1 of a queue: where it serves (ROOT, PREFIX, HUB), its IMG and TRUST, and whether the `key` frames the hub
+/// sends are held back on the way (DROP_KEYS).
+struct R1<'a> {
+    root: &'a str,
+    prefix: &'a str,
+    hub: &'a str,
+    img: &'a str,
     trust: RunnerTrust,
     drop_keys: bool,
+}
+
+/// [`queue_r1`], with the `key` frames the hub sends held back on the way when `r1.drop_keys`.
+fn queue_r1_with(
+    b: &saman::Blocking,
+    dir: &Path,
+    r1: &R1<'_>,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    let (q, events) = Queue::new(QueueCfg {
-        hub_id: hub.into(),
-        exec_root: dir.join("exec"),
-        local: LocalRunner::new(Admission::Fixed(1), dir),
-        db: None,
-        store: dir.join("runtime.db"),
-    });
-    q.adopt("xbusy", Priority::P1, now());
-    let (mut channels, child) = serve("r1", root, prefix, hub);
+    let R1 {
+        root,
+        prefix,
+        hub,
+        img,
+        trust,
+        drop_keys,
+    } = *r1;
+    let (q, events) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: hub.into(),
+            exec_root: dir.join("exec"),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
+            store: dir.join("runtime.db"),
+        },
+    );
+    q.adopt_on_owner("xbusy", Priority::P1, now());
+    let (mut channels, child) = serve(b, "r1", root, prefix, hub);
     if drop_keys {
         channels.control.tx = without_key_frames(channels.control.tx);
     }
     let session = Session::start("r1", channels, q.route(), q.link_events());
-    q.add_runner(
+    q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
             name: "r1".into(),
@@ -338,7 +371,9 @@ fn job(id: &str, script: &str, keys: &[&str], image: &str) -> Submit {
 /// Waits until r1 is in rotation (its `hello-ok`).
 async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &mut Vec<Outcome>) {
     drive(q, events, outcomes, "r1 ready", |q, _| {
-        q.runner("r1").filter(|r| r.state == "ready").map(|_| ())
+        q.runner_on_owner("r1")
+            .filter(|r| r.state.is_ready())
+            .map(|_| ())
     })
     .await;
 }
@@ -359,8 +394,9 @@ async fn result(
     .await
 }
 
-fn hold(q: &Queue, pairs: &[(&str, &str)]) {
-    q.take_keys(
+fn hold(b: &saman::Blocking, q: &Queue, pairs: &[(&str, &str)]) {
+    q.take_keys_on_owner(
+        b,
         pairs
             .iter()
             .map(|(n, v)| (n.to_string(), SecretString::from(v.to_string()))),
@@ -370,12 +406,13 @@ fn hold(q: &Queue, pairs: &[(&str, &str)]) {
 
 /// Result R with what its attempt's folder on r1 says: the job's log (job-exec writes a setup refusal's reason there)
 /// and the job helper's log. For a row's failure message.
-fn with_runner_logs(r: &serde_json::Value) -> String {
+fn with_runner_logs(b: &saman::Blocking, r: &serde_json::Value) -> String {
     let Some(log) = r["log"].as_str() else {
         return r.to_string();
     };
     let dir = Path::new(log).parent().unwrap_or(Path::new("/"));
     let said = sh(
+        b,
         "r1",
         &format!(
             "for f in {log} {}/helper.log; do echo \"== $f\"; cat \"$f\" 2>&1; done; true",
@@ -386,8 +423,8 @@ fn with_runner_logs(r: &serde_json::Value) -> String {
 }
 
 /// The hub's copy of job ID's log.
-fn hub_log(dir: &Path, id: &str) -> String {
-    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+fn hub_log(b: &saman::Blocking, dir: &Path, id: &str) -> String {
+    eitri::fs::read_to_string(b, dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The sha256 of V as `sha256sum` prints it.
@@ -408,51 +445,56 @@ mod keys {
     #[test]
     #[ignore = "fleet"]
     fn one_key_sent_per_key_and_key_use_per_read_and_no_key_bytes_on_the_runner() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flkeys", "hubkeys");
-            let root = root("r1", "fl-keys");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let (a, b) = (throwaway(), throwaway());
-            let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            hold(&q, &[("FLEET_A", &a), ("FLEET_B", &b)]);
-            let script = "printf %s \"$FLEET_A\" | sha256sum; printf %s \"$FLEET_B\" | sha256sum";
-            q.submit(job("xkeys", script, &["FLEET_A", "FLEET_B"], &img), now());
-            let r = result(&q, &mut events, &mut outcomes, "xkeys").await;
-            assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(&r));
-            let log = hub_log(dir.path(), "xkeys");
-            assert!(
-                log.contains(&sha256(&a)) && log.contains(&sha256(&b)),
-                "{log}"
-            );
-            let audit = q.keys().audit(Some("xkeys"), None);
-            let count = |kind: AuditKind, key: &str| {
-                audit
-                    .iter()
-                    .filter(|x| x.kind == kind && x.key.as_str() == key)
-                    .count()
-            };
-            for k in ["FLEET_A", "FLEET_B"] {
-                assert_eq!(count(AuditKind::Sent, k), 1, "{k}: {audit:?}");
-                assert_eq!(count(AuditKind::Use, k), 1, "{k}: {audit:?}");
-            }
-            assert!(
-                audit
-                    .iter()
-                    .all(|x| x.runner == "r1" && x.runner_reported == (x.kind == AuditKind::Use))
-            );
-            // fixed strings, so neither value is a pattern; grep's status 1 (nothing found) is what the row wants
-            for v in [&a, &b] {
-                let found = sh(
-                    "r1",
-                    &format!("grep -rlF -- '{v}' {root} /tmp 2>/dev/null; true"),
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flkeys", "hubkeys");
+                let root = root(b, "r1", "fl-keys");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let (va, vb) = (throwaway(), throwaway());
+                let (q, mut events, _child) =
+                    queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                hold(b, &q, &[("FLEET_A", &va), ("FLEET_B", &vb)]);
+                let script =
+                    "printf %s \"$FLEET_A\" | sha256sum; printf %s \"$FLEET_B\" | sha256sum";
+                q.submit_on_owner(job("xkeys", script, &["FLEET_A", "FLEET_B"], &img), now());
+                let r = result(&q, &mut events, &mut outcomes, "xkeys").await;
+                assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(b, &r));
+                let log = hub_log(b, dir.path(), "xkeys");
+                assert!(
+                    log.contains(&sha256(&va)) && log.contains(&sha256(&vb)),
+                    "{log}"
                 );
-                assert_eq!(found, "", "a key's bytes stayed on the runner");
-            }
+                let audit = q.keys().audit(Some("xkeys"), None);
+                let count = |kind: AuditKind, key: &str| {
+                    audit
+                        .iter()
+                        .filter(|x| x.kind == kind && x.key.as_str() == key)
+                        .count()
+                };
+                for k in ["FLEET_A", "FLEET_B"] {
+                    assert_eq!(count(AuditKind::Sent, k), 1, "{k}: {audit:?}");
+                    assert_eq!(count(AuditKind::Use, k), 1, "{k}: {audit:?}");
+                }
+                assert!(
+                    audit.iter().all(
+                        |x| x.runner == "r1" && x.runner_reported == (x.kind == AuditKind::Use)
+                    )
+                );
+                // fixed strings, so neither value is a pattern; grep's status 1 (nothing found) is what the row wants
+                for v in [&va, &vb] {
+                    let found = sh(
+                        b,
+                        "r1",
+                        &format!("grep -rlF -- '{v}' {root} /tmp 2>/dev/null; true"),
+                    );
+                    assert_eq!(found, "", "a key's bytes stayed on the runner");
+                }
+            })
         })
+        .unwrap()
     }
 
     /// [C] A job that prints its key raw and in base64: the hub's copy of the log holds neither form, and the raw one
@@ -460,28 +502,29 @@ mod keys {
     #[test]
     #[ignore = "fleet"]
     fn the_keys_bytes_are_redacted_from_the_returned_log() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let (prefix, hub) = ("flredact", "hubredact");
-            let root = root("r1", "fl-redact");
-            let img = image("r1");
+            let root = root(b, "r1","fl-redact");
+            let img = image(b, "r1");
             let dir = tempfile::tempdir().unwrap();
             let v = throwaway();
             let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
-            hold(&q, &[("FLEET_TOKEN", &v)]);
+            hold(b, &q, &[("FLEET_TOKEN", &v)]);
             let script = "echo \"raw=$FLEET_TOKEN.\"; printf %s \"$FLEET_TOKEN\" | base64 -w0; echo; echo end";
-            q.submit(job("xredact", script, &["FLEET_TOKEN"], &img), now());
+            q.submit_on_owner(job("xredact", script, &["FLEET_TOKEN"], &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xredact").await;
-            assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(&r));
-            let log = hub_log(dir.path(), "xredact");
+            assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(b, &r));
+            let log = hub_log(b, dir.path(),"xredact");
             assert!(log.ends_with("end\n"), "the whole log came back: {log}");
             assert!(!log.contains(&v), "the raw value: {log}");
             assert!(!log.contains(&base64(v.as_bytes())), "its base64: {log}");
             let mask = "*".repeat(v.len());
             assert!(log.contains(&format!("raw={mask}.")), "{log}");
-        })
+        }))
+        .unwrap()
     }
 
     /// [C] A `shared` runner never gets a keyed job, so never a `key` frame: with this machine full (`xbusy`) the job
@@ -489,31 +532,34 @@ mod keys {
     #[test]
     #[ignore = "fleet"]
     fn a_shared_runner_never_receives_a_key_frame() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flshared", "hubshared");
-            let root = root("r1", "fl-kshared");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let v = throwaway();
-            let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Shared);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            hold(&q, &[("FLEET_TOKEN", &v)]);
-            q.submit(job("xshared", "true", &["FLEET_TOKEN"], &img), now());
-            for _ in 0..5 {
-                q.tick(now());
-                let row = q.row("xshared").expect("the row");
-                assert_eq!(
-                    (row.machine.as_deref(), row.attempt),
-                    (None, None),
-                    "{row:?}"
-                );
-                let w = row.waiting.clone().unwrap_or_default();
-                assert!(!w.is_empty(), "{row:?}");
-            }
-            assert!(q.keys().audit(None, None).is_empty());
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flshared", "hubshared");
+                let root = root(b, "r1", "fl-kshared");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let v = throwaway();
+                let (q, mut events, _child) =
+                    queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Shared);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                hold(b, &q, &[("FLEET_TOKEN", &v)]);
+                q.submit_on_owner(job("xshared", "true", &["FLEET_TOKEN"], &img), now());
+                for _ in 0..5 {
+                    q.tick(now());
+                    let row = q.row_on_owner("xshared").expect("the row");
+                    assert_eq!(
+                        (row.machine.as_deref(), row.attempt),
+                        (None, None),
+                        "{row:?}"
+                    );
+                    let w = row.waiting.clone().unwrap_or_default();
+                    assert!(!w.is_empty(), "{row:?}");
+                }
+                assert!(q.keys().audit(None, None).is_empty());
+            })
         })
+        .unwrap()
     }
 
     /// [C] A key the hub held and sent, that didn't arrive on a link that stayed up (its `key` frame is held back on
@@ -523,42 +569,45 @@ mod keys {
     #[test]
     #[ignore = "fleet"]
     fn a_key_that_never_arrives_is_infra_not_red() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flnokey", "hubnokey");
-            let root = root("r1", "fl-nokey");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let v = throwaway();
-            let (q, mut events, _child) = queue_r1_with(
-                dir.path(),
-                &root,
-                prefix,
-                hub,
-                &img,
-                RunnerTrust::Mine,
-                true,
-            );
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            hold(&q, &[("FLEET_LOST", &v)]);
-            q.submit(job("xnokey", "true", &["FLEET_LOST"], &img), now());
-            let r = result(&q, &mut events, &mut outcomes, "xnokey").await;
-            assert_eq!(
-                r["verdict"],
-                serde_json::json!({"Infra": forseti::classify::infra::KEY_NOT_DELIVERED}),
-                "{}",
-                with_runner_logs(&r)
-            );
-            let audit = q.keys().audit(Some("xnokey"), None);
-            let count = |kind: AuditKind| audit.iter().filter(|x| x.kind == kind).count();
-            assert_eq!(count(AuditKind::Sent), 1, "the hub sent it: {audit:?}");
-            assert_eq!(count(AuditKind::Use), 0, "the job never read it: {audit:?}");
-            assert_eq!(
-                q.runner("r1").map(|r| r.state),
-                Some("ready".to_string()),
-                "the link stayed up"
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flnokey", "hubnokey");
+                let root = root(b, "r1", "fl-nokey");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let v = throwaway();
+                let r1 = R1 {
+                    root: &root,
+                    prefix,
+                    hub,
+                    img: &img,
+                    trust: RunnerTrust::Mine,
+                    drop_keys: true,
+                };
+                let (q, mut events, _child) = queue_r1_with(b, dir.path(), &r1);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                hold(b, &q, &[("FLEET_LOST", &v)]);
+                q.submit_on_owner(job("xnokey", "true", &["FLEET_LOST"], &img), now());
+                let r = result(&q, &mut events, &mut outcomes, "xnokey").await;
+                assert_eq!(
+                    r["verdict"],
+                    serde_json::json!({"Infra": forseti::classify::infra::KEY_NOT_DELIVERED}),
+                    "{}",
+                    with_runner_logs(b, &r)
+                );
+                let audit = q.keys().audit(Some("xnokey"), None);
+                let count = |kind: AuditKind| audit.iter().filter(|x| x.kind == kind).count();
+                assert_eq!(count(AuditKind::Sent), 1, "the hub sent it: {audit:?}");
+                assert_eq!(count(AuditKind::Use), 0, "the job never read it: {audit:?}");
+                assert_eq!(
+                    q.runner_on_owner("r1").map(|r| r.state),
+                    Some(runstav::methods::runners::RunnerStatus::Ready),
+                    "the link stayed up"
+                );
+            })
         })
+        .unwrap()
     }
 
     /// [C] While a keyed job runs (parked on a FIFO after it read its key), `podman inspect` of its container holds
@@ -566,47 +615,50 @@ mod keys {
     #[test]
     #[ignore = "fleet"]
     fn podman_inspect_shows_names_only_and_memory_swap_max_is_0() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let (prefix, hub) = ("flinsp", "hubinsp");
-            let root = root("r1", "fl-insp");
-            let img = image("r1");
+            let root = root(b, "r1","fl-insp");
+            let img = image(b, "r1");
             let dir = tempfile::tempdir().unwrap();
             let v = throwaway();
             let (q, mut events, _child) =
-                queue_r1(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_r1(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
-            hold(&q, &[("FLEET_TOKEN", &v)]);
+            hold(b, &q, &[("FLEET_TOKEN", &v)]);
             let script = "test -n \"$FLEET_TOKEN\" && echo parked; mkfifo /tmp/gate; read x < /tmp/gate; echo released";
-            q.submit(job("xinsp", script, &["FLEET_TOKEN"], &img), now());
+            q.submit_on_owner(job("xinsp", script, &["FLEET_TOKEN"], &img), now());
             drive(&q, &mut events, &mut outcomes, "the job parks", |_, o| {
                 // a job that ended never parks: its result and the runner's logs say why
                 if let Some(r) = o.iter().find_map(|o| match o {
                     Outcome::Done { id, result, .. } if id == "xinsp" => Some(result),
                     _ => None,
                 }) {
-                    panic!("the job ended before it parked: {}", with_runner_logs(r));
+                    panic!("the job ended before it parked: {}", with_runner_logs(b, r));
                 }
-                hub_log(dir.path(), "xinsp")
+                hub_log(b, dir.path(),"xinsp")
                     .contains("parked\n")
                     .then_some(())
             })
             .await;
             let c = format!("{prefix}-xinsp");
-            let inspect = sh("r1", &format!("podman inspect {c}"));
+            let inspect = sh(b, "r1",&format!("podman inspect {c}"));
             assert!(inspect.contains("FLEET_TOKEN"), "the name is there");
             assert!(!inspect.contains(&v), "the value is not");
             let swap = sh(
+                b,
                 "r1",
                 &format!("podman exec {c} cat /sys/fs/cgroup/memory.swap.max"),
             );
             assert_eq!(swap, "0");
             sh(
+                b,
                 "r1",
                 &format!("podman exec {c} sh -c 'echo go > /tmp/gate'"),
             );
             let r = result(&q, &mut events, &mut outcomes, "xinsp").await;
             assert_eq!(r["verdict"], "Pass", "{r}");
-        })
+        }))
+        .unwrap()
     }
 }

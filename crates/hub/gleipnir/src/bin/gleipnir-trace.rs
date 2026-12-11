@@ -3,5 +3,11 @@
 //! helper started by this name ([`gleipnir::TRACE_INSIDE`]); this binary is the stand-alone form.
 
 fn main() {
-    std::process::exit(gleipnir::trace::wrapper_main(std::env::args_os().collect()));
+    saman::entry(|b| {
+        std::process::exit(gleipnir::trace::wrapper_main(
+            b,
+            std::env::args_os().collect(),
+        ));
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
 }

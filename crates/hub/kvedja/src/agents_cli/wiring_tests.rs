@@ -1,0 +1,232 @@
+//! The memory hooks' wiring: each hook event makes the hub call that the memory design names. A hub that records what
+//! it was asked stands behind the hook, so a test fails when a call is not made. test-pattern: D (a fake hub).
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+/// A hub that answers from a table and keeps every call.
+#[derive(Default)]
+struct FakeHub {
+    calls: Vec<(String, Value)>,
+    answers: BTreeMap<&'static str, Value>,
+}
+
+impl FakeHub {
+    fn answering(mut self, method: &'static str, v: Value) -> FakeHub {
+        self.answers.insert(method, v);
+        self
+    }
+
+    /// The params of the calls of METHOD.
+    fn of(&self, method: &str) -> Vec<&Value> {
+        self.calls
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, p)| p)
+            .collect()
+    }
+}
+
+impl Calls for FakeHub {
+    fn call(&mut self, method: &str, params: Value, _wait: Duration) -> villa::Result<Value> {
+        self.calls.push((method.to_owned(), params));
+        Ok(self
+            .answers
+            .get(method)
+            .cloned()
+            .unwrap_or_else(|| json!({})))
+    }
+}
+
+struct Sandbox {
+    dir: tempfile::TempDir,
+    env: Env,
+}
+
+fn sandbox(b: &saman::Blocking) -> Sandbox {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let state = dir.path().join("state");
+    eitri::fs::create_dir_all(b, &home).unwrap();
+    let env = Env::new(
+        &[
+            (stig::HOME_VAR, home.to_str().unwrap()),
+            (stig::Xdg::State.var(), state.to_str().unwrap()),
+        ],
+        1000,
+    );
+    Sandbox { dir, env }
+}
+
+fn run(
+    b: &saman::Blocking,
+    s: &Sandbox,
+    hub: &mut FakeHub,
+    event: HookEvent,
+    input: Value,
+) -> villa::Result<Done> {
+    handle_with(b, hub, &s.env, event, "claude", s.dir.path(), &input)
+}
+
+/// A transcript of LINES lines at NAME in the sandbox.
+fn transcript(b: &saman::Blocking, s: &Sandbox, name: &str, lines: &[&str]) -> String {
+    let p = s.dir.path().join(name);
+    eitri::fs::write(b, &p, format!("{}\n", lines.join("\n"))).unwrap();
+    p.to_str().unwrap().to_owned()
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_of_a_memory_file_becomes_a_record_write() {
+    saman::entry(|b| {
+    let s = sandbox(b);
+    let file = s.dir.path().join("kb/memory/slot-queue.md");
+    let mut hub = FakeHub::default()
+        .answering("records/mirror-kind", json!({"kind": "memory"}))
+        .answering(
+            "memory/write",
+            json!({"saved": "saved as memory slot-queue"}),
+        );
+    let input = json!({
+        "tool_name": "Write", "session_id": "s1", "cwd": s.dir.path(),
+        "tool_input": {"file_path": file, "content": "---\nname: slot-queue\n---\nThe queue holds runs.\n"},
+    });
+    let d = run(b, &s, &mut hub, HookEvent::PreEdit, input).unwrap();
+    assert_eq!(d.rule, "route-memory");
+    assert!(d.out.unwrap().contains("saved as memory slot-queue"));
+    assert_eq!(hub.of("records/mirror-kind").len(), 1);
+    let w = hub.of("memory/write");
+    assert_eq!(w.len(), 1, "{:?}", hub.calls);
+    assert_eq!(w[0]["op"], "hook-write");
+    assert_eq!(w[0]["path"], file.to_str().unwrap());
+    assert_eq!(w[0]["agent"], "claude:s1");
+    assert!(
+        w[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("The queue holds runs.")
+    );
+}).unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let mut hub =
+            FakeHub::default().answering("memory/read", json!({"text": "INDEX: slot-queue"}));
+        let input = json!({"session_id": "s1", "cwd": s.dir.path()});
+        let d = run(b, &s, &mut hub, HookEvent::SessionStart, input.clone()).unwrap();
+        let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(text.starts_with(events::BOOTSTRAP), "{text}");
+        assert!(
+            text.contains("work_next") && text.contains("drgnx-review"),
+            "{text}"
+        );
+        assert!(text.ends_with("INDEX: slot-queue"), "{text}");
+        // no index: the bootstrap goes in alone
+        let mut none = FakeHub::default();
+        let d = run(b, &s, &mut none, HookEvent::SessionStart, input).unwrap();
+        let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["additionalContext"],
+            events::BOOTSTRAP
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_stop_hook_asks_what_was_decided_and_remembers_it_asked() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let t = transcript(
+            b,
+            &s,
+            "t.jsonl",
+            &[r#"{"type":"user","message":{"content":"we decide on the slot queue"}}"#],
+        );
+        let mut hub = FakeHub::default().answering("settings/get", json!({"value": ["main"]}));
+        let input = json!({"session_id": "s1", "transcript_path": t, "cwd": s.dir.path()});
+        let d = run(b, &s, &mut hub, HookEvent::Stop, input.clone()).unwrap();
+        assert_eq!(d.rule, "stop-asked");
+        assert!(d.out.unwrap().contains("record_decision"));
+        assert_eq!(
+            hub.of("settings/get")[0]["key"],
+            "agents.hook-stop-decisions"
+        );
+        // the same transcript again: the ask was made once
+        let again = run(b, &s, &mut hub, HookEvent::Stop, input).unwrap();
+        assert!(again.out.is_none(), "{:?}", again.fired);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_compaction_tells_the_hub_where_the_session_was() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let t = transcript(b, &s, "c.jsonl", &["{}", "{}", "{}"]);
+        let mut hub = FakeHub::default();
+        let input = json!({"session_id": "s1", "transcript_path": t, "cwd": s.dir.path()});
+        let d = run(b, &s, &mut hub, HookEvent::PreCompact, input).unwrap();
+        assert_eq!(d.rule, "boundary-recorded");
+        let w = hub.of("memory/write");
+        assert_eq!(w.len(), 1, "{:?}", hub.calls);
+        assert_eq!(
+            (w[0]["op"].as_str(), w[0]["session"].as_str()),
+            (Some("boundary"), Some("s1"))
+        );
+        assert_eq!(w[0]["entry"], 3);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_session_start_gets_the_brief_and_a_prompt_gets_a_recall() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let mut hub = FakeHub::default()
+            .answering("memory/read", json!({"text": "the brief of the session"}));
+        let d = run(
+            b,
+            &s,
+            &mut hub,
+            HookEvent::SessionStart,
+            json!({"session_id": "s1", "cwd": s.dir.path()}),
+        )
+        .unwrap();
+        assert_eq!(d.rule, "session-brief");
+        assert!(d.out.unwrap().contains("the brief of the session"));
+        assert_eq!(hub.of("memory/read")[0]["op"], "brief");
+        // a prompt asks the hub to recall; its hits reach the turn
+        let mut hub = FakeHub::default().answering(
+        "memory/read",
+        json!({"rows": [{"hits": [{"line": "the slot queue holds runs", "authority": "fact"}]}]}),
+    );
+        let d = run(b,
+        &s,
+        &mut hub,
+        HookEvent::Prompt,
+        json!({"session_id": "s1", "cwd": s.dir.path(), "prompt": "how does the slot queue work?"}),
+    )
+    .unwrap();
+        assert_eq!(d.rule, "prompt-recall");
+        assert!(d.out.unwrap().contains("the slot queue holds runs"));
+        let q = hub.of("memory/read");
+        assert_eq!(
+            (q[0]["op"].as_str(), q[0]["k"].as_u64()),
+            (Some("recall"), Some(3))
+        );
+        assert_eq!(q[0]["query"], "how does the slot queue work?");
+    })
+    .unwrap();
+}

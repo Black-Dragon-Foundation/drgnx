@@ -41,52 +41,29 @@ pub struct Replay {
     pub lost: Vec<(String, u32, String)>,
 }
 
-/// The door the store's commits are heard by: the hub's change bus, once the store is connected to it
-/// ([`Store::publish_to`]). A commit publishes to it and never waits for a subscriber, which reads the bus from its cursor
-/// (or, after a resync, the store). Nothing is kept here: no list of commits grows.
+/// The door the commits of an inline store (the tests of the store itself) are heard by: the hub's change bus, once the
+/// store is connected to it ([`Store::publish_to`]). The writer thread has its own ([`super::writer`]).
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct Changes {
     bus: Option<straumr::Bus>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Changes {
+    /// The bus the changes go to, when it is connected.
+    pub(super) fn bus(&self) -> Option<&straumr::Bus> {
+        self.bus.as_ref()
+    }
+
+    pub(super) fn set(&mut self, bus: straumr::Bus) {
+        self.bus = Some(bus);
+    }
+}
+
 /// The store's version as C sees it.
 pub(super) fn version_of(c: &urdr::Connection) -> u64 {
     urdr::version::current(c, STORE).unwrap_or(0)
-}
-
-/// The one publish point, the store's `transition` of its commit: commits TX, which wrote the jobs IDS, and publishes
-/// the one [`straumr::Change`] after the commit on the bus CHANGES holds (a parameter, so the transaction that borrows
-/// the connection can be passed with it). With IDS, the store's version (`urdr::version`) goes up by one first and INSIDE
-/// (the commit's own rows that carry the version, such as a command's kept outcome) is run with it, in the same
-/// transaction. With none, nothing is bumped or published and INSIDE sees the current version. Returns the version.
-pub(super) fn transition(
-    changes: &Changes,
-    tx: urdr::Transaction<'_>,
-    ids: &[String],
-    inside: impl FnOnce(&urdr::Connection, u64) -> villa::Result<()>,
-) -> villa::Result<u64> {
-    let version = if ids.is_empty() {
-        version_of(&tx)
-    } else {
-        urdr::version::bump(&tx, STORE).map_err(db)?
-    };
-    inside(&tx, version)?;
-    let instance = urdr::version::instance(&tx).map_err(db)?;
-    tx.commit().map_err(db)?;
-    if !ids.is_empty()
-        && let Some(bus) = &changes.bus
-    {
-        bus.publish(straumr::Change::new(
-            straumr::StoreId::from(STORE),
-            instance,
-            version,
-            None,
-            straumr::Delta::Jobs {
-                ids: ids.iter().cloned().collect(),
-            },
-        ));
-    }
-    Ok(version)
 }
 
 /// What an effect is called in the outbox.
@@ -150,34 +127,31 @@ pub(super) fn keep_outcome(
     urdr::req::keep(tx, STORE, cmd.actor, cmd.req, &encode(out)?, at).map_err(db)
 }
 
+/// The row operation that acknowledges the effect of KIND with PAYLOAD that has no ack.
+pub(super) fn settle_op(kind: &str, payload: String) -> super::writer::RowOp {
+    let kind = kind.to_string();
+    super::store::row_op(move |tx| {
+        let ids: Vec<i64> = {
+            let mut st = tx
+                .prepare(
+                    "select effect_id from outbox where store = ?1 and kind = ?2 and payload = ?3 \
+                     and state = 'pending'",
+                )
+                .map_err(db)?;
+            st.query_map((STORE, &kind, &payload), |r| r.get(0))
+                .map_err(db)?
+                .collect::<Result<_, _>>()
+                .map_err(db)?
+        };
+        for id in ids {
+            urdr::outbox::ack(tx, id).map_err(db)?;
+        }
+        Ok(())
+    })
+}
+
 impl Store {
-    /// The first outcome of command CMD, when it was made before.
-    pub(super) fn outcome_of(&self, cmd: &Cmd) -> Option<Outcome> {
-        let body = urdr::req::seen(&self.c, STORE, cmd.actor, cmd.req).ok()??;
-        decode(&body).ok()
-    }
-
-    /// This store's instance: made with the file, new when the file is made again.
-    pub fn instance_id(&self) -> String {
-        urdr::version::instance(&self.c).unwrap_or_default()
-    }
-
-    /// The store's version: one more for every commit, durable.
-    pub fn version(&self) -> u64 {
-        version_of(&self.c)
-    }
-
-    /// Job ID's own version: one more for every change to it.
-    pub fn rev(&self, id: &str) -> Option<u64> {
-        self.c
-            .query_row("select rev from job where id = ?1", [id], |r| {
-                r.get::<_, i64>(0)
-            })
-            .ok()
-            .map(|v| v.max(0) as u64)
-    }
-
-    /// The store is the owner of `jobs` on BUS: registered at the instance and version its file holds (a subscriber of
+    /// The store is the owner of `jobs` on BUS: registered at the instance and version it holds (a subscriber of
     /// the same place resumes, any other resyncs once), and every commit from now on publishes its change there, once it
     /// is made (data-flow design §3, §8.5).
     pub fn publish_to(&mut self, bus: straumr::Bus) {
@@ -186,7 +160,7 @@ impl Store {
             &self.instance_id(),
             self.version(),
         );
-        self.changes.bus = Some(bus);
+        self.bus_to(bus);
     }
 
     /// EV happens to job ID, as the command CMD. A duplicate of `(actor, req)` returns the first outcome. With EXPECT (the
@@ -215,28 +189,14 @@ impl Store {
 
     /// The effect of KIND with PAYLOAD that has no ack, acknowledged.
     pub(super) fn settle_row(&mut self, kind: &str, payload: &str) -> villa::Result<()> {
-        let ids: Vec<i64> = {
-            let mut st = self
-                .c
-                .prepare(
-                    "select effect_id from outbox where store = ?1 and kind = ?2 and payload = ?3 \
-                     and state = 'pending'",
-                )
-                .map_err(db)?;
-            st.query_map((STORE, kind, payload), |r| r.get(0))
-                .map_err(db)?
-                .collect::<Result<_, _>>()
-                .map_err(db)?
-        };
-        for id in ids {
-            urdr::outbox::ack(&self.c, id).map_err(db)?;
-        }
+        self.stage_op(settle_op(kind, payload.to_string()));
         Ok(())
     }
 
     /// The effects written and not yet acknowledged, oldest first.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pending_effects(&self) -> Vec<urdr::outbox::Effect> {
-        urdr::outbox::pending(&self.c, STORE).unwrap_or_default()
+        self.read_sync(|c| urdr::outbox::pending(c, STORE).unwrap_or_default())
     }
 
     /// What the last open found in the outbox: the at-least-once effects to hand out again and the at-most-once ones that
@@ -277,123 +237,139 @@ mod tests {
     // [D] pure (a file)
     #[test]
     fn a_duplicate_command_returns_the_first_outcome_and_changes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        let place = placed(Site::Runner("r1".into()), 1, 110);
-        let first = s
-            .apply_as(
-                &cmd("queue", "place/xj0/1"),
-                "xj0",
-                None,
-                place.clone(),
-                &ctx(110),
-            )
-            .unwrap();
-        let v = s.version();
-        let rev = s.rev("xj0");
-        // the same request again: attempt 1 is not new any more, yet the answer is the first one
-        let again = s
-            .apply_as(
-                &cmd("queue", "place/xj0/1"),
-                "xj0",
-                None,
-                place.clone(),
-                &ctx(120),
-            )
-            .unwrap();
-        assert_eq!(again, first);
-        assert_eq!(s.version(), v, "a duplicate commits nothing");
-        assert_eq!(s.rev("xj0"), rev);
-        // another request is judged on its own: attempt 1 again is refused
-        assert!(
-            s.apply_as(&cmd("queue", "place/xj0/1b"), "xj0", None, place, &ctx(130))
-                .is_err()
-        );
-        // and the first answer survives a restart
-        let mut back = reload(dir.path());
-        let again = back
-            .apply_as(
-                &cmd("queue", "place/xj0/1"),
-                "xj0",
-                None,
-                placed(Site::Local, 9, 200),
-                &ctx(200),
-            )
-            .unwrap();
-        assert_eq!(again, first);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+            let place = placed(Site::Runner("r1".into()), 1, 110);
+            let first = s
+                .apply_as(
+                    &cmd("queue", "place/xj0/1"),
+                    "xj0",
+                    None,
+                    place.clone(),
+                    &ctx(110),
+                )
+                .unwrap();
+            let v = s.version();
+            let rev = s.rev("xj0");
+            // the same request again: attempt 1 is not new any more, yet the answer is the first one
+            let again = s
+                .apply_as(
+                    &cmd("queue", "place/xj0/1"),
+                    "xj0",
+                    None,
+                    place.clone(),
+                    &ctx(120),
+                )
+                .unwrap();
+            assert_eq!(again, first);
+            assert_eq!(s.version(), v, "a duplicate commits nothing");
+            assert_eq!(s.rev("xj0"), rev);
+            // another request is judged on its own: attempt 1 again is refused
+            assert!(
+                s.apply_as(&cmd("queue", "place/xj0/1b"), "xj0", None, place, &ctx(130))
+                    .is_err()
+            );
+            // and the first answer survives a restart
+            let mut back = reload(b, dir.path());
+            let again = back
+                .apply_as(
+                    &cmd("queue", "place/xj0/1"),
+                    "xj0",
+                    None,
+                    placed(Site::Local, 9, 200),
+                    &ctx(200),
+                )
+                .unwrap();
+            assert_eq!(again, first);
+        })
+        .unwrap();
     }
 
     // [D] pure (a file)
     #[test]
     fn a_command_on_a_job_that_moved_is_stale_and_another_jobs_change_is_not_staleness() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        s.submit(job("xj1", &[]), &ctx(100)).unwrap();
-        let read = s.rev("xj0").expect("a version");
-        // xj1 changes: the store's version moves, xj0's does not
-        s.apply("xj1", placed(Site::Local, 1, 110), &ctx(110))
-            .unwrap();
-        let stop = Event::Stop(Stop {
-            by: "you".into(),
-            at: 120,
-        });
-        // xj0 changes under the asker
-        s.apply("xj0", placed(Site::Runner("r1".into()), 1, 115), &ctx(115))
-            .unwrap();
-        let e = s
-            .apply_as(&cmd("u", "r1"), "xj0", Some(read), stop.clone(), &ctx(120))
-            .unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Conflict, "stale: {}", e.message());
-        assert!(
-            matches!(s.get("xj0").unwrap().phase, Phase::Offered { .. }),
-            "nothing was written"
-        );
-        // read again: the same command goes through
-        let now = s.rev("xj0");
-        assert_ne!(now, Some(read));
-        s.apply_as(&cmd("u", "r2"), "xj0", now, stop, &ctx(121))
-            .unwrap();
-        assert!(matches!(
-            s.get("xj0").unwrap().phase,
-            Phase::Stopping { .. }
-        ));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+            s.submit(job("xj1", &[]), &ctx(100)).unwrap();
+            let read = s.rev("xj0").expect("a version");
+            // xj1 changes: the store's version moves, xj0's does not
+            s.apply("xj1", placed(Site::Local, 1, 110), &ctx(110))
+                .unwrap();
+            let stop = Event::Stop(Stop {
+                by: "you".into(),
+                at: 120,
+            });
+            // xj0 changes under the asker
+            s.apply("xj0", placed(Site::Runner("r1".into()), 1, 115), &ctx(115))
+                .unwrap();
+            let e = s
+                .apply_as(&cmd("u", "r1"), "xj0", Some(read), stop.clone(), &ctx(120))
+                .unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Conflict, "stale: {}", e.message());
+            assert!(
+                matches!(s.get("xj0").unwrap().phase, Phase::Starting { .. }),
+                "nothing was written"
+            );
+            // read again: the same command goes through
+            let now = s.rev("xj0");
+            assert_ne!(now, Some(read));
+            s.apply_as(&cmd("u", "r2"), "xj0", now, stop, &ctx(121))
+                .unwrap();
+            assert!(matches!(
+                s.get("xj0").unwrap().phase,
+                Phase::Stopping { .. }
+            ));
+        })
+        .unwrap();
     }
 
     // [D] pure (a file)
     #[test]
     fn the_version_goes_up_by_one_per_commit_and_survives_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        assert_eq!(s.version(), 0);
-        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        assert_eq!(s.version(), 1);
-        s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
-            .unwrap();
-        assert_eq!(s.version(), 2);
-        // a refused event commits nothing
-        assert!(s.apply("xj0", Event::Accepted, &ctx(111)).is_ok());
-        let v = s.version();
-        assert!(s.apply("nope", Event::Accepted, &ctx(112)).is_err());
-        assert_eq!(s.version(), v);
-        drop(s);
-        let s = reload(dir.path());
-        assert_eq!(s.version(), v, "a durable counter");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            assert_eq!(s.version(), 0);
+            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+            assert_eq!(s.version(), 1);
+            s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
+                .unwrap();
+            assert_eq!(s.version(), 2);
+            // a refused event commits nothing
+            assert!(s.apply("xj0", Event::Started, &ctx(111)).is_ok());
+            let v = s.version();
+            assert!(s.apply("nope", Event::Accepted, &ctx(112)).is_err());
+            assert_eq!(s.version(), v);
+            drop(s);
+            let s = reload(b, dir.path());
+            assert_eq!(s.version(), v, "a durable counter");
+        })
+        .unwrap();
     }
 
     // [D] pure (a file)
     #[test]
     fn the_instance_is_made_with_the_file_and_kept() {
-        let one = tempfile::tempdir().unwrap();
-        let two = tempfile::tempdir().unwrap();
-        let a = store(one.path());
-        let b = store(two.path());
-        assert!(!a.instance_id().is_empty());
-        assert_ne!(a.instance_id(), b.instance_id(), "each file has its own");
-        let id = a.instance_id();
-        drop(a);
-        assert_eq!(reload(one.path()).instance_id(), id, "kept in the database");
+        saman::entry(|b2| {
+            let one = tempfile::tempdir().unwrap();
+            let two = tempfile::tempdir().unwrap();
+            let a = store(b2, one.path());
+            let b = store(b2, two.path());
+            assert!(!a.instance_id().is_empty());
+            assert_ne!(a.instance_id(), b.instance_id(), "each file has its own");
+            let id = a.instance_id();
+            drop(a);
+            assert_eq!(
+                reload(b2, one.path()).instance_id(),
+                id,
+                "kept in the database"
+            );
+        })
+        .unwrap();
     }
 
     /// The jobs' changes a subscription following from `start` has now: (version, job ids).
@@ -412,48 +388,52 @@ mod tests {
     // store's own version, and a refusal publishes none; the end of xj0 wakes xj1 in the same commit, so it is one version
     #[test]
     fn each_commit_publishes_its_change_and_a_refusal_publishes_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let bus = straumr::Bus::new(straumr::Limits::default());
-        s.publish_to(bus.clone());
-        let mut sub = bus.subscribe([straumr::Cursor {
-            store: straumr::StoreId::from(STORE),
-            instance_id: s.instance_id(),
-            version: 0,
-        }]);
-        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        assert_eq!(heard(&mut sub), vec![(1, vec!["xj0".to_string()])]);
-        s.submit(job("xj1", &["xj0"]), &ctx(100)).unwrap();
-        assert_eq!(heard(&mut sub), vec![(2, vec!["xj1".to_string()])]);
-        assert!(s.apply("nope", Event::Accepted, &ctx(105)).is_err());
-        assert!(heard(&mut sub).is_empty(), "a refusal publishes nothing");
-        s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
-            .unwrap();
-        assert_eq!(heard(&mut sub), vec![(3, vec!["xj0".to_string()])]);
-        s.apply("xj0", Event::Verdict(forseti::Verdict::Pass), &ctx(120))
-            .unwrap();
-        assert_eq!(s.version(), 4, "the bus carries the store's own version");
-        let got = heard(&mut sub);
-        assert_eq!(
-            got.len(),
-            1,
-            "the end and the wake it causes are one change"
-        );
-        assert_eq!(got[0].0, 4);
-        assert!(got[0].1.contains(&"xj0".to_string()));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            s.publish_to(bus.clone());
+            let mut sub = bus.subscribe([straumr::Cursor {
+                store: straumr::StoreId::from(STORE),
+                instance_id: s.instance_id(),
+                version: 0,
+            }]);
+            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+            assert_eq!(heard(&mut sub), vec![(1, vec!["xj0".to_string()])]);
+            s.submit(job("xj1", &["xj0"]), &ctx(100)).unwrap();
+            assert_eq!(heard(&mut sub), vec![(2, vec!["xj1".to_string()])]);
+            assert!(s.apply("nope", Event::Accepted, &ctx(105)).is_err());
+            assert!(heard(&mut sub).is_empty(), "a refusal publishes nothing");
+            s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
+                .unwrap();
+            assert_eq!(heard(&mut sub), vec![(3, vec!["xj0".to_string()])]);
+            s.apply("xj0", Event::verdict(forseti::Verdict::Pass), &ctx(120))
+                .unwrap();
+            assert_eq!(s.version(), 4, "the bus carries the store's own version");
+            let got = heard(&mut sub);
+            assert_eq!(
+                got.len(),
+                1,
+                "the end and the wake it causes are one change"
+            );
+            assert_eq!(got[0].0, 4);
+            assert!(got[0].1.contains(&"xj0".to_string()));
+        })
+        .unwrap();
     }
 
     // [D] pure (a file): a store connected to a bus after a restart is registered at its own version: a cursor at that
     // version resumes, one behind it resyncs once
     #[test]
     fn a_store_connected_after_a_restart_registers_at_its_version() {
+        saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
+        let mut s = store(b, dir.path());
         s.submit(job("xj0", &[]), &ctx(100)).unwrap();
         s.submit(job("xj1", &[]), &ctx(100)).unwrap();
         let (instance, v) = (s.instance_id(), s.version());
         drop(s);
-        let mut s = reload(dir.path());
+        let mut s = reload(b, dir.path());
         let bus = straumr::Bus::new(straumr::Limits::default());
         s.publish_to(bus.clone());
         let at = |version| straumr::Cursor {
@@ -473,70 +453,77 @@ mod tests {
             heard(&mut caught_up),
             vec![(v + 1, vec!["xj0".to_string()])]
         );
+    }).unwrap();
     }
 
     // [D] pure (a file): the effects are rows written with the change, acknowledged after they are carried out
     #[test]
     fn an_effect_is_a_row_with_its_change_and_is_settled_after_it_ran() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        s.apply("xj0", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
-            .unwrap();
-        s.apply("xj0", Event::Accepted, &ctx(111)).unwrap();
-        let fx = s
-            .apply(
-                "xj0",
-                Event::Stop(Stop {
-                    by: "you".into(),
-                    at: 120,
-                }),
-                &ctx(120),
-            )
-            .unwrap();
-        assert!(fx.iter().any(|(_, e)| matches!(e, Effect::Cancel { .. })));
-        let kinds: Vec<String> = s.pending_effects().into_iter().map(|e| e.kind).collect();
-        assert!(kinds.contains(&"cancel".to_string()), "{kinds:?}");
-        for (job, e) in &fx {
-            s.settle(job, e).unwrap();
-            s.settle(job, e).unwrap();
-        }
-        assert!(
-            !s.pending_effects().iter().any(|e| e.kind == "cancel"),
-            "settled: not handed out again"
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+            s.apply("xj0", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
+                .unwrap();
+            s.apply("xj0", Event::Accepted, &ctx(111)).unwrap();
+            let fx = s
+                .apply(
+                    "xj0",
+                    Event::Stop(Stop {
+                        by: "you".into(),
+                        at: 120,
+                    }),
+                    &ctx(120),
+                )
+                .unwrap();
+            assert!(fx.iter().any(|(_, e)| matches!(e, Effect::Cancel { .. })));
+            let kinds: Vec<String> = s.pending_effects().into_iter().map(|e| e.kind).collect();
+            assert!(kinds.contains(&"cancel".to_string()), "{kinds:?}");
+            for (job, e) in &fx {
+                s.settle(job, e).unwrap();
+                s.settle(job, e).unwrap();
+            }
+            assert!(
+                !s.pending_effects().iter().any(|e| e.kind == "cancel"),
+                "settled: not handed out again"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a file): the restart story of an effect: a start that has no ack may have run, and is lost, once
     #[test]
     fn a_placing_without_an_ack_is_a_lost_start_after_a_restart_and_a_cancel_is_handed_out_again() {
-        let dir = tempfile::tempdir().unwrap();
-        {
-            let mut s = store(dir.path());
-            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-            s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let mut s = store(b, dir.path());
+                s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+                s.apply("xj0", placed(Site::Local, 1, 110), &ctx(110))
+                    .unwrap();
+                s.submit(job("xj1", &[]), &ctx(100)).unwrap();
+                s.apply("xj1", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
+                    .unwrap();
+                s.apply(
+                    "xj1",
+                    Event::Stop(Stop {
+                        by: "you".into(),
+                        at: 120,
+                    }),
+                    &ctx(120),
+                )
                 .unwrap();
-            s.submit(job("xj1", &[]), &ctx(100)).unwrap();
-            s.apply("xj1", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
-                .unwrap();
-            s.apply(
-                "xj1",
-                Event::Stop(Stop {
-                    by: "you".into(),
-                    at: 120,
-                }),
-                &ctx(120),
-            )
-            .unwrap();
-        }
-        let mut back = reload(dir.path());
-        let start = back.started();
-        let lost: Vec<String> = start.lost.iter().map(|l| l.effect.kind.clone()).collect();
-        assert_eq!(lost, vec!["start".to_string(), "start".to_string()]);
-        assert!(start.again.iter().any(|e| e.kind == "cancel"));
-        // taken once, and a third open finds the lost ones marked
-        assert_eq!(back.started(), urdr::outbox::Start::default());
-        let mut third = reload(dir.path());
-        assert!(third.started().lost.is_empty());
+            }
+            let mut back = reload(b, dir.path());
+            let start = back.started();
+            let lost: Vec<String> = start.lost.iter().map(|l| l.effect.kind.clone()).collect();
+            assert_eq!(lost, vec!["start".to_string(), "start".to_string()]);
+            assert!(start.again.iter().any(|e| e.kind == "cancel"));
+            // taken once, and a third open finds the lost ones marked
+            assert_eq!(back.started(), urdr::outbox::Start::default());
+            let mut third = reload(b, dir.path());
+            assert!(third.started().lost.is_empty());
+        })
+        .unwrap();
     }
 }

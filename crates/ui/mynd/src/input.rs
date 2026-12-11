@@ -1,0 +1,223 @@
+//! Input: pointer events (a primary click runs the object's default command, a secondary one opens its menu, a press
+//! moved past the threshold starts a drag), keys (lists and fields first, then the keymap in the focus's context) and
+//! text input for fields (the preedit is display-only until it is committed).
+
+use std::collections::HashMap;
+
+use kvardi::Lp;
+use tafl::{AnyObj, Engine, Key, Origin};
+
+use crate::block::{BlockId, Kind};
+use crate::drag::Drag;
+use crate::host::Documents;
+use crate::menu::Menu;
+
+/// A pointer button.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Primary,
+    Secondary,
+}
+
+/// A pointer event in window WINDOW, at a point in logical px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PointerEv {
+    Down {
+        window: u64,
+        at: (Lp, Lp),
+        button: Button,
+    },
+    Move {
+        window: u64,
+        at: (Lp, Lp),
+    },
+    Up {
+        window: u64,
+        at: (Lp, Lp),
+        button: Button,
+    },
+}
+
+/// Text input for the focused field (the IME's events, and plain typed text as a commit).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TextEv {
+    /// The text being composed, shown underlined in the field; not in its state.
+    Preedit(String),
+    /// Text to insert at the cursor: the composition's result, or a typed character.
+    Commit(String),
+    /// Delete BEFORE chars before the cursor and AFTER chars after it.
+    DeleteSurrounding { before: usize, after: usize },
+}
+
+/// Whether the documents used an event.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handled {
+    Yes,
+    No,
+}
+
+/// How far a press moves before it is a drag (logical px).
+pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
+
+/// The input's store: the focus per window, the press and the drag in progress, the open menu, the fields'
+/// compositions and the lists' selections (one per list, or per group).
+#[derive(Default)]
+pub(crate) struct Input {
+    pub focus: HashMap<u64, BlockId>,
+    pub keymap: lykill::Keymap,
+    pub press: Option<Press>,
+    pub drag: Option<Drag>,
+    pub lit: Vec<BlockId>,
+    pub menu: Option<Menu>,
+    pub preedit: HashMap<BlockId, String>,
+    pub selection: HashMap<String, Key>,
+    /// The type a command is picking an argument of, and the object picked.
+    pub picking: Option<String>,
+    pub picked: Option<AnyObj>,
+}
+
+/// A press not yet released.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Press {
+    pub window: u64,
+    pub at: (Lp, Lp),
+    pub button: Button,
+    pub block: Option<BlockId>,
+}
+
+impl Documents {
+    /// A pointer event. A press closes an open menu and notes what it hit; a move past the threshold with the primary
+    /// button starts a drag of the pressed object; a release drops the drag, or clicks: the primary button focuses
+    /// the block, gives a picked argument or runs the object's default command (a button's own), the secondary one
+    /// opens the object's menu.
+    pub fn pointer(&mut self, e: &mut Engine, ev: PointerEv) -> Handled {
+        match ev {
+            PointerEv::Down { window, at, button } => {
+                self.inp.menu = None;
+                let block = self.hit(window, at).map(|h| h.blocks[0]);
+                self.inp.press = Some(Press {
+                    window,
+                    at,
+                    button,
+                    block,
+                });
+                if block.is_some() {
+                    Handled::Yes
+                } else {
+                    Handled::No
+                }
+            }
+            PointerEv::Move { window, at } => {
+                let Some(p) = self.inp.press else {
+                    return Handled::No;
+                };
+                if self.inp.drag.is_some() {
+                    self.drag_to(at);
+                    return Handled::Yes;
+                }
+                let far = (at.0.0 - p.at.0.0).hypot(at.1.0 - p.at.1.0) > DRAG_THRESHOLD;
+                if p.window != window || p.button != Button::Primary || !far {
+                    return Handled::No;
+                }
+                match p.block {
+                    Some(b) if self.start_drag(e, b, p.at) => {
+                        self.drag_to(at);
+                        Handled::Yes
+                    }
+                    _ => Handled::No,
+                }
+            }
+            PointerEv::Up { window, at, button } => {
+                let press = self.inp.press.take();
+                if self.inp.drag.is_some() {
+                    self.drop_at(e, window, at);
+                    return Handled::Yes;
+                }
+                let Some(b) = press.filter(|p| p.button == button).and_then(|p| p.block) else {
+                    return Handled::No;
+                };
+                if self.hit(window, at).map(|h| h.blocks[0]) != Some(b) {
+                    return Handled::No;
+                }
+                self.click(e, window, b, button, at);
+                Handled::Yes
+            }
+        }
+    }
+
+    /// A click of BUTTON on block B in window WINDOW, at AT. On a canvas, the shape under AT that presents an object
+    /// is that object's; in a view, the presented decoration under AT.
+    fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button, at: (Lp, Lp)) {
+        let target = self.hit_of(b);
+        if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
+            self.inp.focus.insert(window, *f);
+        }
+        let Some(obj) = self
+            .shape_at(b, at)
+            .or_else(|| self.deco_at(b, at))
+            .or(target.object)
+        else {
+            if button == Button::Primary {
+                self.press_button(e, &target.blocks);
+            }
+            return;
+        };
+        match button {
+            Button::Secondary => {
+                self.inp.menu = Some(Menu {
+                    commands: self.menu_of(obj),
+                    args: vec![obj],
+                });
+            }
+            Button::Primary => {
+                if self.take_picked(&target.blocks, obj) || self.press_button(e, &target.blocks) {
+                    return;
+                }
+                if let Some(id) = self.default_of(obj)
+                    && let Err(err) = self.run(e, &id, &[obj], Origin::User)
+                {
+                    tracing::warn!("the command `{id}` failed: {err}");
+                }
+            }
+        }
+    }
+
+    /// The command a click at AT in window WINDOW runs, and its object: the innermost button, or block that says what a
+    /// click on it runs (`press`), at that point. The app runs it (a `bod` command is the app's, not a typed command's).
+    pub fn press_at(&self, window: u64, at: (Lp, Lp)) -> Option<(bod::CommandId, Option<AnyObj>)> {
+        let h = self.hit(window, at)?;
+        h.blocks.iter().find_map(|x| {
+            let n = self.tree.get(*x)?;
+            match &n.kind {
+                Kind::Button { cmd, arg, .. } => Some((cmd.clone(), *arg)),
+                _ => n.mods.press.clone(),
+            }
+        })
+    }
+
+    /// A button among BLOCKS (innermost first) runs its command with its argument; whether there was one.
+    fn press_button(&mut self, e: &mut Engine, blocks: &[BlockId]) -> bool {
+        let Some((cmd, arg)) = blocks.iter().find_map(|x| {
+            let n = self.tree.get(*x)?;
+            match &n.kind {
+                Kind::Button { cmd, arg, .. } => Some((cmd.clone(), *arg)),
+                // a row, a card or a text that says what a click on it runs
+                _ => n.mods.press.clone(),
+            }
+        }) else {
+            return false;
+        };
+        if self.cmds.by_id.contains_key(&cmd) {
+            let args: Vec<AnyObj> = arg.into_iter().collect();
+            if let Err(err) = self.run(e, &cmd, &args, Origin::User) {
+                tracing::warn!("the command `{cmd}` failed: {err}");
+            }
+        }
+        true
+    }
+
+    /// The keymap keys resolve through.
+    pub fn set_keymap(&mut self, k: lykill::Keymap) {
+        self.inp.keymap = k;
+    }
+}

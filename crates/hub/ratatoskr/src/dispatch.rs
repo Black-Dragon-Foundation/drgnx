@@ -382,14 +382,21 @@ pub(crate) mod tests {
         );
     }
 
-    fn front(dir: &std::path::Path) -> Arc<Front> {
+    /// A front on DIR's work.db (the store opened on a blocking thread).
+    async fn front(dir: &std::path::Path) -> Arc<Front> {
         let work_db = crate::store::WorkDb::spawn(dir.join("work.db")).unwrap();
-        Arc::new(Front::new(
+        let file = dir.join("work.db");
+        let coord = crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, file))
+            .await
+            .unwrap();
+        let f = Arc::new(Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             work_db,
-            norn::store::CoordDb::spawn(dir.join("work.db")),
-        ))
+            coord,
+        ));
+        f.start_owners();
+        f
     }
 
     /// A user connection: its hello said proto 1 with a valid proof.
@@ -403,10 +410,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_refusal_log_has_no_params() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             const CANARY: &str = "sk-canary-1f2e3d";
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let log = annall::daily::capture();
             let out = Arc::new(Outbox::new(1));
             // a service connection: not-allowed
@@ -443,13 +451,15 @@ pub(crate) mod tests {
                 !logged.contains("canary"),
                 "the log has the params: {logged}"
             );
-            let status = serde_json::to_string(&f.status()).unwrap();
+            let status = serde_json::to_string(&f.status(b)).unwrap();
             assert!(status.contains("\"count\":2"), "{status}");
             assert!(
                 !status.contains("canary"),
                 "status has the params: {status}"
             );
+            f.end_now().await;
         })
+    }).unwrap();
     }
 
     /// Review m2 (design §6.2, fail closed): a hub that could not be hardened (on macOS, started under a debugger)
@@ -458,7 +468,7 @@ pub(crate) mod tests {
     fn an_unhardened_hub_takes_no_key() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let out = Arc::new(Outbox::new(1));
             let mut u = user(&f);
             let keys = r#"{"id":1,"method":"gateway/keys","params":{"keys":{"openrouter":"sk-canary-m2"}}}"#;
@@ -485,6 +495,7 @@ pub(crate) mod tests {
             assert!(answer.contains(r#""result":true"#), "{answer}");
             assert_eq!(f.gate.keys_held().providers.len(), 1);
             assert!(f.gate.status().keys_refused.is_none());
+            f.end_now().await;
         })
     }
 }

@@ -1,0 +1,147 @@
+//! The read-time closure of the structural answers (Hrafn redesign, "Read-time closure for outline, symbols and
+//! find_usages"; the cache rule of `AGENTS.md` "State: one owner, one writer": a derived index closes its gap at read time
+//! or says that it lags).
+//!
+//! A file that was saved has its row at once (its text is searched at once), but its symbols and references come with
+//! the next pass: the row is **owed** (`file.owed`). The structural answers (`outline`, `find`, `usages`) read the index
+//! alone, so an owed file would be missing from them, or show the lines of the version before the save. [`read`] takes the
+//! owed files of a view, reads their bytes under the view's root and parses them with the index's own parser; the
+//! `*_in` functions of [`crate::symbols`] and [`crate::map`] then answer from the rows of every file that is not owed and
+//! from these parses for the ones that are.
+//!
+//! - **A budget** bounds the work of one answer: at most [`OWED_MAX`] files and [`OWED_BUDGET`] of parse on `stund`'s
+//!   clock. A file past it is **unread**: its rows are out of the answer (they would mislead), and the caller names it in
+//!   the answer's lag.
+//! - **Visibility.** A path the hub's deny-list refuses is never read and never named; the bytes are read through a pinned
+//!   root (`eitri`: no link followed), bounded by the index's own file size limit.
+
+use crate::chunk::{Ref, Symbol};
+use crate::files::Lang;
+use crate::rules::Allow;
+use crate::store::{CodeStore, StoreError};
+use crate::tree::View;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The owed files one answer reads at most.
+pub const OWED_MAX: usize = 32;
+
+/// The parse time one answer spends at most, on `stund`'s clock.
+pub const OWED_BUDGET: Duration = Duration::from_millis(150);
+
+/// An owed file, read and parsed now.
+#[derive(Clone, Debug)]
+pub struct LiveFile {
+    pub path: String,
+    /// `code`, `test` or `docs`, as the file's row says.
+    pub class: String,
+    pub lang: Lang,
+    /// The git blob id of the bytes parsed.
+    pub blob: String,
+    pub symbols: Vec<Symbol>,
+    pub refs: Vec<Ref>,
+}
+
+/// What a view owes, as far as one answer closed it.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    /// The owed files that were read, by path.
+    pub files: Vec<LiveFile>,
+    /// The owed files past the budget (or unreadable): their stored rows are out of the answer, and the lag names them.
+    pub unread: Vec<String>,
+}
+
+impl Live {
+    /// Whether the stored rows of PATH are out of the answer: the file is owed, read or not.
+    pub fn holds(&self, path: &str) -> bool {
+        self.files.iter().any(|f| f.path == path) || self.unread.iter().any(|p| p == path)
+    }
+
+    /// PATH's parse, when it was read.
+    pub fn file(&self, path: &str) -> Option<&LiveFile> {
+        self.files.iter().find(|f| f.path == path)
+    }
+}
+
+/// The owed files of VIEW read under ROOT (the view's checkout), ALLOW saying which paths the hub's deny-list lets in.
+pub async fn read(
+    store: &CodeStore,
+    view: View,
+    root: &Path,
+    allow: Arc<Allow<'static>>,
+) -> Result<Live, StoreError> {
+    let v = view.tree();
+    // the view's owed rows: its own row of a path, else the base's (a tombstone has no blob and is owed nothing)
+    let owed: Vec<(String, String)> = store
+        .handle()
+        .read(move |c| {
+            Ok(c.prepare(
+                "select f.path, f.class from file f
+                 where f.owed = 1 and f.blob is not null
+                   and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)
+                 order by f.path",
+            )?
+            .query_map([v], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?)
+        })
+        .await?;
+    if owed.is_empty() {
+        return Ok(Live::default());
+    }
+    let (set, root) = (store.parsers().current(), root.to_path_buf());
+    // the deny-list reads files: it is asked on the blocking thread
+    let live = saman::blocking::GIT
+        .run("hrafn-live", move |b| {
+            let owed: Vec<(String, String)> =
+                owed.into_iter().filter(|(p, _)| allow(b, p)).collect();
+            parse_owed(b, &set, &root, owed)
+        })
+        .await
+        .map_err(|e| StoreError::Io(std::io::Error::other(e.to_string())))?;
+    Ok(live)
+}
+
+/// The owed files OWED (path and class, in path order) read under ROOT and parsed with SET, up to the budget.
+fn parse_owed(
+    b: &saman::Blocking,
+    set: &crate::chunk::ParserSet,
+    root: &Path,
+    owed: Vec<(String, String)>,
+) -> Live {
+    use std::os::fd::AsFd;
+    let mut live = Live::default();
+    let started = stund::Instant::now();
+    let Ok(root_fd) = eitri::open_path(b, root, eitri::Kind::Dir) else {
+        live.unread = owed.into_iter().map(|(p, _)| p).collect();
+        return live;
+    };
+    for (path, class) in owed {
+        if live.files.len() >= OWED_MAX || started.elapsed() >= OWED_BUDGET {
+            live.unread.push(path);
+            continue;
+        }
+        let Ok((bytes, _, _)) = eitri::read_regular_meta(
+            b,
+            root_fd.fd.as_fd(),
+            Path::new(&path),
+            crate::files::MAX_FILE_BYTES,
+        ) else {
+            live.unread.push(path);
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let (lang, _) = crate::files::classify(&path, &bytes);
+        let (_, symbols, refs) =
+            crate::chunk::chunk_file_refs(b, set, &path, lang, false, &text, crate::chunk::BUDGET);
+        live.files.push(LiveFile {
+            blob: crate::exact::blob_id(&bytes),
+            path,
+            class,
+            lang,
+            symbols,
+            refs,
+        });
+    }
+    live
+}

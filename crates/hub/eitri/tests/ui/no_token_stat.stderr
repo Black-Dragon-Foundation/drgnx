@@ -1,0 +1,15 @@
+error[E0061]: this function takes 3 arguments but 2 arguments were supplied
+ --> tests/ui/no_token_stat.rs:8:26
+  |
+8 |     std::hint::black_box(eitri::stat_in(root.as_fd(), std::path::Path::new("etc")));
+  |                          ^^^^^^^^^^^^^^ ------------ argument #1 of type `&saman::token::Blocking` is missing
+  |
+note: function defined here
+ --> src/lib.rs
+  |
+  | pub fn stat_in(_b: &Blocking, dir: BorrowedFd<'_>, name: &Path) -> Result<Meta, FsError> {
+  |        ^^^^^^^
+help: provide the argument
+  |
+8 |     std::hint::black_box(eitri::stat_in(/* &Blocking */, root.as_fd(), std::path::Path::new("etc")));
+  |                                         ++++++++++++++++

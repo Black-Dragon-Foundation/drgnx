@@ -14,11 +14,13 @@ use crate::serve::cleanup;
 use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
 use forseti::{Limits, Profile, Verdict};
-use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, mpsc};
+
+/// State the fake shares with the test, behind a lock: the fake is `Send + Sync` as every platform is.
+pub type Shared<T> = Arc<Mutex<T>>;
 
 /// What the fake platform was asked, in order.
 #[derive(Default)]
@@ -34,7 +36,7 @@ pub struct Calls {
     /// The cleanup passes started.
     pub cleanups: usize,
     /// The thread each cleanup pass ran on, by name.
-    pub cleanup_threads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub cleanup_threads: Shared<Vec<String>>,
     /// The island set on (its CPUs) or off, in order.
     pub islands: Vec<Option<String>>,
     /// Each launched attempt's environment.
@@ -57,18 +59,50 @@ pub struct Calls {
 }
 
 /// The units the fake says are up, shared with the test.
-pub type Up = Rc<RefCell<BTreeSet<String>>>;
+pub type Up = Shared<BTreeSet<String>>;
+
+/// A gate on some of the fake's calls (`contract`, `reservations`, `launch`, `kill`, `cleanup-pass`): each says its name as it begins,
+/// and the one the gate holds waits until the test lets it through, so a test sees what `serve` does while a call of
+/// the machine is slow.
+pub struct Gate {
+    held: &'static str,
+    open: Mutex<mpsc::Receiver<()>>,
+    said: Mutex<mpsc::Sender<&'static str>>,
+}
+
+impl Gate {
+    /// A gate that holds the calls named HELD: the test lets one through for each `()` it sends on the first end, and
+    /// every one for good when it drops it; it hears each call's name, held or not, on the second.
+    pub fn new(held: &'static str) -> (Arc<Gate>, mpsc::Sender<()>, mpsc::Receiver<&'static str>) {
+        let (open_tx, open) = mpsc::channel();
+        let (said, heard) = mpsc::channel();
+        let gate = Gate {
+            held,
+            open: Mutex::new(open),
+            said: Mutex::new(said),
+        };
+        (Arc::new(gate), open_tx, heard)
+    }
+
+    fn at(&self, b: &saman::Blocking, call: &'static str) {
+        saman::delivered(saman::lock(&self.said).send(call), "the test's ear");
+        if call == self.held {
+            // a gate the test dropped is open for good
+            let _opened = saman::recv(b, &saman::lock(&self.open)).is_ok();
+        }
+    }
+}
 
 /// The fake machine: a 32 GB, 8-core workstation with 500 of 1000 GB free, where every launched attempt passes.
 pub struct Fake {
     /// The folder of the reservation files.
     pub runtime: PathBuf,
     /// What it was asked.
-    pub calls: Rc<RefCell<Calls>>,
+    pub calls: Shared<Calls>,
     /// The attempts' units it says are up.
     pub up: Up,
     /// The kernel's memory-pressure level, as a Mac's event would set it (none: the PSI ladder).
-    pub pressure: Rc<Cell<Option<Level>>>,
+    pub pressure: Shared<Option<Level>>,
     /// The probe's features: what the machine has (`podman`, `kvm`), none by default.
     pub features: Vec<String>,
     /// The boot id it reports, so a test can make it the hub's.
@@ -78,9 +112,18 @@ pub struct Fake {
     /// What the host lacks of the runner contract (`hello-ok`'s `missing`, the health check's judgement); empty: it
     /// meets the contract. One item by default, so a test of `serve` alone sees the answer of a host that lacks one.
     pub missing: Vec<Missing>,
+    /// The gate on its calls, when a test holds one ([`Gate`]).
+    pub gate: Option<Arc<Gate>>,
 }
 
 impl Fake {
+    /// The call NAME begins: said to the gate, and held there when it holds that call.
+    fn at(&self, b: &saman::Blocking, name: &'static str) {
+        if let Some(g) = &self.gate {
+            g.at(b, name);
+        }
+    }
+
     /// A fake that meets the runner contract: what the hub's tests of the in-process runner run `serve` on, so the
     /// runner's health check passes.
     pub fn healthy(runtime: PathBuf) -> Fake {
@@ -94,22 +137,29 @@ impl Fake {
     pub fn new(runtime: PathBuf) -> Fake {
         Fake {
             runtime,
-            calls: Rc::default(),
-            up: Rc::default(),
-            pressure: Rc::default(),
+            calls: Shared::default(),
+            up: Shared::default(),
+            pressure: Shared::default(),
             features: vec![],
             boot_id: "fake-boot".into(),
             rows: vec![],
             missing: vec![Missing {
                 what: "fake item".into(),
                 fix: "nothing to do".into(),
+                late: false,
             }],
+            gate: None,
         }
     }
 }
 
 impl Platform for Fake {
-    fn machine(&self, now: u64, _limits: &Limits) -> io::Result<forseti::MachineState> {
+    fn machine(
+        &self,
+        _b: &saman::Blocking,
+        now: u64,
+        _limits: &Limits,
+    ) -> io::Result<forseti::MachineState> {
         Ok(forseti::MachineState {
             name: "fake".into(),
             profile: Profile::Dedicated,
@@ -132,13 +182,19 @@ impl Platform for Fake {
             island: None,
         })
     }
-    fn limits(&self, profile: Profile) -> Limits {
-        Limits::for_profile(profile, 32_768, 8)
+    fn limits(&self, _b: &saman::Blocking, profile: Profile) -> Limits {
+        // the start gap lets a real machine's memory show after a start; the fake's shows none, so it has no gap, and a
+        // test with several jobs in a row never waits for one in real time
+        Limits {
+            start_gap_s: 0,
+            ..Limits::for_profile(profile, 32_768, 8)
+        }
     }
-    fn boot_id(&self) -> String {
+    fn boot_id(&self, _b: &saman::Blocking) -> String {
         self.boot_id.clone()
     }
-    fn contract(&self) -> Result<Facts, Vec<Missing>> {
+    fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
+        self.at(b, "contract");
         if !self.missing.is_empty() {
             return Err(self.missing.clone());
         }
@@ -152,49 +208,56 @@ impl Platform for Fake {
             ..Facts::default()
         })
     }
-    fn survives_link(&self) -> bool {
+    fn survives_link(&self, _b: &saman::Blocking) -> bool {
         true
     }
-    fn job_runner(&self) -> (Option<String>, Vec<String>) {
+    fn job_runner(&self, _b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
         let mut features = vec!["fake-feature".to_string()];
         features.extend(self.features.iter().cloned());
-        (None, features)
+        (None, None, features)
     }
-    fn reservations(&self) -> Reservations {
+    fn reservations(&self, b: &saman::Blocking) -> Reservations {
+        self.at(b, "reservations");
         Reservations::at(&self.runtime)
     }
-    fn start_time(&self, _pid: u32) -> io::Result<u64> {
+    fn start_time(&self, _b: &saman::Blocking, _pid: u32) -> io::Result<u64> {
         Ok(7)
     }
-    fn current_mib(&self, _job: &str) -> Option<u64> {
+    fn current_mib(&self, _b: &saman::Blocking, _job: &str) -> Option<u64> {
         Some(10)
     }
-    fn list_units(&self, _req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
-        let mut c = self.calls.borrow_mut();
+    fn list_units(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<String> {
+        let mut c = saman::lock(&self.calls);
         c.listed.push(argv.to_vec());
         c.units
             .clone()
             .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
     }
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
-        self.calls
-            .borrow_mut()
-            .commands
-            .push(req.meta.spec.command.clone());
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
+        self.at(b, "launch");
         let unit = format!("fake-{}", req.meta.r.job);
-        self.calls
-            .borrow_mut()
-            .launched
-            .push((req.meta.r.job.clone(), req.src.to_path_buf()));
-        self.calls.borrow_mut().envs.push(req.env.to_vec());
+        {
+            let mut c = saman::lock(&self.calls);
+            c.commands.push(req.meta.spec.command.clone());
+            c.launched
+                .push((req.meta.r.job.clone(), req.src.to_path_buf()));
+            c.envs.push(req.env.clone());
+        }
         // what job-exec would leave: its log and its result
         eitri::replace_file(
+            b,
             std::path::Path::new(&req.dir.join(LOG)),
             b"hello from the fake\n",
         )
         .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
         ResultJson {
             verdict: Verdict::Pass,
+            step: None,
             infra: None,
             counts: Default::default(),
             rows: self
@@ -217,65 +280,90 @@ impl Platform for Fake {
             io_mib: 0,
             mem_overshoot_mib: None,
             peaks: vec![],
+            cache: None,
             disturbed: false,
             log: String::new(),
         }
-        .write(req.dir)
+        .write(b, &req.dir)
         .map_err(|e| villa::Error::io(e.to_string()))?;
-        self.up.borrow_mut().insert(unit.clone());
+        saman::lock(&self.up).insert(unit.clone());
         Ok((unit, 4242))
     }
-    fn active(&self, unit: &str) -> bool {
-        self.up.borrow().contains(unit)
+    fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
+        saman::lock(&self.up).contains(unit)
     }
-    fn kill(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().killed.push(id.to_string());
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        // recorded before the gate hears it: a test that heard the kill reads it in `killed` (said first, a loaded
+        // machine let the test read `killed` between the two)
+        saman::lock(&self.calls).killed.push(id.to_string());
+        self.at(b, "kill");
         Ok(())
     }
-    fn pause(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().paused.push(id.to_string());
+    fn pause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        saman::lock(&self.calls).paused.push(id.to_string());
         Ok(())
     }
-    fn unpause(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().unpaused.push(id.to_string());
+    fn unpause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        saman::lock(&self.calls).unpaused.push(id.to_string());
         Ok(())
     }
-    fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<resize::Sized> {
+    fn grow_candidate(
+        &self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _cap_mib: u64,
+        _max_mib: u64,
+    ) -> Option<resize::Sized> {
         None
     }
-    fn resize(&self, _r: &resize::Resize) -> villa::Result<()> {
+    fn resize(&self, _b: &saman::Blocking, _r: &resize::Resize) -> villa::Result<()> {
         Ok(())
     }
-    fn weight_unit(&self, _id: &str) -> Option<String> {
+    fn weight_unit(&self, _b: &saman::Blocking, _id: &str) -> Option<String> {
         None
     }
-    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Ok(())
     }
-    fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
+    fn hand_key(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+        _name: &str,
+        _value: &[u8],
+    ) -> io::Result<()> {
         Err(io::ErrorKind::NotFound.into())
     }
-    fn island_check(&self, _island: &str) -> villa::Result<()> {
+    fn island_check(&self, _b: &saman::Blocking, _island: &str) -> villa::Result<()> {
         Ok(())
     }
-    fn island(&self, on: Option<&str>) -> villa::Result<()> {
-        self.calls.borrow_mut().islands.push(on.map(str::to_string));
+    fn island(&self, _b: &saman::Blocking, on: Option<&str>) -> villa::Result<()> {
+        saman::lock(&self.calls)
+            .islands
+            .push(on.map(str::to_string));
         Ok(())
     }
-    fn cleanup_pass(&self, _root: &Path, _owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
-        let mut c = self.calls.borrow_mut();
+    fn cleanup_pass(
+        &self,
+        b2: &saman::Blocking,
+        _root: &Path,
+        _owner: &cleanup::Owner,
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
+        // made on the loop itself: a test holds it here to hold the loop
+        self.at(b2, "cleanup-pass");
+        let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
-        Box::new(move || {
+        Box::new(move |_b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
         })
     }
     fn pressure(&self) -> Option<Level> {
-        self.pressure.get()
+        *saman::lock(&self.pressure)
     }
-    fn df(&self, _root: &Path) -> io::Result<Df> {
-        let mut c = self.calls.borrow_mut();
+    fn df(&self, _b: &saman::Blocking, _root: &Path) -> io::Result<Df> {
+        let mut c = saman::lock(&self.calls);
         let avail = if c.disk_free.len() > 1 {
             c.disk_free.pop_front()
         } else {
@@ -286,16 +374,24 @@ impl Platform for Fake {
             avail: avail.unwrap_or(500 * GB),
         })
     }
-    fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
+    fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
         Some(3 * GB)
     }
     fn disk_quota_gb(&self) -> Option<u64> {
-        self.calls.borrow().quota_gb
+        saman::lock(&self.calls).quota_gb
     }
-    fn fs_readings(&self, _roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
-        self.calls.borrow().fs.clone()
+    fn fs_readings(
+        &self,
+        _b: &saman::Blocking,
+        _roots: &[PathBuf],
+    ) -> Vec<forseti::disk::FsReading> {
+        saman::lock(&self.calls).fs.clone()
     }
+    fn podman_df(&self, _b: &saman::Blocking) -> Option<String> {
+        None
+    }
+
     fn storage(&self) -> Storage {
-        self.calls.borrow().storage
+        saman::lock(&self.calls).storage
     }
 }

@@ -40,7 +40,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         match ev {
             Ev::Take {
                 workspace,
@@ -76,32 +76,35 @@ impl skuld::Core for Harness {
 /// hold the lowest ordinals their history allows. Edges: a session ends after it started.
 #[test]
 fn every_order_starts_and_ends_keep_ordinals_unique() {
-    let mut p = Partial::new();
-    p.source("a", vec![take("w", "a", "Opus"), free("a")]);
-    p.source("b", vec![take("w", "b", "Opus")]);
-    p.source("c", vec![take("w", "c", "Sonnet"), free("c")]);
-    p.source("d", vec![take("w", "d", "Opus")]);
-    p.source("e", vec![take("v", "e", "Opus")]);
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        if let Some(b) = &h.broken {
-            return Err(b.clone());
-        }
-        let left: BTreeSet<&str> = h.given.keys().copied().collect();
-        if left != BTreeSet::from(["b", "d", "e"]) {
-            return Err(format!("left {left:?}"));
-        }
-        if h.given["e"].1.ordinal != 1 || h.given["e"].1.handle != "Opus" {
-            return Err(format!(
-                "another workspace counts apart: {:?}",
-                h.given["e"]
-            ));
-        }
-        if h.given.values().any(|(_, id)| id.ordinal > 4) {
-            return Err(format!("an ordinal past four starts: {:?}", h.given));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+    saman::entry(|b2| {
+        let mut p = Partial::new();
+        p.source("a", vec![take("w", "a", "Opus"), free("a")]);
+        p.source("b", vec![take("w", "b", "Opus")]);
+        p.source("c", vec![take("w", "c", "Sonnet"), free("c")]);
+        p.source("d", vec![take("w", "d", "Opus")]);
+        p.source("e", vec![take("v", "e", "Opus")]);
+        let r = every_order(b2, &p, Bound::default(), Harness::default, |h, _| {
+            if let Some(b) = &h.broken {
+                return Err(b.clone());
+            }
+            let left: BTreeSet<&str> = h.given.keys().copied().collect();
+            if left != BTreeSet::from(["b", "d", "e"]) {
+                return Err(format!("left {left:?}"));
+            }
+            if h.given["e"].1.ordinal != 1 || h.given["e"].1.handle != "Opus" {
+                return Err(format!(
+                    "another workspace counts apart: {:?}",
+                    h.given["e"]
+                ));
+            }
+            if h.given.values().any(|(_, id)| id.ordinal > 4) {
+                return Err(format!("an ordinal past four starts: {:?}", h.given));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Pattern D. Forty agents of three models in one workspace: forty handles, ordinals 1 to 40.

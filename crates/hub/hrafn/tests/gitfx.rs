@@ -11,6 +11,7 @@ const DEADLINE: Duration = Duration::from_secs(120);
 /// PROGRAM with ARGS in DIR (a child of a thread of its own: some tests call this inside a runtime), with the
 /// environment a fixture needs plus ENV.
 pub fn run(
+    b2: &saman::Blocking,
     program: &str,
     dir: Option<&Path>,
     args: &[&str],
@@ -35,17 +36,25 @@ pub fn run(
         pass_fds: vec![],
         new_session: false,
     };
-    saman::spawn_thread("hrafn-fixture", move || {
-        draugr::run_with_input(spec, input, DEADLINE)
-    })
-    .unwrap()
-    .join()
+    saman::join(
+        b2,
+        saman::spawn_thread("hrafn-fixture", move |b| {
+            draugr::run_with_input(b, spec, input, DEADLINE)
+        })
+        .unwrap(),
+    )
     .unwrap()
     .unwrap_or_else(|e| panic!("{program}: {e}"))
 }
 
 /// `git -C DIR ARGS` as a test author (no signing), with ENV added and INPUT on stdin.
-pub fn out_with(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Vec<u8>) -> draugr::Output {
+pub fn out_with(
+    b: &saman::Blocking,
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: Vec<u8>,
+) -> draugr::Output {
     let dir_text = dir.to_string_lossy();
     let mut all = vec![
         "-C",
@@ -58,17 +67,17 @@ pub fn out_with(dir: &Path, args: &[&str], env: &[(&str, &str)], input: Vec<u8>)
         "commit.gpgsign=false",
     ];
     all.extend_from_slice(args);
-    run("git", None, &all, env, input)
+    run(b, "git", None, &all, env, input)
 }
 
 /// `git -C DIR ARGS`.
-pub fn out(dir: &Path, args: &[&str]) -> draugr::Output {
-    out_with(dir, args, &[], Vec::new())
+pub fn out(b: &saman::Blocking, dir: &Path, args: &[&str]) -> draugr::Output {
+    out_with(b, dir, args, &[], Vec::new())
 }
 
 /// `git -C DIR ARGS`, which must succeed: its stdout, trimmed.
-pub fn git(dir: &Path, args: &[&str]) -> String {
-    let o = out(dir, args);
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    let o = out(b, dir, args);
     assert!(
         o.status.success(),
         "git {args:?}: {}",

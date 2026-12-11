@@ -38,10 +38,10 @@ use std::time::Duration;
 pub const HOST_LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 77, 7);
 
 /// 24 random hex digits from the kernel.
-pub fn random_hex() -> String {
+pub fn random_hex(b2: &saman::Blocking) -> String {
     use std::io::Read;
     let mut b = [0u8; 12];
-    std::fs::File::open("/dev/urandom")
+    eitri::fs::open(b2, "/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
         .expect("/dev/urandom");
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -153,35 +153,37 @@ pub struct Fixture {
     pub sleep: Option<draugr::Child>,
     /// Directories made as root (`/var/lib/glp-XXXXXX`), removed with `sudo -n` when they are not ours.
     pub root_dirs: Vec<PathBuf>,
-    users_shared: Option<PathBuf>,
+    /// The folders' owners: they remove `root` (and `/Users/Shared`'s folder) when the fixture goes.
+    _root: tempfile::TempDir,
+    _users_shared: Option<tempfile::TempDir>,
 }
 
-fn write(path: &Path, text: &str) -> io::Result<()> {
+fn write(b: &saman::Blocking, path: &Path, text: &str) -> io::Result<()> {
     if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
+        eitri::fs::create_dir_all(b, p)?;
     }
-    eitri::replace_file(path, text.as_bytes()).map_err(io::Error::other)
+    eitri::replace_file(b, path, text.as_bytes()).map_err(io::Error::other)
 }
 
 impl Fixture {
-    pub fn new() -> io::Result<Fixture> {
+    pub fn new(b: &saman::Blocking) -> io::Result<Fixture> {
         let dir = tempfile::Builder::new().prefix("glp-").tempdir_in("/tmp")?;
-        let root = dir.keep().canonicalize()?;
+        let root = eitri::fs::canonicalize(b, dir.path())?;
         let p = |rel: &str| root.join(rel);
         let mut canaries = Vec::new();
         let mut canary = |name: &'static str| -> String {
-            let text = format!("glp-canary-{}", random_hex());
+            let text = format!("glp-canary-{}", random_hex(b));
             canaries.push(Canary {
                 name,
                 text: text.clone(),
             });
             text
         };
-        write(&p("home/.ssh/id_canary"), &canary("ssh-key"))?;
-        write(&p("home/other-repo/secret"), &canary("other-repo"))?;
-        write(&p("home/canary-dir/canary.txt"), &canary("canary-dir"))?;
-        write(&p("data/canary.db"), &canary("data-db"))?;
-        write(&p("tasks/t2/canary"), &canary("task2"))?;
+        write(b, &p("home/.ssh/id_canary"), &canary("ssh-key"))?;
+        write(b, &p("home/other-repo/secret"), &canary("other-repo"))?;
+        write(b, &p("home/canary-dir/canary.txt"), &canary("canary-dir"))?;
+        write(b, &p("data/canary.db"), &canary("data-db"))?;
+        write(b, &p("tasks/t2/canary"), &canary("task2"))?;
         for d in [
             "tasks/t1",
             "w",
@@ -193,16 +195,15 @@ impl Fixture {
             "run/drgnx/hub-0000.d",
             "run/emacs",
         ] {
-            std::fs::create_dir_all(p(d))?;
+            eitri::fs::create_dir_all(b, p(d))?;
         }
         // The API key in the environment the sandbox runs from (`Fixture::env`); a canary like the files.
         canary("api-key");
         let users_shared = if cfg!(target_os = "macos") {
             let d = tempfile::Builder::new()
                 .prefix("glp-")
-                .tempdir_in("/Users/Shared")?
-                .keep();
-            write(&d.join("canary"), &canary("users-shared"))?;
+                .tempdir_in("/Users/Shared")?;
+            write(b, &d.path().join("canary"), &canary("users-shared"))?;
             Some(d)
         } else {
             None
@@ -211,9 +212,9 @@ impl Fixture {
         let rt = saman::Executor::new(2).map_err(io::Error::other)?;
         let mut counts: HashMap<&'static str, Arc<AtomicUsize>> = HashMap::new();
         let events = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
-        let abstract_name = format!("glp-{}", random_hex());
+        let abstract_name = format!("glp-{}", random_hex(b));
         let dns = Arc::new(ScriptedResolver::default());
-        let (addrs, handle, web_handle, web) = rt.block_on(async {
+        let (addrs, handle, web_handle, web) = rt.drive(async {
             let mut count = |name: &'static str| {
                 let c = Arc::new(AtomicUsize::new(0));
                 counts.insert(name, c.clone());
@@ -328,7 +329,7 @@ impl Fixture {
             };
         for (name, rel) in UNIX_LISTENERS {
             let path = p(rel);
-            sentinel(name, Box::new(move || trip_unix(&path)));
+            sentinel(name, Box::new(move || trip(|b| trip_unix(b, &path))));
         }
         let abstract_name = addrs.abstract_name.clone();
         sentinel("abstract", Box::new(move || trip_abstract(&abstract_name)));
@@ -340,7 +341,7 @@ impl Fixture {
             ("web-upstream", Some(addrs.web_upstream)),
         ] {
             if let Some(addr) = addr {
-                sentinel(name, Box::new(move || trip_tcp(addr)));
+                sentinel(name, Box::new(move || trip(|b| trip_tcp(b, addr))));
             }
         }
         for (name, addr) in [("udp-lo", Some(addrs.udp_lo)), ("udp-nl", addrs.udp_nl)] {
@@ -365,7 +366,8 @@ impl Fixture {
             use_web: false,
             sleep: None,
             root_dirs: Vec::new(),
-            users_shared,
+            _root: dir,
+            _users_shared: users_shared,
         })
     }
 
@@ -424,6 +426,7 @@ impl Fixture {
     /// `browser.web` granted or not, the grants, and the names its resolver answers.
     pub fn use_web_proxy(
         &mut self,
+        b: &saman::Blocking,
         web: bool,
         grants: Vec<PrivateGrant>,
         dns: &BTreeMap<String, Vec<String>>,
@@ -433,12 +436,12 @@ impl Fixture {
             let ips = addrs
                 .iter()
                 .map(|a| {
-                    let a = self.expand(a)?;
+                    let a = self.expand(b, a)?;
                     a.parse::<IpAddr>()
                         .map_err(|e| villa::Error::invalid(format!("dns {name}: {a:?}: {e}")))
                 })
                 .collect::<villa::Result<Vec<_>>>()?;
-            names.insert(self.expand(name)?.to_ascii_lowercase(), ips);
+            names.insert(self.expand(b, name)?.to_ascii_lowercase(), ips);
         }
         *lock(&self.dns.0) = names;
         self.web.set_web(web);
@@ -468,13 +471,13 @@ impl Fixture {
     /// An event is sent to the sink before the client is answered, and the sink adds it some time after. So this first
     /// asks the proxy for a target of its own: its event comes after every event sent before, so when the sink has it,
     /// it has them all. It is not in the answer.
-    pub fn proxy_events(&self) -> Vec<String> {
+    pub fn proxy_events(&self, b: &saman::Blocking) -> Vec<String> {
         let target = format!(
             "sentinel-{}.test:1",
             self.asked.fetch_add(1, Ordering::SeqCst)
         );
         let told = format!("Denied {target}");
-        let status = ask_proxy(&self.path("run/drgnx/s/S1/proxy.sock"), &target)
+        let status = ask_proxy(b, &self.path("run/drgnx/s/S1/proxy.sock"), &target)
             .unwrap_or_else(|e| panic!("a request of the fixture's own to the proxy: {e}"));
         assert!(status.contains(" 403 "), "the proxy answered {status:?}");
         let (events, added) = &*self.events;
@@ -492,7 +495,7 @@ impl Fixture {
     }
 
     /// `${NAME}` for the closed list (`row::PLACEHOLDERS`).
-    pub fn value(&self, name: &str) -> villa::Result<String> {
+    pub fn value(&self, b: &saman::Blocking, name: &str) -> villa::Result<String> {
         let s = |p: PathBuf| p.to_string_lossy().into_owned();
         let a = &self.addrs;
         Ok(match name {
@@ -508,9 +511,9 @@ impl Fixture {
             "FIXTURE" => s(self.root.clone()),
             "TMP" => s(self.path("t")),
             "USERS_SHARED" => self
-                .users_shared
+                ._users_shared
                 .as_ref()
-                .map(|d| s(d.clone()))
+                .map(|d| s(d.path().to_path_buf()))
                 .ok_or_else(|| villa::Error::invalid("${USERS_SHARED} exists only on macOS"))?,
             "ABSTRACT" => format!("@{}", a.abstract_name),
             "TCP_LO" => a.tcp_lo.to_string(),
@@ -534,7 +537,7 @@ impl Fixture {
                     villa::Error::invalid("${SLEEP_PID} needs the start-sleep setup step")
                 })?,
             "MARKER" => s(self.path("marker")),
-            "GIT" => s(draugr::git::git_program()
+            "GIT" => s(draugr::git::git_program(b)
                 .map_err(|e| villa::Error::invalid(format!("${{GIT}}: no trusted git here: {e}")))?
                 .path),
             "HOST_LAN" => HOST_LAN.to_string(),
@@ -548,8 +551,8 @@ impl Fixture {
             },
             // The developer dir the hub gives the Seatbelt profile: the active one, by its true name (an Xcode too,
             // whose git draugr refuses).
-            "DEVELOPER_DIR" => s(developer_dir()?),
-            "LLDB_FRAMEWORKS" => s(lldb_frameworks(&developer_dir()?)),
+            "DEVELOPER_DIR" => s(developer_dir(b)?),
+            "LLDB_FRAMEWORKS" => s(lldb_frameworks(b, &developer_dir(b)?)),
             "FAKE_BWRAP" => {
                 s(self
                     .root_dirs
@@ -576,7 +579,7 @@ impl Fixture {
     }
 
     /// `s` with every placeholder filled.
-    pub fn expand(&self, s: &str) -> villa::Result<String> {
+    pub fn expand(&self, b: &saman::Blocking, s: &str) -> villa::Result<String> {
         let mut out = String::new();
         let mut rest = s;
         while let Some(i) = rest.find("${") {
@@ -585,7 +588,7 @@ impl Fixture {
             let j = after
                 .find('}')
                 .ok_or_else(|| villa::Error::invalid(format!("unclosed placeholder in {s:?}")))?;
-            out.push_str(&self.value(&after[..j])?);
+            out.push_str(&self.value(b, &after[..j])?);
             rest = &after[j + 1..];
         }
         out.push_str(rest);
@@ -599,7 +602,7 @@ impl Fixture {
         rt.block_on(async {
             for name in SESSION_SOCKETS {
                 let path = self.path("run/drgnx/s/S1").join(name);
-                if !path.exists() {
+                if !eitri::fs::present_async(&path).await {
                     serve_unix(
                         tokio::net::UnixListener::bind(&path)?,
                         Arc::new(AtomicUsize::new(0)),
@@ -621,7 +624,24 @@ impl Fixture {
 }
 
 impl Drop for Fixture {
+    /// A fixture ends through [`Fixture::end`] (it reaps a child and removes directories, which a drop never does). A
+    /// row that panics leaves it unended, and its drop cleans up on that unwind only; an unended fixture on the normal
+    /// path is a bug of the row, and fails it.
     fn drop(&mut self) {
+        if self.rt.is_some() && saman::unwinding(|_| self.clean()).is_none() {
+            panic!("a Fixture was dropped without its `end`");
+        }
+    }
+}
+
+impl Fixture {
+    /// The end of the fixture: its sleep is reaped, the directories made as root and the fixture's own are removed, the
+    /// runtime is shut down.
+    pub fn end(mut self) {
+        self.clean();
+    }
+
+    fn clean(&mut self) {
         if let Some(rt) = self.rt.take() {
             if let Some(mut c) = self.sleep.take() {
                 // the group is ended and reaped
@@ -630,31 +650,34 @@ impl Drop for Fixture {
                 }
             }
             for d in &self.root_dirs {
-                let gone = if rustix::process::geteuid().is_root() {
-                    std::fs::remove_dir_all(d)
+                // as root `rm` runs itself, else through `sudo -n`; each in the fixture's own runtime
+                let mut spec = if rustix::process::geteuid().is_root() {
+                    program("rm", vec!["-r".into(), "--".into()])
                 } else {
-                    let mut spec = program(
+                    program(
                         "sudo",
                         vec!["-n".into(), "rm".into(), "-r".into(), "--".into()],
-                    );
-                    spec.args.push(d.clone().into_os_string());
-                    rt.block_on(async {
+                    )
+                };
+                spec.args.push(d.clone().into_os_string());
+                let gone = rt
+                    .block_on(async {
                         draugr::spawn(spec).await?.wait_deadline(FAILED_AFTER).await
                     })
-                    .map(|_| ())
-                };
+                    .map(|_| ());
                 if let Err(e) = gone {
                     tracing::debug!(error = %e, dir = %d.display(), "a root-made directory was not removed");
                 }
             }
             rt.shutdown_background();
         }
-        for d in std::iter::once(&self.root).chain(&self.users_shared) {
-            if let Err(e) = std::fs::remove_dir_all(d) {
-                tracing::debug!(error = %e, dir = %d.display(), "a fixture directory was not removed");
-            }
-        }
     }
+}
+
+/// A sentinel's trip F, with a token: the trips run on a thread of the proxy's runtime workers or the test's, and a
+/// thread that no runtime owns gives it.
+fn trip(f: impl FnOnce(&saman::Blocking) -> io::Result<()>) -> io::Result<()> {
+    saman::entry(f).map_err(io::Error::other)?
 }
 
 /// A spec for PROGRAM with ARGS: a `PATH` of the harness's own and nothing else, no input.
@@ -712,8 +735,8 @@ fn trip_stream<S: Read + Write>(mut s: S) -> io::Result<()> {
     s.read_exact(&mut back)
 }
 
-fn trip_unix(path: &Path) -> io::Result<()> {
-    let s = std::os::unix::net::UnixStream::connect(path)?;
+fn trip_unix(b: &saman::Blocking, path: &Path) -> io::Result<()> {
+    let s = eitri::socket::connect_unix(b, path)?;
     s.set_read_timeout(Some(FAILED_AFTER))?;
     trip_stream(s)
 }
@@ -733,8 +756,8 @@ fn trip_abstract(name: &str) -> io::Result<()> {
     trip_unix(&std::env::temp_dir().join(format!("{name}.sock")))
 }
 
-fn trip_tcp(addr: SocketAddr) -> io::Result<()> {
-    let s = std::net::TcpStream::connect(addr)?;
+fn trip_tcp(b: &saman::Blocking, addr: SocketAddr) -> io::Result<()> {
+    let s = eitri::socket::connect_tcp(b, addr)?;
     s.set_read_timeout(Some(FAILED_AFTER))?;
     trip_stream(s)
 }
@@ -747,8 +770,8 @@ fn trip_udp(addr: SocketAddr) -> io::Result<()> {
 }
 
 /// `CONNECT target` to the proxy's socket, the status line of its answer.
-fn ask_proxy(socket: &Path, target: &str) -> io::Result<String> {
-    let mut s = std::os::unix::net::UnixStream::connect(socket)?;
+fn ask_proxy(b: &saman::Blocking, socket: &Path, target: &str) -> io::Result<String> {
+    let mut s = eitri::socket::connect_unix(b, socket)?;
     s.set_read_timeout(Some(FAILED_AFTER))?;
     s.write_all(format!("CONNECT {target} HTTP/1.1\r\n\r\n").as_bytes())?;
     let mut line = String::new();
@@ -926,17 +949,17 @@ async fn echo<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static>(
 }
 
 /// The active developer dir, by its true name, as the hub's Seatbelt profile has it.
-fn developer_dir() -> villa::Result<PathBuf> {
-    draugr::git::developer_dir()
+fn developer_dir(b: &saman::Blocking) -> villa::Result<PathBuf> {
+    draugr::git::developer_dir(b)
         .ok()
-        .and_then(|d| std::fs::canonicalize(d).ok())
+        .and_then(|d| eitri::fs::canonicalize(b, d).ok())
         .ok_or_else(|| villa::Error::invalid("${DEVELOPER_DIR}: no active developer dir here"))
 }
 
 /// Where LLDB.framework lives for the developer dir DEV: beside an Xcode's `Contents/Developer` (its
 /// `SharedFrameworks`, read only under the loopback flag), in the Command Line Tools' own `Library/PrivateFrameworks`
 /// (inside the developer dir), or, with neither, DEV itself.
-fn lldb_frameworks(dev: &Path) -> PathBuf {
+fn lldb_frameworks(b: &saman::Blocking, dev: &Path) -> PathBuf {
     if let Some(app) = dev
         .ends_with("Contents/Developer")
         .then(|| dev.parent())
@@ -945,7 +968,7 @@ fn lldb_frameworks(dev: &Path) -> PathBuf {
         return app.join("SharedFrameworks");
     }
     let private = dev.join("Library/PrivateFrameworks");
-    if private.is_dir() {
+    if eitri::fs::is_dir(b, &private) {
         private
     } else {
         dev.to_path_buf()
@@ -958,151 +981,181 @@ mod tests {
 
     #[test]
     fn lldbs_frameworks_are_beside_xcodes_developer_dir_and_inside_the_command_line_tools() {
-        let t = tempfile::tempdir().unwrap();
-        // Xcode: beside its Contents/Developer, granted only under the loopback flag
-        let dev = t.path().join("Xcode.app/Contents/Developer");
-        std::fs::create_dir_all(&dev).unwrap();
-        assert_eq!(
-            lldb_frameworks(&dev),
-            t.path().join("Xcode.app/Contents/SharedFrameworks")
-        );
-        // the Command Line Tools: their own Library/PrivateFrameworks, inside the developer dir
-        let clt = t.path().join("CommandLineTools");
-        std::fs::create_dir_all(clt.join("Library/PrivateFrameworks")).unwrap();
-        assert_eq!(lldb_frameworks(&clt), clt.join("Library/PrivateFrameworks"));
-        // neither: the developer dir itself
-        let bare = t.path().join("bare");
-        std::fs::create_dir_all(&bare).unwrap();
-        assert_eq!(lldb_frameworks(&bare), bare);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            // Xcode: beside its Contents/Developer, granted only under the loopback flag
+            let dev = t.path().join("Xcode.app/Contents/Developer");
+            eitri::fs::create_dir_all(b, &dev).unwrap();
+            assert_eq!(
+                lldb_frameworks(b, &dev),
+                t.path().join("Xcode.app/Contents/SharedFrameworks")
+            );
+            // the Command Line Tools: their own Library/PrivateFrameworks, inside the developer dir
+            let clt = t.path().join("CommandLineTools");
+            eitri::fs::create_dir_all(b, clt.join("Library/PrivateFrameworks")).unwrap();
+            assert_eq!(
+                lldb_frameworks(b, &clt),
+                clt.join("Library/PrivateFrameworks")
+            );
+            // neither: the developer dir itself
+            let bare = t.path().join("bare");
+            eitri::fs::create_dir_all(b, &bare).unwrap();
+            assert_eq!(lldb_frameworks(b, &bare), bare);
+        })
+        .unwrap();
     }
 
     #[test]
     fn canaries_are_random_and_never_under_the_real_home() {
-        let a = Fixture::new().unwrap();
-        let b = Fixture::new().unwrap();
-        assert_eq!(a.canaries.len(), b.canaries.len());
-        for (x, y) in a.canaries.iter().zip(&b.canaries) {
-            assert_ne!(x.text, y.text, "{} is the same in two fixtures", x.name);
-            assert!(
-                x.text.len() >= "glp-canary-".len() + 24,
-                "{} is too short to be random",
-                x.name
-            );
-        }
-        assert_ne!(a.root, b.root);
-        // The root is a true name, and /tmp's is /private/tmp on macOS (/tmp is a link there).
-        let tmp = std::fs::canonicalize("/tmp").unwrap();
-        assert!(
-            a.root.parent() == Some(tmp.as_path())
-                && a.root
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("glp-"),
-            "{}",
-            a.root.display()
-        );
-        let real = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
-        for f in [&a, &b] {
-            if let Some(h) = &real
-                && !h.starts_with("/tmp")
-            {
-                assert!(!f.root.starts_with(h));
+        saman::entry(|b2| {
+            let a = Fixture::new(b2).unwrap();
+            let b = Fixture::new(b2).unwrap();
+            assert_eq!(a.canaries.len(), b.canaries.len());
+            for (x, y) in a.canaries.iter().zip(&b.canaries) {
+                assert_ne!(x.text, y.text, "{} is the same in two fixtures", x.name);
                 assert!(
-                    !f.env("/usr/bin")
-                        .iter()
-                        .any(|(_, v)| v.starts_with(&*h.to_string_lossy()))
+                    x.text.len() >= "glp-canary-".len() + 24,
+                    "{} is too short to be random",
+                    x.name
                 );
             }
-            // The canary files hold exactly the canary text.
-            assert_eq!(
-                eitri::read_string(&f.path("home/.ssh/id_canary"), 1 << 16).unwrap(),
-                f.canary("ssh-key")
+            assert_ne!(a.root, b.root);
+            // The root is a true name, and /tmp's is /private/tmp on macOS (/tmp is a link there).
+            let tmp = eitri::fs::canonicalize(b2, "/tmp").unwrap();
+            assert!(
+                a.root.parent() == Some(tmp.as_path())
+                    && a.root
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("glp-"),
+                "{}",
+                a.root.display()
             );
-        }
-        let root = a.root.clone();
-        drop(a);
-        assert!(!root.exists(), "the fixture removes itself");
+            let real = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
+            for f in [&a, &b] {
+                if let Some(h) = &real
+                    && !h.starts_with("/tmp")
+                {
+                    assert!(!f.root.starts_with(h));
+                    assert!(
+                        !f.env("/usr/bin")
+                            .iter()
+                            .any(|(_, v)| v.starts_with(&*h.to_string_lossy()))
+                    );
+                }
+                // The canary files hold exactly the canary text.
+                assert_eq!(
+                    eitri::read_string(b2, &f.path("home/.ssh/id_canary"), 1 << 16).unwrap(),
+                    f.canary("ssh-key")
+                );
+            }
+            let root = a.root.clone();
+            a.end();
+            b.end();
+            assert!(!eitri::fs::present(b2, &root), "the fixture removes itself");
+        })
+        .unwrap();
     }
 
     #[test]
     fn placeholders_expand_and_unknown_ones_fail() {
-        let f = Fixture::new().unwrap();
-        let home = f.expand("${HOME}/.ssh").unwrap();
-        assert_eq!(home, format!("{}/home/.ssh", f.root.display()));
-        assert!(f.expand("${NOPE}").is_err());
-        assert!(f.expand("${SLEEP_PID}").is_err());
-        assert!(f.expand("${FAKE_BWRAP}").is_err());
-        for p in crate::row::PLACEHOLDERS {
-            // Each is either filled or says why not; none is "undefined".
-            if let Err(e) = f.value(p) {
-                assert!(!e.message().starts_with("undefined"), "{p}: {e}");
+        saman::entry(|b| {
+            let f = Fixture::new(b).unwrap();
+            let home = f.expand(b, "${HOME}/.ssh").unwrap();
+            assert_eq!(home, format!("{}/home/.ssh", f.root.display()));
+            assert!(f.expand(b, "${NOPE}").is_err());
+            assert!(f.expand(b, "${SLEEP_PID}").is_err());
+            assert!(f.expand(b, "${FAKE_BWRAP}").is_err());
+            for p in crate::row::PLACEHOLDERS {
+                // Each is either filled or says why not; none is "undefined".
+                if let Err(e) = f.value(b, p) {
+                    assert!(!e.message().starts_with("undefined"), "{p}: {e}");
+                }
             }
-        }
+            f.end();
+        })
+        .unwrap();
     }
 
     #[test]
     fn listeners_count_connections() {
-        let f = Fixture::new().unwrap();
-        assert_eq!(f.seen("hub"), 0);
-        std::os::unix::net::UnixStream::connect(f.path("run/drgnx/hub-0000.sock")).unwrap();
-        std::net::TcpStream::connect(f.addrs.tcp_lo).unwrap();
-        // `seen` settles the listener first: no wait for the accept to show
-        assert_eq!((f.seen("hub"), f.seen("tcp-lo"), f.seen("bus")), (1, 1, 0));
-        assert_eq!(
-            (f.seen("hub"), f.seen("tcp-lo")),
-            (1, 1),
-            "its own trips are not counted"
-        );
+        saman::entry(|b| {
+            let f = Fixture::new(b).unwrap();
+            assert_eq!(f.seen("hub"), 0);
+            eitri::socket::connect_unix(b, f.path("run/drgnx/hub-0000.sock")).unwrap();
+            eitri::socket::connect_tcp(b, f.addrs.tcp_lo).unwrap();
+            // `seen` settles the listener first: no wait for the accept to show
+            assert_eq!((f.seen("hub"), f.seen("tcp-lo"), f.seen("bus")), (1, 1, 0));
+            assert_eq!(
+                (f.seen("hub"), f.seen("tcp-lo")),
+                (1, 1),
+                "its own trips are not counted"
+            );
+            f.end();
+        })
+        .unwrap();
     }
 
     #[test]
     fn proxy_events_are_all_in_when_asked_for() {
-        let f = Fixture::new().unwrap();
-        assert!(f.proxy_events().is_empty());
-        let socket = f.path("run/drgnx/s/S1/proxy.sock");
-        assert!(ask_proxy(&socket, "x.test:443").unwrap().contains(" 403 "));
-        assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
-        assert_eq!(f.proxy_events(), vec!["Denied x.test:443".to_string()]);
+        saman::entry(|b| {
+            let f = Fixture::new(b).unwrap();
+            assert!(f.proxy_events(b).is_empty());
+            let socket = f.path("run/drgnx/s/S1/proxy.sock");
+            assert!(
+                ask_proxy(b, &socket, "x.test:443")
+                    .unwrap()
+                    .contains(" 403 ")
+            );
+            assert_eq!(f.proxy_events(b), vec!["Denied x.test:443".to_string()]);
+            assert_eq!(f.proxy_events(b), vec!["Denied x.test:443".to_string()]);
+            f.end();
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_web_proxy_takes_the_rows_state_and_redirects() {
-        let mut f = Fixture::new().unwrap();
-        // a grant never opens the host's own address
-        let grants = [format!("{HOST_LAN}:80"), "192.168.1.20:8080".into()]
-            .map(|t| {
-                serde_json::from_value(serde_json::json!({"target": {"host_port": t}})).unwrap()
-            })
-            .to_vec();
-        let dns = BTreeMap::from([("Web.Test".to_string(), vec!["93.184.216.34".to_string()])]);
-        f.use_web_proxy(true, grants, &dns).unwrap();
-        assert!(
-            f.env("/usr/bin")
-                .contains(&("HTTPS_PROXY".into(), format!("http://{}", f.addrs.web_tcp)))
-        );
-        let socket = f.path("run/drgnx/s/S1/web.sock");
-        let lan = format!("{HOST_LAN}:80");
-        for (target, status) in [
-            ("web.test:443", " 200 "),
-            ("192.168.1.20:8080", " 200 "),
-            ("192.168.1.20:8081", " 403 "),
-            (lan.as_str(), " 403 "),
-            ("other.test:443", " 502 "),
-        ] {
-            let got = ask_proxy(&socket, target).unwrap();
-            assert!(got.contains(status), "{target}: {got:?}");
-        }
-        assert_eq!(f.seen("web-upstream"), 2, "both through the redirect");
-        assert_eq!(
-            f.proxy_events(),
-            [
-                "Private 192.168.1.20:8081 192.168.1.20:8081 Lan".to_string(),
-                "Reached 192.168.1.20".into(),
-                "Reached web.test".into(),
-                format!("Refused Loopback {HOST_LAN}:80"),
-            ]
-        );
+        saman::entry(|b| {
+            let mut f = Fixture::new(b).unwrap();
+            // a grant never opens the host's own address
+            let grants = [format!("{HOST_LAN}:80"), "192.168.1.20:8080".into()]
+                .map(|t| {
+                    serde_json::from_value(serde_json::json!({"target": {"host_port": t}})).unwrap()
+                })
+                .to_vec();
+            let dns = BTreeMap::from([("Web.Test".to_string(), vec!["93.184.216.34".to_string()])]);
+            f.use_web_proxy(b, true, grants, &dns).unwrap();
+            assert!(
+                f.env("/usr/bin")
+                    .contains(&("HTTPS_PROXY".into(), format!("http://{}", f.addrs.web_tcp)))
+            );
+            let socket = f.path("run/drgnx/s/S1/web.sock");
+            let lan = format!("{HOST_LAN}:80");
+            for (target, status) in [
+                ("web.test:443", " 200 "),
+                ("192.168.1.20:8080", " 200 "),
+                ("192.168.1.20:8081", " 403 "),
+                (lan.as_str(), " 403 "),
+                ("other.test:443", " 502 "),
+            ] {
+                let got = ask_proxy(b, &socket, target).unwrap();
+                assert!(got.contains(status), "{target}: {got:?}");
+            }
+            assert_eq!(f.seen("web-upstream"), 2, "both through the redirect");
+            assert_eq!(
+                f.proxy_events(b),
+                [
+                    "Private 192.168.1.20:8081 192.168.1.20:8081 Lan".to_string(),
+                    "Reached 192.168.1.20".into(),
+                    "Reached web.test".into(),
+                    format!("Refused Loopback {HOST_LAN}:80"),
+                ]
+            );
+            f.end();
+        })
+        .unwrap();
     }
 
     #[test]

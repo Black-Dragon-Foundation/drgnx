@@ -128,7 +128,7 @@ enum Done {
     },
 }
 
-fn work(job: Job) -> Done {
+fn work(b: &saman::Blocking, job: Job) -> Done {
     match job {
         Job::Sixel { params, data, at } => Done::Engine(
             image::decode_sixel(&params, &data, at.cap).map(|p| image::sixel_bytes(&p, &at)),
@@ -151,7 +151,7 @@ fn work(job: Job) -> Done {
                         return None;
                     }
                 };
-                match write_private(&path, &png) {
+                match write_private(b, &path, &png) {
                     Ok(()) => Some(png.len() as u64),
                     Err(e) => {
                         annall::log_error(&e);
@@ -165,13 +165,13 @@ fn work(job: Job) -> Done {
 }
 
 /// Write BYTES to PATH, mode 0600, through a rename (Emacs never reads half a file).
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> villa::Result<()> {
+fn write_private(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> villa::Result<()> {
     use std::os::fd::AsFd;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(villa::Error::invalid("The image has no file name."));
     };
-    let dir = eitri::open_path(parent, eitri::Kind::Dir)?;
-    eitri::write_regular(dir.fd.as_fd(), std::path::Path::new(name), bytes, 0o600)?;
+    let dir = eitri::open_path(b, parent, eitri::Kind::Dir)?;
+    eitri::write_regular(b, dir.fd.as_fd(), std::path::Path::new(name), bytes, 0o600)?;
     Ok(())
 }
 
@@ -189,10 +189,10 @@ impl Helper {
         let (jobs, jobs_rx) = mpsc::channel::<Job>();
         let (done_tx, done) = mpsc::channel::<Done>();
         // the thread ends with the jobs channel (the gallery dropped), so its handle is not kept
-        saman::spawn_thread("images", move || {
+        saman::spawn_thread("images", move |b| {
             let mut ping = ping;
             for job in jobs_rx {
-                if done_tx.send(work(job)).is_err() {
+                if done_tx.send(work(b, job)).is_err() {
                     break;
                 }
                 // a full wake pipe already says "a result is waiting": the byte is only a nudge
@@ -215,15 +215,17 @@ enum Queued {
 const CGROUP_CAP: u64 = 64 << 10;
 
 /// The memory a terminal's scope may use (`memory.max` of its cgroup), when there is one.
-fn memory_max() -> Option<u64> {
+fn memory_max(b: &saman::Blocking) -> Option<u64> {
     // /proc/self is a link, which eitri never follows: the process is named by its pid
     let cg = eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{}/cgroup", std::process::id())),
         CGROUP_CAP,
     )
     .ok()?;
     let path = cg.lines().find_map(|l| l.strip_prefix("0::"))?;
     eitri::read_string(
+        b,
         std::path::Path::new(&format!("/sys/fs/cgroup{path}/memory.max")),
         CGROUP_CAP,
     )
@@ -267,7 +269,7 @@ const SEEN_MAX: usize = 4096;
 
 impl Gallery {
     /// Images written into DIR (none: images are not drawn, only stored).
-    pub fn new(dir: Option<PathBuf>) -> Gallery {
+    pub fn new(b: &saman::Blocking, dir: Option<PathBuf>) -> Gallery {
         let settings = Settings::default();
         Gallery {
             cutter: Cutter::new(settings.max_bytes),
@@ -281,7 +283,7 @@ impl Gallery {
             canvases: HashMap::new(),
             seq: 0,
             disk: 0,
-            memory_max: memory_max(),
+            memory_max: memory_max(b),
             sent: HashMap::new(),
             dropping: Vec::new(),
             animation_due: None,
@@ -325,7 +327,7 @@ impl Gallery {
     }
 
     /// The program's output: bytes to ENGINE, images cut out and decoded in order.
-    pub fn output(&mut self, bytes: &[u8], engine: &mut Engine) {
+    pub fn output(&mut self, b2: &saman::Blocking, bytes: &[u8], engine: &mut Engine) {
         let mut pieces: Vec<Queued> = Vec::new();
         let max = self.settings.max_bytes;
         let waiting = self.waiting;
@@ -333,7 +335,7 @@ impl Gallery {
         self.cutter.feed(bytes, |p| match p {
             Piece::Pass(b) => {
                 if !waiting && pieces.is_empty() {
-                    engine.write(b);
+                    engine.write(b2, b);
                 } else {
                     pieces.push(Queued::Bytes(b.to_vec()));
                 }
@@ -354,11 +356,11 @@ impl Gallery {
             }
             self.queue.push_back(q);
         }
-        self.drain(engine);
+        self.drain(b2, engine);
     }
 
     /// Send queued output to ENGINE until a sequence must be decoded.
-    fn drain(&mut self, engine: &mut Engine) {
+    fn drain(&mut self, b2: &saman::Blocking, engine: &mut Engine) {
         while !self.waiting {
             let Some(q) = self.queue.pop_front() else {
                 return;
@@ -376,7 +378,7 @@ impl Gallery {
             let job = match q {
                 Queued::Bytes(b) => {
                     self.queued -= b.len();
-                    engine.write(&b);
+                    engine.write(b2, &b);
                     continue;
                 }
                 Queued::Sixel { params, data } => Job::Sixel {
@@ -413,14 +415,14 @@ impl Gallery {
 
     /// Take the helper's finished work (the loop saw WAKE, or a test waits with BLOCK): decoded images go to ENGINE
     /// and the output behind them follows. True when what to draw changed.
-    pub fn collect(&mut self, engine: &mut Engine, block: bool) -> bool {
+    pub fn collect(&mut self, b: &saman::Blocking, engine: &mut Engine, block: bool) -> bool {
         let Some(h) = &mut self.helper else {
             return false;
         };
         let mut sink = [0u8; 64];
         while matches!(h.wake.read(&mut sink), Ok(n) if n > 0) {}
         let mut done = Vec::new();
-        if block && let Ok(d) = h.done.recv() {
+        if block && let Ok(d) = saman::recv(b, &h.done) {
             done.push(d);
         }
         while let Ok(d) = h.done.try_recv() {
@@ -431,11 +433,11 @@ impl Gallery {
             match d {
                 Done::Engine(r) => {
                     match r {
-                        Ok(bytes) => engine.write(&bytes),
+                        Ok(bytes) => engine.write(b, &bytes),
                         Err(why) => tracing::info!(?why, "an image refused"),
                     }
                     self.waiting = false;
-                    self.drain(engine);
+                    self.drain(b, engine);
                 }
                 Done::Canvas { key, bytes } => {
                     let entry = match bytes {
@@ -477,7 +479,12 @@ impl Gallery {
 
     /// The slices of the placements ENGINE captured, by viewport row (from -ABOVE): ready canvases drawn, missing ones
     /// asked of the helper, refused ones shown by their alt on their first row.
-    pub fn slices(&mut self, engine: &mut Engine, above: i32) -> HashMap<i32, Vec<Slice>> {
+    pub fn slices(
+        &mut self,
+        b: &saman::Blocking,
+        engine: &mut Engine,
+        above: i32,
+    ) -> HashMap<i32, Vec<Slice>> {
         let mut out: HashMap<i32, Vec<Slice>> = HashMap::new();
         if self.dir.is_none() {
             return out;
@@ -499,7 +506,7 @@ impl Gallery {
                     };
                     let path = PathBuf::from(self.file_of(&key));
                     if let Some(d) = &self.dir
-                        && let Err(e) = make_private_dir(d)
+                        && let Err(e) = make_private_dir(b, d)
                     {
                         tracing::warn!(error = %e, "no image directory: images are not drawn");
                         self.dir = None;
@@ -645,7 +652,7 @@ impl Gallery {
     }
 
     /// The editor applied patch VERSION: files no row names since then are deleted.
-    pub fn acked(&mut self, version: u64) {
+    pub fn acked(&mut self, b: &saman::Blocking, version: u64) {
         let named: HashSet<String> = self
             .sent
             .values()
@@ -658,13 +665,13 @@ impl Gallery {
         self.dropping = keep;
         for (_, f) in due {
             if !named.contains(&f) {
-                self.delete(&f);
+                self.delete(b, &f);
             }
         }
     }
 
-    fn delete(&mut self, file: &str) {
-        crate::removed(std::fs::remove_file(file), "an image file");
+    fn delete(&mut self, b: &saman::Blocking, file: &str) {
+        crate::removed(eitri::fs::remove_file(b, file), "an image file");
         let disk = &mut self.disk;
         self.canvases.retain(|_, c| match c {
             Canvas::Ready { file: f, bytes, .. } if f == file => {
@@ -677,7 +684,7 @@ impl Gallery {
 
     /// Over `image-disk-max`: the oldest files no screen row shows are deleted; the rows above the screen that named
     /// one are given back, showing that file's alt.
-    pub fn evict(&mut self, on_screen: &HashSet<String>) -> Vec<rodd::Row> {
+    pub fn evict(&mut self, b: &saman::Blocking, on_screen: &HashSet<String>) -> Vec<rodd::Row> {
         let mut changed = Vec::new();
         while self.disk > self.settings.disk_max {
             let oldest = self
@@ -691,7 +698,7 @@ impl Gallery {
                 })
                 .min();
             let Some((_, file)) = oldest else { break };
-            self.delete(&file);
+            self.delete(b, &file);
             for (slices, row) in self.sent.values_mut() {
                 if !slices.iter().any(|s| s.file == file) {
                     continue;
@@ -714,19 +721,20 @@ impl Gallery {
     }
 }
 
-fn make_private_dir(d: &std::path::Path) -> std::io::Result<()> {
+fn make_private_dir(b: &saman::Blocking, d: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(d)?;
-    std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
+    eitri::fs::set_permissions(b, d, std::fs::Permissions::from_mode(0o700))
 }
 
-impl Drop for Gallery {
-    fn drop(&mut self) {
-        if let Some(d) = &self.dir {
-            crate::removed(std::fs::remove_dir_all(d), "the image directory");
+impl Gallery {
+    /// The gallery's end: its image directory removed (once).
+    pub fn end(&mut self, b: &saman::Blocking) {
+        if let Some(d) = self.dir.take() {
+            crate::removed(eitri::fs::remove_dir_all(b, d), "the image directory");
         }
     }
 }

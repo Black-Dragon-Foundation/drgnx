@@ -1,0 +1,11 @@
+{"scenario": "style/codex-gets-the-first-prompt", "requires": ["v1", "test-hooks"], "doc": "[C] A Codex adapter with no sessionCapabilities.systemPrompt gets the style as a block before the first prompt (the hub has no standing route for it before the spawn). The session reports the way first-prompt."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock = { command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--log\", \"$ROOT/acp.log\"], provider = \"codex\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock", "cwd": "$ROOT/work", "style": "ste100"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"session": {"style": {"name": "ste100", "via": "first-prompt"}}}}, "within_ms": 10000}

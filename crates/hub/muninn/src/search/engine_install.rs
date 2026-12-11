@@ -33,13 +33,13 @@ pub fn exe_path(asset: &EngineAsset, dir: &Path) -> PathBuf {
 
 /// `llama-server` of ASSET in DIR, when the asset was unpacked whole there: the download's own check, so a download
 /// asked again skips what it holds. Whether the engine may run is the install row's, never this.
-pub fn installed(asset: &EngineAsset, dir: &Path) -> Option<PathBuf> {
-    let mark = eitri::fs::read_to_string(dir.join(MARKER)).ok()?;
+pub fn installed(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Option<PathBuf> {
+    let mark = eitri::fs::read_to_string(b, dir.join(MARKER)).ok()?;
     if mark.trim() != asset.sha256 {
         return None;
     }
     let exe = exe_path(asset, dir);
-    exe.is_file().then_some(exe)
+    eitri::fs::is_file(b, &exe).then_some(exe)
 }
 
 /// ASSET from the folder FROM (its archive, and its runtime's, as the download names them) into DIR: each checked by its
@@ -62,11 +62,11 @@ pub async fn import(
         });
     }
     let (asset, from, dir) = (*asset, from.to_path_buf(), dir.to_path_buf());
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         for f in &files {
-            super::install::place(&from, &dir, f)?;
+            super::install::place(b, &from, &dir, f)?;
         }
-        unpack(&asset, &dir).map_err(|e| super::install::ImportError::Io(format!("{e:?}")))
+        unpack(b, &asset, &dir).map_err(|e| super::install::ImportError::Io(format!("{e:?}")))
     })
     .await
     .map_err(|e| super::install::ImportError::Io(e.to_string()))?
@@ -91,7 +91,14 @@ pub async fn install_with(
     if consent.model != asset.id() || consent.bytes != asset.total_bytes() {
         return Err(DownloadError::NoConsent);
     }
-    if let Some(exe) = installed(asset, dir) {
+    let (a, at) = (*asset, dir.to_owned());
+    let there = crate::clock::blocking(move |b| installed(b, &a, &at))
+        .await
+        .map_err(|e| {
+            tracing::warn!("engine install: {e}");
+            DownloadError::Disk
+        })?;
+    if let Some(exe) = there {
         progress(asset.total_bytes());
         return Ok(exe);
     }
@@ -113,24 +120,24 @@ pub async fn install_with(
         fetch_one(url, dir, &file, true, &|have| progress(base + have)).await?;
     }
     let (asset, dir) = (*asset, dir.to_path_buf());
-    crate::clock::blocking(move || unpack(&asset, &dir))
+    crate::clock::blocking(move |b| unpack(b, &asset, &dir))
         .await
         .map_err(|e| DownloadError::Archive(e.to_string()))?
 }
 
 /// The verified archive in DIR unpacked into `DIR/bin`, its server made executable, the archive removed and the marker
 /// written last.
-fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
+fn unpack(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
     let disk = |e: std::io::Error| {
         tracing::warn!("engine install: {e}");
         DownloadError::Disk
     };
     let archive = dir.join(asset.file_name());
     let (staging, bin) = (dir.join("bin.new"), dir.join("bin"));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(disk)?;
+    if eitri::fs::present(b, &staging) {
+        eitri::fs::remove_dir_all(b, &staging).map_err(disk)?;
     }
-    std::fs::create_dir_all(&staging).map_err(disk)?;
+    eitri::fs::create_dir_all(b, &staging).map_err(disk)?;
     // a CUDA runtime unpacks to a few GiB (cuBLAS alone is over one)
     let limits = Limits {
         entry: 2 << 30,
@@ -140,9 +147,9 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
     let unpack_one = |file: &str| {
         let path = dir.join(file);
         if file.ends_with(".zip") {
-            stofn::unpack::unpack(&path, &staging, limits)
+            stofn::unpack::unpack(b, &path, &staging, limits)
         } else {
-            stofn::unpack::unpack_tgz(&path, &staging, limits, None)
+            stofn::unpack::unpack_tgz(b, &path, &staging, limits, None)
         }
         .map_err(|e| format!("{file}: {e}"))
     };
@@ -153,31 +160,37 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
         unpacked = unpack_one(rt.file_name());
     }
     if let Err(e) = unpacked {
-        annall::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
+        annall::done(
+            eitri::fs::remove_dir_all(b, &staging),
+            "std::fs::remove_dir_all",
+        );
         return Err(DownloadError::Archive(e));
     }
     let exe = staging.join(asset.binary);
-    if !std::fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file()) {
-        annall::done(std::fs::remove_dir_all(&staging), "std::fs::remove_dir_all");
+    if !eitri::fs::symlink_metadata(b, &exe).is_ok_and(|m| m.is_file()) {
+        annall::done(
+            eitri::fs::remove_dir_all(b, &staging),
+            "std::fs::remove_dir_all",
+        );
         return Err(DownloadError::Archive(format!(
             "{} holds no {}",
             asset.file_name(),
             asset.binary
         )));
     }
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).map_err(disk)?;
+    eitri::fs::set_permissions(b, &exe, std::fs::Permissions::from_mode(0o755)).map_err(disk)?;
     annall::done(
-        std::fs::remove_file(dir.join(MARKER)),
+        eitri::fs::remove_file(b, dir.join(MARKER)),
         "std::fs::remove_file",
     );
-    if bin.exists() {
-        std::fs::remove_dir_all(&bin).map_err(disk)?;
+    if eitri::fs::present(b, &bin) {
+        eitri::fs::remove_dir_all(b, &bin).map_err(disk)?;
     }
-    eitri::fs::rename(&staging, &bin).map_err(disk)?;
-    std::fs::remove_file(&archive).map_err(disk)?;
+    eitri::fs::rename(b, &staging, &bin).map_err(disk)?;
+    eitri::fs::remove_file(b, &archive).map_err(disk)?;
     if let Some(rt) = asset.runtime {
-        std::fs::remove_file(dir.join(rt.file_name())).map_err(disk)?;
+        eitri::fs::remove_file(b, dir.join(rt.file_name())).map_err(disk)?;
     }
-    eitri::fs::write(dir.join(MARKER), asset.sha256).map_err(disk)?;
+    eitri::fs::write(b, dir.join(MARKER), asset.sha256).map_err(disk)?;
     Ok(bin.join(asset.binary))
 }

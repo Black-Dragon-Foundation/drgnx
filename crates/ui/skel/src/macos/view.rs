@@ -255,7 +255,7 @@ define_class!(
 
         #[unsafe(method(markedRange))]
         fn marked_range(&self) -> NSRange {
-            match ime::with(*self.ivars(), |p| p.text.marked_range()) {
+            match ime::with(*self.ivars(), |p| p.marked_range()) {
                 Some((l, n)) => NSRange::new(l, n),
                 None => NSRange::new(NSNotFound as usize, 0),
             }
@@ -263,7 +263,7 @@ define_class!(
 
         #[unsafe(method(hasMarkedText))]
         fn has_marked_text(&self) -> bool {
-            ime::with(*self.ivars(), |p| p.text.marked > 0)
+            ime::with(*self.ivars(), |p| p.marked > 0)
         }
 
         #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]

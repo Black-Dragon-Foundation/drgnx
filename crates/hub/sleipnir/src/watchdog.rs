@@ -24,7 +24,6 @@
 //! `--metadata-url URL` (`ratatoskr-mock cloud`'s `/__metadata/<instance>`).
 
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -216,7 +215,12 @@ fn whole(raw: &[u8]) -> bool {
 }
 
 /// One plain-HTTP request to the metadata server (it is on the machine's own link: no TLS, a 2 s limit).
-fn http(method: &str, url: &str, headers: &[(&str, &str)]) -> io::Result<(u16, String)> {
+fn http(
+    b: &saman::Blocking,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> io::Result<(u16, String)> {
     use std::net::ToSocketAddrs;
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{what}: {url}"));
     let rest = url
@@ -233,7 +237,7 @@ fn http(method: &str, url: &str, headers: &[(&str, &str)]) -> io::Result<(u16, S
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| bad("no address"))?;
-    let mut s = std::net::TcpStream::connect_timeout(&sock, to)?;
+    let mut s = eitri::socket::connect_tcp_timeout(b, &sock, to)?;
     s.set_read_timeout(Some(to))?;
     s.set_write_timeout(Some(to))?;
     let mut req = format!(
@@ -351,13 +355,14 @@ impl Args {
 
 /// A small regular file's text, read without following a link and without blocking on a FIFO; none otherwise (a file
 /// above [`MAX_READ`] too).
-pub fn read_small(path: &Path) -> Option<String> {
-    eitri::read_string(path, MAX_READ).ok()
+pub fn read_small(b: &saman::Blocking, path: &Path) -> Option<String> {
+    eitri::read_string(b, path, MAX_READ).ok()
 }
 
 /// Writes TEXT to DIR/NAME by rename (a new file each time: never through a link).
-fn put(dir: &Path, name: &str, text: &str) -> io::Result<()> {
+fn put(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> io::Result<()> {
     eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join(name)),
         AsRef::<[u8]>::as_ref(&text),
     )
@@ -365,24 +370,25 @@ fn put(dir: &Path, name: &str, text: &str) -> io::Result<()> {
 }
 
 /// The attempts under ROOT the hub hasn't collected: running, or a result waiting for the hub.
-pub fn jobs(root: &Path) -> usize {
+pub fn jobs(b: &saman::Blocking, root: &Path) -> usize {
     use crate::serve::attempts::{COLLECTED, META, jobs};
-    fs::read_dir(jobs(root)).map_or(0, |rd| {
+    eitri::fs::read_dir(b, jobs(root)).map_or(0, |rd| {
         rd.flatten()
             .filter(|e| {
                 let d = e.path();
-                d.join(META).exists() && !d.join(COLLECTED).exists()
+                eitri::fs::present(b, d.join(META)) && !eitri::fs::present(b, d.join(COLLECTED))
             })
             .count()
     })
 }
 
 /// The provider's notice now: when the machine goes.
-fn notice(args: &Args, now: u64) -> Option<u64> {
+fn notice(b: &saman::Blocking, args: &Args, now: u64) -> Option<u64> {
     let base = &args.metadata;
     match args.provider {
         Provider::Aws => {
             let (status, token) = http(
+                b,
                 "PUT",
                 &format!("{base}/latest/api/token"),
                 &[("X-aws-ec2-metadata-token-ttl-seconds", "300")],
@@ -392,6 +398,7 @@ fn notice(args: &Args, now: u64) -> Option<u64> {
                 return None;
             }
             let (status, body) = http(
+                b,
                 "GET",
                 &format!("{base}/latest/meta-data/spot/instance-action"),
                 &[("X-aws-ec2-metadata-token", token.trim())],
@@ -401,6 +408,7 @@ fn notice(args: &Args, now: u64) -> Option<u64> {
         }
         Provider::Gcp => {
             let (status, body) = http(
+                b,
                 "GET",
                 &format!("{base}/computeMetadata/v1/instance/preempted"),
                 &[("Metadata-Flavor", "Google")],
@@ -419,9 +427,9 @@ fn wall() -> u64 {
 }
 
 /// The time: the clock file's number in a test build, else the wall clock.
-fn clock(args: &Args, last: u64) -> u64 {
+fn clock(b: &saman::Blocking, args: &Args, last: u64) -> u64 {
     match &args.clock_file {
-        Some(f) => read_small(f)
+        Some(f) => read_small(b, f)
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(last),
         None => wall(),
@@ -430,24 +438,24 @@ fn clock(args: &Args, last: u64) -> u64 {
 
 /// When the machine booted: from its uptime (so a restarted watchdog keeps the lifetime), or with a clock file its
 /// first reading.
-fn booted(args: &Args, now: u64) -> u64 {
+fn booted(b: &saman::Blocking, args: &Args, now: u64) -> u64 {
     if args.clock_file.is_some() {
         return now;
     }
-    let up = read_small(Path::new("/proc/uptime"))
+    let up = read_small(b, Path::new("/proc/uptime"))
         .and_then(|s| s.split('.').next()?.trim().parse::<u64>().ok())
         .unwrap_or(0);
     now.saturating_sub(up)
 }
 
 /// Runs the watchdog with ARGS until it is stopped (it never exits on its own once it has started).
-pub fn run(args: Args) -> i32 {
-    if let Err(e) = fs::create_dir_all(&args.dir) {
+pub fn run(b: &saman::Blocking, args: Args) -> i32 {
+    if let Err(e) = eitri::fs::create_dir_all(b, &args.dir) {
         annall::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
         return 1;
     }
-    let mut now = clock(&args, 0);
-    let mut w = Watch::new(args.provider, args.limits, booted(&args, now), now);
+    let mut now = clock(b, &args, 0);
+    let mut w = Watch::new(args.provider, args.limits, booted(b, &args, now), now);
     let (mut noticed, mut idle, mut off) = (false, None, false);
     annall::eline!(
         "sleipnir watchdog: {:?}, idle {} s, lifetime {} s, unattended {} s",
@@ -457,9 +465,9 @@ pub fn run(args: Args) -> i32 {
         args.limits.unattended_s
     );
     loop {
-        now = clock(&args, now);
-        if !noticed && let Some(at) = notice(&args, now) {
-            match put(&args.dir, PREEMPTING, &at.to_string()) {
+        now = clock(b, &args, now);
+        if !noticed && let Some(at) = notice(b, &args, now) {
+            match put(b, &args.dir, PREEMPTING, &at.to_string()) {
                 Ok(()) => {
                     noticed = true;
                     annall::eline!(
@@ -469,14 +477,16 @@ pub fn run(args: Args) -> i32 {
                 Err(e) => annall::eline!("sleipnir watchdog: writing the notice: {e}"),
             }
         }
-        let hb = read_small(&args.root.join(HEARTBEAT)).and_then(|s| serde_json::from_str(&s).ok());
-        match w.step(now, jobs(&args.root), hb) {
+        let hb =
+            read_small(b, &args.root.join(HEARTBEAT)).and_then(|s| serde_json::from_str(&s).ok());
+        match w.step(now, jobs(b, &args.root), hb) {
             Some(Act::Poweroff(why)) if !off => {
-                if let Err(e) = put(&args.dir, POWEROFF, why.as_str()) {
+                if let Err(e) = put(b, &args.dir, POWEROFF, why.as_str()) {
                     annall::eline!("sleipnir watchdog: writing the power-off mark: {e}");
                 }
                 annall::eline!("sleipnir watchdog: powering off ({})", why.as_str());
                 match crate::tool::limited(
+                    b,
                     Path::new(&args.poweroff[0]),
                     &args.poweroff[1..],
                     &[],
@@ -491,13 +501,13 @@ pub fn run(args: Args) -> i32 {
                 }
             }
             Some(Act::Idle { since }) if idle != Some(since) => {
-                if put(&args.dir, IDLE, &since.to_string()).is_ok() {
+                if put(b, &args.dir, IDLE, &since.to_string()).is_ok() {
                     idle = Some(since);
                 }
             }
             None if idle.is_some() => {
                 // a mark already gone is as good as removed
-                if let Err(e) = fs::remove_file(args.dir.join(IDLE))
+                if let Err(e) = eitri::fs::remove_file(b, args.dir.join(IDLE))
                     && e.kind() != io::ErrorKind::NotFound
                 {
                     annall::eline!("sleipnir watchdog: removing the idle mark: {e}");

@@ -6,7 +6,8 @@ use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{Mode, fstat};
 
-use crate::{FsError, Kind, Pinned, open_path};
+use crate::open::open_path;
+use crate::{FsError, Kind, Pinned};
 
 /// A program only root can change, and the identity it was checked under.
 #[derive(Debug, Clone, PartialEq, Eq)]

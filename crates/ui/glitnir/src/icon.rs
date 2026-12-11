@@ -463,14 +463,14 @@ mod tests {
     fn cov(m: &Mask, x: u32, y: u32) -> u8 {
         match &m.data {
             MaskData::A8(v) => v[(y * m.w + x) as usize],
-            MaskData::Bgra(_) => 0,
+            MaskData::Bgra(_) | MaskData::Lcd(_) => 0,
         }
     }
 
     fn total(m: &Mask) -> f32 {
         match &m.data {
             MaskData::A8(v) => v.iter().map(|&c| f32::from(c) / 255.0).sum(),
-            MaskData::Bgra(_) => 0.0,
+            MaskData::Bgra(_) | MaskData::Lcd(_) => 0.0,
         }
     }
 

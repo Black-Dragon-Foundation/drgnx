@@ -4,6 +4,41 @@ How an exact search (`text`, `regex`, `name`, `pattern`) finds its files, and ho
 user-facing side is in [Search](../guide/search.md). The code is `crates/hub/hrafn` (`ngram/`, `snapshot.rs`,
 `snapshot/ngram.rs`, `published.rs`, `reads.rs`, `exact.rs`, `save.rs`).
 
+## The root's state
+
+A root's index has one state the user sees, typed on the wire (`runstav::methods::search::IndexState`, in
+`search/status` and `search/list`, never a word to match):
+
+| `kind` | Meaning | Extra fields |
+|---|---|---|
+| `idle` | nothing to do | none |
+| `running` | tier 2 is filling vectors | none |
+| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `store-slow`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
+| `stopped` | the user stopped it; the next change or `search/index` continues | none |
+
+**Store pressure.** Each store thread judges its own disk (`urdr::pressure`): the time of its commits (smoothed), the
+age and the depth of the background requests it takes, and its WAL's size. It publishes one typed state, `normal`,
+`elevated` or `saturated`, with the reason and the time it last measured. The thread is the one writer; everyone else
+reads it (`Handle::pressure`) or waits for it to move (`Handle::pressure_watch`). Only events move the state: a commit,
+a background request taken, a write's WAL size. No timer and no probe writes it, so an idle store keeps its last reading
+and `search/status` says how old it is (`stores`: `store`, `state`, `why`, `seen_ago_s`). Eight commits in a row under the
+state's level step it down. Tier 2 holds while a store it writes to (the code store, a vector cache) is `elevated`
+(`store-slow`, with the reason); `index now` goes through `elevated` and stops at `saturated`, like the disk floor. The
+hold ends when a reading moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old
+reading is no evidence of the disk now, so tier 2 goes on and its next write measures again. The code store writes
+a pass's batches on the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
+interactive lane.
+
+The hub's own type is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an
+exhaustive `match`). The user's pause or stop comes first, then what tier 2's one state says.
+
+The state is a store on the bus, `hrafn-state/<project id>` (`docs/develop/bus.md`). Its truth is the hub's memory and
+the user's bit in the store's `index_state` meta, so its owner is a `straumr::Volatile`, not the store's file: its
+version counts the changes since the hub started. `Inner::announce` is the one place that publishes: `restate` calls it
+after each input of the state is written (the user's bit, the sources, tier 2's pass), and it publishes one change, with
+the delta kind `state` naming the root, only when the root's state differs from the one last published. A subscriber
+reads `search/status` for the rest.
+
 ## The index
 
 A sparse n-gram index over blobs: each blob (a git blob id) is indexed once, whatever paths hold it. Three tables, all
@@ -49,6 +84,24 @@ no epoch moves. A worktree's snapshot is read from its rows and kept by its epoc
 
 `hrafn::maintain` folds when due and runs the merge a step at a time; the owner calls it after a pass and after saves,
 never inside a pass's last batch.
+
+**The structural answers close their gap at read time.** A saved file has its row at once (its text is searched at once)
+and its symbols and references come with the next pass: its row is *owed* (`file.owed`). `outline`, `symbols` and
+`find_usages` read the index alone, so an owed file would be missing from them, or show the lines of the version before
+the save. `hrafn::live::read` takes the owed files of the view, reads their bytes under the view's root (pinned, bounded
+by the index's file size limit; a path the hub's deny-list refuses is never read and never named) and parses them with
+the index's own parser. `symbols::outline_in`, `symbols::find_in` and `map::usages_in` then answer from the rows of every
+file that is not owed and from those parses for the ones that are (an owed file's definitions at the lines of its bytes
+now; its uses; its own definition not counted as a use). The work of one answer is bounded: at most `OWED_MAX` (32)
+files and `OWED_BUDGET` (150 ms on `stund`'s clock). A file past the bound is *unread*: its stored rows are out of the
+answer, and the answer's `owed` lag names it (an owed file that was read is no lag). A worktree view owes its own rows,
+read under the worktree's root. `Project::live_of` is the hub's one door (it holds the deny-list); the map and the
+text searches are not closed this way (the map is the index's ranking; text is searched in the newer bytes already).
+
+**A store under pressure and the answer.** Tier 1 never pauses for the pressure of its disk: an answer is exact or says
+that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is behind (files owed, or a git or base
+pass that waits), the answer's lag carries `store-busy` (`LagWhy::StoreBusy`) with the owed files. The pressure of each
+store file also goes out on the change bus as `store-pressure/<folder>/<file>`; see [bus.md](bus.md).
 
 ## The read pool and one version per query
 
@@ -98,3 +151,19 @@ Size-tiered, in steps (`ngram::merge::step`), each one transaction: `begin` pick
 deleting those blobs' rows in the same transaction, so a blob that comes back is indexed afresh under a new id); the swap
 makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. No epoch moves. A `building` segment a
 kill left is deleted at open.
+
+## A project's end and its one handle
+
+A project's store file has one thread and one handle in the process while it is open.
+- The state's `Caches` owns a `hrafn::CodeStores` and `Caches::open_store` is the opener the project and the manager use:
+  while a store of the file is open, a second open gets that store. A closed store is never handed out again. (The packs'
+  sweep opens and shuts down its own short-lived store for the key report; it never ends a project's.)
+- `Project::close` is the one place that ends a project (a reinstall's reopen, `search/delete`, a replaced base). It stops
+  tier 2 and the trees' work, then ends the store's thread (`CodeStore::closer`) on the blocking pool and waits for it.
+  When it returns, the file is free, whoever still holds a clone of the project or of its store: every call on such a
+  clone answers `Closed`, and the project opened next has the only connection. A second call finds nothing to do.
+- `Store::drop` does not join (a drop on an async worker must not block); only `Closer::close` joins.
+
+A start that finds a store file held by another connection gets `urdr::Error::Busy`, which names the store and the wait.
+It is not tried again: the hub lock lets one hub run, and the locks of an ended process are gone, so the start ends with
+that error.

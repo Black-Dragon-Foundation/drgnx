@@ -127,37 +127,44 @@ pub(crate) type GitAnswer = villa::Result<Option<String>>;
 /// naming git when git is not the trusted one, cannot start, or takes over [`GIT_TIMEOUT`] (it is killed): no answer
 /// is never read as a "no". `draugr::git`'s overrides, no terminal, stdin closed, a minimal environment. With the
 /// `test-hooks` feature, the hub's seam `DRGNX_TEST_GIT=<program>` runs PROGRAM instead (a git that hangs).
-pub(crate) fn git(dir: &Path, args: &[&str]) -> GitAnswer {
+pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
     #[cfg(feature = "test-hooks")]
     if let Some(program) = std::env::var_os("DRGNX_TEST_GIT") {
-        return git_at(Path::new(&program), dir, args, GIT_TIMEOUT);
+        return git_at(b, Path::new(&program), dir, args, GIT_TIMEOUT);
     }
-    let program = draugr::git::git_program().map_err(|e| {
+    let program = draugr::git::git_program(b).map_err(|e| {
         villa::Error::unavailable(format!(
             "git {} in {}: no trusted git: {e}",
             args.join(" "),
             dir.display()
         ))
     })?;
-    git_at(&program.path, dir, args, GIT_TIMEOUT)
+    git_at(b, &program.path, dir, args, GIT_TIMEOUT)
 }
 
 /// The repository DIR is in, as a merge names it: its common git dir, absolute and canonical (one per clone, whatever
 /// worktree of it asks); `Ok(None)` outside a repository. Blocking (git).
-pub fn repo_of(dir: &Path) -> villa::Result<Option<String>> {
+pub fn repo_of(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<String>> {
     let Some(common) = git(
+        b,
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?
     else {
         return Ok(None);
     };
-    let p = std::fs::canonicalize(common.trim())
+    let p = eitri::fs::canonicalize(b, common.trim())
         .map_err(|e| villa::Error::internal(format!("the git dir {}: {e}", common.trim())))?;
     Ok(Some(p.to_string_lossy().into_owned()))
 }
 
-fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAnswer {
+fn git_at(
+    b: &saman::Blocking,
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> GitAnswer {
     use draugr::git::{GitCall, Place, command};
     let fail = |what: String| {
         villa::Error::unavailable(format!(
@@ -166,7 +173,7 @@ fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAn
             dir.display()
         ))
     };
-    if !dir.is_dir() {
+    if !eitri::fs::is_dir(b, dir) {
         return Ok(None);
     }
     let (argv, extra) = command(&GitCall {
@@ -190,7 +197,7 @@ fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAn
         new_session: false,
     };
     // draugr ends git's whole process group once the timeout has passed
-    let out = run_blocking(spec, timeout).map_err(|e| match e.kind() {
+    let out = run_blocking(b, spec, timeout).map_err(|e| match e.kind() {
         std::io::ErrorKind::TimedOut => villa::Error::timeout(format!(
             "git {} in {}: no answer within {} ms, git was killed",
             args.join(" "),
@@ -207,16 +214,14 @@ fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAn
         .map_err(|_| fail("its output is not UTF-8".into()))
 }
 
-/// SPEC run to its end by `draugr::run` on a thread of its own, which makes a runtime: this is also called from a
-/// thread that already has one (a test's, a blocking pool's).
+/// SPEC run to its end by `draugr::run` on this thread, which the [`saman::Blocking`] token shows may wait; an async
+/// caller awaits `draugr::run_async`.
 pub(crate) fn run_blocking(
+    b: &saman::Blocking,
     spec: draugr::Spec,
     timeout: Duration,
 ) -> std::io::Result<draugr::Output> {
-    saman::spawn_thread("norn-git", move || draugr::run(spec, timeout))
-        .map_err(std::io::Error::other)?
-        .join()
-        .map_err(|_| std::io::Error::other("the thread that runs the child panicked"))?
+    draugr::run(b, spec, timeout)
 }
 
 fn first_line(text: &str) -> Option<&str> {
@@ -224,10 +229,10 @@ fn first_line(text: &str) -> Option<&str> {
 }
 
 /// `$HOME` as a truename.
-fn home_dir() -> Option<PathBuf> {
+fn home_dir(b: &saman::Blocking) -> Option<PathBuf> {
     std::env::var_os(stig::HOME_VAR)
         .filter(|h| !h.is_empty())
-        .and_then(|h| std::fs::canonicalize(h).ok())
+        .and_then(|h| eitri::fs::canonicalize(b, h).ok())
 }
 
 /// A new project id: `p` and 12 hex digits, random, not in TAKEN (which then holds it).
@@ -277,27 +282,31 @@ pub fn normalise_origin(url: &str) -> String {
 /// What the folder DIR is: the repository its checkout is in, with what git shows of it, or a folder that is not one.
 /// An error, naming git, when git cannot answer (not trusted, cannot start, over its time): never read as "not a
 /// repository". Blocking (runs git): not on an async worker, never under the writer's lock.
-pub fn observe(dir: &Path) -> villa::Result<Observed> {
-    observe_by(dir, git)
+pub fn observe(b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
+    observe_by(b, dir, |d, args| git(b, d, args))
 }
 
 /// [`observe`] with GIT for the trusted git.
-fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::Result<Observed> {
+fn observe_by(
+    b2: &saman::Blocking,
+    dir: &Path,
+    git: impl Fn(&Path, &[&str]) -> GitAnswer,
+) -> villa::Result<Observed> {
     let folder =
-        || Observed::Folder(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        || Observed::Folder(eitri::fs::canonicalize(b2, dir).unwrap_or_else(|_| dir.to_path_buf()));
     let Some(top) = git(dir, &["rev-parse", "--show-toplevel"])? else {
         return Ok(folder());
     };
     let Some(top) = first_line(&top) else {
         return Ok(folder());
     };
-    let top = std::fs::canonicalize(top)
+    let top = eitri::fs::canonicalize(b2, top)
         .map_err(|e| villa::Error::io(format!("git's top-level {top}: {e}")).with_source(e))?;
     let common = git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?
-    .and_then(|out| first_line(&out).and_then(|l| std::fs::canonicalize(l).ok()));
+    .and_then(|out| first_line(&out).and_then(|l| eitri::fs::canonicalize(b2, l).ok()));
     let key = common
         .as_deref()
         .unwrap_or(top.as_path())
@@ -310,7 +319,8 @@ fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::R
         .filter(|c| c.file_name() == Some(OsStr::new(".git")))
         .and_then(Path::parent)
         .filter(|main| {
-            std::fs::read_dir(main).is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"))
+            eitri::fs::read_dir(b2, main)
+                .is_ok_and(|d| d.flatten().any(|e| e.file_name() != ".git"))
         })
         .map_or_else(|| top.clone(), Path::to_path_buf);
     let slug = root
@@ -358,19 +368,20 @@ fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::R
 /// folder itself (a repository of dotfiles holds no project, as `hello` rules). An error, naming git, when git
 /// cannot answer (not trusted, cannot start, over its time): never read as "no project". Blocking (runs git): not on
 /// an async worker, never under the writer's lock.
-pub fn resolve(cwd: &Path) -> villa::Result<Option<ProjectRef>> {
-    resolve_by(cwd, git)
+pub fn resolve(b: &saman::Blocking, cwd: &Path) -> villa::Result<Option<ProjectRef>> {
+    resolve_by(b, cwd, |d, args| git(b, d, args))
 }
 
 /// [`resolve`] with GIT for the trusted git.
 fn resolve_by(
+    b: &saman::Blocking,
     cwd: &Path,
     git: impl Fn(&Path, &[&str]) -> GitAnswer,
 ) -> villa::Result<Option<ProjectRef>> {
-    let Observed::Repo(p) = observe_by(cwd, git)? else {
+    let Observed::Repo(p) = observe_by(b, cwd, git)? else {
         return Ok(None);
     };
-    if home_dir().as_deref() == Some(p.root.as_path()) || p.slug.is_empty() {
+    if home_dir(b).as_deref() == Some(p.root.as_path()) || p.slug.is_empty() {
         return Ok(None);
     }
     Ok(Some(p))
@@ -579,8 +590,8 @@ impl ProjectCache {
     /// Resolve DIR now ([`resolve`]: blocking, runs git) and keep the answer; a known `n` is kept while the
     /// resolved repository is the same one (its git dir, with a root commit in common). When git cannot answer,
     /// nothing is kept (the next look asks again) and the error is returned.
-    pub fn fill(&mut self, dir: &Path) -> villa::Result<Option<&ProjectRef>> {
-        let resolved = resolve(dir)?;
+    pub fn fill(&mut self, b: &saman::Blocking, dir: &Path) -> villa::Result<Option<&ProjectRef>> {
+        let resolved = resolve(b, dir)?;
         let n = match (self.dirs.get(dir), &resolved) {
             (Some(Some((old, n))), Some(new))
                 if old.look.key == new.look.key && !old.look.roots.is_disjoint(&new.look.roots) =>
@@ -664,6 +675,10 @@ pub struct Identity {
     /// The checkout the question was asked in.
     pub top: PathBuf,
     pub state: State,
+    /// Why git could not answer when this was asked (its error, naming the command), else none. A place the table
+    /// knows keeps its project then, but a caller that must not run on a guess (a project's hooks can be guards) refuses
+    /// on this.
+    pub git_error: Option<String>,
 }
 
 /// What [`Door::place`] found.
@@ -702,17 +717,47 @@ fn coord(e: crate::store::CoordError) -> villa::Error {
 #[derive(Clone)]
 pub struct Door {
     db: CoordDb,
+    /// The git [`Door::place`] reads with, in a test: none is the trusted git ([`git`]).
+    #[cfg(feature = "test-hooks")]
+    git: Option<TestGit>,
 }
+
+/// A git a test supplies: the answer for git ARGS in DIR, as [`git`] gives it. It runs where the door reads git, with
+/// that thread's token.
+#[cfg(feature = "test-hooks")]
+pub type TestGit =
+    std::sync::Arc<dyn Fn(&saman::Blocking, &Path, &[&str]) -> GitAnswer + Send + Sync>;
 
 impl Door {
     pub fn new(db: CoordDb) -> Door {
-        Door { db }
+        Door {
+            db,
+            #[cfg(feature = "test-hooks")]
+            git: None,
+        }
+    }
+
+    /// The same door reading git through GIT: a test's git that answers, or does not, when the test says (a real git
+    /// under load takes the 3 s bound of [`git`], which a row about what the door does with a silent git cannot wait on).
+    #[cfg(feature = "test-hooks")]
+    pub fn with_git(mut self, git: TestGit) -> Door {
+        self.git = Some(git);
+        self
+    }
+
+    /// [`observe`] DIR with this door's git.
+    fn observe_here(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(g) = &self.git {
+            return observe_by(b, dir, |d, a| g(b, d, a));
+        }
+        observe(b, dir)
     }
 
     /// A door to a project table of its own, in DIR (`work.db`, made whole when first used): what a test opens its
     /// project with. The same DIR is the same table, so a project keeps its id across a reopen.
-    pub fn in_dir(dir: &Path) -> Door {
-        Door::new(CoordDb::spawn(dir.join(crate::schema::FILE)))
+    pub fn in_dir(b: &saman::Blocking, dir: &Path) -> Door {
+        Door::new(CoordDb::spawn(b, dir.join(crate::schema::FILE)))
     }
 
     /// The project DIR is in: git is read on a blocking thread, then the table is read, and written only when DIR
@@ -730,26 +775,30 @@ impl Door {
     /// [`identify`](Self::identify), with a folder that matches two projects answered as a value (their ids).
     pub async fn place(&self, dir: &Path) -> villa::Result<Placed> {
         let at = dir.to_path_buf();
-        let observed = saman::spawn_blocking("project-observe", move || {
-            observe(&at).map_err(|e| {
-                // the folder as git could not read it: its real path, so a known place still matches
-                (e, std::fs::canonicalize(&at).unwrap_or(at))
+        let door = self.clone();
+        let observed = saman::blocking::GIT
+            .run("project-observe", move |b| {
+                door.observe_here(b, &at).map_err(|e| {
+                    // the folder as git could not read it: its real path, so a known place still matches
+                    (e, eitri::fs::canonicalize(b, &at).unwrap_or(at))
+                })
             })
-        })
-        .await
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?;
+            .await
+            .map_err(|e| {
+                villa::Error::internal(format!("the project of {}: {e}", dir.display()))
+            })?;
         // a git that could not answer is `Unavailable` (known places keep their project), not a plain folder
-        let (observed, seen) = match observed {
+        let (observed, seen, git_error) = match observed {
             Ok(o) => {
                 let seen = o.seen();
-                (o, seen)
+                (o, seen, None)
             }
             Err((e, path)) => {
                 tracing::warn!("the project of {}: {e}", dir.display());
                 let seen = Seen::Unavailable {
                     path: path.to_string_lossy().into_owned(),
                 };
-                (Observed::Folder(path), seen)
+                (Observed::Folder(path), seen, Some(e.to_string()))
             }
         };
         let identity = |n: i64, row: &Row| Identity {
@@ -758,6 +807,7 @@ impl Door {
             root: observed.root(),
             top: observed.top(),
             state: state_of(&row.binding),
+            git_error: git_error.clone(),
         };
         let probe = seen.clone();
         let read = self
@@ -820,15 +870,10 @@ impl Door {
         }
     }
 
-    /// [`identify`](Self::identify) for a caller that is not async (a blocking thread). Blocking.
-    pub fn identify_blocking(&self, dir: &Path) -> villa::Result<Identity> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-identify", move || {
-            saman::block_on_current(async move { door.identify(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`identify`](Self::identify) for a caller that is not async (a blocking thread, which the [`saman::Blocking`]
+    /// token shows): on a thread and a runtime of its own (`saman::apart`), so under any caller.
+    pub fn identify_blocking(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Identity> {
+        saman::apart(b, "project-identify", self.identify(dir))?
     }
 
     /// The id of the project the table already holds for DIR: the one with a checkout that is DIR or a folder above it
@@ -861,7 +906,8 @@ impl Door {
     /// reader of settings never makes a project). None while DIR is in no known project, or matches two.
     pub async fn known(&self, dir: &Path) -> villa::Result<Option<Identity>> {
         let at = dir.to_path_buf();
-        let observed = saman::spawn_blocking("project-observe", move || observe(&at))
+        let observed = saman::blocking::GIT
+            .run("project-observe", move |b| observe(b, &at))
             .await
             .map_err(|e| {
                 villa::Error::internal(format!("the project of {}: {e}", dir.display()))
@@ -882,29 +928,28 @@ impl Door {
             root: observed.root(),
             top: observed.top(),
             state: state_of(&row.binding),
+            git_error: None,
         }))
     }
 
-    /// [`known`](Self::known) for a caller that is not async. Blocking.
-    pub fn known_blocking(&self, dir: &Path) -> villa::Result<Option<Identity>> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-known", move || {
-            saman::block_on_current(async move { door.known(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`known`](Self::known) for a caller that is not async (the [`saman::Blocking`] token): on a thread and a runtime
+    /// of its own (`saman::apart`), so under any caller.
+    pub fn known_blocking(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+    ) -> villa::Result<Option<Identity>> {
+        saman::apart(b, "project-known", self.known(dir))?
     }
 
-    /// [`holding`](Self::holding) for a caller that is not async. Blocking.
-    pub fn holding_blocking(&self, dir: &Path) -> villa::Result<Option<String>> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-holding", move || {
-            saman::block_on_current(async move { door.holding(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`holding`](Self::holding) for a caller that is not async (the [`saman::Blocking`] token): on a thread and a
+    /// runtime of its own (`saman::apart`), so under any caller.
+    pub fn holding_blocking(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+    ) -> villa::Result<Option<String>> {
+        saman::apart(b, "project-holding", self.holding(dir))?
     }
 
     /// Every live project with what is known of it.
@@ -1040,7 +1085,7 @@ pub(crate) mod tests {
     use urdr::graph::{Class, TxMeta};
 
     /// A git command for the fixtures: no global or system config, fixed names, dates from DATE (unix seconds).
-    fn sh(dir: &Path, args: &[&str], date: Option<i64>) {
+    fn sh(b: &saman::Blocking, dir: &Path, args: &[&str], date: Option<i64>) {
         let stamp = date.map(|d| std::ffi::OsString::from(format!("@{d} +0000")));
         let mut set: Vec<(&str, &OsStr)> = vec![
             ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
@@ -1065,8 +1110,9 @@ pub(crate) mod tests {
         .collect();
         argv.extend(args.iter().map(OsString::from));
         let out = run_blocking(
+            b,
             draugr::Spec {
-                program: draugr::git::git_program().expect("a trusted git").path,
+                program: draugr::git::git_program(b).expect("a trusted git").path,
                 args: argv,
                 env: draugr::env::build(&["PATH"], &[], &set),
                 cwd: Some(dir.to_path_buf()),
@@ -1081,13 +1127,14 @@ pub(crate) mod tests {
     }
 
     /// A repository NAME under BASE with one commit at DATE.
-    pub(crate) fn repo(base: &Path, name: &str, date: Option<i64>) -> PathBuf {
+    pub(crate) fn repo(b: &saman::Blocking, base: &Path, name: &str, date: Option<i64>) -> PathBuf {
         let dir = base.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        sh(&dir, &["init", "-q"], None);
-        eitri::fs::write(dir.join("f"), name).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
+        sh(b, &dir, &["init", "-q"], None);
+        eitri::fs::write(b, dir.join("f"), name).unwrap();
         if let Some(d) = date {
             sh(
+                b,
                 &dir,
                 &["commit", "-q", "--allow-empty", "-m", "first"],
                 Some(d),
@@ -1110,283 +1157,333 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    fn repo_of_ref(dir: &Path) -> ProjectRef {
-        resolve(dir).unwrap().expect("a repository")
+    fn repo_of_ref(b: &saman::Blocking, dir: &Path) -> ProjectRef {
+        resolve(b, dir).unwrap().expect("a repository")
     }
 
     #[test]
     fn a_moved_checkout_keeps_its_project_and_its_slug_becomes_an_alias() {
-        let base = tempfile::tempdir().unwrap();
-        let alpha = repo(base.path(), "alpha", Some(1_600_000_000));
-        let before = repo_of_ref(&alpha);
-        assert_eq!(before.slug, "alpha");
-        let beta = base.path().join("beta");
-        eitri::rename_dir(&alpha, &beta).unwrap();
-        let after = repo_of_ref(&beta);
-        assert_eq!(after.slug, "beta");
-        assert_eq!(after.look.roots, before.look.roots);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let alpha = repo(b, base.path(), "alpha", Some(1_600_000_000));
+            let before = repo_of_ref(b, &alpha);
+            assert_eq!(before.slug, "alpha");
+            let beta = base.path().join("beta");
+            eitri::rename_dir(b, &alpha, &beta).unwrap();
+            let after = repo_of_ref(b, &beta);
+            assert_eq!(after.slug, "beta");
+            assert_eq!(after.look.roots, before.look.roots);
 
-        let (_d, _p, mut conn) = testkit::db();
-        let n1 = testkit::write(&mut conn, hub(), |tx| register(tx, &before)).unwrap();
-        let n2 = testkit::write(&mut conn, hub(), |tx| register(tx, &after)).unwrap();
-        assert_eq!(n1, n2, "the same project at its new place");
-        assert_eq!(
-            aliases(&conn),
-            [("alpha".to_string(), n1), ("beta".to_string(), n1)]
-        );
-        let e = entity::by_n(&conn, n1).unwrap().unwrap();
-        assert!(
-            e.id.starts_with("project:p") && e.id.len() == "project:p".len() + 12,
-            "{}",
-            e.id
-        );
-        assert_eq!(e.project, Some(n1));
+            let (_d, _p, mut conn) = testkit::db();
+            let n1 = testkit::write(&mut conn, hub(), |tx| register(tx, &before)).unwrap();
+            let n2 = testkit::write(&mut conn, hub(), |tx| register(tx, &after)).unwrap();
+            assert_eq!(n1, n2, "the same project at its new place");
+            assert_eq!(
+                aliases(&conn),
+                [("alpha".to_string(), n1), ("beta".to_string(), n1)]
+            );
+            let e = entity::by_n(&conn, n1).unwrap().unwrap();
+            assert!(
+                e.id.starts_with("project:p") && e.id.len() == "project:p".len() + 12,
+                "{}",
+                e.id
+            );
+            assert_eq!(e.project, Some(n1));
+        })
+        .unwrap();
     }
 
     #[test]
     fn two_clones_share_a_project_and_a_fork_with_another_origin_is_another() {
-        let base = tempfile::tempdir().unwrap();
-        let one = repo(base.path(), "one", Some(1_600_000_000));
-        sh(
-            &one,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://example.invalid/team/app.git",
-            ],
-            None,
-        );
-        let two = base.path().join("two");
-        sh(
-            base.path(),
-            &["clone", "-q", one.to_str().unwrap(), "two"],
-            None,
-        );
-        sh(
-            &two,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                "git@Example.invalid:team/app",
-            ],
-            None,
-        );
-        let fork = base.path().join("fork");
-        sh(
-            base.path(),
-            &["clone", "-q", one.to_str().unwrap(), "fork"],
-            None,
-        );
-        sh(
-            &fork,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                "https://example.invalid/me/app.git",
-            ],
-            None,
-        );
-        let (a, b, f) = (repo_of_ref(&one), repo_of_ref(&two), repo_of_ref(&fork));
-        assert_eq!(
-            a.look.origin, b.look.origin,
-            "the same origin spelled two ways"
-        );
-        let (_d, _p, mut conn) = testkit::db();
-        let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
-        let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
-        let nf = testkit::write(&mut conn, hub(), |tx| register(tx, &f)).unwrap();
-        assert_eq!(na, nb, "two clones share one project");
-        assert_ne!(na, nf, "a fork with another origin is another project");
+        saman::entry(|b2| {
+            let base = tempfile::tempdir().unwrap();
+            let one = repo(b2, base.path(), "one", Some(1_600_000_000));
+            sh(
+                b2,
+                &one,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/team/app.git",
+                ],
+                None,
+            );
+            let two = base.path().join("two");
+            sh(
+                b2,
+                base.path(),
+                &["clone", "-q", one.to_str().unwrap(), "two"],
+                None,
+            );
+            sh(
+                b2,
+                &two,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "git@Example.invalid:team/app",
+                ],
+                None,
+            );
+            let fork = base.path().join("fork");
+            sh(
+                b2,
+                base.path(),
+                &["clone", "-q", one.to_str().unwrap(), "fork"],
+                None,
+            );
+            sh(
+                b2,
+                &fork,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://example.invalid/me/app.git",
+                ],
+                None,
+            );
+            let (a, b, f) = (
+                repo_of_ref(b2, &one),
+                repo_of_ref(b2, &two),
+                repo_of_ref(b2, &fork),
+            );
+            assert_eq!(
+                a.look.origin, b.look.origin,
+                "the same origin spelled two ways"
+            );
+            let (_d, _p, mut conn) = testkit::db();
+            let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
+            let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
+            let nf = testkit::write(&mut conn, hub(), |tx| register(tx, &f)).unwrap();
+            assert_eq!(na, nb, "two clones share one project");
+            assert_ne!(na, nf, "a fork with another origin is another project");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_worktree_shares_its_repositorys_project_and_a_folder_inside_it() {
-        let base = tempfile::tempdir().unwrap();
-        let main = repo(base.path(), "main-repo", Some(1_600_000_000));
-        sh(
-            &main,
-            &["worktree", "add", "-q", "-b", "side", "../side-wt"],
-            None,
-        );
-        let wt = base.path().join("side-wt");
-        let a = repo_of_ref(&main);
-        let b = repo_of_ref(&wt);
-        assert_eq!(a.look.key, b.look.key);
-        assert_eq!(a.look.roots, b.look.roots);
-        assert_eq!(b.slug, "main-repo");
-        std::fs::create_dir(wt.join("sub")).unwrap();
-        assert_eq!(repo_of_ref(&wt.join("sub")).look.key, a.look.key);
-        let (_d, _p, mut conn) = testkit::db();
-        let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
-        let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
-        assert_eq!(na, nb);
+        saman::entry(|b2| {
+            let base = tempfile::tempdir().unwrap();
+            let main = repo(b2, base.path(), "main-repo", Some(1_600_000_000));
+            sh(
+                b2,
+                &main,
+                &["worktree", "add", "-q", "-b", "side", "../side-wt"],
+                None,
+            );
+            let wt = base.path().join("side-wt");
+            let a = repo_of_ref(b2, &main);
+            let b = repo_of_ref(b2, &wt);
+            assert_eq!(a.look.key, b.look.key);
+            assert_eq!(a.look.roots, b.look.roots);
+            assert_eq!(b.slug, "main-repo");
+            eitri::fs::create_dir(b2, wt.join("sub")).unwrap();
+            assert_eq!(repo_of_ref(b2, &wt.join("sub")).look.key, a.look.key);
+            let (_d, _p, mut conn) = testkit::db();
+            let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
+            let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
+            assert_eq!(na, nb);
+        })
+        .unwrap();
     }
 
     #[test]
     fn an_orphan_branch_switch_keeps_the_id_and_learns_the_root() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "many", Some(1_700_000_000));
-        let first = repo_of_ref(&dir);
-        let (_d, _p, mut conn) = testkit::db();
-        let n = testkit::write(&mut conn, hub(), |tx| register(tx, &first)).unwrap();
-        // An unrelated history with an earlier root, merged in.
-        sh(&dir, &["checkout", "-q", "--orphan", "old"], None);
-        sh(
-            &dir,
-            &["commit", "-q", "--allow-empty", "-m", "old"],
-            Some(1_500_000_000),
-        );
-        // on the orphan branch HEAD is another history, and the roots are those of the heads: both
-        let on_orphan = repo_of_ref(&dir);
-        assert_eq!(on_orphan.look.roots.len(), 2);
-        assert_eq!(
-            testkit::write(&mut conn, hub(), |tx| register(tx, &on_orphan)).unwrap(),
-            n,
-            "the id does not change on a branch switch"
-        );
-        sh(&dir, &["checkout", "-q", "main"], None);
-        let back = repo_of_ref(&dir);
-        assert_eq!(
-            testkit::write(&mut conn, hub(), |tx| register(tx, &back)).unwrap(),
-            n
-        );
-        let e = entity::by_n(&conn, n).unwrap().unwrap();
-        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
-        let Binding::Bound { roots, .. } = row.binding else {
-            panic!("bound")
-        };
-        assert_eq!(roots.len(), 2, "the root set grew, the id did not change");
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "many", Some(1_700_000_000));
+            let first = repo_of_ref(b, &dir);
+            let (_d, _p, mut conn) = testkit::db();
+            let n = testkit::write(&mut conn, hub(), |tx| register(tx, &first)).unwrap();
+            // An unrelated history with an earlier root, merged in.
+            sh(b, &dir, &["checkout", "-q", "--orphan", "old"], None);
+            sh(
+                b,
+                &dir,
+                &["commit", "-q", "--allow-empty", "-m", "old"],
+                Some(1_500_000_000),
+            );
+            // on the orphan branch HEAD is another history, and the roots are those of the heads: both
+            let on_orphan = repo_of_ref(b, &dir);
+            assert_eq!(on_orphan.look.roots.len(), 2);
+            assert_eq!(
+                testkit::write(&mut conn, hub(), |tx| register(tx, &on_orphan)).unwrap(),
+                n,
+                "the id does not change on a branch switch"
+            );
+            sh(b, &dir, &["checkout", "-q", "main"], None);
+            let back = repo_of_ref(b, &dir);
+            assert_eq!(
+                testkit::write(&mut conn, hub(), |tx| register(tx, &back)).unwrap(),
+                n
+            );
+            let e = entity::by_n(&conn, n).unwrap().unwrap();
+            let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+            let Binding::Bound { roots, .. } = row.binding else {
+                panic!("bound")
+            };
+            assert_eq!(roots.len(), 2, "the root set grew, the id did not change");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_shallow_clone_is_provisional_with_its_reason() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "deep", Some(1_600_000_000));
-        sh(
-            &dir,
-            &["commit", "-q", "--allow-empty", "-m", "second"],
-            Some(1_600_000_100),
-        );
-        let shallow = base.path().join("shallow");
-        sh(
-            base.path(),
-            &[
-                "clone",
-                "-q",
-                "--depth",
-                "1",
-                &format!("file://{}", dir.display()),
-                "shallow",
-            ],
-            None,
-        );
-        let s = repo_of_ref(&shallow);
-        assert!(s.look.shallow);
-        let (_d, _p, mut conn) = testkit::db();
-        let full = testkit::write(&mut conn, hub(), |tx| register(tx, &repo_of_ref(&dir))).unwrap();
-        let ns = testkit::write(&mut conn, hub(), |tx| register(tx, &s)).unwrap();
-        assert_ne!(ns, full, "a graft point is never matched to a project");
-        let e = entity::by_n(&conn, ns).unwrap().unwrap();
-        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
-        assert!(matches!(
-            row.binding,
-            Binding::Provisional {
-                why: Why::Shallow,
-                ..
-            }
-        ));
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "deep", Some(1_600_000_000));
+            sh(
+                b,
+                &dir,
+                &["commit", "-q", "--allow-empty", "-m", "second"],
+                Some(1_600_000_100),
+            );
+            let shallow = base.path().join("shallow");
+            sh(
+                b,
+                base.path(),
+                &[
+                    "clone",
+                    "-q",
+                    "--depth",
+                    "1",
+                    &format!("file://{}", dir.display()),
+                    "shallow",
+                ],
+                None,
+            );
+            let s = repo_of_ref(b, &shallow);
+            assert!(s.look.shallow);
+            let (_d, _p, mut conn) = testkit::db();
+            let full =
+                testkit::write(&mut conn, hub(), |tx| register(tx, &repo_of_ref(b, &dir))).unwrap();
+            let ns = testkit::write(&mut conn, hub(), |tx| register(tx, &s)).unwrap();
+            assert_ne!(ns, full, "a graft point is never matched to a project");
+            let e = entity::by_n(&conn, ns).unwrap().unwrap();
+            let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+            assert!(matches!(
+                row.binding,
+                Binding::Provisional {
+                    why: Why::Shallow,
+                    ..
+                }
+            ));
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_commits_is_provisional_and_binds_in_place_at_the_first() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "fresh", None);
-        let x = repo_of_ref(&dir);
-        assert!(x.look.roots.is_empty());
-        let (_d, _p, mut conn) = testkit::db();
-        let nx = testkit::write(&mut conn, hub(), |tx| register(tx, &x)).unwrap();
-        let id = entity::by_n(&conn, nx).unwrap().unwrap().id;
-        sh(
-            &dir,
-            &["commit", "-q", "--allow-empty", "-m", "first"],
-            Some(1_600_000_000),
-        );
-        let real = repo_of_ref(&dir);
-        let n = testkit::write(&mut conn, hub(), |tx| register(tx, &real)).unwrap();
-        assert_eq!(n, nx, "its first commit binds it in place");
-        let e = entity::by_n(&conn, n).unwrap().unwrap();
-        assert_eq!(e.id, id, "the id is kept");
-        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
-        assert!(matches!(row.binding, Binding::Bound { .. }));
-        assert_eq!(aliases(&conn), [("fresh".to_string(), n)]);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "fresh", None);
+            let x = repo_of_ref(b, &dir);
+            assert!(x.look.roots.is_empty());
+            let (_d, _p, mut conn) = testkit::db();
+            let nx = testkit::write(&mut conn, hub(), |tx| register(tx, &x)).unwrap();
+            let id = entity::by_n(&conn, nx).unwrap().unwrap().id;
+            sh(
+                b,
+                &dir,
+                &["commit", "-q", "--allow-empty", "-m", "first"],
+                Some(1_600_000_000),
+            );
+            let real = repo_of_ref(b, &dir);
+            let n = testkit::write(&mut conn, hub(), |tx| register(tx, &real)).unwrap();
+            assert_eq!(n, nx, "its first commit binds it in place");
+            let e = entity::by_n(&conn, n).unwrap().unwrap();
+            assert_eq!(e.id, id, "the id is kept");
+            let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+            assert!(matches!(row.binding, Binding::Bound { .. }));
+            assert_eq!(aliases(&conn), [("fresh".to_string(), n)]);
+        })
+        .unwrap();
     }
 
     /// A git that does not answer in time is no answer about the project: `resolve` says git failed, naming it, and
     /// never reads it as "no project" (whose callers then use the global settings).
     #[test]
     fn a_git_that_hangs_is_an_error_not_no_project() {
-        let d = tempfile::tempdir().unwrap();
-        let dir = repo(d.path(), "r", Some(1_000_000_000));
-        let slow = d.path().join("slow-git");
-        hlaup::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
-        // the error names the 300 ms bound it gave up at: the first call, not the sleep's 5 s
-        let r = resolve_by(&dir, |d, a| git_at(&slow, d, a, Duration::from_millis(300)));
-        let e = r
-            .expect_err("a git that does not answer is an error")
-            .to_string();
-        assert!(
-            e.contains("git rev-parse --show-toplevel") && e.contains("no answer within 300 ms"),
-            "{e}"
-        );
-        // a git that answers "no" is a folder that is not a repository: no project here, a path-keyed one for the door
-        let no = d.path().join("no-git");
-        hlaup::write(&no, "#!/bin/sh\nexit 128\n").unwrap();
-        assert!(
-            resolve_by(&dir, |d, a| git_at(&no, d, a, Duration::from_secs(5)))
-                .unwrap()
-                .is_none()
-        );
-        assert!(matches!(
-            observe_by(&dir, |d, a| git_at(&no, d, a, Duration::from_secs(5))).unwrap(),
-            Observed::Folder(_)
-        ));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let dir = repo(b, d.path(), "r", Some(1_000_000_000));
+            let slow = d.path().join("slow-git");
+            hlaup::write(b, &slow, "#!/bin/sh\nsleep 5\n").unwrap();
+            // the error names the 300 ms bound it gave up at: the first call, not the sleep's 5 s
+            let r = resolve_by(b, &dir, |d, a| {
+                git_at(b, &slow, d, a, Duration::from_millis(300))
+            });
+            let e = r
+                .expect_err("a git that does not answer is an error")
+                .to_string();
+            assert!(
+                e.contains("git rev-parse --show-toplevel")
+                    && e.contains("no answer within 300 ms"),
+                "{e}"
+            );
+            // a git that answers "no" is a folder that is not a repository: no project here, a path-keyed one for the door
+            let no = d.path().join("no-git");
+            hlaup::write(b, &no, "#!/bin/sh\nexit 128\n").unwrap();
+            assert!(
+                resolve_by(b, &dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5)))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(matches!(
+                observe_by(b, &dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5))).unwrap(),
+                Observed::Folder(_)
+            ));
+        })
+        .unwrap();
     }
 
     #[test]
     fn outside_a_repo_is_none() {
-        let base = tempfile::tempdir().unwrap();
-        // Unless the temp folder itself lies in a repository (then there is nothing to show here).
-        if git(base.path(), &["rev-parse", "--show-toplevel"]).is_ok_and(|a| a.is_none()) {
-            assert!(resolve(base.path()).unwrap().is_none());
-        }
-        assert!(resolve(&base.path().join("missing")).unwrap().is_none());
-        let mut cache = ProjectCache::default();
-        assert!(cache.fill(&base.path().join("missing")).unwrap().is_none());
-        assert_eq!(cache.project_n(&base.path().join("missing")), None);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            // Unless the temp folder itself lies in a repository (then there is nothing to show here).
+            if git(b, base.path(), &["rev-parse", "--show-toplevel"]).is_ok_and(|a| a.is_none()) {
+                assert!(resolve(b, base.path()).unwrap().is_none());
+            }
+            assert!(resolve(b, &base.path().join("missing")).unwrap().is_none());
+            let mut cache = ProjectCache::default();
+            assert!(
+                cache
+                    .fill(b, &base.path().join("missing"))
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(cache.project_n(&base.path().join("missing")), None);
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_cache_hands_out_registered_projects_only() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "cached", Some(1_600_000_000));
-        let mut cache = ProjectCache::default();
-        let p = cache.fill(&dir).unwrap().cloned().unwrap();
-        assert_eq!(cache.project_n(&dir), None);
-        assert_eq!(cache.unregistered(), std::slice::from_ref(&p));
-        cache.set_registered(&p.look.key, 7);
-        assert_eq!(cache.project_n(&dir), Some(7));
-        assert!(cache.unregistered().is_empty());
-        cache.fill(&dir).unwrap();
-        assert_eq!(
-            cache.project_n(&dir),
-            Some(7),
-            "the same repository keeps its n"
-        );
-        cache.forget(&dir);
-        assert_eq!(cache.get(&dir), None);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "cached", Some(1_600_000_000));
+            let mut cache = ProjectCache::default();
+            let p = cache.fill(b, &dir).unwrap().cloned().unwrap();
+            assert_eq!(cache.project_n(&dir), None);
+            assert_eq!(cache.unregistered(), std::slice::from_ref(&p));
+            cache.set_registered(&p.look.key, 7);
+            assert_eq!(cache.project_n(&dir), Some(7));
+            assert!(cache.unregistered().is_empty());
+            cache.fill(b, &dir).unwrap();
+            assert_eq!(
+                cache.project_n(&dir),
+                Some(7),
+                "the same repository keeps its n"
+            );
+            cache.forget(&dir);
+            assert_eq!(cache.get(&dir), None);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1398,6 +1495,26 @@ pub(crate) mod tests {
         assert_ne!(normalise_origin("https://example.com/me/app.git"), a);
     }
 
+    /// The door's blocking forms answer under a caller that is inside a `block_on` (a token step of a blocking class's
+    /// work or of a test body), where a runtime of their own on the caller's thread would panic.
+    #[test]
+    fn the_doors_blocking_forms_answer_under_a_block_on() {
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "alpha", Some(1_600_000_000));
+            let door = Door::new(CoordDb::spawn(b, base.path().join("work.db")));
+            saman::Executor::new(2).unwrap().block_on(async {
+                let id = door.identify_blocking(b, &dir).unwrap().id;
+                assert_eq!(
+                    door.known_blocking(b, &dir).unwrap().map(|i| i.id),
+                    Some(id)
+                );
+                assert!(door.holding_blocking(b, &dir).unwrap().is_some());
+            });
+        })
+        .unwrap();
+    }
+
     /// The door end to end on a store: a folder is identified once and found again, a moved clone keeps its id, a plain
     /// folder is keyed by its path, a restart (a new door on the same file) reads the same ids, and a name is the
     /// project's alone.
@@ -1406,23 +1523,34 @@ pub(crate) mod tests {
         saman::block_on_current(async {
             let base = tempfile::tempdir().unwrap();
             let work = base.path().join("work.db");
-            let dir = repo(base.path(), "alpha", Some(1_600_000_000));
+            // the fixture's git and the store's opening block: on a blocking thread
+            let spawn = |work: PathBuf| async move {
+                saman::spawn_blocking("test-coord", move |b| CoordDb::spawn(b, &work))
+                    .await
+                    .unwrap()
+            };
+            let at = base.path().to_path_buf();
+            let dir = saman::spawn_blocking("test-repo", move |b| {
+                repo(b, &at, "alpha", Some(1_600_000_000))
+            })
+            .await
+            .unwrap();
             let plain = base.path().join("plain");
-            std::fs::create_dir(&plain).unwrap();
+            eitri::fs::create_dir_async(&plain).await.unwrap();
             let (a_id, plain_id) = {
-                let door = Door::new(CoordDb::spawn(&work));
+                let door = Door::new(spawn(work.clone()).await);
                 let a = door.identify(&dir).await.unwrap();
                 assert_eq!(a.state, State::Bound);
                 assert!(a.id.starts_with('p') && a.id.len() == 13, "{}", a.id);
                 assert_eq!(door.identify(&dir).await.unwrap().id, a.id);
                 let moved = base.path().join("moved");
-                eitri::rename_dir(&dir, &moved).unwrap();
+                eitri::rename_dir_async(&dir, &moved).await.unwrap();
                 assert_eq!(
                     door.identify(&moved).await.unwrap().id,
                     a.id,
                     "a moved checkout keeps its project"
                 );
-                eitri::rename_dir(&moved, &dir).unwrap();
+                eitri::rename_dir_async(&moved, &dir).await.unwrap();
                 let p = door.identify(&plain).await.unwrap();
                 assert_eq!(p.state, State::Provisional(Why::NoGit));
                 assert_ne!(p.id, a.id);
@@ -1434,7 +1562,7 @@ pub(crate) mod tests {
                 );
                 (a.id, p.id)
             };
-            let door = Door::new(CoordDb::spawn(&work));
+            let door = Door::new(spawn(work.clone()).await);
             assert_eq!(door.identify(&dir).await.unwrap().id, a_id);
             assert_eq!(door.identify(&plain).await.unwrap().id, plain_id);
             let all = door.projects().await.unwrap();

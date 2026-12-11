@@ -171,7 +171,7 @@ impl Store {
     }
 
     /// RECS appended to the day file of each record's time (made if need be).
-    pub fn append(&self, recs: &[Record]) -> io::Result<()> {
+    pub fn append(&self, b2: &saman::Blocking, recs: &[Record]) -> io::Result<()> {
         use std::io::Write as _;
         let mut by_day: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
         for rec in recs {
@@ -189,9 +189,10 @@ impl Store {
         if by_day.is_empty() {
             return Ok(());
         }
-        std::fs::create_dir_all(&self.dir)?;
+        eitri::fs::create_dir_all(b2, &self.dir)?;
         for (day, bytes) in by_day {
             let mut f = eitri::open_append(
+                b2,
                 std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
                 Some(0o644),
             )?;
@@ -201,11 +202,11 @@ impl Store {
     }
 
     /// Every record from FROM (inclusive) to TO (exclusive) epoch ms, in file order.
-    pub fn read(&self, from: u64, to: u64) -> Vec<Record> {
+    pub fn read(&self, b2: &saman::Blocking, from: u64, to: u64) -> Vec<Record> {
         let mut out = Vec::new();
         let last = day_of(to.saturating_sub(1).max(from));
         // the files that are there, not every day of the span (a span may be as long as u64)
-        let mut days: Vec<u64> = std::fs::read_dir(&self.dir)
+        let mut days: Vec<u64> = eitri::fs::read_dir(b2, &self.dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -215,6 +216,7 @@ impl Store {
         days.sort_unstable();
         for day in days {
             let Ok(bytes) = eitri::read_file(
+                b2,
                 std::path::Path::new(&self.dir.join(format!("{}.bin", day_name(day)))),
                 eitri::SMALL_FILE,
             ) else {
@@ -236,28 +238,52 @@ impl Store {
         out
     }
 
-    /// Removes the day files older than KEEP_DAYS before NOW_MS; how many went.
-    pub fn prune(&self, now_ms: u64, keep_days: u64) -> usize {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return 0;
+    /// Every day file of the folder in REG's register, kind `telemetry` (`telemetry:<name>`), last used at its day's
+    /// end: the disk engine removes it once past `max-age`. Returns how many it added.
+    pub fn register_days(
+        &self,
+        b: &saman::Blocking,
+        reg: &mut crate::sync::register::Register,
+    ) -> villa::Result<usize> {
+        let Ok(rel_dir) = self.dir.strip_prefix(reg.root()).map(Path::to_path_buf) else {
+            return Err(villa::Error::refused(
+                "the telemetry folder is outside the runner folder",
+            ));
         };
-        let oldest = day_of(now_ms).saturating_sub(keep_days);
-        let mut gone = 0;
-        for e in rd.flatten() {
-            let name = e.file_name();
-            let Some(day) = name.to_str().and_then(day_from_name) else {
-                continue;
+        let mut names: Vec<(String, u64)> = eitri::fs::read_dir(b, &self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                let day = day_from_name(&name)?;
+                Some((name, day))
+            })
+            .collect();
+        names.sort();
+        for (name, day) in &names {
+            let end = (day + 1) * 86_400;
+            let item = forseti::disk::DiskItem {
+                id: format!("telemetry:{name}"),
+                kind: forseti::disk::ItemKind::Telemetry,
+                owner: String::new(),
+                machine: String::new(),
+                bytes: 0,
+                last_used: end,
+                created: day * 86_400,
+                name: None,
+                budget_bytes: None,
+                trust: forseti::JobTrust::Private,
             };
-            if day < oldest && std::fs::remove_file(e.path()).is_ok() {
-                gone += 1;
-            }
+            reg.add(b, item, &rel_dir.join(name))?;
         }
-        gone
+        Ok(names.len())
     }
 
     /// The history RANGE asks for from the stored files; see [`ranged`].
-    pub fn range(&self, r: &Range) -> Ranged {
-        ranged(self.read(r.from, r.to), r)
+    pub fn range(&self, b: &saman::Blocking, r: &Range) -> Ranged {
+        ranged(self.read(b, r.from, r.to), r)
     }
 }
 
@@ -430,66 +456,81 @@ mod tests {
     /// [D] pure (a folder): records land in the day file of their time, and a read finds the window asked for.
     #[test]
     fn append_files_by_day_and_read_by_window() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(&t.path().join("telemetry"));
-        let day2 = 2 * DAY_MS;
-        s.append(&[
-            bucket(100, 1.0, 1.0),
-            bucket(day2 + 5, 2.0, 2.0),
-            bucket(day2 + 9, 3.0, 3.0),
-        ])
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(&t.path().join("telemetry"));
+            let day2 = 2 * DAY_MS;
+            s.append(
+                b,
+                &[
+                    bucket(100, 1.0, 1.0),
+                    bucket(day2 + 5, 2.0, 2.0),
+                    bucket(day2 + 9, 3.0, 3.0),
+                ],
+            )
+            .unwrap();
+            let mut names: Vec<String> = eitri::fs::read_dir(b, t.path().join("telemetry"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            assert_eq!(names, ["1970-01-01.bin", "1970-01-03.bin"]);
+            assert_eq!(s.read(b, 0, u64::MAX).len(), 3);
+            assert_eq!(s.read(b, day2, day2 + 9).len(), 1, "to is exclusive");
+            assert_eq!(s.read(b, day2 + 6, u64::MAX).len(), 1);
+        })
         .unwrap();
-        let mut names: Vec<String> = std::fs::read_dir(t.path().join("telemetry"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        assert_eq!(names, ["1970-01-01.bin", "1970-01-03.bin"]);
-        assert_eq!(s.read(0, u64::MAX).len(), 3);
-        assert_eq!(s.read(day2, day2 + 9).len(), 1, "to is exclusive");
-        assert_eq!(s.read(day2 + 6, u64::MAX).len(), 1);
     }
 
     /// [D] pure (a folder): the stored series never loses a peak; a range as stored hands back each bucket's own
     /// min, max, mean and last.
     #[test]
     fn a_stored_bucket_keeps_the_spike_max() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(t.path());
-        // one second of a job's cpu: mostly 0.2 cores, one 20 ms spike to 7.5
-        s.append(&[Record::Bucket {
-            level: Level::Job,
-            id: "a3f".into(),
-            metric: "cpu",
-            b: Bucket {
-                t: 1000,
-                width_ms: 1000,
-                count: 200,
-                min: 0.1,
-                max: 7.5,
-                mean: 0.3,
-                last: 0.2,
-            },
-        }])
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            // one second of a job's cpu: mostly 0.2 cores, one 20 ms spike to 7.5
+            s.append(
+                b,
+                &[Record::Bucket {
+                    level: Level::Job,
+                    id: "a3f".into(),
+                    metric: "cpu",
+                    b: Bucket {
+                        t: 1000,
+                        width_ms: 1000,
+                        count: 200,
+                        min: 0.1,
+                        max: 7.5,
+                        mean: 0.3,
+                        last: 0.2,
+                    },
+                }],
+            )
+            .unwrap();
+            let r = s.range(
+                b,
+                &Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: 0,
+                    to: 10_000,
+                    step_ms: 0,
+                },
+            );
+            assert_eq!(r.series.len(), 1);
+            assert_eq!(
+                r.series[0].points,
+                [Point {
+                    t: 1000,
+                    min: 0.1,
+                    max: 7.5,
+                    mean: 0.3,
+                    last: 0.2
+                }]
+            );
+        })
         .unwrap();
-        let r = s.range(&Range {
-            level: Level::Job,
-            ids: vec![],
-            from: 0,
-            to: 10_000,
-            step_ms: 0,
-        });
-        assert_eq!(r.series.len(), 1);
-        assert_eq!(
-            r.series[0].points,
-            [Point {
-                t: 1000,
-                min: 0.1,
-                max: 7.5,
-                mean: 0.3,
-                last: 0.2
-            }]
-        );
     }
 
     /// [D] pure (a folder): downsampling merges buckets into wider windows with the min of the mins, the max of the
@@ -497,96 +538,77 @@ mod tests {
     /// window come with it.
     #[test]
     fn range_downsampling_keeps_min_and_max() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(t.path());
-        let mk = |t: u64, count: u32, min: f64, max: f64, mean: f64, last: f64| Record::Bucket {
-            level: Level::Job,
-            id: "a3f".into(),
-            metric: "cpu",
-            b: Bucket {
-                t,
-                width_ms: 1000,
-                count,
-                min,
-                max,
-                mean,
-                last,
-            },
-        };
-        let other = Record::Bucket {
-            level: Level::Slot,
-            id: "s1-0".into(),
-            metric: "cpu",
-            b: Bucket {
-                t: 1000,
-                width_ms: 1000,
-                count: 1,
-                min: 9.0,
-                max: 9.0,
-                mean: 9.0,
-                last: 9.0,
-            },
-        };
-        s.append(&[
-            mk(10_000, 1, 1.0, 1.0, 1.0, 1.0),
-            mk(11_000, 3, 0.5, 4.0, 2.0, 3.0),
-            mk(12_000, 4, 0.2, 0.9, 0.5, 0.4),
-            mk(20_000, 1, 8.0, 8.0, 8.0, 8.0),
-            other,
-            Record::Marker(Marker {
-                at_ms: 11_500,
-                id: "a3f".into(),
-                kind: "paused".into(),
-                detail: String::new(),
-            }),
-        ])
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let s = Store::at(t.path());
+            let mk =
+                |t: u64, count: u32, min: f64, max: f64, mean: f64, last: f64| Record::Bucket {
+                    level: Level::Job,
+                    id: "a3f".into(),
+                    metric: "cpu",
+                    b: Bucket {
+                        t,
+                        width_ms: 1000,
+                        count,
+                        min,
+                        max,
+                        mean,
+                        last,
+                    },
+                };
+            let other = Record::Bucket {
+                level: Level::Slot,
+                id: "s1-0".into(),
+                metric: "cpu",
+                b: Bucket {
+                    t: 1000,
+                    width_ms: 1000,
+                    count: 1,
+                    min: 9.0,
+                    max: 9.0,
+                    mean: 9.0,
+                    last: 9.0,
+                },
+            };
+            s.append(
+                b,
+                &[
+                    mk(10_000, 1, 1.0, 1.0, 1.0, 1.0),
+                    mk(11_000, 3, 0.5, 4.0, 2.0, 3.0),
+                    mk(12_000, 4, 0.2, 0.9, 0.5, 0.4),
+                    mk(20_000, 1, 8.0, 8.0, 8.0, 8.0),
+                    other,
+                    Record::Marker(Marker {
+                        at_ms: 11_500,
+                        id: "a3f".into(),
+                        kind: "paused".into(),
+                        detail: String::new(),
+                    }),
+                ],
+            )
+            .unwrap();
+            let r = s.range(
+                b,
+                &Range {
+                    level: Level::Job,
+                    ids: vec!["a3f".into()],
+                    from: 10_000,
+                    to: 30_000,
+                    step_ms: 5000,
+                },
+            );
+            assert_eq!(r.series.len(), 1, "one id, one metric");
+            let pts = &r.series[0].points;
+            assert_eq!(pts.len(), 2);
+            // 10 s..15 s: counts 1, 3, 4 → mean (1×1 + 3×2 + 4×0.5) / 8
+            assert_eq!(pts[0].t, 10_000);
+            assert_eq!((pts[0].min, pts[0].max), (0.2, 4.0));
+            assert!((pts[0].mean - 9.0 / 8.0).abs() < 1e-9, "{}", pts[0].mean);
+            assert_eq!(pts[0].last, 0.4, "the latest window's last");
+            assert_eq!((pts[1].t, pts[1].max), (20_000, 8.0));
+            assert_eq!(r.markers.len(), 1);
+            assert_eq!(r.markers[0].kind, "paused");
+        })
         .unwrap();
-        let r = s.range(&Range {
-            level: Level::Job,
-            ids: vec!["a3f".into()],
-            from: 10_000,
-            to: 30_000,
-            step_ms: 5000,
-        });
-        assert_eq!(r.series.len(), 1, "one id, one metric");
-        let pts = &r.series[0].points;
-        assert_eq!(pts.len(), 2);
-        // 10 s..15 s: counts 1, 3, 4 → mean (1×1 + 3×2 + 4×0.5) / 8
-        assert_eq!(pts[0].t, 10_000);
-        assert_eq!((pts[0].min, pts[0].max), (0.2, 4.0));
-        assert!((pts[0].mean - 9.0 / 8.0).abs() < 1e-9, "{}", pts[0].mean);
-        assert_eq!(pts[0].last, 0.4, "the latest window's last");
-        assert_eq!((pts[1].t, pts[1].max), (20_000, 8.0));
-        assert_eq!(r.markers.len(), 1);
-        assert_eq!(r.markers[0].kind, "paused");
-    }
-
-    /// [D] pure (a folder): day files older than `keep_days` are removed, the rest and other files stay.
-    #[test]
-    fn telemetry_files_are_pruned_at_keep_days() {
-        let t = tempfile::tempdir().unwrap();
-        let s = Store::at(t.path());
-        let now = 30 * DAY_MS + 5;
-        for d in [0u64, 10, 15, 16, 30] {
-            s.append(&[bucket(d * DAY_MS + 1, 1.0, 1.0)]).unwrap();
-        }
-        eitri::replace_file(std::path::Path::new(&t.path().join("README")), b"kept").unwrap();
-        assert_eq!(
-            s.prune(now, 14),
-            3,
-            "days 0, 10 and 15 are 30, 20 and 15 days old"
-        );
-        let mut left: Vec<String> = std::fs::read_dir(t.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        let mut want = vec![
-            day_name(16) + ".bin",
-            day_name(30) + ".bin",
-            "README".to_string(),
-        ];
-        want.sort();
-        assert_eq!(left, want);
     }
 }

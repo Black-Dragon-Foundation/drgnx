@@ -699,8 +699,8 @@ pub struct Sig {
 /// The files the cache looks at, injected so a test counts the reads.
 pub trait Files {
     /// The file's signature; none when it is not there.
-    fn stat(&self, src: Src) -> Option<Sig>;
-    fn read(&self, src: Src) -> io::Result<Vec<u8>>;
+    fn stat(&self, b: &saman::Blocking, src: Src) -> Option<Sig>;
+    fn read(&self, b: &saman::Blocking, src: Src) -> io::Result<Vec<u8>>;
 }
 
 /// The last good copy of each source and the index built from them.
@@ -744,16 +744,70 @@ impl Cache {
     }
 
     /// Looks at every source, reads the ones that changed and returns the index.  A source that is gone is empty; one
-    /// that does not read keeps its last good copy and leaves a note.
-    pub fn refresh(&mut self, files: &dyn Files) -> Arc<Index> {
-        for src in Src::ALL {
-            let now = files.stat(src);
+    /// that does not read keeps its last good copy and leaves a note. The three steps ([`Cache::look`],
+    /// [`Cache::changed`], [`Cache::take`]) run here one after the other; a cache that other callers use runs them
+    /// through [`Cache::refresh_shared`], which keeps the files' I/O out of the lock.
+    pub fn refresh(&mut self, b2: &saman::Blocking, files: &dyn Files) -> Arc<Index> {
+        let seen = Cache::look(b2, files);
+        let read = self
+            .changed(&seen)
+            .into_iter()
+            .map(|src| (src, files.read(b2, src)))
+            .collect();
+        self.take(seen, read)
+    }
+
+    /// The signature of every source now: the stat of each file, with no cache and no lock.
+    pub fn look(b2: &saman::Blocking, files: &dyn Files) -> Vec<(Src, Option<Sig>)> {
+        Src::ALL.iter().map(|s| (*s, files.stat(b2, *s))).collect()
+    }
+
+    /// The sources of SEEN that are there and changed since the last look: the ones to read.
+    pub fn changed(&self, seen: &[(Src, Option<Sig>)]) -> Vec<Src> {
+        seen.iter()
+            .filter(|(src, now)| now.is_some() && self.seen.get(src) != Some(now))
+            .map(|(src, _)| *src)
+            .collect()
+    }
+
+    /// [`Cache::refresh`] for a cache in a lock that other callers use. A refresh is one step at a time (STEP); CACHE is
+    /// locked for a look at its state and for the change, never across a stat or a read of a file.
+    pub fn refresh_shared(
+        cache: &std::sync::Mutex<Cache>,
+        step: &saman::Serial,
+        b2: &saman::Blocking,
+        files: &dyn Files,
+    ) -> Arc<Index> {
+        let _turn = step.enter(b2);
+        let seen = Cache::look(b2, files);
+        let wants = saman::lock(cache).changed(&seen);
+        let read = wants
+            .into_iter()
+            .map(|src| (src, files.read(b2, src)))
+            .collect();
+        saman::lock(cache).take(seen, read)
+    }
+
+    /// The change a look and its reads make: SEEN is what [`Cache::look`] found, READ the bytes of the sources
+    /// [`Cache::changed`] named. A source that is gone is empty; one that does not read keeps its last good copy and
+    /// leaves a note. The index it returns is built again only when something changed.
+    pub fn take(
+        &mut self,
+        seen: Vec<(Src, Option<Sig>)>,
+        mut read: HashMap<Src, io::Result<Vec<u8>>>,
+    ) -> Arc<Index> {
+        for (src, now) in seen {
             if self.seen.get(&src) == Some(&now) {
+                continue;
+            }
+            let got = read.remove(&src).filter(|_| now.is_some());
+            if now.is_some() && got.is_none() {
+                // not asked for: it came after the look that named the reads, and the next look finds it changed
                 continue;
             }
             self.seen.insert(src, now);
             self.dirty = true;
-            if now.is_none() {
+            let Some(got) = got else {
                 self.notes.remove(&src);
                 match src {
                     Src::Catalog => self.catalog = None,
@@ -765,10 +819,9 @@ impl Cache {
                     Src::Packages => self.packages.clear(),
                 }
                 continue;
-            }
+            };
             self.reads += 1;
-            let loaded = files
-                .read(src)
+            let loaded = got
                 .map_err(|e| villa::Error::io(e.to_string()))
                 .and_then(|b| match src {
                     Src::Catalog => parse_catalog(&b).map(|c| self.catalog = Some(c)),
@@ -861,10 +914,10 @@ mod tests {
     }
 
     impl Files for Fake {
-        fn stat(&self, src: Src) -> Option<Sig> {
+        fn stat(&self, _b: &saman::Blocking, src: Src) -> Option<Sig> {
             self.files.borrow().get(&src).map(|(s, _)| *s)
         }
-        fn read(&self, src: Src) -> io::Result<Vec<u8>> {
+        fn read(&self, _b2: &saman::Blocking, src: Src) -> io::Result<Vec<u8>> {
             self.reads.set(self.reads.get() + 1);
             self.files
                 .borrow()
@@ -872,6 +925,65 @@ mod tests {
                 .map(|(_, b)| b.clone())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
+    }
+
+    /// Files that two threads may ask: it counts the looks and the reads, and its first read is held until the second
+    /// caller has looked too (or a bound of spins passes: a caller that must wait for the first ends the hold).
+    #[derive(Default)]
+    struct Shared {
+        looks: std::sync::atomic::AtomicU32,
+        reads: std::sync::atomic::AtomicU32,
+    }
+
+    impl Files for Shared {
+        fn stat(&self, _b: &saman::Blocking, src: Src) -> Option<Sig> {
+            self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Sig {
+                mtime_ns: 1,
+                size: src as u64,
+            })
+        }
+        fn read(&self, _b: &saman::Blocking, _src: Src) -> io::Result<Vec<u8>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.reads.fetch_add(1, SeqCst) == 0 {
+                for _ in 0..5_000_000 {
+                    if self.looks.load(SeqCst) >= 2 * Src::ALL.len() as u32 {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            }
+            Ok(b"{}".to_vec())
+        }
+    }
+
+    // two refreshes at once read each changed source once: the second finds the first's look in the cache
+    #[test]
+    fn two_refreshes_at_once_read_a_changed_file_once() {
+        saman::entry(|b| {
+            let cache = Arc::new(std::sync::Mutex::new(Cache::default()));
+            let files = Arc::new(Shared::default());
+            let step = Arc::new(saman::Serial::new());
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (cache, files, step) =
+                        (Arc::clone(&cache), Arc::clone(&files), Arc::clone(&step));
+                    saman::spawn_thread("catalog-refresh", move |b| {
+                        Cache::refresh_shared(&cache, &step, b, &*files);
+                    })
+                    .unwrap()
+                })
+                .collect();
+            for c in callers {
+                saman::join(b, c).expect("a refresh ends");
+            }
+            assert_eq!(
+                files.reads.load(std::sync::atomic::Ordering::SeqCst),
+                Src::ALL.len() as u32,
+                "each source was read once"
+            );
+        })
+        .unwrap();
     }
 
     fn module(name: &str, packages: &[&str]) -> w::ModuleEntry {
@@ -885,11 +997,11 @@ mod tests {
         }
     }
 
-    fn fixture_index() -> Arc<Index> {
+    fn fixture_index(b: &saman::Blocking) -> Arc<Index> {
         let files = Fake::fixtures();
         let mut cache = Cache::default();
         cache.set_modules(vec![module("git", &["magit"])]);
-        cache.refresh(&files)
+        cache.refresh(b, &files)
     }
 
     fn row<'a>(i: &'a Index, id: &str) -> &'a w::Row {
@@ -899,131 +1011,147 @@ mod tests {
     // pattern D
     #[test]
     fn a_package_a_module_that_is_on_names_is_a_bundled_row() {
-        let files = Fake::fixtures();
-        let mut cache = Cache::default();
-        let mut on = module("tools/git", &["magit", "forge"]);
-        on.summaries
-            .push(vec!["magit".into(), "A Git porcelain".into()]);
-        let mut also = module("tools/search", &["magit"]);
-        also.summaries.push(vec!["magit".into(), "ignored".into()]);
-        let off = w::ModuleEntry {
-            state: w::ModuleState::Off,
-            ..module("lang/off", &["only-when-on"])
-        };
-        cache.set_modules(vec![on, also, off]);
-        let i = cache.refresh(&files);
-        let m = row(&i, "bundled:magit");
-        assert_eq!(m.state, w::State::BuiltIn);
-        assert_eq!(m.source, "drgnx");
-        assert_eq!(m.summary, "A Git porcelain");
-        assert_eq!(
-            m.why,
-            vec![
-                w::Why::Module("tools/git".into()),
-                w::Why::Module("tools/search".into())
-            ]
-        );
-        assert!(i.entry("bundled:forge").is_some());
-        assert!(
-            i.entry("bundled:only-when-on").is_none(),
-            "a module that is off provides nothing"
-        );
-        // the bundled filter keeps those rows and no other
-        let f = w::Filters {
-            bundled: true,
-            ..Default::default()
-        };
-        let ids: Vec<&str> = super::super::rank::search(&i.entries, "", &f, None, w::Sort::Name)
-            .into_iter()
-            .map(|n| i.entries[n].row.id.as_str())
-            .collect();
-        assert_eq!(ids, ["bundled:forge", "bundled:magit"]);
-        // the search box reaches them by name
-        let f = w::Filters::default();
-        let hit = super::super::rank::search(&i.entries, "forge", &f, None, w::Sort::Relevance);
-        assert!(hit.iter().any(|&n| i.entries[n].row.id == "bundled:forge"));
+        saman::entry(|b| {
+            let files = Fake::fixtures();
+            let mut cache = Cache::default();
+            let mut on = module("tools/git", &["magit", "forge"]);
+            on.summaries
+                .push(vec!["magit".into(), "A Git porcelain".into()]);
+            let mut also = module("tools/search", &["magit"]);
+            also.summaries.push(vec!["magit".into(), "ignored".into()]);
+            let off = w::ModuleEntry {
+                state: w::ModuleState::Off,
+                ..module("lang/off", &["only-when-on"])
+            };
+            cache.set_modules(vec![on, also, off]);
+            let i = cache.refresh(b, &files);
+            let m = row(&i, "bundled:magit");
+            assert_eq!(m.state, w::State::BuiltIn);
+            assert_eq!(m.source, "drgnx");
+            assert_eq!(m.summary, "A Git porcelain");
+            assert_eq!(
+                m.why,
+                vec![
+                    w::Why::Module("tools/git".into()),
+                    w::Why::Module("tools/search".into())
+                ]
+            );
+            assert!(i.entry("bundled:forge").is_some());
+            assert!(
+                i.entry("bundled:only-when-on").is_none(),
+                "a module that is off provides nothing"
+            );
+            // the bundled filter keeps those rows and no other
+            let f = w::Filters {
+                bundled: true,
+                ..Default::default()
+            };
+            let ids: Vec<&str> =
+                super::super::rank::search(&i.entries, "", &f, None, w::Sort::Name)
+                    .into_iter()
+                    .map(|n| i.entries[n].row.id.as_str())
+                    .collect();
+            assert_eq!(ids, ["bundled:forge", "bundled:magit"]);
+            // the search box reaches them by name
+            let f = w::Filters::default();
+            let hit = super::super::rank::search(&i.entries, "forge", &f, None, w::Sort::Relevance);
+            assert!(hit.iter().any(|&n| i.entries[n].row.id == "bundled:forge"));
+        })
+        .unwrap();
     }
 
     // pattern D
     #[test]
     fn signed_needs_verified_in_the_lock() {
-        let i = fixture_index();
-        // a gnu entry with :verified t is signed; the same archive without it is a signing archive, not unsigned
-        assert_eq!(row(&i, "pkg:with-editor").signed, w::Signed::Signed);
-        assert_eq!(
-            serde_json::to_value(row(&i, "pkg:dash").signed).unwrap(),
-            "signing-archive"
-        );
-        // MELPA does not sign, a directory archive is local, a repository is a commit
-        assert_eq!(row(&i, "pkg:magit").signed, w::Signed::UnsignedArchive);
-        assert_eq!(row(&i, "pkg:in-a-directory").signed, w::Signed::Local);
-        assert_eq!(row(&i, "pkg:from-a-repo").signed, w::Signed::GitCommit);
+        saman::entry(|b| {
+            let i = fixture_index(b);
+            // a gnu entry with :verified t is signed; the same archive without it is a signing archive, not unsigned
+            assert_eq!(row(&i, "pkg:with-editor").signed, w::Signed::Signed);
+            assert_eq!(
+                serde_json::to_value(row(&i, "pkg:dash").signed).unwrap(),
+                "signing-archive"
+            );
+            // MELPA does not sign, a directory archive is local, a repository is a commit
+            assert_eq!(row(&i, "pkg:magit").signed, w::Signed::UnsignedArchive);
+            assert_eq!(row(&i, "pkg:in-a-directory").signed, w::Signed::Local);
+            assert_eq!(row(&i, "pkg:from-a-repo").signed, w::Signed::GitCommit);
+        })
+        .unwrap();
     }
 
     // pattern D
     #[test]
     fn why_lists_module_you_ensure_and_needed_by() {
-        let i = fixture_index();
-        assert_eq!(
-            row(&i, "pkg:magit").why,
-            vec![w::Why::Module("git".into()), w::Why::You, w::Why::Ensure]
-        );
-        assert_eq!(
-            row(&i, "pkg:with-editor").why,
-            vec![w::Why::NeededBy(vec!["magit".into()])]
-        );
-        assert_eq!(row(&i, "pkg:with-editor").state, w::State::Dependency);
-        assert_eq!(
-            row(&i, "pkg:dash").why,
-            vec![w::Why::NeededBy(vec!["magit".into(), "with-editor".into()])]
-        );
-        assert_eq!(row(&i, "pkg:handmade").why, vec![w::Why::ByHand]);
-        assert_eq!(row(&i, "pkg:from-a-repo").why, vec![w::Why::PackagesEld]);
-        // named and not in the lock: missing, with the file that names it
-        assert_eq!(row(&i, "pkg:forge").state, w::State::Missing);
-        assert_eq!(row(&i, "pkg:forge").why, vec![w::Why::Ensure]);
-        assert_eq!(row(&i, "pkg:git-link").state, w::State::Missing);
-        assert_eq!(row(&i, "pkg:git-link").why, vec![w::Why::PackagesEld]);
-        assert_eq!(row(&i, "pkg:magit-todos").state, w::State::Available);
+        saman::entry(|b| {
+            let i = fixture_index(b);
+            assert_eq!(
+                row(&i, "pkg:magit").why,
+                vec![w::Why::Module("git".into()), w::Why::You, w::Why::Ensure]
+            );
+            assert_eq!(
+                row(&i, "pkg:with-editor").why,
+                vec![w::Why::NeededBy(vec!["magit".into()])]
+            );
+            assert_eq!(row(&i, "pkg:with-editor").state, w::State::Dependency);
+            assert_eq!(
+                row(&i, "pkg:dash").why,
+                vec![w::Why::NeededBy(vec!["magit".into(), "with-editor".into()])]
+            );
+            assert_eq!(row(&i, "pkg:handmade").why, vec![w::Why::ByHand]);
+            assert_eq!(row(&i, "pkg:from-a-repo").why, vec![w::Why::PackagesEld]);
+            // named and not in the lock: missing, with the file that names it
+            assert_eq!(row(&i, "pkg:forge").state, w::State::Missing);
+            assert_eq!(row(&i, "pkg:forge").why, vec![w::Why::Ensure]);
+            assert_eq!(row(&i, "pkg:git-link").state, w::State::Missing);
+            assert_eq!(row(&i, "pkg:git-link").why, vec![w::Why::PackagesEld]);
+            assert_eq!(row(&i, "pkg:magit-todos").state, w::State::Available);
+        })
+        .unwrap();
     }
 
     // pattern D
     #[test]
     fn held_and_update_follow_the_catalog() {
-        let i = fixture_index();
-        let magit = row(&i, "pkg:magit");
-        assert_eq!(magit.state, w::State::Update);
-        assert_eq!(magit.version.as_deref(), Some("4.1"));
-        assert_eq!(magit.latest.as_deref(), Some("20261104.815"));
-        assert_eq!(row(&i, "pkg:dash").state, w::State::Held);
-        // available: the version an install would take
-        assert_eq!(
-            row(&i, "pkg:magit-todos").latest.as_deref(),
-            Some("20260901.100")
-        );
-        assert_eq!(row(&i, "pkg:magit").downloads, Some(4212345));
-        assert_eq!(row(&i, "module:git").state, w::State::On);
-        assert_eq!(row(&i, "module:git").summary, "The git module.");
+        saman::entry(|b| {
+            let i = fixture_index(b);
+            let magit = row(&i, "pkg:magit");
+            assert_eq!(magit.state, w::State::Update);
+            assert_eq!(magit.version.as_deref(), Some("4.1"));
+            assert_eq!(magit.latest.as_deref(), Some("20261104.815"));
+            assert_eq!(row(&i, "pkg:dash").state, w::State::Held);
+            // available: the version an install would take
+            assert_eq!(
+                row(&i, "pkg:magit-todos").latest.as_deref(),
+                Some("20260901.100")
+            );
+            assert_eq!(row(&i, "pkg:magit").downloads, Some(4212345));
+            assert_eq!(row(&i, "module:git").state, w::State::On);
+            assert_eq!(row(&i, "module:git").summary, "The git module.");
+        })
+        .unwrap();
     }
 
     // pattern D
     #[test]
     fn a_changed_file_is_read_again_and_an_unchanged_one_is_not() {
-        let files = Fake::fixtures();
-        let mut cache = Cache::default();
-        let first = cache.refresh(&files);
-        assert_eq!(files.reads.get(), 4);
-        let second = cache.refresh(&files);
-        assert_eq!(files.reads.get(), 4, "nothing changed: a stat, no read");
-        assert!(Arc::ptr_eq(&first, &second), "the same index is handed out");
-        files.put(Src::Wanted, "(forge)\n");
-        let third = cache.refresh(&files);
-        assert_eq!(files.reads.get(), 5, "only the changed file is read");
-        assert_eq!(
-            row(&third, "pkg:magit").why.len(),
-            1,
-            "no more :ensure for it"
-        );
+        saman::entry(|b| {
+            let files = Fake::fixtures();
+            let mut cache = Cache::default();
+            let first = cache.refresh(b, &files);
+            assert_eq!(files.reads.get(), 4);
+            let second = cache.refresh(b, &files);
+            assert_eq!(files.reads.get(), 4, "nothing changed: a stat, no read");
+            assert!(Arc::ptr_eq(&first, &second), "the same index is handed out");
+            files.put(Src::Wanted, "(forge)\n");
+            let third = cache.refresh(b, &files);
+            assert_eq!(files.reads.get(), 5, "only the changed file is read");
+            assert_eq!(
+                row(&third, "pkg:magit").why.len(),
+                1,
+                "no more :ensure for it"
+            );
+        })
+        .unwrap();
     }
 
     fn catalog_of(generation: u32) -> String {
@@ -1052,11 +1180,11 @@ mod tests {
 
     impl skuld::Core for Shell {
         type Event = Ev;
-        fn step(&mut self, ev: Ev) -> Vec<Ev> {
+        fn step(&mut self, b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
             match ev {
                 Ev::Publish(n) => self.files.put(Src::Catalog, &catalog_of(n)),
                 Ev::Call => {
-                    let index = self.cache.refresh(&self.files);
+                    let index = self.cache.refresh(b, &self.files);
                     let hits = rank::search(
                         &index.entries,
                         "",
@@ -1081,65 +1209,75 @@ mod tests {
         let mut p = Partial::new();
         p.source("job", vec![Ev::Publish(1), Ev::Publish(2)]);
         p.source("calls", vec![Ev::Call, Ev::Call, Ev::Call]);
-        every_order(
-            &p,
-            Bound::default(),
-            || {
-                let files = Fake::default();
-                files.put(Src::Catalog, &catalog_of(0));
-                Shell {
-                    files,
-                    cache: Cache::default(),
-                    seen: Vec::new(),
-                }
-            },
-            |shell, _| {
-                let mut last = 0;
-                for (count, summaries) in &shell.seen {
-                    let generation = count - 1;
-                    if summaries.iter().any(|s| *s != format!("gen {generation}")) {
-                        return Err(format!("a mixed catalog: {summaries:?}"));
+        saman::entry(|b| {
+            every_order(
+                b,
+                &p,
+                Bound::default(),
+                || {
+                    let files = Fake::default();
+                    files.put(Src::Catalog, &catalog_of(0));
+                    Shell {
+                        files,
+                        cache: Cache::default(),
+                        seen: Vec::new(),
                     }
-                    if generation < last {
-                        return Err("a call saw an older catalog than the one before".into());
+                },
+                |shell, _| {
+                    let mut last = 0;
+                    for (count, summaries) in &shell.seen {
+                        let generation = count - 1;
+                        if summaries.iter().any(|s| *s != format!("gen {generation}")) {
+                            return Err(format!("a mixed catalog: {summaries:?}"));
+                        }
+                        if generation < last {
+                            return Err("a call saw an older catalog than the one before".into());
+                        }
+                        last = generation;
                     }
-                    last = generation;
-                }
-                Ok(())
-            },
-        );
+                    Ok(())
+                },
+            )
+        })
+        .expect("the test thread takes the token");
     }
 
     // pattern D
     #[test]
     fn a_bad_catalog_keeps_the_last_good_one() {
-        let files = Fake::fixtures();
-        let mut cache = Cache::default();
-        let good = cache.refresh(&files);
-        let before = good.entries.len();
-        files.put(Src::Catalog, &CATALOG[..CATALOG.len() / 2]);
-        let kept = cache.refresh(&files);
-        assert_eq!(kept.entries.len(), before, "the previous rows");
-        assert!(
-            kept.notes.iter().any(|n| n.contains("the catalog")),
-            "a status line: {:?}",
-            kept.notes
-        );
-        // and the next good one replaces it, the note gone
-        files.put(Src::Catalog, CATALOG);
-        let again = cache.refresh(&files);
-        assert!(again.notes.iter().all(|n| !n.contains("the catalog")));
+        saman::entry(|b| {
+            let files = Fake::fixtures();
+            let mut cache = Cache::default();
+            let good = cache.refresh(b, &files);
+            let before = good.entries.len();
+            files.put(Src::Catalog, &CATALOG[..CATALOG.len() / 2]);
+            let kept = cache.refresh(b, &files);
+            assert_eq!(kept.entries.len(), before, "the previous rows");
+            assert!(
+                kept.notes.iter().any(|n| n.contains("the catalog")),
+                "a status line: {:?}",
+                kept.notes
+            );
+            // and the next good one replaces it, the note gone
+            files.put(Src::Catalog, CATALOG);
+            let again = cache.refresh(b, &files);
+            assert!(again.notes.iter().all(|n| !n.contains("the catalog")));
+        })
+        .unwrap();
     }
 
     // pattern D
     #[test]
     fn a_catalog_of_another_version_is_refused() {
-        let files = Fake::fixtures();
-        let mut cache = Cache::default();
-        cache.refresh(&files);
-        files.put(Src::Catalog, "{\"version\": 2, \"packages\": []}");
-        let kept = cache.refresh(&files);
-        assert!(row(&kept, "pkg:magit").summary.contains("porcelain"));
-        assert!(kept.notes.iter().any(|n| n.contains("version")));
+        saman::entry(|b| {
+            let files = Fake::fixtures();
+            let mut cache = Cache::default();
+            cache.refresh(b, &files);
+            files.put(Src::Catalog, "{\"version\": 2, \"packages\": []}");
+            let kept = cache.refresh(b, &files);
+            assert!(row(&kept, "pkg:magit").summary.contains("porcelain"));
+            assert!(kept.notes.iter().any(|n| n.contains("version")));
+        })
+        .unwrap();
     }
 }

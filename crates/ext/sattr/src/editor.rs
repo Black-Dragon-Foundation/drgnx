@@ -24,6 +24,7 @@ use crate::generated::drgnx_api_v0_1_0 as api;
 use api::commands::{ArgKind, ArgSpec, CommandSpec, Exposure};
 use api::entry::AnsweredHow;
 use api::types::{Error, ErrorKind};
+use skjal::surface::Surface;
 
 /// The longest an extension's question waits for the user.
 pub const MAX_QUESTION_MS: u32 = 300_000;
@@ -62,7 +63,8 @@ pub trait ChordPrompt {
 }
 
 pub struct Editor {
-    pub settings: skipan::Settings,
+    /// Shared: a caller that reads or reloads files takes its own handle and leaves the editor's lock first.
+    pub settings: Arc<skipan::Settings>,
     pub registry: bod::Registry,
     pub keymap: lykill::Keymap,
     pub notices: tidindi::Notices,
@@ -73,7 +75,15 @@ pub struct Editor {
     /// The notices that offer to rebind a wanted binding: the notice, its extension's command and the chord it asked for.
     rebinds: BTreeMap<u64, (String, Vec<lykill::KeyEvent>)>,
     invocations: Arc<Mutex<Vec<Invocation>>>,
+    /// The editor's documents and views, held by their owner: the API calls through it and keeps no list of its own.
+    surface: Option<Box<dyn Surface>>,
+    /// The writer the hub's registry gave each extension.
+    extension_writers: BTreeMap<String, skra::WriterId>,
 }
+
+/// The most chars one `buffers.text` call reads, and the most rows one `views.projection` call reads.
+pub const MAX_READ_CHARS: u64 = 1 << 20;
+pub const MAX_READ_ROWS: u32 = 10_000;
 
 fn err(kind: ErrorKind, message: &str) -> Error {
     Error {
@@ -169,7 +179,7 @@ impl Editor {
             None => spurn::Ask::headless(executor),
         };
         Editor {
-            settings: skipan::Settings::new(),
+            settings: Arc::new(skipan::Settings::new()),
             registry: bod::Registry::new(),
             keymap: lykill::Keymap::new(),
             notices: tidindi::Notices::new(),
@@ -179,7 +189,44 @@ impl Editor {
             owners: BTreeMap::new(),
             rebinds: BTreeMap::new(),
             invocations: Arc::new(Mutex::new(Vec::new())),
+            surface: None,
+            extension_writers: BTreeMap::new(),
         }
+    }
+
+    /// Gives the API the editor's documents and views (their owner). Until then every `buffers` and `views` call is
+    /// `unavailable`.
+    pub fn set_surface(&mut self, surface: Box<dyn Surface>) {
+        self.surface = Some(surface);
+    }
+
+    /// The writer of EXTENSION's edits: the one the hub's writer registry gave it (`assign_extension_writer`); none
+    /// until then. The editor makes no id of its own.
+    pub fn extension_writer(&self, extension: &str) -> Option<skra::WriterId> {
+        self.extension_writers.get(extension).copied()
+    }
+
+    /// Tells the editor which writer EXTENSION is, from the hub's registry (`WriterKind::Extension`), when the extension
+    /// loads.
+    pub fn assign_extension_writer(&mut self, extension: &str, writer: skra::WriterId) {
+        self.extension_writers.insert(extension.to_string(), writer);
+    }
+
+    /// The name a writer of a document is shown under to extensions: `ext/<name>` for an extension, else its id.
+    fn writer_name(&self, w: skra::WriterId) -> String {
+        match self.extension_writers.iter().find(|(_, id)| **id == w) {
+            Some((name, _)) => format!("ext/{name}"),
+            None => w.0.iter().map(|b| format!("{b:02x}")).collect(),
+        }
+    }
+
+    fn surface(&self) -> Result<&dyn Surface, Error> {
+        self.surface.as_deref().ok_or_else(|| {
+            err(
+                ErrorKind::Unavailable,
+                "The editor has no documents open yet.",
+            )
+        })
     }
 
     /// Lay a key profile over the keymap (the user's, a later one). An extension's binding that would now shadow a
@@ -227,8 +274,13 @@ impl Editor {
 
     /// The user invoked an action of a notice. `bind-another-key` asks CHORDS for a chord (a prompt is allowed: the user
     /// asked for it) and writes the choice to the user's own level, never to the extension. The notice goes when it is done.
+    ///
+    /// It takes the editor's lock only for short steps: the prompt and the write of the user's keys file run with no
+    /// lock held, and one turn of the keymap's `user_turn` holds the change and its write, so two decisions reach the
+    /// file in order. When the write fails, the choice stays in force and the notice stays.
     pub fn run_notice_action(
-        &mut self,
+        editor: &Mutex<Editor>,
+        b: &saman::Blocking,
         notice: tidindi::NoticeId,
         action: &str,
         chords: &dyn ChordPrompt,
@@ -236,15 +288,30 @@ impl Editor {
         if action != REBIND_ACTION {
             return Err(villa::Error::not_found("The notice has no such action."));
         }
-        let Some((command, from)) = self.rebinds.get(&notice.0).cloned() else {
-            return Err(villa::Error::not_found("The notice offers no rebinding."));
+        let no_rebinding = || villa::Error::not_found("The notice offers no rebinding.");
+        let (command, turn) = {
+            let ed = saman::lock(editor);
+            let (command, _) = ed.rebinds.get(&notice.0).ok_or_else(no_rebinding)?;
+            (command.clone(), ed.keymap.user_turn())
         };
         let Some(to) = chords.chord(&command) else {
             return Ok(());
         };
-        self.keymap.rebind_by_user(&command, &from, &to)?;
-        self.rebinds.remove(&notice.0);
-        self.notices.dismiss(notice)
+        let _turn = turn.enter(b);
+        let write = {
+            let mut ed = saman::lock(editor);
+            // read again in the turn: another action may have ended this notice while the user chose
+            let (command, from) = ed
+                .rebinds
+                .get(&notice.0)
+                .cloned()
+                .ok_or_else(no_rebinding)?;
+            ed.keymap.rebind_by_user(&command, &from, &to)?
+        };
+        write.write(b)?;
+        let mut ed = saman::lock(editor);
+        ed.rebinds.remove(&notice.0);
+        ed.notices.dismiss(notice)
     }
 
     /// The commands of extensions that were run, for the host to hand to each extension's `run`.
@@ -298,8 +365,102 @@ impl Editor {
 }
 
 impl api::types::Api for Editor {}
-impl api::buffers::Api for Editor {}
-impl api::views::Api for Editor {}
+impl api::buffers::Api for Editor {
+    fn text(&mut self, _caller: &Caller, doc: u64, start: u64, end: u64) -> Result<String, Error> {
+        if start > end || end - start > MAX_READ_CHARS {
+            return Err(err(
+                ErrorKind::Invalid,
+                "Read a range that ends after it starts, of at most 1048576 chars.",
+            ));
+        }
+        self.surface()?
+            .text(doc, index(start)?, index(end)?)
+            .map_err(fail)
+    }
+
+    fn edit(
+        &mut self,
+        caller: &Caller,
+        doc: u64,
+        at: u64,
+        del: u64,
+        ins: String,
+    ) -> Result<(), Error> {
+        let by = self
+            .extension_writers
+            .get(&caller.extension)
+            .copied()
+            .ok_or_else(|| {
+                err(
+                    ErrorKind::Unavailable,
+                    "This extension has no writer from the hub yet.",
+                )
+            })?;
+        // bounded like a read: a runaway extension cannot ask the editor for a text of any size
+        if ins.chars().take(MAX_READ_CHARS as usize + 1).count() as u64 > MAX_READ_CHARS {
+            return Err(err(
+                ErrorKind::Invalid,
+                "Insert at most 1048576 chars in one edit.",
+            ));
+        }
+        let (at, del) = (index(at)?, index(del)?);
+        match self.surface.as_deref_mut() {
+            // the extension host's own thread, which no runtime owns: the edit's write takes the blocking token
+            Some(s) => saman::entry(|b| s.edit(b, doc, by, at, del, ins))
+                .and_then(|r| r)
+                .map_err(fail),
+            None => Err(err(
+                ErrorKind::Unavailable,
+                "The editor has no documents open yet.",
+            )),
+        }
+    }
+
+    fn language(&mut self, _caller: &Caller, doc: u64) -> Result<String, Error> {
+        self.surface()?.language(doc).map_err(fail)
+    }
+
+    fn writers(&mut self, _caller: &Caller, doc: u64) -> Result<Vec<String>, Error> {
+        let ids = self.surface()?.writers(doc).map_err(fail)?;
+        Ok(ids.into_iter().map(|w| self.writer_name(w)).collect())
+    }
+}
+
+impl api::views::Api for Editor {
+    fn cursors(&mut self, _caller: &Caller, view: u64) -> Result<Vec<api::views::Range>, Error> {
+        let sels = self.surface()?.cursors(view).map_err(fail)?;
+        Ok(sels
+            .into_iter()
+            .map(|(anchor, head)| api::views::Range {
+                anchor: anchor as u64,
+                head: head as u64,
+            })
+            .collect())
+    }
+
+    fn projection(
+        &mut self,
+        _caller: &Caller,
+        view: u64,
+        start: u32,
+        end: u32,
+    ) -> Result<String, Error> {
+        if start > end || end - start > MAX_READ_ROWS {
+            return Err(err(
+                ErrorKind::Invalid,
+                "Read rows that end after they start, at most 10000 of them.",
+            ));
+        }
+        self.surface()?
+            .projection(view, start as usize..end as usize)
+            .map_err(fail)
+    }
+}
+
+/// A position or a count of the API as an index.
+fn index(n: u64) -> Result<usize, Error> {
+    usize::try_from(n).map_err(|_| err(ErrorKind::Invalid, "This number is too large."))
+}
 
 impl api::commands::Api for Editor {
     fn register(&mut self, caller: &Caller, command: CommandSpec) -> Result<(), Error> {
@@ -482,9 +643,13 @@ impl api::settings::Api for Editor {
         };
         let value: Value = serde_json::from_str(&value)
             .map_err(|_| err(ErrorKind::Invalid, "The value is not JSON."))?;
-        self.settings
-            .set_by_extension(&caller.extension, &key, value, level, &scope_id)
-            .map_err(fail)
+        // the generated `Api` gives no token: an extension's call runs on the host's own thread, which no runtime owns
+        let settings = &mut self.settings;
+        saman::entry(|b| {
+            settings.set_by_extension(b, &caller.extension, &key, value, level, &scope_id)
+        })
+        .map_err(fail)?
+        .map_err(fail)
     }
 
     /// The level a value comes from, and no more: a file's path is the user's business.

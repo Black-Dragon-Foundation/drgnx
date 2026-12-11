@@ -1,8 +1,10 @@
 //! Model objects: one cell per object with a 64-bit changed-field mask, declared with [`model!`](crate::model!).
 
 use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::cell::{CellId, Value};
+use crate::list::AnyList;
 use crate::rd::{Rd, Wr};
 use crate::splice::Key;
 
@@ -16,6 +18,89 @@ pub trait Model: Value {
     fn schema() -> &'static Schema;
     /// The bits of the fields whose values differ between A and B.
     fn diff(a: &Self, b: &Self) -> u64;
+    /// Field I's value as a reader by name sees it (a Luau proxy, the agent API).
+    fn field_dyn(v: &Self, i: u32) -> Dyn;
+}
+
+/// A field's value for a reader that knows the type by name only: Luau's proxies and the agent API.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Dyn {
+    Nil,
+    Bool(bool),
+    Num(f64),
+    Str(Arc<str>),
+    Obj(AnyObj),
+    List(AnyList),
+}
+
+impl Dyn {
+    /// The value as text: a string's own, a number or a bool printed, nothing for the rest.
+    pub fn as_text(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Dyn::Str(s) => Some(std::borrow::Cow::Borrowed(s)),
+            Dyn::Num(n) => Some(std::borrow::Cow::Owned(n.to_string())),
+            Dyn::Bool(b) => Some(std::borrow::Cow::Owned(b.to_string())),
+            Dyn::Nil | Dyn::Obj(_) | Dyn::List(_) => None,
+        }
+    }
+}
+
+/// What a model field's type gives a reader by name. Every field of a [`model!`](crate::model!) type has one.
+pub trait IntoDyn {
+    fn to_dyn(&self) -> Dyn;
+}
+
+impl IntoDyn for bool {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::Bool(*self)
+    }
+}
+
+macro_rules! num_dyn {
+    ($($t:ty),*) => { $( impl IntoDyn for $t { fn to_dyn(&self) -> Dyn { Dyn::Num(*self as f64) } } )* };
+}
+num_dyn!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, f32, f64);
+
+impl IntoDyn for Arc<str> {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::Str(self.clone())
+    }
+}
+
+impl IntoDyn for String {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::Str(Arc::from(self.as_str()))
+    }
+}
+
+impl IntoDyn for &'static str {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::Str(Arc::from(*self))
+    }
+}
+
+impl IntoDyn for std::path::PathBuf {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::Str(Arc::from(self.to_string_lossy().as_ref()))
+    }
+}
+
+impl<T: IntoDyn> IntoDyn for Option<T> {
+    fn to_dyn(&self) -> Dyn {
+        self.as_ref().map_or(Dyn::Nil, IntoDyn::to_dyn)
+    }
+}
+
+impl<T: Model> IntoDyn for Obj<T> {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::Obj(self.erase())
+    }
+}
+
+impl<T: Model> IntoDyn for crate::list::List<T> {
+    fn to_dyn(&self) -> Dyn {
+        Dyn::List(self.erase())
+    }
 }
 
 /// A model type's fields, in declaration order.
@@ -99,10 +184,52 @@ impl<T: Model> Obj<T> {
     pub fn update(self, w: &mut Wr, f: impl FnOnce(&mut T)) {
         w.patch::<T>(self.model_ref().cell, f);
     }
+
+    /// The object with its type as a name: what a document's arguments, a presentation table or a drag carry.
+    pub fn erase(self) -> AnyObj {
+        AnyObj {
+            r: self.model_ref(),
+            ty: T::TYPE,
+        }
+    }
+}
+
+/// A model object whose type is known by name only. [`AnyObj::downcast`] gives the typed handle back for the type it was
+/// made from, and nothing for another.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AnyObj {
+    r: ModelRef,
+    ty: &'static str,
+}
+
+impl AnyObj {
+    pub(crate) fn new(r: ModelRef, ty: &'static str) -> AnyObj {
+        AnyObj { r, ty }
+    }
+
+    /// The object's type name (`"File"`).
+    pub fn ty(self) -> &'static str {
+        self.ty
+    }
+
+    pub fn model_ref(self) -> ModelRef {
+        self.r
+    }
+
+    /// The object's stable key in collections.
+    pub fn key(self) -> Key {
+        Key::of(self.r.cell)
+    }
+
+    /// The typed handle, when the object is a T.
+    pub fn downcast<T: Model>(self) -> Option<Obj<T>> {
+        (self.ty == T::TYPE).then(|| Obj::from_ref(self.r))
+    }
 }
 
 /// Declares a model type: an ordinary struct. It gets `Clone` and `PartialEq`, the [`Model`] impl and its schema,
-/// and per field a reader `obj.field(r)` that records (object, field bit). Writes go through [`Obj::update`].
+/// and per field a reader `obj.field(r)` that records (object, field bit). Writes go through [`Obj::update`]. Every
+/// field's type has an [`IntoDyn`], so a reader by name ([`Rd::read_dyn`]: Luau, the agent API) sees it too.
 ///
 /// ```ignore
 /// tafl::model! { pub struct File { pub name: Arc<str>, pub dir: Arc<str>, pub kind: FileKind, pub path: PathBuf } }
@@ -159,6 +286,10 @@ macro_rules! model {
                     let mut m = 0u64;
                     $( if a.$field != b.$field { m |= 1u64 << (Bit::$field as u32); } )*
                     m
+                }
+                fn field_dyn(v: &Self, i: u32) -> $crate::Dyn {
+                    $( if i == Bit::$field as u32 { return $crate::IntoDyn::to_dyn(&v.$field); } )*
+                    $crate::Dyn::Nil
                 }
             }
         };

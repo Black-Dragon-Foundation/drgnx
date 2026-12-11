@@ -36,8 +36,8 @@ pub fn gate_stages(pack: &JobPack) -> villa::Result<Vec<(String, Option<u64>)>> 
 }
 
 /// The gate of the pack a gate reads from SRC: the base commit's file, so a branch cannot loosen its own gate.
-pub fn gate_of(src: &dyn Source) -> villa::Result<Vec<(String, Option<u64>)>> {
-    let found = super::jobpack::discover(Role::Gate, src)?
+pub fn gate_of(b: &saman::Blocking, src: &dyn Source) -> villa::Result<Vec<(String, Option<u64>)>> {
+    let found = super::jobpack::discover(b, Role::Gate, src)?
         .ok_or_else(|| villa::Error::invalid("no project file at the base: there is no gate"))?;
     gate_stages(&found.pack)
 }
@@ -155,13 +155,13 @@ run = ["audit"]
     }
 
     impl Source for Fixed {
-        fn tree(&self) -> villa::Result<Option<String>> {
+        fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(self.tree.clone())
         }
-        fn base(&self) -> villa::Result<Option<String>> {
+        fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(self.base.clone())
         }
-        fn overlay(&self) -> villa::Result<Option<String>> {
+        fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(None)
         }
         fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
@@ -172,38 +172,44 @@ run = ["audit"]
     // [D] pure
     #[test]
     fn no_gate_exits_2() {
-        let src = Fixed {
-            tree: Some(pack("")),
-            base: Some(pack("")),
-        };
-        let err = gate_of(&src).unwrap_err();
-        assert!(err.to_string().contains("[gate]"), "{err}");
-        assert_eq!(exit_code(&Err(err)), 2);
-        // no project file at all
-        let src = Fixed {
-            tree: None,
-            base: None,
-        };
-        assert!(gate_of(&src).is_err());
+        saman::entry(|b| {
+            let src = Fixed {
+                tree: Some(pack("")),
+                base: Some(pack("")),
+            };
+            let err = gate_of(b, &src).unwrap_err();
+            assert!(err.to_string().contains("[gate]"), "{err}");
+            assert_eq!(exit_code(&Err(err)), 2);
+            // no project file at all
+            let src = Fixed {
+                tree: None,
+                base: None,
+            };
+            assert!(gate_of(b, &src).is_err());
+        })
+        .unwrap();
     }
 
     // [D] pure: a branch that loosens its own gate does not loosen it for a gate: the base's file decides
     #[test]
     fn the_gate_comes_from_the_base() {
-        let strict =
-            pack("\n[gate]\nstages = [\"clippy\", \"deny\"]\nmax-age = { deny = \"24h\" }\n");
-        let loose = pack("\n[gate]\nstages = [\"clippy\"]\n");
-        let src = Fixed {
-            tree: Some(loose),
-            base: Some(strict),
-        };
-        let got = gate_of(&src).unwrap();
-        assert_eq!(
-            got,
-            [
-                ("clippy".to_string(), None),
-                ("deny".to_string(), Some(24 * 3600))
-            ]
-        );
+        saman::entry(|b| {
+            let strict =
+                pack("\n[gate]\nstages = [\"clippy\", \"deny\"]\nmax-age = { deny = \"24h\" }\n");
+            let loose = pack("\n[gate]\nstages = [\"clippy\"]\n");
+            let src = Fixed {
+                tree: Some(loose),
+                base: Some(strict),
+            };
+            let got = gate_of(b, &src).unwrap();
+            assert_eq!(
+                got,
+                [
+                    ("clippy".to_string(), None),
+                    ("deny".to_string(), Some(24 * 3600))
+                ]
+            );
+        })
+        .unwrap();
     }
 }

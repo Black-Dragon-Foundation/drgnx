@@ -1,0 +1,102 @@
+//! `streams.db`'s schema, as data: one chain for the file, run by `urdr::schema` (a backup first, forward steps in one
+//! transaction, a refusal for a newer file). The number is in `meta.schema`.
+
+/// The streams, the writers' registry, the per-document index, the seals, the causes (one row for each taken batch), how far
+/// the hub has read each editor journal, the stream-level settings, and the sequence floors that keep a writer's numbers
+/// monotonic after compaction.
+///
+/// - `streams.base_version`: the parent's version a fork was made at (a JSON list of `writer:seq`); `seg_num` and `seg_len`:
+///   the last segment of the stream's log and the bytes of it a commit holds (a restart cuts what is past them).
+/// - `quarantine` (step 4): the journal records intake skipped.
+/// - `stream_worktree` (step 2): the state of a stream's worktree on disk (`WorktreeState`, as JSON); no row is `Absent`.
+/// - `doc_index.count`: the events of the document in the stream's own log; `segment` and `offset`: where its first one is.
+const SCHEMA: &str = "
+create table streams(
+  id integer primary key, task integer, parent integer, base_version text not null default '[]', branch text,
+  state_json text not null, seg_num integer not null default 0, seg_len integer not null default 0);
+create unique index streams_branch on streams(branch) where branch is not null;
+create table writers(
+  id blob primary key, kind text not null, name text not null, machine text not null, unique(kind, name, machine));
+create table doc_index(
+  stream integer not null, doc integer not null, count integer not null, segment integer not null,
+  offset integer not null, primary key(stream, doc)) without rowid;
+create table seals(
+  stream integer not null, first_writer blob not null, first_seq integer not null, count integer not null,
+  hash blob not null, sig blob not null, primary key(stream, first_writer, first_seq));
+create table causes(
+  stream integer not null, first_writer blob not null, first_seq integer not null, count integer not null,
+  cause_json text not null, primary key(stream, first_writer, first_seq));
+create table journal_pos(
+  root text not null, doc integer not null, segment integer not null, offset integer not null,
+  primary key(root, doc)) without rowid;
+create table stream_setting(
+  stream integer not null, key text not null, value_json text not null, primary key(stream, key)) without rowid;
+create table seq_floor(
+  stream integer not null, writer blob not null, seq integer not null, primary key(stream, writer)) without rowid;
+";
+
+/// 1 to 2 (the stream worktrees, editing model Task 15): the state of a stream's worktree on disk. A stream of an older
+/// file has no row, which is `Absent`: its worktree is made again when it is wanted.
+const STEP_2: &str = "\
+create table stream_worktree(\
+ stream integer primary key, state_json text not null);";
+
+/// 2 to 3 (the reverts, editing model Batch 7): one row for each "revert to a step", its card (`plan`, JSON), its state
+/// (`state_json`: planned, running at a step, done, failed with a reason) and the jobs whose returned patches it kept
+/// (`held_json`, a JSON list). The state and the held list change only through `StreamEvent::Revert`.
+const STEP_3: &str = "\
+create table reverts(\
+ id integer primary key, session text not null, stream integer not null, seq integer not null, plan text not null,\
+ state_json text not null, held_json text not null default '[]');\
+create index reverts_session on reverts(session);";
+
+/// 3 to 4 (the quarantine, editing model Batch 10b): one row for each record of an editor journal that intake skipped, where
+/// it is (`root`, `doc`, `segment`, `offset`), why (`why`: `undecodable:<text>` or `missing-parent:<event id>`) and when
+/// (`at`, ms). Written only by a take (`StreamEvent::Take`), in the same transaction as the journal position that moves
+/// past the record.
+const STEP_4: &str = "\
+create table quarantine(\
+ root text not null, doc integer not null, segment integer not null, offset integer not null, why text not null,\
+ at integer not null, primary key(root, doc, segment, offset)) without rowid;";
+
+/// The tables, then urdr's general ones: the outbox (the effects a transition causes), the version counter (one more for
+/// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file; the steps' tables are in it too.
+fn create() -> String {
+    format!(
+        "{SCHEMA}\n{STEP_2}\n{STEP_3}\n{STEP_4}\n{}\n{}\n{}",
+        urdr::outbox::SCHEMA,
+        urdr::version::SCHEMA,
+        urdr::req::SCHEMA
+    )
+}
+
+/// The streams' schema chain: a source store (the events the user and the agents wrote), the number in `meta.schema`. A
+/// newer file is never touched.
+pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
+    file: "streams/streams.db",
+    place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/streams/streams.db"),
+    class: urdr::schema::Class::Source,
+    number: urdr::schema::NumberIn::Meta,
+    base: 1,
+    create,
+    steps: &[
+        urdr::schema::Step {
+            to: 2,
+            up: urdr::schema::Up::Sql(STEP_2),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 3,
+            up: urdr::schema::Up::Sql(STEP_3),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 4,
+            up: urdr::schema::Up::Sql(STEP_4),
+            foreign_keys_off: false,
+        },
+    ],
+    refill: urdr::schema::Refill::None,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));

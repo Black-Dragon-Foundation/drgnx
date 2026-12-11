@@ -1,0 +1,15 @@
+{"scenario": "exec/log-subscribe-follows-then-ends", "requires": ["v1"], "doc": "exec/log/subscribe pushes a job's log as exec/log-chunk events (bytes from and to, the time, the text) and ends with exec/log-end; a job that already ended sends the rest of its log and its end at once, and a later unsubscribe of the job is answered."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["sh", "-c", "echo only-line"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "exec/log/subscribe", "params": {"id": "$job", "at": 0}}}
+{"do": "expect", "conn": "c", "json": {"event": "exec/log-chunk", "data": {"id": "$job", "from": 0, "text": {"$text": "only-line"}}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"event": "exec/log-end", "data": {"id": "$job", "status": "done"}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$job", "from": 0}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "exec/log/unsubscribe", "params": {"id": "$job"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": false}, "within_ms": 10000}

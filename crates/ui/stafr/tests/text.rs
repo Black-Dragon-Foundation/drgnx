@@ -1,0 +1,267 @@
+//! The text stack: fallback, colour glyphs, language, live settings and the layer rule. The rows need the fonts the
+//! check image carries (DejaVu, Noto CJK, Noto Color Emoji): a missing font fails them, as it must.
+//! test-pattern: shape a string, read the glyph keys and the atlases.
+
+use glitnir::atlas::{AtlasKind, Atlases};
+use kvardi::{Px, Scale};
+use stafr::{FontSettings, Fonts, LineCache, Role, RoleFont, advance, glyph_of, rasterise, shape};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+fn scale(output: f32) -> Scale {
+    Scale {
+        output,
+        ..Scale::default()
+    }
+}
+
+/// The settings the rows use: DejaVu for both the interface and code, sizes of the look.
+fn dejavu() -> FontSettings {
+    let mut s = FontSettings::default();
+    s.set(Role::Ui, RoleFont::new("DejaVu Sans", 13.0, 400, 18.0));
+    s.set(
+        Role::Code,
+        RoleFont::new("DejaVu Sans Mono", 13.5, 400, 21.0),
+    );
+    s
+}
+
+fn fonts() -> Fonts {
+    Fonts::open(&dejavu()).unwrap()
+}
+
+#[test]
+fn no_notdef_over_the_2000_codepoint_set() {
+    saman::entry(|b| {
+        let f = fonts();
+        let s = scale(1.0);
+        // 900 CJK ideographs, 500 emoji and pictographs, 600 arrows, maths, technical and dingbat symbols: those some
+        // installed font covers
+        let set: Vec<char> = (0x4E00..0x4E00 + 900)
+            .chain(0x1F300..0x1F300 + 500)
+            .chain(0x2190..0x2190 + 600)
+            .filter_map(char::from_u32)
+            .filter(|c| f.covers(*c))
+            .collect();
+        assert!(
+            set.len() > 1000,
+            "only {} codepoints are covered",
+            set.len()
+        );
+        let mut notdef = Vec::new();
+        for c in set {
+            let run = shape(b, &f, Role::Ui, &c.to_string(), None, &s);
+            if run.glyphs.is_empty() || run.glyphs.iter().any(|g| glyph_of(&g.key) == 0) {
+                notdef.push(format!("U+{:04X}", c as u32));
+            }
+        }
+        assert!(
+            notdef.is_empty(),
+            "{} .notdef: {:?}",
+            notdef.len(),
+            &notdef[..notdef.len().min(10)]
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn colour_emoji_paints_colr_v1_layers() {
+    saman::entry(|b2| {
+        let f = fonts();
+        let run = shape(b2, &f, Role::Ui, "\u{1F600}", None, &scale(2.0));
+        assert_eq!(run.glyphs.len(), 1, "{run:?}");
+        let g = run.glyphs[0];
+        assert_eq!(
+            g.kind,
+            AtlasKind::Bgra,
+            "a colour glyph goes to the colour atlas"
+        );
+        let mut at = Atlases::default();
+        rasterise(&f, g.key, &mut at).unwrap();
+        let slot = at
+            .bgra
+            .get(&g.key)
+            .expect("the glyph is in the colour atlas");
+        assert!(slot.w > 8 && slot.h > 8, "{slot:?}");
+        // the opaque colours, each channel in 8 steps: a face has its skin, its eyes and its mouth; one flat colour (a
+        // monochrome glyph) has one
+        let (mut colours, mut saturated) = (BTreeSet::new(), 0);
+        for y in 0..slot.h {
+            for x in 0..slot.w {
+                let p = at.bgra.texel(&slot, x, y);
+                let a = (p >> 24) & 0xff;
+                if a < 200 {
+                    continue;
+                }
+                // un-premultiplied channels
+                let c = |s: u32| ((p >> s) & 0xff) * 255 / a;
+                let (r, gr, b) = (c(16), c(8), c(0));
+                colours.insert((r >> 5, gr >> 5, b >> 5));
+                if r.max(gr).max(b) - r.min(gr).min(b) >= 60 {
+                    saturated += 1;
+                }
+            }
+        }
+        assert!(colours.len() >= 4, "{} colours: {colours:?}", colours.len());
+        assert!(saturated > 20, "only {saturated} saturated pixels");
+    })
+    .unwrap();
+}
+
+#[test]
+fn han_follows_the_language_tag() {
+    saman::entry(|b| {
+        let f = fonts();
+        let s = scale(1.0);
+        let face = |lang: &str| {
+            let run = shape(b, &f, Role::Ui, "\u{76F4}", Some(lang), &s);
+            assert_eq!(run.glyphs.len(), 1);
+            f.family_of(run.glyphs[0].key.font).unwrap_or_default()
+        };
+        let (ja, sc) = (face("ja"), face("zh-Hans"));
+        assert!(ja.contains("JP"), "ja drew with {ja}");
+        assert!(sc.contains("SC"), "zh-Hans drew with {sc}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_font_setting_change_reshapes_at_once() {
+    saman::entry(|b2| {
+        let mut f = fonts();
+        let s = scale(1.0);
+        let mut cache = LineCache::new(64);
+        let a = cache.get(b2, &f, Role::Code, "hello world", None, &s);
+        let b = cache.get(b2, &f, Role::Code, "hello world", None, &s);
+        assert!(Arc::ptr_eq(&a, &b), "the second ask was shaped again");
+        assert_eq!(cache.misses(), 1);
+        assert!(!a.glyphs.is_empty());
+        let mut changed = dejavu();
+        changed.set(Role::Code, RoleFont::new("DejaVu Sans", 13.5, 400, 21.0));
+        assert_eq!(f.apply(&changed), 1, "a change is a new generation");
+        let c = cache.get(b2, &f, Role::Code, "hello world", None, &s);
+        assert!(!Arc::ptr_eq(&a, &c), "an old generation's line was served");
+        assert_eq!(cache.misses(), 2);
+        assert_ne!(
+            a.width(),
+            c.width(),
+            "the proportional face has other advances"
+        );
+        // the same settings again are no change
+        assert_eq!(f.apply(&changed), 1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn advances_are_fractional_and_sum_like_the_spike() {
+    saman::entry(|b| {
+        let f = fonts();
+        // DejaVu Sans Mono's advance is 1233 of 2048 units: 24 characters at 13.5 px (scale 1) and at 27 px (scale 2)
+        let em = 1233.0_f32 / 2048.0;
+        for (output, size) in [(1.0_f32, 13.5_f32), (2.0, 27.0)] {
+            let w = advance(
+                b,
+                &f,
+                Role::Code,
+                "Extensions drgnx-area.el",
+                None,
+                &scale(output),
+            );
+            let want = 24.0 * em * size;
+            assert!((w - want).abs() < 0.05, "{w} against {want} at {output}");
+            // and it is no whole number of pixels: the run keeps the fraction
+            assert!((w - w.round()).abs() > 0.01 || output > 1.5);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_new_generation_gives_new_font_ids() {
+    saman::entry(|b| {
+        let mut f = fonts();
+        let s = scale(1.0);
+        let ids = |f: &Fonts| -> BTreeSet<u32> {
+            shape(b, f, Role::Ui, "Ab \u{76F4}", Some("ja"), &s)
+                .glyphs
+                .iter()
+                .map(|g| g.key.font)
+                .collect()
+        };
+        let before = ids(&f);
+        assert!(!before.is_empty());
+        // even a change of size only makes every face a new one
+        let mut bigger = dejavu();
+        bigger.set(Role::Ui, RoleFont::new("DejaVu Sans", 14.0, 400, 18.0));
+        f.apply(&bigger);
+        let after = ids(&f);
+        assert!(!after.is_empty());
+        assert!(
+            before.is_disjoint(&after),
+            "{before:?} and {after:?} share a font id"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn metrics_are_in_device_pixels() {
+    saman::entry(|b| {
+        let f = fonts();
+        let one = f.metrics(b, Role::Code, &scale(1.0));
+        let two = f.metrics(b, Role::Code, &scale(2.0));
+        assert_eq!(one.line_height, Px(21));
+        assert_eq!(two.line_height, Px(42));
+        assert!(one.ascent > Px(8) && one.ascent < Px(21), "{one:?}");
+        assert!(one.descent > Px(0), "{one:?}");
+        assert!(two.ascent.0 >= 2 * one.ascent.0 - 1);
+    })
+    .unwrap();
+}
+
+/// The names under `[dependencies]` and `[dev-dependencies]` of the manifest at PATH.
+fn deps_of(b: &saman::Blocking, path: &std::path::Path) -> BTreeSet<String> {
+    let text = eitri::read_string(b, path, 1 << 20).unwrap();
+    let v: toml::Value = toml::from_str(&text).unwrap();
+    ["dependencies", "dev-dependencies", "build-dependencies"]
+        .iter()
+        .filter_map(|k| v.get(*k).and_then(toml::Value::as_table))
+        .flat_map(|t| t.keys().cloned())
+        .collect()
+}
+
+#[test]
+fn stafr_takes_no_editor_dependency() {
+    saman::entry(|b2| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let banned = ["skipan", "runstav", "smidja", "huginn"];
+        let deps = deps_of(b2, &root.join("Cargo.toml"));
+        for b in banned {
+            assert!(!deps.contains(b), "stafr depends on {b}");
+        }
+        // and the standards table says so, so that `cargo xtask standards` fails the build that adds one
+        let table = eitri::read_string(b2, &root.join("../../../standards.toml"), 1 << 22).unwrap();
+        let v: toml::Value = toml::from_str(&table).unwrap();
+        let layers = v["layer"].as_array().unwrap();
+        let rows: Vec<&toml::Value> = layers
+            .iter()
+            .filter(|l| l["crate"].as_str() == Some("stafr"))
+            .collect();
+        let forbidden: BTreeSet<&str> = rows
+            .iter()
+            .filter_map(|l| l["may_not_depend"].as_array())
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .collect();
+        for b in banned {
+            assert!(forbidden.contains(b), "no layer row keeps stafr off {b}");
+        }
+        assert!(
+            v["crates"]["stafr"]["clean"].as_bool() == Some(true),
+            "stafr is not marked clean"
+        );
+    })
+    .unwrap();
+}

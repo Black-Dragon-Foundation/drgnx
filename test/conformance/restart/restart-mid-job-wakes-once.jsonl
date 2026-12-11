@@ -1,4 +1,4 @@
-{"scenario": "restart/restart-mid-job-wakes-once", "requires": ["v1", "test-hooks"], "doc": "Task 24: a hub restart while a session waits on its job: the job is watched again, the session is resumed (waiting), and when the job ends it is woken exactly once, with no new session."}
+{"scenario": "restart/restart-mid-job-wakes-once", "requires": ["v1", "test-hooks"], "doc": "Task 24: a hub restart while a session waits on its job: the job is watched again, the session is resumed (the list shows it waiting once the launch is done: the mock logs the resume request before the hub ends the launch, so the list is asked again until it says so), and when the job ends it is woken exactly once, with no new session."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && mkfifo $ROOT/gate"], "expect_code": 0}
@@ -21,11 +21,10 @@
 {"do": "send", "conn": "e2", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e2", "json": {"id": 1, "result": true}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/resume\"", "within_ms": 30000}
-{"do": "send", "conn": "c2", "json": {"id": 1, "method": "agents/list"}}
-{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"sessions": {"$contains": [{"id": "$sid", "status": "waiting"}]}}}, "within_ms": 30000}
+{"do": "poll", "conn": "c2", "json": {"id": 1, "method": "agents/list"}, "expect": {"id": 1, "result": {"sessions": {"$contains": [{"id": "$sid", "status": "waiting"}]}}}, "within_ms": 30000, "every_ms": 100}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/gate"], "expect_code": 0}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "within_ms": 30000}
-{"do": "connect", "conn": "q", "hub": "h2"}
-{"do": "expect_silent", "conn": "q", "for_ms": 5000}
+{"do": "poll", "conn": "c2", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 2, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from wake", "rows": [[0]], "within_ms": 10000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "[job", "count": 1, "at_most": 1}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"session/new\"", "count": 1, "at_most": 1}

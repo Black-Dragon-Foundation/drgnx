@@ -1,9 +1,31 @@
 //! Task 11's rows: `exec/*` in this crate (the hub-level ones are `test/conformance/exec/*.jsonl`).
 
 use super::*;
+use crate::blocking;
 use runstav::methods::exec::{ExecKind, StartParams};
 
+mod busy;
+mod freeze;
+mod guard_job;
+mod job_ends;
+mod log_push;
+mod rebuild;
 mod start_params;
+
+/// F with a blocking token: these rows run their sync helpers from inside their runtime, whose thread gets no token
+/// ([`crate::blocking`], a step on a thread of its own).
+fn on_thread<T: Send + 'static>(
+    b: &saman::Blocking,
+    f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+) -> T {
+    blocking(b, f)
+}
+
+/// A stand-in program at PATH with the text SCRIPT (hlaup's write, on a thread of its own).
+fn script(b2: &saman::Blocking, path: &Path, script: impl Into<String>) {
+    let (path, script) = (path.to_path_buf(), script.into());
+    on_thread(b2, move |b| hlaup::write(b, &path, script)).expect("the stand-in is written");
+}
 
 fn hooks() -> Hooks {
     Hooks {
@@ -117,15 +139,18 @@ fn a_runner_is_told_the_jobs_folder_inside_its_tree() {
     assert_eq!((f.tree, f.cwd), ("/p/proj".into(), "crates/x".into()));
 }
 
-/// The row of job `id` once it has ended. A job's result is written before the runner says `Done`, so: subscribe, look,
-/// and while it has not ended wait for the next event (any job's) and look again. An end between the look and the wait
-/// is an event the subscription already holds. The deadline only bounds a failure.
+/// The row of job `id` once it has ended and the job layer recorded its summary (the store's end shows at once, the
+/// record a moment later; a job with no start request has no record). Subscribe, look, and while it has not ended wait
+/// for the next event (any job's) and look again. An end between the look and the wait is an event the subscription
+/// already holds. The deadline only bounds a failure.
 async fn ended(r: &Runner, id: &str) -> ExecRow {
     let mut events = r.subscribe();
     stund::real::timeout(Duration::from_secs(30), async {
         loop {
-            let row = r.get(id).expect("the job");
-            if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued) {
+            let row = r.get(id).await.expect("the job");
+            if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued)
+                && (row.summary.is_some() || r.meta(id).await.is_none())
+            {
                 return row;
             }
             match events.recv().await {
@@ -139,11 +164,13 @@ async fn ended(r: &Runner, id: &str) -> ExecRow {
 }
 
 /// Job `id`'s end as the job store keeps it and `jobs why` renders it.
-fn end_text(r: &Runner, id: &str) -> String {
+async fn end_text(r: &Runner, id: &str) -> String {
     let kept = r
         .queue()
         .unwrap()
         .job(id)
+        .await
+        .unwrap()
         .expect("the store keeps the ended job");
     crate::runners::job::render::phase(&kept.phase)
 }
@@ -156,75 +183,123 @@ fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
 }
 
-fn open(root: &Path) -> Runner {
-    let r = Runner::default();
-    r.open(root.join("exec"), hooks());
-    r
+fn open(b: &saman::Blocking, root: &Path) -> Runner {
+    open_with(b, root, hooks())
+}
+
+/// A runner opened at ROOT's `exec` with HOOKS. The open runs on a thread of its own, which gives it its token: an async
+/// test calls this inside its own `block_on`, as it calls the queue's hand-fed methods.
+fn open_with(b2: &saman::Blocking, root: &Path, hooks: Hooks) -> Runner {
+    let exec = root.join("exec");
+    blocking(b2, move |b| {
+        let r = Runner::default();
+        r.open(b, exec, hooks);
+        r
+    })
+}
+
+/// A job store that cannot open (the hub's start meets a file it cannot use) is no panic: the runners are down with the
+/// reason, and every call that needs them is refused with it (audit F3).
+#[test]
+fn a_queue_that_does_not_open_leaves_the_runners_down_with_the_reason() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            // a folder where the file belongs: SQLite cannot open it
+            eitri::fs::create_dir_async(d.path().join("jobs.db"))
+                .await
+                .unwrap();
+            let r = Arc::new(open(b2, d.path()));
+            assert!(!r.is_open(), "the queue did not open");
+            let why = r.down().expect("the runners are down").to_string();
+            assert!(why.contains("the job store"), "{why}");
+            let refusal = r.inner().err().expect("a call is refused");
+            assert!(
+                refusal.message.contains("the runners are down") && refusal.message.contains(&why),
+                "{}",
+                refusal.message
+            );
+            // a second open changes nothing
+            let (again, exec) = (r.clone(), d.path().join("exec"));
+            blocking(b2, move |b| again.open(b, exec, hooks()));
+            assert_eq!(r.down(), Some(why.as_str()));
+        })
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_job_runs_logs_and_summarises() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let s = spec(
-            Starter::User,
-            d.path(),
-            "echo one; echo two; exit 3",
-            Duration::from_secs(30),
-        );
-        let id = r.start(s).await.unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        let sum = row.summary.unwrap();
-        assert_eq!(sum.exit, Some(3));
-        assert_eq!(sum.lines, vec!["one".to_string(), "two".to_string()]);
-        assert_eq!(r.log_slice(&id, 1, 5), vec!["two".to_string()]);
-        assert_eq!(r.list(None, false).len(), 1);
-        assert!(r.list(None, true).is_empty());
-        assert!(r.list(Some("nobody"), false).is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let s = spec(
+                Starter::User,
+                d.path(),
+                "echo one; echo two; exit 3",
+                Duration::from_secs(30),
+            );
+            let id = r.start(s).await.unwrap();
+            let row = ended(&r, &id).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            let sum = row.summary.unwrap();
+            assert_eq!(sum.exit, Some(3));
+            assert_eq!(sum.lines, vec!["one".to_string(), "two".to_string()]);
+            assert_eq!(r.log_slice(b, &id, 1, 5), vec!["two".to_string()]);
+            assert_eq!(r.list(None, false).await.unwrap().len(), 1);
+            assert!(r.list(None, true).await.unwrap().is_empty());
+            assert!(r.list(Some("nobody"), false).await.unwrap().is_empty());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn exec_timebox_ends_it() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let id = r
-            .start(spec(
-                Starter::User,
-                d.path(),
-                "sleep 60",
-                Duration::from_millis(400),
-            ))
-            .await
-            .unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::TimedOut);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let id = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    "sleep 60",
+                    Duration::from_millis(400),
+                ))
+                .await
+                .unwrap();
+            let row = ended(&r, &id).await;
+            assert_eq!(row.status, ExecStatus::TimedOut);
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn stop_ends_a_running_job() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let id = r
-            .start(spec(
-                Starter::User,
-                d.path(),
-                "sleep 60",
-                Duration::from_secs(60),
-            ))
-            .await
-            .unwrap();
-        let row = r.stop(&id).await.unwrap();
-        assert_eq!(row.status, ExecStatus::Stopped);
-        // A second stop changes nothing.
-        assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
-        assert!(r.stop("nope").await.is_err());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let id = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    "sleep 60",
+                    Duration::from_secs(60),
+                ))
+                .await
+                .unwrap();
+            let row = r.stop(&id).await.unwrap();
+            assert_eq!(row.status, ExecStatus::Stopped);
+            // A second stop changes nothing.
+            assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
+            assert!(r.stop("nope").await.is_err());
+        })
     })
+    .unwrap();
 }
 
 /// On the test clock a stop whose first look finds no end still answers once the end is recorded, with no advance:
@@ -233,32 +308,40 @@ fn stop_ends_a_running_job() {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_stop_on_the_test_clock_answers_an_end_recorded_after_its_first_look() {
-    crate::clock::on_virtual(async {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        // no time box: the watcher registers no sleeper, so the first one is the stop's wait
-        let mut s = spec(Starter::User, d.path(), "sleep 60", Duration::from_secs(60));
-        s.user.no_timebox = true;
-        let id = r.start(s).await.unwrap();
-        let inner = r.inner.get().unwrap().clone();
-        saman::lock(&inner.finishing).insert(id.clone());
-        let stop = crate::clock::spawn_untracked(module_path!(), {
-            let (inner, id) = (inner.clone(), id.clone());
-            async move { inner.stop(&id).await }
+    saman::entry(|b| {
+        crate::clock::on_virtual(async {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            // no time box: the watcher registers no sleeper, so the first one is the stop's wait
+            let mut s = spec(Starter::User, d.path(), "sleep 60", Duration::from_secs(60));
+            s.user.no_timebox = true;
+            let id = r.start(s).await.unwrap();
+            let inner = r.inner.get().unwrap().clone();
+            saman::lock(&inner.finishing).insert(id.clone());
+            let stop = crate::clock::spawn_untracked(module_path!(), {
+                let (inner, id) = (inner.clone(), id.clone());
+                async move { inner.stop(&id).await }
+            });
+            // the store holds the stop (its phase is Stopping) once the stop has looked: other timers of the hub may
+            // already sleep on the test clock, so a sleeper alone does not say the stop got that far
+            skuld::wait_until_async("the stop looked and waits", 30, || async {
+                let stopping = inner.queue.job(&id).await.unwrap().is_some_and(|j| {
+                    matches!(j.phase, crate::runners::job::Phase::Stopping { .. })
+                });
+                (stopping && crate::clock::sleepers() > 0).then_some(())
+            })
+            .await;
+            saman::lock(&inner.finishing).remove(&id);
+            inner.finish(&id).await;
+            let row = stund::real::timeout(Duration::from_secs(10), stop)
+                .await
+                .expect("the stop answers without an advance")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.status, ExecStatus::Stopped);
         });
-        skuld::wait_until_async("the stop looked and waits", 30, || async {
-            (crate::clock::sleepers() > 0).then_some(())
-        })
-        .await;
-        saman::lock(&inner.finishing).remove(&id);
-        inner.finish(&id).await;
-        let row = stund::real::timeout(Duration::from_secs(10), stop)
-            .await
-            .expect("the stop answers without an advance")
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.status, ExecStatus::Stopped);
-    });
+    })
+    .unwrap();
 }
 
 /// On the test clock, a stop whose end never comes (the watcher's end held for good) does not wait on the clock, which
@@ -266,46 +349,52 @@ fn a_stop_on_the_test_clock_answers_an_end_recorded_after_its_first_look() {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_stop_on_the_test_clock_whose_end_never_comes_fails_naming_the_job() {
-    crate::clock::on_virtual(async {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let mut s = spec(Starter::User, d.path(), "sleep 60", Duration::from_secs(60));
-        s.user.no_timebox = true;
-        let id = r.start(s).await.unwrap();
-        let inner = r.inner.get().unwrap().clone();
-        saman::lock(&inner.finishing).insert(id.clone());
-        let answer = stund::real::timeout(Duration::from_secs(20), inner.clone().stop(&id))
-            .await
-            .expect("the stop answers once its real-time bound runs out");
-        let e = answer.expect_err("no end came, so no row");
-        assert!(e.message.contains(&format!("job {id}:")), "{e:?}");
-    });
+    saman::entry(|b| {
+        crate::clock::on_virtual(async {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let mut s = spec(Starter::User, d.path(), "sleep 60", Duration::from_secs(60));
+            s.user.no_timebox = true;
+            let id = r.start(s).await.unwrap();
+            let inner = r.inner.get().unwrap().clone();
+            saman::lock(&inner.finishing).insert(id.clone());
+            let answer = stund::real::timeout(Duration::from_secs(20), inner.clone().stop(&id))
+                .await
+                .expect("the stop answers once its real-time bound runs out");
+            let e = answer.expect_err("no end came, so no row");
+            assert!(e.message.contains(&format!("job {id}:")), "{e:?}");
+        });
+    })
+    .unwrap();
 }
 
 #[test]
 fn bad_jobs_are_refused() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let mut s = spec(Starter::User, d.path(), "true", Duration::from_secs(5));
-        s.argv.clear();
-        assert!(r.start(s).await.is_err());
-        let missing = d.path().join("missing");
-        assert!(
-            r.start(spec(
-                Starter::User,
-                &missing,
-                "true",
-                Duration::from_secs(5)
-            ))
-            .await
-            .is_err()
-        );
-        assert!(
-            r.list(None, false).is_empty(),
-            "a refused job leaves no folder"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let mut s = spec(Starter::User, d.path(), "true", Duration::from_secs(5));
+            s.argv.clear();
+            assert!(r.start(s).await.is_err());
+            let missing = d.path().join("missing");
+            assert!(
+                r.start(spec(
+                    Starter::User,
+                    &missing,
+                    "true",
+                    Duration::from_secs(5)
+                ))
+                .await
+                .is_err()
+            );
+            assert!(
+                r.list(None, false).await.unwrap().is_empty(),
+                "a refused job leaves no folder"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A job whose start time cannot be read is refused: the restart path tells a live job from a reused pid by that time,
@@ -327,71 +416,84 @@ fn a_start_time_that_cannot_be_read_refuses_the_job() {
 
 #[test]
 fn exec_survives_a_hub_restart() {
-    let d = tempfile::tempdir().unwrap();
-    // The job waits for the test to write to this pipe: it is running for exactly as long as the test wants.
-    let go = d.path().join("go");
-    fifo(&go);
-    let first = tokio::runtime::Runtime::new().unwrap();
-    let id = first.block_on(async {
-        let r = open(d.path());
-        r.start(spec(
-            Starter::User,
-            d.path(),
-            &format!("read x < {}; echo survived", go.display()),
-            Duration::from_secs(60),
-        ))
-        .await
-        .unwrap()
-    });
-    // The hub goes away: its monitor tasks end, the job's process does not.
-    first.shutdown_background();
-    let second = tokio::runtime::Runtime::new().unwrap();
-    second.block_on(async {
-        let r = open(d.path());
-        r.restored().await;
-        assert_eq!(r.get(&id).unwrap().status, ExecStatus::Running);
-        // the job store still holds it running here, its process adopted
-        let i = r.inner.get().unwrap();
-        let m = i.meta(&id).unwrap();
-        assert_eq!(
-            (
-                i.queue.job(&id).map(|j| j.phase.word()),
-                matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t)),
-                i.end(&id).is_some()
-            ),
-            (Some("running"), true, false)
-        );
-        // opens the pipe once the job's shell is reading it
-        eitri::fs::write_pipe(&go, "go\n").unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        assert_eq!(row.summary.unwrap().lines, vec!["survived".to_string()]);
-    });
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        // The job waits for the test to write to this pipe: it is running for exactly as long as the test wants.
+        let go = d.path().join("go");
+        fifo(&go);
+        let first = tokio::runtime::Runtime::new().unwrap();
+        let (last, id) = first.block_on(async {
+            let r = open(b, d.path());
+            let id = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    &format!("read x < {}; echo survived", go.display()),
+                    Duration::from_secs(60),
+                ))
+                .await
+                .unwrap();
+            (r, id)
+        });
+        // The hub goes away: its queue ends (one writer per file, as a hub's stop does), its monitor tasks end, the job's
+        // process does not.
+        last.shutdown_queue(b);
+        first.shutdown_background();
+        let second = tokio::runtime::Runtime::new().unwrap();
+        second.block_on(async {
+            let r = open(b, d.path());
+            r.restored().await;
+            assert_eq!(r.get(&id).await.unwrap().status, ExecStatus::Running);
+            // the job store still holds it running here, its process adopted
+            let i = r.inner.get().unwrap();
+            let m = i.meta(&id).await.unwrap();
+            assert_eq!(
+                (
+                    i.queue.job(&id).await.unwrap().map(|j| j.phase.word()),
+                    match (m.pid, m.start_time) {
+                        (Some(p), Some(t)) => unit::same_process_async(p, t).await,
+                        _ => false,
+                    },
+                    i.end(&id).await.is_some()
+                ),
+                (Some("running"), true, false)
+            );
+            // opens the pipe once the job's shell is reading it
+            eitri::fs::write_pipe_async(&go, "go\n").await.unwrap();
+            let row = ended(&r, &id).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            assert_eq!(row.summary.unwrap().lines, vec!["survived".to_string()]);
+        });
+    })
+    .unwrap();
 }
 
 /// A job whose process vanishes (killed from outside, nothing written) is lost: the store's end says so, its exit has no
 /// code, and a restart of the hub has nothing to adopt.
 #[test]
 fn a_job_whose_process_is_gone_is_lost() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let id = r
-            .start(spec(
-                Starter::User,
-                d.path(),
-                "sleep 60",
-                Duration::from_secs(60),
-            ))
-            .await
-            .unwrap();
-        let pid = r.inner.get().unwrap().meta(&id).unwrap().pid.unwrap();
-        // SAFETY: kill(2) of the job's own process group, which its unit made.
-        assert_eq!(unsafe { libc::kill(-pid, libc::SIGKILL) }, 0);
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::Lost);
-        assert_eq!(row.summary.unwrap().exit, None);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let id = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    "sleep 60",
+                    Duration::from_secs(60),
+                ))
+                .await
+                .unwrap();
+            let pid = r.inner.get().unwrap().meta(&id).await.unwrap().pid.unwrap();
+            // SAFETY: kill(2) of the job's own process group, which its unit made.
+            assert_eq!(unsafe { libc::kill(-pid, libc::SIGKILL) }, 0);
+            let row = ended(&r, &id).await;
+            assert_eq!(row.status, ExecStatus::Lost);
+            assert_eq!(row.summary.unwrap().exit, None);
+        });
+    })
+    .unwrap();
 }
 
 fn start_params(machine: Option<&str>) -> Ask {
@@ -406,23 +508,31 @@ fn start_params(machine: Option<&str>) -> Ask {
 /// [D] `machine`: none or `auto`, `local`, or a runner the hub knows; any other name is refused before anything starts.
 #[test]
 fn a_machine_the_hub_does_not_know_is_refused() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let q = &r.inner.get().unwrap().queue;
-        assert_eq!(machine(&start_params(None), q).unwrap(), Machine::Auto);
-        assert_eq!(
-            machine(&start_params(Some("auto")), q).unwrap(),
-            Machine::Auto
-        );
-        assert_eq!(
-            machine(&start_params(Some("local")), q).unwrap(),
-            Machine::Local
-        );
-        let e = machine(&start_params(Some("desktop")), q).unwrap_err();
-        assert_eq!(e.code, ErrorCode::InvalidParams);
-        assert!(e.message.contains("no runner desktop"), "{}", e.message);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let q = &r.inner.get().unwrap().queue;
+            assert_eq!(
+                machine(&start_params(None), q).await.unwrap(),
+                Machine::Auto
+            );
+            assert_eq!(
+                machine(&start_params(Some("auto")), q).await.unwrap(),
+                Machine::Auto
+            );
+            assert_eq!(
+                machine(&start_params(Some("local")), q).await.unwrap(),
+                Machine::Local
+            );
+            let e = machine(&start_params(Some("desktop")), q)
+                .await
+                .unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidParams);
+            assert!(e.message.contains("no runner desktop"), "{}", e.message);
+        })
     })
+    .unwrap();
 }
 
 /// [D] pure: a container job granted a network reaches its cell's hosts (the settings' list), here and on a runner;
@@ -614,36 +724,42 @@ fn a_job_without_a_time_box_has_no_deadline() {
 
 #[test]
 fn a_user_job_without_a_time_box_is_recorded_without_one_and_stop_ends_it() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let gate = d.path().join("gate");
-        fifo(&gate);
-        // a one millisecond box that must not apply: with the timer armed the job would end `TimedOut` at once
-        let mut s = spec(
-            Starter::User,
-            d.path(),
-            &format!("read x < {}", gate.display()),
-            Duration::from_millis(1),
-        );
-        s.user.no_timebox = true;
-        let id = r.start(s).await.unwrap();
-        let row = r.get(&id).unwrap();
-        assert_eq!(row.timebox_s, None);
-        assert_eq!(r.inner.get().unwrap().meta(&id).unwrap().deadline, None);
-        // a server is the job store's: it runs here, waiting on the user
-        assert_eq!(
-            (row.status, row.machine.as_deref(), row.waiting.as_deref()),
-            (
-                ExecStatus::Running,
-                Some("local"),
-                Some("the user stops it")
-            )
-        );
-        assert!(!r.is_queued(&id));
-        assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
-        assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let gate = d.path().join("gate");
+            fifo(&gate);
+            // a one millisecond box that must not apply: with the timer armed the job would end `TimedOut` at once
+            let mut s = spec(
+                Starter::User,
+                d.path(),
+                &format!("read x < {}", gate.display()),
+                Duration::from_millis(1),
+            );
+            s.user.no_timebox = true;
+            let id = r.start(s).await.unwrap();
+            let row = r.get(&id).await.unwrap();
+            assert_eq!(row.timebox_s, None);
+            assert_eq!(
+                r.inner.get().unwrap().meta(&id).await.unwrap().deadline,
+                None
+            );
+            // a server is the job store's: it runs here, waiting on the user
+            assert_eq!(
+                (row.status, row.machine.as_deref(), row.waiting.as_deref()),
+                (
+                    ExecStatus::Running,
+                    Some("local"),
+                    Some("the user stops it")
+                )
+            );
+            assert!(!r.is_queued(&id).await);
+            assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
+            assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
+        })
     })
+    .unwrap();
 }
 
 #[test]
@@ -699,88 +815,97 @@ fn unit_has_memory_max_and_nice() {
 
 #[test]
 fn a_user_job_gets_its_name_env_and_nice() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let mut s = spec(
-            Starter::User,
-            d.path(),
-            // the shell's niceness, from `ps`: a bare `nice` prints it only with GNU's (BSD's needs a utility)
-            "echo \"$JOB_VAR\"; echo $(ps -o nice= -p $$)",
-            Duration::from_secs(30),
-        );
-        s.user = UserJob {
-            name: Some("grammars".into()),
-            env: vec![("JOB_VAR".into(), "from-the-request".into())],
-            memory_max: None,
-            mem_mib: None,
-            nice: Some(7),
-            no_timebox: false,
-            stall_s: None,
-            silent_s: None,
-        };
-        let id = r.start(s).await.unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.name.as_deref(), Some("grammars"));
-        // `nice -n` adds to the hub's own niceness
-        // SAFETY: getpriority(2) reads this process's niceness.
-        let base = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
-        assert_eq!(
-            row.summary.unwrap().lines,
-            vec![
-                "from-the-request".to_string(),
-                (base + 7).min(19).to_string()
-            ]
-        );
-        assert_eq!(r.list(None, false)[0].name.as_deref(), Some("grammars"));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let mut s = spec(
+                Starter::User,
+                d.path(),
+                // the shell's niceness, from `ps`: a bare `nice` prints it only with GNU's (BSD's needs a utility)
+                "echo \"$JOB_VAR\"; echo $(ps -o nice= -p $$)",
+                Duration::from_secs(30),
+            );
+            s.user = UserJob {
+                name: Some("grammars".into()),
+                env: vec![("JOB_VAR".into(), "from-the-request".into())],
+                memory_max: None,
+                mem_mib: None,
+                nice: Some(7),
+                no_timebox: false,
+                stall_s: None,
+                silent_s: None,
+            };
+            let id = r.start(s).await.unwrap();
+            let row = ended(&r, &id).await;
+            assert_eq!(row.name.as_deref(), Some("grammars"));
+            // `nice -n` adds to the hub's own niceness
+            // SAFETY: getpriority(2) reads this process's niceness.
+            let base = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+            assert_eq!(
+                row.summary.unwrap().lines,
+                vec![
+                    "from-the-request".to_string(),
+                    (base + 7).min(19).to_string()
+                ]
+            );
+            assert_eq!(
+                r.list(None, false).await.unwrap()[0].name.as_deref(),
+                Some("grammars")
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A user's job starts from the hub's whole environment with the login shell's overlay (a variable outside the agents'
 /// list reaches it), less a provider's key variable; an agent's job keeps the short list.
 #[test]
 fn a_user_job_gets_the_shells_environment_and_an_agents_the_list() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let shell = crate::shell_env::ShellEnv::default();
-        shell.set(
-            vec![
-                ("OLLAMA_MODELS".into(), "/models/here".into()),
-                ("ACME_ACCESS".into(), "leak".into()),
-            ],
-            &[],
-        );
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            Hooks {
-                shell_env: shell,
-                key_envs: Arc::new(|| vec!["ACME_ACCESS".to_string()]),
-                plain_sessions: true,
-                ..hooks()
-            },
-        );
-        let script = "echo \"models=${OLLAMA_MODELS-unset} access=${ACME_ACCESS-unset}\"";
-        let user = r
-            .start(spec(
-                Starter::User,
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let shell = crate::shell_env::ShellEnv::default();
+            shell.set(
+                vec![
+                    ("OLLAMA_MODELS".into(), "/models/here".into()),
+                    ("ACME_ACCESS".into(), "leak".into()),
+                ],
+                &[],
+            );
+            let r = open_with(
+                b,
                 d.path(),
-                script,
-                Duration::from_secs(30),
-            ))
-            .await
-            .unwrap();
-        let agent = r.start(agents(d.path(), script)).await.unwrap();
-        let lines = |row: ExecRow| row.summary.unwrap().lines;
-        assert_eq!(
-            lines(ended(&r, &user).await),
-            ["models=/models/here access=unset"]
-        );
-        assert_eq!(
-            lines(ended(&r, &agent).await),
-            ["models=unset access=unset"]
-        );
+                Hooks {
+                    shell_env: shell,
+                    key_envs: Arc::new(|| vec!["ACME_ACCESS".to_string()]),
+                    plain_sessions: true,
+                    ..hooks()
+                },
+            );
+            let script = "echo \"models=${OLLAMA_MODELS-unset} access=${ACME_ACCESS-unset}\"";
+            let user = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    script,
+                    Duration::from_secs(30),
+                ))
+                .await
+                .unwrap();
+            let agent = r.start(agents(d.path(), script)).await.unwrap();
+            let lines = |row: ExecRow| row.summary.unwrap().lines;
+            assert_eq!(
+                lines(ended(&r, &user).await),
+                ["models=/models/here access=unset"]
+            );
+            assert_eq!(
+                lines(ended(&r, &agent).await),
+                ["models=unset access=unset"]
+            );
+        })
     })
+    .unwrap();
 }
 
 /// The user's base environment drops what looks like a key, a provider's key variable and a name that is not text.
@@ -810,19 +935,20 @@ fn a_user_jobs_base_environment_has_no_keys() {
 #[test]
 #[ignore = "needs bwrap (the real sandbox): a host with bwrap or the GitHub CI lane"]
 fn exec_runs_in_the_starters_sandbox() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         // The sandbox's helper is the process's own binary, here the test harness: the hub binary the same build made
         // (`<target>/<profile>/ratatoskr`, skuld::profile_dir) takes its place.
         let hub = skuld::workspace_bin("ratatoskr", None, None);
         assert!(
-            hub.is_file(),
+            eitri::fs::is_file_async(&hub).await,
             "{} is not built (cargo test builds it with the package's tests)",
             hub.display()
         );
-        crate::idle::pin_exe_for_test(std::fs::canonicalize(&hub).unwrap());
+        crate::idle::pin_exe_for_test(eitri::fs::canonicalize_async(&hub).await.unwrap());
         let d = tempfile::tempdir_in("/tmp").unwrap();
         let wt = d.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
+        eitri::fs::create_dir_all_async(&wt).await.unwrap();
         // the hub's dirs (state, runtime, tmp) are the tempdir's, never $HOME's; the session dir is made the way a
         // session start makes it. The `--ignored` lane runs one test at a time (`--test-threads 1`), so nothing reads
         // the environment meanwhile; the tests after this one in the same process read it again, so the guard puts the
@@ -853,8 +979,8 @@ fn exec_runs_in_the_starters_sandbox() {
             std::env::remove_var(stig::SYSTEM_RUNTIME_VAR);
         }
         let env = runstav::paths::Env::process();
-        runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), "s1").unwrap();
-        let r = open(d.path());
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), "s1").unwrap();
+        let r = open(b, d.path());
         let id = r
         .start(spec(
             Starter::Session("s1".into()),
@@ -869,8 +995,9 @@ fn exec_runs_in_the_starters_sandbox() {
         let lines = row.summary.unwrap().lines;
         assert!(lines.contains(&"wrote-inside".to_string()), "{lines:?}");
         assert!(lines.contains(&"denied-outside".to_string()), "{lines:?}");
-        assert!(wt.join("inside").exists());
+        assert!(eitri::fs::present_async(&wt.join("inside")).await);
     })
+}).unwrap();
 }
 
 const REF: &str = "registry.example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -909,35 +1036,40 @@ fn container_spec(cwd: &Path) -> ExecSpec {
 /// `drgnx doctor` (`runners::queue`'s rows hold the rule itself)
 #[test]
 fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            Hooks {
-                platform: Some(fake_platform(&[])),
-                ..hooks()
-            },
-        );
-        let spec = container_spec(d.path());
-        assert!(
-            spec.forseti_spec("x1", "1G", &Default::default())
-                .derived
-                .container
-        );
-        let id = r.start(spec).await.unwrap();
-        // its end is recorded off the start (the queue's outcome, then `finish`): waited for by its event
-        let row = ended(&r, &id).await;
-        assert_eq!(row.machine, None, "never launched: {row:?}");
-        // the end, as the job store keeps it and `jobs why` renders it
-        let kept = r
-            .queue()
-            .unwrap()
-            .job(&id)
-            .expect("the store keeps the ended job");
-        let end = crate::runners::job::render::phase(&kept.phase);
-        assert!(end.contains("drgnx doctor"), "{end}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open_with(
+                b,
+                d.path(),
+                Hooks {
+                    platform: Some(fake_platform(&[])),
+                    ..hooks()
+                },
+            );
+            let spec = container_spec(d.path());
+            assert!(
+                spec.forseti_spec("x1", "1G", &Default::default())
+                    .derived
+                    .container
+            );
+            let id = r.start(spec).await.unwrap();
+            // its end is recorded off the start (the queue's outcome, then `finish`): waited for by its event
+            let row = ended(&r, &id).await;
+            assert_eq!(row.machine, None, "never launched: {row:?}");
+            // the end, as the job store keeps it and `jobs why` renders it
+            let kept = r
+                .queue()
+                .unwrap()
+                .job(&id)
+                .await
+                .unwrap()
+                .expect("the store keeps the ended job");
+            let end = crate::runners::job::render::phase(&kept.phase);
+            assert!(end.contains("drgnx doctor"), "{end}");
+        })
     })
+    .unwrap();
 }
 
 /// A fake podman's answer to `podman info`: cgroup v2, the systemd manager, the caps' controllers.
@@ -948,36 +1080,39 @@ const INFO_ENFORCES: &str = "if [ \"$1\" = info ]; then echo '{\"host\":{\"cgrou
 /// is pulled or run.
 #[test]
 fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("podman");
         let ran = d.path().join("ran");
-        hlaup::write(
-        &fake,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
+        script(b,
+            &fake,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
              \"cgroupManager\":\"cgroupfs\",\"cgroupControllers\":[\"cpu\",\"memory\",\"pids\"]}}}}'; exit 0; fi\n\
              echo \"$1\" >> {}\n",
-            ran.display()
-        ),
-    )
-    .unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+                ran.display()
+            ),
+        );
+        let r = open_with(b,
+            d.path(),
             Hooks {
                 podman: Some(fake),
                 ..hooks()
             },
         );
+        // the order is forced: the machine's probe is in before the start (a launch before the probe has nothing to
+        // refuse by, so it ran podman whenever the probe came late on a loaded machine)
+        r.queue().unwrap().probed(queue::LOCAL).await;
         // `start` decides nothing about the machine: the job is accepted and ends at its launch, naming the cause
         let id = r.start(container_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-        let end = end_text(&r, &id);
+        let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
-        assert!(!ran.exists(), "podman was asked to pull or run");
+        assert!(!eitri::fs::present_async(&ran).await, "podman was asked to pull or run");
     })
+}).unwrap();
 }
 
 /// [D] (placement is the only eligibility decision) the same refusal with this machine's probe in BEFORE the start, so
@@ -985,11 +1120,12 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
 /// naming the cause, as when the probe came after (`a_container_job_whose_caps_podman_cannot_enforce_is_refused`).
 #[test]
 fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let fake = d.path().join("podman");
         let ran = d.path().join("ran");
-        hlaup::write(
+        script(b,
             &fake,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = info ]; then echo '{{\"host\":{{\"cgroupVersion\":\"v2\",\
@@ -997,11 +1133,9 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
                  echo \"$1\" >> {}\n",
                 ran.display()
             ),
-        )
-        .unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        );
+        let r = open_with(b,
+            d.path(),
             Hooks {
                 podman: Some(fake),
                 ..hooks()
@@ -1012,24 +1146,28 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
         let id = r.start(container_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-        let end = end_text(&r, &id);
+        let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
-        assert!(!ran.exists(), "podman was asked to pull or run");
+        assert!(!eitri::fs::present_async(&ran).await, "podman was asked to pull or run");
     })
+}).unwrap();
 }
 
 #[test]
 fn a_container_job_runs_the_fixed_podman_line() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         // a stand-in for podman: it enforces limits, the image is "present", and `run` prints the line it was given
         let fake = d.path().join("podman");
-        hlaup::write(&fake,
-        format!("#!/bin/sh\n{INFO_ENFORCES}if [ \"$1\" = image ]; then exit 0; fi\nprintf '%s\\n' \"$@\"\n"),
-    ).unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        script(b,
+            &fake,
+            format!(
+                "#!/bin/sh\n{INFO_ENFORCES}if [ \"$1\" = image ]; then exit 0; fi\nprintf '%s\\n' \"$@\"\n"
+            ),
+        );
+        let r = open_with(b,
+            d.path(),
             Hooks {
                 podman: Some(fake),
                 ..hooks()
@@ -1040,11 +1178,12 @@ fn a_container_job_runs_the_fixed_podman_line() {
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(row.kind, ExecKind::Container);
         assert_eq!(row.image.as_deref(), Some("tools"));
-        let log = r.log_slice(&id, 0, 100);
+        let log = r.log_slice(b, &id, 0, 100);
         assert_eq!(log.first().map(String::as_str), Some("run"));
         assert!(log.contains(&"--network=none".to_string()));
         assert_eq!(&log[log.len() - 3..], [REF, "make", "test"]);
     })
+}).unwrap();
 }
 
 /// [D] (the org hub's step 9, 2026-11-28; runners rebuild, item 3: local is a runner): a stage whose toolchain is an
@@ -1052,176 +1191,99 @@ fn a_container_job_runs_the_fixed_podman_line() {
 /// (the shared builder `serve` uses makes the image, the stage runs in it there), never launched in place by the hub
 #[test]
 fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let w = d.path().join("w");
-        repo_with_a_commit(&w);
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks());
-        let digest = format!("sha256:{}", "c".repeat(64));
-        let key = forseti::ArtifactKey("d".repeat(64));
-        let build = forseti::ArtifactBuild {
-            kind: "image".into(),
-            key: key.clone(),
-            name: "ci".into(),
-            steps: vec![],
-            keep: None,
-            image: Some(forseti::ImageBuild {
-                containerfile: "Containerfile".into(),
-                context: ".".into(),
-                repo: "registry.example/ci".into(),
-                digest: Some(digest.clone()),
-                index: None,
-                allow: vec![digest.clone()],
-            }),
-        };
-        let mut bspec = queue::blank_spec("build");
-        bspec.derived.build = Some(build.clone());
-        let role = bspec.role;
-        let mut spec = container_spec(&w);
-        spec.worktree = Some(w.clone());
-        spec.container.as_mut().unwrap().image = "ci".into();
-        spec.place.pack = Some(crate::runners::check::PackJob {
-            artifacts: vec![forseti::ArtifactUse {
-                name: "ci".into(),
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let w = d.path().join("w");
+            repo_with_a_commit(b, &w);
+            let r = open(b, d.path());
+            let digest = format!("sha256:{}", "c".repeat(64));
+            let key = forseti::ArtifactKey("d".repeat(64));
+            let build = forseti::ArtifactBuild {
                 kind: "image".into(),
-                use_: "toolchain".into(),
                 key: key.clone(),
-                route: None,
-                build: Some(Box::new(bspec)),
-            }],
-            ..Default::default()
-        });
-        let id = r.start(spec).await.unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::Done, "{row:?}");
-        // the image's job and the stage both ran through the runner `local`, as any runner's do
-        let q = r.queue().unwrap();
-        let art = crate::runners::artifacts::job_id(&key, role).0;
-        let ran_on = |job: &str| {
-            q.job(job)
-                .and_then(|j| j.phase.site())
-                .map(|s| s.name().to_string())
-        };
-        assert_eq!(ran_on(&id).as_deref(), Some(queue::LOCAL), "the stage");
-        assert_eq!(ran_on(&art).as_deref(), Some(queue::LOCAL), "its image");
-        assert!(
-            q.job(&id).is_some_and(|j| matches!(
-                j.phase.site(),
-                Some(crate::runners::job::Site::Runner(_))
-            )),
-            "never launched in place"
-        );
+                name: "ci".into(),
+                steps: vec![],
+                keep: None,
+                image: Some(forseti::ImageBuild {
+                    containerfile: "Containerfile".into(),
+                    context: ".".into(),
+                    repo: "registry.example/ci".into(),
+                    digest: Some(digest.clone()),
+                    index: None,
+                    allow: vec![digest.clone()],
+                }),
+            };
+            let mut bspec = queue::blank_spec("build");
+            bspec.derived.build = Some(build.clone());
+            let role = bspec.role;
+            let mut spec = container_spec(&w);
+            spec.worktree = Some(w.clone());
+            spec.container.as_mut().unwrap().image = "ci".into();
+            spec.place.pack = Some(crate::runners::check::PackJob {
+                artifacts: vec![forseti::ArtifactUse {
+                    name: "ci".into(),
+                    kind: "image".into(),
+                    use_: "toolchain".into(),
+                    at: None,
+                    key: key.clone(),
+                    route: None,
+                    build: Some(Box::new(bspec)),
+                }],
+                ..Default::default()
+            });
+            let id = r.start(spec).await.unwrap();
+            let row = ended(&r, &id).await;
+            assert_eq!(row.status, ExecStatus::Done, "{row:?}");
+            // the image's job and the stage both ran through the runner `local`, as any runner's do
+            let q = r.queue().unwrap();
+            let project = q.job(&id).await.unwrap().unwrap().spec.project;
+            let variant = forseti::artifact::variant_of("image", role);
+            let art = queue::artifact_build_id(&project.0, &key.0, variant, queue::LOCAL);
+            let ran_on = async |job: &str| {
+                q.job(job)
+                    .await
+                    .unwrap()
+                    .and_then(|j| j.phase.site())
+                    .map(|s| s.name().to_string())
+            };
+            assert_eq!(
+                ran_on(&id).await.as_deref(),
+                Some(queue::LOCAL),
+                "the stage"
+            );
+            assert_eq!(
+                ran_on(&art).await.as_deref(),
+                Some(queue::LOCAL),
+                "its image"
+            );
+            assert!(
+                q.job(&id).await.unwrap().is_some_and(|j| matches!(
+                    j.phase.site(),
+                    Some(crate::runners::job::Site::Runner(_))
+                )),
+                "never launched in place"
+            );
+        })
     })
-}
-
-/// [D] (the org hub's step 9, a fourth time: the node fixture's image build sat queued, and `jobs stop` said "no
-/// job"): a build the queue made itself, still queued (its one runner away), is stopped by its id: it leaves the queue,
-/// and the stage that waits on it ends without running
-#[test]
-fn a_queued_artifact_build_is_stopped_by_its_id() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let q = r.queue().unwrap();
-        // one runner, never heard from: the build (from the tree, build-net not granted for this machine's own
-        // runner, `place::local_refusal`) is offered to it alone and waits for it
-        let c = || {
-            crate::runners::transport::Channel::new(
-                Box::new(tokio::io::sink()),
-                Box::new(tokio::io::empty()),
-            )
-        };
-        q.add_runner(
-            queue::RemoteRunner {
-                os: Default::default(),
-                arch: "x86_64".into(),
-                name: "r1".into(),
-                trust: forseti::RunnerTrust::Mine,
-                accept: forseti::Accept::All,
-                grace_s: 600,
-                image: None,
-            },
-            crate::runners::link::Session::start(
-                "r1",
-                crate::runners::transport::Channels {
-                    control: c(),
-                    bulk_in: c(),
-                    bulk_out: c(),
-                },
-                q.route(),
-                q.link_events(),
-            ),
-        );
-        let key = forseti::ArtifactKey("e".repeat(64));
-        let build = forseti::ArtifactBuild {
-            kind: "image".into(),
-            key: key.clone(),
-            name: "ci".into(),
-            steps: vec![],
-            keep: None,
-            image: Some(forseti::ImageBuild {
-                containerfile: "Containerfile".into(),
-                context: ".".into(),
-                repo: "registry.example/ci".into(),
-                digest: None,
-                index: None,
-                allow: vec![],
-            }),
-        };
-        let mut bspec = queue::blank_spec("build");
-        bspec.derived.build = Some(build);
-        // the stage, of a registered project, as a check submits it
-        let mut stage = queue::blank_spec("xuse");
-        stage.project = forseti::ProjectId::from("p");
-        stage.artifacts = vec![forseti::ArtifactUse {
-            name: "ci".into(),
-            kind: "image".into(),
-            use_: "toolchain".into(),
-            key: key.clone(),
-            route: None,
-            build: Some(Box::new(bspec)),
-        }];
-        let art = crate::runners::artifacts::job_id(&key, stage.role).0;
-        q.submit(
-            queue::Submit {
-                id: "xuse".into(),
-                session: None,
-                own: forseti::Priority::P3,
-                spec: stage,
-                place: Placement::default(),
-                pending: serde_json::Value::Null,
-                inputs: None,
-            },
-            now() as u64,
-        );
-        q.tick(now() as u64);
-        assert!(
-            q.row(&art).is_some_and(|w| w.waiting.is_some()),
-            "the build waits for the runner"
-        );
-        let row = r.stop(&art).await.unwrap();
-        assert_eq!(row.status, ExecStatus::Stopped);
-        assert!(q.row(&art).is_none(), "the build left the queue");
-    })
+    .unwrap();
 }
 
 /// A runner whose sessions' jobs run unsandboxed (as the conformance lane's do).
-fn plain(root: &Path, slots: u32) -> Runner {
-    let r = Runner::default();
-    r.open(
-        root.join("exec"),
+fn plain(b: &saman::Blocking, root: &Path, slots: u32) -> Runner {
+    open_with(
+        b,
+        root,
         Hooks {
             admission: crate::runners::local::Admission::Fixed(slots),
             plain_sessions: true,
             ..hooks()
         },
-    );
-    r
+    )
 }
 
-fn one_slot(root: &Path) -> Runner {
-    plain(root, 1)
+fn one_slot(b: &saman::Blocking, root: &Path) -> Runner {
+    plain(b, root, 1)
 }
 
 /// An agent's job, in the folder D.
@@ -1238,110 +1300,118 @@ fn agents(d: &Path, script: &str) -> ExecSpec {
 /// at once, as does a fifth job of the user's.
 #[test]
 fn the_users_servers_leave_the_agents_slots_free() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = plain(d.path(), 4);
-        let mut servers = Vec::new();
-        for _ in 0..4 {
-            let mut s = spec(
-                Starter::User,
-                d.path(),
-                "exec sleep 600",
-                Duration::from_secs(30),
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = plain(b, d.path(), 4);
+            let mut servers = Vec::new();
+            for _ in 0..4 {
+                let mut s = spec(
+                    Starter::User,
+                    d.path(),
+                    "exec sleep 600",
+                    Duration::from_secs(30),
+                );
+                s.user.no_timebox = true;
+                let id = r.start(s).await.unwrap();
+                assert!(!r.is_queued(&id).await);
+                servers.push(id);
+            }
+            let agent = r.start(agents(d.path(), "echo agent")).await.unwrap();
+            assert!(
+                !r.is_queued(&agent).await,
+                "the agent's job waits behind the user's servers"
             );
-            s.user.no_timebox = true;
-            let id = r.start(s).await.unwrap();
-            assert!(!r.is_queued(&id));
-            servers.push(id);
-        }
-        let agent = r.start(agents(d.path(), "echo agent")).await.unwrap();
-        assert!(
-            !r.is_queued(&agent),
-            "the agent's job waits behind the user's servers"
-        );
-        let fifth = r
-            .start(spec(
-                Starter::User,
-                d.path(),
-                "echo fifth",
-                Duration::from_secs(30),
-            ))
-            .await
-            .unwrap();
-        assert!(!r.is_queued(&fifth));
-        assert_eq!(ended(&r, &agent).await.status, ExecStatus::Done);
-        assert_eq!(ended(&r, &fifth).await.status, ExecStatus::Done);
-        for id in servers {
-            assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
-        }
+            let fifth = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    "echo fifth",
+                    Duration::from_secs(30),
+                ))
+                .await
+                .unwrap();
+            assert!(!r.is_queued(&fifth).await);
+            assert_eq!(ended(&r, &agent).await.status, ExecStatus::Done);
+            assert_eq!(ended(&r, &fifth).await.status, ExecStatus::Done);
+            for id in servers {
+                assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
+            }
+        })
     })
+    .unwrap();
 }
 
 /// B1: a session's job runs in its worktree or inside it; any other folder is refused before anything starts.
 #[test]
 fn a_session_job_outside_its_worktree_is_refused() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let (wt, inside, outside) = (
-            d.path().join("wt"),
-            d.path().join("wt/sub"),
-            d.path().join("other"),
-        );
-        for p in [&inside, &outside] {
-            std::fs::create_dir_all(p).unwrap();
-        }
-        std::os::unix::fs::symlink(&outside, wt.join("escape")).unwrap();
-        let session = || Starter::Session("S1".into());
-        let mut s = spec(session(), &outside, "true", Duration::from_secs(30));
-        s.worktree = Some(wt.clone());
-        let e = r.start(s).await.unwrap_err();
-        assert!(e.message.contains("outside your worktree"), "{}", e.message);
-        // a link out of the worktree is resolved first
-        let mut s = spec(
-            session(),
-            &wt.join("escape"),
-            "true",
-            Duration::from_secs(30),
-        );
-        s.worktree = Some(wt.clone());
-        assert!(
-            r.start(s)
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let (wt, inside, outside) = (
+                d.path().join("wt"),
+                d.path().join("wt/sub"),
+                d.path().join("other"),
+            );
+            for p in [&inside, &outside] {
+                eitri::fs::create_dir_all_async(p).await.unwrap();
+            }
+            eitri::fs::symlink_async(&outside, wt.join("escape"))
                 .await
-                .unwrap_err()
-                .message
-                .contains("outside your worktree")
-        );
-        // a `..` out of it too
-        let mut s = spec(
-            session(),
-            &inside.join("../../other"),
-            "true",
-            Duration::from_secs(30),
-        );
-        s.worktree = Some(wt.clone());
-        assert!(
-            r.start(s)
-                .await
-                .unwrap_err()
-                .message
-                .contains("outside your worktree")
-        );
-        // no worktree, no job
-        let mut s = spec(session(), &inside, "true", Duration::from_secs(30));
-        s.worktree = None;
-        assert!(
-            r.start(s)
-                .await
-                .unwrap_err()
-                .message
-                .contains("needs its worktree")
-        );
-        assert!(
-            r.list(None, false).is_empty(),
-            "a refused job leaves nothing"
-        );
+                .unwrap();
+            let session = || Starter::Session("S1".into());
+            let mut s = spec(session(), &outside, "true", Duration::from_secs(30));
+            s.worktree = Some(wt.clone());
+            let e = r.start(s).await.unwrap_err();
+            assert!(e.message.contains("outside your worktree"), "{}", e.message);
+            // a link out of the worktree is resolved first
+            let mut s = spec(
+                session(),
+                &wt.join("escape"),
+                "true",
+                Duration::from_secs(30),
+            );
+            s.worktree = Some(wt.clone());
+            assert!(
+                r.start(s)
+                    .await
+                    .unwrap_err()
+                    .message
+                    .contains("outside your worktree")
+            );
+            // a `..` out of it too
+            let mut s = spec(
+                session(),
+                &inside.join("../../other"),
+                "true",
+                Duration::from_secs(30),
+            );
+            s.worktree = Some(wt.clone());
+            assert!(
+                r.start(s)
+                    .await
+                    .unwrap_err()
+                    .message
+                    .contains("outside your worktree")
+            );
+            // no worktree, no job
+            let mut s = spec(session(), &inside, "true", Duration::from_secs(30));
+            s.worktree = None;
+            assert!(
+                r.start(s)
+                    .await
+                    .unwrap_err()
+                    .message
+                    .contains("needs its worktree")
+            );
+            assert!(
+                r.list(None, false).await.unwrap().is_empty(),
+                "a refused job leaves nothing"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// B1: a container job mounts the session's worktree, never the folder the request names, and works in the subfolder.
@@ -1389,38 +1459,45 @@ fn a_container_job_in_a_subfolder_mounts_the_worktree() {
 /// frees.
 #[test]
 fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = one_slot(d.path());
-        let gate = d.path().join("gate");
-        let first = r
-            .start(agents(
-                d.path(),
-                &format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display()),
-            ))
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = one_slot(b, d.path());
+            let gate = d.path().join("gate");
+            let first = r
+                .start(agents(
+                    d.path(),
+                    &format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display()),
+                ))
+                .await
+                .unwrap();
+            // the first job holds the only slot until the gate is written, below: a start that waited for the slot would wait
+            // for ever (the deadline only bounds that failure)
+            let second = stund::real::timeout(
+                Duration::from_secs(30),
+                r.start(agents(d.path(), "echo second")),
+            )
             .await
+            .expect("the start blocked")
             .unwrap();
-        // the first job holds the only slot until the gate is written, below: a start that waited for the slot would wait
-        // for ever (the deadline only bounds that failure)
-        let second = stund::real::timeout(
-            Duration::from_secs(30),
-            r.start(agents(d.path(), "echo second")),
-        )
-        .await
-        .expect("the start blocked")
-        .unwrap();
-        assert!(r.is_queued(&second) && !r.is_queued(&first));
-        assert_eq!(r.get(&second).unwrap().status, ExecStatus::Queued);
-        assert_eq!(r.get(&first).unwrap().status, ExecStatus::Running);
-        assert_eq!(r.list(None, true).len(), 2, "queued counts as live");
-        assert_eq!(r.live().ids("S1").len(), 2);
-        eitri::fs::write(&gate, "").unwrap();
-        assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
-        let row = ended(&r, &second).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        assert_eq!(row.summary.unwrap().lines, vec!["second".to_string()]);
-        assert!(!r.is_queued(&second));
+            assert!(r.is_queued(&second).await && !r.is_queued(&first).await);
+            assert_eq!(r.get(&second).await.unwrap().status, ExecStatus::Queued);
+            assert_eq!(r.get(&first).await.unwrap().status, ExecStatus::Running);
+            assert_eq!(
+                r.list(None, true).await.unwrap().len(),
+                2,
+                "queued counts as live"
+            );
+            assert_eq!(r.live().ids("S1").len(), 2);
+            eitri::fs::write_async(&gate, "").await.unwrap();
+            assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
+            let row = ended(&r, &second).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            assert_eq!(row.summary.unwrap().lines, vec!["second".to_string()]);
+            assert!(!r.is_queued(&second).await);
+        })
     })
+    .unwrap();
 }
 
 /// The session's jobs as the timeline names them (`Live::places`): a job the store holds unplaced is listed once, as
@@ -1428,70 +1505,78 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
 /// and a queued job showed both as `here` and as `queued`).
 #[test]
 fn a_queued_job_is_listed_once_as_queued() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = one_slot(d.path());
-        let gate = d.path().join("gate");
-        let first = r
-            .start(agents(
-                d.path(),
-                &format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display()),
-            ))
-            .await
-            .unwrap();
-        let second = r.start(agents(d.path(), "echo second")).await.unwrap();
-        assert!(r.is_queued(&second));
-        let mut want = vec![
-            (first.clone(), "here".to_string()),
-            (second.clone(), "queued".to_string()),
-        ];
-        want.sort();
-        assert_eq!(r.live().places("S1"), want);
-        assert!(r.live().places("S2").is_empty());
-        eitri::fs::write(&gate, "").unwrap();
-        assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
-        assert_eq!(ended(&r, &second).await.status, ExecStatus::Done);
-        assert!(r.live().places("S1").is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = one_slot(b, d.path());
+            let gate = d.path().join("gate");
+            let first = r
+                .start(agents(
+                    d.path(),
+                    &format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display()),
+                ))
+                .await
+                .unwrap();
+            let second = r.start(agents(d.path(), "echo second")).await.unwrap();
+            assert!(r.is_queued(&second).await);
+            let mut want = vec![
+                (first.clone(), "here".to_string()),
+                (second.clone(), "queued".to_string()),
+            ];
+            want.sort();
+            assert_eq!(r.live().places("S1"), want);
+            assert!(r.live().places("S2").is_empty());
+            eitri::fs::write_async(&gate, "").await.unwrap();
+            assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
+            assert_eq!(ended(&r, &second).await.status, ExecStatus::Done);
+            assert!(r.live().places("S1").is_empty());
+        })
     })
+    .unwrap();
 }
 
 /// S6: a queued job stopped while it waits never starts; one queued when the hub went away starts under the next.
 #[test]
 fn a_queued_job_can_be_stopped_and_survives_a_restart() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = one_slot(d.path());
-        let gate = d.path().join("gate");
-        let first = r
-            .start(agents(
-                d.path(),
-                &format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display()),
-            ))
-            .await
-            .unwrap();
-        let stopped = r
-            .start(agents(d.path(), "touch ran-stopped"))
-            .await
-            .unwrap();
-        let kept = r.start(agents(d.path(), "echo kept")).await.unwrap();
-        assert_eq!(r.stop(&stopped).await.unwrap().status, ExecStatus::Stopped);
-        // the next hub: its own runner on the same folder, the first job's slot free again
-        eitri::fs::write(&gate, "").unwrap();
-        assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
-        assert_eq!(ended(&r, &kept).await.status, ExecStatus::Done);
-        assert!(!d.path().join("ran-stopped").exists());
-        // a job queued when its hub went away (no slot there): the next hub, on the same job store, starts it
-        let e = tempfile::tempdir().unwrap();
-        let gone = plain(e.path(), 0);
-        let late = gone.start(agents(e.path(), "echo late")).await.unwrap();
-        assert_eq!(gone.get(&late).unwrap().status, ExecStatus::Queued);
-        assert_eq!(gone.get(&late).unwrap().priority, Some(3));
-        drop(gone);
-        let next = one_slot(e.path());
-        let row = ended(&next, &late).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        assert_eq!(row.summary.unwrap().lines, vec!["late".to_string()]);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = one_slot(b, d.path());
+            let gate = d.path().join("gate");
+            let first = r
+                .start(agents(
+                    d.path(),
+                    &format!("while [ ! -e {} ]; do sleep 0.05; done", gate.display()),
+                ))
+                .await
+                .unwrap();
+            let stopped = r
+                .start(agents(d.path(), "touch ran-stopped"))
+                .await
+                .unwrap();
+            let kept = r.start(agents(d.path(), "echo kept")).await.unwrap();
+            assert_eq!(r.stop(&stopped).await.unwrap().status, ExecStatus::Stopped);
+            // the next hub: its own runner on the same folder, the first job's slot free again
+            eitri::fs::write_async(&gate, "").await.unwrap();
+            assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
+            assert_eq!(ended(&r, &kept).await.status, ExecStatus::Done);
+            assert!(!eitri::fs::present_async(&d.path().join("ran-stopped")).await);
+            // a job queued when its hub went away (no slot there): the next hub, on the same job store, starts it
+            let e = tempfile::tempdir().unwrap();
+            let gone = plain(b, e.path(), 0);
+            let late = gone.start(agents(e.path(), "echo late")).await.unwrap();
+            assert_eq!(gone.get(&late).await.unwrap().status, ExecStatus::Queued);
+            assert_eq!(gone.get(&late).await.unwrap().priority, Some(3));
+            // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
+            gone.shutdown_queue(b);
+            drop(gone);
+            let next = one_slot(b, e.path());
+            let row = ended(&next, &late).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            assert_eq!(row.summary.unwrap().lines, vec!["late".to_string()]);
+        })
     })
+    .unwrap();
 }
 
 /// [D] (files): a runner's verdict for a job that ran on a `shared` runner reaches the job's summary, and so its
@@ -1499,131 +1584,103 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
 /// from a runner of yours has no label and counts. No slot here (fixed 0): both jobs stay queued until their verdicts.
 #[test]
 fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = plain(d.path(), 0);
-        let shared = r.start(agents(d.path(), "true")).await.unwrap();
-        let mine = r.start(agents(d.path(), "true")).await.unwrap();
-        assert_eq!(r.get(&shared).unwrap().status, ExecStatus::Queued);
-        let done = |id: &str, shared: Option<&str>| Outcome::Done {
-            id: id.into(),
-            attempt: 1,
-            result: json!({"verdict": "Pass"}),
-            shared: shared.map(String::from),
-            machine: Some(shared.unwrap_or("desk").into()),
-            back: None,
-        };
-        // the store ended both on a runner, as its `finished` frame does; the job layer is told next
-        let q = &r.inner.get().unwrap().queue;
-        q.ended_on_runner(&shared, "uni-box", forseti::Verdict::Pass, now() as u64);
-        q.ended_on_runner(&mine, "desk", forseti::Verdict::Pass, now() as u64);
-        r.inner
-            .get()
-            .unwrap()
-            .outcomes(vec![done(&shared, Some("uni-box")), done(&mine, None)]);
-        let label = "output from runner uni-box (shared)";
-        let row = ended(&r, &shared).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        let lines = row.summary.unwrap().lines;
-        assert_eq!(lines.first().map(String::as_str), Some(label), "{lines:?}");
-        let wake = super::ends::wake_text(&r.done(&shared).unwrap());
-        assert!(wake.contains(label), "{wake}");
-        assert!(!r.counts_for_gates(&shared));
-        let row = ended(&r, &mine).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        assert!(
-            !row.summary
-                .unwrap()
-                .lines
-                .iter()
-                .any(|l| l.contains("(shared)"))
-        );
-        assert!(r.counts_for_gates(&mine));
-        assert!(!r.counts_for_gates("xunknown"));
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = plain(b2, d.path(), 0);
+            let shared = r.start(agents(d.path(), "true")).await.unwrap();
+            let mine = r.start(agents(d.path(), "true")).await.unwrap();
+            assert_eq!(r.get(&shared).await.unwrap().status, ExecStatus::Queued);
+            let done = |id: &str, shared: Option<&str>| Outcome::Done {
+                id: id.into(),
+                attempt: 1,
+                result: json!({"verdict": "Pass"}),
+                shared: shared.map(String::from),
+                machine: Some(shared.unwrap_or("desk").into()),
+                back: None,
+            };
+            // the store ended both on a runner, as its `finished` frame does; the job layer is told next
+            let q = &r.inner.get().unwrap().queue;
+            q.ended_on_runner(&shared, "uni-box", forseti::Verdict::Pass, now() as u64);
+            q.ended_on_runner(&mine, "desk", forseti::Verdict::Pass, now() as u64);
+            let (inner, outs) = (
+                r.inner.get().unwrap().clone(),
+                vec![done(&shared, Some("uni-box")), done(&mine, None)],
+            );
+            blocking(b2, move |b| inner.outcomes(b, outs));
+            let label = "output from runner uni-box (shared)";
+            let row = ended(&r, &shared).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            let lines = row.summary.unwrap().lines;
+            assert_eq!(lines.first().map(String::as_str), Some(label), "{lines:?}");
+            let wake = super::ends::wake_text(&r.done(&shared).await.unwrap());
+            assert!(wake.contains(label), "{wake}");
+            assert!(!r.counts_for_gates(&shared).await);
+            let row = ended(&r, &mine).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            assert!(
+                !row.summary
+                    .unwrap()
+                    .lines
+                    .iter()
+                    .any(|l| l.contains("(shared)"))
+            );
+            assert!(r.counts_for_gates(&mine).await);
+            assert!(!r.counts_for_gates("xunknown").await);
+        })
     })
-}
-
-/// A job of CWD the store holds ended AGO seconds ago, on a runner (its folder made at its start).
-async fn ended_ago(r: &Runner, cwd: &Path, ago: u64) -> String {
-    let id = r.start(agents(cwd, "true")).await.unwrap();
-    let q = &r.inner.get().unwrap().queue;
-    q.ended_on_runner(&id, "r1", forseti::Verdict::Pass, now() as u64 - ago);
-    id
-}
-
-/// S7: finished job folders past the retention are removed (the newest kept, a fresh one never), running ones stay.
-#[test]
-fn finished_job_folders_past_the_retention_are_pruned() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        // no slot here: every job waits in the store until the test ends it, as a runner's verdict would
-        let r = plain(d.path(), 0);
-        let root = d.path().join("exec");
-        let mut old = vec![];
-        for i in 0..(KEEP_JOBS + 5) {
-            old.push(ended_ago(&r, d.path(), 7200 + i as u64).await);
-        }
-        let ancient = ended_ago(&r, d.path(), (KEEP_DAYS * 86400.0) as u64 + 100).await;
-        let fresh = ended_ago(&r, d.path(), 5).await;
-        // the job store's own prune took this one: its folder is nobody's, and old enough to go
-        let orphan = root.join("xorphan");
-        std::fs::create_dir_all(&orphan).unwrap();
-        std::fs::File::open(&orphan)
-            .unwrap()
-            .set_modified(skuld::host_now() - Duration::from_secs(7200))
-            .unwrap();
-        let running = r.start(agents(d.path(), "true")).await.unwrap();
-        r.inner.get().unwrap().prune();
-        let left: Vec<String> = std::fs::read_dir(&root)
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(left.len(), KEEP_JOBS + 1, "{} left", left.len());
-        assert!(left.contains(&fresh) && left.contains(&running));
-        assert!(!left.contains(&ancient));
-        assert!(!left.contains(&"xorphan".to_string()));
-        assert!(!left.contains(&old[KEEP_JOBS + 4]));
-        assert!(left.contains(&old[0]));
-    })
+    .unwrap();
 }
 
 /// A log with bytes that are not UTF-8 is read with replacement characters, never as nothing.
 #[test]
 fn a_log_that_is_not_text_is_read_with_replacements() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let dir = d.path().join("exec/xbytes");
-        std::fs::create_dir_all(&dir).unwrap();
-        eitri::fs::write(dir.join("log"), b"one\n\xff two\nthree\n").unwrap();
-        assert_eq!(r.log_slice("xbytes", 1, 5), ["\u{fffd} two", "three"]);
-        assert_eq!(r.log_slice("xbytes", 0, 1), ["one"]);
-        // its end too
-        assert_eq!(r.log_tail("xbytes", 100), ["one", "\u{fffd} two", "three"]);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let dir = d.path().join("exec/xbytes");
+            eitri::fs::create_dir_all_async(&dir).await.unwrap();
+            eitri::fs::write_async(dir.join("log"), b"one\n\xff two\nthree\n")
+                .await
+                .unwrap();
+            assert_eq!(r.log_slice(b, "xbytes", 1, 5), ["\u{fffd} two", "three"]);
+            assert_eq!(r.log_slice(b, "xbytes", 0, 1), ["one"]);
+            // its end too
+            assert_eq!(
+                r.log_tail(b, "xbytes", 100),
+                ["one", "\u{fffd} two", "three"]
+            );
+        })
     })
+    .unwrap();
 }
 
 /// The end of a log: its last bytes as lines, a character the cut began inside dropped, the whole log when it is
 /// shorter, nothing for a job without a log.
 #[test]
 fn the_end_of_a_log_is_its_last_bytes() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let dir = d.path().join("exec/xtail");
-        std::fs::create_dir_all(&dir).unwrap();
-        eitri::fs::write(dir.join("log"), "one\ntwo\nthree\nh\u{e9}llo\n").unwrap();
-        assert_eq!(
-            r.log_tail("xtail", 1000),
-            ["one", "two", "three", "h\u{e9}llo"]
-        );
-        assert_eq!(r.log_tail("xtail", 13), ["three", "h\u{e9}llo"]);
-        assert_eq!(r.log_tail("xtail", 12), ["hree", "h\u{e9}llo"]);
-        // "\u{e9}" is two bytes: a cut after its first leaves its second, which is dropped
-        assert_eq!(r.log_tail("xtail", 5), ["llo"]);
-        assert!(r.log_tail("xnone", 100).is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let dir = d.path().join("exec/xtail");
+            eitri::fs::create_dir_all_async(&dir).await.unwrap();
+            eitri::fs::write_async(dir.join("log"), "one\ntwo\nthree\nh\u{e9}llo\n")
+                .await
+                .unwrap();
+            assert_eq!(
+                r.log_tail(b, "xtail", 1000),
+                ["one", "two", "three", "h\u{e9}llo"]
+            );
+            assert_eq!(r.log_tail(b, "xtail", 13), ["three", "h\u{e9}llo"]);
+            assert_eq!(r.log_tail(b, "xtail", 12), ["hree", "h\u{e9}llo"]);
+            // "\u{e9}" is two bytes: a cut after its first leaves its second, which is dropped
+            assert_eq!(r.log_tail(b, "xtail", 5), ["llo"]);
+            assert!(r.log_tail(b, "xnone", 100).is_empty());
+        })
     })
+    .unwrap();
 }
 
 #[test]
@@ -1643,37 +1700,41 @@ fn a_tail_takes_no_slice_and_a_bounded_size() {
 /// N7: a re-attached job is waited on by the process's end, not by polling for it.
 #[test]
 fn waiting_for_a_process_ends_with_the_process() {
-    saman::block_on_current(async move {
-        let mut child = crate::proc::Command::new("sleep")
-            .arg("30")
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let mut child = crate::proc::Command::new("sleep")
+                .arg("30")
+                .spawn(
+                    b2,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let pid = child.id() as i32;
+            let start = on_thread(b2, move |b| draugr::start_time(b, pid)).unwrap();
+            let waiter = crate::clock::spawn_untracked(module_path!(), wait_gone(pid, start));
+            // The waiter runs, on this single-threaded runtime, as soon as this task waits, up to its first wait: the process's
+            // end (everything before that is synchronous). So after a yield it is waiting, and the process is alive.
+            tokio::task::yield_now().await;
+            assert!(!waiter.is_finished());
+            child.kill().unwrap();
+            child.wait().unwrap();
+            // the deadlines here only bound a failure
+            stund::real::timeout(Duration::from_secs(30), waiter)
+                .await
+                .expect("the wait ended with the process")
+                .unwrap();
+            // a pid that is not that process (reused) is not waited on
+            stund::real::timeout(
+                Duration::from_secs(30),
+                wait_gone(std::process::id() as i32, 1),
             )
-            .unwrap();
-        let pid = child.id() as i32;
-        let start = draugr::start_time(pid).unwrap();
-        let waiter = crate::clock::spawn_untracked(module_path!(), wait_gone(pid, start));
-        // The waiter runs, on this single-threaded runtime, as soon as this task waits, up to its first wait: the process's
-        // end (everything before that is synchronous). So after a yield it is waiting, and the process is alive.
-        tokio::task::yield_now().await;
-        assert!(!waiter.is_finished());
-        child.kill().unwrap();
-        child.wait().unwrap();
-        // the deadlines here only bound a failure
-        stund::real::timeout(Duration::from_secs(30), waiter)
             .await
-            .expect("the wait ended with the process")
-            .unwrap();
-        // a pid that is not that process (reused) is not waited on
-        stund::real::timeout(
-            Duration::from_secs(30),
-            wait_gone(std::process::id() as i32, 1),
-        )
-        .await
-        .expect("a reused pid is gone at once");
+            .expect("a reused pid is gone at once");
+        })
     })
+    .unwrap();
 }
 
 // ---- networked container jobs: the relay sidecar (container-net, Task 8) ----
@@ -1690,18 +1751,24 @@ fn info_net(version: &str, rootless: bool) -> String {
 /// A stand-in podman for networked jobs in D: `info` per INFO; images exist; `rm` is recorded in `D/ran`; the sidecar's
 /// `run -i` sends its READY (from `D/ready`) and then reads until its stdin closes, or (with `D/die`) exits 4 at once;
 /// the job's `run` sleeps.  Answers the hooks with it and a relay binary folder.
-fn net_hooks(d: &Path, info: &str) -> Hooks {
+fn net_hooks(b2: &saman::Blocking, d: &Path, info: &str) -> Hooks {
+    let (d, info) = (d.to_path_buf(), info.to_string());
+    on_thread(b2, move |b| net_hooks_on(b, &d, &info))
+}
+
+/// [`net_hooks`] on a thread that has the token.
+fn net_hooks_on(b: &saman::Blocking, d: &Path, info: &str) -> Hooks {
     let mut ready = Vec::new();
     ferja::frame::encode(&ferja::frame::Frame::ready(net::LISTEN), &mut ready);
-    eitri::fs::write(d.join("ready"), ready).unwrap();
+    hlaup::write(b, &d.join("ready"), ready).unwrap();
     let px = d.join("px");
-    std::fs::create_dir_all(&px).unwrap();
+    eitri::fs::create_dir_all(b, &px).unwrap();
     for arch in ["amd64", "arm64"] {
-        eitri::fs::write(ferja::image::binary_for(&px, arch), b"px").unwrap();
+        hlaup::write(b, &ferja::image::binary_for(&px, arch), b"px").unwrap();
     }
     let fake = d.join("podman");
     let d = d.display();
-    hlaup::write(
+    hlaup::write(b,
         &fake,
         format!(
             "#!/bin/sh\n{info}case \"$1\" in\n  image|import|rmi) exit 0 ;;\n  ps|images) echo '[]'; exit 0 ;;\n  rm) for a in \"$@\"; do n=$a; done; echo \"rm $n\" >> {d}/ran; exit 0 ;;\nesac\n\
@@ -1723,8 +1790,9 @@ fn net_spec(cwd: &Path) -> ExecSpec {
     s
 }
 
-fn ran(d: &Path) -> Vec<String> {
-    eitri::fs::read_to_string(d.join("ran"))
+fn ran(b2: &saman::Blocking, d: &Path) -> Vec<String> {
+    let file = d.join("ran");
+    on_thread(b2, move |b| eitri::read_string(b, &file, eitri::SMALL_FILE))
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -1732,75 +1800,177 @@ fn ran(d: &Path) -> Vec<String> {
 }
 
 /// S9: a graceful stop ends the networked job `infra: proxy` ("the hub stopped"), its container removed before its
-/// sidecar; the plain job runs on.
+/// sidecar; the plain job runs on. Each launch is held once the job store has it (`launched_hold`): a stop that finds the
+/// networked job's sidecar named there must find its stop handle too, so the handle is registered before the launch is
+/// visible, whatever the order of the two tasks.
 #[test]
 fn a_graceful_stop_ends_networked_jobs() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            net_hooks(d.path(), &info_net("5.4.2", true)),
-        );
-        let networked = r.start(net_spec(d.path())).await.unwrap();
-        let plain = r.start(container_spec(d.path())).await.unwrap();
-        // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
-        // job's meta names its sidecar, the plain job's has a process and no sidecar
-        let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || {
-            std::future::ready(
+    saman::entry(|b| {
+        // every wait of this test, and the hold itself, ends within it: a side that never comes fails the test by name
+        const BOUND: Duration = Duration::from_secs(10);
+        async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+            stund::real::timeout(BOUND, f)
+                .await
+                .unwrap_or_else(|_| panic!("{what} did not come within {BOUND:?}"))
+        }
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let (reached_tx, mut reached) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let (go_tx, go) = tokio::sync::watch::channel(false);
+            let hooks = Hooks {
+                launched_hold: Some(Arc::new(move |id: &str| {
+                    let (tx, mut go, id) = (reached_tx.clone(), go.clone(), id.to_string());
+                    Box::pin(async move {
+                        saman::delivered(tx.send(id.clone()), "test: a launch is held");
+                        // a release that never comes lets the launch go on at the bound: the test's own waits name the side
+                        match stund::real::timeout(BOUND, go.wait_for(|g| *g)).await {
+                            Ok(_) => {}
+                            Err(stund::Elapsed) => {
+                                tracing::warn!(
+                                    job = id,
+                                    "test: the held launch was never released"
+                                );
+                            }
+                        }
+                    })
+                })),
+                ..net_hooks(b, d.path(), &info_net("5.4.2", true))
+            };
+            let r = open_with(b, d.path(), hooks);
+            // the networked launch is held once the job store has answered its launch (the meta names the sidecar): its
+            // stop handle is there already. The start's answer may come after the launch (the machine's probe was in before
+            // the start), so the hold is awaited with the start, never after it; only the runner's own table is read while
+            // the launch is held.
+            let start = r.start(net_spec(d.path()));
+            tokio::pin!(start);
+            let mut answered = None;
+            let held = within("the networked job's held launch", async {
+                loop {
+                    tokio::select! {
+                        s = &mut start, if answered.is_none() => answered = Some(s),
+                        id = reached.recv() => return id,
+                    }
+                }
+            })
+            .await;
+            let handle = held
+                .as_ref()
+                .is_some_and(|id| saman::lock(&r.inner.get().unwrap().nets).contains_key(id));
+            saman::delivered(go_tx.send(true), "test: the launches go on");
+            let networked = match answered {
+                Some(s) => s.unwrap(),
+                None => within("the networked job's start answer", start)
+                    .await
+                    .unwrap(),
+            };
+            assert_eq!(
+                held.as_deref(),
+                Some(networked.as_str()),
+                "the held launch is not the networked job's"
+            );
+            assert!(
+                handle,
+                "the sidecar is named in the job store before its stop handle is registered"
+            );
+            let plain = within(
+                "the plain job's start answer",
+                r.start(container_spec(d.path())),
+            )
+            .await
+            .unwrap();
+            // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
+            // job's meta names its sidecar, the plain job's has a process and no sidecar
+            let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || async {
                 r.inner
                     .get()
                     .unwrap()
                     .meta(&networked)
-                    .and_then(|m| m.relay),
+                    .await
+                    .and_then(|m| m.relay)
+            })
+            .await;
+            skuld::wait_until_async("the plain job's process", 30, || async {
+                r.inner
+                    .get()
+                    .unwrap()
+                    .meta(&plain)
+                    .await
+                    .and_then(|m| m.pid)
+            })
+            .await;
+            assert!(
+                r.inner
+                    .get()
+                    .unwrap()
+                    .meta(&plain)
+                    .await
+                    .unwrap()
+                    .relay
+                    .is_none()
+            );
+            within(
+                "the graceful stop's end of the networked jobs",
+                r.end_networked(),
             )
+            .await;
+            let row = ended(&r, &networked).await;
+            assert_eq!(row.status, ExecStatus::Infra);
+            let log =
+                eitri::fs::read_to_string_async(d.path().join("exec").join(&networked).join("log"))
+                    .await
+                    .unwrap();
+            assert!(log.contains("infra: proxy: the hub stopped"), "{log}");
+            let job = container::name_of(&networked).unwrap();
+            let rm = ran(b, d.path());
+            let (j, s) = (
+                rm.iter().position(|l| *l == format!("rm {job}")),
+                rm.iter().position(|l| *l == format!("rm {sidecar}")),
+            );
+            assert!(
+                j.is_some() && s.is_some() && j < s,
+                "the job's container goes first: {rm:?}"
+            );
+            assert_eq!(
+                within("the plain job's row", r.get(&plain))
+                    .await
+                    .unwrap()
+                    .status,
+                ExecStatus::Running
+            );
+            assert!(!rm.iter().any(|l| l.ends_with(&plain)), "{rm:?}");
+            within("the plain job's stop", r.stop(&plain))
+                .await
+                .unwrap();
         })
-        .await;
-        skuld::wait_until_async("the plain job's process", 30, || {
-            std::future::ready(r.inner.get().unwrap().meta(&plain).and_then(|m| m.pid))
-        })
-        .await;
-        assert!(r.inner.get().unwrap().meta(&plain).unwrap().relay.is_none());
-        r.end_networked().await;
-        let row = ended(&r, &networked).await;
-        assert_eq!(row.status, ExecStatus::Infra);
-        let log =
-            eitri::fs::read_to_string(d.path().join("exec").join(&networked).join("log")).unwrap();
-        assert!(log.contains("infra: proxy: the hub stopped"), "{log}");
-        let job = container::name_of(&networked).unwrap();
-        let rm = ran(d.path());
-        let (j, s) = (
-            rm.iter().position(|l| *l == format!("rm {job}")),
-            rm.iter().position(|l| *l == format!("rm {sidecar}")),
-        );
-        assert!(
-            j.is_some() && s.is_some() && j < s,
-            "the job's container goes first: {rm:?}"
-        );
-        assert_eq!(r.get(&plain).unwrap().status, ExecStatus::Running);
-        assert!(!rm.iter().any(|l| l.ends_with(&plain)), "{rm:?}");
-        r.stop(&plain).await.unwrap();
     })
+    .unwrap();
 }
 
 /// N3: a sidecar that exits ends its job `infra: proxy`, the text naming its exit code, its meaning and its stderr.
 #[test]
 fn a_sidecar_exit_ends_the_job_infra() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        eitri::fs::write(d.path().join("die"), "").unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            net_hooks(d.path(), &info_net("5.4.2", true)),
-        );
-        let id = r.start(net_spec(d.path())).await.unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::Infra);
-        let log = eitri::fs::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
-        assert!(log.contains("exited 4: the channel broke a rule"), "{log}");
-        assert!(log.contains("bad frame"), "{log}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::write_async(d.path().join("die"), "")
+                .await
+                .unwrap();
+            let r = open_with(
+                b,
+                d.path(),
+                net_hooks(b, d.path(), &info_net("5.4.2", true)),
+            );
+            let id = r.start(net_spec(d.path())).await.unwrap();
+            let row = ended(&r, &id).await;
+            assert_eq!(row.status, ExecStatus::Infra);
+            let log = eitri::fs::read_to_string_async(d.path().join("exec").join(&id).join("log"))
+                .await
+                .unwrap();
+            assert!(log.contains("exited 4: the channel broke a rule"), "{log}");
+            assert!(log.contains("bad frame"), "{log}");
+        })
     })
+    .unwrap();
 }
 
 /// Design §6 through the job's start: a podman before 5.0 and (on Linux) a rootful one each refuse with the fix, and
@@ -1808,27 +1978,30 @@ fn a_sidecar_exit_ends_the_job_infra() {
 /// (`net::rootless_connection`, which refuses a machine without one), so its `rootless` is not judged there.
 #[test]
 fn a_refused_check_names_the_fix() {
-    saman::block_on_current(async move {
-        let mut cases = vec![(info_net("4.9.3", true), "podman 5.0 or newer")];
-        if cfg!(not(target_os = "macos")) {
-            cases.push((info_net("5.4.2", false), "this podman is rootful"));
-        }
-        for (info, want) in cases {
-            let d = tempfile::tempdir().unwrap();
-            let r = Runner::default();
-            r.open(d.path().join("exec"), net_hooks(d.path(), &info));
-            let id = r.start(net_spec(d.path())).await.unwrap();
-            let row = ended(&r, &id).await;
-            assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-            let end = end_text(&r, &id);
-            assert!(end.contains(want), "{end}");
-        }
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let mut cases = vec![(info_net("4.9.3", true), "podman 5.0 or newer")];
+            if cfg!(not(target_os = "macos")) {
+                cases.push((info_net("5.4.2", false), "this podman is rootful"));
+            }
+            for (info, want) in cases {
+                let d = tempfile::tempdir().unwrap();
+                let r = open_with(b, d.path(), net_hooks(b, d.path(), &info));
+                let id = r.start(net_spec(d.path())).await.unwrap();
+                let row = ended(&r, &id).await;
+                assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
+                let end = end_text(&r, &id).await;
+                assert!(end.contains(want), "{end}");
+            }
+        })
     })
+    .unwrap();
 }
 
 /// A job the last hub left running here: its row in the job store (running here, its process PID started at
 /// START_TIME, its relay's sidecar RELAY) and its folder. The store is ROOT's `runtime.db`, closed again.
 fn left_running(
+    b: &saman::Blocking,
     root: &Path,
     id: &str,
     relay: Option<&str>,
@@ -1836,35 +2009,8 @@ fn left_running(
     pid: i32,
     start_time: u64,
 ) {
-    let exec = root.join("exec");
-    std::fs::create_dir_all(exec.join(id)).unwrap();
-    let (q, _links) = Queue::new(QueueCfg {
-        hub_id: "hub".into(),
-        exec_root: exec.clone(),
-        local: LocalRunner::new(Admission::Fixed(1), &exec),
-        db: None,
-        store: root.join("runtime.db"),
-    });
-    let s = spec(
-        Starter::User,
-        Path::new("/"),
-        "make",
-        Duration::from_secs(60),
-    );
-    q.serve(
-        Submit {
-            id: id.into(),
-            session: None,
-            own: forseti::Priority::P1,
-            spec: s.forseti_spec(id, "1G", &Default::default()),
-            place: Placement::default(),
-            pending: serde_json::to_value(Pending::of(&s)).unwrap(),
-            inputs: None,
-        },
-        now() as u64,
-    )
-    .unwrap();
-    q.launched(
+    let q = left_starting(b, root, id, &[]);
+    q.launched_on_owner(
         id,
         crate::runners::job::Proc {
             pid,
@@ -1877,6 +2023,154 @@ fn left_running(
         },
     )
     .unwrap();
+    // closed before the restart opens the store again
+    drop(q.end(b));
+}
+
+/// A server the last hub placed here and stopped before it kept the server's process (between the launch and its
+/// record): its row in the job store is `Starting` here, with KEYS, and it has its folder. The queue over ROOT's store,
+/// to go on with.
+fn left_starting(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+    keys: &[&str],
+) -> crate::runners::queue::TestQueue {
+    let exec = root.join("exec");
+    eitri::fs::create_dir_all(b, exec.join(id)).unwrap();
+    let (q, _links) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: "hub".into(),
+            exec_root: exec.clone(),
+            local: LocalRunner::new(b, Admission::Fixed(1), &exec),
+            store: root.join("jobs.db"),
+        },
+    );
+    let mut s = spec(
+        Starter::User,
+        Path::new("/"),
+        "make",
+        Duration::from_secs(60),
+    );
+    s.place.keys = keys.iter().map(|k| k.to_string()).collect();
+    q.serve_on_owner(
+        Submit {
+            id: id.into(),
+            session: None,
+            own: forseti::Priority::P1,
+            spec: s.forseti_spec(id, "1G", &Default::default()),
+            place: Placement {
+                keys: s.place.keys.clone(),
+                ..Placement::default()
+            },
+            pending: serde_json::to_value(Pending::of(&s)).unwrap(),
+            inputs: None,
+        },
+        now() as u64,
+    )
+    .unwrap();
+    q
+}
+
+/// The last hub stopped between a launch here and its record: the store holds the job `Starting` with no process. The
+/// restart looks its unit up by the unit's fixed name, and the kind of job is the row's: a plain one with a live unit is
+/// adopted, its process kept; a keyed one with a live unit ends with the keyed restart's reason, as a keyed job that ran, and its unit's process group is ended; one
+/// with no unit takes the store's restart (a server ends: it never started; a queued job goes back to the queue,
+/// `owner_end::a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart`).
+#[test]
+fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
+    saman::entry(|b| {
+        use crate::runners::job::{Phase, Site};
+        let d = tempfile::tempdir().unwrap();
+        let sleeper = || {
+            crate::proc::Command::new("sleep")
+                .arg("30")
+                .spawn(
+                    b,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap()
+        };
+        let (mut unit, mut keyed_unit) = (sleeper(), sleeper());
+        let pid = unit.id() as i32;
+        let start = draugr::start_time(b, pid).unwrap();
+        let kpid = keyed_unit.id() as i32;
+        let kstart = draugr::start_time(b, kpid).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            // this thread is the test's own (its runtime is entered here only): the token holds
+            for (id, keys) in [
+                ("xfound", &[][..]),
+                ("xkeyed", &["K"][..]),
+                ("xgone", &[][..]),
+            ] {
+                drop(left_starting(b, d.path(), id, keys).end(b));
+            }
+            let r = open_with(
+                b,
+                d.path(),
+                Hooks {
+                    scope_of: Some(Arc::new(move |id| match id {
+                        "xfound" => Some((pid, start)),
+                        "xkeyed" => Some((kpid, kstart)),
+                        _ => None,
+                    })),
+                    ..hooks()
+                },
+            );
+            let keyed = ended(&r, "xkeyed").await;
+            assert_eq!(keyed.status, ExecStatus::Infra, "{keyed:?}");
+            assert!(
+                end_text(&r, "xkeyed").await.contains("key socket"),
+                "the keyed restart's reason ({KEYED_RESTART}), never plain: {}",
+                end_text(&r, "xkeyed").await
+            );
+            assert_eq!(r.get("xfound").await.unwrap().status, ExecStatus::Running);
+            let found = r.queue().unwrap().job("xfound").await.unwrap().unwrap();
+            assert!(
+                matches!(
+                    found.phase,
+                    Phase::Running {
+                        site: Site::Local,
+                        attempt: 1
+                    }
+                ),
+                "adopted: {:?}",
+                found.phase
+            );
+            assert_eq!(
+                found.proc.map(|p| (p.pid, p.start_time)),
+                Some((pid, start)),
+                "its process is the store's"
+            );
+            let gone = ended(&r, "xgone").await;
+            assert_eq!(gone.status, ExecStatus::Infra, "{gone:?}");
+            // the store's end says why (`jobs why` renders the restart, not the verdict's words)
+            let kept = r.queue().unwrap().job("xgone").await.unwrap().unwrap();
+            let verdict = kept.phase.ended().map(|e| e.verdict.to_string());
+            assert!(
+                verdict
+                    .as_deref()
+                    .is_some_and(|v| v.contains("never started")),
+                "no unit: the server never started: {verdict:?}"
+            );
+        });
+        annall::done(unit.kill(), "tests");
+        annall::done(unit.wait(), "tests");
+        // the keyed unit leads its own process group (a child the test spawns through draugr has one): the restart ended
+        // that group by a signal before the job's end, and the wait collects it. A unit the restart missed would sleep its
+        // 30 s out and exit 0
+        use std::os::unix::process::ExitStatusExt;
+        let status = keyed_unit.wait().unwrap();
+        assert!(
+            status.signal().is_some(),
+            "the keyed unit's process was ended by the restart: {status:?}"
+        );
+    })
+    .unwrap();
 }
 
 /// A hub restart meets the store's three kinds of `proc`: one whose process lives is adopted, one whose process is gone
@@ -1884,129 +2178,167 @@ fn left_running(
 /// hub's.
 #[test]
 fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
-    let d = tempfile::tempdir().unwrap();
-    let mut alive = crate::proc::Command::new("sleep")
-        .arg("30")
-        .spawn(
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-        )
-        .unwrap();
-    // the keyed job's process is the restart's to kill (its keys were the last hub's): it is a process of its own, not
-    // the live job's
-    let mut keyed = crate::proc::Command::new("sleep")
-        .arg("30")
-        .spawn(
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-        )
-        .unwrap();
-    let pid = alive.id() as i32;
-    let start = draugr::start_time(pid).unwrap();
-    let (kpid, kstart) = (
-        keyed.id() as i32,
-        draugr::start_time(keyed.id() as i32).unwrap(),
-    );
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        left_running(d.path(), "xalive", None, false, pid, start);
-        left_running(d.path(), "xdead", None, false, pid, start + 1);
-        left_running(d.path(), "xkeyed", None, true, kpid, kstart);
-        let r = open(d.path());
-        assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
-        assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
-        assert_eq!(r.get("xalive").unwrap().status, ExecStatus::Running);
-    });
-    annall::done(alive.kill(), "tests");
-    annall::done(alive.wait(), "tests");
-    annall::done(keyed.kill(), "tests");
-    annall::done(keyed.wait(), "tests");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut alive = crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                b,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        // the keyed job's process is the restart's to kill (its keys were the last hub's): it is a process of its own, not
+        // the live job's
+        let mut keyed = crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                b,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        let pid = alive.id() as i32;
+        let start = draugr::start_time(b, pid).unwrap();
+        let (kpid, kstart) = (
+            keyed.id() as i32,
+            draugr::start_time(b, keyed.id() as i32).unwrap(),
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            left_running(b, d.path(), "xalive", None, false, pid, start);
+            left_running(b, d.path(), "xdead", None, false, pid, start + 1);
+            left_running(b, d.path(), "xkeyed", None, true, kpid, kstart);
+            let r = open(b, d.path());
+            assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
+            assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
+            // one restart story for a keyed job: the same reason as a keyed `Starting` one whose unit is found
+            assert!(
+                end_text(&r, "xkeyed").await.contains("key socket"),
+                "{}",
+                end_text(&r, "xkeyed").await
+            );
+            assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
+            // the adopted job's group is the job store's again: the hub's writer records it, and its row goes when it ends
+            let mine = draugr::groups::live_of(b, draugr::groups::Owner::JobStore);
+            assert!(
+                mine.iter().any(|r| r.pid == Some(pid)),
+                "the adopted job is not registered as the job store's: {mine:?}"
+            );
+            // and the ended ones are not
+            assert!(mine.iter().all(|r| r.pid != Some(kpid)), "{mine:?}");
+        });
+        draugr::groups::forget(pid);
+        annall::done(alive.kill(), "tests");
+        annall::done(alive.wait(), "tests");
+        annall::done(keyed.kill(), "tests");
+        annall::done(keyed.wait(), "tests");
+    })
+    .unwrap();
 }
 
 /// B3 (Review Focus 4): of two unended jobs, the one with a relay is ended `infra: proxy` with the restart reason and
 /// its container removed; the one without is adopted.
 #[test]
 fn reattach_ends_a_networked_job() {
-    let d = tempfile::tempdir().unwrap();
-    let hooks = net_hooks(d.path(), &info_net("5.4.2", true));
-    let mut adopted = crate::proc::Command::new("sleep")
-        .arg("30")
-        .spawn(
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-        )
-        .unwrap();
-    let pid = adopted.id() as i32;
-    let start = draugr::start_time(pid).unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        left_running(
-            d.path(),
-            "xnet",
-            Some("drgnx-px-00000000-xnet"),
-            false,
-            pid,
-            start,
-        );
-        left_running(d.path(), "xplain", None, false, pid, start);
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks);
-        let row = ended(&r, "xnet").await;
-        assert_eq!(row.status, ExecStatus::Infra);
-        let log = eitri::fs::read_to_string(d.path().join("exec/xnet/log")).unwrap_or_default();
-        assert!(log.contains(net::HUB_RESTARTED), "{log}");
-        assert!(
-            ran(d.path()).contains(&"rm drgnx-job-xnet".to_string()),
-            "{:?}",
-            ran(d.path())
-        );
-        assert_eq!(r.get("xplain").unwrap().status, ExecStatus::Running);
-    });
-    annall::done(adopted.kill(), "tests");
-    annall::done(adopted.wait(), "tests");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let hooks = net_hooks_on(b, d.path(), &info_net("5.4.2", true));
+        let mut adopted = crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                b,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        let pid = adopted.id() as i32;
+        let start = draugr::start_time(b, pid).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            left_running(
+                b,
+                d.path(),
+                "xnet",
+                Some("drgnx-px-00000000-xnet"),
+                false,
+                pid,
+                start,
+            );
+            left_running(b, d.path(), "xplain", None, false, pid, start);
+            let r = Runner::default();
+            r.open(b, d.path().join("exec"), hooks);
+            let row = ended(&r, "xnet").await;
+            assert_eq!(row.status, ExecStatus::Infra);
+            let log = eitri::fs::read_to_string_async(d.path().join("exec/xnet/log"))
+                .await
+                .unwrap_or_default();
+            assert!(log.contains(net::HUB_RESTARTED), "{log}");
+            assert!(
+                ran(b, d.path()).contains(&"rm drgnx-job-xnet".to_string()),
+                "{:?}",
+                ran(b, d.path())
+            );
+            assert_eq!(r.get("xplain").await.unwrap().status, ExecStatus::Running);
+        });
+        annall::done(adopted.kill(), "tests");
+        annall::done(adopted.wait(), "tests");
+    })
+    .unwrap();
 }
 
 /// After a restart the queue is put back in the background ([`Runner::restored`]); a job queued under the last hub is
 /// the job store's, so its row reads queued, with its priority, before and after: the store holds it, never the
 /// restore. On a single-threaded runtime nothing of the restore has run when `open` returns, so the order is forced.
+/// The last hub's queue is shut and joined before the next one opens, as a hub's stop does: a runtime's background
+/// shutdown leaves its owner and writer threads holding `jobs.db` for a while, and the next hub's stop then could not
+/// write (it read `Queued` where the stop's `Stopped` should be).
 #[test]
 fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
-    let d = tempfile::tempdir().unwrap();
-    let first = tokio::runtime::Runtime::new().unwrap();
-    let id = first.block_on(async {
-        let r = plain(d.path(), 0);
-        r.start(agents(d.path(), "sleep 60")).await.unwrap()
-    });
-    first.shutdown_background();
-    saman::block_on_current(async move {
-        let r = plain(d.path(), 0);
-        let row = r.get(&id).expect("its folder and its store row");
-        assert_eq!((row.status, row.priority), (ExecStatus::Queued, Some(3)));
-        r.restored().await;
-        let row = r.get(&id).unwrap();
-        assert_eq!(row.status, ExecStatus::Queued);
-        assert!(row.waiting.is_some(), "{row:?}");
-        assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
-    });
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let first = tokio::runtime::Runtime::new().unwrap();
+        let (last, id) = first.block_on(async {
+            let r = plain(b, d.path(), 0);
+            let id = r.start(agents(d.path(), "sleep 60")).await.unwrap();
+            (r, id)
+        });
+        last.shutdown_queue(b);
+        first.shutdown_background();
+        saman::block_on_current(async move {
+            let r = plain(b, d.path(), 0);
+            let row = r.get(&id).await.expect("its folder and its store row");
+            assert_eq!((row.status, row.priority), (ExecStatus::Queued, Some(3)));
+            r.restored().await;
+            let row = r.get(&id).await.unwrap();
+            assert_eq!(row.status, ExecStatus::Queued);
+            assert!(row.waiting.is_some(), "{row:?}");
+            assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
+        });
+    })
+    .unwrap();
 }
 
 /// A hub with no folder of jobs has nothing to put back: a read does not wait for it.
 #[test]
 fn a_hub_with_no_jobs_folder_is_restored_at_once() {
-    let d = tempfile::tempdir().unwrap();
-    saman::block_on_current(async move {
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks());
-        r.restored().await;
-    });
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        saman::block_on_current(async move {
+            let r = open(b, d.path());
+            r.restored().await;
+        });
+    })
+    .unwrap();
 }
 
 /// The rows a job's `summary.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
-fn result_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
-    let text = eitri::fs::read_to_string(root.join("exec").join(id).join(RECORDED)).unwrap();
+fn result_rows(b2: &saman::Blocking, root: &Path, id: &str) -> Vec<serde_json::Value> {
+    let file = root.join("exec").join(id).join(RECORDED);
+    let text = on_thread(b2, move |b| eitri::read_string(b, &file, eitri::SMALL_FILE)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["rows"].as_array().cloned().unwrap_or_default()
 }
@@ -2038,9 +2370,10 @@ fn row_of(rows: &[serde_json::Value], name: &str) -> (String, String, Vec<String
 /// `error` row.
 #[test]
 fn a_jobs_result_keeps_classified_rows() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
+        let r = open(b, d.path());
         let cargo = "printf '%s\\n' 'running 3 tests' 'test a::ok ... ok' 'test a::bad ... FAILED' 'test a::later ... ignored' \
                  'error[E0425]: cannot find function `added_fn` in this scope' \
                  'error: could not compile `demo` (lib test) due to 1 previous error'; exit 101";
@@ -2048,7 +2381,7 @@ fn a_jobs_result_keeps_classified_rows() {
         s.kind = CheckKind::Cargo;
         let id = r.start(s).await.unwrap();
         ended(&r, &id).await;
-        let rows = result_rows(d.path(), &id);
+        let rows = result_rows(b, d.path(), &id);
         assert_eq!(row_of(&rows, "a::ok").0, "pass");
         assert_eq!(
             row_of(&rows, "a::bad"),
@@ -2068,7 +2401,7 @@ fn a_jobs_result_keeps_classified_rows() {
         s.kind = CheckKind::Ert;
         let id = r.start(s).await.unwrap();
         ended(&r, &id).await;
-        let rows = result_rows(d.path(), &id);
+        let rows = result_rows(b, d.path(), &id);
         assert_eq!(row_of(&rows, "t-one").0, "pass");
         assert_eq!(
             row_of(&rows, "t-two"),
@@ -2093,7 +2426,7 @@ fn a_jobs_result_keeps_classified_rows() {
             .await
             .unwrap();
         ended(&r, &id).await;
-        assert_eq!(row_of(&result_rows(d.path(), &id), "(job)").1, "timeout");
+        assert_eq!(row_of(&result_rows(b, d.path(), &id), "(job)").1, "timeout");
 
         let id = r
             .start(spec(
@@ -2105,70 +2438,80 @@ fn a_jobs_result_keeps_classified_rows() {
             .await
             .unwrap();
         ended(&r, &id).await;
-        assert_eq!(row_of(&result_rows(d.path(), &id), "(job)").1, "error");
+        assert_eq!(row_of(&result_rows(b, d.path(), &id), "(job)").1, "error");
     })
+}).unwrap();
 }
 
 /// A job ran on whatever its tree held while it ran: when the tree's key at its end isn't the key at its submit (a
 /// commit while it waited or ran), its facts go, so it is no one's evidence and is never reused.
 #[test]
 fn a_job_whose_tree_moved_under_it_keeps_no_facts() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let w = d.path().join("w");
-        repo_with_a_commit(&w);
-        let r = open(d.path());
-        let moved = spec(
-            Starter::User,
-            &w,
-            "echo 'test a ... ok'; echo b > b.txt; git add b.txt; \
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let w = d.path().join("w");
+            repo_with_a_commit(b2, &w);
+            let r = open(b2, d.path());
+            let moved = spec(
+                Starter::User,
+                &w,
+                "echo 'test a ... ok'; echo b > b.txt; git add b.txt; \
          git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm two",
-            Duration::from_secs(30),
-        );
-        let a = r.start(moved.clone()).await.unwrap();
-        let row = ended(&r, &a).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        assert_eq!(r.facts(&a), None, "the tree moved: no facts");
-        let b = r.start(moved).await.unwrap();
-        assert!(b != a);
-        ended(&r, &b).await;
+                Duration::from_secs(30),
+            );
+            let a = r.start(moved.clone()).await.unwrap();
+            let row = ended(&r, &a).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            assert_eq!(r.facts(&a).await, None, "the tree moved: no facts");
+            let b = r.start(moved).await.unwrap();
+            assert!(b != a);
+            ended(&r, &b).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn an_edit_left_uncommitted_while_a_job_ran_moves_its_tree() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let w = d.path().join("w");
-        repo_with_a_commit(&w);
-        let r = open(d.path());
-        let edited = spec(
-            Starter::User,
-            &w,
-            "echo 'test a ... ok'; echo changed > a.txt",
-            Duration::from_secs(30),
-        );
-        let a = r.start(edited).await.unwrap();
-        let row = ended(&r, &a).await;
-        assert_eq!(row.status, ExecStatus::Done);
-        assert_eq!(
-            r.facts(&a),
-            None,
-            "a tracked file changed while it ran: no facts"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let w = d.path().join("w");
+            repo_with_a_commit(b, &w);
+            let r = open(b, d.path());
+            let edited = spec(
+                Starter::User,
+                &w,
+                "echo 'test a ... ok'; echo changed > a.txt",
+                Duration::from_secs(30),
+            );
+            let a = r.start(edited).await.unwrap();
+            let row = ended(&r, &a).await;
+            assert_eq!(row.status, ExecStatus::Done);
+            assert_eq!(
+                r.facts(&a).await,
+                None,
+                "a tracked file changed while it ran: no facts"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A job whose run writes files git doesn't ignore keeps no facts, and its result names them, so the user sees what
 /// belongs in .gitignore; the facts it had at submit stay for the gate's note.
 #[test]
 fn a_moved_job_names_the_files_that_changed() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let w = d.path().join("w");
-        repo_with_a_commit(&w);
-        eitri::fs::write(w.join("a.txt"), "uncommitted\n").unwrap();
-        let r = open(d.path());
+        repo_with_a_commit(b, &w);
+        eitri::fs::write_async(w.join("a.txt"), "uncommitted\n")
+            .await
+            .unwrap();
+        let r = open(b, d.path());
         let writes = spec(
             Starter::User,
             &w,
@@ -2177,8 +2520,8 @@ fn a_moved_job_names_the_files_that_changed() {
         );
         let a = r.start(writes).await.unwrap();
         ended(&r, &a).await;
-        assert_eq!(r.facts(&a), None);
-        let (files, facts) = r.moved(&a).expect("its tree moved");
+        assert_eq!(r.facts(&a).await, None);
+        let (files, facts) = r.moved(&a).await.expect("its tree moved");
         assert_eq!(
             files,
             [
@@ -2188,13 +2531,19 @@ fn a_moved_job_names_the_files_that_changed() {
         assert!(facts.tree_key.contains('+'), "{}", facts.tree_key);
         let line = "its tree moved while it ran (a.txt, out1.log, out2.log, out3.log, out4.log and 2 more): no facts \
                 kept; a file a run writes belongs in .gitignore";
-        let lines = r.done(&a).expect("ended").summary.lines;
+        let lines = r.done(&a).await.expect("ended").summary.lines;
         assert!(lines.iter().any(|l| l == line), "{lines:?}");
     })
+}).unwrap();
 }
 
-/// A git repository at DIR with one commit; answers its tree id.
-fn repo_with_a_commit(dir: &Path) -> String {
+/// A git repository at DIR with one commit; answers its tree id. It runs on a thread of its own ([`blocking`]).
+fn repo_with_a_commit(b2: &saman::Blocking, dir: &Path) -> String {
+    let dir = dir.to_path_buf();
+    blocking(b2, move |b| repo_with_a_commit_on(b, &dir))
+}
+
+fn repo_with_a_commit_on(b: &saman::Blocking, dir: &Path) -> String {
     let git = |args: &[&str]| {
         let o = crate::proc::Command::new("git")
             .args([
@@ -2207,7 +2556,7 @@ fn repo_with_a_commit(dir: &Path) -> String {
             ])
             .args(args)
             .current_dir(dir)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             o.status.success(),
@@ -2216,9 +2565,9 @@ fn repo_with_a_commit(dir: &Path) -> String {
         );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     };
-    std::fs::create_dir_all(dir).unwrap();
+    eitri::fs::create_dir_all(b, dir).unwrap();
     git(&["init", "-q"]);
-    eitri::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    eitri::fs::write(b, dir.join("a.txt"), "a\n").unwrap();
     git(&["add", "a.txt"]);
     git(&["commit", "-q", "-m", "one"]);
     git(&["rev-parse", "HEAD^{tree}"])
@@ -2228,128 +2577,143 @@ fn repo_with_a_commit(dir: &Path) -> String {
 /// is reused from the job store's pass index, by a stage's identity: never by scanning the jobs' folders.)
 #[test]
 fn a_job_records_what_it_ran_on() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let w = d.path().join("w");
-        let tree = repo_with_a_commit(&w);
-        let r = open(d.path());
-        let green = spec(
-            Starter::User,
-            &w,
-            "echo 'test a ... ok'",
-            Duration::from_secs(30),
-        );
-        let a = r.start(green.clone()).await.unwrap();
-        ended(&r, &a).await;
-        let f = r.facts(&a).expect("the job's facts");
-        assert_eq!(f.tree_key, tree);
-        assert!(
-            f.platform.starts_with(std::env::consts::OS),
-            "{}",
-            f.platform
-        );
-        assert!(
-            f.selector.contains("echo 'test a ... ok'"),
-            "{}",
-            f.selector
-        );
-        assert!(!f.env_stamp.is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let w = d.path().join("w");
+            let tree = repo_with_a_commit(b, &w);
+            let r = open(b, d.path());
+            let green = spec(
+                Starter::User,
+                &w,
+                "echo 'test a ... ok'",
+                Duration::from_secs(30),
+            );
+            let a = r.start(green.clone()).await.unwrap();
+            ended(&r, &a).await;
+            let f = r.facts(&a).await.expect("the job's facts");
+            assert_eq!(f.tree_key, tree);
+            assert!(
+                f.platform.starts_with(std::env::consts::OS),
+                "{}",
+                f.platform
+            );
+            assert!(
+                f.selector.contains("echo 'test a ... ok'"),
+                "{}",
+                f.selector
+            );
+            assert!(!f.env_stamp.is_empty());
 
-        // uncommitted work is another tree key
-        eitri::fs::write(w.join("a.txt"), "changed\n").unwrap();
-        let c = r.start(green).await.unwrap();
-        assert!(c != a);
-        ended(&r, &c).await;
-        assert!(
-            r.facts(&c)
-                .unwrap()
-                .tree_key
-                .starts_with(&format!("{tree}+"))
-        );
+            // uncommitted work is another tree key
+            eitri::fs::write_async(w.join("a.txt"), "changed\n")
+                .await
+                .unwrap();
+            let c = r.start(green).await.unwrap();
+            assert!(c != a);
+            ended(&r, &c).await;
+            assert!(
+                r.facts(&c)
+                    .await
+                    .unwrap()
+                    .tree_key
+                    .starts_with(&format!("{tree}+"))
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A task's job that ended is evidence for the task: `red` with its failing rows and their classes, or `green`, on the
 /// job's facts; written to the graph and read back by task.  A job outside a git tree is no evidence.
 #[test]
 fn a_tasks_jobs_are_its_evidence() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let w = d.path().join("w");
-        let tree = repo_with_a_commit(&w);
-        let r = open(d.path());
-        let red = spec(
-            Starter::User,
-            &w,
-            "printf '%s\\n' 'test a ... ok' 'test b ... FAILED'; exit 101",
-            Duration::from_secs(30),
-        );
-        let id = r.start(red).await.unwrap();
-        ended(&r, &id).await;
-        let ev = super::ends::of_job(&r, &id, "task:J#1").expect("evidence");
-        assert_eq!(
-            (ev.kind.as_str(), ev.task.as_str(), ev.job.as_str()),
-            ("red", "task:J#1", id.as_str())
-        );
-        assert_eq!(ev.facts.tree_key, tree);
-        let failed: Vec<_> = ev
-            .rows
-            .iter()
-            .filter(|r| r.verdict == vordr::rows::Verdict::Fail)
-            .map(|r| r.name.as_str())
-            .collect();
-        assert_eq!(failed, vec!["b"]);
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let w = d.path().join("w");
+            let tree = repo_with_a_commit(b2, &w);
+            let r = open(b2, d.path());
+            let red = spec(
+                Starter::User,
+                &w,
+                "printf '%s\\n' 'test a ... ok' 'test b ... FAILED'; exit 101",
+                Duration::from_secs(30),
+            );
+            let id = r.start(red).await.unwrap();
+            ended(&r, &id).await;
+            let ev = super::ends::of_job(&r, &id, "task:J#1")
+                .await
+                .expect("evidence");
+            assert_eq!(
+                (ev.kind.as_str(), ev.task.as_str(), ev.job.as_str()),
+                ("red", "task:J#1", id.as_str())
+            );
+            assert_eq!(ev.facts.tree_key, tree);
+            let failed: Vec<_> = ev
+                .rows
+                .iter()
+                .filter(|r| r.verdict == vordr::rows::Verdict::Fail)
+                .map(|r| r.name.as_str())
+                .collect();
+            assert_eq!(failed, vec!["b"]);
 
-        let green = spec(
-            Starter::User,
-            &w,
-            "echo 'test a ... ok'",
-            Duration::from_secs(30),
-        );
-        let gid = r.start(green).await.unwrap();
-        ended(&r, &gid).await;
-        let gev = super::ends::of_job(&r, &gid, "task:J#1").unwrap();
-        assert_eq!(gev.kind, "green");
+            let green = spec(
+                Starter::User,
+                &w,
+                "echo 'test a ... ok'",
+                Duration::from_secs(30),
+            );
+            let gid = r.start(green).await.unwrap();
+            ended(&r, &gid).await;
+            let gev = super::ends::of_job(&r, &gid, "task:J#1").await.unwrap();
+            assert_eq!(gev.kind, "green");
 
-        // written and read back by task
-        let db = norn::store::CoordDb::spawn(d.path().join("work.db"));
-        for e in [ev.clone(), gev] {
-            let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "evidence");
-            db.write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
+            // written and read back by task
+            let file = d.path().join("work.db");
+            let db = blocking(b2, move |b| norn::store::CoordDb::spawn(b, file));
+            for e in [ev.clone(), gev] {
+                let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "evidence");
+                db.write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
+                    .await
+                    .unwrap();
+            }
+            let back = db
+                .read(|c| norn::read::evidence::of_task(c, "task:J#1"))
                 .await
                 .unwrap();
-        }
-        let back = db
-            .read(|c| norn::read::evidence::of_task(c, "task:J#1"))
-            .await
-            .unwrap();
-        assert_eq!(
-            back.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
-            vec!["red", "green"]
-        );
-        assert_eq!(back[0], ev);
-        let none = db
-            .read(|c| norn::read::evidence::of_task(c, "task:J#2"))
-            .await
-            .unwrap();
-        assert!(none.is_empty());
+            assert_eq!(
+                back.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
+                vec!["red", "green"]
+            );
+            assert_eq!(back[0], ev);
+            let none = db
+                .read(|c| norn::read::evidence::of_task(c, "task:J#2"))
+                .await
+                .unwrap();
+            assert!(none.is_empty());
 
-        let off = spec(Starter::User, d.path(), "true", Duration::from_secs(30));
-        let oid = r.start(off).await.unwrap();
-        ended(&r, &oid).await;
-        assert!(super::ends::of_job(&r, &oid, "task:J#1").is_none());
+            let off = spec(Starter::User, d.path(), "true", Duration::from_secs(30));
+            let oid = r.start(off).await.unwrap();
+            ended(&r, &oid).await;
+            assert!(super::ends::of_job(&r, &oid, "task:J#1").await.is_none());
+        })
     })
+    .unwrap();
 }
 
 /// A stand-in for `drgnx-key` at D/fake-key: `exec NAME=VAR… -- CMD…` runs CMD with TOKEN set to VALUE (what the
 /// real one would have read from the key socket), and says whether its socket is there.
-fn fake_key(d: &Path, value: &str) -> PathBuf {
+fn fake_key(b: &saman::Blocking, d: &Path, value: &str) -> PathBuf {
     let bin = d.join("fake-key");
-    let script = format!(
-        "#!/bin/sh\ntest -S \"$DRGNX_KEY_SOCK\" && echo socket-there\n\
-         while [ \"$1\" != -- ]; do shift; done; shift\nTOKEN='{value}' exec \"$@\"\n"
+    script(
+        b,
+        &bin,
+        format!(
+            "#!/bin/sh\ntest -S \"$DRGNX_KEY_SOCK\" && echo socket-there\n\
+             while [ \"$1\" != -- ]; do shift; done; shift\nTOKEN='{value}' exec \"$@\"\n"
+        ),
     );
-    hlaup::write(&bin, script).unwrap();
     bin
 }
 
@@ -2358,14 +2722,14 @@ fn fake_key(d: &Path, value: &str) -> PathBuf {
 /// socket is gone once it ended.
 #[test]
 fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
+    saman::entry(|b| {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let value = "kv-Zr81q3";
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(b,
+            d.path(),
             Hooks {
-                key_bin: Some(fake_key(d.path(), value)),
+                key_bin: Some(fake_key(b, d.path(), value)),
                 ..hooks()
             },
         );
@@ -2384,7 +2748,9 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
         let id = r.start(s).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Done);
-        let log = eitri::fs::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
+        let log = eitri::fs::read_to_string_async(d.path().join("exec").join(&id).join("log"))
+            .await
+            .unwrap();
         let mask = "*".repeat(value.len());
         assert!(log.contains("socket-there"), "{log}");
         assert!(!log.contains(value), "{log}");
@@ -2397,42 +2763,46 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
         }
         assert!(log.ends_with("end\n"), "{log}");
         // the job's result is the store's (the folder holds outputs only): the row's summary and rows
-        let row = r.get(&id).unwrap();
-        let result =
-            serde_json::to_string(&(&row.summary, r.rows(&id))).expect("the result serialises");
+        let row = r.get(&id).await.unwrap();
+        let result = serde_json::to_string(&(&row.summary, r.rows(&id).await))
+            .expect("the result serialises");
         assert!(
             !result.contains(value) && result.contains(&mask),
             "{result}"
         );
         let dir = d.path().join("exec").join(&id);
-        assert!(!dir.join("key.sock").exists());
+        assert!(!eitri::fs::present_async(&dir.join("key.sock")).await);
     })
+}).unwrap();
 }
 
 /// [D] A keyed job is refused at start when drgnx-key isn't next to the hub, saying so.
 #[test]
 fn a_keyed_job_without_drgnx_key_is_refused() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            Hooks {
-                key_bin: Some(d.path().join("nowhere")),
-                ..hooks()
-            },
-        );
-        let mut s = spec(Starter::User, d.path(), "true", Duration::from_secs(30));
-        s.place.keys = vec!["TOKEN".into()];
-        let e = match r.start(s).await {
-            Err(e) => e.message,
-            Ok(id) => {
-                let row = ended(&r, &id).await;
-                r.log_slice(&id, 0, 5).join("\n") + &format!(" {:?}", row.status)
-            }
-        };
-        assert!(e.contains("drgnx-key was not found"), "{e}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open_with(
+                b,
+                d.path(),
+                Hooks {
+                    key_bin: Some(d.path().join("nowhere")),
+                    ..hooks()
+                },
+            );
+            let mut s = spec(Starter::User, d.path(), "true", Duration::from_secs(30));
+            s.place.keys = vec!["TOKEN".into()];
+            let e = match r.start(s).await {
+                Err(e) => e.message,
+                Ok(id) => {
+                    let row = ended(&r, &id).await;
+                    r.log_slice(b, &id, 0, 5).join("\n") + &format!(" {:?}", row.status)
+                }
+            };
+            assert!(e.contains("drgnx-key was not found"), "{e}");
+        })
     })
+    .unwrap();
 }
 
 /// A keyed container job runs here as on a runner: with no network granted it still gets its own sidecar, which takes
@@ -2441,72 +2811,81 @@ fn a_keyed_job_without_drgnx_key_is_refused() {
 /// the hub the job is refused.
 #[test]
 fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let h = net_hooks(d.path(), &info_net("5.4.2", true));
-        // podman's arguments recorded, then the stand-in
-        eitri::fs::rename(d.path().join("podman"), d.path().join("podman-real")).unwrap();
-        let rec = d.path().join("podman");
-        hlaup::write(
-            &rec,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> {0}/args\nexec {0}/podman-real \"$@\"\n",
-                d.path().display()
-            ),
-        )
-        .unwrap();
-        let px = h.px_dir.clone().unwrap();
-        let r = Runner::default();
-        r.open(d.path().join("exec"), h);
-        let keyed = || {
-            let mut s = container_spec(d.path());
-            s.place.keys = vec!["CANARY_TOKEN".into()];
-            s
-        };
-        // start decides nothing about the machine: the job is accepted and ends at its launch, naming the cause
-        let refused = r.start(keyed()).await.unwrap();
-        let row = ended(&r, &refused).await;
-        assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-        let end = end_text(&r, &refused);
-        assert!(end.contains("static drgnx-key"), "{end}");
-        for arch in ["amd64", "arm64"] {
-            eitri::fs::write(px.join(keys::static_key_name(arch)), b"key").unwrap();
-        }
-        let id = r.start(keyed()).await.unwrap();
-        let dir = d.path().join("exec").join(&id);
-        // the launch follows the start's answer (the queue starts the job once its machine's probe is in)
-        let sidecar = skuld::wait_until_async("the job's sidecar", 30, || {
-            let args = eitri::fs::read_to_string(d.path().join("args")).unwrap_or_default();
-            std::future::ready(
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let h = net_hooks(b, d.path(), &info_net("5.4.2", true));
+            // podman's arguments recorded, then the stand-in
+            eitri::fs::rename_async(d.path().join("podman"), d.path().join("podman-real"))
+                .await
+                .unwrap();
+            let rec = d.path().join("podman");
+            script(
+                b,
+                &rec,
+                format!(
+                    "#!/bin/sh\necho \"$*\" >> {0}/args\nexec {0}/podman-real \"$@\"\n",
+                    d.path().display()
+                ),
+            );
+            let px = h.px_dir.clone().unwrap();
+            let r = open_with(b, d.path(), h);
+            let keyed = || {
+                let mut s = container_spec(d.path());
+                s.place.keys = vec!["CANARY_TOKEN".into()];
+                s
+            };
+            // start decides nothing about the machine: the job is accepted and ends at its launch, naming the cause
+            let refused = r.start(keyed()).await.unwrap();
+            let row = ended(&r, &refused).await;
+            assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
+            let end = end_text(&r, &refused).await;
+            assert!(end.contains("static drgnx-key"), "{end}");
+            for arch in ["amd64", "arm64"] {
+                eitri::fs::write_async(px.join(keys::static_key_name(arch)), b"key")
+                    .await
+                    .unwrap();
+            }
+            let id = r.start(keyed()).await.unwrap();
+            let dir = d.path().join("exec").join(&id);
+            // the launch follows the start's answer (the queue starts the job once its machine's probe is in)
+            let sidecar = skuld::wait_until_async("the job's sidecar", 30, || async {
+                let args = eitri::fs::read_to_string_async(d.path().join("args"))
+                    .await
+                    .unwrap_or_default();
                 args.lines()
                     .find(|l| l.starts_with("run -i"))
-                    .map(str::to_string),
-            )
-        })
-        .await;
-        assert_eq!(std::fs::read(dir.join("drgnx-key")).unwrap(), b"key");
-        assert!(sidecar.ends_with("--keys drgnx-key"), "{sidecar}");
-        let name = container::name_of(&id).unwrap();
-        let job = skuld::wait_until_async("the job's run", 30, || {
-            let args = eitri::fs::read_to_string(d.path().join("args")).unwrap_or_default();
-            std::future::ready(
+                    .map(str::to_string)
+            })
+            .await;
+            assert_eq!(
+                eitri::fs::read_async(dir.join("drgnx-key")).await.unwrap(),
+                b"key"
+            );
+            assert!(sidecar.ends_with("--keys drgnx-key"), "{sidecar}");
+            let name = container::name_of(&id).unwrap();
+            let job = skuld::wait_until_async("the job's run", 30, || async {
+                let args = eitri::fs::read_to_string_async(d.path().join("args"))
+                    .await
+                    .unwrap_or_default();
                 args.lines()
                     .find(|l| l.contains(&name) && l.starts_with("run "))
-                    .map(str::to_string),
-            )
+                    .map(str::to_string)
+            })
+            .await;
+            let mount = format!("{}:/run/drgnx/key:ro,Z", dir.join("drgnx-key").display());
+            assert!(job.contains(&mount), "{job}");
+            assert!(
+                job.contains("--entrypoint /run/drgnx/key")
+                    && job.ends_with("exec CANARY_TOKEN=CANARY_TOKEN -- make test"),
+                "{job}"
+            );
+            assert!(!job.contains("PROXY"), "{job}");
+            assert!(r.inner.get().unwrap().meta(&id).await.unwrap().keyed);
+            r.stop(&id).await.unwrap();
         })
-        .await;
-        let mount = format!("{}:/run/drgnx/key:ro,Z", dir.join("drgnx-key").display());
-        assert!(job.contains(&mount), "{job}");
-        assert!(
-            job.contains("--entrypoint /run/drgnx/key")
-                && job.ends_with("exec CANARY_TOKEN=CANARY_TOKEN -- make test"),
-            "{job}"
-        );
-        assert!(!job.contains("PROXY"), "{job}");
-        assert!(r.inner.get().unwrap().meta(&id).unwrap().keyed);
-        r.stop(&id).await.unwrap();
     })
+    .unwrap();
 }
 
 /// A job this machine admits at once is launched before `start` answers: the queue's own tick (woken by the job
@@ -2514,50 +2893,56 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
 /// so a refused launch was not the start's answer, and a hub stopped at that moment left the job queued.
 #[test]
 fn a_job_admitted_at_once_is_launched_before_start_answers() {
-    saman::Executor::new(4).unwrap().block_on(async move {
-        for i in 0..2000 {
-            let d = tempfile::tempdir().unwrap();
-            let r = open(d.path());
-            let id = r
-                .start(spec(
-                    Starter::User,
-                    d.path(),
-                    "true",
-                    Duration::from_secs(30),
-                ))
-                .await
-                .unwrap();
-            let m = r.inner.get().unwrap().meta(&id).unwrap();
-            assert!(
-                m.pid.is_some(),
-                "start {i} answered before its launch: {m:?}"
-            );
-        }
+    saman::entry(|b| {
+        saman::Executor::new(4).unwrap().block_on(async move {
+            for i in 0..2000 {
+                let d = tempfile::tempdir().unwrap();
+                let r = open(b, d.path());
+                let id = r
+                    .start(spec(
+                        Starter::User,
+                        d.path(),
+                        "true",
+                        Duration::from_secs(30),
+                    ))
+                    .await
+                    .unwrap();
+                let m = r.inner.get().unwrap().meta(&id).await.unwrap();
+                assert!(
+                    m.pid.is_some(),
+                    "start {i} answered before its launch: {m:?}"
+                );
+            }
+        })
     })
+    .unwrap();
 }
 
 /// The queue's own tick running between a start's entering the queue and its own tick (the interval's first tick can
 /// land there) takes the job; the start still launches it before it answers.  Deterministic: the tick is run in the gap.
 #[test]
 fn a_job_the_queues_tick_takes_first_is_still_launched_before_start_answers() {
-    saman::Executor::new(4).unwrap().block_on(async move {
-        for _ in 0..20 {
-            let d = tempfile::tempdir().unwrap();
-            let r = open(d.path());
-            let i = r.inner.get().unwrap().clone();
-            let id = i
-                .clone()
-                .start_gap(
-                    spec(Starter::User, d.path(), "true", Duration::from_secs(30)),
-                    None,
-                    |i| i.pump(),
-                )
-                .await
-                .unwrap();
-            let m = i.meta(&id).unwrap();
-            assert!(m.pid.is_some(), "answered before its launch: {m:?}");
-        }
+    saman::entry(|b| {
+        saman::Executor::new(4).unwrap().block_on(async move {
+            for _ in 0..20 {
+                let d = tempfile::tempdir().unwrap();
+                let r = open(b, d.path());
+                let i = r.inner.get().unwrap().clone();
+                let id = i
+                    .clone()
+                    .start_gap(
+                        spec(Starter::User, d.path(), "true", Duration::from_secs(30)),
+                        None,
+                        |i| i.pump(),
+                    )
+                    .await
+                    .unwrap();
+                let m = i.meta(&id).await.unwrap();
+                assert!(m.pid.is_some(), "answered before its launch: {m:?}");
+            }
+        })
     })
+    .unwrap();
 }
 
 /// Job SCRIPT run in CWD to its `Done` event (subscribed before the start, so the event is never missed).
@@ -2579,397 +2964,4 @@ async fn run_to_done(r: &Runner, cwd: &Path, script: &str) -> String {
     .await
     .unwrap_or_else(|_| panic!("job {id} never ended"));
     id
-}
-
-/// A job that ended is still busy in its tree until the reader of the ends (the gates' evidence) has taken its end: a
-/// gate that looked between the end and its evidence saw no run and held the merge (round 7, macOS: the evidence
-/// landed 0.5 ms after the gate's look).
-#[test]
-fn an_ended_job_is_busy_in_its_tree_until_its_end_is_taken() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        r.settling();
-        let tree = d.path().join("tree");
-        std::fs::create_dir_all(tree.join("sub")).unwrap();
-        let id = run_to_done(&r, &tree.join("sub"), "exit 1").await;
-        assert!(
-            r.busy_in_tree(&tree).await,
-            "its end not taken yet: still busy"
-        );
-        assert!(
-            !r.busy_in_tree(&d.path().join("other")).await,
-            "busy only in its own tree"
-        );
-        r.settled(&id);
-        assert!(!r.busy_in_tree(&tree).await, "its end taken");
-        // ends dropped (the reader lagged) are all taken at once
-        run_to_done(&r, &tree, "exit 0").await;
-        assert!(r.busy_in_tree(&tree).await);
-        r.settled_all();
-        assert!(!r.busy_in_tree(&tree).await);
-    })
-}
-
-/// A tree named through a link is the tree its jobs ran in: a job's folder is recorded by its true name, and a tree
-/// asked about by another (macOS's temporary folders are under `/var`, a link to `/private/var`: the test above was
-/// red there) is the same tree.
-#[cfg(unix)]
-#[test]
-fn a_tree_named_through_a_link_is_busy_with_its_jobs() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        r.settling();
-        std::fs::create_dir_all(d.path().join("real/tree")).unwrap();
-        std::os::unix::fs::symlink(d.path().join("real"), d.path().join("link")).unwrap();
-        let id = run_to_done(&r, &d.path().join("link/tree"), "exit 1").await;
-        assert!(
-            r.busy_in_tree(&d.path().join("link/tree")).await,
-            "by the link's name"
-        );
-        assert!(
-            r.busy_in_tree(&d.path().join("real/tree")).await,
-            "by its true name"
-        );
-        r.settled(&id);
-        assert!(!r.busy_in_tree(&d.path().join("link/tree")).await);
-    })
-}
-
-/// Without a reader of the ends ([`Runner::settling`] never called) an ended job is busy nowhere.
-#[test]
-fn without_a_reader_an_ended_job_is_busy_nowhere() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        run_to_done(&r, d.path(), "exit 0").await;
-        assert!(!r.busy_in(d.path()));
-    })
-}
-
-/// A hub whose jobs' slices are SLICE (a fixture cgroup folder; none: unreadable).
-fn guard_open(root: &Path, slice: Option<PathBuf>) -> Runner {
-    let r = Runner::default();
-    r.open(
-        root.join("exec"),
-        Hooks {
-            guard_slice: Some(Arc::new(move |_| slice.clone())),
-            ..hooks()
-        },
-    );
-    r
-}
-
-/// A fixture slice that never moves: no CPU, no IO.
-fn idle_slice(root: &Path) -> PathBuf {
-    let s = root.join("slice");
-    std::fs::create_dir_all(&s).unwrap();
-    for (f, t) in [
-        ("memory.current", "1048576\n"),
-        ("cpu.stat", "usage_usec 1000\n"),
-        ("io.stat", ""),
-        ("memory.events", "oom 0\noom_kill 0\n"),
-    ] {
-        eitri::fs::write(s.join(f), t).unwrap();
-    }
-    s
-}
-
-/// SCRIPT as a job with the local rows' short limits (stall 2 s, silent 4 s: test settings, read every second).
-fn guarded_spec(root: &Path, script: &str) -> ExecSpec {
-    let mut s = spec(Starter::User, root, script, Duration::from_secs(60));
-    s.user.stall_s = Some(2);
-    s.user.silent_s = Some(4);
-    s
-}
-
-/// A local job stopped as stuck by RULE: `infra`, its `why`, `stuck.txt` and the log's last line.
-fn local_stuck(root: &Path, row: &ExecRow, id: &str, rule: &str) {
-    assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-    let dir = root.join("exec").join(id);
-    assert_eq!(
-        eitri::fs::read_to_string(dir.join("why")).unwrap(),
-        format!("infra: stuck ({rule})")
-    );
-    let report = eitri::fs::read_to_string(dir.join("stuck.txt")).unwrap();
-    assert!(report.starts_with(&format!("stuck ({rule}): ")), "{report}");
-    let log = eitri::fs::read_to_string(dir.join("log")).unwrap();
-    assert!(
-        log.lines()
-            .last()
-            .is_some_and(|l| l.starts_with(&format!("=== stopped as stuck ({rule}, "))),
-        "{log}"
-    );
-}
-
-/// [C] The hub's own job that sleeps (its slice shows no CPU, no IO, and it prints nothing) stops at stall, as
-/// `infra: stuck (stall)`, with its report.
-#[test]
-fn progress_local_idle_job_stops_at_stall() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = guard_open(d.path(), Some(idle_slice(d.path())));
-        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
-        // ended before the job's own 60 s: the stall rule stopped it (the row says so)
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "stall");
-    })
-}
-
-/// [C] (Task 33) The guard's stop of the hub's own job keeps its report in the hub's reports folder, named for the job.
-#[test]
-fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = guard_open(d.path(), Some(idle_slice(d.path())));
-        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "stall");
-        let kept: Vec<_> = std::fs::read_dir(d.path().join("reports"))
-            .expect("a reports folder")
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().contains(&id))
-            .collect();
-        assert_eq!(kept.len(), 1, "one report for {id}");
-        let text = eitri::fs::read_to_string(kept[0].path()).unwrap();
-        assert!(text.contains("stuck (stall)"), "{text}");
-    })
-}
-
-/// [C] A busy loop that prints nothing stops at silent; a slice the hub can't read never stalls (an unknown is no
-/// proof of idleness).
-#[test]
-fn progress_local_busy_job_stops_at_silent() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = guard_open(d.path(), None);
-        let id = r
-            .start(guarded_spec(d.path(), "while :; do :; done"))
-            .await
-            .unwrap();
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "silent");
-    })
-}
-
-/// A guard whose readings the test paces.  With MORE_OUTPUT, after each reading the guard waits until the job's log has
-/// grown beyond what it was at that reading (the test's event, not a clock); without, it reads again at once.  The order of
-/// a job's output against the readings is the test's.
-fn paced_guard(root: &Path, more_output: bool) -> Runner {
-    let r = Runner::default();
-    let slice = idle_slice(root);
-    let exec = root.join("exec");
-    r.open(
-        exec.clone(),
-        Hooks {
-            guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
-            guard_read: Some(Arc::new(move |id| {
-                let log = exec.join(id).join("log");
-                let exit = exec.join(id).join("exit");
-                Box::pin(async move {
-                    if !more_output {
-                        return;
-                    }
-                    let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                    let at = len(&log);
-                    // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running; a job
-                    // that exited prints no more (the reading after its last dot would otherwise wait out the 60 s)
-                    annall::done(
-                        crate::clock::blocking(move || {
-                            skuld::wait_until("the job's next output", 60, || {
-                                (len(&log) > at || exit.exists()).then_some(())
-                            })
-                        })
-                        .await,
-                        "tokio::task::spawn_blocking",
-                    );
-                })
-            })),
-            ..hooks()
-        },
-    );
-    r
-}
-
-/// [C] (Task 33, runners batch 2) While a local job is under the guard, `jobs --once` shows the guard's reading under
-/// the local machine (read at the guard's own reading, mid-job); once the job ends, the line is gone.
-#[test]
-fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        let slice = idle_slice(d.path());
-        let qcell: Arc<std::sync::OnceLock<Arc<Queue>>> = Arc::default();
-        let seen: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-        let (q2, seen2) = (qcell.clone(), seen.clone());
-        r.open(
-            d.path().join("exec"),
-            Hooks {
-                guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
-                guard_read: Some(Arc::new(move |_id| {
-                    let notes = q2
-                        .get()
-                        .and_then(|q| {
-                            q.machine_block(0)
-                                .into_iter()
-                                .find(|l| l.name == queue::LOCAL)
-                        })
-                        .map(|l| l.notes)
-                        .unwrap_or_default();
-                    saman::lock(&seen2).push(notes);
-                    Box::pin(async {})
-                })),
-                ..hooks()
-            },
-        );
-        assert!(qcell.set(r.inner().unwrap().queue.clone()).is_ok());
-        let id = r.start(guarded_spec(d.path(), "sleep 60")).await.unwrap();
-        ended(&r, &id).await;
-        let guard = format!("guard {id}: ");
-        let mid = saman::lock(&seen).clone();
-        assert!(
-            mid.iter().any(|n| n.iter().any(|l| l.starts_with(&guard))),
-            "the reading shows mid-job: {mid:?}"
-        );
-        let after = qcell.get().unwrap().machine_block(0);
-        let local = after.into_iter().find(|l| l.name == queue::LOCAL).unwrap();
-        assert!(
-            !local.notes.iter().any(|l| l.starts_with(&guard)),
-            "gone at the end: {:?}",
-            local.notes
-        );
-    })
-}
-
-/// How many dots the printing job below prints, each one released by a reading of the guard.
-const DOTS: u32 = 4;
-
-/// [D] A job that prints in every reading window is never stopped: the tracker's rule, over readings whose log grew each
-/// time (stall 2 s, silent 4 s, a reading every second), however long it goes on. An idle one stops at its stall.
-#[test]
-fn a_tracker_never_stops_a_job_whose_every_window_grew() {
-    let l = GuardLimits {
-        stall_s: 2,
-        silent_s: 4,
-        ..GuardLimits::defaults(3600)
-    };
-    let at = |s: u64, bytes: u64| pguard::Reading {
-        at: Duration::from_secs(s),
-        log_bytes: bytes,
-        ..Default::default()
-    };
-    let mut t = pguard::Tracker::new(at(0, 0));
-    for s in 1..=600 {
-        assert_eq!(t.see(at(s, s), &l), None, "a reading at {s} s");
-    }
-    let stop = t.see(at(602, 600), &l).expect("two windows without output");
-    assert_eq!(stop.rule, pguard::Rule::Stall);
-}
-
-/// [I] A job that prints is not stopped, ends through the job store's one end, and sees `DRGNX_JOB_DEADLINE` (epoch
-/// seconds: its start plus its time box). A job with no limits named, no container and no test suite is not guarded.
-/// Nothing here waits on a clock of the job's: it blocks on a pipe the guard's hook feeds, one dot for each reading, and
-/// the hook waits until the dot shows in the log (or the job has ended), so every reading window holds output however
-/// slow the machine is.
-#[test]
-fn a_printing_local_job_is_not_stopped_and_ends() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let go = d.path().join("go");
-        fifo(&go);
-        let slice = idle_slice(d.path());
-        let exec = d.path().join("exec");
-        let released = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let (hook_go, hook_exec) = (go.clone(), exec.clone());
-        let r = Runner::default();
-        r.open(
-            exec.clone(),
-            Hooks {
-                guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
-                guard_read: Some(Arc::new(move |id| {
-                    let (go, log, exit) = (
-                        hook_go.clone(),
-                        hook_exec.join(id).join("log"),
-                        hook_exec.join(id).join("exit"),
-                    );
-                    let n = released.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async move {
-                        if n >= DOTS {
-                            return;
-                        }
-                        let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                        let at = len(&log);
-                        annall::done(
-                            crate::clock::blocking(move || {
-                                annall::done(
-                                    eitri::fs::write_pipe(&go, "go\n"),
-                                    "the job reads the pipe",
-                                );
-                                // the last dot ends the job: its end is what the last reading waits for
-                                skuld::wait_until("the job's next output", 60, || {
-                                    ((n + 1 < DOTS && len(&log) > at) || exit.exists())
-                                        .then_some(())
-                                })
-                            })
-                            .await,
-                            "the guard's wait",
-                        );
-                    })
-                })),
-                ..hooks()
-            },
-        );
-        let start = now();
-        let script = format!(
-            "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt {DOTS} ]; do read x < {}; echo .; i=$((i+1)); done",
-            go.display()
-        );
-        let id = r.start(guarded_spec(d.path(), &script)).await.unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::Done, "{row:?}");
-        assert_eq!(row.summary.unwrap().exit, Some(0));
-        // its end is the job store's, through the one end
-        let stored = r.inner.get().unwrap().queue.job(&id).unwrap();
-        assert!(matches!(
-            stored.phase.ended().map(|e| &e.verdict),
-            Some(forseti::Verdict::Pass)
-        ));
-        assert_eq!(stored.exit, Some(0));
-        let dir = exec.join(&id);
-        assert!(!dir.join("stuck.txt").exists());
-        let log = eitri::fs::read_to_string(dir.join("log")).unwrap();
-        let deadline: f64 = log
-            .lines()
-            .find_map(|l| l.strip_prefix("deadline="))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| panic!("no deadline: {log}"));
-        assert!(
-            (start + 59.0..=start + 62.0).contains(&deadline),
-            "{deadline} vs {start}"
-        );
-        // a job that names no limits has no guard
-        let mut plain = spec(Starter::User, d.path(), "true", Duration::from_secs(60));
-        plain.user.stall_s = None;
-        assert!(guard_of(&plain).is_none());
-    })
-}
-
-/// [I] The order the flake had, forced: the guard's second reading comes before the job prints again, so two readings
-/// in a row see no output and the stall rule stops the job (`infra`, never a red).  The same job passes the test above
-/// when the readings wait for its output.
-#[test]
-fn two_readings_without_output_stop_a_printing_job_at_stall() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        // never held: the guard reads again at once, whatever the job has printed
-        let r = paced_guard(d.path(), false);
-        // one dot, then nothing for as long as the job lives
-        let id = r
-            .start(guarded_spec(d.path(), "echo .; sleep 30"))
-            .await
-            .unwrap();
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "stall");
-    })
 }

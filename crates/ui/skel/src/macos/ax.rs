@@ -178,7 +178,7 @@ pub fn test_state(view: &NhView, window: &objc2_app_kit::NSWindow) -> String {
     };
     let text = |s: Option<Retained<NSString>>| {
         s.map_or("nil".into(), |s| {
-            crate::pasteboard::lisp_string(&s.to_string())
+            crate::macos::lisp::lisp_string(&s.to_string())
         })
     };
     // SAFETY: the view is the NhView; these are the accessibility methods it defines, with their return types.

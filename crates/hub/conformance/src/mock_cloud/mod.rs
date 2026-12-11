@@ -349,7 +349,12 @@ pub(crate) struct State {
 pub(crate) const T0: &str = "2026-11-06T00:00:00Z";
 
 impl State {
-    fn new(hub: Option<String>, podman: Podman, log: Option<Mutex<File>>) -> State {
+    fn new(
+        b: &saman::Blocking,
+        hub: Option<String>,
+        podman: Podman,
+        log: Option<Mutex<File>>,
+    ) -> State {
         let mut s = State {
             hub,
             podman,
@@ -372,14 +377,14 @@ impl State {
             unknown: vec![],
             log,
         };
-        s.reset_data();
+        s.reset_data(b);
         s
     }
 
     /// Everything but the clock and the configuration: the seeded base images and the default prices.
-    fn reset_data(&mut self) {
+    fn reset_data(&mut self, b: &saman::Blocking) {
         for i in self.instances.drain(..) {
-            self.podman.stop(&i);
+            self.podman.stop(b, &i);
         }
         self.res.clear();
         self.tokens.clear();
@@ -434,13 +439,13 @@ impl State {
     }
 
     /// Move every instance to where the clock says it is.
-    pub fn settle(&mut self) {
+    pub fn settle(&mut self, b: &saman::Blocking) {
         let now = self.now;
         for i in self.instances.iter_mut() {
             match i.state {
                 St::Pending if now >= i.ready_at && !i.stuck_start => {
                     i.state = St::Running;
-                    self.podman.start(i);
+                    self.podman.start(b, i);
                 }
                 St::Running => {
                     let deadline = i.termination_at.is_some_and(|t| now >= t);
@@ -449,12 +454,12 @@ impl State {
                         // a deadline with a STOP action stops it; everything else ends it
                         let keep = deadline && !preempted && i.termination_action == "STOP";
                         i.state = if keep { St::Stopped } else { St::Gone };
-                        self.podman.stop(i);
+                        self.podman.stop(b, i);
                     }
                 }
                 St::Ending if now >= i.end_at.unwrap_or(0) && !i.stuck_end => {
                     i.state = St::Gone;
-                    self.podman.stop(i);
+                    self.podman.stop(b, i);
                 }
                 _ => {}
             }
@@ -576,10 +581,10 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn serve(mut s: TcpStream, st: Shared) {
+fn serve(b: &saman::Blocking, mut s: TcpStream, st: Shared) {
     let mut buf = Vec::new();
     while let Some(req) = read_req(&mut s, &mut buf) {
-        let out = handle(&mut saman::lock(&st), &req);
+        let out = handle(b, &mut saman::lock(&st), &req);
         let close = req.header("connection") == Some("close");
         match out {
             Out::Reply(r) => {
@@ -617,24 +622,24 @@ pub(crate) fn unknown(st: &mut State, req: &Req, what: &str) -> Out {
     Out::json(501, json!({"mock": "unknown request", "request": line}))
 }
 
-fn handle(st: &mut State, req: &Req) -> Out {
-    st.settle();
+fn handle(b: &saman::Blocking, st: &mut State, req: &Req) -> Out {
+    st.settle(b);
     st.log(
         &json!({"request": {"method": req.method, "path": req.path, "query": req.query,
         "action": req.form().get("Action"), "target": req.header("x-amz-target")}}),
     );
     let path = req.path.as_str();
     if let Some(rest) = path.strip_prefix("/__mock/") {
-        return knobs(st, req, rest);
+        return knobs(b, st, req, rest);
     }
     if let Some(rest) = path.strip_prefix("/__metadata/") {
         return metadata::handle(st, req, rest);
     }
     if path == "/" && req.method == "POST" {
-        return ec2::handle(st, req);
+        return ec2::handle(b, st, req);
     }
     if path.starts_with("/compute/v1/") || path.starts_with("/v1/") {
-        return gce::handle(st, req);
+        return gce::handle(b, st, req);
     }
     unknown(st, req, "no such path")
 }
@@ -648,7 +653,7 @@ fn times(b: &Value) -> u32 {
     b["times"].as_u64().unwrap_or(1) as u32
 }
 
-fn knobs(st: &mut State, req: &Req, name: &str) -> Out {
+fn knobs(b2: &saman::Blocking, st: &mut State, req: &Req, name: &str) -> Out {
     if name == "resources" && req.method == "GET" {
         return resources(st);
     }
@@ -664,7 +669,7 @@ fn knobs(st: &mut State, req: &Req, name: &str) -> Out {
             if let Some(d) = b["advance_s"].as_u64() {
                 st.now += d;
             }
-            st.settle();
+            st.settle(b2);
             Out::json(200, json!({"now": st.now, "iso": instances::iso(st.now)}))
         }
         "boot-delay" => {
@@ -801,9 +806,9 @@ fn knobs(st: &mut State, req: &Req, name: &str) -> Out {
                 let i = &mut st.instances[p];
                 i.poweroff(now);
                 if i.state == St::Stopped {
-                    st.podman.stop(i);
+                    st.podman.stop(b2, i);
                 }
-                st.settle();
+                st.settle(b2);
                 ok()
             }
             None => Out::json(404, json!({"mock": "no such instance"})),
@@ -815,13 +820,13 @@ fn knobs(st: &mut State, req: &Req, name: &str) -> Out {
             Some(i) => {
                 i.hostkey_gen += 1;
                 // with containers, the machine's sshd itself gets new keys
-                st.podman.rotate_hostkeys(i);
+                st.podman.rotate_hostkeys(b2, i);
                 ok()
             }
             None => Out::json(404, json!({"mock": "no such instance"})),
         },
         "reset" => {
-            st.reset_data();
+            st.reset_data(b2);
             ok()
         }
         _ => unknown(st, req, "no such knob"),
@@ -845,7 +850,7 @@ fn resources(st: &State) -> Out {
 }
 
 /// `cloud` entry: see the module comment.
-pub fn run(args: &[String]) {
+pub fn run(b: &saman::Blocking, args: &[String]) {
     let one = |name: &str| crate::flag(args, name, 1).map(|v| v[0].clone());
     let need = |name: &str| one(name).unwrap_or_else(|| crate::die(&format!("cloud needs {name}")));
     let listen = need("--listen");
@@ -869,23 +874,36 @@ pub fn run(args: &[String]) {
     let listener = TcpListener::bind(&listen)
         .unwrap_or_else(|e| crate::die(&format!("cannot listen on {listen}: {e}")));
     let st: Shared = Arc::new(Mutex::new(State::new(
+        b,
         one("--hub"),
         podman,
-        crate::open_log(args),
+        crate::open_log(b, args),
     )));
     if let Some(pid) = one("--parent").and_then(|p| p.parse::<i32>().ok()) {
         let st = st.clone();
-        crate::go(move || {
-            while !crate::parent_gone(pid) {
+        // the watch thread's own token: the caller's cannot leave its thread
+        saman::spawn_thread("ratatoskr-mock", move |b| {
+            while !crate::parent_gone(b, pid) {
                 stund::sleep_blocking(std::time::Duration::from_secs(1));
             }
-            saman::lock(&st).reset_data();
+            // the process ends: the instances and the podman settings are taken out of the lock, and their
+            // containers are stopped with no lock held
+            let (gone, podman) = {
+                let mut s = saman::lock(&st);
+                (std::mem::take(&mut s.instances), s.podman.clone())
+            };
+            for i in &gone {
+                podman.stop(b, i);
+            }
             std::process::exit(0);
-        });
+        })
+        .unwrap_or_else(|e| crate::die(&format!("cannot start a thread: {e}")));
     }
     crate::announce("MOCK-CLOUD-PORT", &listener);
     for c in listener.incoming().flatten() {
         let st = st.clone();
-        crate::go(move || serve(c, st));
+        // each connection's thread has its own token
+        saman::spawn_thread("ratatoskr-mock", move |b| serve(b, c, st))
+            .unwrap_or_else(|e| crate::die(&format!("cannot start a thread: {e}")));
     }
 }

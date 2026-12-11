@@ -1,0 +1,282 @@
+//! The buffer against a plain text: random edits checked char by char against a `Vec<char>` model, offsets over ASCII,
+//! CJK and emoji, a mapped file edited without copying its base, and idle compaction that resumes and keeps the text.
+//!
+//! test-pattern: property (P) and pure (D). Files are written in the sandbox's temp HOME; the clock is the sandbox's
+//! virtual one, so a compaction budget never waits on real time.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use proptest::prelude::*;
+use vefr::{Buffer, Edit, Stamp, WriterKey};
+
+fn stamp(seq: u64) -> Stamp {
+    Stamp {
+        writer: WriterKey([7; 16]),
+        seq,
+    }
+}
+
+fn edit(b: &mut Buffer, at: usize, del: usize, ins: &str, seq: u64) {
+    let r = b.apply(
+        Edit {
+            at,
+            del,
+            ins: ins.to_string(),
+        },
+        stamp(seq),
+    );
+    assert!(r.is_ok(), "the edit at {at} is inside the text: {r:?}");
+}
+
+fn text(b: &Buffer) -> String {
+    b.slice(0..b.len_chars())
+}
+
+/// The model's byte offset of char `c`.
+fn byte_of(model: &[char], c: usize) -> usize {
+    model[..c.min(model.len())]
+        .iter()
+        .map(|ch| ch.len_utf8())
+        .sum()
+}
+
+/// The model's line of char `c`: the newlines before it.
+fn line_of(model: &[char], c: usize) -> usize {
+    model[..c.min(model.len())]
+        .iter()
+        .filter(|ch| **ch == '\n')
+        .count()
+}
+
+fn some_text() -> impl Strategy<Value = String> {
+    proptest::collection::vec(
+        prop_oneof![
+            4 => proptest::char::range('a', 'z'),
+            1 => Just('\n'),
+            1 => Just('é'),
+            1 => Just('中'),
+            1 => Just('😀'),
+        ],
+        0..400,
+    )
+    .prop_map(|v| v.into_iter().collect())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn edits_match_the_reference_model(
+        start in some_text(),
+        ops in proptest::collection::vec((0.0f64..1.0, 0.0f64..0.5, some_text()), 1..60),
+    ) {
+        let mut model: Vec<char> = start.chars().collect();
+        let mut b = Buffer::from_bytes(start.as_bytes());
+        for (i, (pos, span, ins)) in ops.iter().enumerate() {
+            let at = (pos * (model.len() as f64 + 1.0)) as usize;
+            let at = at.min(model.len());
+            let del = ((span * model.len() as f64) as usize).min(model.len() - at);
+            let removed: String = model[at..at + del].iter().collect();
+            let applied = b.apply(Edit { at, del, ins: ins.clone() }, stamp(i as u64)).expect("inside the text");
+            prop_assert_eq!(applied.deleted, removed);
+            model.splice(at..at + del, ins.chars());
+            let want: String = model.iter().collect();
+            prop_assert_eq!(b.len_chars(), model.len());
+            prop_assert_eq!(b.len_bytes(), want.len());
+            prop_assert_eq!(b.lines(), line_of(&model, model.len()) + 1);
+            prop_assert_eq!(text(&b), want);
+        }
+        for c in (0..=model.len()).step_by(7) {
+            prop_assert_eq!(b.char_to_byte(c), byte_of(&model, c));
+            prop_assert_eq!(b.line_of_char(c), line_of(&model, c));
+        }
+    }
+}
+
+#[test]
+fn char_offsets_round_trip_ascii_cjk_and_emoji() {
+    let s = "ab\nécrit 中文字\n😀🎉 x\n\nend";
+    let b = Buffer::from_bytes(s.as_bytes());
+    let model: Vec<char> = s.chars().collect();
+    assert_eq!(b.len_chars(), model.len());
+    assert_eq!(b.len_bytes(), s.len());
+    assert_eq!(b.lines(), 5);
+    for c in 0..=model.len() {
+        assert_eq!(b.char_to_byte(c), byte_of(&model, c), "char {c}");
+        assert_eq!(b.line_of_char(c), line_of(&model, c), "line of char {c}");
+    }
+    // a slice in the middle of the emoji line
+    let at = model.iter().position(|c| *c == '😀').expect("an emoji");
+    assert_eq!(b.slice(at..at + 3), "😀🎉 ");
+    // past the end is the end
+    assert_eq!(b.char_to_byte(10_000), s.len());
+    assert_eq!(b.slice(model.len() - 3..10_000), "end");
+}
+
+#[test]
+fn bytes_map_back_to_chars_and_lines_to_char_ranges() {
+    let s = "ab\nécrit 中文字\n😀🎉 x\n\nend";
+    let b = Buffer::from_bytes(s.as_bytes());
+    let model: Vec<char> = s.chars().collect();
+    for c in 0..=model.len() {
+        assert_eq!(b.byte_to_char(byte_of(&model, c)), c, "char {c}");
+    }
+    // inside a char: that char's start; past the end: the end
+    let at = model.iter().position(|c| *c == '中').expect("a CJK char");
+    assert_eq!(b.byte_to_char(byte_of(&model, at) + 1), at);
+    assert_eq!(b.byte_to_char(10_000), model.len());
+    // each line's chars, its newline left out
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(
+            model
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c == '\n')
+                .map(|(i, _)| i + 1),
+        )
+        .collect();
+    for (row, start) in starts.iter().enumerate() {
+        let end = model[*start..]
+            .iter()
+            .position(|c| *c == '\n')
+            .map_or(model.len(), |n| start + n);
+        assert_eq!(b.line_chars(row), Some(*start..end), "line {row}");
+    }
+    assert_eq!(b.line_chars(starts.len()), None);
+}
+
+/// A file of `mib` MiB of numbered lines, in the sandbox.
+fn big_file(b: &saman::Blocking, home: &Path, name: &str, mib: usize) -> PathBuf {
+    let path = home.join(name);
+    let mut f = eitri::create_exclusive(b, &path, 0o600).expect("the file is made");
+    let mut out = Vec::with_capacity(1 << 20);
+    let mut n = 0u64;
+    let mut written = 0usize;
+    while written < mib << 20 {
+        out.clear();
+        while out.len() < (1 << 20) - 64 {
+            out.extend_from_slice(format!("line {n} of the big file, with some text\n").as_bytes());
+            n += 1;
+        }
+        f.write_all(&out).expect("written");
+        written += out.len();
+    }
+    path
+}
+
+/// The process's anonymous resident bytes (Linux).
+#[cfg(target_os = "linux")]
+fn rss_anon() -> u64 {
+    let status = PathBuf::from(format!("/proc/{}/status", std::process::id()));
+    let s = eitri::read_under_string(Path::new("/proc"), &status, 1 << 20).expect("status");
+    let kb = s
+        .lines()
+        .find_map(|l| l.strip_prefix("RssAnon:"))
+        .expect("RssAnon")
+        .trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse::<u64>()
+        .expect("a number");
+    kb * 1024
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mapped_file_edits_without_copying_the_base() {
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let path = big_file(b2, sb.home(), "big.txt", 64);
+        let mut b = Buffer::open_mapped(b2, &path).expect("mapped");
+        let len = b.len_chars();
+        assert!(len > 60 << 20, "the whole file is indexed");
+        let before = rss_anon();
+        for i in 0..1_000usize {
+            let at = (i * 65_537) % len;
+            edit(&mut b, at, 0, "x", i as u64);
+        }
+        let grown = rss_anon().saturating_sub(before);
+        assert!(
+            grown < 1 << 20,
+            "1,000 edits grew the anonymous memory by {grown} bytes: the base was copied"
+        );
+        assert_eq!(b.len_chars(), len + 1_000);
+        assert!(!b.base_changed());
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_file_cut_or_rewritten_under_the_map_is_a_conflict() {
+    saman::entry(|b3| {
+        use std::io::Seek;
+        let sb = raun::Sandbox::new();
+        let path = big_file(b3, sb.home(), "cut.txt", 2);
+        let b = Buffer::open_mapped(b3, &path).expect("mapped");
+        assert!(!b.base_changed());
+        let mut f = eitri::open_existing(b3, &path).expect("open for writing");
+        f.seek(std::io::SeekFrom::Start(10)).expect("seek");
+        f.write_all(b"ZZ").expect("rewritten in place");
+        f.sync_all().expect("sync");
+        assert!(b.base_changed(), "an in-place write makes the base stale");
+        let mut b2 = Buffer::open_mapped(b3, &path).expect("mapped again");
+        f.set_len(1 << 10).expect("cut");
+        let r = b2.apply(
+            Edit {
+                at: 5,
+                del: 0,
+                ins: "q".into(),
+            },
+            stamp(0),
+        );
+        assert_eq!(
+            r.map(|_| ()).map_err(|e| e.kind()),
+            Err(villa::Kind::Conflict)
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn compaction_resumes_and_keeps_the_text() {
+    let sb = raun::Sandbox::new();
+    let start: String = (0..30_000).map(|i| format!("row {i}\n")).collect();
+    let mut b = Buffer::from_bytes(start.as_bytes());
+    let mut model: Vec<char> = start.chars().collect();
+    // many small edits: many small chunks
+    for i in 0..3_000usize {
+        let at = (i * 7919) % model.len();
+        edit(&mut b, at, 0, "ab", i as u64);
+        model.splice(at..at, "ab".chars());
+    }
+    let want: String = model.iter().collect();
+    let before = b.rope().chunk_count();
+    // a zero budget: every call does one step, and the clock never moves
+    let mut calls = 0;
+    let mut step = 0usize;
+    loop {
+        calls += 1;
+        if calls == 3 {
+            // an edit between two steps does not break the pass
+            let at = 11;
+            edit(&mut b, at, 2, "Q", 9_999);
+            model.splice(at..at + 2, "Q".chars());
+        }
+        if b.compact_idle(Duration::ZERO).is_ok() {
+            break;
+        }
+        step += 1;
+        assert!(step < 10_000, "the pass does not end");
+    }
+    assert!(calls > 2, "the budget cut the pass mid-way ({calls} calls)");
+    let want2: String = model.iter().collect();
+    assert_ne!(want, want2);
+    assert_eq!(text(&b), want2, "the text is kept");
+    assert!(b.rope().chunk_count() < before, "fewer, fuller chunks");
+    // a budget the virtual clock never reaches: one call, the whole pass
+    assert!(b.compact_idle(Duration::from_secs(1)).is_ok());
+    assert_eq!(text(&b), want2);
+    drop(sb);
+}

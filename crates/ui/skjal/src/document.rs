@@ -1,0 +1,833 @@
+//! A document: the text (a `vefr::Buffer`), the editor's journal of its edits, and the stream it belongs to once the hub
+//! answers. It is live state held by the editor's document set; its restart story is the journal. It is not a store.
+//!
+//! An edit goes to the buffer and the journal, never to the hub (a journal append only queues the frame; the syncer
+//! thread writes it). What others change comes back as remote events from the bus.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::Value;
+use skra::{DocId, Event, EventId, Journal, Op, StreamId, Version, WriterId};
+use vefr::{Buffer, Edit, Stamp, WriterKey};
+
+use crate::port::{ReqId, StreamPort, UndoScope};
+use crate::seq::SeqSpace;
+
+/// The settings key a document's language is saved under (`Level::Document`).
+pub const LANGUAGE_KEY: &str = "language";
+
+/// The name of the per-user stream that holds USER's scratch documents.
+pub fn scratch_stream(user: WriterId) -> String {
+    let hex: String = user.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("scratch:{hex}")
+}
+
+/// How many scratch documents this process made: part of each one's id, so two never share a journal.
+static SCRATCH_MADE: AtomicU64 = AtomicU64::new(0);
+
+/// A language's id (`rust`, `markdown`, `text`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct LanguageId(pub String);
+
+impl LanguageId {
+    /// Detected from the file name's extension; `text` for no known one.
+    pub fn detect(path: &Path) -> LanguageId {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let id = match ext.as_str() {
+            "rs" => "rust",
+            "md" | "markdown" => "markdown",
+            "toml" => "toml",
+            "json" => "json",
+            "luau" | "lua" => "luau",
+            "py" => "python",
+            "sh" => "shell",
+            "c" | "h" => "c",
+            "zig" => "zig",
+            _ => "text",
+        };
+        LanguageId(id.to_string())
+    }
+}
+
+/// The editor's document set: the one owner of the open documents.
+#[derive(Default)]
+pub struct Docs {
+    docs: BTreeMap<DocId, Document>,
+    space: SeqSpace,
+}
+
+impl Docs {
+    pub fn new() -> Docs {
+        Docs::default()
+    }
+
+    /// The event numbers of the set: one counter for each writer, shared by every document of the set. A caller that
+    /// learns a floor (the hub's next number for the user's writer) raises it here.
+    pub fn seq_space(&self) -> SeqSpace {
+        self.space.clone()
+    }
+
+    /// Adds a document (one open under the same id is replaced). From now on it draws its event numbers from the set's
+    /// counters; the numbers it has already used raise them.
+    pub fn insert(&mut self, mut doc: Document) {
+        self.space.absorb(&doc.space);
+        doc.space = self.space.clone();
+        self.docs.insert(doc.id, doc);
+    }
+
+    pub fn get(&self, id: DocId) -> villa::Result<&Document> {
+        self.docs
+            .get(&id)
+            .ok_or_else(|| villa::Error::not_found("This document is not open."))
+    }
+
+    pub fn get_mut(&mut self, id: DocId) -> villa::Result<&mut Document> {
+        self.docs
+            .get_mut(&id)
+            .ok_or_else(|| villa::Error::not_found("This document is not open."))
+    }
+
+    /// The open documents, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = &Document> {
+        self.docs.values()
+    }
+}
+
+/// A wait for one document's journal to reach the disk, held apart from the document ([`Document::journal_sync`]).
+pub struct JournalSync(Arc<Journal>);
+
+impl JournalSync {
+    /// Waits until every event queued so far is on disk.
+    pub fn sync(&self, b: &saman::Blocking) -> villa::Result<()> {
+        self.0.sync(b)
+    }
+}
+
+pub struct Document {
+    pub id: DocId,
+    pub stream: Option<StreamId>,
+    /// The name of the stream the document belongs to before the hub assigns a [`StreamId`] (a scratch document's
+    /// per-user stream, see [`scratch_stream`]).
+    pub stream_name: Option<String>,
+    pub binding: Option<PathBuf>,
+    pub language: LanguageId,
+    pub read_only: bool,
+    buffer: Buffer,
+    /// Shared with a [`JournalSync`], so a wait for the disk is made off the document set's lock.
+    journal: Option<Arc<Journal>>,
+    journal_root: Option<PathBuf>,
+    /// The last event this document wrote to its journal (or found there at a restore): what a save point names.
+    last_journaled: Option<EventId>,
+    version: Version,
+    /// Each writer's next event number: one counter for the writer over every document of the set (spec 4.7.1). A document
+    /// outside a [`Docs`] has a space of its own; [`Docs::insert`] gives it the set's.
+    space: SeqSpace,
+    /// The writers that have edited this document (the numbers are the space's).
+    writers: BTreeSet<WriterId>,
+    next_req: u64,
+}
+
+/// A save, ready to run: the file's path, the bytes to write and a handle to the document's journal. It holds no document,
+/// so it runs on any thread. Everything that costs time is in [`SaveJob::run`]; the owner only takes the job.
+#[derive(Debug)]
+pub struct SaveJob {
+    doc: DocId,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    upto: Option<EventId>,
+    /// Each writer's next event number when the job took its text.
+    seqs: Vec<(WriterId, u64)>,
+    journal: Option<Arc<Journal>>,
+}
+
+impl SaveJob {
+    /// On the worker: hashes the bytes, queues the `Saving` record (the intent, with the hash) and waits until it is on disk,
+    /// writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept), then
+    /// queues the `Saved` record, the save point at the event the text reached. Without a journal only the file is written.
+    pub fn run(self, b: &saman::Blocking) -> villa::Result<SaveReceipt> {
+        if let Some(j) = &self.journal {
+            let hash = skra::content_hash(&self.bytes);
+            j.saving(self.doc, self.upto, hash, self.seqs.clone())?
+                .sync(b)?;
+        }
+        eitri::replace_file(b, &self.path, &self.bytes).map_err(|e| {
+            villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
+        })?;
+        if let Some(j) = &self.journal {
+            j.mark_saved(b, self.doc, self.upto, self.seqs)?;
+        }
+        Ok(SaveReceipt { doc: self.doc })
+    }
+
+    /// [`Self::run`], then asks the hub through `port` how far it has taken this document's journal and retires the
+    /// segments the hub has and the file no longer needs (`Journal::retire`, which syncs the journal first). All of it is on
+    /// this thread, the job's worker, never the owner. A hub that does not answer gives no position and nothing is retired,
+    /// and the save is the same. A disk error in the retire is returned (the file and its save point are already written).
+    pub fn run_on(self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
+        let (doc, journal) = (self.doc, self.journal.clone());
+        let receipt = self.run(b)?;
+        if let Some(j) = journal
+            && let Some(taken) = port.taken(doc)
+        {
+            j.retire(b, taken)?;
+        }
+        Ok(receipt)
+    }
+}
+
+/// What a finished [`SaveJob`] gives: the proof that the file and its save point are written.
+/// [`Document::saved`] takes it. It has no public constructor.
+#[derive(Debug)]
+pub struct SaveReceipt {
+    doc: DocId,
+}
+
+/// What opens a document's journal ([`Document::journal_plan`]): it holds no document, so it runs with no lock held.
+#[derive(Debug)]
+pub struct JournalPlan {
+    root: PathBuf,
+    id: DocId,
+    space: SeqSpace,
+}
+
+impl JournalPlan {
+    /// Opens the journal. The numbers start above every journal under the root, also of the documents this process has
+    /// not opened.
+    pub fn open(self, b: &saman::Blocking) -> villa::Result<Arc<Journal>> {
+        self.space.seed(b, &self.root)?;
+        Ok(Arc::new(Journal::open(b, &self.root, self.id)?))
+    }
+}
+
+/// An edit piece checked and built ([`Document::stage`]), not yet in the journal or the buffer.
+#[derive(Debug)]
+pub struct Staged {
+    by: WriterId,
+    e: Edit,
+    event: Event,
+    seq: u64,
+}
+
+impl Staged {
+    /// The event the piece makes, to queue in the journal.
+    pub fn event(&self) -> &Event {
+        &self.event
+    }
+}
+
+/// An owner's door to one document that it keeps behind its own lock: `with` runs F on the document with the lock held,
+/// for F only, and gives what F gives.
+pub trait Slot {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R>;
+
+    /// The commit of a staged piece. An owner whose state moves with the document (the views over it) does both in one
+    /// hold of its lock, and overrides this.
+    fn commit(&self, staged: Staged) -> villa::Result<()> {
+        self.with(|d| d.commit(staged))
+    }
+}
+
+/// The edit `e` by `by` in the document `slot` holds, piece by piece: each is checked and built, queued in the journal
+/// and then taken by the document, in that order (the journal first). The journal's open and its append wait on the
+/// disk, so they run with no lock held; the document is locked for each short step. Staging draws the writer's next
+/// number and the commit takes it, so a piece runs in the number space's turn (`SeqSpace::enter`), from the draw to the
+/// commit: no two pieces of the set draw one number, whoever calls and whatever the caller's own order.
+pub fn edit_in<S: Slot>(b: &saman::Blocking, slot: &S, by: WriterId, e: Edit) -> villa::Result<()> {
+    let space = slot.with(|d| Ok(d.space.clone()))?;
+    for piece in slot.with(|d| d.pieces(e))? {
+        // the journal's open reads the root's journals in the space's turn itself: it runs before this piece's turn
+        if let Some(plan) = slot.with(|d| Ok(d.journal_plan()))? {
+            let journal = plan.open(b)?;
+            slot.with(|d| {
+                d.adopt_journal(journal);
+                Ok(())
+            })?;
+        }
+        let _turn = space.enter(b);
+        let (staged, journal) = slot.with(|d| Ok((d.stage(by, piece)?, d.journal_handle())))?;
+        if let Some(j) = journal {
+            j.append(b, staged.event())?;
+        }
+        slot.commit(staged)?;
+    }
+    Ok(())
+}
+
+fn now_ms() -> u64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl Document {
+    /// Opens the file at the absolute path `path`: mapped, so a huge file costs no copy. It has no stream yet. A
+    /// read-only document refuses edits and has no journal.
+    pub fn open_file(b: &saman::Blocking, path: &Path, read_only: bool) -> villa::Result<Document> {
+        let buffer = Buffer::open_mapped(b, path)?;
+        Ok(Document {
+            id: skra::doc_id_of(path),
+            stream: None,
+            stream_name: None,
+            binding: Some(path.to_path_buf()),
+            language: LanguageId::detect(path),
+            read_only,
+            buffer,
+            journal: None,
+            journal_root: None,
+            last_journaled: None,
+            version: Version::default(),
+            space: SeqSpace::new(),
+            writers: BTreeSet::new(),
+            next_req: 0,
+        })
+    }
+
+    /// A document with no file and no text.
+    pub fn untitled(id: DocId) -> Document {
+        Document {
+            id,
+            stream: None,
+            stream_name: None,
+            binding: None,
+            language: LanguageId("text".to_string()),
+            read_only: false,
+            buffer: Buffer::from_bytes(b""),
+            journal: None,
+            journal_root: None,
+            last_journaled: None,
+            version: Version::default(),
+            space: SeqSpace::new(),
+            writers: BTreeSet::new(),
+            next_req: 0,
+        }
+    }
+
+    /// What a save writes, taken now: the document's file and text. `Refused` on a read-only document, `Invalid` on one
+    /// with no file. The job is `Send`: run it on any thread (`SaveJob::run`), then hand its receipt to [`Self::saved`].
+    pub fn save_job(&self) -> villa::Result<SaveJob> {
+        if self.read_only {
+            return Err(villa::Error::refused("This document is read-only."));
+        }
+        let Some(path) = self.binding.clone() else {
+            return Err(villa::Error::invalid(
+                "This document has no file to save to.",
+            ));
+        };
+        let rope = self.buffer.rope();
+        let bytes = rope.bytes_in(0..rope.len())?;
+        // the owner only takes what the job needs: the bytes, the event they reach and the writers' numbers. The hash, the
+        // journal records, the disk waits and the file write are all the job's, on its worker (spec 4.7.1).
+        let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
+        // a document that was never edited has no journal open, and nothing of it to save a point in
+        let journal = self.journal.clone();
+        Ok(SaveJob {
+            doc,
+            path,
+            bytes,
+            upto,
+            seqs,
+            journal,
+        })
+    }
+
+    /// Each writer's next event number, as a journal record holds them.
+    fn seqs_list(&self) -> Vec<(WriterId, u64)> {
+        self.space.snapshot()
+    }
+
+    /// The receipt of a finished job lands. The job has written the file and, in the same worker step, the journal's save
+    /// point at the event its text reached (and retired the segments the hub has taken, when it was run with a port): the
+    /// owner writes nothing and waits for nothing. Edits made since the job took its text come after the point and are
+    /// replayed once. `Invalid` for another document's receipt.
+    pub fn saved(&mut self, receipt: SaveReceipt) -> villa::Result<()> {
+        if receipt.doc != self.id {
+            return Err(villa::Error::invalid("This save is of another document."));
+        }
+        Ok(())
+    }
+
+    /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
+    pub fn save(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+        let receipt = self.save_job()?.run(b)?;
+        self.saved(receipt)
+    }
+
+    /// [`Self::save`], and the job asks `port` how far the hub has taken the journal ([`SaveJob::run_on`]).
+    pub fn save_on(&mut self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<()> {
+        let receipt = self.save_job()?.run_on(b, port)?;
+        self.saved(receipt)
+    }
+
+    /// A scratch document of USER: untitled, in the user's own stream (`scratch:<user>`), so it survives a restart and
+    /// syncs like any other document. Its id is new each time.
+    pub fn scratch(user: WriterId) -> Document {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let n = SCRATCH_MADE.fetch_add(1, Ordering::Relaxed);
+        for b in user
+            .0
+            .iter()
+            .copied()
+            .chain(n.to_le_bytes())
+            .chain(now_ms().to_le_bytes())
+        {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let mut d = Document::untitled(DocId(h));
+        d.stream_name = Some(scratch_stream(user));
+        d
+    }
+
+    /// The document as it was before a restart: the file at BINDING (an empty text for an untitled document) with the
+    /// events typed since its last save replayed on it, from its journal under ROOT. No hub is asked. The journal stays
+    /// open for what is typed next.
+    pub fn restore(
+        b: &saman::Blocking,
+        root: &Path,
+        id: DocId,
+        binding: Option<&Path>,
+    ) -> villa::Result<Document> {
+        let mut d = match binding {
+            Some(p) => Document::open_file(b, p, false)?,
+            None => Document::untitled(id),
+        };
+        d.id = id;
+        d.journal_root = Some(root.to_path_buf());
+        let unsaved = Journal::read_unsaved(b, root, id, &|hash| match binding {
+            Some(p) => Ok(skra::content_hash(&eitri::fs::read(b, p)?) == *hash),
+            None => Ok(false),
+        })?;
+        for ev in &unsaved.events {
+            d.apply_event(ev)?;
+        }
+        for (w, n) in &unsaved.seqs {
+            d.space.raise(*w, *n);
+            d.writers.insert(*w);
+        }
+        d.last_journaled = unsaved.events.last().map(|e| e.id);
+        // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
+        // events still need their save point
+        d.journal(b)?;
+        if let Some(upto) = unsaved.resolved
+            && let Some(j) = &d.journal
+        {
+            // a save reached the file and the crash came before its save point: write the point now
+            j.mark_saved(b, id, upto, d.seqs_list())?;
+        }
+        Ok(d)
+    }
+
+    /// The writers that have edited the document since it was opened or restored.
+    pub fn writers(&self) -> Vec<WriterId> {
+        self.writers.iter().copied().collect()
+    }
+
+    /// The folder of the editor's journals, from the port (`StreamPort::journal_root`, known at start). The journal of
+    /// this document opens under it at its first edit.
+    pub fn with_journal_root(mut self, root: PathBuf) -> Document {
+        self.journal_root = Some(root);
+        self
+    }
+
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+
+    /// The version of the document's last event.
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
+    /// Whether the journal is open (the document has been edited).
+    pub fn has_journal(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    /// Waits until the journal is on disk (a save, a close). The editing path never calls it.
+    pub fn sync_journal(&self, b: &saman::Blocking) -> villa::Result<()> {
+        match &self.journal {
+            Some(j) => j.sync(b),
+            None => Ok(()),
+        }
+    }
+
+    /// A handle that waits for this document's journal to be on disk, for a caller that must not hold the document
+    /// while it waits (the editor's document store, whose lock is never held for IO). None before the first edit.
+    pub fn journal_sync(&self) -> Option<JournalSync> {
+        self.journal.clone().map(JournalSync)
+    }
+
+    /// Saves the document's language as its document-level setting `language`.
+    pub fn set_language(
+        &mut self,
+        b: &saman::Blocking,
+        settings: &skipan::Settings,
+        language: LanguageId,
+    ) -> villa::Result<()> {
+        settings.set_scoped(
+            b,
+            LANGUAGE_KEY,
+            Value::String(language.0.clone()),
+            skipan::Level::Document,
+            &self.id.0.to_string(),
+        )?;
+        self.language = language;
+        Ok(())
+    }
+
+    fn journal(&mut self, b: &saman::Blocking) -> villa::Result<Option<&Journal>> {
+        if let Some(plan) = self.journal_plan() {
+            self.journal = Some(plan.open(b)?);
+        }
+        Ok(self.journal.as_deref())
+    }
+
+    /// Applies `e` by writer `by`: to the buffer and, as events, to the journal. A replacement is two events (the
+    /// delete, then the insert). Never calls the hub. `Refused` on a read-only document.
+    pub fn edit(&mut self, b: &saman::Blocking, by: WriterId, e: Edit) -> villa::Result<()> {
+        for piece in self.pieces(e)? {
+            self.edit_one(b, by, piece)?;
+        }
+        Ok(())
+    }
+
+    /// The edits `e` is made of, each one event: the delete, then the insert. `Refused` on a read-only document.
+    pub fn pieces(&self, e: Edit) -> villa::Result<Vec<Edit>> {
+        if self.read_only {
+            return Err(villa::Error::refused("This document is read-only."));
+        }
+        let mut out = Vec::new();
+        if e.del > 0 {
+            out.push(Edit {
+                at: e.at,
+                del: e.del,
+                ins: String::new(),
+            });
+        }
+        if !e.ins.is_empty() {
+            out.push(Edit {
+                at: e.at,
+                del: 0,
+                ins: e.ins,
+            });
+        }
+        Ok(out)
+    }
+
+    /// What opening the document's journal needs, when it is not open and the document has a journal root (its first
+    /// edit): the open waits on the disk, so an owner that keeps the document behind a lock runs it with no lock held
+    /// ([`JournalPlan::open`]) and hands the journal back ([`Document::adopt_journal`]).
+    pub fn journal_plan(&self) -> Option<JournalPlan> {
+        match (&self.journal, &self.journal_root) {
+            (None, Some(root)) => Some(JournalPlan {
+                root: root.clone(),
+                id: self.id,
+                space: self.space.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The journal [`Document::journal_plan`] gave opened, for the document to use; one that is open already stays.
+    pub fn adopt_journal(&mut self, journal: Arc<Journal>) {
+        if self.journal.is_none() {
+            self.journal = Some(journal);
+        }
+    }
+
+    /// The document's journal, when it is open.
+    pub fn journal_handle(&self) -> Option<Arc<Journal>> {
+        self.journal.clone()
+    }
+
+    /// The first step of an edit for an owner that keeps the document behind a lock: the piece `e` (from
+    /// [`Document::pieces`]) is checked and its event built with the writer's next number, which the document does not
+    /// take yet. The caller queues the event in the journal ([`Document::journal_handle`]) with no lock held, then
+    /// [`Document::commit`]s. One caller at a time stages and commits for one writer: the number is drawn here and
+    /// taken there.
+    pub fn stage(&self, by: WriterId, e: Edit) -> villa::Result<Staged> {
+        self.check_range(&e)?;
+        let seq = self.space.next(by);
+        let event = self.event_for(by, seq, &e);
+        Ok(Staged { by, e, event, seq })
+    }
+
+    /// The last step of an edit: the staged piece goes into the buffer, the writer's number, the version and the save
+    /// point's event.
+    pub fn commit(&mut self, staged: Staged) -> villa::Result<()> {
+        let Staged { by, e, event, seq } = staged;
+        self.buffer.apply(
+            e,
+            Stamp {
+                writer: WriterKey(by.0),
+                seq,
+            },
+        )?;
+        self.space.raise(by, seq + 1);
+        self.took(by, event.id);
+        Ok(())
+    }
+
+    /// The event of the edit `e` (a delete or an insert, from [`Document::pieces`]) with number `seq` by `by`.
+    fn event_for(&self, by: WriterId, seq: u64, e: &Edit) -> Event {
+        let op = if e.del > 0 {
+            Op::Delete {
+                doc: self.id,
+                pos: e.at,
+                len: e.del,
+                text: self.buffer.slice(e.at..e.at + e.del),
+            }
+        } else {
+            Op::Insert {
+                doc: self.id,
+                pos: e.at,
+                text: e.ins.clone(),
+            }
+        };
+        Event {
+            id: EventId { writer: by, seq },
+            parents: self.version.clone(),
+            task: None,
+            time_ms: now_ms(),
+            op,
+        }
+    }
+
+    /// The document took the event `id` by `by` as its own latest.
+    fn took(&mut self, by: WriterId, id: EventId) {
+        self.writers.insert(by);
+        self.version = Version(vec![id]);
+        self.last_journaled = Some(id);
+    }
+
+    /// The edit `e` is inside the text: the buffer would take it.
+    fn check_range(&self, e: &Edit) -> villa::Result<()> {
+        let len = self.buffer.len_chars();
+        if e.at.checked_add(e.del).is_none_or(|end| end > len) {
+            return Err(villa::Error::invalid(format!(
+                "the edit at {} for {} chars reaches past the end of the text ({len} chars)",
+                e.at, e.del
+            )));
+        }
+        Ok(())
+    }
+
+    /// One local edit: **the journal first, then the buffer** (spec 4.7.1). The edit is checked, its event is built and
+    /// queued in the journal, and only then do the buffer, the writer's number, the version and the save point's event
+    /// change. A journal that refuses the event leaves the document as it was.
+    fn edit_one(&mut self, b: &saman::Blocking, by: WriterId, e: Edit) -> villa::Result<()> {
+        self.check_range(&e)?;
+        // the journal opens first, before the turn: the open seeds the numbers from every journal under the root, and the
+        // seed takes the space's turn itself
+        self.journal(b)?;
+        let journal = self.journal.clone();
+        // the space's turn, from the draw to the new value: two documents never draw the same number, and each journal
+        // queues its events in number order. The numbers themselves are read and raised under short locks.
+        let space = self.space.clone();
+        let turn = space.enter(b);
+        let seq = space.next(by);
+        let ev = self.event_for(by, seq, &e);
+        if let Some(j) = &journal {
+            j.append(b, &ev)?;
+        }
+        self.buffer.apply(
+            e,
+            Stamp {
+                writer: WriterKey(by.0),
+                seq,
+            },
+        )?;
+        space.raise(by, seq + 1);
+        drop(turn);
+        self.took(by, ev.id);
+        Ok(())
+    }
+
+    /// Applies events from the bus: others' changes (positions are against this document's text now, as the hub
+    /// sends them). Events of other documents are skipped. Each one is journaled first, as an `Applied` record (the hub
+    /// skips those: it has the event), so a replay has every position against the text it was made on.
+    pub fn apply_remote(&mut self, b: &saman::Blocking, evs: &[Event]) -> villa::Result<()> {
+        for ev in evs {
+            let Some(edit) = self.edit_of(ev) else {
+                continue;
+            };
+            self.check_range(&edit)?;
+            if let Some(j) = self.journal(b)? {
+                j.append_applied(b, ev)?;
+            }
+            self.apply_event(ev)?;
+            self.last_journaled = Some(ev.id);
+        }
+        Ok(())
+    }
+
+    /// The edit an event of this document makes; `None` for any other event.
+    fn edit_of(&self, ev: &Event) -> Option<Edit> {
+        match &ev.op {
+            Op::Insert { doc, pos, text } if *doc == self.id => Some(Edit {
+                at: *pos,
+                del: 0,
+                ins: text.clone(),
+            }),
+            Op::Delete { doc, pos, len, .. } if *doc == self.id => Some(Edit {
+                at: *pos,
+                del: *len,
+                ins: String::new(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Puts an event into the buffer, the writer's number and the version. It writes no journal record: a restart replays
+    /// the journal through it.
+    fn apply_event(&mut self, ev: &Event) -> villa::Result<()> {
+        let Some(edit) = self.edit_of(ev) else {
+            return Ok(());
+        };
+        self.buffer.apply(
+            edit,
+            Stamp {
+                writer: WriterKey(ev.id.writer.0),
+                seq: ev.id.seq,
+            },
+        )?;
+        self.space.raise(ev.id.writer, ev.id.seq + 1);
+        self.writers.insert(ev.id.writer);
+        self.version = Version(vec![ev.id]);
+        Ok(())
+    }
+
+    /// Asks the hub to undo `by`'s latest change; returns at once. The inverse events come back through
+    /// `apply_remote`. Without a stream (the document has not joined one yet) nothing is sent.
+    pub fn undo(&mut self, by: WriterId, port: &dyn StreamPort) -> ReqId {
+        let req = ReqId(self.next_req);
+        self.next_req += 1;
+        if let Some(stream) = self.stream {
+            port.undo(stream, by, UndoScope::Last, req);
+        }
+        req
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: handshake (C): two real threads edit two documents of one space as one writer. The test starts each
+    //! round with a message to each thread, so their edits run at the same time; every wait has a bound of seconds.
+
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use skra::JournalPos;
+
+    use super::*;
+
+    const ME: WriterId = WriterId([1; 16]);
+    const ROUNDS: usize = 200;
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// A thread that makes one edit of `doc` for each message on `go` and tells `done`; after the last round it syncs the
+    /// journal, tells `done` again and gives the document's id.
+    fn editor(
+        name: &str,
+        mut doc: Document,
+        go: mpsc::Receiver<()>,
+        done: mpsc::Sender<()>,
+    ) -> std::thread::JoinHandle<DocId> {
+        saman::spawn_thread(name, move |b| {
+            for _ in 0..ROUNDS {
+                saman::recv_timeout(b, &go, BOUND).expect("the test starts each round");
+                doc.edit(
+                    b,
+                    ME,
+                    Edit {
+                        at: 0,
+                        del: 0,
+                        ins: "x".into(),
+                    },
+                )
+                .expect("the edit");
+                done.send(()).expect("the test waits for the round");
+            }
+            doc.sync_journal(b).expect("the journal reaches the disk");
+            done.send(()).expect("the test waits for the end");
+            doc.id
+        })
+        .expect("a thread")
+    }
+
+    /// Two documents of one space, edited by one writer on two threads at the same time: every number is drawn once, the
+    /// numbers have no gap, and each journal holds its events in number order. The draw, the journal's append and the
+    /// raise run in one turn of the space's `Serial` (`Document::edit_one`). Mutation that this test catches: remove the
+    /// turn (`let turn = space.enter(b);` and its `drop`) from `edit_one`, so the step runs outside the Serial; the two
+    /// threads then draw the same number in a round, and the check for unique numbers with no gap fails.
+    #[test]
+    fn two_editors_of_one_space_draw_each_number_once_in_journal_order() {
+        saman::entry(|b| {
+            let sb = raun::Sandbox::new();
+            let root = sb.home().join("journals");
+            let space = SeqSpace::new();
+            let (done_tx, done_rx) = mpsc::channel();
+            let mut gos = Vec::new();
+            let mut handles = Vec::new();
+            for (i, id) in [DocId(1), DocId(2)].into_iter().enumerate() {
+                let mut doc = Document::untitled(id).with_journal_root(root.clone());
+                doc.space = space.clone();
+                let (go_tx, go_rx) = mpsc::channel();
+                gos.push(go_tx);
+                handles.push(editor(
+                    &format!("seq-editor-{i}"),
+                    doc,
+                    go_rx,
+                    done_tx.clone(),
+                ));
+            }
+            drop(done_tx);
+            for _ in 0..ROUNDS {
+                for go in &gos {
+                    go.send(()).expect("the editor waits for its round");
+                }
+                for _ in &gos {
+                    saman::recv_timeout(b, &done_rx, BOUND)
+                        .expect("each editor ends its round within the bound");
+                }
+            }
+            for _ in &gos {
+                saman::recv_timeout(b, &done_rx, BOUND)
+                    .expect("each editor syncs its journal within the bound");
+            }
+            let mut all = Vec::new();
+            for h in handles {
+                let id = saman::join(b, h).expect("the editor ends");
+                let events = Journal::read_from(b, &root, id, JournalPos::default())
+                    .expect("the journal reads")
+                    .0;
+                assert_eq!(
+                    events.len(),
+                    ROUNDS,
+                    "every edit of {id:?} is in its journal"
+                );
+                assert!(events.iter().all(|e| e.id.writer == ME));
+                let seqs: Vec<u64> = events.iter().map(|e| e.id.seq).collect();
+                assert!(
+                    seqs.windows(2).all(|w| w[0] < w[1]),
+                    "the journal of {id:?} holds its events in number order: {seqs:?}"
+                );
+                all.extend(seqs);
+            }
+            all.sort_unstable();
+            let expected: Vec<u64> = (0u64..).take(2 * ROUNDS).collect();
+            assert_eq!(
+                all, expected,
+                "the two editors drew every number once, with no gap"
+            );
+        })
+        .unwrap();
+    }
+}

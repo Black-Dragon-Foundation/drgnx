@@ -1,0 +1,16 @@
+{"scenario": "agents/agy-asks-and-shows-the-diff", "requires": ["v1", "test-hooks"], "doc": "[C] A permission request of Antigravity CLI (Allow, Deny) pauses the turn and waits in the session's snapshot with the tool call it is about; the user's answer lets the edit through, and the transcript's tool entry holds the edit's diff (old and new text, the path in its locations). The hub answers the request itself: the agent is never started with the skip-permissions flag."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && echo old > $ROOT/work/a.txt"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agy = { command = [\"$MOCK\", \"acp\", \"--as\", \"agy\"], provider = \"agy\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"chat\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agy", "cwd": "$ROOT/work", "role": "chat"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "provider:pending-edit a.txt old new"}}}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy", "permissions": {"$contains": [{"id": "$capture:req", "options": "$any"}]}}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_once"}}}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 5, "result": {"session": {"status": "idle", "permissions": []}, "seq": "$number", "entries": {"$contains": [{"type": "agent", "text": "permission: allow_once"}, {"type": "tool", "kind": "edit", "status": "completed", "locations": [{"path": "a.txt"}], "content": {"$contains": [{"type": "diff", "path": "a.txt", "oldText": "old", "newText": "new"}]}}]}}}, "within_ms": 30000}

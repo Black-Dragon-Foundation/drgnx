@@ -27,7 +27,7 @@ async fn start(fx: &Fx) -> String {
 /// Until session SID's status is STATUS.
 async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
     let s = fx.front.core.agents.find_process(sid).unwrap();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         skuld::wait_until("the session's status", 60, || {
             (s.status() == status).then_some(())
         })
@@ -39,9 +39,9 @@ async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
 /// Until the mock's LOG has N lines with KEY.
 async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
     let path = fx.dir.path().join("a.log");
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         skuld::wait_until("the mock's log", 60, || {
-            let got = eitri::fs::read_to_string(&path)
+            let got = eitri::fs::read_to_string(b, &path)
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
@@ -58,7 +58,7 @@ async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
 #[test]
 fn two_resumes_of_a_closed_session_launch_one_agent() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.find_process(&sid).unwrap().close_now().await;
@@ -68,9 +68,8 @@ fn two_resumes_of_a_closed_session_launch_one_agent() {
         );
         let (a, b) = (a.expect("the first resume"), b.expect("the second resume"));
         assert!(std::sync::Arc::ptr_eq(&a, &b), "one session for the sid");
-        let resumes =
-            fx.logged("a.log", "session/resume").len() + fx.logged("a.log", "session/load").len();
-        assert_eq!(resumes, 1, "one agent launched");
+        assert_eq!(resumes(&fx).await, 1, "one agent launched");
+        fx.front.end_now().await;
     })
 }
 
@@ -79,7 +78,7 @@ fn two_resumes_of_a_closed_session_launch_one_agent() {
 #[test]
 fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.send(&sid, "crash boom".into()).unwrap();
@@ -102,6 +101,7 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
             "a send resumes it"
         );
         assert!(until_logged(&fx, "session/resume", 1).await >= 1);
+        fx.front.end_now().await;
     })
 }
 
@@ -109,7 +109,7 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
 #[test]
 fn a_kill_leaves_a_tombstone_and_no_live_session() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.kill(&sid).await.unwrap();
@@ -131,6 +131,7 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
             ),
             "{row:?}"
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -139,7 +140,7 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
 #[test]
 fn a_sessions_snapshot_says_since_from_its_row() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let s = fx.front.core.agents.find_process(&sid).unwrap();
         s.close_now().await;
@@ -149,6 +150,7 @@ fn a_sessions_snapshot_says_since_from_its_row() {
         };
         assert!(matches!(row.life, life::Life::Closed { .. }), "{row:?}");
         assert_eq!(s.snapshot().since, Some(row.since as f64 / 1000.0));
+        fx.front.end_now().await;
     })
 }
 
@@ -162,13 +164,13 @@ async fn until_resuming(s: &std::sync::Arc<Session>) {
 }
 
 /// Whether a process of a fixture's mock agent still runs (its command line names the fixture's folder DIR).
-fn mock_runs_in(dir: &std::path::Path) -> bool {
+fn mock_runs_in(b: &saman::Blocking, dir: &std::path::Path) -> bool {
     let mark = dir.to_string_lossy().into_owned();
-    std::fs::read_dir("/proc")
+    eitri::fs::read_dir(b, "/proc")
         .unwrap()
         .filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
-        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .filter_map(|e| eitri::fs::read(b, e.path().join("cmdline")).ok())
         .any(|c| String::from_utf8_lossy(&c).contains(&mark))
 }
 
@@ -193,7 +195,7 @@ where
 #[test]
 fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let (agents, id) = (&fx.front.core.agents, sid.as_str());
         let resumed = during_resume(&fx, &sid, move |_| async move {
@@ -204,9 +206,9 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
         .await;
         assert!(resumed.is_ok(), "the resume lands");
         let path = fx.dir.path().join("a.log");
-        let got = crate::clock::blocking(move || {
+        let got = crate::clock::blocking(move |b| {
             skuld::wait_until("the late send prompted", 30, || {
-                eitri::fs::read_to_string(&path)
+                eitri::fs::read_to_string(b, &path)
                     .unwrap_or_default()
                     .contains("late hi")
                     .then_some(())
@@ -214,6 +216,7 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
         })
         .await;
         assert!(got.is_ok(), "the send reached the new launch's agent");
+        fx.front.end_now().await;
     })
 }
 
@@ -221,7 +224,7 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
 #[test]
 fn a_stop_during_a_resume_ends_the_session() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let (agents, id) = (&fx.front.core.agents, sid.as_str());
         let resumed = during_resume(&fx, &sid, move |_| async move {
@@ -247,6 +250,7 @@ fn a_stop_during_a_resume_ends_the_session() {
             ),
             "{row:?}"
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -254,7 +258,7 @@ fn a_stop_during_a_resume_ends_the_session() {
 #[test]
 fn a_kill_during_a_resume_leaves_no_process() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         let (agents, id) = (&fx.front.core.agents, sid.as_str());
         let resumed = during_resume(&fx, &sid, move |_| async move {
@@ -268,27 +272,29 @@ fn a_kill_during_a_resume_leaves_no_process() {
         );
         // the group is ended at once; its reaping is the kernel's
         let dir = fx.dir.path().to_path_buf();
-        let gone = crate::clock::blocking(move || {
+        let gone = crate::clock::blocking(move |b| {
             skuld::wait_until("the agent's process gone", 30, || {
-                (!mock_runs_in(&dir)).then_some(())
+                (!mock_runs_in(b, &dir)).then_some(())
             })
         })
         .await;
         assert!(gone.is_ok(), "no agent process is left over");
+        fx.front.end_now().await;
     })
 }
 
 /// How many agents the mock resumed or loaded (each a launch on a recorded conversation).
-fn resumes(fx: &Fx) -> usize {
-    fx.logged("a.log", "session/resume").len() + fx.logged("a.log", "session/load").len()
+async fn resumes(fx: &Fx) -> usize {
+    fx.logged("a.log", "session/resume").await.len()
+        + fx.logged("a.log", "session/load").await.len()
 }
 
 /// Until the mock's log says TEXT (a prompt it was given).
 async fn until_said(fx: &Fx, text: &'static str) {
     let path = fx.dir.path().join("a.log");
-    let got = crate::clock::blocking(move || {
+    let got = crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {
-            eitri::fs::read_to_string(&path)
+            eitri::fs::read_to_string(b, &path)
                 .unwrap_or_default()
                 .contains(text)
                 .then_some(())
@@ -303,7 +309,7 @@ async fn until_said(fx: &Fx, text: &'static str) {
 #[test]
 fn two_wakes_after_a_restart_launch_one_agent() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         fx.front
             .core
@@ -322,14 +328,19 @@ fn two_wakes_after_a_restart_launch_one_agent() {
             "{:?}",
             cell.life()
         );
-        assert_eq!(resumes(&fx), 0, "a restart launches no closed session");
+        assert_eq!(
+            resumes(&fx).await,
+            0,
+            "a restart launches no closed session"
+        );
         let (a, b) = tokio::join!(
             agents.wake(&fx.front, &sid, "[job a done]".into(), "wake:a".into()),
             agents.wake(&fx.front, &sid, "[job b done]".into(), "wake:b".into())
         );
         assert!(a.is_ok() && b.is_ok(), "both wakes delivered: {a:?} {b:?}");
         until_said(&fx, "job b done").await;
-        assert_eq!(resumes(&fx), 1, "one agent launched");
+        assert_eq!(resumes(&fx).await, 1, "one agent launched");
+        fx.front.end_now().await;
     })
 }
 
@@ -338,7 +349,7 @@ fn two_wakes_after_a_restart_launch_one_agent() {
 #[test]
 fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         fx.front
             .core
@@ -356,12 +367,17 @@ fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
             "{:?}",
             cell.life()
         );
-        assert_eq!(resumes(&fx), 0, "a restart launches no exited session");
+        assert_eq!(
+            resumes(&fx).await,
+            0,
+            "a restart launches no exited session"
+        );
         agents
             .send(&sid, "after the restart".into())
             .expect("the send is taken");
         until_said(&fx, "after the restart").await;
-        assert_eq!(resumes(&fx), 1, "one relaunch");
+        assert_eq!(resumes(&fx).await, 1, "one relaunch");
+        fx.front.end_now().await;
     })
 }
 
@@ -370,16 +386,18 @@ fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
 #[test]
 fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx).await;
         // the next hub's agent cannot start: its command is not there
         let file = fx.dir.path().join("config/settings.toml");
-        eitri::fs::write(
+        eitri::fs::write_async(
             &file,
             "agents.profiles.mock-claude = { provider = \"claude\", command = [\"/nonexistent/agent\"] }\n",
-        )
+        ).await
         .unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        eitri::fs::set_permissions_async(&file, std::fs::Permissions::from_mode(0o600))
+            .await
+            .unwrap();
         let fx = fx.restart().await;
         let cell = fx
             .front
@@ -399,6 +417,7 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
             "{:?}",
             cell.life()
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -408,7 +427,7 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
 #[test]
 fn failed_resume_attempt_keeps_the_socket() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         // the hub's MCP sessions need their store (the fixture's front has none): the session's socket is minted at
         // its first launch
         let tmp = fx.dir.path().to_str().unwrap().to_owned();
@@ -427,14 +446,19 @@ fn failed_resume_attempt_keeps_the_socket() {
             .expect("the socket stays bound while the session lives, process or not");
         let client = tokio::net::UnixStream::connect(&socket).await.unwrap();
         // the agent no longer has the conversation: its resume is refused
-        for f in std::fs::read_dir(fx.dir.path().join("state")).unwrap() {
-            std::fs::remove_file(f.unwrap().path()).unwrap();
+        for f in eitri::fs::read_dir_async(fx.dir.path().join("state"))
+            .await
+            .unwrap()
+        {
+            eitri::fs::remove_file_async(f.unwrap().path())
+                .await
+                .unwrap();
         }
         agents
             .send(&sid, "after the refused resume".into())
             .expect("the send is taken");
         until_said(&fx, "after the refused resume").await;
-        assert_eq!(resumes(&fx), 1, "the resume was tried once");
+        assert_eq!(resumes(&fx).await, 1, "the resume was tried once");
         assert_eq!(
             fx.front.mcp.socket_of(&sid).as_ref(),
             Some(&socket),
@@ -446,6 +470,7 @@ fn failed_resume_attempt_keeps_the_socket() {
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
         );
         assert!(still, "the client's connection was cut by a launch attempt");
+        fx.front.end_now().await;
     })
 }
 
@@ -453,7 +478,7 @@ fn failed_resume_attempt_keeps_the_socket() {
 #[test]
 fn the_always_grants_read_back_from_their_records() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let g = Grant {
             id: "always:s1:execute-1".into(),
             session: "s1".into(),
@@ -476,5 +501,6 @@ fn the_always_grants_read_back_from_their_records() {
             .unwrap();
         assert_eq!(load_grants(&fx.front.writer.db, "s1").await, [g]);
         assert!(load_grants(&fx.front.writer.db, "s2").await.is_empty());
+        fx.front.end_now().await;
     })
 }

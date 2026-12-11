@@ -3,6 +3,10 @@
 use std::path::Path;
 
 fn main() -> villa::Result<()> {
+    saman::entry(generate)?
+}
+
+fn generate(b: &saman::Blocking) -> villa::Result<()> {
     annall::cli_out("cargo::rerun-if-changed=../mal")?;
     let o = mal_gen::Options {
         generated: "crate::generated".into(),
@@ -15,10 +19,12 @@ fn main() -> villa::Result<()> {
     let out = mal_gen::generate(Path::new("../mal"), "extension", &o)?;
     let dir = std::env::var("OUT_DIR")
         .map_err(|e| villa::Error::internal("The build has no OUT_DIR.").with_source(e))?;
-    eitri::replace_file(&Path::new(&dir).join("api_gen.rs"), out.rust.as_bytes()).map_err(|e| {
-        villa::Error::io("The generated bindings could not be written.")
-            .with_detail(format!("{e:?}"))
-    })?;
+    eitri::replace_file(b, &Path::new(&dir).join("api_gen.rs"), out.rust.as_bytes()).map_err(
+        |e| {
+            villa::Error::io("The generated bindings could not be written.")
+                .with_detail(format!("{e:?}"))
+        },
+    )?;
     // a second world, for the generator's tests only: nested records and lists (tests/nested.rs)
     annall::cli_out("cargo::rerun-if-changed=tests/wit-nested")?;
     let nested = mal_gen::Options {
@@ -30,12 +36,15 @@ fn main() -> villa::Result<()> {
         caller: "crate::C".into(),
     };
     let out = mal_gen::generate(Path::new("tests/wit-nested"), "w", &nested)?;
-    eitri::replace_file(&Path::new(&dir).join("nested_gen.rs"), out.rust.as_bytes()).map_err(
-        |e| {
-            villa::Error::io("The nested test bindings could not be written.")
-                .with_detail(format!("{e:?}"))
-        },
-    )?;
+    eitri::replace_file(
+        b,
+        &Path::new(&dir).join("nested_gen.rs"),
+        out.rust.as_bytes(),
+    )
+    .map_err(|e| {
+        villa::Error::io("The nested test bindings could not be written.")
+            .with_detail(format!("{e:?}"))
+    })?;
     // a third, for resource types (tests/resources.rs)
     annall::cli_out("cargo::rerun-if-changed=tests/wit-res")?;
     let res = mal_gen::Options {
@@ -47,9 +56,11 @@ fn main() -> villa::Result<()> {
         caller: "crate::C".into(),
     };
     let out = mal_gen::generate(Path::new("tests/wit-res"), "w", &res)?;
-    eitri::replace_file(&Path::new(&dir).join("res_gen.rs"), out.rust.as_bytes()).map_err(|e| {
-        villa::Error::io("The resource test bindings could not be written.")
-            .with_detail(format!("{e:?}"))
-    })?;
+    eitri::replace_file(b, &Path::new(&dir).join("res_gen.rs"), out.rust.as_bytes()).map_err(
+        |e| {
+            villa::Error::io("The resource test bindings could not be written.")
+                .with_detail(format!("{e:?}"))
+        },
+    )?;
     Ok(())
 }

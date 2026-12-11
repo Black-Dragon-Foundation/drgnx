@@ -7,7 +7,6 @@
 //! against [`RAW_SPAWNS`].  A raw `spawn_blocking` is a real wait the clock does not see: each file's are counted
 //! against [`RAW_BLOCKINGS`].
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Substrings that mean a raw read of time or a raw timer.
@@ -22,15 +21,15 @@ const RAW: &[&str] = &[
     "set_missed_tick_behavior",
 ];
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = fs::read_dir(dir)
+fn sources(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = eitri::fs::read_dir(b, dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
     entries.sort();
     for p in entries {
-        if p.is_dir() {
-            sources(&p, out);
+        if eitri::fs::is_dir(b, &p) {
+            sources(b, &p, out);
         } else if p.extension().is_some_and(|e| e == "rs") {
             out.push(p);
         }
@@ -97,7 +96,7 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
 /// (the sandbox, which spawns the helper's stdout pump) and of the crates split out of the hub that run its tasks
 /// (`skyggna`, the debugger; `leidangr`, the jobs and runners; `muninn`, the search index; `stjorn`, the control layer; `starf`, the work facts; `fylgja`, what goes with a session; `einherjar`, the sessions),
 /// as (path under the crate's `src/`, text), in path order.
-fn hub_sources() -> Vec<(String, String)> {
+fn hub_sources(b: &saman::Blocking) -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     for (prefix, src) in [
@@ -113,7 +112,7 @@ fn hub_sources() -> Vec<(String, String)> {
         ("einherjar/", manifest.join("../einherjar/src")),
     ] {
         let mut files = Vec::new();
-        sources(&src, &mut files);
+        sources(b, &src, &mut files);
         out.extend(files.into_iter().filter_map(|f| {
             let rel = f
                 .strip_prefix(&src)
@@ -123,7 +122,7 @@ fn hub_sources() -> Vec<(String, String)> {
             (!exempt(&rel)).then(|| {
                 (
                     format!("{prefix}{rel}"),
-                    eitri::fs::read_to_string(&f).unwrap(),
+                    eitri::fs::read_to_string(b, &f).unwrap(),
                 )
             })
         }));
@@ -133,8 +132,9 @@ fn hub_sources() -> Vec<(String, String)> {
 
 #[test]
 fn no_raw_time_outside_the_clock() {
+    saman::entry(|b| {
     let mut bad = Vec::new();
-    for (rel, text) in hub_sources() {
+    for (rel, text) in hub_sources(b) {
         for (n, line) in raw_sites(&text) {
             bad.push(format!("src/{rel}:{n}: {line}"));
         }
@@ -146,6 +146,7 @@ fn no_raw_time_outside_the_clock() {
         bad.len(),
         bad.join("\n")
     );
+}).unwrap();
 }
 
 /// A raw spawn: a task without an origin.
@@ -155,7 +156,6 @@ const RAW_SPAWN: &[&str] = &["tokio::spawn(", "tokio::task::spawn(", "spawn_untr
 /// the sequencer a write from a task without an origin is counted as unnamed, and a gated test fails on it.
 const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     // never write to a client
-    ("stjorn/budget.rs", 1, "saves the budgets"),
     (
         "exec/hostgrants.rs",
         1,
@@ -168,19 +168,14 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     ),
     (
         "gateway.rs",
-        2,
-        "the gateway's listeners: their events reach clients through gateway::run_events",
+        1,
+        "the gateway's TCP listener, owned by the tree: its events reach clients through gateway::run_events",
     ),
     ("dromi/lib.rs", 1, "the sandbox binary's stdout"),
     (
         "sequencer.rs",
         1,
         "the sequencer itself, a serving step, and no clock task",
-    ),
-    (
-        "server.rs",
-        1,
-        "the accept loop: a connection's writes are serving steps (its spawn is stall.rs's)",
     ),
     (
         "eykt/stall.rs",
@@ -203,15 +198,19 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         1,
         "a session's trace socket: the accept loop; what a step opened goes out from its blocking thread",
     ),
-    // a listener's accept loop: what a connection it takes does is a clock task of its own (`sessions:mcp-connection`)
-    ("sessions.rs", 1, "a session's MCP sockets: the accept loop"),
+    (
+        "conn.rs",
+        1,
+        "test hook: the wait for a test group's child; it answers no client (the tasks that block the workers are named, `eykt::stall::spawn`)",
+    ),
 ];
 
 #[test]
 fn no_raw_spawn_outside_the_clock() {
+    saman::entry(|b| {
     let mut bad = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for (rel, text) in hub_sources() {
+    for (rel, text) in hub_sources(b) {
         let sites = sites_of(&text, RAW_SPAWN);
         let allowed: usize = RAW_SPAWNS
             .iter()
@@ -238,6 +237,7 @@ fn no_raw_spawn_outside_the_clock() {
          crate::clock::spawn(\"module:what\", …) (and a list entry goes when its site does):\n{}",
         bad.join("\n")
     );
+}).unwrap();
 }
 
 /// A raw blocking call: the task that awaits it is not seen inside a real wait.
@@ -260,8 +260,9 @@ const RAW_BLOCKINGS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn no_raw_blocking_outside_the_clock() {
+    saman::entry(|b| {
     let mut bad = Vec::new();
-    for (rel, text) in hub_sources() {
+    for (rel, text) in hub_sources(b) {
         let sites = sites_of(&text, RAW_BLOCKING);
         let allowed: usize = RAW_BLOCKINGS
             .iter()
@@ -282,6 +283,7 @@ fn no_raw_blocking_outside_the_clock() {
          crate::clock::blocking(…), a real wait a test's barrier waits for:\n{}",
         bad.join("\n")
     );
+}).unwrap();
 }
 
 #[test]

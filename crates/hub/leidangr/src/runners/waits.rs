@@ -161,15 +161,17 @@ pub fn guard_line(job: &str, silent_s: u64, cpu_pct: u64, left_s: u64) -> String
 /// A stuck report written: BODY in [`report_path`], the folder made as needed; the path, and the one notice line that
 /// names it.
 pub fn write_report(
+    b: &saman::Blocking,
     dir: &Path,
     now: u64,
     job: &str,
     why: &str,
     body: &str,
 ) -> villa::Result<(PathBuf, String)> {
-    std::fs::create_dir_all(dir)?;
+    eitri::fs::create_dir_all(b, dir)?;
     let path = report_path(dir, now, job);
     eitri::replace_file(
+        b,
         &path,
         format!("job {job} stopped: {why}\n\n{body}\n").as_bytes(),
     )
@@ -264,30 +266,34 @@ mod tests {
     /// [D] a temp folder: a stop writes one report file named `<time>-<job>.txt` and one notice naming it.
     #[test]
     fn a_stop_writes_a_report_and_one_notice() {
-        let d = tempfile::tempdir().unwrap();
-        let dir = d.path().join("reports");
-        let (path, notice) = write_report(
-            &dir,
-            1234,
-            "a/b",
-            "silent for 20 min",
-            "last lines\nof the log",
-        )
-        .unwrap();
-        assert_eq!(path, dir.join("1234-a_b.txt"));
-        let text = eitri::fs::read_to_string(&path).unwrap();
-        assert!(
-            text.starts_with("job a/b stopped: silent for 20 min"),
-            "{text}"
-        );
-        assert!(text.contains("last lines"));
-        assert_eq!(
-            notice,
-            format!(
-                "job a/b stopped: silent for 20 min (report: {})",
-                path.display()
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join("reports");
+            let (path, notice) = write_report(
+                b,
+                &dir,
+                1234,
+                "a/b",
+                "silent for 20 min",
+                "last lines\nof the log",
             )
-        );
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            .unwrap();
+            assert_eq!(path, dir.join("1234-a_b.txt"));
+            let text = eitri::fs::read_to_string(b, &path).unwrap();
+            assert!(
+                text.starts_with("job a/b stopped: silent for 20 min"),
+                "{text}"
+            );
+            assert!(text.contains("last lines"));
+            assert_eq!(
+                notice,
+                format!(
+                    "job a/b stopped: silent for 20 min (report: {})",
+                    path.display()
+                )
+            );
+            assert_eq!(eitri::fs::read_dir(b, &dir).unwrap().count(), 1);
+        })
+        .unwrap();
     }
 }

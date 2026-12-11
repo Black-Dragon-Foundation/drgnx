@@ -1,0 +1,117 @@
+# Installing and updating
+
+One command installs a new build of the hub and moves its stores to it: `ratatoskr update`. It keeps the build that
+ran before, so `ratatoskr update --back` returns to it.
+
+## The install
+
+Everything is in your data folder:
+
+- `versions/COMMIT-BUILD/`: one folder per build. It holds `bin/ratatoskr`, the runners' `bundle/` and a
+  `manifest.json` (the commit, the protocol numbers and a checksum of each file).
+- `current` and `previous`: links to two of those folders. An update changes them with one rename each.
+- `bin/ratatoskr`: the path you run. It leads through `current`, so a swap changes what it starts.
+- `backup/pre-COMMIT/`: copies of the source stores the update changed.
+- `update.lock`: held while an update runs.
+
+## Look first: `ratatoskr store plan`
+
+`ratatoskr store plan` (`--json` for a machine) lists what the new build would do to each store file: make it, keep it,
+migrate it by N steps, rebuild it, or refuse it because the file is newer than the build. It also gives the space the
+backups need. It writes nothing. A plan whose backups do not fit exits with 5. A row that would lose data starts with
+`WARNING`.
+
+## Update
+
+```
+ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]
+```
+
+The steps, in order:
+
+1. Take the lock. A second update exits with 3 and names the first one's process.
+2. Choose the commit. The default is the one your tree is on. A commit with no green record is refused (exit 2)
+   unless you pass `--force`, which prints a warning. The running hub is asked `jobs green COMMIT`. A hub older than
+   this build cannot freeze a commit: it answers for a worktree only. Then the update asks again with the folder it
+   runs in, when that folder is a git worktree whose HEAD is the commit and which has no change. Otherwise it stops
+   (exit 2) and says to run the update in such a worktree, or to pass `--force`. A hub of this build answers by commit.
+3. Build it and put it in `versions/`, or take `--from DIR`, a folder made by `xtask/runner-bundle.sh --install`.
+   The files are checked against the manifest. A relative `DIR` is read from the folder you run the command in.
+4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a
+   yes at the terminal) the update stops with 2 and changes nothing.
+5. Wait until no session is in a turn, up to `--wait` (30 minutes). If a session is still busy, the update exits with 4
+   and names it. Until here the install is as it was.
+6. Stop the hub, and wait for its lock on the stores. A hub runs when its lock is held, whatever its `status` says: a
+   hub of an older build, whose `status` this build cannot read, is stopped too.
+7. Copy the source stores that change to `backup/pre-COMMIT/`. Then migrate them with the new build. A migrated file
+   is then compacted (`VACUUM`), with the hub stopped and no other connection to it. If the compaction fails (no room,
+   or another connection), the update logs it and the file stays as it is.
+8. Swap `current`: `previous` becomes the old build. An install made before `versions/` has a plain file
+   `bin/ratatoskr` and a `bundle/` folder beside it. The first update copies them to `versions/` as the old build
+   (named by what the old binary says it is, or `flat`), so `previous` exists and `--back` works. Your own `*.bak-*`
+   copies are not part of that version, and no update removes them.
+9. Start the hub from the new build and check that it runs this commit and opened every store.
+10. If the check fails, the update rolls back (exit 6): the old build is current again, the migrated source stores are
+    put back from the backup, and the hub starts from the old build. Writes made to those stores after the backup are
+    lost, and the update says which files. One kind of write is not lost: the allow-lists of `runtime.db`. Before the
+    file is put back, the update reads its allow-lists, and after, it writes them into the file that came back (a list
+    that is in both wins from the current file; a list only in the backup stays). A list that cannot be written is named
+    in a WARNING line.
+11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
+    until `drgnx runner upgrade NAME` works. With `--runners later` each runner gets the bundle at its next link.
+12. Clean up (below) and report. A warning count shows at the end.
+
+## Your agents after an update
+
+An agent CLI starts its MCP servers once and keeps them. After step 6 the hub of the new build runs, and the servers
+of your agent are still the old binary. This does not break them: `drgnx-work` (`ratatoskr mcp-bridge`) and
+`drgnx-search` and `drgnx-code` (`ratatoskr search mcp`) pass every line to the hub, and the hub runs the tools, so the
+old process decodes no answer of the new hub. They connect again when the hub is back (a call that comes while the hub
+is away waits, then answers "drgnx hub restarting; retry"). You do not run `/mcp` and you do not restart the agent.
+
+## runtime.db step 9
+
+The first update after step 9 deletes the old eviction events, the repeats of refused evictions and the inputs of ended
+jobs from `runtime.db`, and then compacts the file while the hub is stopped. The file shrinks (about 2.2 GB to about
+0.5 GB on the laptop of the one who found the problem), and the hub no longer reads those rows at its start.
+
+## The editor
+
+A build may hold the editor too: `bin/drgnx`, and its icons in `share/icons/hicolor/NxN/apps/drgnx.png` (16 to 1024
+px). The manifest lists them like every other file, so `ratatoskr version --manifest` hashes them. A build with no
+`bin/drgnx` is a hub-only build, and the steps below do nothing for it.
+
+- After the hub's own check, the update runs `drgnx --self-check` of the new version (15 s at most). It needs no window
+  and no hub. It finds a face for each text role and reads a built-in theme. It exits 0, or exits 1 and says in one line
+  which part failed. A failure rolls the update back as a hub failure does (exit 6), and the line is in the message.
+- After a good check, the update writes the desktop entry (`<XDG data>/applications/drgnx.desktop`, which starts
+  `current/bin/drgnx`) and the icons (`<XDG data>/icons/hicolor/`). It writes a file only when its content changed, so
+  a second update of the same editor writes nothing.
+- The update writes how it ended to `<data>/last-update.toml` (`schema = 1`; the update is the one writer). At start,
+  the editor reads it and says one notice for an update that was rolled back: the version and the step.
+- When the hub says another version than the editor's own, the editor says one notice with "Restart now". It never
+  restarts by itself, and it looks at the version only when the hub link becomes ready.
+
+## Going back: `ratatoskr update --back`
+
+`--back` swaps `current` and `previous`, puts back the source stores from `backup/pre-COMMIT/` and starts the older
+build. Every write to those stores since the update is lost, so it needs `--accept-loss` when no terminal is there.
+The allow-lists are the exception, as in step 10: your consent to a pull, a tool, a host or a network entry stays. The
+update writes the lists of the current files into the restored file, at the schema number that file has (nothing is
+migrated). Since `runtime.db` step 12 the lists live in `jobs.db`: when `--back` puts back a `runtime.db` from before
+that step, the update reads the lists from `jobs.db` and writes them into the restored `runtime.db`, where the older
+build keeps them. A list in both files comes from the current file; a list only in the backup stays.
+
+## What is kept
+
+After an update, the clean step keeps `current`, `previous` and the three newest other builds, and the three newest
+backup sets. It also deletes the oldest backup set while the sets use more than 5 GiB (it never deletes the last one).
+The first run also removes the debris the old updater left (`pre-*` and `aside-*` folders, and old search and work
+databases). It lists each path first, and does it once. The clean step removes only what an update made or left: your
+own `*.bak-*` copies of the binary and the bundle stay.
+
+## A hub of another build
+
+A hub whose bundle folder holds another commit or runner protocol than its own copies no files to a runner. It logs
+an error, and `drgnx runner list` shows "run ratatoskr update". A runner that speaks another runner protocol stays
+linked and takes no job: its row reads `old protocol N (hub M): drgnx runner upgrade NAME`.

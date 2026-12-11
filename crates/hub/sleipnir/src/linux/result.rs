@@ -40,10 +40,27 @@ pub struct Peak {
     pub peak_mib: u64,
 }
 
+/// The step a failed attempt ended in: its number, how many there were, how it ended and the last lines of its output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepEnd {
+    /// 1-based.
+    pub index: u32,
+    /// How many steps the job has (1 for a job of one command).
+    pub of: u32,
+    /// Its exit code; none: a signal, or it never started.
+    pub exit: Option<i32>,
+    pub signal: Option<i32>,
+    /// The last lines of its output: at most 20, at most 4 KiB.
+    pub tail: Vec<String>,
+}
+
 /// An attempt's result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResultJson {
     pub verdict: Verdict,
+    /// The step a verdict that is not a pass ended in; none for a pass, and for a result an older runner wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<StepEnd>,
     /// The named reason of an `infra` verdict, with its prefix (`infra: setup`); none otherwise.
     pub infra: Option<String>,
     pub counts: Counts,
@@ -65,6 +82,10 @@ pub struct ResultJson {
     /// The biggest processes by command and unit, MiB, biggest first (`peaks`); none: not sampled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peaks: Vec<Peak>,
+    /// What the job's compiler cache did for it (its `stats`, read after the job); none: the job named no cache with
+    /// stats, the stats command gave nothing, or the cache did not work for the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<super::cachestats::CacheStats>,
     /// Something outside the job slowed it (paused, throttled); its time is not a fair sample.
     pub disturbed: bool,
     /// The attempt's log.
@@ -76,8 +97,9 @@ pub const RESULT: &str = "result.json";
 
 impl ResultJson {
     /// Writes it into DIR by rename, so a reader never sees half of it.
-    pub fn write(&self, dir: &Path) -> io::Result<()> {
+    pub fn write(&self, b: &saman::Blocking, dir: &Path) -> io::Result<()> {
         eitri::replace_file(
+            b,
             std::path::Path::new(&dir.join(RESULT)),
             AsRef::<[u8]>::as_ref(&serde_json::to_vec_pretty(self).map_err(io::Error::other)?),
         )
@@ -85,8 +107,8 @@ impl ResultJson {
     }
 
     /// Reads DIR's.
-    pub fn read(dir: &Path) -> io::Result<ResultJson> {
-        serde_json::from_slice(&std::fs::read(dir.join(RESULT))?).map_err(io::Error::other)
+    pub fn read(b: &saman::Blocking, dir: &Path) -> io::Result<ResultJson> {
+        serde_json::from_slice(&eitri::fs::read(b, dir.join(RESULT))?).map_err(io::Error::other)
     }
 }
 
@@ -97,72 +119,77 @@ mod tests {
     /// [D] The keys a reader (the hub, jobq's store) relies on, and a round trip through the file.
     #[test]
     fn result_json_shape() {
-        let r = ResultJson {
-            verdict: Verdict::Infra("setup".into()),
-            infra: Some("infra: setup".into()),
-            counts: Counts {
-                ran: 2,
-                passed: 1,
-                failed: 1,
-                skipped: 0,
-                crashed: 0,
-            },
-            rows: vec![RowResult {
-                name: "a::b".into(),
-                verdict: RowVerdict::Fail,
-                attempt: 1,
+        saman::entry(|b| {
+            let r = ResultJson {
+                verdict: Verdict::Infra("setup".into()),
+                step: None,
+                infra: Some("infra: setup".into()),
+                counts: Counts {
+                    ran: 2,
+                    passed: 1,
+                    failed: 1,
+                    skipped: 0,
+                    crashed: 0,
+                },
+                rows: vec![RowResult {
+                    name: "a::b".into(),
+                    verdict: RowVerdict::Fail,
+                    attempt: 1,
+                    machine: "desk".into(),
+                    excerpt: None,
+                }],
+                failing: vec!["a::b".into()],
                 machine: "desk".into(),
-                excerpt: None,
-            }],
-            failing: vec!["a::b".into()],
-            machine: "desk".into(),
-            grant: Grant {
-                cores: 2,
-                mem_cap_mib: 4096,
-                reserve_mib: 2048,
-            },
-            wall_s: 1.5,
-            cpu_s: 0.25,
-            mem_peak_mib: 300,
-            io_mib: 12,
-            mem_overshoot_mib: None,
-            peaks: vec![],
-            disturbed: false,
-            log: "/r/jobs/a.1/a.1.log".into(),
-        };
-        let v = serde_json::to_value(&r).unwrap();
-        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-        keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "counts",
-                "cpu_s",
-                "disturbed",
-                "failing",
-                "grant",
-                "infra",
-                "io_mib",
-                "log",
-                "machine",
-                "mem_peak_mib",
-                "rows",
-                "verdict",
-                "wall_s"
-            ]
-        );
-        let mut ck: Vec<&str> = v["counts"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        ck.sort();
-        assert_eq!(ck, ["crashed", "failed", "passed", "ran", "skipped"]);
-        assert_eq!(v["rows"][0]["verdict"], "fail");
-        let d = tempfile::tempdir().unwrap();
-        r.write(d.path()).unwrap();
-        assert_eq!(ResultJson::read(d.path()).unwrap(), r);
-        assert!(!d.path().join(".result.json.tmp").exists());
+                grant: Grant {
+                    cores: 2,
+                    mem_cap_mib: 4096,
+                    reserve_mib: 2048,
+                },
+                wall_s: 1.5,
+                cpu_s: 0.25,
+                mem_peak_mib: 300,
+                io_mib: 12,
+                mem_overshoot_mib: None,
+                peaks: vec![],
+                cache: None,
+                disturbed: false,
+                log: "/r/jobs/a.1/a.1.log".into(),
+            };
+            let v = serde_json::to_value(&r).unwrap();
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort();
+            assert_eq!(
+                keys,
+                [
+                    "counts",
+                    "cpu_s",
+                    "disturbed",
+                    "failing",
+                    "grant",
+                    "infra",
+                    "io_mib",
+                    "log",
+                    "machine",
+                    "mem_peak_mib",
+                    "rows",
+                    "verdict",
+                    "wall_s"
+                ]
+            );
+            let mut ck: Vec<&str> = v["counts"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            ck.sort();
+            assert_eq!(ck, ["crashed", "failed", "passed", "ran", "skipped"]);
+            assert_eq!(v["rows"][0]["verdict"], "fail");
+            let d = tempfile::tempdir().unwrap();
+            r.write(b, d.path()).unwrap();
+            assert_eq!(ResultJson::read(b, d.path()).unwrap(), r);
+            assert!(!eitri::fs::present(b, d.path().join(".result.json.tmp")));
+        })
+        .unwrap();
     }
 }

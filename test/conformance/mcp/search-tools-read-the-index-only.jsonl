@@ -1,4 +1,4 @@
-{"scenario": "mcp/search-tools-read-the-index-only", "requires": ["v1"], "doc": "Hrafn redesign §11A: agents get the index's list and status, and nothing that changes it. A session whose profile has the search tools (agents.mcp holds search) gets a search.sock whose tools/list is the nine search tools (the history's commits and commit with them), index_list and index_status among them; index_status answers its folder's state and why it waits (no embedder), index_list names the root; tools/call of a pause, resume, stop or delete is -32602 Unknown tool, and the root is not paused."}
+{"scenario": "mcp/search-tools-read-the-index-only", "requires": ["v1"], "doc": "Hrafn redesign §11A: agents get the index's list and status, and nothing that changes it. A session whose profile has the search tools (agents.mcp holds search) gets a search.sock whose tools/list is the fourteen search tools (the history's commits and commit, since Task 36 why, symbol_at, scope_bases and searches, and since the MCP tiers design files, with them), index_list and index_status among them; index_status answers its folder's state and why it waits (no embedder), index_list names the root; tools/call of a pause, resume, stop or delete is -32602 Unknown tool, and the root is not paused."}
 {"do": "root"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.mcp = [\"coordination\", \"search\"]\n"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
@@ -10,7 +10,7 @@
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}}
-{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "commit"}, {"name": "commits"}, {"name": "find_usages"}, {"name": "index_list"}, {"name": "index_status"}, {"name": "outline"}, {"name": "repo_map"}, {"name": "search"}, {"name": "symbols"}]}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "commit"}, {"name": "commits"}, {"name": "files"}, {"name": "find_usages"}, {"name": "index_list"}, {"name": "index_status"}, {"name": "outline"}, {"name": "repo_map"}, {"name": "scope_bases"}, {"name": "search"}, {"name": "searches"}, {"name": "symbol_at"}, {"name": "symbols"}, {"name": "why"}]}}}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "index_status", "arguments": {}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["paused: waits for the engine", " files, ", "tier 2 "]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "index_list", "arguments": {}}}}
@@ -26,4 +26,4 @@
 {"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "index_delete", "arguments": {}}}}
 {"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 9, "error": {"code": -32602, "message": "Unknown tool: index_delete"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "search/list"}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"roots": [{"why": {"name": "engine"}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"roots": [{"state": {"why": "engine"}}]}}}

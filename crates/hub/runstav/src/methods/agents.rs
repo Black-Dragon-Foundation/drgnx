@@ -121,6 +121,20 @@ pub struct Snapshot {
     pub commands: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Value>,
+    /// Who the agent said it is when it initialized: `{name, version, authMethods, proto}` (`authMethods` as the agent
+    /// listed them, each with its `id` and `name`).  None for a session with no process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Value>,
+    /// What the agent reported of the session's setup, in the shape of ACP's answer that opens a session: `modes`
+    /// (`currentModeId` as of its last `current_mode_update`, and `availableModes`), `models` (`currentModelId`,
+    /// `availableModels`) and `configOptions` (each option with its `currentValue`, as the agent last sent them: a
+    /// model, a thinking level).  None when it reported none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Value>,
+    /// What the agent said of the session itself in its `session_info_update`s: `title`, `updatedAt` and `_meta`.
+    /// None until it sends one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub info: Option<Value>,
     /// The agent process's exit status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<i64>,
@@ -230,6 +244,10 @@ pub struct Snapshot {
     /// was started again as v1).  Absent: no fallback (the agent answered 1, or v2 was not asked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v2_fallback: Option<String>,
+    /// The writing style the session runs (the one it started with, or its process started with after a resume), and
+    /// how it reached the agent.  Absent: no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<SessionStyle>,
     /// When it entered its current state (seconds since the epoch), as its row keeps it: the same after a hub restart
     /// that keeps the state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,6 +259,21 @@ pub struct Snapshot {
     /// while a process runs (and once it has ended).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Closed>,
+}
+
+/// The writing style a session runs (`ai.writing-style`, docs/guide/writing-style.md).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionStyle {
+    /// The style's name.
+    pub name: String,
+    /// How the style reached the agent: `system-prompt` (the ACP field), `meta` (`_meta.systemPrompt`, an adapter with no
+    /// `systemPrompt`), `file` (a read-only instruction file the CLI reads), `overlay` (the CLI's boot overlay) or
+    /// `first-prompt` (a block before the session's first prompt: the CLI has no standing instruction the hub can set).
+    pub via: String,
+    /// Claude Code's subagents got the style too (`extraArgs`, as the adapter forwards it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subagents: bool,
 }
 
 /// Why a live session has no agent process.
@@ -728,6 +761,11 @@ pub struct StartParams {
     /// on `agents.start-env-names` and must not look like a credential, else `invalid-params` at `env[i].name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<Bounded<Vec<EnvVar>, 8>>,
+    /// The writing style of this session: a style's name, or `""` for none.  Absent: the setting `ai.writing-style`
+    /// (the project's, else the user's).  A name that no style has is `invalid-params` at `style`, naming the styles
+    /// that exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Bounded<String, 64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

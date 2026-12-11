@@ -1,0 +1,645 @@
+//! The `streams/*` methods: the service's answers in the wire's shapes (`runstav::methods::streams`), and the front's
+//! handlers that check the caller and the task and write the stream's entity.
+//!
+//! A command that changes a stream takes a request key: the service arms it in the store (`Store::request`), the store's one
+//! `transition` keeps the outcome with the change, and a repeat of the key answers the first outcome.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use runstav::methods::streams::{
+    CoarseRow, ConflictRow, EditParams, Edited, Events, EventsParams, ForkParams, Journal,
+    JournalDoc, JournalParams, ListParams, Listed, MergeParams, Merged, OpenParams, Opened,
+    ResolveParams, Resolved, SettingRow, SettingSet, SettingSetParams, Settings, Status, StreamRef,
+    StreamView, Taken, TextParams, UndoParams, Undone,
+};
+use runstav::registry::Class;
+use runstav::wire::{Error, ErrorCode};
+use skra::{DocId, Event, Record, StreamId, TaskId, Version, WriterId};
+use spor::{
+    CoarseWhy, Kept, Store, StreamState, UndoScope, WriterKind, WriterSpec, id_str, parse_id,
+};
+
+use super::Service;
+use super::edit::{Agent, ids_of, version_of};
+use super::intake::docs_in;
+use crate::dispatch::Caller;
+use crate::front::Front;
+
+/// The front's part of the streams: the service, once the hub has started it.
+#[derive(Default)]
+pub struct Hub {
+    service: OnceLock<Arc<Service>>,
+}
+
+impl Hub {
+    /// The service over the store in `dir`; starts it once, as an owner of TREE: its stop ends the watch's thread, then
+    /// the store's thread (after the jobs it has queued).
+    pub fn start(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        bus: straumr::Bus,
+        tree: &saman::tree::Tree,
+    ) -> villa::Result<Arc<Service>> {
+        if let Some(s) = self.service.get() {
+            return Ok(s.clone());
+        }
+        let s = Arc::new(Service::open(b, dir, bus)?);
+        let held = s.clone();
+        tree.blocking(
+            saman::tree::Spec::new("streams", saman::tree::Kind::Store),
+            move |b| held.stop(b),
+        );
+        Ok(self.service.get_or_init(|| s).clone())
+    }
+
+    pub fn get(&self) -> Option<&Arc<Service>> {
+        self.service.get()
+    }
+}
+
+fn hex(w: WriterId) -> String {
+    w.0.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn event_hex(ev: &Event) -> String {
+    let mut bytes = Vec::new();
+    skra::encode(&Record::Event(ev.clone()), &mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn view(st: &Store, s: StreamId) -> villa::Result<StreamView> {
+    let row = st.stream(s)?;
+    let (state, into, why) = match row.state {
+        StreamState::Open { .. } => ("open", None, None),
+        StreamState::Merged { into, .. } => ("merged", Some(into.0), None),
+        StreamState::Closed { why } => ("closed", None, Some(why.word().to_owned())),
+    };
+    Ok(StreamView {
+        id: s.0,
+        state: state.into(),
+        into,
+        why,
+        task: row.task.map(|t| t.0),
+        parent: row.parent.map(|p| p.0),
+        branch: row.branch,
+    })
+}
+
+/// `run` for the command with request key `(actor, req)`, or, when the store did it before, `again` with what it did. The key
+/// that a refused command left armed is dropped.
+fn keyed<R>(
+    st: &mut Store,
+    actor: &str,
+    req: &str,
+    run: impl FnOnce(&mut Store) -> villa::Result<R>,
+    again: impl FnOnce(&mut Store, Kept) -> villa::Result<R>,
+) -> villa::Result<R> {
+    if let Some(kept) = st.request(actor, req)? {
+        return again(st, kept);
+    }
+    let r = run(st);
+    st.disarm();
+    r
+}
+
+impl Service {
+    /// A fork of stream `parent` for `task`; a repeat of `(actor, req)` gives the first fork.
+    pub async fn fork(&self, actor: &str, p: ForkParams) -> villa::Result<StreamView> {
+        let actor = actor.to_owned();
+        self.call(move |b, st| {
+            keyed(
+                st,
+                &actor,
+                p.req.as_str(),
+                |st| {
+                    let parent = StreamId(p.from);
+                    st.stream(parent)?;
+                    let id = st.fork(b, parent, TaskId(p.task))?;
+                    view(st, id)
+                },
+                |st, k| view(st, k.stream),
+            )
+        })
+        .await?
+    }
+
+    pub async fn merge(&self, actor: &str, p: MergeParams) -> villa::Result<Merged> {
+        let actor = actor.to_owned();
+        self.call(move |b, st| {
+            keyed(
+                st,
+                &actor,
+                p.req.as_str(),
+                |st| {
+                    let (into, from) = (StreamId(p.into), StreamId(p.from));
+                    st.stream(into)?;
+                    st.stream(from)?;
+                    let report = st.merge(b, into, from)?;
+                    Ok(Merged {
+                        into: view(st, into)?,
+                        conflicts: report.conflicts.iter().map(id_str).collect(),
+                    })
+                },
+                |st, k| {
+                    Ok(Merged {
+                        into: view(st, k.stream)?,
+                        conflicts: Vec::new(),
+                    })
+                },
+            )
+        })
+        .await?
+    }
+
+    /// The streams of the project's branch: its trunk and the forks of the trunk.
+    pub async fn list(&self, p: ListParams) -> villa::Result<Listed> {
+        let branch = saman::lock(&self.opened).get(Path::new(&p.root)).cloned();
+        let Some(branch) = branch else {
+            return Ok(Listed {
+                streams: Vec::new(),
+            });
+        };
+        self.call(move |_b, st| -> villa::Result<Listed> {
+            let all = st.streams()?;
+            let Some(trunk) = all
+                .iter()
+                .find(|s| s.branch.as_deref() == Some(branch.as_str()))
+                .map(|s| s.id)
+            else {
+                return Ok(Listed {
+                    streams: Vec::new(),
+                });
+            };
+            let mut streams = Vec::new();
+            for s in all
+                .iter()
+                .filter(|s| s.id == trunk || s.parent == Some(trunk))
+            {
+                streams.push(view(st, s.id)?);
+            }
+            Ok(Listed { streams })
+        })
+        .await?
+    }
+
+    pub async fn status(&self, p: StreamRef) -> villa::Result<Status> {
+        self.call(move |b, st| -> villa::Result<Status> {
+            let s = StreamId(p.stream);
+            let stream = view(st, s)?;
+            let version = st.version()?;
+            let mut writers = BTreeSet::new();
+            for ev in st.events(b, s, None, &Version::default())? {
+                writers.insert(hex(ev.id.writer));
+            }
+            let conflicts = st
+                .conflicts(b, s)?
+                .into_iter()
+                .map(|c| ConflictRow {
+                    id: id_str(&c.id),
+                    doc: c.doc.0,
+                    first_line: c.lines.start,
+                    end_line: c.lines.end,
+                    writers: c.writers.iter().map(|w| hex(*w)).collect(),
+                    texts: c.texts.to_vec(),
+                })
+                .collect();
+            let coarse = st
+                .coarse_modes(b, s)?
+                .into_iter()
+                .map(|(doc, why)| {
+                    let (why, limit) = match why {
+                        CoarseWhy::AboveSetting { setting } => ("above-setting", setting),
+                        CoarseWhy::AboveBudget { allowed } => ("above-budget", allowed),
+                    };
+                    CoarseRow {
+                        doc: doc.0,
+                        why: why.into(),
+                        limit,
+                    }
+                })
+                .collect();
+            let takes = st
+                .takes(b, s)?
+                .into_iter()
+                .map(|t| runstav::methods::streams::TakeView {
+                    index: t.index as u64,
+                    count: t.count as u64,
+                    session: t.cause.session,
+                    turn: t.cause.turn,
+                    step: t.cause.step,
+                    decision: t.cause.decision,
+                    task: t.cause.task,
+                })
+                .collect();
+            Ok(Status {
+                stream,
+                version,
+                writers: writers.into_iter().collect(),
+                conflicts,
+                coarse,
+                takes,
+            })
+        })
+        .await?
+    }
+
+    pub async fn events(&self, p: EventsParams) -> villa::Result<Events> {
+        let from = version_of(&p.from)?;
+        self.call(move |b, st| -> villa::Result<Events> {
+            let s = StreamId(p.stream);
+            st.stream(s)?;
+            let events = st
+                .events(b, s, p.doc.map(DocId), &from)?
+                .iter()
+                .map(event_hex)
+                .collect();
+            Ok(Events {
+                events,
+                version: ids_of(&st.stream_version(b, s)?),
+            })
+        })
+        .await?
+    }
+
+    pub async fn text(&self, p: TextParams) -> villa::Result<runstav::methods::streams::Text> {
+        self.call(move |b, st| -> villa::Result<_> {
+            let s = StreamId(p.stream);
+            st.stream(s)?;
+            let text = st
+                .text(b, s, Path::new(&p.path))?
+                .map(|b| String::from_utf8_lossy(&b).into_owned());
+            Ok(runstav::methods::streams::Text {
+                text,
+                version: ids_of(&st.stream_version(b, s)?),
+            })
+        })
+        .await?
+    }
+
+    pub async fn undo(&self, actor: &str, p: UndoParams) -> villa::Result<Undone> {
+        let actor = actor.to_owned();
+        self.call(move |b, st| {
+            keyed(
+                st,
+                &actor,
+                p.req.as_str(),
+                |st| {
+                    let s = StreamId(p.stream);
+                    st.stream(s)?;
+                    let w = writer_of_actor(st, &actor)?;
+                    let scope = match &p.scope.group {
+                        Some(ids) => UndoScope::Group(
+                            ids.iter()
+                                .map(|i| {
+                                    parse_id(i).ok_or_else(|| {
+                                        villa::Error::invalid(format!("{i:?} is not an event id"))
+                                    })
+                                })
+                                .collect::<villa::Result<_>>()?,
+                        ),
+                        None => UndoScope::Last,
+                    };
+                    let evs = st.undo_writer(b, s, w, scope)?;
+                    Ok(Undone {
+                        events: u32::try_from(evs.len()).unwrap_or(u32::MAX),
+                    })
+                },
+                |_, _| Ok(Undone { events: 0 }),
+            )
+        })
+        .await?
+    }
+
+    pub async fn resolve(&self, actor: &str, p: ResolveParams) -> villa::Result<Resolved> {
+        let actor = actor.to_owned();
+        self.call(move |b, st| {
+            let by_actor = actor.clone();
+            keyed(
+                st,
+                &actor,
+                p.req.as_str(),
+                |st| {
+                    let s = StreamId(p.stream);
+                    st.stream(s)?;
+                    let conflict = parse_id(&p.conflict).ok_or_else(|| {
+                        villa::Error::invalid(format!("{:?} is not an event id", p.conflict))
+                    })?;
+                    let keep = p
+                        .keep
+                        .iter()
+                        .map(|i| {
+                            parse_id(i).ok_or_else(|| {
+                                villa::Error::invalid(format!("{i:?} is not an event id"))
+                            })
+                        })
+                        .collect::<villa::Result<Vec<_>>>()?;
+                    let by = st.writer(WriterSpec {
+                        kind: WriterKind::Person,
+                        name: by_actor,
+                        machine: "hub".into(),
+                    })?;
+                    let ev = st.resolve(b, s, conflict, keep, by)?;
+                    Ok(Resolved {
+                        event: id_str(&ev.id),
+                    })
+                },
+                |_, _| {
+                    Ok(Resolved {
+                        event: p.conflict.clone(),
+                    })
+                },
+            )
+        })
+        .await?
+    }
+
+    /// The editor's journal folder for the project at `p.root`, and how far each document's journal is taken.
+    pub async fn journal(&self, p: JournalParams) -> villa::Result<Journal> {
+        let folder = self.journal_dir(Path::new(&p.root));
+        let at = folder.clone();
+        let root = PathBuf::from(&p.root);
+        let branch = self.opened_branch(&root);
+        let asked = p.paths.clone();
+        let (taken, writer, next_seq, docs) = self
+            .call(
+                move |b, st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
+                    let mut out = Vec::new();
+                    for doc in docs_in(b, &at)? {
+                        if let Some(pos) = st.journal_pos(&at, doc)? {
+                            out.push(Taken {
+                                doc: doc.0,
+                                segment: pos.segment,
+                                offset: pos.offset,
+                            });
+                        }
+                    }
+                    let w = st.writer(WriterSpec {
+                        kind: WriterKind::Person,
+                        name: "user".into(),
+                        machine: "editor".into(),
+                    })?;
+                    // a file the trunk has already is its document (a tool made it); any other is the editor's own id
+                    let (stream, known) = match &branch {
+                        Some(br) => {
+                            let s = st.trunk(br)?;
+                            (Some(s), st.paths(b, s)?)
+                        }
+                        None => (None, Default::default()),
+                    };
+                    // the editor's one counter for this writer starts at or above the stream's next number
+                    let next_seq = match stream {
+                        Some(s) => st.next_seq(b, s, w)?,
+                        None => 0,
+                    };
+                    let mut docs = Vec::new();
+                    for path in &asked {
+                        let rel = Path::new(path);
+                        let rel = rel.strip_prefix(&root).unwrap_or(rel);
+                        let (doc, parents) = match (stream, known.get(rel)) {
+                            (Some(s), Some(d)) => {
+                                let v = st.stream_version(b, s)?;
+                                let at = st.doc_at(b, s, *d, &v)?;
+                                (d.0, Some(at.parents.iter().map(id_str).collect()))
+                            }
+                            _ => (skra::doc_id_of(&root.join(rel)).0, None),
+                        };
+                        docs.push(JournalDoc {
+                            path: path.clone(),
+                            doc,
+                            parents,
+                        });
+                    }
+                    Ok((out, w, next_seq, docs))
+                },
+            )
+            .await??;
+        Ok(Journal {
+            folder: folder.display().to_string(),
+            taken,
+            writer: writer.0.iter().map(|b| format!("{b:02x}")).collect(),
+            next_seq,
+            docs,
+        })
+    }
+
+    pub async fn setting_set(&self, actor: &str, p: SettingSetParams) -> villa::Result<SettingSet> {
+        let actor = actor.to_owned();
+        self.call(move |_b, st| {
+            keyed(
+                st,
+                &actor,
+                p.req.as_str(),
+                |st| {
+                    let s = StreamId(p.stream);
+                    st.stream(s)?;
+                    Ok(SettingSet {
+                        version: st.set_setting(s, &p.key, &p.value.0)?,
+                    })
+                },
+                |st, _| {
+                    Ok(SettingSet {
+                        version: st.version()?,
+                    })
+                },
+            )
+        })
+        .await?
+    }
+
+    pub async fn settings(&self, p: StreamRef) -> villa::Result<Settings> {
+        self.call(move |_b, st| -> villa::Result<Settings> {
+            let s = StreamId(p.stream);
+            st.stream(s)?;
+            let (version, rows) = st.settings(s)?;
+            Ok(Settings {
+                version,
+                values: rows
+                    .into_iter()
+                    .map(|(key, value)| SettingRow { key, value })
+                    .collect(),
+            })
+        })
+        .await?
+    }
+}
+
+// ---- the front's handlers ----
+
+/// A store's or the service's error as the wire says it.
+pub(super) fn wire(e: villa::Error) -> Error {
+    let code = match e.kind() {
+        villa::Kind::Refused => ErrorCode::NotAllowed,
+        villa::Kind::NotFound | villa::Kind::Invalid | villa::Kind::Conflict => {
+            ErrorCode::InvalidParams
+        }
+        _ => ErrorCode::Internal,
+    };
+    Error {
+        code,
+        message: e.message().to_owned(),
+        path: None,
+    }
+}
+
+pub(super) fn invalid(path: &str, message: impl ToString) -> Error {
+    Error {
+        code: ErrorCode::InvalidParams,
+        message: message.to_string(),
+        path: Some(path.into()),
+    }
+}
+
+fn unavailable() -> Error {
+    Error {
+        code: ErrorCode::Internal,
+        message: "the streams are not served: the hub has not started them".into(),
+        path: None,
+    }
+}
+
+pub(super) fn service(f: &Front) -> Result<&Arc<Service>, Error> {
+    f.streams.get().ok_or_else(unavailable)
+}
+
+/// The writer whose events an actor's undo takes back: the user's is the editor's writer (what the editor writes as), an
+/// agent session's is its own. The caller names no writer: it cannot undo another's events.
+fn writer_of_actor(st: &mut Store, actor: &str) -> villa::Result<WriterId> {
+    if actor == "user" {
+        return st.writer(WriterSpec {
+            kind: WriterKind::Person,
+            name: "user".into(),
+            machine: "editor".into(),
+        });
+    }
+    super::edit::agent_writer(
+        st,
+        &super::edit::Agent {
+            sid: actor.to_owned(),
+        },
+    )
+}
+
+/// The key's actor: the agent's session, or the user.
+fn actor(c: &Caller) -> String {
+    c.sid.clone().unwrap_or_else(|| "user".into())
+}
+
+/// The record `stream:ID` in the graph, written by the hub (a pointer into the stream store).
+async fn record(
+    f: &Front,
+    method: &'static str,
+    id: u64,
+    branch: Option<String>,
+    task: Option<i64>,
+) -> Result<(), Error> {
+    let hub = Caller {
+        class: Class::Service,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    f.writer
+        .write(&hub, method, move |tx| {
+            norn::write::streams::put(tx, id, branch.as_deref(), task).map(drop)
+        })
+        .await
+        .map_err(vitni::coord::fail)
+}
+
+pub async fn open(f: &Front, _c: &Caller, p: OpenParams) -> Result<Opened, Error> {
+    let svc = service(f)?;
+    let root = PathBuf::from(&p.root);
+    if !root.is_absolute() {
+        return Err(invalid("root", "the project's folder is an absolute path"));
+    }
+    let (trunk, cursor) = svc.open_project(&root, &p.branch).await.map_err(wire)?;
+    let (following, at) = (svc.clone(), root.clone());
+    crate::clock::blocking(move |b| following.follow(b, &at))
+        .await
+        .and_then(|r| r)
+        .map_err(wire)?;
+    // the hub watches the project an editor opens, as it does a folder a session starts in: the index's overlays and the
+    // merge queue's ref watcher
+    super::tap::watch_folder(f, &root).await;
+    record(f, "streams/open", trunk.0, Some(p.branch), None).await?;
+    Ok(Opened {
+        trunk: trunk.0,
+        current: trunk.0,
+        cursor,
+    })
+}
+
+pub async fn fork(f: &Front, c: &Caller, p: ForkParams) -> Result<StreamView, Error> {
+    let svc = service(f)?;
+    let n = i64::try_from(p.task).map_err(|_| invalid("task", "not a task"))?;
+    let is_task = f
+        .writer
+        .db
+        .read(move |conn| Ok(urdr::graph::entity::by_n(conn, n)?.is_some_and(|e| e.kind == "task")))
+        .await
+        .map_err(vitni::coord::fail)?;
+    if !is_task {
+        return Err(invalid("task", format!("there is no task {}", p.task)));
+    }
+    let made = svc.fork(&actor(c), p).await.map_err(wire)?;
+    record(f, "streams/fork", made.id, None, Some(n)).await?;
+    Ok(made)
+}
+
+pub async fn merge(f: &Front, c: &Caller, p: MergeParams) -> Result<Merged, Error> {
+    service(f)?.merge(&actor(c), p).await.map_err(wire)
+}
+
+pub async fn list(f: &Front, _c: &Caller, p: ListParams) -> Result<Listed, Error> {
+    service(f)?.list(p).await.map_err(wire)
+}
+
+pub async fn status(f: &Front, _c: &Caller, p: StreamRef) -> Result<Status, Error> {
+    service(f)?.status(p).await.map_err(wire)
+}
+
+pub async fn events(f: &Front, _c: &Caller, p: EventsParams) -> Result<Events, Error> {
+    service(f)?.events(p).await.map_err(wire)
+}
+
+pub async fn text(
+    f: &Front,
+    _c: &Caller,
+    p: TextParams,
+) -> Result<runstav::methods::streams::Text, Error> {
+    service(f)?.text(p).await.map_err(wire)
+}
+
+pub async fn undo(f: &Front, c: &Caller, p: UndoParams) -> Result<Undone, Error> {
+    service(f)?.undo(&actor(c), p).await.map_err(wire)
+}
+
+pub async fn resolve(f: &Front, c: &Caller, p: ResolveParams) -> Result<Resolved, Error> {
+    service(f)?.resolve(&actor(c), p).await.map_err(wire)
+}
+
+pub async fn journal(f: &Front, _c: &Caller, p: JournalParams) -> Result<Journal, Error> {
+    service(f)?.journal(p).await.map_err(wire)
+}
+
+pub async fn setting_set(f: &Front, c: &Caller, p: SettingSetParams) -> Result<SettingSet, Error> {
+    service(f)?.setting_set(&actor(c), p).await.map_err(wire)
+}
+
+pub async fn settings(f: &Front, _c: &Caller, p: StreamRef) -> Result<Settings, Error> {
+    service(f)?.settings(p).await.map_err(wire)
+}
+
+pub async fn edit(f: &Front, c: &Caller, p: EditParams) -> Result<Edited, Error> {
+    let Some(sid) = c.sid.clone() else {
+        return Err(Error {
+            code: ErrorCode::NotAllowed,
+            message: "an edit tool is an agent session's: the user edits through the editor".into(),
+            path: None,
+        });
+    };
+    service(f)?.edit_as(&Agent { sid }, p).await.map_err(wire)
+}

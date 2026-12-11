@@ -1172,13 +1172,20 @@ pub fn parse(cmd: &str) -> Parsed {
 
 /// Canonical paths of what a parsed command names, against `cwd`, under `roots` only. At most `glob_cap` paths come
 /// from globs in all; a glob over the cap, one that matches nothing and a brace word go to `patterns`.
-pub fn resolve(p: &Parsed, cwd: &Path, roots: &[PathBuf], glob_cap: usize) -> Resolved {
+pub fn resolve(
+    b: &saman::Blocking,
+    p: &Parsed,
+    cwd: &Path,
+    roots: &[PathBuf],
+    glob_cap: usize,
+) -> Resolved {
     let home = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
-    resolve_with_home(p, cwd, roots, glob_cap, home.as_deref())
+    resolve_with_home(b, p, cwd, roots, glob_cap, home.as_deref())
 }
 
 /// [`resolve`] with the home directory given (for tests and for a hub that knows its user's).
 pub fn resolve_with_home(
+    b: &saman::Blocking,
     p: &Parsed,
     cwd: &Path,
     roots: &[PathBuf],
@@ -1187,21 +1194,22 @@ pub fn resolve_with_home(
 ) -> Resolved {
     let roots: Vec<PathBuf> = roots
         .iter()
-        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .filter_map(|r| eitri::fs::canonicalize(b, r).ok())
         .collect();
-    let mut cwds: Vec<Option<PathBuf>> = vec![Some(realpath(cwd))];
+    let mut cwds: Vec<Option<PathBuf>> = vec![Some(realpath(b, cwd))];
     for (i, cd) in p.cds.iter().enumerate() {
         let next = cwds
             .get(i)
             .and_then(|c| c.as_ref())
             .and_then(|base| target(cd, base, home))
-            .map(|t| realpath(&t))
-            .filter(|r| r.is_dir());
+            .map(|t| realpath(b, &t))
+            .filter(|r| eitri::fs::is_dir(b, r));
         cwds.push(next);
     }
     let mut budget = glob_cap;
     let mut out = Resolved::default();
     let mut reads = collect(
+        b,
         &p.reads,
         &cwds,
         &roots,
@@ -1210,6 +1218,7 @@ pub fn resolve_with_home(
         &mut out.patterns,
     );
     reads.extend(collect(
+        b,
         &p.scripts,
         &cwds,
         &roots,
@@ -1218,6 +1227,7 @@ pub fn resolve_with_home(
         &mut out.patterns,
     ));
     let mut listed = collect(
+        b,
         &p.listed,
         &cwds,
         &roots,
@@ -1226,6 +1236,7 @@ pub fn resolve_with_home(
         &mut out.patterns,
     );
     let writes = collect(
+        b,
         &p.writes,
         &cwds,
         &roots,
@@ -1234,10 +1245,20 @@ pub fn resolve_with_home(
         &mut out.patterns,
     );
     // A read or a listing of something that is not there is no read; a write may create its file.
-    let (dirs, files): (Vec<_>, Vec<_>) = reads.into_iter().partition(|r| r.is_dir());
+    let (dirs, files): (Vec<_>, Vec<_>) = reads.into_iter().partition(|r| eitri::fs::is_dir(b, r));
     listed.extend(dirs);
-    out.reads = dedup(files.into_iter().filter(|r| r.exists()).collect());
-    out.listed = dedup(listed.into_iter().filter(|r| r.exists()).collect());
+    out.reads = dedup(
+        files
+            .into_iter()
+            .filter(|r| eitri::fs::present(b, r))
+            .collect(),
+    );
+    out.listed = dedup(
+        listed
+            .into_iter()
+            .filter(|r| eitri::fs::present(b, r))
+            .collect(),
+    );
     out.writes = dedup(writes);
     out
 }
@@ -1272,6 +1293,7 @@ fn has_glob(t: &str) -> bool {
 }
 
 fn collect(
+    b: &saman::Blocking,
     words: &[Word],
     cwds: &[Option<PathBuf>],
     roots: &[PathBuf],
@@ -1281,7 +1303,7 @@ fn collect(
 ) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let keep = |c: &Path, out: &mut Vec<PathBuf>| {
-        let r = realpath(c);
+        let r = realpath(b, c);
         if roots.iter().any(|root| r.starts_with(root)) {
             out.push(r);
         }
@@ -1296,7 +1318,7 @@ fn collect(
         if !w.quoted && w.text.contains('{') && w.text.contains(',') {
             patterns.push(w.text.clone());
         } else if !w.quoted && has_glob(&w.text) {
-            let (matches, over) = expand(&t, *budget);
+            let (matches, over) = expand(b, &t, *budget);
             *budget -= matches.len();
             if matches.is_empty() || over {
                 patterns.push(w.text.clone());
@@ -1313,14 +1335,14 @@ fn collect(
 
 /// The tail of a path that does not exist yet is joined, lexically, onto the real path of its longest existing part, so
 /// a symlink on the way is followed and a `..` cannot hide where it lands.
-fn realpath(p: &Path) -> PathBuf {
-    if let Ok(c) = std::fs::canonicalize(p) {
+fn realpath(b: &saman::Blocking, p: &Path) -> PathBuf {
+    if let Ok(c) = eitri::fs::canonicalize(b, p) {
         return c;
     }
     let mut cur = p.to_path_buf();
     let mut tail: Vec<OsString> = Vec::new();
     loop {
-        if let Ok(c) = std::fs::canonicalize(&cur) {
+        if let Ok(c) = eitri::fs::canonicalize(b, &cur) {
             cur = c;
             break;
         }
@@ -1348,7 +1370,7 @@ fn realpath(p: &Path) -> PathBuf {
 }
 
 /// Matches of `pat` (absolute) in name order, at most `limit`; `true` when there were more.
-fn expand(pat: &Path, limit: usize) -> (Vec<PathBuf>, bool) {
+fn expand(b: &saman::Blocking, pat: &Path, limit: usize) -> (Vec<PathBuf>, bool) {
     let comps: Vec<String> = pat
         .components()
         .map(|c| match c {
@@ -1361,16 +1383,23 @@ fn expand(pat: &Path, limit: usize) -> (Vec<PathBuf>, bool) {
     }
     let mut out = Vec::new();
     let mut over = false;
-    walk(PathBuf::new(), &comps, limit, &mut out, &mut over);
+    walk(b, PathBuf::new(), &comps, limit, &mut out, &mut over);
     (out, over)
 }
 
-fn walk(cur: PathBuf, comps: &[String], limit: usize, out: &mut Vec<PathBuf>, over: &mut bool) {
+fn walk(
+    b: &saman::Blocking,
+    cur: PathBuf,
+    comps: &[String],
+    limit: usize,
+    out: &mut Vec<PathBuf>,
+    over: &mut bool,
+) {
     if *over {
         return;
     }
     let Some((c, rest)) = comps.split_first() else {
-        if cur.symlink_metadata().is_ok() {
+        if eitri::fs::symlink_metadata(b, &cur).is_ok() {
             if out.len() >= limit {
                 *over = true;
             } else {
@@ -1380,10 +1409,10 @@ fn walk(cur: PathBuf, comps: &[String], limit: usize, out: &mut Vec<PathBuf>, ov
         return;
     };
     if !has_glob(c) {
-        walk(cur.join(c), rest, limit, out, over);
+        walk(b, cur.join(c), rest, limit, out, over);
         return;
     }
-    let Ok(rd) = std::fs::read_dir(&cur) else {
+    let Ok(rd) = eitri::fs::read_dir(b, &cur) else {
         return;
     };
     let mut names: Vec<String> = rd
@@ -1398,7 +1427,7 @@ fn walk(cur: PathBuf, comps: &[String], limit: usize, out: &mut Vec<PathBuf>, ov
         }
         let nc: Vec<char> = n.chars().collect();
         if glob_match(&pc, &nc) {
-            walk(cur.join(&n), rest, limit, out, over);
+            walk(b, cur.join(&n), rest, limit, out, over);
             if *over {
                 return;
             }
@@ -1631,25 +1660,25 @@ mod tests {
         outside: PathBuf,
     }
 
-    fn tree() -> Tree {
+    fn tree(b: &saman::Blocking) -> Tree {
         let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let base = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let ws = base.join("ws");
         let outside = base.join("outside");
         for d in [ws.join("sub"), ws.join("many"), outside.clone()] {
-            std::fs::create_dir_all(d).unwrap();
+            eitri::fs::create_dir_all(b, d).unwrap();
         }
         for f in ["a.txt", "b.txt", "sub/c.txt"] {
-            eitri::fs::write(ws.join(f), "x").unwrap();
+            eitri::fs::write(b, ws.join(f), "x").unwrap();
         }
         for i in 0..250 {
-            eitri::fs::write(ws.join("many").join(format!("f{i:03}.txt")), "x").unwrap();
+            eitri::fs::write(b, ws.join("many").join(format!("f{i:03}.txt")), "x").unwrap();
         }
-        eitri::fs::write(outside.join("secret.txt"), "x").unwrap();
+        eitri::fs::write(b, outside.join("secret.txt"), "x").unwrap();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(&outside, ws.join("link")).unwrap();
-            std::os::unix::fs::symlink(outside.join("secret.txt"), ws.join("linkfile")).unwrap();
+            eitri::fs::symlink(b, &outside, ws.join("link")).unwrap();
+            eitri::fs::symlink(b, outside.join("secret.txt"), ws.join("linkfile")).unwrap();
         }
         Tree {
             _dir: dir,
@@ -1660,67 +1689,77 @@ mod tests {
 
     #[test]
     fn dotdot_and_links_out_of_the_roots_are_dropped() {
-        let t = tree();
-        let roots = [t.ws.clone()];
-        let r = |cmd: &str| resolve_with_home(&parse(cmd), &t.ws, &roots, 200, None);
-        let got = r("cat ../outside/secret.txt link/secret.txt linkfile a.txt");
-        assert_eq!(got.reads, [t.ws.join("a.txt")]);
-        let moved = r("cd ../outside && cat secret.txt");
-        assert!(moved.reads.is_empty());
-        let inside = r("cd sub && cat ../a.txt c.txt");
-        assert_eq!(inside.reads, [t.ws.join("a.txt"), t.ws.join("sub/c.txt")]);
-        let abs = r(&format!(
-            "cat {}/secret.txt > {}/new.txt",
-            t.outside.display(),
-            t.outside.display()
-        ));
-        assert!(abs.reads.is_empty() && abs.writes.is_empty());
-        // a path that does not exist yet is still checked after its `..`
-        assert!(
-            r("echo x > nothere/../../outside/new.txt")
-                .writes
-                .is_empty()
-        );
+        saman::entry(|b| {
+            let t = tree(b);
+            let roots = [t.ws.clone()];
+            let r = |cmd: &str| resolve_with_home(b, &parse(cmd), &t.ws, &roots, 200, None);
+            let got = r("cat ../outside/secret.txt link/secret.txt linkfile a.txt");
+            assert_eq!(got.reads, [t.ws.join("a.txt")]);
+            let moved = r("cd ../outside && cat secret.txt");
+            assert!(moved.reads.is_empty());
+            let inside = r("cd sub && cat ../a.txt c.txt");
+            assert_eq!(inside.reads, [t.ws.join("a.txt"), t.ws.join("sub/c.txt")]);
+            let abs = r(&format!(
+                "cat {}/secret.txt > {}/new.txt",
+                t.outside.display(),
+                t.outside.display()
+            ));
+            assert!(abs.reads.is_empty() && abs.writes.is_empty());
+            // a path that does not exist yet is still checked after its `..`
+            assert!(
+                r("echo x > nothere/../../outside/new.txt")
+                    .writes
+                    .is_empty()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn resolve_places_writes_directories_tilde_and_globs() {
-        let t = tree();
-        let roots = [t.ws.clone()];
-        let home = Some(t.ws.as_path());
-        let r = |cmd: &str, cap| resolve_with_home(&parse(cmd), &t.ws, &roots, cap, home);
-        assert_eq!(r("echo hi > new.txt", 200).writes, [t.ws.join("new.txt")]);
-        let d = r("cat sub", 200);
-        assert!(d.reads.is_empty());
-        assert_eq!(d.listed, [t.ws.join("sub")]);
-        assert_eq!(r("cat ~/a.txt", 200).reads, [t.ws.join("a.txt")]);
-        let g = r("cat *.txt sub/[c].txt", 200);
-        assert_eq!(
-            g.reads,
-            [
-                t.ws.join("a.txt"),
-                t.ws.join("b.txt"),
-                t.ws.join("sub/c.txt")
-            ]
-        );
-        assert!(g.patterns.is_empty());
-        assert_eq!(r("cat '*.txt'", 200).reads, Vec::<PathBuf>::new());
-        assert_eq!(r("cat nothing*", 200).patterns, ["nothing*"]);
+        saman::entry(|b| {
+            let t = tree(b);
+            let roots = [t.ws.clone()];
+            let home = Some(t.ws.as_path());
+            let r = |cmd: &str, cap| resolve_with_home(b, &parse(cmd), &t.ws, &roots, cap, home);
+            assert_eq!(r("echo hi > new.txt", 200).writes, [t.ws.join("new.txt")]);
+            let d = r("cat sub", 200);
+            assert!(d.reads.is_empty());
+            assert_eq!(d.listed, [t.ws.join("sub")]);
+            assert_eq!(r("cat ~/a.txt", 200).reads, [t.ws.join("a.txt")]);
+            let g = r("cat *.txt sub/[c].txt", 200);
+            assert_eq!(
+                g.reads,
+                [
+                    t.ws.join("a.txt"),
+                    t.ws.join("b.txt"),
+                    t.ws.join("sub/c.txt")
+                ]
+            );
+            assert!(g.patterns.is_empty());
+            assert_eq!(r("cat '*.txt'", 200).reads, Vec::<PathBuf>::new());
+            assert_eq!(r("cat nothing*", 200).patterns, ["nothing*"]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn glob_caps_at_200() {
-        let t = tree();
-        let got = resolve_with_home(
-            &parse("cat many/*.txt"),
-            &t.ws,
-            std::slice::from_ref(&t.ws),
-            200,
-            None,
-        );
-        assert_eq!(got.reads.len(), 200);
-        assert_eq!(got.patterns, ["many/*.txt"]);
-        assert_eq!(got.reads[0], t.ws.join("many/f000.txt"));
+        saman::entry(|b| {
+            let t = tree(b);
+            let got = resolve_with_home(
+                b,
+                &parse("cat many/*.txt"),
+                &t.ws,
+                std::slice::from_ref(&t.ws),
+                200,
+                None,
+            );
+            assert_eq!(got.reads.len(), 200);
+            assert_eq!(got.patterns, ["many/*.txt"]);
+            assert_eq!(got.reads[0], t.ws.join("many/f000.txt"));
+        })
+        .unwrap();
     }
 
     #[test]

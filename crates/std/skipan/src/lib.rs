@@ -21,10 +21,21 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 mod file;
+mod shipped;
 mod theme;
 use file::FileSpec;
 pub use file::parse_toml;
+pub use shipped::define_shipped;
 pub use theme::{THEME_KEY, ThemeSwitch};
+
+/// The user's settings file, in the config folder: the hub writes it, the editor reads it.
+pub const USER_FILE: &str = "settings.toml";
+
+/// The machine's settings file, in the config folder.
+pub const MACHINE_FILE: &str = "machine.toml";
+
+/// A repository's shared settings file, under its worktree.
+pub const PROJECT_FILE: &str = ".drgnx/settings.toml";
 
 /// The tag of an override that applies to every project.
 pub const GLOBAL: &str = "*";
@@ -338,6 +349,22 @@ pub struct SettingsSnapshot {
 }
 
 impl SettingsSnapshot {
+    /// Every defined key.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.defs.keys().map(String::as_str)
+    }
+
+    /// The ids of the projects that have a value at the `project` or the `project-local` level.
+    pub fn project_ids(&self) -> BTreeSet<String> {
+        self.entries
+            .keys()
+            .filter(|(_, level, tag)| {
+                matches!(level, Level::Project | Level::ProjectLocal) && !tag.is_empty()
+            })
+            .map(|(_, _, tag)| tag.clone())
+            .collect()
+    }
+
     /// How many times the settings changed before this snapshot.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -452,8 +479,10 @@ pub struct Changed {
 }
 
 /// How the bytes of a settings file are read: its bytes, or none for a file that is not there. A level's reader
-/// replaces the default one ([`Settings::read_files_with`]), so the owner can check a file its own way.
-pub type FileReader = Arc<dyn Fn(&Path) -> villa::Result<Option<Vec<u8>>> + Send + Sync>;
+/// replaces the default one ([`Settings::read_files_with`]), so the owner can check a file its own way. It runs in
+/// [`Settings::reload`], with that call's blocking token.
+pub type FileReader =
+    Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<Option<Vec<u8>>> + Send + Sync>;
 
 struct Inner {
     cur: Arc<SettingsSnapshot>,
@@ -469,6 +498,11 @@ struct Inner {
 /// The settings: share it by reference; every method takes `&self`.
 pub struct Settings {
     inner: Mutex<Inner>,
+    /// One file step at a time: a `set` (its file's read, edit, write and commit) and a `reload` (its reads and
+    /// commit) each hold the turn for the whole step, so two of them never cross. `inner` is locked only for short
+    /// copies and commits, never across a file step; a commit applies its change to `cur` as it is then, so a writer
+    /// that does no file step (a define, a seed, a clear) is never lost.
+    turn: saman::Serial,
 }
 
 impl Default for Settings {
@@ -495,18 +529,18 @@ fn fs_error(path: &Path, e: eitri::FsError) -> villa::Error {
     .with_detail(e.to_string())
 }
 
-fn read_file(path: &Path) -> villa::Result<Option<Vec<u8>>> {
+fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
     use std::os::fd::AsFd;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(villa::Error::invalid("A settings path names no file.")
             .with_detail(path.display().to_string()));
     };
-    let dir = match eitri::open_path(parent, eitri::Kind::Dir) {
+    let dir = match eitri::open_path(b, parent, eitri::Kind::Dir) {
         Ok(d) => d,
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(fs_error(path, e)),
     };
-    match eitri::read_regular(dir.fd.as_fd(), Path::new(name), 1 << 20) {
+    match eitri::read_regular(b, dir.fd.as_fd(), Path::new(name), 1 << 20) {
         Ok(b) => Ok(Some(b)),
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(fs_error(path, e)),
@@ -514,10 +548,14 @@ fn read_file(path: &Path) -> villa::Result<Option<Vec<u8>>> {
 }
 
 /// The file's text, or empty for a file that is not there yet.
-fn read_text(reader: Option<&FileReader>, path: &Path) -> villa::Result<String> {
+fn read_text(
+    b: &saman::Blocking,
+    reader: Option<&FileReader>,
+    path: &Path,
+) -> villa::Result<String> {
     let bytes = match reader {
-        Some(r) => r(path)?,
-        None => read_file(path)?,
+        Some(r) => r(b, path)?,
+        None => read_file(b, path)?,
     };
     match bytes {
         Some(b) => String::from_utf8(b).map_err(|_| {
@@ -541,6 +579,7 @@ impl Settings {
                 rules: BTreeMap::new(),
                 watchers: Vec::new(),
             }),
+            turn: saman::Serial::new(),
         }
     }
 
@@ -724,6 +763,11 @@ impl Settings {
         self.snapshot().provenance(key)
     }
 
+    /// Whether KEY is a defined setting.
+    pub fn is_defined(&self, key: &str) -> bool {
+        self.snapshot().def(key).is_ok()
+    }
+
     /// Changes are announced here; the receiver never blocks the sender.
     pub fn watch(&self) -> Receiver<Changed> {
         let (tx, rx) = channel();
@@ -746,7 +790,13 @@ impl Settings {
     /// Set KEY at LEVEL (user or machine: the file, atomically; built-in and setup are refused). A level of a project,
     /// stream, language, document or pane is set with [`Settings::set_scoped`], an override with
     /// [`Settings::set_override`].
-    pub fn set(&self, key: &str, value: Value, level: Level) -> villa::Result<()> {
+    pub fn set(
+        &self,
+        b: &saman::Blocking,
+        key: &str,
+        value: Value,
+        level: Level,
+    ) -> villa::Result<()> {
         if level.takes_id() {
             return Err(villa::Error::invalid(format!(
                 "The {level} level needs the id it applies to: use {}.",
@@ -757,13 +807,14 @@ impl Settings {
                 }
             )));
         }
-        self.set_at(key, value, level, "", Source::Runtime)
+        self.set_at(b, key, value, level, "", Source::Runtime)
     }
 
     /// Set KEY at a level that takes an id, for the project, stream, language, document or pane named SCOPE_ID. A
     /// project level with a file is written to it.
     pub fn set_scoped(
         &self,
+        b: &saman::Blocking,
         key: &str,
         value: Value,
         level: Level,
@@ -775,13 +826,64 @@ impl Settings {
             )));
         }
         check_id(scope_id)?;
-        self.set_at(key, value, level, scope_id, Source::Runtime)
+        self.set_at(b, key, value, level, scope_id, Source::Runtime)
+    }
+
+    /// Remove what [`Settings::set_scoped`] put for KEY at the stream, language, document or pane level LEVEL, for the id
+    /// SCOPE_ID: the value then falls back to the levels below it. The owner of a scope calls it when a newer version of
+    /// its data no longer lists the key. A value that an extension set stays (it is the extension's to clear), and a key
+    /// with no such value is left as it is: nothing changes, and no watcher is told. Watchers hear of a removed key. A
+    /// file level or an override is refused.
+    pub fn clear_scoped(&self, key: &str, level: Level, scope_id: &str) -> villa::Result<()> {
+        if !level.is_scoped() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level holds no scoped values to clear."
+            )));
+        }
+        check_id(scope_id)?;
+        let at = (key.to_string(), level, scope_id.to_string());
+        let mut g = self.lock();
+        if g.cur
+            .entries
+            .get(&at)
+            .is_none_or(|e| e.source != Source::Runtime)
+        {
+            return Ok(());
+        }
+        let mut next = (*g.cur).clone();
+        next.entries.remove(&at);
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, vec![key.to_string()], generation);
+        Ok(())
+    }
+
+    /// The keys that [`Settings::set_scoped`] put at the stream, language, document or pane level LEVEL for the id
+    /// SCOPE_ID, sorted. An extension's value is not listed (it is the extension's to clear). The owner of a scope uses it
+    /// with [`Settings::clear_scoped`] to drop the keys that a newer version of its data no longer lists. A file level
+    /// or an override is refused.
+    pub fn scoped_keys(&self, level: Level, scope_id: &str) -> villa::Result<Vec<String>> {
+        if !level.is_scoped() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level holds no scoped values to list."
+            )));
+        }
+        check_id(scope_id)?;
+        let g = self.lock();
+        Ok(g.cur
+            .entries
+            .iter()
+            .filter(|((_, l, t), e)| *l == level && t == scope_id && e.source == Source::Runtime)
+            .map(|((k, _, _), _)| k.clone())
+            .collect())
     }
 
     /// An override of KEY for the project PROJECT, or for every project (None). It is in memory; ORIGIN says who
     /// asked (shown as `override (editor: ORIGIN)`).
     pub fn set_override(
         &self,
+        b: &saman::Blocking,
         key: &str,
         value: Value,
         project: Option<&str>,
@@ -791,6 +893,7 @@ impl Settings {
             check_id(p)?;
         }
         self.set_at(
+            b,
             key,
             value,
             Level::Override,
@@ -830,6 +933,7 @@ impl Settings {
     /// built-in one: that is refused.
     pub fn set_by_extension(
         &self,
+        b: &saman::Blocking,
         extension: &str,
         key: &str,
         value: Value,
@@ -845,6 +949,7 @@ impl Settings {
             return Err(villa::Error::invalid("The scope id is empty."));
         }
         self.set_at(
+            b,
             key,
             value,
             level,
@@ -855,6 +960,7 @@ impl Settings {
 
     fn set_at(
         &self,
+        b: &saman::Blocking,
         key: &str,
         value: Value,
         level: Level,
@@ -869,8 +975,25 @@ impl Settings {
                 "A setup's settings come from its file, not from a set.",
             ));
         }
-        let mut g = self.lock();
-        let Some(def) = g.cur.defs.get(key) else {
+        // the whole set is one turn: no other set or reload reads or writes the file between its read and its commit
+        let _turn = self.turn.enter(b);
+        // a short copy of what the set needs; the lock ends before the first step that blocks
+        let (cur, spec, rules, reader, lenient) = {
+            let g = self.lock();
+            let spec = if level.is_file() {
+                g.files.get(&(level, tag.to_string())).cloned()
+            } else {
+                None
+            };
+            (
+                Arc::clone(&g.cur),
+                spec,
+                g.rules.get(&level).cloned().unwrap_or_default(),
+                g.readers.get(&level).cloned(),
+                g.lenient,
+            )
+        };
+        let Some(def) = cur.defs.get(key) else {
             return Err(villa::Error::not_found(format!(
                 "There is no setting `{key}`."
             )));
@@ -881,44 +1004,49 @@ impl Settings {
             )));
         };
         def.decode(&value)?;
-        let spec = if level.is_file() {
-            g.files.get(&(level, tag.to_string())).cloned()
-        } else {
-            None
-        };
-        let rules = g.rules.get(&level).cloned().unwrap_or_default();
         if file::denied(&rules, key) {
             return Err(villa::Error::refused(format!(
                 "The setting `{key}` may not be set at the {level} level."
             )));
         }
         let root = spec.as_ref().and_then(|s| s.root.as_deref());
-        if file::escapes(&rules, key, &value, root) {
+        if file::escapes(b, &rules, key, &value, root) {
             return Err(villa::Error::refused(format!(
                 "The setting `{key}` names a path outside the project: it may not be set at the {level} level."
             )));
         }
+        let fresh = match &spec {
+            Some(spec) => {
+                // a file level is written first: a failed write leaves memory as it was
+                let text = file::edit(&read_text(b, reader.as_ref(), &spec.path)?, key, &value)?;
+                eitri::replace_file(b, &spec.path, text.as_bytes())
+                    .map_err(|e| fs_error(&spec.path, e))?;
+                let parsed = file::read(
+                    b,
+                    file::Input {
+                        defs: &cur.defs,
+                        level,
+                        path: &spec.path,
+                        text: &text,
+                        rules: &rules,
+                        root: spec.root.as_deref(),
+                        lenient,
+                    },
+                )
+                .map_err(|p| {
+                    villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
+                })?;
+                Some(parsed.entries)
+            }
+            None => None,
+        };
+        // the commit, in one short lock, onto the settings as they are now (a define or a clear since the copy stays)
+        let mut g = self.lock();
         let mut next = (*g.cur).clone();
-        if let Some(spec) = spec {
-            // a file level is written first: a failed write leaves memory as it was
-            let text = file::edit(&read_text(g.readers.get(&level), &spec.path)?, key, &value)?;
-            eitri::replace_file(&spec.path, text.as_bytes())
-                .map_err(|e| fs_error(&spec.path, e))?;
-            let parsed = file::read(
-                &next.defs,
-                level,
-                &spec.path,
-                &text,
-                &rules,
-                spec.root.as_deref(),
-                g.lenient,
-            )
-            .map_err(|p| {
-                villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
-            })?;
+        if let Some(entries) = fresh {
             next.entries
                 .retain(|(_, l, t), _| !(*l == level && t == tag));
-            for (k, e) in parsed.entries {
+            for (k, e) in entries {
                 next.entries.insert((k, level, tag.to_string()), e);
             }
         } else {
@@ -941,27 +1069,41 @@ impl Settings {
     /// Read every attached file again (a missing file is an empty level). A file that cannot be read keeps its level as
     /// it was and is reported; so is each entry that could not be read, and each entry a restriction skipped. Watchers
     /// hear of every key that changed, for the global stack and for each project.
-    pub fn reload(&self) -> villa::Result<Vec<String>> {
-        let mut g = self.lock();
-        let mut next = (*g.cur).clone();
+    pub fn reload(&self, b: &saman::Blocking) -> villa::Result<Vec<String>> {
+        // the whole reload is one turn: no set writes a file between this read and the commit
+        let _turn = self.turn.enter(b);
+        // a short copy of what the reads need; the lock ends before the first read
+        let (cur, files, readers, rules, lenient) = {
+            let g = self.lock();
+            (
+                Arc::clone(&g.cur),
+                g.files.clone(),
+                g.readers.clone(),
+                g.rules.clone(),
+                g.lenient,
+            )
+        };
         let mut problems = Vec::new();
-        for ((level, tag), spec) in g.files.clone() {
-            let text = match read_text(g.readers.get(&level), &spec.path) {
+        let mut read = Vec::new();
+        for ((level, tag), spec) in files {
+            let text = match read_text(b, readers.get(&level), &spec.path) {
                 Ok(t) => t,
                 Err(e) => {
                     problems.push(format!("{}: {e}", spec.path.display()));
                     continue;
                 }
             };
-            let rules = g.rules.get(&level).cloned().unwrap_or_default();
             let parsed = match file::read(
-                &next.defs,
-                level,
-                &spec.path,
-                &text,
-                &rules,
-                spec.root.as_deref(),
-                g.lenient,
+                b,
+                file::Input {
+                    defs: &cur.defs,
+                    level,
+                    path: &spec.path,
+                    text: &text,
+                    rules: rules.get(&level).map(Vec::as_slice).unwrap_or_default(),
+                    root: spec.root.as_deref(),
+                    lenient,
+                },
             ) {
                 Ok(p) => p,
                 Err(problem) => {
@@ -970,12 +1112,17 @@ impl Settings {
                 }
             };
             problems.extend(parsed.problems);
-            let mut fresh: BTreeMap<(String, Level, String), Entry> = parsed
-                .entries
+            read.push((level, tag, parsed.entries, parsed.bad));
+        }
+        // the commit, in one short lock, onto the settings as they are now
+        let mut g = self.lock();
+        let mut next = (*g.cur).clone();
+        for (level, tag, entries, bad) in read {
+            let mut fresh: BTreeMap<(String, Level, String), Entry> = entries
                 .into_iter()
                 .map(|(k, e)| ((k, level, tag.clone()), e))
                 .collect();
-            for key in parsed.bad {
+            for key in bad {
                 let id = (key.clone(), level, tag.clone());
                 if next
                     .defs
@@ -1028,4 +1175,90 @@ fn check_id(id: &str) -> villa::Result<()> {
         return Err(villa::Error::invalid("The id is empty or reserved."));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::{Kind, Level, Settings};
+
+    /// The bound of a wait for a message that a failed set would never send: the test fails in seconds.
+    const BOUND: Duration = Duration::from_secs(10);
+
+    /// Catches: a set that does not hold its turn for its whole file step (the turn taken late, ended early or
+    /// removed): the turn is free while the first set is inside its file read. The end checks catch a set that loses
+    /// the other set's key in memory or on disk.
+    #[test]
+    fn two_sets_of_different_keys_take_turns_and_both_survive() {
+        saman::entry(|b| {
+            let sb = raun::Sandbox::new();
+            let path = sb.home().join("user.toml");
+            eitri::replace_file(b, &path, b"").expect("the file is written");
+            let s = Arc::new(Settings::new());
+            s.define("editor.tab-width", Kind::Int, json!(8))
+                .expect("defines");
+            s.define("editor.theme", Kind::Str, json!("light"))
+                .expect("defines");
+            s.attach(Level::User, &path).expect("attaches");
+            // each read of the user file says so, then waits at its own gate: the first set stops in its file step
+            let (in_step_tx, in_step) = mpsc::channel::<()>();
+            let (first_go, first_gate) = mpsc::channel::<()>();
+            let (later_go, later_gate) = mpsc::channel::<()>();
+            later_go.send(()).expect("the later gate opens");
+            let gates = Arc::new(Mutex::new(VecDeque::from([first_gate, later_gate])));
+            s.read_files_with(
+                Level::User,
+                Arc::new(move |b, p| {
+                    let gate = saman::lock(&gates).pop_front().expect("two reads only");
+                    in_step_tx.send(()).expect("the test listens");
+                    saman::recv(b, &gate).expect("the test opens the gate");
+                    eitri::read_string(b, p, 1 << 20)
+                        .map(|t| Some(t.into_bytes()))
+                        .map_err(|e| villa::Error::invalid(e.to_string()))
+                }),
+            );
+            let s1 = Arc::clone(&s);
+            let first = saman::spawn_thread("skipan-set-first", move |b| {
+                s1.set(b, "editor.tab-width", json!(3), Level::User)
+            })
+            .expect("a thread");
+            saman::recv_timeout(b, &in_step, BOUND).expect("the first set reads the file");
+            assert!(
+                s.turn.try_enter().is_none(),
+                "the turn is free while the first set is in its file step"
+            );
+            first_go.send(()).expect("the first gate opens");
+            saman::join(b, first)
+                .expect("no panic")
+                .expect("the first set");
+            assert!(
+                s.turn.try_enter().is_some(),
+                "the turn is free after the set"
+            );
+
+            // the later set runs after the first ended: both keys are in memory and in the file
+            s.set(b, "editor.theme", json!("dark"), Level::User)
+                .expect("the later set");
+            assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 3);
+            assert_eq!(s.get::<String>("editor.theme").expect("get"), "dark");
+            let again = Settings::new();
+            again
+                .define("editor.tab-width", Kind::Int, json!(8))
+                .expect("defines");
+            again
+                .define("editor.theme", Kind::Str, json!("light"))
+                .expect("defines");
+            again.attach(Level::User, &path).expect("attaches");
+            assert_eq!(again.reload(b).expect("reloads"), Vec::<String>::new());
+            assert_eq!(again.get::<i64>("editor.tab-width").expect("get"), 3);
+            assert_eq!(again.get::<String>("editor.theme").expect("get"), "dark");
+        })
+        .unwrap();
+    }
 }

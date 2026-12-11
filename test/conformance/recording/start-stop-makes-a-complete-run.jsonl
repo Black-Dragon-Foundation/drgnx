@@ -1,0 +1,12 @@
+{"scenario": "recording/start-stop-makes-a-complete-run", "requires": ["v1", "test-hooks"], "doc": "Pattern B (gates on the files of the run). `recording start --mock` makes the run directory and starts a hub in record mode on a fresh root (its manifest says provenance mock, and root.txt names the root); `recording stop` ends the hub and fills the manifest (status complete, ended, lint []) and writes report.md with the counts. The command's own exit is 0 for both."}
+{"do": "root"}
+{"do": "run", "args": ["recording", "start", "2026-12-06-rec1", "--mock", "--root", "$ROOT/hr"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 0, "expect_stdout": "recording 2026-12-06-rec1: run $ROOT/recs/2026-12-06-rec1, hub root $ROOT/hr"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/root.txt", "contains": "$ROOT/hr"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/manifest.json", "contains": "\"provenance\": \"mock\""}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/manifest.json", "contains": "\"status\": \"incomplete\""}
+{"do": "run", "args": ["recording", "stop", "2026-12-06-rec1"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 0}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/manifest.json", "contains": "\"status\": \"complete\""}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/manifest.json", "contains": "\"lint\": []"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/manifest.json", "lacks": "\"ended\": null"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/report.md", "contains": "connections: 0"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-rec1/report.md", "contains": "lint: clean"}

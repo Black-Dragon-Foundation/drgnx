@@ -130,7 +130,7 @@ pub struct ContainerReq {
 }
 
 /// A runner job's mount set, exactly: the source `ro,z` (`rw,Z` for a `writes_tree` copy), the slot's
-/// target dir `rw,Z` and one mount per declared cache `rw,Z` (and a keyed job's `drgnx-key` `ro,Z`, as anywhere).
+/// target dir `rw,Z` and one mount per declared cache `rw,z` (and a keyed job's `drgnx-key` `ro,Z`, as anywhere).
 /// Nothing else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunnerMounts {
@@ -191,6 +191,21 @@ pub enum UseMount {
     Dir { host: PathBuf, name: String },
     /// An `image` artifact used `ro`: the image mounted read-only at `/art/NAME` (`--mount type=image`), by ID.
     Image { id: String, name: String },
+    /// A `command` or `fetch` artifact used `ro` under the job's tree: a read-only bind at `/work/AT`.
+    At {
+        host: PathBuf,
+        name: String,
+        at: String,
+    },
+    /// A `fetch` or `command` artifact used `cow`: an overlay volume over the committed folder (never written), its
+    /// changes in UPPER (with WORK, both folders of the attempt's own), at `/art/NAME`, or `/work/AT` when AT is given.
+    Cow {
+        host: PathBuf,
+        name: String,
+        at: Option<String>,
+        upper: PathBuf,
+        work: PathBuf,
+    },
 }
 
 /// Where a `git = "ro"` job sees its git dir.
@@ -612,14 +627,17 @@ impl Feature {
 /// What a runner allows a job of PROJECT: the hub's `--feature` rows for PROJECT or for every project (`*`, a `mine`
 /// runner's `kvm` fact), except that a `kvm` row for PROJECT alone also needs the runner's own opt-in, `KVM_PROJECTS`
 /// (its `runner.conf`, [`kvm_projects`]): a shared or my-cloud machine's owner says which projects may have `/dev/kvm`.
+/// BUILD_NET_OFF (the same file's `build-net = "off"`) drops `build-net` whatever the rows say.
 pub fn allowed_for(
     project: &str,
     rows: &[(String, Feature)],
     kvm_projects: &[String],
+    build_net_off: bool,
 ) -> Vec<Feature> {
     let mut out: Vec<Feature> = vec![];
     for (p, f) in rows {
         let ok = match (p.as_str(), f) {
+            (_, Feature::BuildNet) if build_net_off => false,
             ("*", _) => true,
             (p, Feature::Kvm) => p == project && kvm_projects.iter().any(|k| k == project),
             (p, _) => p == project,
@@ -845,7 +863,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             }
             if let Some(j) = &m.jobserver {
                 a.push("-v".into());
-                a.push(format!("{}:{JOBSERVER_INSIDE}:rw,Z", mount_source(j)?).into());
+                // `z`: the pool is shared by the jobs that run at once (see the caches below)
+                a.push(format!("{}:{JOBSERVER_INSIDE}:rw,z", mount_source(j)?).into());
                 a.push("-e".into());
                 a.push(format!("MAKEFLAGS=--jobserver-auth=fifo:{JOBSERVER_INSIDE}").into());
             }
@@ -871,7 +890,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     )));
                 }
                 a.push("-v".into());
-                a.push(format!("{}:{inside}:rw,Z", mount_source(&c.host)?).into());
+                // `z`, never `Z`: the project's jobs that run at once share the folder, and `Z` takes its label from
+                // every other running one (they then cannot make a new file in it)
+                a.push(format!("{}:{inside}:rw,z", mount_source(&c.host)?).into());
                 // an author's job reads the gate's partition, never writes it
                 if let Some((gate, name)) = &c.gate_ro {
                     let at = format!("{GATE_CACHE_INSIDE}/{name}");
@@ -906,6 +927,47 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         }
                         a.push("--mount".into());
                         a.push(format!("type=image,source={id},destination={at},rw=false").into());
+                    }
+                    // an artifact under the job's tree: read-only
+                    UseMount::At { host, name, at } => {
+                        let inside = format!("{WORK}/{at}");
+                        if !word(name) || !under(WORK, &inside) {
+                            return Err(refuse(format!(
+                                "an artifact's `at` is a plain relative path under the tree: {at:?}"
+                            )));
+                        }
+                        a.push("-v".into());
+                        a.push(format!("{}:{inside}:ro,z", mount_source(host)?).into());
+                    }
+                    // an overlay volume: the artifact is the lower layer and is never written; the changes are the
+                    // attempt's own folders
+                    UseMount::Cow {
+                        host,
+                        name,
+                        at,
+                        upper,
+                        work,
+                    } => {
+                        let inside = match at {
+                            Some(at) => format!("{WORK}/{at}"),
+                            None => format!("{ART_INSIDE}/{name}"),
+                        };
+                        let base = if at.is_some() { WORK } else { ART_INSIDE };
+                        if !word(name) || !under(base, &inside) {
+                            return Err(refuse(format!(
+                                "a `cow` use is a plain name or a plain relative `at`: {name:?} {at:?}"
+                            )));
+                        }
+                        a.push("-v".into());
+                        a.push(
+                            format!(
+                                "{}:{inside}:O,upperdir={},workdir={}",
+                                mount_source(host)?,
+                                mount_source(upper)?,
+                                mount_source(work)?
+                            )
+                            .into(),
+                        );
                     }
                 }
             }
@@ -984,14 +1046,18 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
     Ok(a)
 }
 
+/// Where an image build sees the runner's package cache (the recipe's scripts read this path).
+pub const BUILD_CACHE_INSIDE: &str = "/var/cache/drgnx-build";
+
 /// An `image` artifact's build: `podman build` of CONTAINERFILE in CONTEXT, labelled with the artifact's key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildReq {
     pub key: forseti::ArtifactKey,
     pub containerfile: PathBuf,
     pub context: PathBuf,
-    /// The dnf cache of this build alone: two builds on one cache fail.
-    pub dnf_cache: PathBuf,
+    /// The runner's package cache for image builds ([`BUILD_CACHE_INSIDE`] inside the build): the downloads of dnf and
+    /// mise, kept between builds. The recipe takes a lock in it (`flock`), so two builds on it wait for each other.
+    pub cache: PathBuf,
     /// Where podman writes the built image's ID (`--iidfile`).
     pub iidfile: PathBuf,
     /// The build reaches the network (the Containerfile installs its tools). Only a runner that allows `build-net` for
@@ -999,9 +1065,12 @@ pub struct BuildReq {
     pub net: bool,
     /// The proxy a networked build goes through (`HTTP_PROXY` and the like, as build arguments); none: no proxy variable.
     pub proxy: Option<String>,
+    /// The image ID of its base input (`--from`): the base made present here; none: the Containerfile's own `FROM`.
+    pub from: Option<String>,
 }
 
-/// The `podman build` arguments (without the program) for B on RA: `--pull=never` (the base is the runner's own),
+/// The `podman build` arguments (without the program) for B on RA: `--pull=never` (the base is the runner's own: its
+/// base input's `--from` when it has one),
 /// `--layers`, the artifact's label, this build's dnf cache, no network unless `build-net` is allowed for the project.
 pub fn build_argv(b: &BuildReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
     if !(b.key.0.len() == 64
@@ -1025,6 +1094,12 @@ pub fn build_argv(b: &BuildReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusa
         .map(OsString::from)
         .collect();
     a.push(format!("org.drgnx.artifact={}", b.key.0).into());
+    if let Some(id) = &b.from {
+        if !(12..=64).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(refuse(format!("a base is an image ID, not {id:?}")));
+        }
+        a.push(format!("--from={id}").into());
+    }
     if !b.net {
         a.push("--network=none".into());
     }
@@ -1040,7 +1115,7 @@ pub fn build_argv(b: &BuildReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusa
         }
     }
     a.push("--volume".into());
-    a.push(format!("{}:/var/cache/dnf:Z", mount_source(&b.dnf_cache)?).into());
+    a.push(format!("{}:{BUILD_CACHE_INSIDE}:Z", mount_source(&b.cache)?).into());
     a.push("--iidfile".into());
     a.push(mount_source(&b.iidfile)?.into());
     a.push("-f".into());
@@ -1073,6 +1148,7 @@ pub fn pull_argv(reference: &str) -> Result<Vec<OsString>, Refusal> {
 
 /// Runs `podman ARGS` with exactly ENV; kills it and says so when it outlives LIMIT.
 pub fn run_limited(
+    b: &saman::Blocking,
     podman: &Path,
     args: &[&str],
     env: &[(OsString, OsString)],
@@ -1087,7 +1163,7 @@ pub fn run_limited(
         pass_fds: vec![],
         new_session: false,
     };
-    match draugr::run(spec, limit) {
+    match draugr::run(b, spec, limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "podman {} took longer than {}s; the job is refused",
@@ -1144,13 +1220,14 @@ pub fn limits_enforced(info: &serde_json::Value) -> villa::Result<()> {
 /// ([`limits_enforced`]), asked within LIMIT. Answers the parsed `podman info`, which a networked job's checks read
 /// too ([`super::netcheck::net_ready`]).
 pub fn check_limits(
+    b: &saman::Blocking,
     podman: &Path,
     env: &[(OsString, OsString)],
     limit: Duration,
 ) -> villa::Result<serde_json::Value> {
     let refused =
         |m: String| villa::Error::unavailable(format!("container jobs are refused here: {m}"));
-    let out = run_limited(podman, &["info", "--format", "json"], env, limit)?;
+    let out = run_limited(b, podman, &["info", "--format", "json"], env, limit)?;
     if !out.status.success() {
         return Err(refused(format!(
             "podman info failed: {}",
@@ -1502,39 +1579,43 @@ mod tests {
     /// its rows), which no container mounts.
     #[test]
     fn no_source_makes_or_mounts_a_key_socket() {
-        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
-            for e in std::fs::read_dir(d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    out.push(p);
+        saman::entry(|b| {
+            fn walk(b: &saman::Blocking, d: &Path, out: &mut Vec<PathBuf>) {
+                for e in eitri::fs::read_dir(b, d).unwrap().flatten() {
+                    let p = e.path();
+                    if eitri::fs::is_dir(b, &p) {
+                        walk(b, &p, out);
+                    } else if p.extension().is_some_and(|x| x == "rs") {
+                        out.push(p);
+                    }
                 }
             }
-        }
-        let needles = [concat!("sock", "create"), concat!("key", ".sock")];
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let mut files = vec![];
-        for c in ["sleipnir", "ratatoskr", "ferja", "gleipnir"] {
-            walk(&crates.join(c).join("src"), &mut files);
-            walk(&crates.join(c).join("tests"), &mut files);
-        }
-        assert!(files.len() > 20, "the sources: {}", files.len());
-        let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
-        let mut hits = vec![];
-        for f in files {
-            let text = eitri::read_string(std::path::Path::new(&f), eitri::SMALL_FILE).unwrap();
-            let local = local_key_server.iter().any(|s| f.ends_with(s));
-            for (i, l) in text.lines().enumerate() {
-                if needles
-                    .iter()
-                    .any(|n| l.contains(n) && !(local && *n == needles[1]))
-                {
-                    hits.push(format!("{}:{}: {}", f.display(), i + 1, l.trim()));
+            let needles = [concat!("sock", "create"), concat!("key", ".sock")];
+            let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let mut files = vec![];
+            for c in ["sleipnir", "ratatoskr", "ferja", "gleipnir"] {
+                walk(b, &crates.join(c).join("src"), &mut files);
+                walk(b, &crates.join(c).join("tests"), &mut files);
+            }
+            assert!(files.len() > 20, "the sources: {}", files.len());
+            let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
+            let mut hits = vec![];
+            for f in files {
+                let text =
+                    eitri::read_string(b, std::path::Path::new(&f), eitri::SMALL_FILE).unwrap();
+                let local = local_key_server.iter().any(|s| f.ends_with(s));
+                for (i, l) in text.lines().enumerate() {
+                    if needles
+                        .iter()
+                        .any(|n| l.contains(n) && !(local && *n == needles[1]))
+                    {
+                        hits.push(format!("{}:{}: {}", f.display(), i + 1, l.trim()));
+                    }
                 }
             }
-        }
-        assert!(hits.is_empty(), "{hits:#?}");
+            assert!(hits.is_empty(), "{hits:#?}");
+        })
+        .unwrap();
     }
 
     /// A keyed job of the hub's own runs as a runner's does: its copy of `drgnx-key` mounted read-only as the
@@ -1773,16 +1854,16 @@ mod tests {
             ("b", Feature::Sandbox),
             ("a", Feature::Kvm),
         ]);
-        assert_eq!(allowed_for("a", &r, &[]), [Feature::Render]);
-        assert_eq!(allowed_for("a", &r, &own(&["b"])), [Feature::Render]);
+        assert_eq!(allowed_for("a", &r, &[], false), [Feature::Render]);
+        assert_eq!(allowed_for("a", &r, &own(&["b"]), false), [Feature::Render]);
         assert_eq!(
-            allowed_for("a", &r, &own(&["a"])),
+            allowed_for("a", &r, &own(&["a"]), false),
             [Feature::Render, Feature::Kvm]
         );
-        assert_eq!(allowed_for("c", &r, &own(&["c"])), []);
+        assert_eq!(allowed_for("c", &r, &own(&["c"]), false), []);
         // a `mine` runner's kvm for every project needs nothing of the runner's
         assert_eq!(
-            allowed_for("c", &rows(&[("*", Feature::Kvm)]), &[]),
+            allowed_for("c", &rows(&[("*", Feature::Kvm)]), &[], false),
             [Feature::Kvm]
         );
     }
@@ -1897,7 +1978,7 @@ mod tests {
         let a = on_runner(&r, &rcaps()).unwrap();
         assert!(
             a.windows(2)
-                .any(|w| w == ["-v", "/r/jobserver/pool:/jobserver:rw,Z"]),
+                .any(|w| w == ["-v", "/r/jobserver/pool:/jobserver:rw,z"]),
             "{a:?}"
         );
         // one standard variable: a tool that reads another name takes it from its preset's `env`
@@ -1908,6 +1989,33 @@ mod tests {
         );
         let none = on_runner(&runner_req(&["make"]), &rcaps()).unwrap();
         assert!(!none.iter().any(|s| s.contains("jobserver")), "{none:?}");
+    }
+
+    /// A cache folder is shared by the project's jobs that run at once (a compiler cache of a clippy, a build and a doctest
+    /// job). `Z` gives the folder this container's own SELinux label and takes the label from every other running job,
+    /// which then cannot make a new file in it (sccache: `failed to create directory /cache/sccache/preprocessor:
+    /// Permission denied`). So a cache mounts with `z`, the label all containers share.
+    #[test]
+    fn a_cache_mounts_with_the_shared_selinux_label() {
+        let mut r = runner_req(&["make"]);
+        r.runner.as_mut().unwrap().caches.push(CacheMount {
+            host: "/r/cache/p/public/author/sccache".into(),
+            inside: "/cache/sccache".into(),
+            gate_ro: Some(("/r/cache/p/public/gate/sccache".into(), "sccache".into())),
+        });
+        let a = on_runner(&r, &rcaps()).unwrap();
+        let cache_mounts: Vec<&String> = a
+            .windows(2)
+            .filter(|w| w[0] == "-v" && w[1].contains(":/cache"))
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(cache_mounts.len(), 3, "{a:?}");
+        for m in cache_mounts {
+            assert!(
+                m.ends_with(",z"),
+                "{m} must carry the shared label `z`: {a:?}"
+            );
+        }
     }
 
     /// [D] A runner job's mounts are exactly the design's set: the source `ro,z` (`rw,Z` for a private copy), the
@@ -1926,7 +2034,7 @@ mod tests {
             [
                 "/r/slots/k1:/work:ro,z",
                 "/r/slots/k1-target:/outputs/target:rw,Z",
-                "/r/cache/p/public/cargo:/cache/cargo:rw,Z",
+                "/r/cache/p/public/cargo:/cache/cargo:rw,z",
                 "/r/bin/0.1.0/drgnx-key:/run/drgnx/key:ro,Z",
             ]
         );
@@ -2465,14 +2573,17 @@ mod tests {
     /// [D]
     #[test]
     fn podman_info_that_fails_refuses_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("podman");
-        hlaup::write(&p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
-        let e = check_limits(&p, &[], Duration::from_secs(10)).unwrap_err();
-        assert!(
-            e.message().contains("no session") && e.message().contains("refused"),
-            "{e}"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("podman");
+            hlaup::write(b, &p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
+            let e = check_limits(b, &p, &[], Duration::from_secs(10)).unwrap_err();
+            assert!(
+                e.message().contains("no session") && e.message().contains("refused"),
+                "{e}"
+            );
+        })
+        .unwrap();
     }
 
     const KEY: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";
@@ -2514,6 +2625,78 @@ mod tests {
             });
             assert!(on_runner(&r, &rcaps()).is_err(), "{bad:?}");
         }
+    }
+
+    /// [D] A `cow` use is an overlay volume over the committed folder with its upper and work folders of the attempt's
+    /// own: the artifact is never mounted writable, so a write lands in the upper folder and the artifact stays as it
+    /// was. A path the option string cannot hold safely is refused.
+    #[test]
+    fn cow_leaves_the_artifact_unchanged() {
+        let cow = |upper: &str, at: Option<&str>| {
+            with_runner(|m| {
+                m.uses = vec![UseMount::Cow {
+                    host: "/r/artifacts/p@gate@fetch@k".into(),
+                    name: "deps".into(),
+                    at: at.map(String::from),
+                    upper: upper.into(),
+                    work: "/r/jobs/j.1/cow/deps/work".into(),
+                }]
+            })
+        };
+        let a = on_runner(&cow("/r/jobs/j.1/cow/deps/upper", None), &rcaps()).unwrap();
+        let want = "/r/artifacts/p@gate@fetch@k:/art/deps:O,upperdir=/r/jobs/j.1/cow/deps/upper,workdir=/r/jobs/j.1/cow/deps/work";
+        assert!(a.iter().any(|s| s == want), "{a:?}");
+        assert!(
+            !a.iter()
+                .any(|s| s.starts_with("/r/artifacts/p@gate@fetch@k:") && s.contains(":rw")),
+            "the artifact is never a writable bind: {a:?}"
+        );
+        for bad in ["/r/a,b", "/r/a:b", "rel/upper"] {
+            assert!(
+                on_runner(&cow(bad, None), &rcaps()).is_err(),
+                "upper {bad:?}"
+            );
+        }
+    }
+
+    /// [D] An `at` use is mounted at its path under the job's tree (`/work/AT`), read-only or `cow`; an `at` that leaves
+    /// the tree, or holds a character the mount option cannot, is refused.
+    #[test]
+    fn at_mounts_inside_the_tree() {
+        let ro = |at: &str| {
+            with_runner(|m| {
+                m.uses = vec![UseMount::At {
+                    host: "/r/artifacts/p@gate@fetch@k".into(),
+                    name: "deps".into(),
+                    at: at.into(),
+                }]
+            })
+        };
+        let a = on_runner(&ro("vendor/crates"), &rcaps()).unwrap();
+        assert!(
+            a.iter()
+                .any(|s| s == "/r/artifacts/p@gate@fetch@k:/work/vendor/crates:ro,z"),
+            "{a:?}"
+        );
+        for bad in ["..", "a/../b", "/abs", "a:b", "a,b", "", "a//b"] {
+            assert!(on_runner(&ro(bad), &rcaps()).is_err(), "{bad:?}");
+        }
+        let cow = with_runner(|m| {
+            m.uses = vec![UseMount::Cow {
+                host: "/r/artifacts/p@gate@fetch@k".into(),
+                name: "deps".into(),
+                at: Some("vendor".into()),
+                upper: "/r/u".into(),
+                work: "/r/w".into(),
+            }]
+        });
+        let a = on_runner(&cow, &rcaps()).unwrap();
+        assert!(
+            a.iter()
+                .any(|s| s
+                    == "/r/artifacts/p@gate@fetch@k:/work/vendor:O,upperdir=/r/u,workdir=/r/w"),
+            "{a:?}"
+        );
     }
 
     /// [D] (`tmp = "disk"`) A job's `/tmp` is a tmpfs unless its pack puts it on disk: then a host folder is mounted
@@ -2604,10 +2787,11 @@ mod tests {
             key: key(),
             containerfile: "/w/Containerfile".into(),
             context: "/w".into(),
-            dnf_cache: "/r/jobs/x/dnf".into(),
+            cache: "/r/jobs/x/dnf".into(),
             iidfile: "/r/jobs/x/image.id".into(),
             net,
             proxy: None,
+            from: None,
         };
         let plain = RunnerArgs::runner("drgnx-run", "hub1", "s.slice");
         assert!(
@@ -2627,6 +2811,48 @@ mod tests {
         allowed.allowed = vec![Feature::BuildNet];
         let a = strs(build_argv(&b(true), &allowed).unwrap());
         assert!(!a.contains(&"--network=none".to_string()), "{a:?}");
+    }
+
+    /// [D] An image build sees the runner's package cache at the one path the recipe's scripts read.
+    #[test]
+    fn an_image_build_mounts_the_runners_package_cache_where_the_recipe_reads_it() {
+        let b = BuildReq {
+            key: key(),
+            containerfile: "/w/Containerfile".into(),
+            context: "/w".into(),
+            cache: "/r/cache/p/private/gate/image-build".into(),
+            iidfile: "/r/jobs/x/image.id".into(),
+            net: false,
+            proxy: None,
+            from: None,
+        };
+        let a = strs(build_argv(&b, &RunnerArgs::runner("drgnx-run", "hub1", "s.slice")).unwrap());
+        assert!(
+            a.iter()
+                .any(|s| s == "/r/cache/p/private/gate/image-build:/var/cache/drgnx-build:Z"),
+            "{a:?}"
+        );
+    }
+
+    /// [D] (placement spec §11 M2): the base input made present here (pulled, or copied without its repository digest)
+    /// is the build's `--from`, by image ID; an ID that is not one is refused.
+    #[test]
+    fn a_base_input_is_the_builds_from() {
+        let mut b = BuildReq {
+            key: key(),
+            containerfile: "/w/Containerfile".into(),
+            context: "/w".into(),
+            cache: "/r/c".into(),
+            iidfile: "/r/jobs/x/image.id".into(),
+            net: false,
+            proxy: None,
+            from: Some(IMG_ID.into()),
+        };
+        let ra = RunnerArgs::runner("drgnx-run", "hub1", "s.slice");
+        let a = strs(build_argv(&b, &ra).unwrap());
+        assert!(a.contains(&format!("--from={IMG_ID}")), "{a:?}");
+        b.from = Some("--privileged".into());
+        assert!(build_argv(&b, &ra).is_err());
     }
 
     /// [D] A pull is by digest only.

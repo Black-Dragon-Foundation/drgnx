@@ -1,0 +1,254 @@
+//! The frame: what a window's documents draw. It syncs the structure (`when`, `switch`, `each`, `list`), lays the
+//! blocks out (again, within the frame, while a list moves its window), places them and emits their display items, and
+//! gives the window's layer commits (`crate::layers`): the `Content` layer and one `Floating` layer per overlay card,
+//! each with its scene when an item of it changed, and the exact damage. The host runs the engine's own frame
+//! (`tafl::Engine::frame`) before it.
+
+use std::collections::{HashMap, HashSet};
+
+use glitnir::geom::Rect;
+use glitnir::layer::LayerCommit;
+use kvardi::{Lp, Scale};
+use tafl::{Engine, Key, Origin};
+
+use crate::view::ViewIn;
+
+use crate::block::{BlockId, InstanceId, Kind};
+use crate::host::Documents;
+use crate::items::Emit;
+use crate::layout::pass::{MAX_PASSES, Pass, Root};
+use crate::layout::{Anchor, Hit, Placed};
+
+/// What a frame needs: the engine, the window's scale, the fonts, the one shaped-line cache, the atlases the glyphs
+/// go into, and the theme.
+pub struct WindowFrame<'a> {
+    pub engine: &'a mut Engine,
+    pub window: u64,
+    pub scale: Scale,
+    pub fonts: &'a stafr::Fonts,
+    pub cache: &'a mut stafr::LineCache,
+    pub atlases: &'a mut glitnir::atlas::Atlases,
+    pub theme: &'a mot::Theme,
+}
+
+/// The frame's counters since the documents were made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Block layouts run.
+    pub layouts: u64,
+    /// Texts measured (a miss of the shaped-line cache: a new text, role or scale).
+    pub measures: u64,
+    /// Frames that drew.
+    pub frames: u64,
+}
+
+impl Documents {
+    /// The frame of window W.window for the instances ROOTS: the `Content` layer and one `Floating` layer per overlay
+    /// card, each with its scene when an item of it changed (else `None`: the last one stands) and its damage (empty
+    /// when nothing changed).
+    pub fn frame(
+        &mut self,
+        b2: &saman::Blocking,
+        w: WindowFrame,
+        roots: &[InstanceId],
+    ) -> villa::Result<Vec<LayerCommit>> {
+        let WindowFrame {
+            engine: e,
+            window,
+            scale,
+            fonts,
+            cache,
+            atlases,
+            theme,
+        } = w;
+        // the store's edits since the last frame (an extension's, from its own thread): their views get the version
+        self.follow(e);
+        let misses = cache.misses();
+        let bits = scale.effective().to_bits();
+        if self.lay.scale != Some(bits) {
+            // every length in device px changed: nothing laid out before holds
+            self.lay.cache.clear();
+            self.lay.scale = Some(bits);
+        }
+        let mine: Vec<Root> = roots
+            .iter()
+            .filter_map(|i| self.instance(*i))
+            .filter(|x| x.at.window == window)
+            .map(|x| Root {
+                block: x.root,
+                rect: x.at.rect,
+            })
+            .collect();
+        for pass in 0..MAX_PASSES {
+            self.sync(e);
+            let mut p = Pass::new(&self.tree, &mut self.lay, e, fonts, cache, &scale);
+            p.run(b2, &mine);
+            let windows = std::mem::take(&mut p.windows);
+            if windows.is_empty() || pass + 1 == MAX_PASSES {
+                break;
+            }
+            for (b, first, count) in windows {
+                self.set_window(e, b, first, count);
+            }
+        }
+        // the placed children's positions, the canvases' shapes, and each view's focus, blink and decorations (a
+        // formula whose reads did not change is not run)
+        let focus = self.focused(window);
+        let mut views: HashMap<BlockId, ViewIn> = HashMap::new();
+        for r in &mine {
+            for b in self.tree.subtree(r.block) {
+                match self.tree.get(b).map(|n| &n.kind) {
+                    Some(Kind::Place { at }) => {
+                        self.lay.places.insert(b, e.pull(*at));
+                    }
+                    Some(Kind::Canvas { draw, .. }) => {
+                        self.lay.shapes.insert(b, e.pull(*draw));
+                    }
+                    Some(Kind::View(v)) => {
+                        let focused = focus == Some(b);
+                        if e.peek(v.focus) != focused {
+                            let f = v.focus;
+                            e.write(Origin::Model, |w| f.set(w, focused));
+                        }
+                        let decos = v.decos.iter().map(|(k, f)| (*k, e.pull(*f))).collect();
+                        views.insert(
+                            b,
+                            ViewIn {
+                                focused,
+                                blink: e.pull(v.blink),
+                                decos,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // the places and the items, from each root
+        let insts: HashSet<InstanceId> = roots.iter().copied().collect();
+        let tree = &self.tree;
+        self.lay.placed.retain(|b, _| {
+            tree.get(*b)
+                .is_some_and(|n| !insts.contains(&n.key.instance))
+        });
+        let mut emit = Emit {
+            tree: &self.tree,
+            lay: &mut self.lay,
+            fonts,
+            cache,
+            atlases,
+            theme,
+            scale: &scale,
+            out: Vec::new(),
+            floats: Vec::new(),
+            into: None,
+            text: &mut self.text,
+            views: &views,
+            drag: self.inp.drag.as_ref().and_then(|d| d.shape),
+        };
+        let mut full = Rect::default();
+        for r in &mine {
+            let px = r.rect.to_px(&scale);
+            full = if full.is_empty() {
+                px
+            } else {
+                full.bounds(&px)
+            };
+            emit.place(b2, r.block, r.rect.x.0, r.rect.y.0, px)?;
+        }
+        let (base, floats) = (emit.out, emit.floats);
+        let commits = self.lay.layers.commits(window, base, floats, full);
+        if commits.iter().any(|c| !c.damage.is_empty()) {
+            self.lay.counters.frames += 1;
+        }
+        self.lay.counters.measures += cache.misses() - misses;
+        self.prune();
+        Ok(commits)
+    }
+
+    /// Window WINDOW's next frame is drawn whole: what its layers drew last is forgotten (a frame that was never shown).
+    pub fn repaint(&mut self, window: u64) {
+        self.lay.layers.forget(window);
+    }
+
+    /// Forget what the layout kept of blocks that are gone.
+    fn prune(&mut self) {
+        let tree = &self.tree;
+        let live = |b: &BlockId| tree.get(*b).is_some();
+        self.lay.cache.retain(|b, _| live(b));
+        self.lay.runs.retain(|b, _| live(b));
+        self.lay.heights.retain(|b, _| live(b));
+        self.lay.anchors.retain(|b, _| live(b));
+        self.lay.placed.retain(|b, _| live(b));
+        self.lay.splits.retain(|b, _| live(b));
+        self.lay.places.retain(|b, _| live(b));
+        self.lay.shapes.retain(|b, _| live(b));
+        self.text.drawn.retain(|b, _| live(b));
+    }
+
+    /// Where block B was placed in the last frame; `None` when it was not (hidden by its track's drop order, out of
+    /// its list's window, or gone).
+    pub fn placed(&self, b: BlockId) -> Option<Placed> {
+        self.lay.placed.get(&b).copied()
+    }
+
+    /// What window WINDOW's point AT hits in the last frame's layout: from the last instance opened down, the last
+    /// child that holds the point at each level (a child drawn later lies over an earlier one).
+    pub fn hit(&self, window: u64, at: (Lp, Lp)) -> Option<Hit> {
+        let holds = |b: BlockId| self.placed(b).is_some_and(|p| p.rect.contains(at));
+        for x in self.instances.iter().rev().flatten() {
+            if x.at.window != window || !holds(x.root) {
+                continue;
+            }
+            let mut blocks = vec![x.root];
+            let mut cur = x.root;
+            while let Some(k) = self
+                .tree
+                .children(cur)
+                .into_iter()
+                .rev()
+                .find(|k| holds(*k))
+            {
+                blocks.push(k);
+                cur = k;
+            }
+            blocks.reverse();
+            let chain = blocks.iter().filter_map(|b| self.key_of(*b)).collect();
+            let object = self.object(cur);
+            return Some(Hit {
+                chain,
+                blocks,
+                object,
+                ty: object.map(|o| o.ty()),
+            });
+        }
+        None
+    }
+
+    /// Scroll list block B so that A holds (the next frame places its rows from it).
+    pub fn scroll_to(&mut self, b: BlockId, a: Anchor) {
+        self.lay.anchors.insert(b, a);
+    }
+
+    /// List block B's anchor.
+    pub fn anchor(&self, b: BlockId) -> Option<Anchor> {
+        self.lay.anchors.get(&b).copied()
+    }
+
+    /// The block built for the item with key K of list or each block B, when it is built.
+    pub fn item_block(&self, b: BlockId, k: Key) -> Option<BlockId> {
+        match &self.tree.get(b)?.kind {
+            Kind::Each { items, .. } => items.iter().find(|(x, _)| *x == k).map(|(_, id)| *id),
+            _ => None,
+        }
+    }
+
+    /// How many times block B was laid out.
+    pub fn layouts_of(&self, b: BlockId) -> u64 {
+        self.lay.runs.get(&b).copied().unwrap_or(0)
+    }
+
+    pub fn counters(&self) -> Counters {
+        self.lay.counters
+    }
+}

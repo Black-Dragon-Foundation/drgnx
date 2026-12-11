@@ -1,0 +1,77 @@
+# The documentation book: all of docs/ (guide, develop, the standards) built with mdBook and published to GitHub Pages.
+# Every run checks that each page of docs/ is in docs/SUMMARY.md and builds the book, so a pull request shows
+# breakage; only a run on main (or a manual run on main) deploys. mdBook is pinned by version and checksum.
+# docs/develop/ci.md, "The documentation book"
+name: Documentation book
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs-pages.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # by event and branch: a pull request's run never cancels a run on main
+  group: docs-pages-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  MDBOOK_VERSION: "0.5.4"
+  MDBOOK_SHA256: "5222beabd3e37dc5be0d18ff99b79058469354db5c220153a1b92db5ba12be89"   # mdbook-v0.5.4-x86_64-unknown-linux-musl.tar.gz
+
+jobs:
+  build:
+    name: Build the book
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every page is in SUMMARY.md
+        run: |
+          missing=0
+          for f in $(git ls-files 'docs/*.md' ':!docs/SUMMARY.md'); do
+            if ! grep -q -F "(${f#docs/})" docs/SUMMARY.md; then
+              echo "::error file=$f::not in docs/SUMMARY.md"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: mdBook
+        run: |
+          curl -fsSL -o mdbook.tar.gz "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${MDBOOK_SHA256}  mdbook.tar.gz" | sha256sum -c -
+          tar -xzf mdbook.tar.gz
+          ./mdbook --version
+      - name: Build the book
+        run: ./mdbook build docs -d "$RUNNER_TEMP/book"
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: ${{ runner.temp }}/book
+
+  deploy:
+    name: Publish to GitHub Pages
+    needs: build
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: docs-pages-deploy
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

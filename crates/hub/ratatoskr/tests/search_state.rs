@@ -82,11 +82,14 @@ impl Model {
             .collect()
     }
 
-    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        self.tree
-            .get(path)
-            .map(|v| Model::text(path, *v).into_bytes())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    /// The pass's reader of the tree as it is now (a pass runs with no event in between).
+    fn reader(&self) -> hrafn::ReadFile {
+        let tree = self.tree.clone();
+        hrafn::read_with(move |_, path| {
+            tree.get(path)
+                .map(|v| Model::text(path, *v).into_bytes())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        })
     }
 
     fn bump(&mut self, path: &str) {
@@ -102,7 +105,7 @@ async fn apply(s: &CodeStore, m: &Model, cause: Cause) {
         at: m.now,
         mark: u64::MAX,
     };
-    state::apply(s, Ok(m.listed()), &|path: &str| m.read(path), &[], &p)
+    state::apply(s, Ok(m.listed()), &m.reader(), &[], &p)
         .await
         .unwrap();
 }
@@ -144,14 +147,24 @@ async fn tree_rows(s: &CodeStore, t: hrafn::TreeId) -> BTreeMap<String, Option<S
         .unwrap()
 }
 
-fn open(path: &Path) -> CodeStore {
-    CodeStore::open(path).unwrap()
+fn open(b: &saman::Blocking, path: &Path) -> CodeStore {
+    CodeStore::open(b, path).unwrap()
 }
 
-async fn run(events: Vec<Ev>) {
+/// The hub ends and opens again: S is shut down (its thread ended, its connections closed, on a blocking thread as a
+/// worker must not wait for it), then the file is opened. A plain drop leaves the old connection open for a moment, and
+/// the open then meets it (`database is locked`) when the machine is loaded.
+async fn reopen(b: &saman::Blocking, s: CodeStore, path: &Path) -> CodeStore {
+    saman::spawn_blocking("search-state-test", move |_b| s.shutdown())
+        .await
+        .unwrap();
+    open(b, path)
+}
+
+async fn run(b: &saman::Blocking, events: Vec<Ev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
-    let mut s = open(&db);
+    let mut s = open(b, &db);
     let mut m = Model {
         tree: BTreeMap::new(),
         next: 0,
@@ -196,7 +209,7 @@ async fn run(events: Vec<Ev>) {
                         at: m.now,
                         mark: u64::MAX,
                     };
-                    let read = |path: &str| m.read(path);
+                    let read = m.reader();
                     let fut = state::apply(&s, Ok(m.listed()), &read, &[], &p);
                     let mut fut = std::pin::pin!(fut);
                     let mut n = 0u8;
@@ -213,12 +226,10 @@ async fn run(events: Vec<Ev>) {
                     .await;
                     cut = !ended;
                 }
-                drop(s);
-                s = open(&db);
+                s = reopen(b, s, &db).await;
             }
             Ev::Restart => {
-                drop(s);
-                s = open(&db);
+                s = reopen(b, s, &db).await;
                 state::catch_up(&s, &m.listed(), m.now).await.unwrap();
                 let again = state::catch_up(&s, &m.listed(), m.now).await.unwrap();
                 assert_eq!(again, 0, "a second catch-up marks nothing");
@@ -230,8 +241,7 @@ async fn run(events: Vec<Ev>) {
         }
     }
     // the events stop: the hub opens again and the clock passes every settle
-    drop(s);
-    let s = open(&db);
+    let s = reopen(b, s, &db).await;
     state::catch_up(&s, &m.listed(), m.now).await.unwrap();
     for _ in 0..4 {
         m.now += 10_000;
@@ -301,10 +311,10 @@ fn of(snap: &hrafn::Snapshot) -> BTreeMap<String, String> {
         .collect()
 }
 
-async fn run_snapshots(events: Vec<Sev>) {
+async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
-    let mut s = open(&db);
+    let mut s = open(b, &db);
     let mut m = Model {
         tree: BTreeMap::new(),
         next: 0,
@@ -327,8 +337,7 @@ async fn run_snapshots(events: Vec<Sev>) {
         match e {
             Sev::Base(Ev::Restart) | Sev::Base(Ev::Cut(_)) => {
                 // a restart of either kind: the trees are reopened (the hub's open does it), the base caught up
-                drop(s);
-                s = open(&db);
+                s = reopen(b, s, &db).await;
                 s.trees_reopened().await.unwrap();
                 state::catch_up(&s, &m.listed(), m.now).await.unwrap();
             }
@@ -441,7 +450,7 @@ proptest! {
     /// Property: tier 1 ends where the tree is, whatever the order of saves, deletes, git, cuts and restarts.
     #[test]
     fn tier1_ends_where_the_tree_is(events in proptest::collection::vec(ev(), 1..40)) {
-        saman::block_on_current(run(events));
+        saman::entry(|b| saman::block_on_current(run(b, events))).unwrap();
     }
 
     /// Property (h6 T1): whatever the order of base and worktree writes, drops and restarts, each view's snapshot is
@@ -449,6 +458,6 @@ proptest! {
     /// change, and no tree is in a state without its reason.
     #[test]
     fn snapshots_are_the_store_at_its_epoch(events in proptest::collection::vec(sev(), 1..40)) {
-        saman::block_on_current(run_snapshots(events));
+        saman::entry(|b| saman::block_on_current(run_snapshots(b, events))).unwrap();
     }
 }

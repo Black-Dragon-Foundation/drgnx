@@ -1283,7 +1283,9 @@ and `Refused` stay said once.
 
 `gleipnir::check` (`src/check.rs`) says whether the sandbox starts on this host, and when it does not, why and what
 to do. `ratatoskr sandbox check [--json] [--tier full|reduced]` runs it (exit 0 when it works, else 1; the text is
-`backend bwrap 0.12.0: ok (Landlock ABI 10, seccomp)`, or `not available: REASON` and `fix: FIX`), and
+`backend bwrap 0.12.0: ok (Landlock ABI 10, seccomp)`, or `not available: REASON` and `fix: FIX`; a probe that did not
+finish in time is `not decided: REASON`, with `late: true` in the JSON, because we stopped waiting and the sandbox is
+not judged by that), and
 `ratatoskr doctor` carries its answer as a `sandbox` section `{backend, version, ok, reason, fix, landlock_abi,
 in_use}`. `in_use` is true: every session starts in the sandbox (`agents/launch.rs`), and a host where the check fails starts none.
 
@@ -1761,3 +1763,14 @@ The builder is `sleipnir::linux::podman::argv`, shared with the runners ([sleipn
   the never-set under any grant, a killed sidecar ends the job, the job can't take the relay port. The mutations in
   `test/mutations/container-net/` (`test/mutations/run.sh --list`) each turn one of them, or a channel test, red. The
   fuzz target `container_req` feeds arbitrary requests to the builder and checks the fixed flags.
+
+## Suffix allow entries
+
+`ProxyConfig.allow` holds exact targets and `allow_suffix` holds suffix entries (`*.suffix:port`). `AllowEntry`
+(`net::host`) parses both with `parse_allow` and refuses metadata names, non-public addresses, suffixes of fewer than 2
+labels, suffixes in `PUBLIC_SUFFIXES` and suffixes that cover a metadata name. `allowlisted` checks exact targets first,
+then `suffix_allows` (dot-bounded, exact port, never an IP literal, never a pinned name), then the public-address rule.
+`AllowEntry::covers` tells whether a net-list entry covers a host.
+
+`ProxyConfig.report_reached` (off by default) makes an allow-list proxy say a `ProxyEvent::Reached` for each host it
+connected to, once per host, as the web policy always does. The job's proxy (`sleipnir::net::proxy_config`) sets it.

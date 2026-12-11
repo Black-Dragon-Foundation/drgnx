@@ -8,8 +8,8 @@ use forseti::disk::{DiskNote, FsLevel, FsReading};
 use super::{Ctx, Mount};
 
 /// Adds ext4's findings to R.
-pub fn read(m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
-    let Some(dev) = super::block_name(&m.source).or_else(|| {
+pub fn read(b: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
+    let Some(dev) = super::block_name(b, &m.source).or_else(|| {
         Path::new(&m.source)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -18,7 +18,7 @@ pub fn read(m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
     };
     let dir = ctx.roots.sys.join("fs/ext4").join(dev);
     let num = |f: &str| -> Option<u64> {
-        eitri::read_string(std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE)
+        eitri::read_string(b, std::path::Path::new(&dir.join(f)), eitri::SMALL_FILE)
             .ok()?
             .trim()
             .parse()
@@ -49,10 +49,11 @@ mod tests {
     use super::*;
     use forseti::disk::FsLevel;
 
-    fn run(errors: &str) -> FsReading {
+    fn run(b: &saman::Blocking, errors: &str) -> FsReading {
         let d = tempfile::tempdir().unwrap();
-        put(d.path(), "sys/fs/ext4/sda1/errors_count", errors);
+        put(b, d.path(), "sys/fs/ext4/sda1/errors_count", errors);
         put(
+            b,
             d.path(),
             "sys/fs/ext4/sda1/lifetime_write_kbytes",
             "2097152\n",
@@ -65,7 +66,7 @@ mod tests {
         m.statv = vec![("/".into(), statv(900, 400))];
         let mut out = None;
         m.ctx(&roots, |ctx| {
-            out = super::super::read(Path::new("/x"), &mounts, ctx)
+            out = super::super::read(b, Path::new("/x"), &mounts, ctx)
         });
         out.unwrap()
     }
@@ -73,29 +74,32 @@ mod tests {
     /// [D] a non-zero `errors_count` is an alarm that names the count; zero is clean; the lifetime writes are noted.
     #[test]
     fn ext4_errors_count_alarms() {
-        let bad = run("3\n");
-        let n = bad
-            .notes
-            .iter()
-            .find(|n| n.level == FsLevel::Alarm)
-            .expect("an alarm");
-        assert!(n.text.contains("3 errors"), "{}", n.text);
-        assert!(bad.adapter);
-        let clean = run("0\n");
-        assert!(
-            clean.notes.iter().all(|n| n.level == FsLevel::Ok),
-            "{:?}",
-            clean.notes
-        );
-        assert!(
-            clean
+        saman::entry(|b| {
+            let bad = run(b, "3\n");
+            let n = bad
                 .notes
                 .iter()
-                .any(|n| n.text.contains("2.0 GiB written")),
-            "{:?}",
-            clean.notes
-        );
-        // never advice to change the reserved blocks unasked
-        assert!(clean.notes.iter().all(|n| n.command.is_none()));
+                .find(|n| n.level == FsLevel::Alarm)
+                .expect("an alarm");
+            assert!(n.text.contains("3 errors"), "{}", n.text);
+            assert!(bad.adapter);
+            let clean = run(b, "0\n");
+            assert!(
+                clean.notes.iter().all(|n| n.level == FsLevel::Ok),
+                "{:?}",
+                clean.notes
+            );
+            assert!(
+                clean
+                    .notes
+                    .iter()
+                    .any(|n| n.text.contains("2.0 GiB written")),
+                "{:?}",
+                clean.notes
+            );
+            // never advice to change the reserved blocks unasked
+            assert!(clean.notes.iter().all(|n| n.command.is_none()));
+        })
+        .unwrap();
     }
 }

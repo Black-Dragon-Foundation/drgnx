@@ -326,8 +326,8 @@ pub fn check_answers(
     Ok(())
 }
 
-fn true_name(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+fn true_name(b: &saman::Blocking, p: &Path) -> PathBuf {
+    eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn base(p: &Path) -> String {
@@ -341,31 +341,39 @@ fn show(p: &Path) -> String {
 }
 
 impl Vars {
-    fn root(&self) -> villa::Result<PathBuf> {
+    fn root(&self, b: &saman::Blocking) -> villa::Result<PathBuf> {
         self.roots
             .first()
-            .map(|(_, p)| true_name(p))
+            .map(|(_, p)| true_name(b, p))
             .ok_or_else(|| villa::Error::invalid("no workspace folder"))
     }
 
-    fn file(&self, name: &str) -> villa::Result<PathBuf> {
-        self.file.as_deref().map(true_name).ok_or_else(|| {
-            villa::Error::invalid(format!("${{{name}}} needs a file: no file is current"))
-        })
+    fn file(&self, b: &saman::Blocking, name: &str) -> villa::Result<PathBuf> {
+        self.file
+            .as_deref()
+            .map(|p| true_name(b, p))
+            .ok_or_else(|| {
+                villa::Error::invalid(format!("${{{name}}} needs a file: no file is current"))
+            })
     }
 
     /// The root that holds the current file (else the first).
-    fn file_root(&self) -> villa::Result<PathBuf> {
-        let f = self.file("fileWorkspaceFolder")?;
+    fn file_root(&self, b: &saman::Blocking) -> villa::Result<PathBuf> {
+        let f = self.file(b, "fileWorkspaceFolder")?;
         self.roots
             .iter()
-            .map(|(_, p)| true_name(p))
+            .map(|(_, p)| true_name(b, p))
             .find(|r| f.starts_with(r))
-            .map_or_else(|| self.root(), Ok)
+            .map_or_else(|| self.root(b), Ok)
     }
 
     /// The value of the variable NAME (`${NAME}`).
-    fn value(&self, name: &str, answers: &HashMap<String, String>) -> villa::Result<String> {
+    fn value(
+        &self,
+        b: &saman::Blocking,
+        name: &str,
+        answers: &HashMap<String, String>,
+    ) -> villa::Result<String> {
         if let Some(id) = name.strip_prefix("input:") {
             return answers
                 .get(id)
@@ -409,7 +417,7 @@ impl Vars {
                 .roots
                 .iter()
                 .find(|(n, _)| n == folder)
-                .map(|(_, p)| show(&true_name(p)))
+                .map(|(_, p)| show(&true_name(b, p)))
                 .ok_or_else(|| {
                     villa::Error::not_found(format!(
                         "${{workspaceFolder:{folder}}}: no workspace folder named {folder}"
@@ -422,34 +430,34 @@ impl Vars {
                 .unwrap_or_else(|_| f.to_path_buf())
         };
         Ok(match name {
-            "workspaceFolder" | "workspaceRoot" | "cwd" => show(&self.root()?),
-            "workspaceFolderBasename" => base(&self.root()?),
-            "file" => show(&self.file(name)?),
-            "fileWorkspaceFolder" => show(&self.file_root()?),
-            "relativeFile" => show(&rel(&self.file(name)?, &self.file_root()?)),
+            "workspaceFolder" | "workspaceRoot" | "cwd" => show(&self.root(b)?),
+            "workspaceFolderBasename" => base(&self.root(b)?),
+            "file" => show(&self.file(b, name)?),
+            "fileWorkspaceFolder" => show(&self.file_root(b)?),
+            "relativeFile" => show(&rel(&self.file(b, name)?, &self.file_root(b)?)),
             "relativeFileDirname" => {
-                let f = self.file(name)?;
-                show(&rel(f.parent().unwrap_or(&f), &self.file_root()?))
+                let f = self.file(b, name)?;
+                show(&rel(f.parent().unwrap_or(&f), &self.file_root(b)?))
             }
-            "fileBasename" => base(&self.file(name)?),
+            "fileBasename" => base(&self.file(b, name)?),
             "fileBasenameNoExtension" => {
-                let f = self.file(name)?;
+                let f = self.file(b, name)?;
                 f.file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default()
             }
             "fileExtname" => {
-                let f = self.file(name)?;
+                let f = self.file(b, name)?;
                 f.extension()
                     .map(|e| format!(".{}", e.to_string_lossy()))
                     .unwrap_or_default()
             }
             "fileDirname" => {
-                let f = self.file(name)?;
+                let f = self.file(b, name)?;
                 show(f.parent().unwrap_or(&f))
             }
             "fileDirnameBasename" => {
-                let f = self.file(name)?;
+                let f = self.file(b, name)?;
                 base(f.parent().unwrap_or(&f))
             }
             "lineNumber" => self
@@ -478,6 +486,7 @@ impl Vars {
 
 /// Pass two: CONFIG with every variable replaced (see the module's doc).
 pub fn substitute(
+    b: &saman::Blocking,
     config: &Value,
     vars: &Vars,
     answers: &HashMap<String, String>,
@@ -492,7 +501,7 @@ pub fn substitute(
                 out.push_str(&rest[..i]);
                 out.push_str(
                     &vars
-                        .value(&after[..j], answers)
+                        .value(b, &after[..j], answers)
                         .map_err(|e| villa::Error::invalid(e.to_string()))?,
                 );
                 rest = &after[j + 1..];
@@ -502,12 +511,12 @@ pub fn substitute(
         }
         Value::Array(a) => Value::Array(
             a.iter()
-                .map(|x| substitute(x, vars, answers))
+                .map(|x| substitute(b, x, vars, answers))
                 .collect::<Result<_, _>>()?,
         ),
         Value::Object(m) => Value::Object(
             m.iter()
-                .map(|(k, v)| Ok((k.clone(), substitute(v, vars, answers)?)))
+                .map(|(k, v)| Ok((k.clone(), substitute(b, v, vars, answers)?)))
                 .collect::<villa::Result<_>>()
                 .map_err(|e| villa::Error::invalid(e.to_string()))?,
         ),

@@ -16,11 +16,11 @@ use std::sync::Arc;
 const PY: &str = "def make_widget(n):\n    \"\"\"Makes one.\"\"\"\n    return n\n";
 
 /// A new set of the test run's pack grammars (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`).
-fn built() -> ParserSet {
+fn built(b: &saman::Blocking) -> ParserSet {
     let lock = std::env::var("DRGNX_PACK_LOCK").expect("the test run's pack grammars");
     let grammars = std::env::var("DRGNX_PACK_GRAMMARS").expect("the test run's pack grammars");
     ParserSet::of_grammars(
-        skald::registry::Grammars::load_lock(Path::new(&lock), Path::new(&grammars)).unwrap(),
+        skald::registry::Grammars::load_lock(b, Path::new(&lock), Path::new(&grammars)).unwrap(),
     )
 }
 
@@ -44,12 +44,12 @@ async fn index(s: &CodeStore) {
     refresh(
         s,
         &[listed("a.py", PY)],
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
@@ -71,6 +71,18 @@ async fn hits(s: &CodeStore) -> usize {
         .unwrap_or(0)
 }
 
+/// The store `DIR/code.db` chunking with PARSERS, opened on the blocking `SQLITE` class.
+async fn open(dir: &std::path::Path, parsers: &Arc<Parsers>) -> CodeStore {
+    let (path, parsers) = (dir.join("code.db"), parsers.clone());
+    saman::blocking::SQLITE
+        .run("hrafn-test", move |b| {
+            CodeStore::open_with(b, &path, parsers)
+        })
+        .await
+        .expect("the SQLITE class runs the open")
+        .unwrap()
+}
+
 async fn keys(s: &CodeStore) -> Vec<Vec<u8>> {
     s.handle()
         .read(|c| {
@@ -84,47 +96,53 @@ async fn keys(s: &CodeStore) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_grammar_built_later_re_parses_the_files_without_an_edit() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let parsers = Arc::new(Parsers::text_only());
-        let s = CodeStore::open_with(&dir.path().join("code.db"), parsers.clone()).unwrap();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let parsers = Arc::new(Parsers::text_only());
+            let s = open(dir.path(), &parsers).await;
 
-        // the Python pack's grammar is not built: the file reads as text, no symbol
-        index(&s).await;
-        assert_eq!(hits(&s).await, 0);
+            // the Python pack's grammar is not built: the file reads as text, no symbol
+            index(&s).await;
+            assert_eq!(hits(&s).await, 0);
 
-        // the grammar is built: the same file, unedited, is parsed again
-        assert!(parsers.replace(built()).moved());
-        index(&s).await;
-        assert_eq!(hits(&s).await, 1);
-        assert!(!keys(&s).await.is_empty());
+            // the grammar is built: the same file, unedited, is parsed again
+            assert!(parsers.replace(built(b)).moved());
+            index(&s).await;
+            assert_eq!(hits(&s).await, 1);
+            assert!(!keys(&s).await.is_empty());
 
-        // and the other way: nothing moves while the stamp does not
-        let again = keys(&s).await;
-        index(&s).await;
-        assert_eq!(keys(&s).await, again);
+            // and the other way: nothing moves while the stamp does not
+            let again = keys(&s).await;
+            index(&s).await;
+            assert_eq!(keys(&s).await, again);
+        })
     })
+    .unwrap();
 }
 
 /// The hub asks the store whether its rows are stale before it decides that nothing changed: a grammar built after
 /// the last pass makes it stale, and the pass that parses again makes it current.
 #[test]
 fn a_store_parsed_without_a_grammar_is_stale_once_the_grammar_is_built() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let parsers = Arc::new(Parsers::text_only());
-        let s = CodeStore::open_with(&dir.path().join("code.db"), parsers.clone()).unwrap();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let parsers = Arc::new(Parsers::text_only());
+            let s = open(dir.path(), &parsers).await;
 
-        // never built: not stale (its first pass runs anyway)
-        assert!(!hrafn::index::langs_stale(&s).await.unwrap());
-        index(&s).await;
-        assert!(!hrafn::index::langs_stale(&s).await.unwrap());
+            // never built: not stale (its first pass runs anyway)
+            assert!(!hrafn::index::langs_stale(&s).await.unwrap());
+            index(&s).await;
+            assert!(!hrafn::index::langs_stale(&s).await.unwrap());
 
-        parsers.replace(built());
-        assert!(hrafn::index::langs_stale(&s).await.unwrap());
-        index(&s).await;
-        assert!(!hrafn::index::langs_stale(&s).await.unwrap());
+            parsers.replace(built(b));
+            assert!(hrafn::index::langs_stale(&s).await.unwrap());
+            index(&s).await;
+            assert!(!hrafn::index::langs_stale(&s).await.unwrap());
+        })
     })
+    .unwrap();
 }
 
 /// Two holders in one process parse differently (no process-wide set), a replaced set is the one every later pass reads,
@@ -132,35 +150,41 @@ fn a_store_parsed_without_a_grammar_is_stale_once_the_grammar_is_built() {
 /// the set moved, and a set a pass took before the replace keeps its own answer.
 #[test]
 fn two_parser_sets_answer_differently_in_one_process() {
-    let (a, b) = (Parsers::new(built()), Parsers::text_only());
-    assert_ne!(a.current().stamp(), b.current().stamp());
-    let held = a.current();
-    let before = held.stamp().to_owned();
-    let same = a.replace(built());
-    assert!(!same.moved(), "the same files are the same set");
-    let moved = a.replace(ParserSet::text_only());
-    assert!(moved.moved());
-    assert_eq!(
-        held.stamp(),
-        before,
-        "a pass in flight keeps the set it took"
-    );
-    assert_eq!(a.current().stamp(), b.current().stamp());
-    let again = Parsers::new(built());
-    assert_eq!(
-        again.current().stamp(),
-        built().stamp(),
-        "a restart reads the same set"
-    );
+    saman::entry(|b2| {
+        let (a, b) = (Parsers::new(built(b2)), Parsers::text_only());
+        assert_ne!(a.current().stamp(), b.current().stamp());
+        let held = a.current();
+        let before = held.stamp().to_owned();
+        let same = a.replace(built(b2));
+        assert!(!same.moved(), "the same files are the same set");
+        let moved = a.replace(ParserSet::text_only());
+        assert!(moved.moved());
+        assert_eq!(
+            held.stamp(),
+            before,
+            "a pass in flight keeps the set it took"
+        );
+        assert_eq!(a.current().stamp(), b.current().stamp());
+        let again = Parsers::new(built(b2));
+        assert_eq!(
+            again.current().stamp(),
+            built(b2).stamp(),
+            "a restart reads the same set"
+        );
+    })
+    .unwrap();
 }
 
 /// The stamp is a hash of the packs, the grammars' availability and the version of the language rules
 /// ([`hrafn::files::LANG_RULES`]): the same for the same files, in two sets, and a hash of 64 hex digits.
 #[test]
 fn the_stamp_is_a_stable_hash() {
-    let (a, b) = (built(), built());
-    assert_eq!(a.stamp(), b.stamp());
-    assert_eq!(a.stamp().len(), 64);
-    assert!(a.stamp().chars().all(|c| c.is_ascii_hexdigit()));
-    assert_ne!(a.stamp(), ParserSet::text_only().stamp());
+    saman::entry(|b2| {
+        let (a, b) = (built(b2), built(b2));
+        assert_eq!(a.stamp(), b.stamp());
+        assert_eq!(a.stamp().len(), 64);
+        assert!(a.stamp().chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a.stamp(), ParserSet::text_only().stamp());
+    })
+    .unwrap();
 }

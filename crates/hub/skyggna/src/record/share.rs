@@ -18,6 +18,7 @@ use super::{Frame, Imported, Records, RunMeta, RunSnapshot, lock, runkey};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8] = b"DRSHARE1\n";
@@ -40,10 +41,11 @@ pub struct Exported {
 
 impl Records {
     /// Run ID sealed into the file TO under a one-time key: its share code. Off the hub's workers.
-    pub async fn export_run(&self, id: &str, to: &Path) -> villa::Result<Exported> {
+    pub async fn export_run(self: &Arc<Self>, id: &str, to: &Path) -> villa::Result<Exported> {
         self.written().await;
-        let meta = self
-            .read_meta(id)
+        let (me, at) = (self.clone(), id.to_owned());
+        let meta = crate::clock::blocking(move |b| me.read_meta(b, &at))
+            .await?
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         if meta.start.is_null() && lock(&self.key).is_none() {
             return Err(villa::Error::invalid(format!(
@@ -55,18 +57,25 @@ impl Records {
                 "run {id} is still recording: send it once it has ended"
             )));
         }
-        let frames = self
-            .reader(id)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-            .frames();
-        let to = to.to_owned();
-        crate::clock::blocking(move || export(&meta, &frames, &to))
-            .await
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
+        let (me, at, to) = (self.clone(), id.to_owned(), to.to_owned());
+        crate::clock::blocking(move |b| {
+            let frames = me
+                .reader(b, &at)
+                .map_err(|e| villa::Error::invalid(e.to_string()))?
+                .frames();
+            export(b, &meta, &frames, &to)
+        })
+        .await
+        .map_err(|e| villa::Error::invalid(e.to_string()))?
     }
 
     /// The run in FROM, opened with CODE, added to ROOT's runs read-only: its new id. Off the hub's workers.
-    pub async fn import_run(&self, root: &str, from: &Path, code: &str) -> villa::Result<String> {
+    pub async fn import_run(
+        self: &Arc<Self>,
+        root: &str,
+        from: &Path,
+        code: &str,
+    ) -> villa::Result<String> {
         let key = parse_code(code).ok_or_else(|| {
             villa::Error::invalid("that is not a share code (52 letters and digits 2–7)")
         })?;
@@ -76,7 +85,7 @@ impl Records {
             .map_err(|u| u.why())
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let from = from.to_owned();
-        let (meta, frames, pack) = crate::clock::blocking(move || open(&from, &key))
+        let (meta, frames, pack) = crate::clock::blocking(move |b| open(b, &from, &key))
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))?
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -85,7 +94,14 @@ impl Records {
             "r{ms}-{}",
             self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
         );
-        let n = self.list(root).iter().map(|m| m.n).max().unwrap_or(0) + 1;
+        let (me, at) = (self.clone(), root.to_owned());
+        let n = crate::clock::blocking(move |b| me.list(b, &at))
+            .await?
+            .iter()
+            .map(|m| m.n)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let (from_root, to_root) = (meta.root.clone(), root.to_owned());
         let snapshot = match (meta.snapshot.as_ref(), pack) {
             (Some(s), Some(pack)) => {
@@ -97,9 +113,9 @@ impl Records {
                 let source = PathBuf::from(root);
                 let held = self.snap.clone();
                 let (c, src) = (checkpoints.clone(), source.clone());
-                crate::clock::blocking(move || {
-                    let _one = lock(&held);
-                    unpack(&c, &src, &pack, &tree, &name)
+                crate::clock::blocking(move |b| {
+                    let _turn = held.enter(b);
+                    unpack(b, &c, &src, &pack, &tree, &name)
                 })
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))??;
@@ -145,8 +161,8 @@ impl Records {
         };
         let path = self.file(&id, "drun");
         let cap = self.opts.file_cap;
-        let written = crate::clock::blocking(move || -> villa::Result<u64> {
-            let mut f = super::RunFile::create(&path, cap, &mine)
+        let written = crate::clock::blocking(move |b| -> villa::Result<u64> {
+            let mut f = super::RunFile::create(b, &path, cap, &mine)
                 .map_err(|e| villa::Error::io(e.to_string()))?;
             for fr in frames {
                 let mut v =
@@ -154,9 +170,9 @@ impl Records {
                 rebase(&mut v, &from_root, &to_root);
                 let fr: Frame =
                     serde_json::from_value(v).map_err(|e| villa::Error::invalid(e.to_string()))?;
-                f.append(fr);
+                f.append(b, fr);
             }
-            f.flush();
+            f.flush(b);
             Ok(f.size())
         })
         .await
@@ -164,14 +180,20 @@ impl Records {
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let mut new = new;
         new.size = written;
-        self.write_meta(&new);
+        let (me, meta) = (self.clone(), new.clone());
+        crate::clock::blocking(move |b| me.write_meta(b, &meta)).await?;
         self.put(&new);
         Ok(id)
     }
 }
 
 /// META and FRAMES (and the snapshot's tree, as a pack) sealed into TO under a new key: the code.
-fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported> {
+fn export(
+    b: &saman::Blocking,
+    meta: &RunMeta,
+    frames: &[Frame],
+    to: &Path,
+) -> villa::Result<Exported> {
     let key = runkey::random_key();
     let mut raw: Vec<u8> = Vec::new();
     let mut put = |kind: u8, bytes: &[u8]| -> villa::Result<()> {
@@ -208,7 +230,7 @@ fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
     if let Some(s) = &meta.snapshot {
-        put(PACK, &pack(s)?).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        put(PACK, &pack(b, s)?).map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
     let comp = Zeroizing::new(zstd::bulk::compress(&raw, LEVEL)?);
     drop(Zeroizing::new(raw));
@@ -216,8 +238,8 @@ fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported
     let cipher = runkey::FileKey::new(&key, &salt);
     let tmp = to.with_extension("drgnx-tmp");
     // one a failed run left is gone first: the new one is made exclusively
-    annall::done(std::fs::remove_file(&tmp), "remove_file");
-    let mut out = eitri::create_exclusive(&tmp, 0o666)
+    annall::done(eitri::fs::remove_file(b, &tmp), "remove_file");
+    let mut out = eitri::create_exclusive(b, &tmp, 0o666)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
     let mut write = || -> std::io::Result<u64> {
@@ -237,7 +259,8 @@ fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported
         Ok(size)
     };
     let bytes = write().map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
-    eitri::fs::rename(&tmp, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
+    eitri::fs::rename(b, &tmp, to)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
     Ok(Exported {
         code: code_of(&key),
         bytes,
@@ -246,11 +269,15 @@ fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported
 
 /// The run in FROM opened with KEY: its record, its frames, the pack of the files that ran.
 #[allow(clippy::type_complexity)]
-fn open(from: &Path, key: &runkey::Key) -> villa::Result<(RunMeta, Vec<Frame>, Option<Vec<u8>>)> {
+fn open(
+    b2: &saman::Blocking,
+    from: &Path,
+    key: &runkey::Key,
+) -> villa::Result<(RunMeta, Vec<Frame>, Option<Vec<u8>>)> {
     let wrong = || {
         villa::Error::invalid("the share code does not open this file (or the file was changed)")
     };
-    let mut f = std::fs::File::open(from)
+    let mut f = eitri::fs::open(b2, from)
         .map_err(|e| villa::Error::io(format!("{}: {e}", from.display())))?;
     let mut head = vec![0u8; MAGIC.len() + runkey::SALT_LEN];
     f.read_exact(&mut head)
@@ -332,14 +359,20 @@ fn aad(i: usize, last: bool) -> Vec<u8> {
 }
 
 /// The snapshot's tree as a git pack (its objects, from the shadow repository).
-fn pack(s: &RunSnapshot) -> villa::Result<Vec<u8>> {
+fn pack(b: &saman::Blocking, s: &RunSnapshot) -> villa::Result<Vec<u8>> {
     let repo = crate::timeline::snapshot::repo_of(&s.checkpoints, &s.source);
-    let objects = git(&repo, &["rev-list", "--objects", &s.tree], None)?;
-    git(&repo, &["pack-objects", "--stdout", "-q"], Some(&objects))
+    let objects = git(b, &repo, &["rev-list", "--objects", &s.tree], None)?;
+    git(
+        b,
+        &repo,
+        &["pack-objects", "--stdout", "-q"],
+        Some(&objects),
+    )
 }
 
 /// PACK into SOURCE's shadow repository under CHECKPOINTS (checked by git's fsck), TREE kept as the ref NAME.
 fn unpack(
+    b2: &saman::Blocking,
     checkpoints: &Path,
     source: &Path,
     pack: &[u8],
@@ -349,19 +382,29 @@ fn unpack(
     if tree.len() != 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(villa::Error::invalid("the sent run names no tree"));
     }
-    let repo = crate::timeline::snapshot::ensure_repo(checkpoints, source)?;
-    git(&repo, &["index-pack", "--strict", "--stdin"], Some(pack))?;
-    let kind = git(&repo, &["cat-file", "-t", tree], None)?;
+    let repo = crate::timeline::snapshot::ensure_repo(b2, checkpoints, source)?;
+    git(
+        b2,
+        &repo,
+        &["index-pack", "--strict", "--stdin"],
+        Some(pack),
+    )?;
+    let kind = git(b2, &repo, &["cat-file", "-t", tree], None)?;
     if String::from_utf8_lossy(&kind).trim() != "tree" {
         return Err(villa::Error::invalid(
             "the sent run's snapshot is not a tree",
         ));
     }
-    crate::timeline::snapshot::keep(checkpoints, source, name, tree)
+    crate::timeline::snapshot::keep(b2, checkpoints, source, name, tree)
 }
 
 /// GIT ARGS in REPO (the snapshots' environment: no user or system config), INPUT on its stdin: its output.
-fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> villa::Result<Vec<u8>> {
+fn git(
+    b2: &saman::Blocking,
+    repo: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> villa::Result<Vec<u8>> {
     let mut c = crate::proc::Command::new("git");
     c.env("GIT_DIR", repo)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -377,11 +420,11 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> villa::Result<Vec<u8
         crate::proc::Io::Null
     };
     let mut child = c
-        .spawn(stdin, crate::proc::Io::Pipe, crate::proc::Io::Pipe)
+        .spawn(b2, stdin, crate::proc::Io::Pipe, crate::proc::Io::Pipe)
         .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
     let feed = input.map(<[u8]>::to_vec);
     let stdin = child.stdin.take();
-    let writer = saman::spawn_thread("ratatoskr:share", move || {
+    let writer = saman::spawn_thread("ratatoskr:share", move |_b| {
         if let (Some(mut s), Some(b)) = (stdin, feed) {
             annall::done(s.write_all(&b), "share");
         }
@@ -389,7 +432,7 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> villa::Result<Vec<u8
     let out = child
         .wait_with_output()
         .map_err(|e| villa::Error::io(format!("git: {e}")))?;
-    annall::done(writer.join(), "share");
+    annall::done(saman::join(b2, writer), "share");
     if !out.status.success() {
         return Err(villa::Error::invalid(format!(
             "git {}: {}",

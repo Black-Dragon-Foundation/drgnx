@@ -138,7 +138,7 @@ pub fn mount_for<'a>(mounts: &'a [Mount], path: &Path) -> Option<&'a Mount> {
 }
 
 /// PATH's filesystem: the common readings, then its adapter's.
-pub fn read(path: &Path, mounts: &[Mount], ctx: &Ctx) -> Option<FsReading> {
+pub fn read(b: &saman::Blocking, path: &Path, mounts: &[Mount], ctx: &Ctx) -> Option<FsReading> {
     let mut at = path.to_path_buf();
     let mut m = mount_for(mounts, &at)?;
     // an overlay holds nothing: the filesystem under its upper layer is the one read
@@ -174,14 +174,14 @@ pub fn read(path: &Path, mounts: &[Mount], ctx: &Ctx) -> Option<FsReading> {
         btrfs: None,
         notes: Vec::new(),
     };
-    device(m, ctx.roots, &mut r);
+    device(b, m, ctx.roots, &mut r);
     match m.fstype.as_str() {
-        "btrfs" => btrfs::read(m, &at, ctx, &mut r),
-        "ext2" | "ext3" | "ext4" => ext4::read(m, &at, ctx, &mut r),
+        "btrfs" => btrfs::read(b, m, &at, ctx, &mut r),
+        "ext2" | "ext3" | "ext4" => ext4::read(b, m, &at, ctx, &mut r),
         "xfs" => xfs::read(m, &at, ctx, &mut r),
         "zfs" => zfs::read(m, &at, ctx, &mut r),
-        "bcachefs" => bcachefs::read(m, &at, ctx, &mut r),
-        "f2fs" => f2fs::read(m, &at, ctx, &mut r),
+        "bcachefs" => bcachefs::read(b, m, &at, ctx, &mut r),
+        "f2fs" => f2fs::read(b, m, &at, ctx, &mut r),
         "apfs" => apfs::read(m, &at, ctx, &mut r),
         "tmpfs" => tmpfs::read(m, &at, ctx, &mut r),
         t if network::is_network(t) => network::read(m, &at, ctx, &mut r),
@@ -191,14 +191,15 @@ pub fn read(path: &Path, mounts: &[Mount], ctx: &Ctx) -> Option<FsReading> {
 }
 
 /// The device's mean time per IO from `diskstats` and an NVMe's temperature from hwmon, when they can be read.
-fn device(m: &Mount, roots: &Roots, r: &mut FsReading) {
+fn device(b: &saman::Blocking, m: &Mount, roots: &Roots, r: &mut FsReading) {
     let Ok(stats) = eitri::read_string(
+        b,
         std::path::Path::new(&roots.proc.join("diskstats")),
         eitri::SMALL_FILE,
     ) else {
         return;
     };
-    let name = block_name(&m.source);
+    let name = block_name(b, &m.source);
     let line = stats
         .lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>())
@@ -217,7 +218,7 @@ fn device(m: &Mount, roots: &Roots, r: &mut FsReading) {
     if let Some(ctl) = f[2].strip_prefix("nvme").map(|rest| {
         let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
         format!("nvme{digits}")
-    }) && let Ok(dir) = std::fs::read_dir(roots.sys.join("class/nvme").join(&ctl))
+    }) && let Ok(dir) = eitri::fs::read_dir(b, roots.sys.join("class/nvme").join(&ctl))
     {
         let mut hwmons: Vec<PathBuf> = dir
             .filter_map(|e| e.ok())
@@ -230,6 +231,7 @@ fn device(m: &Mount, roots: &Roots, r: &mut FsReading) {
         hwmons.sort();
         r.temp_c = hwmons.iter().find_map(|p| {
             let milli: f64 = eitri::read_string(
+                b,
                 std::path::Path::new(&p.join("temp1_input")),
                 eitri::SMALL_FILE,
             )
@@ -243,20 +245,25 @@ fn device(m: &Mount, roots: &Roots, r: &mut FsReading) {
 }
 
 /// The kernel's name of a mount's source device (`/dev/mapper/luks-1` is `dm-0`, `/dev/sda1` is `sda1`).
-pub(crate) fn block_name(source: &str) -> Option<String> {
+pub(crate) fn block_name(b: &saman::Blocking, source: &str) -> Option<String> {
     let p = Path::new(source);
     if !source.starts_with("/dev/") {
         return None;
     }
-    let real = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let real = eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf());
     real.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
 /// Each of ROOTS' filesystems once (two roots on one mount are one reading), the first root's first.
-pub fn read_roots(roots: &[PathBuf], mounts: &[Mount], ctx: &Ctx) -> Vec<FsReading> {
+pub fn read_roots(
+    b: &saman::Blocking,
+    roots: &[PathBuf],
+    mounts: &[Mount],
+    ctx: &Ctx,
+) -> Vec<FsReading> {
     let mut out: Vec<FsReading> = Vec::new();
     for root in roots {
-        if let Some(r) = read(root, mounts, ctx)
+        if let Some(r) = read(b, root, mounts, ctx)
             && !out.iter().any(|o| o.mount == r.mount)
         {
             out.push(r);
@@ -287,9 +294,10 @@ pub fn parse_mount_output(text: &str) -> Vec<Mount> {
 
 /// ROOTS' filesystems on this machine (the first root's first), read with this machine's own `/proc`, `/sys`,
 /// `statvfs`, quotas and tools. Quotas are `statvfs`'s (an xfs project's); a user quota (`quotactl`) is not read.
-pub fn machine_readings(roots: &[PathBuf]) -> Vec<FsReading> {
+pub fn machine_readings(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<FsReading> {
     let tool = |program: &str, args: &[&str]| -> Option<String> {
         let out = crate::tool::limited(
+            b,
             Path::new(program),
             args,
             &[],
@@ -320,6 +328,7 @@ pub fn machine_readings(roots: &[PathBuf]) -> Vec<FsReading> {
         tool: &tool,
     };
     let mounts = match eitri::read_string(
+        b,
         std::path::Path::new(&rt.proc.join("self/mountinfo")),
         eitri::SMALL_FILE,
     ) {
@@ -328,7 +337,7 @@ pub fn machine_readings(roots: &[PathBuf]) -> Vec<FsReading> {
             .map(|t| parse_mount_output(&t))
             .unwrap_or_default(),
     };
-    read_roots(roots, &mounts, &ctx)
+    read_roots(b, roots, &mounts, &ctx)
 }
 
 #[cfg(test)]
@@ -347,10 +356,10 @@ pub(crate) mod fixture {
     }
 
     /// Writes TEXT at REL under DIR, making the folders.
-    pub fn put(dir: &Path, rel: &str, text: &str) {
+    pub fn put(b: &saman::Blocking, dir: &Path, rel: &str, text: &str) {
         let p = dir.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text)).unwrap();
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+        eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text)).unwrap();
     }
 
     /// A machine's answers: `statvfs` by path prefix (the longest wins), quotas by mount point, tools by program.
@@ -418,114 +427,125 @@ mod tests {
     /// shares a prefix (`/srvx`) is not under `/srv`.
     #[test]
     fn every_root_is_mapped_to_its_mount_and_type() {
-        let mounts = parse_mountinfo(MOUNTINFO);
-        assert_eq!(mounts.len(), 5);
-        let at = |p: &str| {
-            mount_for(&mounts, Path::new(p)).map(|m| (m.point.as_str(), m.fstype.as_str()))
-        };
-        assert_eq!(at("/srv/runner/slots"), Some(("/srv", "btrfs")));
-        assert_eq!(at("/srvx/y"), Some(("/", "ext4")));
-        assert_eq!(at("/mnt/nas/cache"), Some(("/mnt/nas", "nfs4")));
-        assert_eq!(at("/home/u"), Some(("/", "ext4")));
-        assert_eq!(mounts[1].source, "/dev/mapper/luks-1");
-        assert_eq!(mounts[1].dev, "0:35");
-        assert!(
-            mounts[0].options.contains("errors=remount-ro"),
-            "{:?}",
-            mounts[0]
-        );
-        // two roots on one mount are one reading, the first root's first
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mut m = Machine::new();
-        m.statv = vec![("/".into(), statv(900, 400))];
-        m.ctx(&roots, |ctx| {
-            let got = read_roots(
-                &[
-                    "/srv/runner".into(),
-                    "/srv/runner/slots".into(),
-                    "/var/lib/x".into(),
-                ],
-                &mounts,
-                ctx,
+        saman::entry(|b| {
+            let mounts = parse_mountinfo(MOUNTINFO);
+            assert_eq!(mounts.len(), 5);
+            let at = |p: &str| {
+                mount_for(&mounts, Path::new(p)).map(|m| (m.point.as_str(), m.fstype.as_str()))
+            };
+            assert_eq!(at("/srv/runner/slots"), Some(("/srv", "btrfs")));
+            assert_eq!(at("/srvx/y"), Some(("/", "ext4")));
+            assert_eq!(at("/mnt/nas/cache"), Some(("/mnt/nas", "nfs4")));
+            assert_eq!(at("/home/u"), Some(("/", "ext4")));
+            assert_eq!(mounts[1].source, "/dev/mapper/luks-1");
+            assert_eq!(mounts[1].dev, "0:35");
+            assert!(
+                mounts[0].options.contains("errors=remount-ro"),
+                "{:?}",
+                mounts[0]
             );
-            let seen: Vec<(&str, &str)> = got
-                .iter()
-                .map(|r| (r.mount.as_str(), r.fstype.as_str()))
-                .collect();
-            assert_eq!(seen, [("/srv", "btrfs"), ("/", "ext4")]);
-        });
+            // two roots on one mount are one reading, the first root's first
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mut m = Machine::new();
+            m.statv = vec![("/".into(), statv(900, 400))];
+            m.ctx(&roots, |ctx| {
+                let got = read_roots(
+                    b,
+                    &[
+                        "/srv/runner".into(),
+                        "/srv/runner/slots".into(),
+                        "/var/lib/x".into(),
+                    ],
+                    &mounts,
+                    ctx,
+                );
+                let seen: Vec<(&str, &str)> = got
+                    .iter()
+                    .map(|r| (r.mount.as_str(), r.fstype.as_str()))
+                    .collect();
+                assert_eq!(seen, [("/srv", "btrfs"), ("/", "ext4")]);
+            });
+        })
+        .unwrap();
     }
 
     /// [D] a Mac's `mount` output gives its mounts, with the type, the source and the options; the sealed system
     /// volume's `read-only` is not a flip (the read-only reading is `statvfs`'s, of the path).
     #[test]
     fn a_macs_mount_output_gives_its_mounts() {
-        let text = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n\
+        saman::entry(|b| {
+            let text = "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n\
                     /dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled, nobrowse)\n\
                     map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)\n\
                     junk without the shape\n";
-        let mounts = parse_mount_output(text);
-        assert_eq!(mounts.len(), 3, "{mounts:?}");
-        assert_eq!(
-            (
-                mounts[0].point.as_str(),
-                mounts[0].fstype.as_str(),
-                mounts[0].source.as_str()
-            ),
-            ("/", "apfs", "/dev/disk3s1s1")
-        );
-        assert!(mounts[0].options.contains("sealed"), "{:?}", mounts[0]);
-        let at = |p: &str| mount_for(&mounts, Path::new(p)).map(|m| m.point.as_str());
-        assert_eq!(
-            at("/System/Volumes/Data/Users/x"),
-            Some("/System/Volumes/Data")
-        );
-        assert_eq!(at("/Users/x"), Some("/"));
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mut m = Machine::new();
-        m.statv = vec![("/".into(), statv(500, 200))];
-        m.ctx(&roots, |ctx| {
-            let r = read(Path::new("/Users/x"), &mounts, ctx).unwrap();
-            assert!(!r.read_only, "the sealed volume's option is not an ro flip");
-        });
+            let mounts = parse_mount_output(text);
+            assert_eq!(mounts.len(), 3, "{mounts:?}");
+            assert_eq!(
+                (
+                    mounts[0].point.as_str(),
+                    mounts[0].fstype.as_str(),
+                    mounts[0].source.as_str()
+                ),
+                ("/", "apfs", "/dev/disk3s1s1")
+            );
+            assert!(mounts[0].options.contains("sealed"), "{:?}", mounts[0]);
+            let at = |p: &str| mount_for(&mounts, Path::new(p)).map(|m| m.point.as_str());
+            assert_eq!(
+                at("/System/Volumes/Data/Users/x"),
+                Some("/System/Volumes/Data")
+            );
+            assert_eq!(at("/Users/x"), Some("/"));
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mut m = Machine::new();
+            m.statv = vec![("/".into(), statv(500, 200))];
+            m.ctx(&roots, |ctx| {
+                let r = read(b, Path::new("/Users/x"), &mounts, ctx).unwrap();
+                assert!(!r.read_only, "the sealed volume's option is not an ro flip");
+            });
+        })
+        .unwrap();
     }
 
     /// [D] a type no adapter knows keeps the common readings, says so (`adapter` false), and is no error.
     #[test]
     fn an_unknown_type_gets_the_common_readings_only() {
-        let mounts = parse_mountinfo(MOUNTINFO);
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mut m = Machine::new();
-        m.statv = vec![("/".into(), statv(100, 40))];
-        m.ctx(&roots, |ctx| {
-            let r = read(Path::new("/weird/x"), &mounts, ctx).expect("a reading");
-            assert_eq!((r.fstype.as_str(), r.adapter), ("frobfs", false));
-            assert_eq!((r.total, r.free), (100 * GIB, 40 * GIB));
-            assert!(r.notes.is_empty());
-            let ext = read(Path::new("/home"), &mounts, ctx).unwrap();
-            assert!(ext.adapter, "ext4 has an adapter");
-        });
+        saman::entry(|b| {
+            let mounts = parse_mountinfo(MOUNTINFO);
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mut m = Machine::new();
+            m.statv = vec![("/".into(), statv(100, 40))];
+            m.ctx(&roots, |ctx| {
+                let r = read(b, Path::new("/weird/x"), &mounts, ctx).expect("a reading");
+                assert_eq!((r.fstype.as_str(), r.adapter), ("frobfs", false));
+                assert_eq!((r.total, r.free), (100 * GIB, 40 * GIB));
+                assert!(r.notes.is_empty());
+                let ext = read(b, Path::new("/home"), &mounts, ctx).unwrap();
+                assert!(ext.adapter, "ext4 has an adapter");
+            });
+        })
+        .unwrap();
     }
 
     /// [D] the common readings: bytes, inodes, the root-reserved blocks, the device's mean time per IO from
     /// `diskstats` (by `major:minor`), an NVMe's temperature from hwmon.
     #[test]
     fn the_common_readings_come_from_statvfs_diskstats_and_hwmon() {
+        saman::entry(|b| {
         let mounts = parse_mountinfo(
             "40 22 259:3 / /srv rw - btrfs /dev/nvme0n1p3 rw\n\
              22 1 8:1 / / rw - ext4 /dev/sda1 rw\n",
         );
         let d = tempfile::tempdir().unwrap();
         // 259:3 reads 1000 times in 3000 ms and writes 1000 times in 5000 ms: 4 ms an IO
-        put(
+        put(b,
             d.path(),
             "proc/diskstats",
             " 259 3 nvme0n1p3 1000 0 8000 3000 1000 0 8000 5000 0 100 8000\n   8 1 sda1 5 0 40 10 5 0 40 10 0 1 20\n",
         );
-        put(
+        put(b,
             d.path(),
             "sys/class/nvme/nvme0/hwmon1/temp1_input",
             "47000\n",
@@ -544,7 +564,7 @@ mod tests {
             },
         )];
         m.ctx(&roots, |ctx| {
-            let r = read(Path::new("/srv/runner"), &mounts, ctx).unwrap();
+            let r = read(b, Path::new("/srv/runner"), &mounts, ctx).unwrap();
             assert_eq!((r.free, r.total), (300 * GIB, 900 * GIB));
             assert_eq!(r.reserved, Some(20 * GIB));
             assert_eq!(r.latency_ms, Some(4.0));
@@ -552,58 +572,65 @@ mod tests {
             // a filesystem with no inode count (btrfs) reads none
             assert_eq!((r.inodes_free, r.inodes_total), (None, None));
         });
+    }).unwrap();
     }
 
     /// [D] the quota that applies to the runner's user lowers the effective free space; none leaves it alone.
     #[test]
     fn a_quota_smaller_than_free_space_wins() {
-        let mounts = parse_mountinfo(MOUNTINFO);
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let mut m = Machine::new();
-        m.statv = vec![("/".into(), statv(900, 400))];
-        m.quota.insert("/".into(), 30 * GIB);
-        m.ctx(&roots, |ctx| {
-            let r = read(Path::new("/home"), &mounts, ctx).unwrap();
-            assert_eq!(r.quota_free, Some(30 * GIB));
-            assert_eq!(r.effective_free(), 30 * GIB);
-            assert_eq!(
-                (r.inodes_free, r.inodes_total),
-                (Some(1_500_000), Some(2_000_000))
-            );
-        });
-        m.quota.clear();
-        m.ctx(&roots, |ctx| {
-            let r = read(Path::new("/home"), &mounts, ctx).unwrap();
-            assert_eq!(r.quota_free, None);
-            assert_eq!(r.effective_free(), 400 * GIB);
-        });
+        saman::entry(|b| {
+            let mounts = parse_mountinfo(MOUNTINFO);
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let mut m = Machine::new();
+            m.statv = vec![("/".into(), statv(900, 400))];
+            m.quota.insert("/".into(), 30 * GIB);
+            m.ctx(&roots, |ctx| {
+                let r = read(b, Path::new("/home"), &mounts, ctx).unwrap();
+                assert_eq!(r.quota_free, Some(30 * GIB));
+                assert_eq!(r.effective_free(), 30 * GIB);
+                assert_eq!(
+                    (r.inodes_free, r.inodes_total),
+                    (Some(1_500_000), Some(2_000_000))
+                );
+            });
+            m.quota.clear();
+            m.ctx(&roots, |ctx| {
+                let r = read(b, Path::new("/home"), &mounts, ctx).unwrap();
+                assert_eq!(r.quota_free, None);
+                assert_eq!(r.effective_free(), 400 * GIB);
+            });
+        })
+        .unwrap();
     }
 
     /// [D] a read-only flip: `statvfs`'s flag, or `ro` in the mount's options, reads as read-only.
     #[test]
     fn a_remount_ro_flip_reads_as_read_only() {
-        let d = tempfile::tempdir().unwrap();
-        let roots = roots(d.path());
-        let rw =
-            parse_mountinfo("22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw,errors=remount-ro\n");
-        let ro =
-            parse_mountinfo("22 1 8:1 / / ro,relatime - ext4 /dev/sda1 ro,errors=remount-ro\n");
-        let mut m = Machine::new();
-        m.statv = vec![("/".into(), statv(100, 50))];
-        m.ctx(&roots, |ctx| {
-            assert!(!read(Path::new("/x"), &rw, ctx).unwrap().read_only);
-            assert!(read(Path::new("/x"), &ro, ctx).unwrap().read_only);
-        });
-        m.statv = vec![(
-            "/".into(),
-            Statv {
-                read_only: true,
-                ..statv(100, 50)
-            },
-        )];
-        m.ctx(&roots, |ctx| {
-            assert!(read(Path::new("/x"), &rw, ctx).unwrap().read_only)
-        });
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let roots = roots(d.path());
+            let rw =
+                parse_mountinfo("22 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw,errors=remount-ro\n");
+            let ro =
+                parse_mountinfo("22 1 8:1 / / ro,relatime - ext4 /dev/sda1 ro,errors=remount-ro\n");
+            let mut m = Machine::new();
+            m.statv = vec![("/".into(), statv(100, 50))];
+            m.ctx(&roots, |ctx| {
+                assert!(!read(b, Path::new("/x"), &rw, ctx).unwrap().read_only);
+                assert!(read(b, Path::new("/x"), &ro, ctx).unwrap().read_only);
+            });
+            m.statv = vec![(
+                "/".into(),
+                Statv {
+                    read_only: true,
+                    ..statv(100, 50)
+                },
+            )];
+            m.ctx(&roots, |ctx| {
+                assert!(read(b, Path::new("/x"), &rw, ctx).unwrap().read_only)
+            });
+        })
+        .unwrap();
     }
 }

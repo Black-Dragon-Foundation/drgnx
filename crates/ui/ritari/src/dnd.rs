@@ -156,7 +156,7 @@ impl ServerDndGrabHandler for State {
         let Some(text) = rec.types.get(&mime_type).cloned() else {
             return;
         };
-        let writer = saman::spawn_thread("ritari-offer-writer", move || {
+        let writer = saman::spawn_thread("ritari-offer-writer", move |_b| {
             if let Err(e) = std::fs::File::from(fd).write_all(text.as_bytes()) {
                 tracing::debug!("the reader of a drag offer went away: {e}");
             }

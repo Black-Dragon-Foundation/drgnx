@@ -24,15 +24,20 @@ pub mod job;
 pub mod jobs;
 pub mod lanes;
 pub mod manager;
+pub mod memory;
 pub mod pair;
 pub mod plan;
 pub mod procedure;
+pub mod process;
 pub mod queue;
 pub mod read;
 pub mod records;
 pub mod report;
 pub mod reports;
+pub mod research;
 pub mod settings;
+pub mod streams;
+pub mod table;
 pub mod tracker;
 
 pub use settings::EditorAnswer;
@@ -136,13 +141,15 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("jobs are the hub's: none here".to_string()) })
     }
 
-    /// The matrix's verdict for the bound outside agent ACTOR (`ext:KIND:PID-HASH`) doing ACTION, on a record it
+    /// The matrix's verdict for the bound outside agent ACTOR (`ext:KIND:PID-HASH`) in ROLE doing ACTION, on a record it
     /// created itself when OWN_RECORD: `Ok` when allowed, else the refusal's text (an Ask names its card).  CHANGE is
-    /// the call asked about: the user's yes to its card lets exactly that call through once.  The hub reads the binding
-    /// again at each call.  The default (no hub): refused.
+    /// the call asked about: the user's yes to its card lets exactly that call through once.  ROLE is the one the
+    /// guard read for this call ([`guard::role_checked`]), so the guard and the matrix see one role; the hub still
+    /// refuses an actor whose binding is gone.  The default (no hub): refused.
     fn gate(
         &self,
         _actor: &str,
+        _role: crate::matrix::Role,
         _action: crate::matrix::Action,
         _own_record: bool,
         _change: crate::grants::Change,
@@ -210,6 +217,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("the debugger is the hub's: none here".to_string()) })
     }
 
+    /// The role of the hub's session SID (its matrix column); `None` for an id the hub does not hold.  The default (no
+    /// hub): none.
+    fn session_role(&self, _sid: &str) -> Option<crate::matrix::Role> {
+        None
+    }
+
     /// Session SID escalated (`escalate`): the hub may open a huddle about a clash it is in.  The default: nothing.
     fn escalated(&self, _sid: &str) {}
 
@@ -271,9 +284,27 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err("the lane brief is the hub's: none here".to_string()) })
     }
 
+    /// The memory layer's reads that need Hrafn (`memory_recall`, `research_recall`, `memory_brief`), asked as OP with
+    /// ARGS for the caller working in HOME: the answer's text, or the refusal's. The default (no hub): none.
+    fn memory_op(
+        &self,
+        _op: &str,
+        _args: serde_json::Value,
+        _home: Option<PathBuf>,
+    ) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("recall is the hub's: none here".to_string()) })
+    }
+
     /// A card a tool made or changed, as the `card` event the editors get (`{id, kind, title, state, data}`).  The
     /// default (no editors): nothing.
     fn card_event(&self, _event: serde_json::Value) {}
+
+    /// Build the review package of TASK, which went into its review (`crate::write::package::build`): the head and the
+    /// test edits since the red run come from git, which only the hub reads. The package's id, or none when the task's
+    /// runs do not name a red tree, a head and a worktree. The default (no hub): none.
+    fn review_package(&self, _task: String) -> BoxFuture<'_, Result<Option<String>, String>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// The clock the tools read (`float-time`): seconds since the epoch.
@@ -291,9 +322,9 @@ pub struct Coord {
     projects: Mutex<crate::project::ProjectCache>,
     /// The git facts of the folders callers work in, read from git at each call ([`gitfacts`]).
     git: Arc<gitfacts::GitFacts>,
-    /// Whether only the user closes tasks: the hub's setting, set once at start ([`Coord::with_closes`]); unset, only
-    /// the user closes.
-    closes: crate::tracker::CloseRule,
+    /// Where the hub's setting "only the user closes tasks" is asked, set once at start ([`Coord::with_closes`]); unset,
+    /// only the user closes.
+    closes: Option<crate::tracker::CloseSource>,
 }
 
 /// The graph store the schema-7 tools read and write through (the Urdr plan): set by the hub once its writer is
@@ -325,19 +356,42 @@ impl Coord {
             graph: None,
             projects: Mutex::default(),
             git: gitfacts::GitFacts::new(report::real_git()),
-            closes: crate::tracker::CloseRule::default(),
+            closes: None,
         }
     }
 
-    /// This `Coord` asking RULE whether only the user closes tasks.
-    pub fn with_closes(mut self, rule: crate::tracker::CloseRule) -> Coord {
-        self.closes = rule;
+    /// This `Coord` asking SOURCE whether only the user closes tasks.
+    pub fn with_closes(mut self, source: crate::tracker::CloseSource) -> Coord {
+        self.closes = Some(source);
         self
     }
 
-    /// The close rule the tracker's functions take.
-    pub fn closes(&self) -> &crate::tracker::CloseRule {
-        &self.closes
+    /// The close rule of the project at FOLDER (none: the user's own value), asked now. Never call it inside a write.
+    pub async fn closes_in(&self, folder: Option<std::path::PathBuf>) -> crate::tracker::CloseRule {
+        match &self.closes {
+            Some(source) => crate::tracker::CloseRule::fixed(source(folder).await),
+            None => crate::tracker::CloseRule::default(),
+        }
+    }
+
+    /// The close rule for the project of task ID, asked now, before the write that takes it: the writer's transaction
+    /// waits for no setting, project table or file.
+    pub async fn closes_for_task(
+        &self,
+        id: &str,
+    ) -> Result<crate::tracker::CloseRule, crate::store::CoordError> {
+        if self.closes.is_none() {
+            return Ok(crate::tracker::CloseRule::default());
+        }
+        let id = id.to_owned();
+        let folder = self
+            .db
+            .read(move |c| {
+                let project = urdr::graph::entity::by_id(c, &id)?.and_then(|e| e.project);
+                Ok(crate::tracker::project_folder(c, project)?)
+            })
+            .await?;
+        Ok(self.closes_in(folder).await)
     }
 
     /// This `Coord` reading git through RUN (tests hold it).
@@ -421,27 +475,14 @@ pub const CORE_TOOLS: [&str; 11] = [
     "records_write",
 ];
 
-/// What a bound outside agent gets on top of [`tools`] (MP-3): the plans and the records, under the matrix and the
-/// outside caps (`crate::matrix::OUTSIDE_NEVER`).
-pub const OUTSIDE_RECORD_TOOLS: &[&str] =
-    &["plan_read", "plan_write", "records_read", "records_write"];
+/// The tools the outside agent's bridge answers itself, in every tier, from the hub's control socket (`mimir::bridge::
+/// Local`): they work while the hub is stalled, so the hub never serves them (`runstav::control` holds their rows).
+pub const BRIDGE_TOOLS: &[&str] = &["hub_stacks", "hub_status"];
 
-/// The work-tracking area's slice (§7): the merge queue (`queue_write` is the bound manager's), the lanes and the
-/// flake register.
-pub const OUTSIDE_WORK_TOOLS: &[&str] = &[
-    "queue_read",
-    "queue_write",
-    "lane_read",
-    "lane_write",
-    "flake_read",
-];
-
-/// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
-/// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`]; an area adds its own slice and one line here).
+/// Every tool name a bound outside agent gets on top of [`tools`] at the process tier: the `process` rows of
+/// [`table::TOOL_TABLE`] (the plans, the records, the queue, the lanes, the memory, the loop and the streams).
 pub fn outside_tool_names() -> Vec<&'static str> {
-    let mut all = OUTSIDE_RECORD_TOOLS.to_vec();
-    all.extend(OUTSIDE_WORK_TOOLS);
-    all
+    table::names_of(ToolTier::Process)
 }
 
 /// The manager's tools, served on a manager session's socket only (Task 25), each checked by the hub's matrix with
@@ -457,6 +498,89 @@ pub const MANAGER_TOOLS: [&str; 9] = [
     "trial_merge",
     "merge",
 ];
+
+pub use runstav::methods::mcp::ToolTier;
+
+/// The names of the tools a bridge of TIER serves a bound outside agent (an unbound one gets [`tools`] whatever the
+/// tier): the rows of [`table::TOOL_TABLE`] whose tier is at most TIER, in table order. `Core` is [`tools`] (the reads,
+/// the notes, the reports and the task tools), `Process` adds the plans, the records, the queue, the memory and the
+/// process loop, `Full` adds the debugger and the record conflicts.
+pub fn tools_for_tier(tier: ToolTier) -> Vec<String> {
+    table::names_at(tier)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The tools a bound outside agent is served at TIER ([`tools_for_tier`]'s names, built).
+pub fn outside_tools_for_tier(tier: ToolTier) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    let mut all = tools();
+    all.extend(records::pick(tools_for_tier(tier)));
+    all
+}
+
+/// The tools a bound outside agent is served at TIER, with the debugger's ([`OUTSIDE_DEBUG_TOOLS`]) only when DEBUG: its
+/// folder's project has something to debug (the hub's `Sessions::debug_wanted`, the hub sessions' rule).
+pub fn outside_tools_at(tier: ToolTier, debug: bool) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    let mut all = outside_tools_for_tier(tier);
+    if !debug {
+        all.retain(|t| !OUTSIDE_DEBUG_TOOLS.contains(&t.name()));
+    }
+    all
+}
+
+/// The debugger's six of the `full` rows: a `Full` bridge gets them only where there is something to debug, and the hub
+/// adds them to a live bridge when its project begins to debug. This is the debug condition's list, not a tier.
+pub const OUTSIDE_DEBUG_TOOLS: &[&str] = &[
+    "debug_read",
+    "debug_probe",
+    "debug_fork",
+    "debug_live",
+    "debug_hypothesis",
+    "debug_fix",
+];
+
+/// The tools only the `Full` tier adds to the process tools: the `full` rows of [`table::TOOL_TABLE`] (the debugger's
+/// six and the two record-conflict tools). They stay out of `Process` for the size of its list (`tools_schema.rs`).
+pub fn outside_full_tools() -> Vec<&'static str> {
+    table::names_of(ToolTier::Full)
+}
+
+/// The tools a hub session has and an outside agent has not, each for a reason of its own (the rows of
+/// [`table::TOOL_TABLE`] with no tier), less a role's own tools (the manager's, a chat's pair tools).
+pub fn hub_only_tools() -> Vec<&'static str> {
+    let own: Vec<&str> = MANAGER_TOOLS
+        .iter()
+        .chain(pair::PAIR_TOOLS.iter())
+        .copied()
+        .collect();
+    table::tierless()
+        .into_iter()
+        .filter(|n| !own.contains(n))
+        .collect()
+}
+
+/// The tools a hub session of ROLE is served with SETS: today's list, the conflict tools, the area slices (work,
+/// memory and process) and the role's own tools (a manager's, a chat's pair tools).
+pub fn session_tools(sets: ToolSets, role: crate::matrix::Role) -> Vec<Box<dyn mimir::Tool<Ctx>>> {
+    use crate::matrix::Role;
+    let mut all = match role {
+        // a manager's list does not follow its task or profile
+        Role::Manager => tools_for(ToolSets {
+            debug: sets.debug,
+            ..ToolSets::default()
+        }),
+        Role::Worker | Role::Chat => tools_for(sets),
+    };
+    match role {
+        Role::Manager => all.extend(manager_tools()),
+        Role::Chat => all.extend(pair_tools()),
+        Role::Worker => {}
+    }
+    all.extend(records::conflict_tools());
+    all.extend(records::session_area_tools());
+    all
+}
 
 /// The tools of [`CORE_TOOLS`], in that order.
 pub fn core_tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
@@ -497,6 +621,189 @@ mod core_tests {
         }
     }
 
+    /// A tool of the process area, and one of the plan and record area, are not in the core tier.
+    #[test]
+    fn the_core_tier_lists_only_core_tools() {
+        let mut core = tools_for_tier(ToolTier::Core);
+        let mut today: Vec<String> = tools().iter().map(|t| t.name().to_owned()).collect();
+        core.sort();
+        today.sort();
+        assert_eq!(core, today);
+        for n in outside_tool_names() {
+            assert!(!core.iter().any(|c| c == n), "{n} is not a core tool");
+        }
+    }
+
+    /// The bridge's two tools are the control plane's rows, are in the guide's tier text, and are no tool the hub serves
+    /// at any tier (the bridge adds them to every tier's list).
+    #[test]
+    fn the_bridge_tools_are_in_every_tier() {
+        assert_eq!(runstav::control::tool_names(), BRIDGE_TOOLS);
+        let guide = include_str!("../../../../../docs/guide/outside-agents.md");
+        for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
+            let served = tools_for_tier(tier);
+            for n in BRIDGE_TOOLS {
+                assert!(!served.iter().any(|s| s == n), "{n} is served at {tier:?}");
+            }
+        }
+        for n in BRIDGE_TOOLS {
+            assert!(
+                guide.contains(n),
+                "docs/guide/outside-agents.md does not name {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_process_tool_is_absent_from_core_and_present_in_process() {
+        let (core, process, full) = (
+            tools_for_tier(ToolTier::Core),
+            tools_for_tier(ToolTier::Process),
+            tools_for_tier(ToolTier::Full),
+        );
+        for n in [
+            "work_next",
+            "dispatch",
+            "impl_report",
+            "review_finding_add",
+            "review_done",
+            "ruling_add",
+        ] {
+            assert!(!core.iter().any(|c| c == n), "{n} is in core");
+            assert!(process.iter().any(|c| c == n), "{n} is not in process");
+            assert!(full.iter().any(|c| c == n), "{n} is not in full");
+        }
+        // each tier holds the one under it
+        assert!(core.iter().all(|c| process.contains(c)));
+        assert!(process.iter().all(|c| full.contains(c)));
+        assert_ne!(core.len(), process.len());
+    }
+
+    /// The debugger's six tools and the two record-conflict tools are the `Full` tier's: not in `Core`, not in `Process`.
+    #[test]
+    fn the_full_tier_adds_the_debug_and_conflict_tools_and_no_lower_tier_has_them() {
+        let named = [
+            "debug_read",
+            "debug_probe",
+            "debug_fork",
+            "debug_live",
+            "debug_hypothesis",
+            "debug_fix",
+            "record_conflict_read",
+            "record_conflict_resolve",
+        ];
+        let (core, process, full) = (
+            tools_for_tier(ToolTier::Core),
+            tools_for_tier(ToolTier::Process),
+            tools_for_tier(ToolTier::Full),
+        );
+        for n in named {
+            assert!(!core.iter().any(|c| c == n), "{n} is in core");
+            assert!(!process.iter().any(|c| c == n), "{n} is in process");
+            assert!(full.iter().any(|c| c == n), "{n} is not in full");
+        }
+        assert_eq!(outside_full_tools(), named);
+        // the built tools are the named ones, in the full tier only
+        let built = |t| {
+            outside_tools_for_tier(t)
+                .iter()
+                .map(|x| x.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for n in named {
+            assert!(
+                built(ToolTier::Full).iter().any(|b| b == n),
+                "{n} not built"
+            );
+            assert!(
+                !built(ToolTier::Process).iter().any(|b| b == n),
+                "{n} built at process"
+            );
+        }
+    }
+
+    /// The debugger's six are the `Full` tier's only where there is something to debug (the user, 2026-12-05: option
+    /// (c), the hub sessions' rule): `Full` without the condition keeps the conflict tools and has no debug tool; a lower
+    /// tier never has one, whatever the condition.
+    #[test]
+    fn the_full_tier_has_the_debug_tools_only_under_the_debug_condition() {
+        let names = |tier, debug| {
+            outside_tools_at(tier, debug)
+                .iter()
+                .map(|t| t.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let (bare, debugging) = (names(ToolTier::Full, false), names(ToolTier::Full, true));
+        for n in OUTSIDE_DEBUG_TOOLS {
+            assert!(!bare.iter().any(|b| b == n), "{n} without the condition");
+            assert!(
+                debugging.iter().any(|b| b == n),
+                "{n} not under the condition"
+            );
+            for t in [ToolTier::Core, ToolTier::Process] {
+                assert!(!names(t, true).iter().any(|b| b == n), "{n} below full");
+            }
+        }
+        for n in ["record_conflict_read", "record_conflict_resolve"] {
+            assert!(bare.iter().any(|b| b == n), "{n} needs no condition");
+        }
+        assert_eq!(debugging.len(), bare.len() + OUTSIDE_DEBUG_TOOLS.len());
+    }
+
+    /// For every role, a hub session's list is an outside agent's `Full` list plus the hub-only tools (and the role's
+    /// own: a manager's, a chat's pair tools), and an outside agent has no tool a session lacks.
+    #[test]
+    fn a_session_list_is_the_outside_full_list_plus_the_hub_only_tools() {
+        use crate::matrix::Role;
+        let names = |v: Vec<Box<dyn Tool<Ctx>>>| {
+            let mut n: Vec<String> = v.iter().map(|t| t.name().to_owned()).collect();
+            n.sort();
+            n
+        };
+        let mut outside = tools_for_tier(ToolTier::Full);
+        outside.sort();
+        for (role, own) in [
+            (Role::Worker, Vec::<Box<dyn Tool<Ctx>>>::new()),
+            (Role::Manager, manager_tools()),
+            (Role::Chat, pair_tools()),
+        ] {
+            let sets = ToolSets {
+                tracker: true,
+                debug: true,
+            };
+            let session = names(session_tools(sets, role));
+            let mut dup = session.clone();
+            dup.dedup();
+            assert_eq!(dup, session, "{role:?}: a tool is listed twice");
+            for n in &outside {
+                assert!(
+                    session.contains(n),
+                    "{role:?}: outside has {n}, a session lacks it"
+                );
+            }
+            let mut want: Vec<String> = hub_only_tools().iter().map(|n| (*n).to_owned()).collect();
+            want.extend(names(own));
+            want.extend(outside.iter().cloned());
+            want.sort();
+            assert_eq!(session, want, "{role:?}");
+        }
+        // the hub-only list is read from the table (its rows with no tier, less a role's own)
+        assert_eq!(
+            hub_only_tools(),
+            [
+                "job_start",
+                "job_result",
+                "job_log",
+                "job_stop",
+                "report_submit",
+                "procedure_get",
+                "extensions_suggest",
+                "huddle_reply",
+                "comment_reply",
+            ]
+        );
+    }
+
     struct NoHub;
     impl Hub for NoHub {
         fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
@@ -510,7 +817,7 @@ mod core_tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let coord = Arc::new(Coord::new(
-                CoordDb::spawn(dir.path().join("work.db")),
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
                 Arc::new(NoHub),
             ));
             let who = Identity::Session {
@@ -526,8 +833,9 @@ mod core_tests {
             let args = serde_json::json!({"id": "s1"});
             stop.check(&args).unwrap();
             match stop.call(&(coord, who), args).await {
+                // with no hub, no session's role is known: the guard takes it as a worker's (Doc A F1)
                 ToolResult::Err(text) => {
-                    assert_eq!(text, "managers are the hub's: none here")
+                    assert!(text.contains(guard::MANAGERS_ONLY), "{text}")
                 }
                 _ => panic!("a hub-less tool answered"),
             }

@@ -237,8 +237,23 @@ pub mod deny {
         "agents.trace-opens",
         "ai.providers",
         "ai.roles",
+        "jobs.checks-shown",
+        "jobs.ended-days",
+        "jobs.quiet-minutes",
         "jobs.wait-limit",
         "recordings.root",
+        "retention.disk-evictions-days",
+        "retention.disk-evictions-rows",
+        "retention.event-days",
+        "retention.event-rows",
+        "retention.graph-event-days",
+        "retention.job-check-days",
+        "retention.message-days",
+        "retention.outbox-days",
+        "retention.req-days",
+        "retention.spend-days",
+        "retention.step-days",
+        "retention.step-detail-days",
         "runners.heavy",
         "runners.image",
         "runners.job-keys",
@@ -266,11 +281,14 @@ pub mod deny {
         "search.no-gpu",
         "search.rerank",
         "search.vram-limit",
+        "streams.mirror-remote",
+        "streams.retention-days",
         "work.only-user-closes",
     ];
 
-    /// Name prefixes of the same set; `:` is a keyword, never a variable.
-    pub const PREFIXES: &[&str] = &[":"];
+    /// Name prefixes of the same set; `:` is a keyword, never a variable; `disk.` is the user's disk budget (every
+    /// `disk.*` key: the repository's lowering keys are its own file's, never an agent's).
+    pub const PREFIXES: &[&str] = &[":", "disk."];
 
     /// The characters no variable's name holds, as the editor refuses them (with whitespace and control characters).
     pub const CHARACTERS: &str = "()\";'`,#[]\\";
@@ -646,12 +664,12 @@ mod tests {
         );
     }
 
-    fn table() -> Value {
+    fn table(b: &saman::Blocking) -> Value {
         // eitri refuses a link in any component of a path: the checkout's own are resolved first
-        let path = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+        let path = eitri::fs::canonicalize(b, env!("CARGO_MANIFEST_DIR"))
             .unwrap()
             .join("../../../test/fixtures/settings-deny.json");
-        serde_json::from_str(&eitri::read_string(&path, 1 << 20).unwrap()).unwrap()
+        serde_json::from_str(&eitri::read_string(b, &path, 1 << 20).unwrap()).unwrap()
     }
 
     fn strings(v: &Value) -> Vec<&str> {
@@ -664,29 +682,32 @@ mod tests {
 
     #[test]
     fn deny_table() {
-        let t = table();
-        assert_eq!(t["version"], 1);
-        assert_eq!(strings(&t["names"]), deny::NAMES);
-        assert_eq!(strings(&t["prefixes"]), deny::PREFIXES);
-        assert_eq!(strings(&t["suffixes"]), deny::SUFFIXES);
-        assert_eq!(strings(&t["numbered_suffixes"]), deny::NUMBERED_SUFFIXES);
-        assert_eq!(t["characters"].as_str().unwrap(), deny::CHARACTERS);
-        for c in deny::CHARACTERS.chars().chain([' ', '\t', '\n', '\u{7f}']) {
-            assert!(deny::is_denied(&format!("fill{c}column")), "{c:?}");
-        }
-        let cases = t["cases"].as_array().unwrap();
-        assert!(cases.len() >= 40);
-        for case in cases {
-            let (name, denied) = (case[0].as_str().unwrap(), case[1].as_bool().unwrap());
-            assert_eq!(deny::is_denied(name), denied, "{name}");
-        }
-        // Every listed name and prefix is denied, and each suffix is denied on any stem.
-        for n in deny::NAMES.iter().chain(deny::PREFIXES) {
-            assert!(deny::is_denied(n), "{n}");
-        }
-        for s in deny::SUFFIXES {
-            assert!(deny::is_denied(&format!("x{s}")), "{s}");
-        }
+        saman::entry(|b| {
+            let t = table(b);
+            assert_eq!(t["version"], 1);
+            assert_eq!(strings(&t["names"]), deny::NAMES);
+            assert_eq!(strings(&t["prefixes"]), deny::PREFIXES);
+            assert_eq!(strings(&t["suffixes"]), deny::SUFFIXES);
+            assert_eq!(strings(&t["numbered_suffixes"]), deny::NUMBERED_SUFFIXES);
+            assert_eq!(t["characters"].as_str().unwrap(), deny::CHARACTERS);
+            for c in deny::CHARACTERS.chars().chain([' ', '\t', '\n', '\u{7f}']) {
+                assert!(deny::is_denied(&format!("fill{c}column")), "{c:?}");
+            }
+            let cases = t["cases"].as_array().unwrap();
+            assert!(cases.len() >= 40);
+            for case in cases {
+                let (name, denied) = (case[0].as_str().unwrap(), case[1].as_bool().unwrap());
+                assert_eq!(deny::is_denied(name), denied, "{name}");
+            }
+            // Every listed name and prefix is denied, and each suffix is denied on any stem.
+            for n in deny::NAMES.iter().chain(deny::PREFIXES) {
+                assert!(deny::is_denied(n), "{n}");
+            }
+            for s in deny::SUFFIXES {
+                assert!(deny::is_denied(&format!("x{s}")), "{s}");
+            }
+        })
+        .unwrap();
     }
 
     #[test]

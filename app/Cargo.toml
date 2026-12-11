@@ -1,19 +1,59 @@
 [package]
 name = "drgnx"
-description = "The drgnx editor (a placeholder until the foundations stage lands)"
+description = "The drgnx editor: the window, its frames and the UI thread's loop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
 
-[dependencies]
-annall.workspace = true
-villa.workspace = true
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "drgnx"
 path = "src/main.rs"
+
+[dependencies]
+villa.workspace = true
+annall.workspace = true
+stig.workspace = true
+saman.workspace = true
+stund.workspace = true
+kvardi.workspace = true
+bod.workspace = true
+serde_json.workspace = true
+toml_edit.workspace = true  # the recent projects' list
+eitri.workspace = true
+tracing.workspace = true
+# the scenes' PNG encoder: the pin glitnir has
+png = { version = "=0.18.1", default-features = false }
+skipan = { path = "../crates/std/skipan", version = "0.1.0" }
+tafl = { path = "../crates/ui/tafl", version = "0.1.0" }
+mot = { path = "../crates/std/mot", version = "0.1.0" }
+glitnir = { path = "../crates/ui/glitnir", version = "0.1.0" }
+skel = { path = "../crates/ui/skel", version = "0.1.0" }
+stafr = { path = "../crates/ui/stafr", version = "0.1.0" }
+erindi = { path = "../crates/core/erindi", version = "0.1.0" }  # the hub link
+runstav = { path = "../crates/hub/runstav", version = "0.1.0" }  # the wire's types (`settings/set`'s answer)
+hlidskjalf = { path = "../crates/core/hlidskjalf", version = "0.1.0" }  # the fold finder and the hidden ranges
+vefr = { path = "../crates/core/vefr", version = "0.1.0" }  # the text
+skjal = { path = "../crates/ui/skjal", version = "0.1.0" }  # the view: the folds' one store
+straumr = { path = "../crates/hub/straumr", version = "0.1.0" }  # the bus's cursor and deliveries (the index state)
+spurn = { path = "../crates/std/spurn", version = "0.1.0" }  # `index.delete` asks the user
+tidindi = { path = "../crates/std/tidindi", version = "0.1.0" }  # the notice that a setting is not saved
+smidja = { path = "../crates/ui/smidja", version = "0.1.0" }  # the workbench's data and its intents
+mynd = { path = "../crates/ui/mynd", version = "0.1.0" }  # the documents: the window, its chrome and the notices
+logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::Gpu` arm
+
+[dev-dependencies]
+erindi = { path = "../crates/core/erindi", version = "0.1.0", features = ["test-hooks"] }  # the stub hub
+skuld = { path = "../crates/hub/skuld", version = "0.1.0" }
+tokio = { workspace = true, features = ["net"] }  # `AsyncFd`: a test waits on the inbox's descriptor
+raun.workspace = true
+skra = { path = "../crates/core/skra", version = "0.1.0" }  # document, stream and writer ids for the fold rows
+tempfile.workspace = true
+vag = { path = "../crates/std/vag", version = "0.1.0" }
 
 [lints]
 workspace = true

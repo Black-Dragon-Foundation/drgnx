@@ -16,18 +16,22 @@ fn run(
     set: &[(&str, &std::ffi::OsStr)],
     wait: Duration,
 ) -> std::io::Result<draugr::Output> {
-    draugr::run(
-        draugr::Spec {
-            program: program.into(),
-            args,
-            env: draugr::env::build(allow, &[], set),
-            cwd: None,
-            stdin_null: true,
-            pass_fds: vec![],
-            new_session: false,
-        },
-        wait,
-    )
+    saman::entry(|b| {
+        draugr::run(
+            b,
+            draugr::Spec {
+                program: program.into(),
+                args,
+                env: draugr::env::build(allow, &[], set),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: vec![],
+                new_session: false,
+            },
+            wait,
+        )
+    })
+    .map_err(std::io::Error::other)?
 }
 
 fn tool(name: &str, args: &[&str], file: &str) -> String {
@@ -193,6 +197,7 @@ fn no_libstdcxx_reference() {
 #[cfg(target_os = "linux")]
 #[test]
 fn builds_offline() {
+    saman::entry(|b| {
     // A network namespace needs `unshare(2)`, which Docker's default seccomp profile refuses (EPERM): there the row says
     // so and stops; the escape-host job (runtime.yml: a runner, not a container) sets DRGNX_REQUIRE_NETNS=1, and a
     // namespace it cannot make is a failure, so the row runs where it can and never passes by default.
@@ -260,40 +265,44 @@ fn builds_offline() {
     )
     .expect("unshare (util-linux)")
     .status;
-    if let Err(e) = std::fs::remove_dir_all(&target) {
+    if let Err(e) = eitri::fs::remove_dir_all(b, &target) {
         tracing::warn!("removing {}: {e}", target.display());
     }
     assert!(st.success(), "the offline build failed: {st}");
+}).unwrap();
 }
 
 #[test]
 fn notice_matches_pin() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let pin = eitri::read_string(&dir.join("pin.toml"), 1 << 20).unwrap();
-    let notice = eitri::read_string(&dir.join("NOTICE"), 1 << 20).unwrap();
-    let files: Vec<&str> = pin
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("file = \""))
-        .filter_map(|l| l.strip_suffix('"'))
-        .collect();
-    assert_eq!(
-        files.len(),
-        2,
-        "pin.toml names a source and a deps tarball: {files:?}"
-    );
-    for f in files {
-        assert!(notice.contains(f), "NOTICE does not name {f}");
-    }
-    for name in [
-        "libghostty-vt",
-        "simdutf",
-        "Highway",
-        "Wuffs",
-        "uucode",
-        "aro",
-        "translate_c",
-        "shell integration",
-    ] {
-        assert!(notice.contains(name), "NOTICE does not mention {name}");
-    }
+    saman::entry(|b| {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let pin = eitri::read_string(b, &dir.join("pin.toml"), 1 << 20).unwrap();
+        let notice = eitri::read_string(b, &dir.join("NOTICE"), 1 << 20).unwrap();
+        let files: Vec<&str> = pin
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("file = \""))
+            .filter_map(|l| l.strip_suffix('"'))
+            .collect();
+        assert_eq!(
+            files.len(),
+            2,
+            "pin.toml names a source and a deps tarball: {files:?}"
+        );
+        for f in files {
+            assert!(notice.contains(f), "NOTICE does not name {f}");
+        }
+        for name in [
+            "libghostty-vt",
+            "simdutf",
+            "Highway",
+            "Wuffs",
+            "uucode",
+            "aro",
+            "translate_c",
+            "shell integration",
+        ] {
+            assert!(notice.contains(name), "NOTICE does not mention {name}");
+        }
+    })
+    .unwrap();
 }

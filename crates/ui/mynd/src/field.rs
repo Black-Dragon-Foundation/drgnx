@@ -1,0 +1,84 @@
+//! Fields: a field writes its state cell directly on a commit; the IME's preedit is display-only (underlined) until it
+//! is committed. Positions are chars, as `skel::ime::Surrounding` counts them; the cursor is at the field's end. A
+//! focused view takes the same events through the one writer (`crate::view`'s IME).
+
+use lykill::Named;
+use tafl::{Engine, Origin, State};
+
+use crate::block::{BlockId, Kind};
+use crate::host::Documents;
+use crate::input::{Handled, TextEv};
+
+impl Documents {
+    /// Field B's composition in progress (shown underlined, not in its state).
+    pub fn preedit(&self, b: BlockId) -> Option<&str> {
+        self.inp.preedit.get(&b).map(String::as_str)
+    }
+
+    /// The state field B edits.
+    fn field_state(&self, b: BlockId) -> Option<State<String>> {
+        match self.tree.get(b).map(|n| &n.kind) {
+            Some(Kind::Input { state }) => Some(*state),
+            _ => None,
+        }
+    }
+
+    /// Text input for window WINDOW's focused field: a preedit is kept aside, a commit is written to the field's
+    /// state, a surrounding delete removes chars around the cursor.
+    pub fn text_input(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        window: u64,
+        ev: TextEv,
+    ) -> Handled {
+        let Some(b) = self.focused(window) else {
+            return Handled::No;
+        };
+        let Some(state) = self.field_state(b) else {
+            return self.view_text_input(b2, e, b, ev);
+        };
+        match ev {
+            TextEv::Preedit(p) if p.is_empty() => {
+                self.inp.preedit.remove(&b);
+            }
+            TextEv::Preedit(p) => {
+                self.inp.preedit.insert(b, p);
+            }
+            TextEv::Commit(t) => {
+                self.inp.preedit.remove(&b);
+                let mut s = e.peek(state);
+                s.push_str(&t);
+                e.write(Origin::User, |w| state.set(w, s));
+            }
+            TextEv::DeleteSurrounding { before, .. } => {
+                // the cursor is at the end: nothing lies after it
+                let s = e.peek(state);
+                let keep = s.chars().count().saturating_sub(before);
+                let s: String = s.chars().take(keep).collect();
+                e.write(Origin::User, |w| state.set(w, s));
+            }
+        }
+        Handled::Yes
+    }
+
+    /// A field key on field B: Backspace deletes the char before the cursor.
+    pub(crate) fn field_key(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        b: BlockId,
+        k: Named,
+    ) -> bool {
+        if k != Named::Backspace {
+            return false;
+        }
+        let Some(state) = self.field_state(b) else {
+            return self.view_backspace(b2, e, b);
+        };
+        let mut s = e.peek(state);
+        s.pop();
+        e.write(Origin::User, |w| state.set(w, s));
+        true
+    }
+}

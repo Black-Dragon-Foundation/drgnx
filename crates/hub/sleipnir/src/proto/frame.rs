@@ -121,12 +121,18 @@ pub struct AttemptInfo {
     pub log_offset: u64,
 }
 
-/// One artifact a runner holds, in its `inventory`: its key and the role it was built in.
+/// One artifact a runner holds, in its `inventory`: the project it was built for, its key, its variant (artifact
+/// placement spec §9.1), its kind, the content digest of what it holds and its size. The project is part of its
+/// identity: the hub never lets one project's artifact serve another's job.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
+    pub project: String,
     pub key: String,
+    pub variant: forseti::artifact::Variant,
+    pub kind: String,
+    pub digest: String,
     #[serde(default)]
-    pub role: forseti::Role,
+    pub bytes: u64,
 }
 
 /// What a host is, once it meets the runner contract (`linux::probe::contract`).
@@ -156,6 +162,10 @@ pub struct Facts {
 pub struct Missing {
     pub what: String,
     pub fix: String,
+    /// The tool that tells it did not answer in time (a `podman info` that took longer than its bound): the host is not
+    /// known to lack it, so the hub reads it as unknown, never as a lack.
+    #[serde(default)]
+    pub late: bool,
 }
 
 /// One entry of an overlay manifest: a file with its mode, hash and size, or a deletion. Paths are raw bytes,
@@ -238,6 +248,20 @@ impl<'de> Deserialize<'de> for KeyValue {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<KeyValue, D::Error> {
         SecretString::deserialize(d).map(KeyValue)
     }
+}
+
+/// A blocking call of `serve` that runs now (serve frame loop design, item 5), as a `pong` names its oldest: what it
+/// is (LABEL: `contract`, `launch`, `disk-report`...), the attempt it is for (`<job>.<attempt>`; none: the runner's
+/// own), how long it has run (AGE_MS), and its number in this `serve` (CALL: the hub warns once per call).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlowCall {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    #[serde(default)]
+    pub age_ms: u64,
+    #[serde(default)]
+    pub call: u64,
 }
 
 /// A key the hub sends for a running attempt: never logged, sent only after `started`, and only where the runner's
@@ -333,6 +357,10 @@ pub enum Frame {
         /// The machine runs on battery: a Mac that then goes quiet is asleep, not lost.
         #[serde(default)]
         on_battery: bool,
+        /// When the machine was read for these values, the runner's clock in ms (0: not said). A `ready` may be a
+        /// read old; the hub shows its age when it is older than one `ready` period (2 s).
+        #[serde(default)]
+        sampled_ms: u64,
     },
 
     // ---- placement
@@ -347,6 +375,10 @@ pub enum Frame {
         grant_hint: Option<Grant>,
         #[serde(default)]
         expected: Option<Expected>,
+        /// What the hub knows of the job's key for its sizing (the estimate, the warm mode and the machine's
+        /// settings): the runner sizes the grant from it and its own machine state. None: no history.
+        #[serde(default)]
+        sizing: Option<Box<forseti::Basis>>,
     },
     /// runner → hub: admitted with this grant, and reserved.
     Admit {
@@ -456,6 +488,11 @@ pub enum Frame {
         env: Vec<(String, String)>,
         #[serde(default)]
         net_hosts: Vec<String>,
+        /// The project's `net` allow-list entries (`host:port`, `*.suffix:port`): the runner's own check of `net_hosts`
+        /// (`sleipnir::net::check_launch_hosts`). An older hub sends none, and a pack job with `net_hosts` then
+        /// refuses.
+        #[serde(default)]
+        net: Vec<String>,
         /// Names the job's proxy resolves to a fixed address instead of asking DNS (the hub's
         /// `sandbox.proxy-pinned-addresses`); an older hub sends none.
         #[serde(default)]
@@ -503,6 +540,9 @@ pub enum Frame {
     Log {
         r: JobRef,
         offset: u64,
+        /// The runner's clock (milliseconds since the epoch) when it read this chunk; 0 from an older runner.
+        #[serde(default)]
+        at_ms: u64,
         #[serde(skip)]
         bytes: Vec<u8>,
     },
@@ -528,6 +568,20 @@ pub enum Frame {
         r: JobRef,
         name: String,
         verdict: String,
+    },
+    /// runner → hub: how far the attempt's test run is (its reader is the stage's `progress`), at most once a second,
+    /// the latest state each time.
+    Tests {
+        r: JobRef,
+        #[serde(default)]
+        progress: super::TestProgress,
+    },
+    /// runner → hub: the attempt's CPU use was above the guard's floor in the last minute's reading (CPU true). A
+    /// runner that does not send it leaves the hub's quiet mark to the log and test facts.
+    Active {
+        r: JobRef,
+        #[serde(default)]
+        cpu: bool,
     },
     /// hub → runner: a key. Never logged ([`Frame::loggable`]).
     Key(Key),
@@ -578,12 +632,31 @@ pub enum Frame {
     // ---- the disk (editing-model design §4.8; `docs/develop/sleipnir.md`, "The disk guard")
     /// runner → hub: its disk and the register's items changed or gone since its last report (at hello, every 10 min,
     /// after a guard pass).
-    Disk(forseti::disk::DiskReport),
+    Disk(Box<forseti::disk::DiskReport>),
     /// hub → runner: what to keep (in use, and pinned), on hello and at every change; the runner keeps the last ones
     /// it had while the hub is away.
     Pins {
         #[serde(default)]
         pins: forseti::disk::Pins,
+    },
+    /// hub → runner: the policy to keep, resolved for this runner's disk from the hub's settings, with its HASH (the
+    /// runner keeps it by the hash and runs alone with the last one). Sent when the runner's report names another hash.
+    DiskPolicy {
+        hash: String,
+        policy: Box<forseti::disk::policy::DiskPolicy>,
+    },
+    /// hub → runner: the user's `runner reclaim`: the runner plans it from its own register and policy (DRY_RUN: only
+    /// answers the plan). It answers `reclaimed`, and, when not a dry run, `evicted` for ORDER after the pass.
+    Reclaim {
+        order: u64,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// runner → hub: the plan of the `reclaim` of ORDER, in the order its items go.
+    Reclaimed {
+        order: u64,
+        #[serde(default)]
+        plan: Vec<forseti::disk::plan::Evict>,
     },
     /// hub → runner: remove these items of the register (order ORDER, for WHY); each is re-checked first.
     Evict {
@@ -610,12 +683,93 @@ pub enum Frame {
         #[serde(default)]
         artifacts: Vec<Held>,
     },
-    /// runner → hub: it committed artifact KEY, built in ROLE (its build job's end says so too; this is the runner's own
-    /// word).
+    /// runner → hub: it committed PROJECT's artifact KEY of VARIANT and KIND, whose content digest is DIGEST, BYTES in
+    /// size, and whose build cost COST_S (`max(cpu_s, wall_s)`; 0 for a copy): the runner's own word, sent before the
+    /// build's `finished`.
     Committed {
+        project: String,
         key: String,
+        variant: forseti::artifact::Variant,
+        kind: String,
+        digest: String,
         #[serde(default)]
-        role: forseti::Role,
+        bytes: u64,
+        #[serde(default)]
+        cost_s: f64,
+    },
+    /// runner → hub, before a guard pass removes them: the artifact items (register ids) it is about to remove, each
+    /// with why (artifact placement spec §7.2). The removal follows unless a pin came meanwhile.
+    Evicting {
+        #[serde(default)]
+        items: Vec<(String, forseti::disk::plan::Why)>,
+    },
+
+    // ---- copies (artifact placement spec §6: source runner → hub → target runner, over the links)
+    /// hub → runner (the copy's source): open PROJECT's artifact KEY of VARIANT and KIND for copy COPY (the copy job's
+    /// id), and send it from OFFSET in `export-chunk` frames. It is pinned `active` there until the copy ends.
+    Export {
+        copy: String,
+        project: String,
+        key: String,
+        variant: forseti::artifact::Variant,
+        kind: String,
+        #[serde(default)]
+        offset: u64,
+    },
+    /// runner → hub: the export's chunk at OFFSET of TOTAL bytes (its bytes follow), the content digest of what is
+    /// sent; with ERROR, no bytes: the export can't go on (the artifact is gone, no room for the archive).
+    ExportChunk {
+        copy: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(default)]
+        digest: String,
+        #[serde(default)]
+        error: Option<String>,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// hub → runner (the copy's target): copy COPY of PROJECT's artifact KEY of VARIANT and KIND comes, TOTAL bytes
+    /// whose content digest is DIGEST. The runner answers `import-part`.
+    ImportBegin {
+        copy: String,
+        project: String,
+        key: String,
+        variant: forseti::artifact::Variant,
+        kind: String,
+        total: u64,
+        digest: String,
+    },
+    /// runner → hub: what the target holds of copy COPY: a part of HAVE bytes (0: none), from where the copy goes on.
+    ImportPart {
+        copy: String,
+        #[serde(default)]
+        have: u64,
+    },
+    /// hub → runner: the copy's chunk at OFFSET of the source's stream of TOTAL bytes (its bytes follow). The stream
+    /// (a tar of a folder, an image's archive) is not the artifact's size on the disk: the target ends the import at
+    /// TOTAL.
+    ImportChunk {
+        copy: String,
+        offset: u64,
+        #[serde(default)]
+        total: u64,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+    },
+    /// runner → hub: the import of copy COPY ended: committed with DIGEST (the target's own reading), or ERROR.
+    Imported {
+        copy: String,
+        #[serde(default)]
+        digest: Option<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// hub → runner: copy COPY stops (an export closes; an import keeps its part for a resume).
+    CopyCancel {
+        copy: String,
     },
 
     // ---- resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry")
@@ -666,6 +820,7 @@ pub enum Frame {
     },
     /// The answer to a `ping`: its AT and MS echoed, and NOW_MS the answerer's clock (ms) as it answered. The hub reads
     /// the runner's clock from it NTP-style: the runner's NOW_MS against the midpoint of its own send (MS) and receipt.
+    /// SLOW: a runner's oldest blocking call in flight (serve frame loop design, item 5); none: no call runs.
     Pong {
         #[serde(default)]
         at: u64,
@@ -673,6 +828,8 @@ pub enum Frame {
         ms: u64,
         #[serde(default)]
         now_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slow: Option<SlowCall>,
     },
     /// A clean end; an EOF without it is `link-lost`.
     Bye {
@@ -713,6 +870,8 @@ impl Frame {
             | Frame::Log { r, .. }
             | Frame::Returned { r, .. }
             | Frame::Row { r, .. }
+            | Frame::Tests { r, .. }
+            | Frame::Active { r, .. }
             | Frame::Key(Key { r, .. })
             | Frame::KeyUse { r, .. }
             | Frame::Finished { r, .. }
@@ -724,13 +883,16 @@ impl Frame {
         }
     }
 
-    /// The bytes that follow the frame on the wire (`log`, `returned`, `blob`, `bundle`).
+    /// The bytes that follow the frame on the wire (`log`, `returned`, `blob`, `bundle`, `export-chunk`,
+    /// `import-chunk`).
     pub fn payload(&self) -> Option<&[u8]> {
         match self {
             Frame::Log { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
-            | Frame::Bundle { bytes, .. } => Some(bytes),
+            | Frame::Bundle { bytes, .. }
+            | Frame::ExportChunk { bytes, .. }
+            | Frame::ImportChunk { bytes, .. } => Some(bytes),
             _ => None,
         }
     }
@@ -740,7 +902,9 @@ impl Frame {
             Frame::Log { bytes, .. }
             | Frame::Returned { bytes, .. }
             | Frame::Blob { bytes, .. }
-            | Frame::Bundle { bytes, .. } => Some(bytes),
+            | Frame::Bundle { bytes, .. }
+            | Frame::ExportChunk { bytes, .. }
+            | Frame::ImportChunk { bytes, .. } => Some(bytes),
             _ => None,
         }
     }

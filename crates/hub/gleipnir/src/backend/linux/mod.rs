@@ -19,6 +19,7 @@ use std::path::PathBuf;
 /// hook, is still held to that); without it the full tier is refused, never run in the reduced tier instead. Both
 /// need a seccomp filter for this architecture. Landlock's ABI is the helper's to check, when it runs.
 pub(super) fn detect(
+    b: &saman::Blocking,
     tier: Tier,
     helper: InnerCommand,
     bwrap_override: Option<PathBuf>,
@@ -41,8 +42,8 @@ pub(super) fn detect(
     let (kind, program) = match tier {
         Tier::Full => {
             let (program, _version) = match &bwrap_override {
-                Some(p) => bwrap::find_in(&[p.as_path()]),
-                None => bwrap::find(),
+                Some(p) => bwrap::find_in(b, &[p.as_path()]),
+                None => bwrap::find(b),
             }?;
             (BackendKind::Bwrap, Some(program))
         }
@@ -86,6 +87,7 @@ fn apply(_inner: &mut InnerSpec, _hooks: Hooks) {}
 /// pipe's write end at 4, the browser's socketpair end at 5 (when the spec has a browser), the binds from 6; bwrap's
 /// argv; no environment (the program's travels in the inner spec).
 pub(super) fn prepare_full(
+    b: &saman::Blocking,
     sandbox: &Sandbox,
     spec: ValidSpec,
     command: Vec<String>,
@@ -96,7 +98,7 @@ pub(super) fn prepare_full(
         .program
         .as_ref()
         .ok_or_else(|| super::none::refusal("bwrap was not found"))?;
-    let opened = bwrap::open_sources(&spec, &sandbox.helper)?;
+    let opened = bwrap::open_sources(b, &spec, &sandbox.helper)?;
     let relay = inner::relay_plan(HELPER_INSIDE, &sandbox.helper.relay_args, &spec)?;
     let mut inner = InnerSpec::for_spec(&spec, Tier::Full, relay);
     inner.browser = inner::browser_plan_for(
@@ -106,7 +108,7 @@ pub(super) fn prepare_full(
         Tier::Full,
     )?;
     apply(&mut inner, hooks);
-    let memfd = inner::spec_memfd(&inner).map_err(|e| setup("the inner spec", e))?;
+    let memfd = inner::spec_memfd(b, &inner).map_err(|e| setup("the inner spec", e))?;
     let (status, write_end) = inner::status_pipe().map_err(|e| setup("the status pipe", e))?;
     let (args, binds) = crate::bwrap::argv(&spec, opened, &command);
     let mut fds = vec![(memfd, SPEC_FD), (write_end, STATUS_FD)];
@@ -132,6 +134,7 @@ pub(super) fn prepare_full(
 /// fds 3 and 4, no environment. A `hide` entry inside a root the reduced tier grants is refused: without a mount
 /// namespace nothing can be put over it, and Landlock only ever adds rights.
 pub(super) fn prepare_reduced(
+    b: &saman::Blocking,
     sandbox: &Sandbox,
     spec: ValidSpec,
     command: Vec<String>,
@@ -146,7 +149,7 @@ pub(super) fn prepare_reduced(
     let mut inner = reduced::inner_spec(&spec, &helper.source, &helper.relay_args)?;
     unhideable(&spec, &inner)?;
     apply(&mut inner, hooks);
-    let run = reduced::prepare(&inner, &helper.source, &helper.inner_args, &command)
+    let run = reduced::prepare(b, &inner, &helper.source, &helper.inner_args, &command)
         .map_err(|e| setup("the reduced run", e))?;
     Ok(Prepared {
         invocation: Invocation {

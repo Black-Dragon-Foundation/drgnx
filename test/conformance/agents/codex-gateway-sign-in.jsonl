@@ -1,0 +1,23 @@
+{"scenario": "agents/codex-gateway-sign-in", "requires": ["v1", "test-hooks"], "doc": "Doc B §1.3: a gateway Codex profile (an `ai` chain, no `login = \"user\"`) signs in through the hub's gateway. The hub tells the Codex personality it can (`auth._meta.gateway`), the personality offers its `gateway` method, and after `initialize` the hub calls `authenticate` with the gateway's base URL and the session's own token as the provider's headers (`providerName` drgnx). The turn's Responses request (`--llm gateway`) goes to that base URL with that header and reaches the chain's Responses step: one request event, the profile's model in the body."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/llm.json", "json": [{"path": "/api/v1/responses", "body": "{\"id\": \"resp-1\", \"object\": \"response\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 9, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 3, \"total_tokens\": 12}}"}]}
+{"do": "spawn", "capture": "mock", "argv": ["$MOCK", "llm", "--script", "$ROOT/llm.json", "--log", "$ROOT/llm.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { codex-gw = { ai = \"codex-openrouter\", model = \"openai/gpt-5.2-codex\", command = [\"$MOCK\", \"acp\", \"--as\", \"codex\", \"--llm\", \"gateway\", \"--log\", \"$ROOT/acp.log\"], provider = \"codex\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "ai.providers", "source": "row", "value": {"openrouter": {"kind": "openai", "url": "http://127.0.0.1:$port/api/v1", "caps": ["chat"], "messages": true, "responses": true}}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "subscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/start", "params": {"profile": "codex-gw", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"methodId\":\"gateway\"", "within_ms": 15000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"providerName\":\"drgnx\""}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "say over the gateway"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "expect", "conn": "c", "json": {"event": "request", "data": {"provider": "openrouter", "input": 9, "output": 3, "status": 200}}, "within_ms": 15000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "{\"llm\":{\"turn\":1,\"status\":200}}", "within_ms": 15000}
+{"do": "file", "path": "$ROOT/llm.log", "contains": "openai/gpt-5.2-codex"}
+{"do": "file", "path": "$ROOT/llm.log", "lacks": "anthropic-version"}

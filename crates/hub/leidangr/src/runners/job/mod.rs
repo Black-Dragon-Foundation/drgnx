@@ -3,23 +3,33 @@
 //! writer that keeps each change in one transaction, [`render`] its words.
 
 pub mod check;
+pub mod checks_list;
 pub mod due;
+pub mod load;
 pub mod passes;
 pub mod phase;
-pub mod presence;
 pub mod publish;
+pub mod reason;
 pub mod render;
+pub mod retention;
 pub mod store;
 pub mod tables;
 pub mod transition;
+pub mod writer;
 
 pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{
-    Class, End, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room, Site, Stop, Why,
+    CacheStats, Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room,
+    Site, Stop, Why, tail_of,
 };
 pub use publish::{Cmd, Outcome, STORE};
-pub use store::{Artifact, ArtifactRow, Store, Write, serving};
-pub use transition::{Ctx, Effect, Event, STOP_WAIT_S, WAIT_LIMIT_S, transition};
+pub use reason::{cache_hits, end_reason};
+pub use store::{
+    ASK_ACK_BOUND, Behind, CLOSE_BOUND, Ended, Later, Store, ViewSlot, Views, WRITER_ACK_BOUND,
+    WRITER_AGE_MAX, WRITER_DEPTH_MAX, answered,
+};
+pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, passed, transition};
+pub use writer::{RowOp, WriterCall, WriterEnd, WriterState};
 
 #[cfg(test)]
 mod props;

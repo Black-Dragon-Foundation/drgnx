@@ -24,16 +24,17 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use tempfile::TempDir;
 use urdr::graph::search::Embedder;
 
 const BUILTIN: &str = "granite-embedding-small-english-r2";
 const TASK: &str = "Given a question about code, retrieve the code that answers it";
 
-fn mock_bin() -> PathBuf {
+fn mock_bin(b: &saman::Blocking) -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));
     assert!(
-        bin.exists(),
+        eitri::fs::present(b, &bin),
         "{} is missing: build it first (cargo build -p domr --bin ratatoskr-mock) or name it in RATATOSKR_MOCK",
         bin.display()
     );
@@ -57,18 +58,18 @@ impl Drop for Server {
 }
 
 impl Server {
-    pub(crate) fn start(dir: &Path) -> Server {
+    pub(crate) fn start(b: &saman::Blocking, dir: &Path) -> Server {
         let log = dir.join("embed.log");
         let model_file = dir.join("model.txt");
-        eitri::fs::write(&model_file, "mock/embed-1\n").unwrap();
-        let mut child = Command::new(mock_bin())
+        eitri::fs::write(b, &model_file, "mock/embed-1\n").unwrap();
+        let mut child = Command::new(mock_bin(b))
             .args(["embed", "--dims", "8", "--log"])
             .arg(&log)
             .arg("--model-file")
             .arg(&model_file)
             .arg("--parent")
             .arg(std::process::id().to_string())
-            .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
@@ -89,13 +90,13 @@ impl Server {
     }
 
     /// Swaps the model the server stands in for (`MODEL [DIMS [EMBED_DIMS]]`).
-    pub(crate) fn set_model(&self, line: &str) {
-        eitri::fs::write(&self.model_file, format!("{line}\n")).unwrap();
+    pub(crate) fn set_model(&self, b: &saman::Blocking, line: &str) {
+        eitri::fs::write(b, &self.model_file, format!("{line}\n")).unwrap();
     }
 
     /// The embedding requests that are not the hub's probe: what the hub sent to be embedded.
-    pub(crate) fn embeds(&self) -> Vec<(String, Value)> {
-        self.requests()
+    pub(crate) fn embeds(&self, b2: &saman::Blocking) -> Vec<(String, Value)> {
+        self.requests(b2)
             .into_iter()
             .filter(|(p, b)| {
                 p.contains("embed")
@@ -106,8 +107,8 @@ impl Server {
     }
 
     /// What reached the server: `(path, body)`, in order.
-    pub(crate) fn requests(&self) -> Vec<(String, Value)> {
-        eitri::fs::read_to_string(&self.log)
+    pub(crate) fn requests(&self, b: &saman::Blocking) -> Vec<(String, Value)> {
+        eitri::fs::read_to_string(b, &self.log)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -133,11 +134,17 @@ fn dead_port() -> u16 {
 }
 
 /// A gateway listening, with these providers.
-pub(crate) async fn gate(dir: &Path, providers: Value) -> Gate {
-    let gate = Gate::new(CoordDb::spawn(dir.join("gw.db")));
+pub(crate) async fn gate(b: &saman::Blocking, dir: &Path, providers: Value) -> Gate {
+    let gate = Gate::new(CoordDb::spawn(b, dir.join("gw.db")));
     let table: Vec<ProviderConfig> = serde_json::from_value(providers).unwrap();
     gate.apply(&table).unwrap();
-    gate.listen(None).await.unwrap();
+    // the gate keeps this strict tree and its drop asks the listener to end
+    gate.listen(
+        None,
+        &saman::tree::Tree::strict("test", saman::tree::Mode::InOrder),
+    )
+    .await
+    .unwrap();
     gate
 }
 
@@ -231,123 +238,137 @@ fn builtin_off_server_only() {
 /// Pattern C. A server's query carries the instruction its scope chose (`Instruct: TASK\nQuery:Q`); documents go plain.
 #[test]
 fn server_query_carries_the_instruction() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let server = Server::start(dir.path());
-        let g = gate(
-            dir.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
-        )
-        .await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let id = e.probe().await.unwrap();
-        assert_eq!(
-            Embedder::model(&e),
-            id.fp.hex(),
-            "the model is the fingerprint"
-        );
-        let q = e
-            .embed_query("where is the timer set", Some(TASK))
-            .await
-            .unwrap();
-        assert_eq!(q.len(), 8);
-        e.embed(&["(defun f ())".to_string()]).await.unwrap();
-        let seen = server.embeds();
-        assert_eq!(seen[0].0, "/embed");
-        assert_eq!(
-            seen[0].1["inputs"],
-            json!([format!("Instruct: {TASK}\nQuery:where is the timer set")])
-        );
-        assert_eq!(seen[1].1["inputs"], json!(["(defun f ())"]));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let server = Server::start(b, dir.path());
+            let g = gate(
+                b,
+                dir.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
+            )
+            .await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let id = e.probe().await.unwrap();
+            assert_eq!(
+                Embedder::model(&e),
+                id.fp.hex(),
+                "the model is the fingerprint"
+            );
+            let q = e
+                .embed_query("where is the timer set", Some(TASK))
+                .await
+                .unwrap();
+            assert_eq!(q.len(), 8);
+            e.embed(&["(defun f ())".to_string()]).await.unwrap();
+            let seen = server.embeds(b);
+            assert_eq!(seen[0].0, "/embed");
+            assert_eq!(
+                seen[0].1["inputs"],
+                json!([format!("Instruct: {TASK}\nQuery:where is the timer set")])
+            );
+            assert_eq!(seen[1].1["inputs"], json!(["(defun f ())"]));
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. A `tei` provider in the table is an embedder only when the embed role's chain names it: a chain of the
 /// local engine alone (`llama`) gets none, so a query never lists a server nobody asked for as "did not answer".
 #[test]
 fn a_tei_provider_is_an_embedder_only_when_the_chain_names_it() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let g = gate(dir.path(), json!([tei("http://127.0.0.1:9")])).await;
-        let llama = [ChainStep {
-            provider: "llama".into(),
-            model: None,
-        }];
-        assert!(g.embedders(&llama).unwrap().is_empty());
-        assert!(g.embedders(&[]).unwrap().is_empty());
-        assert_eq!(g.embedders(&tei_chain()).unwrap().len(), 1);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let g = gate(b, dir.path(), json!([tei("http://127.0.0.1:9")])).await;
+            let llama = [ChainStep {
+                provider: "llama".into(),
+                model: None,
+            }];
+            assert!(g.embedders(&llama).unwrap().is_empty());
+            assert!(g.embedders(&[]).unwrap().is_empty());
+            assert_eq!(g.embedders(&tei_chain()).unwrap().len(), 1);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. An Ollama provider embeds through the gateway (`/api/embed`, the model of the embed role's step), and
 /// the request is counted in `spend` like any other.
 #[test]
 fn ollama_embed_through_gateway_counts_spend() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let server = Server::start(dir.path());
-        let g = gate(
-            dir.path(),
-            json!([ollama(&format!("http://127.0.0.1:{}", server.port))]),
-        )
-        .await;
-        // an Ollama provider with no model named by the embed role cannot embed
-        assert!(g.embedders(&[]).unwrap().is_empty());
-        let chain = [ChainStep {
-            provider: "ollama".into(),
-            model: Some("qwen3-embedding:0.6b".into()),
-        }];
-        let e = g.embedders(&chain).unwrap().remove(0);
-        server.set_model("qwen3-embedding:0.6b");
-        let id = e.probe().await.unwrap();
-        assert_eq!(
-            Embedder::model(&e),
-            id.fp.hex(),
-            "the model is the fingerprint"
-        );
-        let texts = vec!["alpha beta".to_string(), "gamma".to_string()];
-        let got = e.embed(&texts).await.unwrap();
-        assert_eq!((got.len(), got[0].len()), (2, 8));
-        let seen = server.embeds();
-        assert_eq!(seen[0].0, "/api/embed");
-        assert_eq!(seen[0].1["model"], "qwen3-embedding:0.6b");
-        assert_eq!(seen[0].1["input"], json!(["alpha beta", "gamma"]));
-        let params: SpendParams = runstav::decode::typed(&json!({})).unwrap().0;
-        let caller = Caller {
-            class: runstav::registry::Class::User,
-            sid: None,
-            job: None,
-            conn_id: 1,
-        };
-        // the probe's embed ("drgnx fingerprint probe", 3 words) and the texts' 3 words, all through the gateway
-        let spent = skuld::wait_until_async("the requests are in spend", 30, || async {
-            let s = g.spend(&caller, params.clone()).await.unwrap();
-            (s.input >= 6).then_some(s)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let server = Server::start(b, dir.path());
+            let g = gate(
+                b,
+                dir.path(),
+                json!([ollama(&format!("http://127.0.0.1:{}", server.port))]),
+            )
+            .await;
+            // an Ollama provider with no model named by the embed role cannot embed
+            assert!(g.embedders(&[]).unwrap().is_empty());
+            let chain = [ChainStep {
+                provider: "ollama".into(),
+                model: Some("qwen3-embedding:0.6b".into()),
+            }];
+            let e = g.embedders(&chain).unwrap().remove(0);
+            server.set_model(b, "qwen3-embedding:0.6b");
+            let id = e.probe().await.unwrap();
+            assert_eq!(
+                Embedder::model(&e),
+                id.fp.hex(),
+                "the model is the fingerprint"
+            );
+            let texts = vec!["alpha beta".to_string(), "gamma".to_string()];
+            let got = e.embed(&texts).await.unwrap();
+            assert_eq!((got.len(), got[0].len()), (2, 8));
+            let seen = server.embeds(b);
+            assert_eq!(seen[0].0, "/api/embed");
+            assert_eq!(seen[0].1["model"], "qwen3-embedding:0.6b");
+            assert_eq!(seen[0].1["input"], json!(["alpha beta", "gamma"]));
+            let params: SpendParams = runstav::decode::typed(&json!({})).unwrap().0;
+            let caller = Caller {
+                class: runstav::registry::Class::User,
+                sid: None,
+                job: None,
+                conn_id: 1,
+            };
+            // the probe's embed ("drgnx fingerprint probe", 3 words) and the texts' 3 words, all through the gateway
+            let spent = skuld::wait_until_async("the requests are in spend", 30, || async {
+                let s = g.spend(&caller, params.clone()).await.unwrap();
+                (s.input >= 6).then_some(s)
+            })
+            .await;
+            assert_eq!(spent.input, 6, "{spent:?}");
+            assert!(spent.requests >= 2, "{spent:?}");
         })
-        .await;
-        assert_eq!(spent.input, 6, "{spent:?}");
-        assert!(spent.requests >= 2, "{spent:?}");
     })
+    .unwrap()
 }
 
 /// Pattern C. An endpoint named `localhost` reaches a server that listens on 127.0.0.1 only, and the doctor's probe
 /// says which address family answered.
 #[test]
 fn localhost_resolves_to_127() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let server = Server::start(dir.path());
-        let base = format!("http://localhost:{}", server.port);
-        let g = gate(dir.path(), json!([tei(&base)])).await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        e.probe().await.unwrap();
-        assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
-        assert_eq!(embed::answered_family(&base).await, Some("ipv4"));
-        assert_eq!(
-            embed::answered_family(&format!("http://127.0.0.1:{}", dead_port())).await,
-            None
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let server = Server::start(b, dir.path());
+            let base = format!("http://localhost:{}", server.port);
+            let g = gate(b, dir.path(), json!([tei(&base)])).await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            e.probe().await.unwrap();
+            assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
+            assert_eq!(embed::answered_family(&base).await, Some("ipv4"));
+            assert_eq!(
+                embed::answered_family(&format!("http://127.0.0.1:{}", dead_port())).await,
+                None
+            );
+        })
     })
+    .unwrap()
 }
 
 fn model_dir() -> PathBuf {
@@ -358,10 +379,18 @@ fn model_dir() -> PathBuf {
 }
 
 /// The built-in model's worker, on the CPU path.
-fn builtin(dir: &Path) -> WorkerEmbedder {
+fn builtin(b: &saman::Blocking, dir: &Path) -> WorkerEmbedder {
     let power = dir.join("power");
-    std::fs::create_dir_all(&power).unwrap();
+    eitri::fs::create_dir_all(b, &power).unwrap();
+    // the stop tree of the worker's owner: one for the process, which ends with it
+    static OWNERS: std::sync::OnceLock<saman::tree::Tree> = std::sync::OnceLock::new();
+    let owners = OWNERS
+        .get_or_init(|| {
+            saman::tree::Tree::strict("search-prefer-test", saman::tree::Mode::Together)
+        })
+        .clone();
     WorkerEmbedder::new(WorkerSpec {
+        owners,
         exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
         model: BUILTIN.into(),
         dir: model_dir(),
@@ -421,117 +450,137 @@ async fn models_of_vectors(db: &CoordDb) -> Vec<(String, i64)> {
 /// that does not answer first in line, its batch goes to the built-in model, which fills them, and the server backs off.
 #[test]
 fn entity_vectors_fill_with_builtin() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let g = gate(
-            dir.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", dead_port()))]),
-        )
-        .await;
-        let down = g.embedders(&tei_chain()).unwrap().remove(0);
-        let own = builtin(dir.path());
-        let db = CoordDb::spawn(dir.path().join("work.db"));
-        for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
-            put(&db, id, title).await;
-        }
-        let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
-        let mut chain = embed::Chain::default();
-        let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
-        let out = embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await;
-        assert_eq!(
-            out,
-            Outcome::Filled {
-                embedded: 2,
-                denied: 0
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let g = gate(
+                b,
+                dir.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", dead_port()))]),
+            )
+            .await;
+            let down = g.embedders(&tei_chain()).unwrap().remove(0);
+            let own = builtin(b, dir.path());
+            let db = CoordDb::spawn(b, dir.path().join("work.db"));
+            for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
+                put(&db, id, title).await;
             }
-        );
-        assert_eq!(models_of_vectors(&db).await, vec![(builtin_fp().hex(), 2)]);
-        assert!(
-            matches!(changes.as_slice(), [embed::Change::Down { .. }]),
-            "{changes:?}"
-        );
-        // a second round has nothing to do, and the server is not asked while it backs off
-        assert_eq!(
-            embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await,
-            Outcome::Nothing
-        );
-        assert_eq!(changes.len(), 1);
+            let deny = Arc::new(DenyList::load(
+                b,
+                &dir.path().join("home"),
+                &dir.path().join("config"),
+            ));
+            let mut chain = embed::Chain::default();
+            let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
+            let out = embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await;
+            assert_eq!(
+                out,
+                Outcome::Filled {
+                    embedded: 2,
+                    denied: 0
+                }
+            );
+            assert_eq!(models_of_vectors(&db).await, vec![(builtin_fp().hex(), 2)]);
+            assert!(
+                matches!(changes.as_slice(), [embed::Change::Down { .. }]),
+                "{changes:?}"
+            );
+            // a second round has nothing to do, and the server is not asked while it backs off
+            assert_eq!(
+                embed::run(&db, &[&down, &own], &deny, &mut chain, now, &mut changes).await,
+                Outcome::Nothing
+            );
+            assert_eq!(changes.len(), 1);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (Hrafn redesign Task 5). A server's round writes its entities' vectors under the fingerprint it proved
 /// (64 hex), never a label (`tei:tei`).
 #[test]
 fn entity_round_writes_fingerprint_hex() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let server = Server::start(dir.path());
-        server.set_model("model-a");
-        let g = gate(
-            dir.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
-        )
-        .await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        let id = e.probe().await.unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
-        for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
-            put(&db, id, title).await;
-        }
-        let deny = DenyList::load(&dir.path().join("home"), &dir.path().join("config"));
-        let mut chain = embed::Chain::default();
-        let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
-        let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
-        assert_eq!(
-            out,
-            Outcome::Filled {
-                embedded: 2,
-                denied: 0
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let server = Server::start(b, dir.path());
+            server.set_model(b, "model-a");
+            let g = gate(
+                b,
+                dir.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
+            )
+            .await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            let id = e.probe().await.unwrap();
+            let db = CoordDb::spawn(b, dir.path().join("work.db"));
+            for (id, title) in [("task:a", "fix the timer"), ("task:b", "write the docs")] {
+                put(&db, id, title).await;
             }
-        );
-        assert_eq!(models_of_vectors(&db).await, vec![(id.fp.hex(), 2)]);
+            let deny = Arc::new(DenyList::load(
+                b,
+                &dir.path().join("home"),
+                &dir.path().join("config"),
+            ));
+            let mut chain = embed::Chain::default();
+            let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
+            let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
+            assert_eq!(
+                out,
+                Outcome::Filled {
+                    embedded: 2,
+                    denied: 0
+                }
+            );
+            assert_eq!(models_of_vectors(&db).await, vec![(id.fp.hex(), 2)]);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. F6: an entity the deny-list keeps from the provider is recorded as skipped for the model: the next round
 /// does not list it again and has nothing to do ("embedded 0, denied 760" every round: it was listed for ever).
 #[test]
 fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let server = Server::start(dir.path());
-        let g = gate(
-            dir.path(),
-            json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
-        )
-        .await;
-        let e = g.embedders(&tei_chain()).unwrap().remove(0);
-        e.probe().await.unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
-        let home = dir.path().join("home");
-        put(&db, "task:a", "fix the timer").await;
-        put_data(
-            &db,
-            "task:b",
-            "my notes",
-            json!({"path": home.join("org/notes.org")}),
-        )
-        .await;
-        let deny = DenyList::load(&home, &dir.path().join("config"));
-        let mut chain = embed::Chain::default();
-        let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
-        let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
-        assert_eq!(
-            out,
-            Outcome::Filled {
-                embedded: 1,
-                denied: 1
-            }
-        );
-        assert_eq!(
-            embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await,
-            Outcome::Nothing,
-            "the denied entity is not listed again"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let dir = TempDir::new().unwrap();
+            let server = Server::start(b, dir.path());
+            let g = gate(
+                b,
+                dir.path(),
+                json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
+            )
+            .await;
+            let e = g.embedders(&tei_chain()).unwrap().remove(0);
+            e.probe().await.unwrap();
+            let db = CoordDb::spawn(b, dir.path().join("work.db"));
+            let home = dir.path().join("home");
+            put(&db, "task:a", "fix the timer").await;
+            put_data(
+                &db,
+                "task:b",
+                "my notes",
+                json!({"path": home.join("org/notes.org")}),
+            )
+            .await;
+            let deny = Arc::new(DenyList::load(b, &home, &dir.path().join("config")));
+            let mut chain = embed::Chain::default();
+            let (now, mut changes) = (stund::Instant::ORIGIN, Vec::new());
+            let out = embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await;
+            assert_eq!(
+                out,
+                Outcome::Filled {
+                    embedded: 1,
+                    denied: 1
+                }
+            );
+            assert_eq!(
+                embed::run(&db, &[&e], &deny, &mut chain, now, &mut changes).await,
+                Outcome::Nothing,
+                "the denied entity is not listed again"
+            );
+        })
     })
+    .unwrap()
 }

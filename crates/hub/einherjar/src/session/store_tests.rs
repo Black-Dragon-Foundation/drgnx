@@ -8,9 +8,9 @@ use super::life::{AgentExit, EndReason, Hold, Life, Row, Source, TurnMark, Wheel
 use super::store;
 use crate::queue::{Origin, Queued};
 
-fn db() -> (tempfile::TempDir, urdr::Store, urdr::Handle) {
+fn db(b: &saman::Blocking) -> (tempfile::TempDir, urdr::Store, urdr::Handle) {
     let dir = tempfile::tempdir().unwrap();
-    let (s, h) = vitni::runtime_db::open(dir.path()).unwrap();
+    let (s, h) = vitni::runtime_db::open(b, dir.path()).unwrap();
     (dir, s, h)
 }
 
@@ -55,7 +55,7 @@ fn exited_row() -> Row {
 #[test]
 fn a_row_reads_back_as_written() {
     saman::block_on_current(async move {
-        let (_d, _s, h) = db();
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
         session(&h, "s1").await;
         let r = exited_row();
         assert!(store::write(&h, "s1", &r, None).await.unwrap());
@@ -67,7 +67,7 @@ fn a_row_reads_back_as_written() {
 #[test]
 fn a_late_write_never_takes_the_row_back() {
     saman::block_on_current(async move {
-        let (_d, _s, h) = db();
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
         session(&h, "s1").await;
         let new = exited_row();
         let mut old = Row::new();
@@ -84,7 +84,7 @@ fn a_late_write_never_takes_the_row_back() {
 #[test]
 fn a_row_that_does_not_read_back_is_unreadable_not_a_default() {
     saman::block_on_current(async move {
-        let (_d, _s, h) = db();
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
         session(&h, "s1").await;
         assert!(store::write(&h, "s1", &exited_row(), None).await.unwrap());
         // before the store's migration there is no `life` column: the assertion below is the red, not this write
@@ -124,7 +124,7 @@ async fn wakes(h: &urdr::Handle) -> Vec<String> {
 #[test]
 fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
     saman::block_on_current(async move {
-        let (_d, _s, h) = db();
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
         session(&h, "s1").await;
         assert!(store::write(&h, "s1", &Row::new(), None).await.unwrap());
         h.write(|c| {
@@ -183,7 +183,7 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
 #[test]
 fn ended_rows_are_pruned_after_their_days() {
     saman::block_on_current(async move {
-        let (_d, _s, h) = db();
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
         for sid in ["old", "new", "live"] {
             session(&h, sid).await;
         }

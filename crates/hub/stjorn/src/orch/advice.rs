@@ -84,7 +84,7 @@ pub async fn before_commit(
         .ok()?;
     let pack = pack?;
     let d = dir.to_owned();
-    let changed = crate::clock::blocking(move || git(&d, &["diff", "--name-only", "HEAD"]))
+    let changed = crate::clock::blocking(move |b| git(b, &d, &["diff", "--name-only", "HEAD"]))
         .await
         .ok()?
         .ok()?;

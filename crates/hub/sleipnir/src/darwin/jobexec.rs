@@ -101,13 +101,18 @@ fn leads_session() -> bool {
 
 /// Runs SPEC from the attempt's folder DIR and writes `result.json` there; the result. However the job ended (by
 /// itself, a timeout, a kill reason), this process's group goes after the result is written: nothing of it lives on.
-pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
-    run_with(dir, spec, None)
+pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
+    run_with(b, dir, spec, None)
 }
 
 /// [`run`], with SETUP as a failure found before it (the job's proxy couldn't start): the job then runs nothing.
-pub fn run_with(dir: &Path, spec: &JobExec, setup: Option<String>) -> ResultJson {
-    let (result, _stop) = run_unchecked(dir, spec, refusal(spec).or(setup));
+pub fn run_with(
+    b: &saman::Blocking,
+    dir: &Path,
+    spec: &JobExec,
+    setup: Option<String>,
+) -> ResultJson {
+    let (result, _stop) = run_unchecked(b, dir, spec, refusal(spec).or(setup));
     if leads_session() {
         // SAFETY: SIGKILL to our own process group (job-exec and every process of the job that stayed in it)
         unsafe { libc::killpg(0, libc::SIGKILL) };
@@ -116,14 +121,19 @@ pub fn run_with(dir: &Path, spec: &JobExec, setup: Option<String>) -> ResultJson
 }
 
 /// [`run`] with REFUSED as the setup failure (none: it runs), returning whether the group must be stopped.
-fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (ResultJson, bool) {
+fn run_unchecked(
+    b: &saman::Blocking,
+    dir: &Path,
+    spec: &JobExec,
+    refused: Option<String>,
+) -> (ResultJson, bool) {
     let t0 = mono_s();
     let mut seen = Seen {
         setup: refused,
         ..Seen::default()
     };
     if seen.setup.is_none() {
-        let log = eitri::open_append(std::path::Path::new(&spec.log), Some(0o644));
+        let log = eitri::open_append(b, std::path::Path::new(&spec.log), Some(0o644));
         match log {
             Err(e) => seen.setup = Some(format!("the log {}: {e}", spec.log.display())),
             Ok(log) => {
@@ -165,6 +175,7 @@ fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (Result
                         new_session: !leads_session(),
                     };
                     watch(
+                        b,
                         dir,
                         spec,
                         (job, opts),
@@ -177,16 +188,19 @@ fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (Result
                 // (killed by `watch`) are gone
                 if let Some(done) = copier {
                     // a timeout is the stray process holding the pipe, which the group's kill ends; nothing to add
-                    if done.recv_timeout(DRAIN).is_err() {
-                        tracing::debug!("the job's log copy did not end within the drain wait");
+                    match saman::recv_timeout(b, &done, DRAIN) {
+                        Ok(()) => {}
+                        Err(_) => {
+                            tracing::debug!("the job's log copy did not end within the drain wait");
+                        }
                     }
                 }
             }
         }
     }
     let stop = seen.timed_out || seen.stopped;
-    let result = judge(dir, spec, &seen, mono_s() - t0);
-    if let Err(e) = result.write(dir) {
+    let result = judge(b, dir, spec, &seen, mono_s() - t0);
+    if let Err(e) = result.write(b, dir) {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }
     (result, stop)
@@ -199,7 +213,7 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// What reaches R copied into LOG on a thread of its own; the receiver hears when R reached its end.
 fn copy_into(mut r: std::io::PipeReader, mut log: fs::File) -> std::sync::mpsc::Receiver<()> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let started = saman::spawn_thread("job-log-copy", move || {
+    let started = saman::spawn_thread("job-log-copy", move |_b| {
         // the copy ends when the job's processes are gone; how it ended does not change the verdict
         if let Err(e) = std::io::copy(&mut r, &mut log) {
             tracing::debug!(error = %e, "copying the job's output into its log");
@@ -220,12 +234,16 @@ struct Awake {
 }
 
 impl Awake {
-    fn start() -> Option<Awake> {
+    fn start(b: &saman::Blocking) -> Option<Awake> {
         let pool = saman::Executor::new(1).ok()?;
         let pid = std::process::id().to_string();
-        let spec =
-            crate::linux::run::spec(Path::new("/usr/bin/caffeinate"), &["-i", "-w", &pid], &[]);
-        let child = pool.block_on(draugr::spawn(spec)).ok()?;
+        let spec = crate::linux::run::spec(
+            b,
+            Path::new("/usr/bin/caffeinate"),
+            &["-i", "-w", &pid],
+            &[],
+        );
+        let child = pool.drive(draugr::spawn(spec)).ok()?;
         Some(Awake { pool, child })
     }
 
@@ -238,6 +256,7 @@ impl Awake {
 }
 
 fn watch(
+    b: &saman::Blocking,
     dir: &Path,
     spec: &JobExec,
     (job, opts): (draugr::Spec, draugr::Opts),
@@ -249,12 +268,13 @@ fn watch(
     let me = unsafe { libc::getpid() };
     // what the disk watch counts this job's growth from
     if let Err(e) = eitri::replace_file(
+        b,
         std::path::Path::new(&dir.join(disk::DISK_START)),
-        AsRef::<[u8]>::as_ref(&disk::size(dir).to_string()),
+        AsRef::<[u8]>::as_ref(&disk::size(b, dir).to_string()),
     ) {
         annall::eline!("sleipnir job-exec: the disk start record: {e}");
     }
-    let started = draugr::spawn_std(&job, &opts);
+    let started = draugr::spawn_std(b, &job, &opts);
     // our ends of the log's pipe closed: only the job holds them now
     drop((job, opts));
     let mut child = match started {
@@ -268,17 +288,17 @@ fn watch(
     let leader = leads_session();
     let sid = if leader { me } else { child.id() as i32 };
     // a process that left the session counts when born after the command
-    let born = memwatch::start_of(child.id() as i32);
+    let born = memwatch::start_of(b, child.id() as i32);
     let cap = memwatch::cap_bytes(spec.grant.mem_cap_mib);
     let every = (memwatch::TICK.as_millis() / TICK.as_millis()).max(1) as u32;
     // the runner folder is the attempt folder's grandparent (`<root>/jobs/<id>.<attempt>`)
     let root = dir.parent().and_then(Path::parent).map(Path::to_path_buf);
-    let probe = root
-        .as_ref()
-        .and_then(|r| Probe::system("", "", "drgnx-runner", r, forseti::Profile::Dedicated).ok());
+    let probe = root.as_ref().and_then(|r| {
+        Probe::system(b, "", "", "drgnx-runner", r, forseti::Profile::Dedicated).ok()
+    });
     let disk_every = (disk::EVERY.as_millis() / TICK.as_millis()).max(1) as u32;
     // idle sleep held off while job-exec lives (a Mac on battery still sleeps at lid close)
-    let awake = cfg!(target_os = "macos").then(Awake::start).flatten();
+    let awake = cfg!(target_os = "macos").then(|| Awake::start(b)).flatten();
     let mut tick = 0u32;
     loop {
         if tick > 0
@@ -286,10 +306,10 @@ fn watch(
             && let (Some(p), Some(r)) = (&probe, &root)
         {
             // writes the kill reason when it is this job's to stop; the check below stops it
-            disk::check(p, r, dir, None);
+            disk::check(b, p, r, dir, None);
         }
         if tick.is_multiple_of(every) {
-            let s = memwatch::scan(me, sid, born, marker);
+            let s = memwatch::scan(b, me, sid, born, marker);
             seen.peak = seen.peak.max(s.bytes);
             if s.bytes > cap {
                 memwatch::kill_all(&s.pids);
@@ -315,7 +335,7 @@ fn watch(
             seen.timed_out = true;
             break;
         }
-        if dir.join(KILL_REASON).exists() {
+        if eitri::fs::present(b, dir.join(KILL_REASON)) {
             seen.stopped = true;
             break;
         }
@@ -337,22 +357,22 @@ fn watch(
         // a member lives)
         unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
     }
-    memwatch::kill_all(&memwatch::scan(me, sid, born, marker).pids);
+    memwatch::kill_all(&memwatch::scan(b, me, sid, born, marker).pids);
     if let Some(a) = awake {
         a.end();
     }
 }
 
-fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
+fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
     let mut log = vec![];
-    if let Ok(f) = fs::File::open(&spec.log) {
+    if let Ok(f) = eitri::fs::open(b, &spec.log) {
         // what could be read is what the parser gets; a log that ends early is no reason to lose the verdict
         if let Err(e) = f.take(crate::linux::jobexec::LOG_CAP).read_to_end(&mut log) {
             tracing::debug!(error = %e, "reading the job's log");
         }
     }
     let parsed = parse::parse(&spec.parser, &log);
-    let reason = read_kill_reason(dir);
+    let reason = read_kill_reason(b, dir);
     let evicted = reason.as_deref() == Some(crate::linux::jobexec::EVICTED);
     let ev = ExitEvidence {
         evicted,
@@ -371,7 +391,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
             .counts_rows
             .then(|| parse::judge(&parsed, &spec.expect)),
     };
-    let disturbed = dir.join(crate::linux::jobexec::DISTURBED).exists();
+    let disturbed = eitri::fs::present(b, dir.join(crate::linux::jobexec::DISTURBED));
     let verdict = match forseti::classify::classify(&ev) {
         Verdict::Red if disturbed => Verdict::Suspect("disturbed: evicted while it ran".into()),
         v => v,
@@ -396,6 +416,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
     .max(seen.peak);
     ResultJson {
         verdict,
+        step: None,
         infra,
         counts: parsed.counts,
         failing: parsed.failing(),
@@ -416,6 +437,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
         .div_ceil(1024 * 1024),
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
         peaks: vec![],
+        cache: None,
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -454,6 +476,7 @@ mod tests {
             silent_s: None,
             unit_from_argv: None,
             helper: None,
+            cache_stats: None,
         }
     }
 
@@ -531,45 +554,58 @@ mod tests {
     /// [D] A refused job writes an infra result (setup) and runs nothing.
     #[test]
     fn a_refused_job_is_infra_and_runs_nothing() {
-        let d = tempfile::tempdir().unwrap();
-        let marker = d.path().join("ran");
-        let s = spec(
-            d.path(),
-            &["/bin/sh", "-c", &format!("touch '{}'", marker.display())],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, refusal(&s));
-        assert!(matches!(r.verdict, Verdict::Infra(_)), "{:?}", r.verdict);
-        assert!(!stop && !marker.exists());
-        assert!(d.path().join(crate::linux::result::RESULT).exists());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let marker = d.path().join("ran");
+            let s = spec(
+                d.path(),
+                &["/bin/sh", "-c", &format!("touch '{}'", marker.display())],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, refusal(&s));
+            assert!(matches!(r.verdict, Verdict::Infra(_)), "{:?}", r.verdict);
+            assert!(!stop && !eitri::fs::present(b, &marker));
+            assert!(eitri::fs::present(
+                b,
+                d.path().join(crate::linux::result::RESULT)
+            ));
+        })
+        .unwrap();
     }
 
     /// [D] The command's output lands in the log and its exit judges it: 0 passes, 3 is red; its environment is the
     /// spec's alone.
     #[test]
     fn the_command_runs_with_its_log_and_verdict() {
-        let d = tempfile::tempdir().unwrap();
-        let s = spec(
-            d.path(),
-            &[
-                "/bin/sh",
-                "-c",
-                "echo out; echo err >&2; echo \"home=${HOME-unset}\"",
-            ],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert_eq!(r.verdict, Verdict::Pass);
-        assert!(!stop);
-        let log = eitri::read_string(
-            std::path::Path::new(&d.path().join("log")),
-            eitri::SMALL_FILE,
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "echo out; echo err >&2; echo \"home=${HOME-unset}\"",
+                ],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert_eq!(r.verdict, Verdict::Pass);
+            assert!(!stop);
+            let log = eitri::read_string(
+                b,
+                std::path::Path::new(&d.path().join("log")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            assert!(
+                log.contains("out") && log.contains("err") && log.contains("home=unset"),
+                "{log}"
+            );
+            let red = spec(d.path(), &["/bin/sh", "-c", "exit 3"]);
+            assert_eq!(
+                run_unchecked(b, d.path(), &red, None).0.verdict,
+                Verdict::Red
+            );
+        })
         .unwrap();
-        assert!(
-            log.contains("out") && log.contains("err") && log.contains("home=unset"),
-            "{log}"
-        );
-        let red = spec(d.path(), &["/bin/sh", "-c", "exit 3"]);
-        assert_eq!(run_unchecked(d.path(), &red, None).0.verdict, Verdict::Red);
     }
 
     /// [D] The job writes its output to a pipe that job-exec copies into the log, never to the log file itself: under
@@ -577,8 +613,9 @@ mod tests {
     /// permitted" on macOS CI), and a pipe has no path. What a job prints last is in the log when it is judged.
     #[test]
     fn the_job_writes_a_pipe_that_job_exec_copies_into_the_log() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        eitri::replace_file(
+        eitri::replace_file(b,
             std::path::Path::new(&d.path().join("in.txt")),
             "from a file\n".as_bytes(),
         )
@@ -591,66 +628,75 @@ mod tests {
                 "if [ -p /dev/stdout ]; then echo piped; else echo not-piped; fi; cat in.txt; echo last >&2",
             ],
         );
-        let (r, _) = run_unchecked(d.path(), &s, None);
-        let log = eitri::read_string(
+        let (r, _) = run_unchecked(b, d.path(), &s, None);
+        let log = eitri::read_string(b,
             std::path::Path::new(&d.path().join("log")),
             eitri::SMALL_FILE,
         )
         .unwrap();
         assert_eq!(r.verdict, Verdict::Pass, "{log}");
         assert_eq!(log, "piped\nfrom a file\nlast\n");
+    }).unwrap();
     }
 
     /// [D] A job that ends by itself leaves nothing running: what it left in the background is killed with it.
     #[test]
     fn a_job_that_exits_leaves_nothing_behind() {
-        let d = tempfile::tempdir().unwrap();
-        let s = spec(
-            d.path(),
-            &["/bin/sh", "-c", "sleep 300 & echo $! > left; exit 0"],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert_eq!(r.verdict, Verdict::Pass, "{r:?}");
-        assert!(!stop);
-        let pid = eitri::read_string(
-            std::path::Path::new(&d.path().join("left")),
-            eitri::SMALL_FILE,
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let s = spec(
+                d.path(),
+                &["/bin/sh", "-c", "sleep 300 & echo $! > left; exit 0"],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert_eq!(r.verdict, Verdict::Pass, "{r:?}");
+            assert!(!stop);
+            let pid = eitri::read_string(
+                b,
+                std::path::Path::new(&d.path().join("left")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            // gone, or a zombie its new parent hasn't reaped yet: either way not running
+            let ps = crate::linux::run::limited(
+                b,
+                Path::new("ps"),
+                &["-o", "stat=", "-p", pid.trim()],
+                &[],
+                Duration::from_secs(10),
+            )
+            .unwrap();
+            let stat = String::from_utf8_lossy(&ps.stdout);
+            assert!(
+                stat.trim().is_empty() || stat.trim().starts_with('Z'),
+                "the background sleep {} still runs: {stat}",
+                pid.trim()
+            );
+        })
         .unwrap();
-        // gone, or a zombie its new parent hasn't reaped yet: either way not running
-        let ps = crate::linux::run::limited(
-            Path::new("ps"),
-            &["-o", "stat=", "-p", pid.trim()],
-            &[],
-            Duration::from_secs(10),
-        )
-        .unwrap();
-        let stat = String::from_utf8_lossy(&ps.stdout);
-        assert!(
-            stat.trim().is_empty() || stat.trim().starts_with('Z'),
-            "the background sleep {} still runs: {stat}",
-            pid.trim()
-        );
     }
 
     /// [D] A job past its grant is killed by the watchdog: verdict `oom` (never `red`), its overshoot recorded, nothing
     /// of it left. 400 MiB held (a `dd` buffer blocked on a pipe nobody reads) against a 256 MiB grant.
     #[test]
     fn a_job_past_its_grant_is_killed_oom() {
-        let d = tempfile::tempdir().unwrap();
-        let mut s = spec(
-            d.path(),
-            &[
-                "/bin/sh",
-                "-c",
-                "dd if=/dev/zero bs=419430400 count=1 2>/dev/null | sleep 30",
-            ],
-        );
-        s.grant.mem_cap_mib = 256;
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert_eq!(r.verdict, Verdict::Oom, "{r:?}");
-        assert!(stop);
-        assert!(r.mem_overshoot_mib.is_some(), "{r:?}");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "dd if=/dev/zero bs=419430400 count=1 2>/dev/null | sleep 30",
+                ],
+            );
+            s.grant.mem_cap_mib = 256;
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert_eq!(r.verdict, Verdict::Oom, "{r:?}");
+            assert!(stop);
+            assert!(r.mem_overshoot_mib.is_some(), "{r:?}");
+        })
+        .unwrap();
     }
 
     /// [D] Below the runner folder's disk floor (a test build's facts), the running job that grew most is stopped
@@ -658,12 +704,13 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn a_job_below_the_disk_floor_is_stopped() {
+        saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
-        eitri::replace_file(std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+        eitri::replace_file(b, std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
                 "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
         .unwrap();
         let dir = root.path().join("jobs").join("m1.1");
-        fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all(b, &dir).unwrap();
         let s = spec(
             &dir,
             &[
@@ -672,40 +719,44 @@ mod tests {
                 "head -c 100000 /dev/zero > grown; sleep 60",
             ],
         );
-        let (r, stop) = run_unchecked(&dir, &s, None);
+        let (r, stop) = run_unchecked(b, &dir, &s, None);
         assert!(stop);
         assert!(
             matches!(&r.verdict, Verdict::Infra(w) if w == infra::DISK),
             "{:?}",
             r.verdict
         );
+    }).unwrap();
     }
 
     /// [D] A kill reason written while the command runs stops it: the verdict names the reason, and the group is to
     /// be stopped.
     #[test]
     fn a_kill_reason_stops_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let reason = d.path().join(KILL_REASON);
-        // written whole and then renamed, as `kill_reason` writes it: a plain `>` makes the file before the text, and
-        // job-exec stopping the shell in between left an empty reason (a SIGKILL with none: `oomd/killed`)
-        let s = spec(
-            d.path(),
-            &[
-                "/bin/sh",
-                "-c",
-                &format!(
-                    "echo 'infra: disk' > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 300",
-                    reason.display()
-                ),
-            ],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert!(stop);
-        assert!(
-            matches!(&r.verdict, Verdict::Infra(w) if w.contains("disk")),
-            "{:?}",
-            r.verdict
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let reason = d.path().join(KILL_REASON);
+            // written whole and then renamed, as `kill_reason` writes it: a plain `>` makes the file before the text, and
+            // job-exec stopping the shell in between left an empty reason (a SIGKILL with none: `oomd/killed`)
+            let s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    &format!(
+                        "echo 'infra: disk' > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 300",
+                        reason.display()
+                    ),
+                ],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert!(stop);
+            assert!(
+                matches!(&r.verdict, Verdict::Infra(w) if w.contains("disk")),
+                "{:?}",
+                r.verdict
+            );
+        })
+        .unwrap();
     }
 }

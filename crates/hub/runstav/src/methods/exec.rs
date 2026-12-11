@@ -20,6 +20,8 @@ pub enum ExecKind {
     Domr,
     Other,
     Container,
+    /// An input of a stage: a fetch, image or command artifact's build (`artifact` names it).
+    Input,
 }
 
 /// The OS a job needs: `linux` (the default; this machine and Linux runners) or `macos` (a Mac runner's host job: it
@@ -124,6 +126,33 @@ pub struct ExecRow {
     /// you"); absent while it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_why: Option<String>,
+    /// How an ended job ended, as data (the same reason `jobs/why` gives); none while it waits or runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<super::runners::EndReason>,
+    /// The artifact an input job builds (the pack's name for it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
+    /// Its runner is not heard, and the attempt keeps running there until the grace ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreachable: Option<Unreachable>,
+    /// How far a running job's tests are, when its stage names a test-output reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<super::runners::TestCounts>,
+    /// Since when it has been quiet (no CPU, no output, no test progress for `jobs.quiet-minutes`), seconds since the
+    /// epoch; none: it is not quiet, or it does not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<u64>,
+    /// What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<super::runners::CacheHits>,
+}
+
+/// A runner that cannot be heard: its name, and since when (seconds since the epoch).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Unreachable {
+    pub runner: String,
+    pub since: u64,
 }
 
 /// One argument: at most 4096 characters.
@@ -343,10 +372,25 @@ pub struct LogParams {
     /// be cut).  Read from the file's end, never the whole file.  Not with `from` or `n`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tail_bytes: Option<u64>,
+    /// A read by bytes instead of lines: from this byte of the log (the answer's `next_at` is where the next read
+    /// starts).  Not with `from`, `n` or `tail_bytes`; `max_bytes` says how much.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// With `at`: at most this many bytes (1 to 1048576, default 65536), cut before a character that would be split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
 }
 
 /// The most bytes of a log's end one `exec/log` call answers.
 pub const LOG_TAIL_MAX: u64 = 1 << 20;
+
+/// The time a line of a log began: its first byte's offset and when the runner read the chunk it came in
+/// (milliseconds since the epoch on the runner's clock; the hub's own for a job that ran here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct LineTime {
+    pub offset: u64,
+    pub at_ms: u64,
+}
 
 /// A slice of a job's log (bytes that are not UTF-8 replaced).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -362,6 +406,74 @@ pub struct LogSlice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
     pub running: bool,
+    /// A read by bytes (`at`): the byte it started at, the byte the next read starts at, the first byte the hub still
+    /// holds (0 until a retention rule cuts a head), the text, and the time of each line start in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "null_as_empty",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub times: Vec<LineTime>,
+}
+
+/// `exec/log/subscribe`: the connection hears job `id`'s log from byte `at` on, as `exec/log-chunk` events.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogSubscribe {
+    pub id: Id,
+    /// The first byte to send (0: the whole log).
+    #[serde(default)]
+    pub at: u64,
+}
+
+/// The answer to `exec/log/subscribe`: the chunks start at `from`.  `pruned`: the hub no longer holds bytes below this
+/// one, which `at` asked for.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogSubscribed {
+    pub id: String,
+    pub from: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pruned: Option<u64>,
+}
+
+/// The `exec/log-chunk` event: bytes `from` to `to` of a job's log, as text, at most 64 KiB.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogChunk {
+    pub id: String,
+    pub attempt: u32,
+    pub from: u64,
+    pub to: u64,
+    /// When the runner read the chunk (its clock; the hub's for a job that ran here); 0: not known.
+    pub at_ms: u64,
+    pub text: String,
+}
+
+/// The `exec/log-resync` event: the client was too slow, so the hub dropped the chunks it had queued.  Bytes up to
+/// `end` are not sent; read them with `exec/log` (`at`, `max_bytes`).  The next chunk starts at `end`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogResync {
+    pub id: String,
+    pub end: u64,
+}
+
+/// The `exec/log-end` event: the job ended and its log is all sent, up to `end`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogEnd {
+    pub id: String,
+    pub end: u64,
+    pub status: ExecStatus,
 }
 
 /// The `exec-done` event: a job ended.
@@ -425,6 +537,10 @@ fn check_start(p: &StartParams) -> Result<(), Error> {
         }
     }
     match (p.kind, &p.image) {
+        (Some(ExecKind::Input), _) => Err(invalid(
+            "kind",
+            "an input job is made by the hub for a stage's artifact, never started",
+        )),
         (Some(ExecKind::Container), None) => {
             Err(invalid("image", "a container job names an image"))
         }
@@ -436,6 +552,20 @@ fn check_start(p: &StartParams) -> Result<(), Error> {
 }
 
 fn check_log(p: &LogParams) -> Result<(), Error> {
+    if p.max_bytes.is_some() && p.at.is_none() {
+        return Err(invalid("max_bytes", "max_bytes goes with at"));
+    }
+    if let Some(m) = p.max_bytes
+        && !(1..=LOG_TAIL_MAX).contains(&m)
+    {
+        return Err(invalid("max_bytes", "1 to 1048576 bytes"));
+    }
+    if p.at.is_some() && (p.from.is_some() || p.n.is_some() || p.tail_bytes.is_some()) {
+        return Err(invalid(
+            "at",
+            "either bytes (at, max_bytes), lines (from, n) or the end (tail_bytes), not a mix",
+        ));
+    }
     if let Some(t) = p.tail_bytes {
         if !(1..=LOG_TAIL_MAX).contains(&t) {
             return Err(invalid("tail_bytes", "1 to 1048576 bytes"));
@@ -484,8 +614,18 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "exec/log", ExecLog(LogParams) -> LogSlice,
             classes: [User], writes: false,
-            doc: "lines of a job's log (at most 1000 a call), or its end (tail_bytes)",
+            doc: "lines of a job's log (at most 1000 a call), its end (tail_bytes), or bytes of it with the time of each line (at, max_bytes)",
             check: check_log,
+        ),
+        method!(
+            "exec/log/subscribe", ExecLogSubscribe(LogSubscribe) -> LogSubscribed,
+            classes: [User], writes: false,
+            doc: "the connection hears a job's log from byte `at` on: its bytes so far, then each new chunk (`exec/log-chunk`, at most 64 KiB, cut at a line end), a `exec/log-resync` when it is too slow, and `exec/log-end` when the job ends; a job that ended sends the rest and the end at once",
+        ),
+        method!(
+            "exec/log/unsubscribe", ExecLogUnsubscribe(ById) -> bool,
+            classes: [User], writes: false,
+            doc: "the connection no longer hears a job's log; refused for a job the hub does not know",
         ),
     ]
 }

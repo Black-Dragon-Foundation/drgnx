@@ -7,6 +7,7 @@ pub use leidangr::exec::*;
 
 pub mod check;
 pub(crate) mod hostgrants;
+pub(crate) mod log_watch;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
@@ -21,23 +22,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Open the runner on first use, from the front's folders, store and subscribers.
-/// Open the runner now (at the hub's start), so the jobs a hub before this one left running are watched again and
-/// their ends reach the sessions that started them.
-pub fn ensure_open(f: &Front) {
-    if let Err(e) = runner(f) {
+/// Open the runner now (at the hub's start, from the front's folders, store and subscribers), so the jobs a hub before
+/// this one left running are watched again and their ends reach the sessions that started them. The one place the
+/// runner opens: a call before it is answered "not open yet", never opened on first use.
+pub fn ensure_open(b: &saman::Blocking, f: &Front) {
+    if let Err(e) = open(b, f) {
         tracing::warn!("jobs not re-attached: {}", e.message);
     }
 }
 
-/// The queue of every machine, opening the runner first when it is not open yet.
+/// The queue of every machine (the runner opened at the hub's start, [`ensure_open`]).
 pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
     runner(f)?
         .queue()
         .ok_or_else(|| error(ErrorCode::Internal, "exec: the queue is not open yet"))
 }
 
-/// The project registry, opening the runner first when it is not open yet.
+/// The project registry (the runner opened at the hub's start, [`ensure_open`]).
 pub async fn projects(f: &Front) -> Result<&Projects, Error> {
     runner(f)?
         .projects()
@@ -45,33 +46,59 @@ pub async fn projects(f: &Front) -> Result<&Projects, Error> {
         .ok_or_else(|| error(ErrorCode::Internal, "exec: the jobs are not open yet"))
 }
 
-/// The edit histories a runner's returned changes are recorded in ([`Hooks::history`]): an applied patch is one
-/// version there.
+/// Where a runner's returned changes are recorded ([`Hooks::history`]): an applied patch is one take of the streams.
 struct Histories {
-    hubs: Arc<crate::history::wire::Hubs>,
-    state: PathBuf,
+    /// The tools' view of the hub: the front, whose streams hold the takes and the revert a returned patch is kept on.
+    tools: Arc<crate::coord::ToolHub>,
+}
+
+impl Histories {
+    fn front(&self) -> Option<Arc<Front>> {
+        self.tools.front.get().and_then(std::sync::Weak::upgrade)
+    }
 }
 
 impl ReturnedHistory for Histories {
     fn record(
         &self,
+        b: &saman::Blocking,
         tree: &Path,
         writes: &crate::runners::returned::Writes,
         session: Option<&str>,
         runner: &str,
-        at: f64,
+        _at: f64,
     ) -> Result<(), String> {
-        let (hub, tree) = self
-            .hubs
-            .of_tree(&self.state, tree)
-            .map_err(|e| e.message)?;
-        hub.on_returned_writes(&tree, writes, session, runner, at)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        // a tree the streams do not follow has nothing to record
+        let Some(svc) = self.front().and_then(|f| crate::streams::service_of(&f)) else {
+            return Ok(());
+        };
+        let Some(branch) = svc
+            .opened_branch(tree)
+            .or_else(|| crate::streams::sessions::head_branch(b, tree))
+        else {
+            return Ok(());
+        };
+        let (root, writes) = (tree.to_path_buf(), writes.to_vec());
+        let (session, runner) = (session.map(str::to_owned), runner.to_owned());
+        svc.call_sync(b, move |b, st| {
+            crate::streams::returned::record_returned(
+                b,
+                st,
+                &branch,
+                &root,
+                &writes,
+                session.as_deref(),
+                &runner,
+            )
+        })
+        .and_then(|r| r)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
     }
 
-    fn patch_returned(&self, sid: &str, job: &str) -> bool {
-        crate::history::revert::patch_returned(&self.hubs, sid, job)
+    fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool {
+        self.front()
+            .is_some_and(|f| crate::undo::revert::patch_returned(b, &f, sid, job))
     }
 }
 
@@ -86,7 +113,20 @@ async fn cards_loop(
     hostgrants::start(cards, &job, &sid, web, events).await.0
 }
 
+/// The runner, once [`ensure_open`] has opened it.
 fn runner(f: &Front) -> Result<&Runner, Error> {
+    let r = &f.core.exec;
+    if !r.is_open() {
+        return Err(error(
+            ErrorCode::Internal,
+            "exec: the jobs are not open yet",
+        ));
+    }
+    Ok(r)
+}
+
+/// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
+fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
     let r = &f.core.exec;
     if !r.is_open() {
         let dirs = f
@@ -132,8 +172,9 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
                 .collect()
             }),
             // the in-process runner's `serve` is installed from the hub's built bundles
-            bundles: Some(crate::runners::methods::bundles()),
-            ..Hooks::default()
+            bundles: Some(crate::runners::methods::bundles(b)),
+            log_watch: Some(Arc::new(log_watch::watch)),
+            ..Hooks::new(b)
         };
         if let Some((serde_json::Value::String(m), _)) =
             f.settings.effective("agents.job-memory", None)
@@ -146,9 +187,35 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         hooks.wait_limit = Some(Arc::new(move || {
             settings.current().loaded.values.jobs_wait_limit
         }));
+        let settings = f.settings.clone();
+        hooks.quiet_minutes = Some(Arc::new(move || {
+            settings.current().loaded.values.jobs_quiet_minutes
+        }));
+        // read at each run of the store's retention, so a change applies at the next run
+        let settings = f.settings.clone();
+        hooks.retention = Some(Arc::new(move || {
+            let r = settings.current().loaded.values.retention;
+            leidangr::runners::job::retention::Bounds {
+                ended_days: r.jobs_ended_days,
+                outbox_days: r.outbox_days,
+                req_days: r.req_days,
+                job_check_days: r.job_check_days,
+                disk_evictions_days: r.disk_evictions_days,
+                disk_evictions_rows: r.disk_evictions_rows,
+                graph_event_days: r.graph_event_days,
+            }
+        }));
+        let settings = f.settings.clone();
+        hooks.sizing = Some(Arc::new(move || {
+            settings.current().loaded.values.jobs_sizing.clone()
+        }));
         hooks.history = Some(Arc::new(Histories {
-            hubs: f.core.history.clone(),
-            state: dirs.hub.clone(),
+            tools: f.tool_hub.clone(),
+        }));
+        // `jobs.db`'s writer stuck past its close's bound: the control thread's forced end, with the stall record
+        let stop = f.stop_request();
+        hooks.forced_end = Some(Arc::new(move |state| {
+            stop.force(format!("jobs.db's writer: {state:?}"));
         }));
         // test-hooks: admission by this many slots (the fixed-slot path a macOS hub takes; 0: nothing is admitted)
         #[cfg(feature = "test-hooks")]
@@ -158,7 +225,28 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         {
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
-        r.open(dirs.hub.join("exec"), hooks);
+        r.open(b, dirs.hub.join("exec"), hooks);
+        // the open adopted the jobs it could (each is registered again as the job store's group): a job row left by the
+        // last hub that no live group of the job store matches is a process nobody will reap, and it ends now. A job
+        // started since the open is a live group too, so its row is left alone
+        if let Some(db) = f.core.agents.db().cloned() {
+            let shots = crate::clock::Shots::new(&f.tree, "exec:end-unadopted");
+            shots.spawn("exec:end-unadopted", async move {
+                // asked per row, after the rows are read: a job started in between is live in the table by then
+                if let Err(e) = crate::proc_record::end_unadopted_jobs(
+                    &db,
+                    std::sync::Arc::new(|b, p, s| {
+                        draugr::groups::live_of(b, draugr::groups::Owner::JobStore)
+                            .iter()
+                            .any(|r| r.pid == Some(p) && r.start_time == Some(s))
+                    }),
+                )
+                .await
+                {
+                    tracing::warn!("{e}");
+                }
+            });
+        }
         // the job keys' events go to the user's connections, their audit to the graph
         if let Some(q) = r.queue() {
             let editors = f.editors.clone();
@@ -168,9 +256,11 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
                 .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
             // the machine a session is moved to is kept with its row, in the sessions' store
             if let Some(db) = f.core.agents.db().cloned() {
+                // one owner of the hub's tree for every write, ended before the store's thread: none queues behind its stop
+                let shots = crate::clock::Shots::new(&f.tree, "exec:keep-machine");
                 q.keep_machines_with(Arc::new(move |sid: &str, machine: &str| {
                     let (db, sid, machine) = (db.clone(), sid.to_owned(), machine.to_owned());
-                    crate::clock::spawn("exec:keep-machine", async move {
+                    shots.spawn("exec:keep-machine", async move {
                         if let Err(e) =
                             einherjar::session::store::set_machine(&db, &sid, &machine).await
                         {
@@ -284,6 +374,12 @@ async fn placement(
             )
         }
     };
+    // the project's own `jobs.sizing` table, when its settings set one that differs from the global one: the queue lets it
+    // make the rules safer and never looser
+    let global_sizing = f.settings.effective("jobs.sizing", None).map(|(v, _)| v);
+    let sizing = setting("jobs.sizing")
+        .filter(|v| Some(v) != global_sizing.as_ref())
+        .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
     Ok(Placement {
         // a machine the user's connection named is theirs: the row says "pinned by you"
         by_user: c.sid.is_none() && m != Machine::Auto,
@@ -311,6 +407,7 @@ async fn placement(
         pack_overlay: false,
         pack: None,
         arch: None,
+        sizing,
     })
 }
 
@@ -462,14 +559,20 @@ async fn start_as(
         .open_queue()
         .map_err(|e| error(ErrorCode::Internal, e.message))?;
     let ask = Ask::from(&p);
-    let machine = machine(&ask, &q)?;
-    let runners = q.runners() > 0;
+    let machine = machine(&ask, &q).await?;
+    let runners = q
+        .runners()
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+        > 0;
     let kind = match p.kind.unwrap_or(ExecKind::Other) {
         ExecKind::Cargo => CheckKind::Cargo,
         ExecKind::Ert => CheckKind::Ert,
         ExecKind::Domr => CheckKind::Domr,
         ExecKind::Other => CheckKind::Other,
         ExecKind::Container => CheckKind::Container,
+        // refused at the registry's check (`exec/start` makes no input job)
+        ExecKind::Input => CheckKind::Other,
     };
     let user = user_job(&c.sid, kind, &ask)?;
     // a provider's key variable is refused as a key-like name is (the registry's check knows only the names)
@@ -506,7 +609,13 @@ async fn start_as(
         (None, None) => None,
     };
     let cwd = match &worktree {
-        Some(wt) => confined(&cwd, wt)?,
+        Some(wt) => {
+            let (cwd, wt) = (cwd.clone(), wt.clone());
+            saman::blocking::FS
+                .run("exec-confined", move |b| confined(b, &cwd, &wt))
+                .await
+                .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
+        }
         None => cwd,
     };
     // each phase's real time, logged when the start took over a second (macOS round 5: an agent's start took ~15 s,
@@ -520,9 +629,14 @@ async fn start_as(
     job_keys(f, c, &ask, &cwd).await?;
     phases.end("keys");
     // a confined user_u login can't run rootless podman: refused here, with the cause and an admin's fix
-    if kind == CheckKind::Container
-        && let Some(why) = sleipnir::linux::confined::refusal()
-    {
+    let confined = if kind == CheckKind::Container {
+        crate::clock::blocking(sleipnir::linux::confined::refusal)
+            .await
+            .unwrap_or(None)
+    } else {
+        None
+    };
+    if let Some(why) = confined {
         return Err(error(ErrorCode::NotAllowed, why));
     }
     // The Network cell: an Allow gives the job its proxy (never a network of its own), a Never leaves it with none, an
@@ -592,9 +706,10 @@ async fn start_as(
         .map_err(|r| error(ErrorCode::InvalidParams, r.message))?;
     phases.end("start");
     phases.log_if_slow(&id);
-    let text = if r.is_queued(&id) {
+    let text = if r.is_queued(&id).await {
         let why = r
             .get(&id)
+            .await
             .and_then(|row| {
                 row.waiting
                     .or(row.machine.map(|m| format!("it runs on {m}")))
@@ -655,30 +770,32 @@ pub async fn get(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
     let r = runner(f)?;
     // after a restart the queue is put back in the background: a queued job read before that has no `waiting`
     r.restored().await;
-    visible(r, c, p.id.as_str())
+    visible(r, c, p.id.as_str()).await
 }
 
 pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
     let r = runner(f)?;
     r.restored().await;
     Ok(Jobs {
-        jobs: r.list(
-            p.session.as_ref().map(|s| s.as_str()),
-            p.running == Some(true),
-        ),
+        jobs: r
+            .list(
+                p.session.as_ref().map(|s| s.as_str()),
+                p.running == Some(true),
+            )
+            .await?,
     })
 }
 
 pub async fn stop(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
     let r = runner(f)?;
-    visible(r, c, p.id.as_str())?;
+    visible(r, c, p.id.as_str()).await?;
     r.stop(p.id.as_str()).await
 }
 
 /// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
 pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
     let id = p.id.as_str();
-    runner(f)?.bump(id).ok_or_else(|| {
+    runner(f)?.bump(id).await.ok_or_else(|| {
         error(
             ErrorCode::InvalidParams,
             format!("job {id} is not in the queue"),
@@ -688,29 +805,98 @@ pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
 
 pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error> {
     let r = runner(f)?;
-    let row = visible(r, c, p.id.as_str())?;
+    let row = visible(r, c, p.id.as_str()).await?;
     let running = matches!(row.status, ExecStatus::Running | ExecStatus::Queued);
+    let slice = LogSlice {
+        id: row.id,
+        from: None,
+        lines: vec![],
+        next: None,
+        running,
+        at: None,
+        next_at: None,
+        first: None,
+        text: None,
+        times: vec![],
+    };
+    if let Some(at) = p.at {
+        let b = r
+            .log_bytes_async(p.id.as_str(), at, p.max_bytes.unwrap_or(LOG_BYTES))
+            .await;
+        return Ok(LogSlice {
+            lines: b.text.lines().map(str::to_owned).collect(),
+            at: Some(b.at),
+            next_at: Some(b.next_at),
+            first: Some(b.first),
+            text: Some(b.text),
+            times: b.times,
+            ..slice
+        });
+    }
     if let Some(bytes) = p.tail_bytes {
         return Ok(LogSlice {
-            lines: r.log_tail(p.id.as_str(), bytes),
-            id: row.id,
-            from: None,
-            next: None,
-            running,
+            lines: r.log_tail_async(p.id.as_str(), bytes).await,
+            ..slice
         });
     }
     let from = p.from.unwrap_or(0);
     let n = p.n.unwrap_or(200) as usize;
-    let mut lines = r.log_slice(p.id.as_str(), from as usize, n + 1);
+    let mut lines = r.log_slice_async(p.id.as_str(), from as usize, n + 1).await;
     let more = lines.len() > n;
     lines.truncate(n);
     Ok(LogSlice {
-        id: row.id,
         from: Some(from),
         next: more.then(|| from + n as u64),
         lines,
-        running,
+        ..slice
     })
+}
+
+/// The bytes one `exec/log` read by bytes answers when it names no `max_bytes`.
+const LOG_BYTES: u64 = 64 * 1024;
+
+/// `exec/log/subscribe`: the caller's connection hears job ID's log from byte AT on (`exec/log-chunk`, `exec/log-resync`
+/// and `exec/log-end` events), docs/develop/hub.md, "The log feed".
+pub async fn log_subscribe(
+    f: &Front,
+    c: &Caller,
+    p: runstav::methods::exec::LogSubscribe,
+) -> Result<runstav::methods::exec::LogSubscribed, Error> {
+    let r = runner(f)?;
+    let row = visible(r, c, p.id.as_str()).await?;
+    let editors = f.editors.clone();
+    let conn = c.conn_id;
+    let sink: leidangr::exec::feed::Sink = Box::new(move |e| {
+        use leidangr::exec::feed::{Delivery, FeedEvent};
+        let (name, data) = match e {
+            FeedEvent::Chunk(x) => ("exec/log-chunk", serde_json::to_value(x)),
+            FeedEvent::Resync(x) => ("exec/log-resync", serde_json::to_value(x)),
+            FeedEvent::End(x) => ("exec/log-end", serde_json::to_value(x)),
+        };
+        let Ok(data) = data else {
+            return Delivery::Sent;
+        };
+        match editors.send_to_lossy(conn, name, data) {
+            kall::Delivery::Sent => Delivery::Sent,
+            kall::Delivery::Dropped => Delivery::Backed,
+            kall::Delivery::Gone => Delivery::Gone,
+        }
+    });
+    let s = r.follow_log(conn, p.id.as_str(), p.at, sink).await?;
+    Ok(runstav::methods::exec::LogSubscribed {
+        id: row.id,
+        from: s.from,
+        pruned: s.pruned,
+    })
+}
+
+/// `exec/log/unsubscribe`: the caller's connection no longer hears job ID's log. A job the hub does not know is refused;
+/// the answer says whether the connection followed it.
+pub async fn log_unsubscribe(f: &Front, c: &Caller, p: ById) -> Result<bool, Error> {
+    let r = runner(f)?;
+    visible(r, c, p.id.as_str()).await?;
+    Ok(r.queue()
+        .is_some_and(|q| q.feed().unsubscribe(c.conn_id, p.id.as_str())))
 }
 
 #[cfg(test)]

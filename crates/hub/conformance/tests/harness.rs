@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use stofn::proc::Command;
 
@@ -28,20 +28,23 @@ fn hmac_hex(message: &str) -> String {
 /// Not a test: with RTSK_SCRIPTED_HUB set (by the wrapper script) this process is the scripted hub.
 #[test]
 fn scripted_hub() {
-    if std::env::var_os("RTSK_SCRIPTED_HUB").is_none() {
-        return;
-    }
-    let socket = paths::socket_path(&paths::Env::process());
-    let dir = socket.parent().unwrap();
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    // a socket left by an earlier run, when there is one
-    annall::done(std::fs::remove_file(&socket), "remove an old socket");
-    eitri::fs::write(socket.with_extension("cap"), CAP).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    for stream in listener.incoming().flatten() {
-        saman::spawn_thread("scripted-hub", move || serve(stream)).unwrap();
-    }
+    saman::entry(|b| {
+        if std::env::var_os("RTSK_SCRIPTED_HUB").is_none() {
+            return;
+        }
+        let socket = paths::socket_path(b, &paths::Env::process());
+        let dir = socket.parent().unwrap();
+        eitri::fs::create_dir_all(b, dir).unwrap();
+        eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // a socket left by an earlier run, when there is one
+        annall::done(eitri::fs::remove_file(b, &socket), "remove an old socket");
+        eitri::fs::write(b, socket.with_extension("cap"), CAP).unwrap();
+        let listener = eitri::socket::listen_unix(b, &socket).unwrap();
+        for stream in listener.incoming().flatten() {
+            saman::spawn_thread("scripted-hub", move |_b| serve(stream)).unwrap();
+        }
+    })
+    .unwrap();
 }
 
 fn serve(stream: UnixStream) {
@@ -98,10 +101,11 @@ fn serve(stream: UnixStream) {
     }
 }
 
-fn wrapper(dir: &Path) -> PathBuf {
+fn wrapper(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let path = dir.join("scripted-hub.sh");
     let exe = std::env::current_exe().unwrap();
     hlaup::write(
+        b,
         &path,
         format!(
             "#!/bin/sh\nRTSK_SCRIPTED_HUB=1 exec '{}' --exact scripted_hub --nocapture\n",
@@ -112,13 +116,13 @@ fn wrapper(dir: &Path) -> PathBuf {
     path
 }
 
-fn run(hub: &Path, scenarios: &Path) -> (String, i32) {
+fn run(b: &saman::Blocking, hub: &Path, scenarios: &Path) -> (String, i32) {
     let out = Command::new(CONFORMANCE)
         .arg("--hub-bin")
         .arg(hub)
         .arg("--scenarios")
         .arg(scenarios)
-        .output()
+        .output(b)
         .unwrap();
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -126,11 +130,11 @@ fn run(hub: &Path, scenarios: &Path) -> (String, i32) {
     )
 }
 
-fn rows(dir: &Path, files: &[(&str, &str)]) {
+fn rows(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
     for (name, text) in files {
         let path = dir.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        eitri::fs::write(path, text).unwrap();
+        eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+        eitri::fs::write(b, path, text).unwrap();
     }
 }
 
@@ -143,54 +147,59 @@ const PING_ROW: &str = r#"{"scenario": "ok/ping", "requires": ["v1"], "doc": "a 
 
 #[test]
 fn a_scenario_against_a_scripted_hub() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = wrapper(dir.path());
-    let good = dir.path().join("good");
-    rows(&good, &[("ok/ping.jsonl", PING_ROW)]);
-    let (out, code) = run(&hub, &good);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("PASS ok/ping"), "{out}");
-    assert!(out.contains("1 passed, 0 skipped, 0 failed"), "{out}");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = wrapper(b, dir.path());
+        let good = dir.path().join("good");
+        rows(b, &good, &[("ok/ping.jsonl", PING_ROW)]);
+        let (out, code) = run(b, &hub, &good);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("PASS ok/ping"), "{out}");
+        assert!(out.contains("1 passed, 0 skipped, 0 failed"), "{out}");
 
-    // the committed rows for the harness itself pass against the same hub
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/conformance/self");
-    let (out, code) = run(&hub, &committed);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("PASS self/ping"), "{out}");
+        // the committed rows for the harness itself pass against the same hub
+        let committed =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/conformance/self");
+        let (out, code) = run(b, &hub, &committed);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("PASS self/ping"), "{out}");
 
-    // a wrong pattern: one FAIL naming the step and its verb, exit 1
-    let bad = dir.path().join("bad");
-    rows(
-        &bad,
-        &[(
-            "bad/wrong.jsonl",
-            &PING_ROW
-                .replace("ok/ping", "bad/wrong")
-                .replace("\"$PID(h)\"", "\"$string\""),
-        )],
-    );
-    let (out, code) = run(&hub, &bad);
-    assert_eq!(code, 1, "{out}");
-    assert_eq!(out.matches("FAIL ").count(), 1, "{out}");
-    assert!(out.contains("FAIL bad/wrong: step 4 (expect)"), "{out}");
-    assert!(out.contains("0 passed, 0 skipped, 1 failed"), "{out}");
-    // the failure keeps when each step ran and how long it took, and the end of the hub's logs
-    assert!(
-        out.contains("the steps (from the scenario's start):"),
-        "{out}"
-    );
-    for (n, verb) in [(1, "start"), (2, "connect"), (3, "send"), (4, "expect")] {
-        let line = out
-            .lines()
-            .find(|l| l.trim_start().starts_with(&format!("{n} {verb} ")))
-            .unwrap_or_else(|| panic!("no timing for step {n}: {out}"));
-        assert!(
-            line.contains(" ms, took ") && line.ends_with(" ms"),
-            "{line}"
+        // a wrong pattern: one FAIL naming the step and its verb, exit 1
+        let bad = dir.path().join("bad");
+        rows(
+            b,
+            &bad,
+            &[(
+                "bad/wrong.jsonl",
+                &PING_ROW
+                    .replace("ok/ping", "bad/wrong")
+                    .replace("\"$PID(h)\"", "\"$string\""),
+            )],
         );
-    }
-    assert!(out.contains("hub h (pid "), "{out}");
-    assert!(out.contains("its log's last lines:"), "{out}");
+        let (out, code) = run(b, &hub, &bad);
+        assert_eq!(code, 1, "{out}");
+        assert_eq!(out.matches("FAIL ").count(), 1, "{out}");
+        assert!(out.contains("FAIL bad/wrong: step 4 (expect)"), "{out}");
+        assert!(out.contains("0 passed, 0 skipped, 1 failed"), "{out}");
+        // the failure keeps when each step ran and how long it took, and the end of the hub's logs
+        assert!(
+            out.contains("the steps (from the scenario's start):"),
+            "{out}"
+        );
+        for (n, verb) in [(1, "start"), (2, "connect"), (3, "send"), (4, "expect")] {
+            let line = out
+                .lines()
+                .find(|l| l.trim_start().starts_with(&format!("{n} {verb} ")))
+                .unwrap_or_else(|| panic!("no timing for step {n}: {out}"));
+            assert!(
+                line.contains(" ms, took ") && line.ends_with(" ms"),
+                "{line}"
+            );
+        }
+        assert!(out.contains("hub h (pid "), "{out}");
+        assert!(out.contains("its log's last lines:"), "{out}");
+    })
+    .unwrap();
 }
 
 const FILES_ROW: &str = r#"{"scenario": "ok/files-and-eof", "requires": ["v1"], "doc": "file globs and contains; send with eof"}
@@ -205,29 +214,33 @@ const FILES_ROW: &str = r#"{"scenario": "ok/files-and-eof", "requires": ["v1"], 
 
 #[test]
 fn file_globs_contains_and_a_send_with_eof() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = wrapper(dir.path());
-    let good = dir.path().join("good");
-    rows(
-        &good,
-        &[(
-            "ok/files-and-eof.jsonl",
-            &FILES_ROW.replace("WANT", "$PID(h)"),
-        )],
-    );
-    let (out, code) = run(&hub, &good);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("PASS ok/files-and-eof"), "{out}");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = wrapper(b, dir.path());
+        let good = dir.path().join("good");
+        rows(
+            b,
+            &good,
+            &[(
+                "ok/files-and-eof.jsonl",
+                &FILES_ROW.replace("WANT", "$PID(h)"),
+            )],
+        );
+        let (out, code) = run(b, &hub, &good);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("PASS ok/files-and-eof"), "{out}");
 
-    // text that is not there fails the step, after its wait
-    let bad = dir.path().join("bad");
-    let row = FILES_ROW
-        .replace("\"WANT\"", "\"nowhere\", \"within_ms\": 100")
-        .replace("ok/files-and-eof", "bad/files");
-    rows(&bad, &[("bad/files.jsonl", &row)]);
-    let (out, code) = run(&hub, &bad);
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("FAIL bad/files: step 3 (file)"), "{out}");
+        // text that is not there fails the step, after its wait
+        let bad = dir.path().join("bad");
+        let row = FILES_ROW
+            .replace("\"WANT\"", "\"nowhere\", \"within_ms\": 100")
+            .replace("ok/files-and-eof", "bad/files");
+        rows(b, &bad, &[("bad/files.jsonl", &row)]);
+        let (out, code) = run(b, &hub, &bad);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("FAIL bad/files: step 3 (file)"), "{out}");
+    })
+    .unwrap();
 }
 
 const TASK15_ROW: &str = r#"{"scenario": "ok/task15-verbs", "requires": ["v1"], "doc": "$repeat, pause, file lacks, sqlite query, $SCENARIOS"}
@@ -243,41 +256,46 @@ const TASK15_ROW: &str = r#"{"scenario": "ok/task15-verbs", "requires": ["v1"], 
 
 #[test]
 fn repeat_pause_lacks_and_sqlite_queries() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = wrapper(dir.path());
-    let good = dir.path().join("good");
-    rows(
-        &good,
-        &[("ok/task15-verbs.jsonl", &TASK15_ROW.replace("LACKS", "zzz"))],
-    );
-    let (out, code) = run(&hub, &good);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("PASS ok/task15-verbs"), "{out}");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = wrapper(b, dir.path());
+        let good = dir.path().join("good");
+        rows(
+            b,
+            &good,
+            &[("ok/task15-verbs.jsonl", &TASK15_ROW.replace("LACKS", "zzz"))],
+        );
+        let (out, code) = run(b, &hub, &good);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("PASS ok/task15-verbs"), "{out}");
 
-    // text the file has fails `lacks`; a row the query does not match fails the step
-    let bad = dir.path().join("bad");
-    rows(
-        &bad,
-        &[
-            (
-                "bad/lacks.jsonl",
-                &TASK15_ROW
-                    .replace("LACKS", "abc")
-                    .replace("ok/task15-verbs", "bad/lacks"),
-            ),
-            (
-                "bad/query.jsonl",
-                &TASK15_ROW
-                    .replace("LACKS", "zzz")
-                    .replace("[[1, \"x\", null]]", "[[2, \"x\", null]]")
-                    .replace("ok/task15-verbs", "bad/query"),
-            ),
-        ],
-    );
-    let (out, code) = run(&hub, &bad);
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("FAIL bad/lacks: step 3 (file)"), "{out}");
-    assert!(out.contains("FAIL bad/query: step 4 (sqlite)"), "{out}");
+        // text the file has fails `lacks`; a row the query does not match fails the step
+        let bad = dir.path().join("bad");
+        rows(
+            b,
+            &bad,
+            &[
+                (
+                    "bad/lacks.jsonl",
+                    &TASK15_ROW
+                        .replace("LACKS", "abc")
+                        .replace("ok/task15-verbs", "bad/lacks"),
+                ),
+                (
+                    "bad/query.jsonl",
+                    &TASK15_ROW
+                        .replace("LACKS", "zzz")
+                        .replace("[[1, \"x\", null]]", "[[2, \"x\", null]]")
+                        .replace("ok/task15-verbs", "bad/query"),
+                ),
+            ],
+        );
+        let (out, code) = run(b, &hub, &bad);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("FAIL bad/lacks: step 3 (file)"), "{out}");
+        assert!(out.contains("FAIL bad/query: step 4 (sqlite)"), "{out}");
+    })
+    .unwrap();
 }
 
 const USER_ROW: &str = r#"{"scenario": "hello/user-connect", "requires": ["v1"], "doc": "a user connect, then ping"}
@@ -289,15 +307,18 @@ const USER_ROW: &str = r#"{"scenario": "hello/user-connect", "requires": ["v1"],
 
 #[test]
 fn a_user_connect_on_a_v1_target_does_the_hello() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = wrapper(dir.path());
-    // the hub challenges, the harness answers with a proof the scripted hub checks on its own; the first line the
-    // test sees after the connect is the ping answer, not the challenge
-    let rows_dir = dir.path().join("rows");
-    rows(&rows_dir, &[("hello/user-connect.jsonl", USER_ROW)]);
-    let (out, code) = run(&hub, &rows_dir);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("PASS hello/user-connect"), "{out}");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = wrapper(b, dir.path());
+        // the hub challenges, the harness answers with a proof the scripted hub checks on its own; the first line the
+        // test sees after the connect is the ping answer, not the challenge
+        let rows_dir = dir.path().join("rows");
+        rows(b, &rows_dir, &[("hello/user-connect.jsonl", USER_ROW)]);
+        let (out, code) = run(b, &hub, &rows_dir);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("PASS hello/user-connect"), "{out}");
+    })
+    .unwrap();
 }
 
 const BAD_PARAMS_ROW: &str = r#"{"scenario": "params/bad", "requires": ["v1"], "doc": "bad_params over a registry"}
@@ -306,29 +327,35 @@ const BAD_PARAMS_ROW: &str = r#"{"scenario": "params/bad", "requires": ["v1"], "
 {"do": "bad_params", "conn": "c", "registry": "REGISTRY"}
 "#;
 
-fn registry(dir: &Path, methods: Value) -> PathBuf {
+fn registry(b: &saman::Blocking, dir: &Path, methods: Value) -> PathBuf {
     let path = dir.join("methods.json");
-    eitri::fs::write(&path, json!({"proto": 1, "methods": methods}).to_string()).unwrap();
+    eitri::fs::write(
+        b,
+        &path,
+        json!({"proto": 1, "methods": methods}).to_string(),
+    )
+    .unwrap();
     path
 }
 
 #[test]
 fn bad_params_sends_empty_and_a_wrong_type_to_every_method_with_required_params() {
+    saman::entry(|b| {
     let dir = tempfile::tempdir().unwrap();
-    let hub = wrapper(dir.path());
+    let hub = wrapper(b, dir.path());
     let need = json!({"name": "t/need", "params": {"type": "object", "required": ["a"],
                       "properties": {"a": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"type": "string"}}}});
     let none = json!({"name": "t/none", "params": {"type": "object"}});
-    let good = registry(dir.path(), json!([need, none]));
+    let good = registry(b, dir.path(), json!([need, none]));
     let rows_dir = dir.path().join("good");
-    rows(
+    rows(b,
         &rows_dir,
         &[(
             "params/bad.jsonl",
             &BAD_PARAMS_ROW.replace("REGISTRY", good.to_str().unwrap()),
         )],
     );
-    let (out, code) = run(&hub, &rows_dir);
+    let (out, code) = run(b, &hub, &rows_dir);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("PASS params/bad"), "{out}");
 
@@ -336,16 +363,16 @@ fn bad_params_sends_empty_and_a_wrong_type_to_every_method_with_required_params(
     let broken = json!({"name": "t/broken", "params": {"type": "object", "required": ["b"],
                         "properties": {"b": {"type": "array"}}}});
     let bad = dir.path().join("bad");
-    std::fs::create_dir_all(&bad).unwrap();
-    let reg = registry(&bad, json!([need, broken]));
-    rows(
+    eitri::fs::create_dir_all(b, &bad).unwrap();
+    let reg = registry(b, &bad, json!([need, broken]));
+    rows(b,
         &bad,
         &[(
             "params/bad.jsonl",
             &BAD_PARAMS_ROW.replace("REGISTRY", reg.to_str().unwrap()),
         )],
     );
-    let (out, code) = run(&hub, &bad);
+    let (out, code) = run(b, &hub, &bad);
     assert_eq!(code, 1, "{out}");
     assert!(
         out.contains("FAIL params/bad: step 3 (bad_params)"),
@@ -357,6 +384,7 @@ fn bad_params_sends_empty_and_a_wrong_type_to_every_method_with_required_params(
         "the wrong type for a list is true: {out}"
     );
     assert!(!out.contains("t/need"), "{out}");
+}).unwrap();
 }
 
 const MATRIX_ROW: &str = r#"{"scenario": "class/m", "requires": ["v1"], "doc": "class_matrix over a table"}
@@ -365,53 +393,58 @@ const MATRIX_ROW: &str = r#"{"scenario": "class/m", "requires": ["v1"], "doc": "
 
 #[test]
 fn class_matrix_calls_every_method_from_every_class_and_the_ending_ones_last() {
-    let dir = tempfile::tempdir().unwrap();
-    let hub = wrapper(dir.path());
-    let table = |name: &str, t: Value| {
-        let path = dir.path().join(name);
-        eitri::fs::write(&path, t.to_string()).unwrap();
-        path
-    };
-    // t/end ends the hub when a user calls it: sent last, in a hub of its own, or t/user after it would fail
-    let good = table(
-        "good.json",
-        json!({"ping": ["user", "service"], "t/user": ["user"], "t/end": ["user"]}),
-    );
-    let rows_dir = dir.path().join("good");
-    rows(
-        &rows_dir,
-        &[(
-            "class/m.jsonl",
-            &MATRIX_ROW.replace("TABLE", good.to_str().unwrap()),
-        )],
-    );
-    let (out, code) = run(&hub, &rows_dir);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("PASS class/m"), "{out}");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = wrapper(b, dir.path());
+        let table = |name: &str, t: Value| {
+            let path = dir.path().join(name);
+            eitri::fs::write(b, &path, t.to_string()).unwrap();
+            path
+        };
+        // t/end ends the hub when a user calls it: sent last, in a hub of its own, or t/user after it would fail
+        let good = table(
+            "good.json",
+            json!({"ping": ["user", "service"], "t/user": ["user"], "t/end": ["user"]}),
+        );
+        let rows_dir = dir.path().join("good");
+        rows(
+            b,
+            &rows_dir,
+            &[(
+                "class/m.jsonl",
+                &MATRIX_ROW.replace("TABLE", good.to_str().unwrap()),
+            )],
+        );
+        let (out, code) = run(b, &hub, &rows_dir);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("PASS class/m"), "{out}");
 
-    // a table that allows more than the hub does, or less: each call that disagrees is named
-    let bad = table(
-        "bad.json",
-        json!({"ping": ["user"], "t/user": ["user", "service"], "t/end": ["user"]}),
-    );
-    let rows_dir = dir.path().join("bad");
-    rows(
-        &rows_dir,
-        &[(
-            "class/m.jsonl",
-            &MATRIX_ROW.replace("TABLE", bad.to_str().unwrap()),
-        )],
-    );
-    let (out, code) = run(&hub, &rows_dir);
-    assert_eq!(code, 1, "{out}");
-    assert!(out.contains("FAIL class/m: step 1 (class_matrix)"), "{out}");
-    assert!(
-        out.contains("t/user as service: allowed, but refused"),
-        "{out}"
-    );
-    assert!(
-        out.contains("ping as service: not allowed, but got"),
-        "{out}"
-    );
-    assert!(!out.contains("t/end as"), "{out}");
+        // a table that allows more than the hub does, or less: each call that disagrees is named
+        let bad = table(
+            "bad.json",
+            json!({"ping": ["user"], "t/user": ["user", "service"], "t/end": ["user"]}),
+        );
+        let rows_dir = dir.path().join("bad");
+        rows(
+            b,
+            &rows_dir,
+            &[(
+                "class/m.jsonl",
+                &MATRIX_ROW.replace("TABLE", bad.to_str().unwrap()),
+            )],
+        );
+        let (out, code) = run(b, &hub, &rows_dir);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("FAIL class/m: step 1 (class_matrix)"), "{out}");
+        assert!(
+            out.contains("t/user as service: allowed, but refused"),
+            "{out}"
+        );
+        assert!(
+            out.contains("ping as service: not allowed, but got"),
+            "{out}"
+        );
+        assert!(!out.contains("t/end as"), "{out}");
+    })
+    .unwrap();
 }

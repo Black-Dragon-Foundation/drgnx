@@ -23,7 +23,7 @@ carries a comment, `# root = "…"`, that says which folder it is for.
 
 ### An edit applies at once
 
-Edit any of these files while drgnx runs and the new value is in effect within a second or two: no restart, no new
+Edit any of these files while drgnx runs and the new value is in effect as soon as the system tells drgnx about the edit: no restart, no new
 session. A file that does not parse keeps the values it last held, and drgnx tells you the problem in a notice.
 
 ### Project and project-local
@@ -53,6 +53,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.history-providers` | no | chooses whose sessions are read |
 | `ai.providers` | no | where requests, and your keys, go |
 | `ai.roles` | no | which provider answers a role |
+| `ai.writing-style` | yes | picks one of the styles that exist; it adds no text ([writing style](writing-style.md)) |
 | `agents.matrix` | no | the grants matrix: what an agent may do unasked |
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
 | `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |
@@ -90,11 +91,17 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `runners.origin-key` | no | the key a runner trusts |
 | `runners.jobs-overlay` | no | what a runner's jobs overlay |
 | `jobs.wait-limit` | no | how long the machine's queue holds a job |
+| `jobs.quiet-minutes` | no | when the machine's queue calls a running job quiet |
+| `jobs.checks-shown` | no | how many ended checks the checks list shows |
+| `jobs.sizing` | yes | a team's choice to make the sizing rules safer (a less safe value is ignored) |
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |
 | `work.only-user-closes` | no | decides who may close your tasks |
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
+| `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
+| `streams.retention-days` | no | how long the hub keeps the logs of merged and closed streams |
+| `streams.mirror-remote` | no | the one remote the stream mirror branches are pushed to |
 | `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
 | `search.model-mirror` | no | where models are downloaded from |
 | `search.builtin` | yes | whether the built-in model embeds the project |
@@ -106,6 +113,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `search.gpus-noticed` | no | what you answered |
 | `search.cpu-limit`, `search.memory-limit`, `search.vram-limit`, `search.gpu-busy`, `search.engine.keep-warm`, `search.fresh-ms` | no | a resource limit of the machine |
 | `search.ignore-rules` | no | whether dot paths and secret-looking names are left out of the index |
+| `retention.outbox-days`, `retention.req-days`, `jobs.ended-days`, `retention.job-check-days`, `retention.disk-evictions-days`, `retention.disk-evictions-rows`, `retention.graph-event-days`, `retention.event-days`, `retention.event-rows`, `retention.step-detail-days`, `retention.step-days`, `retention.spend-days`, `retention.message-days` | no | what the hub's stores keep |
 
 An editor override of one of the "no" keys is not applied at once either: the hub holds it and asks you first.
 
@@ -157,6 +165,17 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 - **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
   flake fixed. A failure before then opens it again.
 
+- **`merge.coarse-above`** (default `8388608`, 8 MiB): the size in bytes above which two streams' merge of a file is
+  judged by whole lines, not by chars. The merge then tells you so in its notice. A stream may set its own value.
+
+- **`streams.retention-days`** (default `90`): how many days the log of a merged or closed stream is kept before the
+  hub compacts it.
+
+- **`streams.mirror-remote`** (default none): the name of a git remote of your repository. The hub keeps a branch
+  `stream/<task>` for each task's stream. With no remote named here, these branches stay on your machine and nothing is
+  pushed. With a name, only those branches go to that remote, and only after the repository's own `pre-commit` hook
+  has passed on them. A repository's own settings file cannot set it.
+
 - **`records.adopt`** (default `true`): whether a folder's record files (plans, specs, notes) are adopted. It is turned
   off for a folder by `records/forget-root`, which writes it to that folder's project-local file; it comes back on with
   `adopt: true` on the next import. A team may also set it in the repository.
@@ -166,6 +185,85 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   agent again on the same session, and stop or kill ends it. `end` ends it. `relaunch` starts the agent again at once,
   at most **`agents.relaunch-limit`** (default `3`) times in ten minutes; past that it waits as `wait` does.
   **`agents.ended-days`** (default `7`) is how long an ended session's row is kept; older ones go at the hub's start.
+
+- **`ui.theme`** (default `"dark"`): the editor's theme, `dark`, `light` or `high-contrast`. A change shows at once in
+  every window. A name that is no theme keeps the theme you have (at the start: `dark`), and the editor's log says so.
+
+- **`render.gpu`** (default `"auto"`): whether the editor may use the graphics card. `auto` lets it decide per change
+  (an animation or a wide blur goes to the card; typing stays on the processor), `never` never wakes the card (a wide
+  blur is then not drawn when it cannot keep the frame rate), `always` sends every drawn change to the card once it is
+  ready. The card is made only when a change needs it and is let go 2 seconds after its last use.
+
+- **`render.flash-damage`** (default `false`): tints each changed rectangle by what drew it: blue for the processor,
+  green for the compositor (a move, a crop or a fade), the attention colour for the graphics card. For finding out why
+  a frame was slow.
+
+- **`text.antialias`** (default `"auto"`): `auto` draws text with subpixel (LCD) masks where they cannot be wrong and
+  grey elsewhere; `lcd` asks for them on macOS too; `grey` never uses them. Subpixel masks need an opaque background, an
+  output that is not rotated and that reports its subpixel order (or **`text.lcd-order`**, default `"auto"`: `rgb`,
+  `bgr`, `vrgb` or `vbgr` for an output that says nothing), and a layer that the graphics card does not move or fade.
+  The masks follow the panel's horizontal order (`rgb` or `bgr`); a panel with vertical subpixels (`vrgb`, `vbgr`)
+  gets grey text.
+  **`text.gamma`** (default `1.0`, 0.5 to 3.0) and **`text.stem-darkening`** (default `false`) tune how heavy text
+  looks. Each change applies at once: the glyphs are drawn again in every window.
+
+## The disk
+
+The `disk.*` keys set how much disk drgnx keeps on each machine and what goes first when space runs short (see
+[Runners](runners.md)). The hub resolves them and sends each runner its policy; the runner plans its own disk. Each key
+takes its value from its own level, so a machine file that sets `disk.total` leaves a `disk.kinds.output.style` of your
+user file alone.
+
+- **Floors.** `disk.stop-floor` (default 2 % of the disk, between 2 GB and 20 GB), `disk.clean-below` (8 %) and
+  `disk.clean-to` (`"+4%"`: `clean-below` plus 4 %). Floors out of order fall back to the built-in three, with a notice.
+- **Budget.** `disk.total` (`"auto"`: half of a dedicated runner's disk, a quarter of a workstation's), `disk.reserve`,
+  `disk.folder-cap`, `disk.unset-floor` (default `"20%"`: the part of a kind's budget kept for projects that set no
+  share), `disk.report-paths` (paths to size and show, never to remove).
+- **Pace.** `disk.max-removals`, `disk.max-pass`, `disk.pace-io`, `disk.pace-max`, `disk.idle-delay`,
+  `disk.keep-uncollected`, and `disk.check` (`"auto"`, `"events"` or a time).
+- **Kinds.** `disk.kinds.<kind>.style` (`value`, `lru` or `never`), `.max`, `.max-age`, `.keep-newest`, `.keep`,
+  `.min-age`, `.half-life`, `.cost-prior`, and `.share` for the kinds that stand for a budget class. The kinds are the
+  ones `drgnx runner disk` lists (`artifact`, `image`, `output`, `job-folder`, `model`, `debug-run`, `shadow-repo`,
+  `vector-cache`, ...).
+- **Backups.** The `disk.kinds.store-backup` keys set the one rotation of every backup copy drgnx keeps (the nightly
+  copies of the work database, the records backups, the update's backup sets): `.keep-newest` is the newest daily copies
+  (default 7), `.keep-weekly` the Sundays besides them (4), `.keep-sets` the update's sets (3) and `.max` what those sets
+  may use together (5 GB, a size in bytes). The disk engine lists the backups and never removes one; the backup code does.
+  An update, which runs while the hub is stopped, uses the built-in numbers.
+- **Step snapshots and the vector cache.** The disk engine lists the shadow repositories of the step snapshots
+  (`shadow-repo`) and Hrafn's vector caches (`vector-cache`) with their sizes and never removes one; their owners keep
+  them under `agents.checkpoint-cap` and `search.cache-cap`.
+- **One machine.** `disk.machine` is a table by machine name; its keys are the ones above without `disk.`, and its
+  `kinds` table is `kinds.<kind>.<field>`. It wins over the global keys, for that machine only.
+- **A project's share.** In your project-local file, `disk.share` (every kind) or `disk.kinds.<kind>.share` gives the
+  project a child share of that kind's budget. A project whose files set none shares what is left. The kind's own key
+  wins over `disk.share` at one level.
+
+A repository's own settings file (`.drgnx/settings.toml`) may only **lower**: `max`, `max-age`, `keep-newest` and a
+`style` other than `never` of a kind. A value above yours is clamped to yours, and any other `disk.*` key there is
+ignored; each case is one notice that names the key and both places. No `disk.*` key can be changed by an agent.
+
+## Retention
+
+Every table of the hub that grows has a bound, so the files stay small and the hub's start stays fast. Each key is a
+whole number of days (or rows, where the name says so) of at least 1. Each store prunes at the hub's start and once a day;
+a row that is still needed stays whatever the key says. A repository's settings file cannot set any of them.
+
+| Key | Default | What it bounds |
+|---|---|---|
+| `retention.outbox-days` | 7 | acknowledged and lost outbox rows (a pending row never goes) |
+| `retention.req-days` | 7 | the kept outcomes of commands, for a replay (keep at least the clients' retry horizon) |
+| `jobs.ended-days` | 7 | an ended job and its history |
+| `retention.job-check-days` | 7 | ended checks (an open check never goes) |
+| `retention.disk-evictions-days` | 30 | the records of removals on a runner's disk |
+| `retention.disk-evictions-rows` | 50000 | the most of those records; the oldest go first |
+| `retention.graph-event-days` | 14 | the resource graph's events (the state just before the cut is kept) |
+| `retention.event-days` | 30 | events of the work log (questions, answers and decisions never go, and no event a live cursor has not read) |
+| `retention.event-rows` | 100000 | the most events kept; the oldest unprotected go first |
+| `retention.step-detail-days` | 90 | the detail of the steps of ended sessions |
+| `retention.step-days` | 180 | the steps of ended sessions (a step a history operation names stays) |
+| `retention.spend-days` | 90 | spend rows; older rows are summed into one row per day, job, task, agent, provider and model, so a budget's sum does not change |
+| `retention.message-days` | 180 | sent messages; older ones are first appended to `<data>/archive/messages-YYYY-MM.jsonl` (queued and sending ones never go) |
 
 ## Moving from `settings.el`
 

@@ -31,14 +31,16 @@ impl From<&str> for StoreId {
 pub enum Delta {
     /// work.db: records (entities of the graph) written.
     Records { ids: BTreeSet<String> },
-    /// runtime.db job store: jobs written.
-    Jobs { ids: BTreeSet<String> },
+    /// jobs.db job store: jobs written, and the checks (by id) whose record or whose jobs' ends changed with them.
+    Jobs {
+        ids: BTreeSet<String>,
+        #[serde(default)]
+        checks: BTreeSet<String>,
+    },
     /// runtime.db sessions: sessions written.
     Sessions { ids: BTreeSet<String> },
     /// Settings: keys set.
     Settings { keys: BTreeSet<String> },
-    /// history.db: documents whose history grew.
-    History { docs: BTreeSet<String> },
     /// work.db's coordination tables (cards, messages, events, spend, lanes, agents, review marks): rows written, named
     /// `table:id`.
     Coord { rows: BTreeSet<String> },
@@ -52,25 +54,56 @@ pub enum Delta {
     Presence { keys: BTreeSet<String> },
     /// The machines the Work space lists (reports, expiries, the local slots): machines added, removed or changed.
     Machines { names: BTreeSet<String> },
+    /// A code index's root state (Hrafn: idle, running, paused, stopped): the roots whose state changed, by store id. The
+    /// state is read from `search/status`; the change names only the root.
+    State { roots: BTreeSet<String> },
+    /// streams.db (spor): streams whose state or events changed, and the documents (by id) that got events.
+    Streams {
+        streams: BTreeSet<String>,
+        docs: BTreeSet<String>,
+    },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
+    /// The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.
+    Docs { ids: BTreeSet<String> },
+    /// A store thread's pressure moved (`urdr::pressure`): a fact of this run, not a record. The store thread is the
+    /// only publisher; the fact is the value itself (the thread keeps no other copy a reader could ask), so a reader takes
+    /// the ring's newest change ([`crate::Bus::last`]). Two of them join into the newer.
+    Pressure {
+        /// The store's file, with its folder (`code/ab12.db`).
+        store: String,
+        /// `normal`, `elevated` or `saturated`.
+        state: String,
+        /// The reason in words, with its number (none for `normal`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        /// The time of day (milliseconds since the epoch) the state was entered.
+        at_ms: u64,
+    },
 }
 
 impl Delta {
     /// The entities this delta names.
     pub fn entities(&self) -> impl Iterator<Item = &str> {
+        let extra = match self {
+            Delta::Streams { docs, .. } => Some(docs),
+            Delta::Jobs { checks, .. } => Some(checks),
+            _ => None,
+        };
         let set = match self {
-            Delta::Records { ids } | Delta::Jobs { ids } | Delta::Sessions { ids } => Some(ids),
+            Delta::Streams { streams, .. } => Some(streams),
+            Delta::Jobs { ids, .. } => Some(ids),
+            Delta::Records { ids } | Delta::Sessions { ids } | Delta::Docs { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
-            Delta::History { docs } => Some(docs),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
             Delta::Plugins { names } | Delta::Runners { names } | Delta::Machines { names } => {
                 Some(names)
             }
-            Delta::Snapshot => None,
+            Delta::State { roots } => Some(roots),
+            Delta::Snapshot | Delta::Pressure { .. } => None,
         };
-        set.into_iter().flatten().map(String::as_str)
+        set.into_iter().chain(extra).flatten().map(String::as_str)
     }
 
     /// Whether OTHER is of the same kind (so [`Delta::join`] takes it).
@@ -82,21 +115,54 @@ impl Delta {
     /// when it is not.
     pub fn join(&mut self, other: &Delta) -> bool {
         match (self, other) {
+            (
+                Delta::Jobs {
+                    ids: ia,
+                    checks: ca,
+                },
+                Delta::Jobs {
+                    ids: ib,
+                    checks: cb,
+                },
+            ) => {
+                ia.extend(ib.iter().cloned());
+                ca.extend(cb.iter().cloned());
+                true
+            }
             (Delta::Records { ids: a }, Delta::Records { ids: b })
-            | (Delta::Jobs { ids: a }, Delta::Jobs { ids: b })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
+            | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
             | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
-            | (Delta::History { docs: a }, Delta::History { docs: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })
             | (Delta::Privacy { projects: a }, Delta::Privacy { projects: b })
             | (Delta::Plugins { names: a }, Delta::Plugins { names: b })
             | (Delta::Runners { names: a }, Delta::Runners { names: b })
-            | (Delta::Machines { names: a }, Delta::Machines { names: b }) => {
+            | (Delta::Machines { names: a }, Delta::Machines { names: b })
+            | (Delta::State { roots: a }, Delta::State { roots: b }) => {
                 a.extend(b.iter().cloned());
                 true
             }
+            (
+                Delta::Streams {
+                    streams: sa,
+                    docs: da,
+                },
+                Delta::Streams {
+                    streams: sb,
+                    docs: db,
+                },
+            ) => {
+                sa.extend(sb.iter().cloned());
+                da.extend(db.iter().cloned());
+                true
+            }
             (Delta::Snapshot, Delta::Snapshot) => true,
+            // a pressure fact is the whole state of its store: the newer replaces the older
+            (this @ Delta::Pressure { .. }, other @ Delta::Pressure { .. }) => {
+                *this = other.clone();
+                true
+            }
             _ => false,
         }
     }

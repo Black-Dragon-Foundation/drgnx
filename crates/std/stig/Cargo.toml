@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 villa.workspace = true
 rustix.workspace = true
+eitri = { path = "../../hub/eitri", version = "0.1.0" }  # `os-release` is read through eitri, after its link is resolved
+saman.workspace = true  # the `&Blocking` token that read takes
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -18,6 +18,8 @@ use stofn::proc;
 #[cfg(test)]
 use vitni::runtime_db;
 mod gateway {
+    pub use vitni::kv::kv_del;
+    #[cfg(test)]
     pub use vitni::kv::{kv_get, kv_set};
 }
 #[cfg(test)]

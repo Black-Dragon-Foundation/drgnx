@@ -20,9 +20,16 @@ let log_dir = stig::state().join("log");
   `stig::system_runtime_dir()` (a relative `XDG_RUNTIME_DIR` is ignored), and `stig::SYSTEM_RUNTIME_VAR` names the
   variable for a child that is pointed at another one. `stig::SYSTEM_DATA_DIRS_VAR` and `stig::SYSTEM_CONFIG_DIRS_VAR`
   name the system's search paths for a tool (a Jupyter kernel) that finds what other programs installed.
+- `stig::profile()` is the profile in use, and `Profile::name()` its name. `--profile` sets no variable of the process, so
+  code that hands an environment to another part (the hub link) calls `Env::with_profile(stig::profile())` on it: the
+  folders that part reads are then the profile's, as `stig::config()` and the others are.
 - A test never resolves the real directories: `raun::Sandbox` calls `stig::init_for_test(temp)`, and every directory
   is under the temp root with the `test` profile.
 - `Dirs::from_lookup` resolves from any environment, for code that must answer for another one.
+- The GPU driver's shader cache: the editor's `main` calls `stig::own_driver_cache()` once, after the profile is chosen
+  and before any thread starts. It sets `stig::DRIVER_CACHE_VAR` (`MESA_SHADER_CACHE_DIR`) to `driver/` in `cache()`,
+  unless the user set it (`driver_cache_from` decides, over any environment). It is `unsafe`: it changes the process's
+  environment, which only a single-threaded process may do.
 
 **Enforced by:** clippy's `disallowed-methods` on `std::env::home_dir`, and the scan rule `no-env-home` (a string
 literal `"HOME"` or `"XDG_…"`). Owner: `stig`. Conformance: `crates/std/stig/tests/conformance.rs`.

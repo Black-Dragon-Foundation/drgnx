@@ -77,8 +77,8 @@ pub async fn on_written(
         return;
     }
     let owned = path.to_path_buf();
-    let read = crate::clock::blocking(move || {
-        let meta = std::fs::metadata(&owned).ok()?;
+    let read = crate::clock::blocking(move |b| {
+        let meta = eitri::fs::metadata(b, &owned).ok()?;
         if !meta.is_file() || meta.len() > READ_MAX {
             return None;
         }
@@ -88,7 +88,7 @@ pub async fn on_written(
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
             .as_secs_f64();
-        Some((eitri::fs::read_to_string(&owned).ok()?, mtime))
+        Some((eitri::fs::read_to_string(b, &owned).ok()?, mtime))
     })
     .await;
     let Ok(Some((text, mtime))) = read else {

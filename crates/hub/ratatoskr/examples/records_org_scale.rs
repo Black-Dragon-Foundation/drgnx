@@ -8,7 +8,7 @@
 
 use norn::deny::DenyList;
 use norn::store::CoordDb;
-use ratatoskr::records::{Ears, Mirrors, ViewEvent, import_core, status_core};
+use ratatoskr::records::{Ears, Mirrors, Pick, ViewEvent, import_core, status_core};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -28,11 +28,11 @@ fn io(e: std::io::Error) -> villa::Error {
     villa::Error::from(e)
 }
 
-fn put(path: &Path, text: &str) -> villa::Result<()> {
+fn put(b: &saman::Blocking, path: &Path, text: &str) -> villa::Result<()> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(io)?;
+        eitri::fs::create_dir_all(b, dir).map_err(io)?;
     }
-    eitri::fs::write(path, text).map_err(io)
+    eitri::fs::write(b, path, text).map_err(io)
 }
 
 /// TEXT padded with prose to about BYTES.
@@ -102,7 +102,7 @@ fn deferred() -> String {
 }
 
 /// The tree under ROOT; its size in bytes.
-fn generate(root: &Path) -> villa::Result<u64> {
+fn generate(b: &saman::Blocking, root: &Path) -> villa::Result<u64> {
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     for i in 0..PLANS {
         let dir = root.join(format!("docs/plans/p{:02}", i / 100));
@@ -123,7 +123,7 @@ fn generate(root: &Path) -> villa::Result<u64> {
     files.push((root.join("DEFERRED.md"), deferred()));
     let mut bytes = 0;
     for (p, t) in &files {
-        put(p, t)?;
+        put(b, p, t)?;
         bytes += t.len() as u64;
     }
     Ok(bytes)
@@ -139,8 +139,8 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 /// The process's peak resident set, KiB (`VmHWM`).
-fn peak_rss_kib() -> f64 {
-    eitri::fs::read_to_string("/proc/self/status")
+fn peak_rss_kib(b: &saman::Blocking) -> f64 {
+    eitri::fs::read_to_string(b, "/proc/self/status")
         .ok()
         .and_then(|s| {
             s.lines()
@@ -153,9 +153,13 @@ fn peak_rss_kib() -> f64 {
 /// One rep on a fresh store under STATE: the four timings, ms.
 async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let fail = |e: runstav::wire::Error| villa::Error::internal(e.message);
-    let db = CoordDb::spawn(state.join(urdr::graph::WORK_DB));
+    let file = state.join(urdr::graph::WORK_DB);
+    let db = ratatoskr::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
     let mirrors = Mirrors::default();
-    let deny = DenyList::load(&state.join("home"), &state.join("config"));
+    let (home, config) = (state.join("home"), state.join("config"));
+    let deny =
+        ratatoskr::clock::blocking(move |b| std::sync::Arc::new(DenyList::load(b, &home, &config)))
+            .await?;
     let hub = state.join("hub");
     let quiet = |_e: ViewEvent| {};
     let ears = Ears {
@@ -163,7 +167,7 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         deny: &deny,
     };
     let t = stund::Instant::now();
-    let cold = import_core(&db, &mirrors, &hub, root, None, None, false, ears)
+    let cold = import_core(&db, &mirrors, &hub, root, Pick::default(), ears)
         .await
         .map_err(fail)?;
     let cold_ms = ms(t);
@@ -174,7 +178,7 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         )));
     }
     let t = stund::Instant::now();
-    import_core(&db, &mirrors, &hub, root, None, None, false, ears)
+    import_core(&db, &mirrors, &hub, root, Pick::default(), ears)
         .await
         .map_err(fail)?;
     let again_ms = ms(t);
@@ -188,6 +192,11 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
 }
 
 fn main() -> villa::Result<()> {
+    saman::entry(run)?
+}
+
+/// The measurement, on the main thread (B its token).
+fn run(b: &saman::Blocking) -> villa::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(tree), Some(out)) = (args.first(), args.get(1)) else {
         return Err(villa::Error::invalid(
@@ -197,22 +206,22 @@ fn main() -> villa::Result<()> {
     let reps: usize = args.get(2).and_then(|r| r.parse().ok()).unwrap_or(5).max(1);
     // absolute: the deny list (personal notes) compares absolute paths
     let tree = std::path::absolute(tree).map_err(io)?;
-    if tree.exists() {
-        std::fs::remove_dir_all(&tree).map_err(io)?;
+    if eitri::fs::present(b, &tree) {
+        eitri::fs::remove_dir_all(b, &tree).map_err(io)?;
     }
     let root = tree.join("folder");
-    let bytes = generate(&root)?;
+    let bytes = generate(b, &root)?;
     let mut runs: Vec<[f64; 4]> = Vec::new();
     for r in 0..reps {
         let state = tree.join(format!("state-{r}"));
-        std::fs::create_dir_all(&state).map_err(io)?;
-        let one = saman::block_on_current(rep(&root, &state))?;
+        eitri::fs::create_dir_all(b, &state).map_err(io)?;
+        let one = saman::apart(b, "records-rep", rep(&root, &state))??;
         annall::cli_out(&format!(
             "rep {r}: cold {:.0} ms, again {:.0} ms, sync_all {:.0} ms, status {:.0} ms",
             one[0], one[1], one[2], one[3]
         ))?;
         runs.push(one);
-        std::fs::remove_dir_all(&state).map_err(io)?;
+        eitri::fs::remove_dir_all(b, &state).map_err(io)?;
     }
     let col = |i: usize| median(runs.iter().map(|r| r[i]).collect());
     let report = json!({
@@ -220,12 +229,12 @@ fn main() -> villa::Result<()> {
         "import_again_ms": col(1),
         "sync_all_ms": col(2),
         "status_ms": col(3),
-        "peak_rss_kib": peak_rss_kib(),
+        "peak_rss_kib": peak_rss_kib(b),
         "tree_bytes": bytes as f64,
         "tree_files": (PLANS + LEDGERS + SPECS + DECISIONS + 1) as f64,
         "reps": reps as f64,
     });
-    put(Path::new(out), &report.to_string())?;
-    std::fs::remove_dir_all(&tree).map_err(io)?;
+    put(b, Path::new(out), &report.to_string())?;
+    eitri::fs::remove_dir_all(b, &tree).map_err(io)?;
     Ok(())
 }

@@ -167,12 +167,13 @@ fn walk(repo: &Repository, index: &gix::index::State) -> io::Result<(Vec<String>
 
 /// The raw blob id of a working-tree file (a link's is its target), read beneath `root` with no link followed.
 fn raw_hash(
+    b2: &saman::Blocking,
     repo: &Repository,
     root: &eitri::Pinned,
     root_path: &Path,
     rel: &str,
 ) -> io::Result<String> {
-    let bytes = match eitri::read_regular(root.fd.as_fd(), Path::new(rel), u64::MAX) {
+    let bytes = match eitri::read_regular(b2, root.fd.as_fd(), Path::new(rel), u64::MAX) {
         Ok(b) => b,
         Err(eitri::FsError::Link { .. }) | Err(eitri::FsError::NotRegular) => {
             // the last component is a link (its parents were checked by the read's resolution)
@@ -180,15 +181,15 @@ fn raw_hash(
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty());
             if let Some(dir) = parent {
-                eitri::open_beneath(root.fd.as_fd(), dir, eitri::Kind::Dir)
+                eitri::open_beneath(b2, root.fd.as_fd(), dir, eitri::Kind::Dir)
                     .map_err(|e| io::Error::other(format!("{rel}: {e}")))?;
             }
-            let meta = std::fs::symlink_metadata(root_path.join(rel))?;
+            let meta = eitri::fs::symlink_metadata(b2, root_path.join(rel))?;
             if !meta.file_type().is_symlink() {
                 return Err(io::Error::other(format!("{rel}: not a file or a link")));
             }
             std::os::unix::ffi::OsStringExt::into_vec(
-                std::fs::read_link(root_path.join(rel))?.into_os_string(),
+                eitri::fs::read_link(b2, root_path.join(rel))?.into_os_string(),
             )
         }
         Err(e) => return Err(io::Error::other(format!("{rel}: {e}"))),
@@ -265,7 +266,7 @@ impl TreeGit for GixDoor {
         DoorKind::Gix
     }
 
-    fn head(&self, root: &Path) -> io::Result<Head> {
+    fn head(&self, _b: &saman::Blocking, root: &Path) -> io::Result<Head> {
         let repo = open(root)?;
         let head = repo.head().map_err(err)?;
         Ok(Head {
@@ -276,7 +277,13 @@ impl TreeGit for GixDoor {
         })
     }
 
-    fn tree_diff(&self, root: &Path, a: &str, b: &str) -> io::Result<Vec<TreeChange>> {
+    fn tree_diff(
+        &self,
+        _b2: &saman::Blocking,
+        root: &Path,
+        a: &str,
+        b: &str,
+    ) -> io::Result<Vec<TreeChange>> {
         let repo = open(root)?;
         let mut out = Vec::new();
         diff(
@@ -290,7 +297,7 @@ impl TreeGit for GixDoor {
         Ok(out)
     }
 
-    fn stat_status(&self, root: &Path) -> io::Result<Status> {
+    fn stat_status(&self, _b: &saman::Blocking, root: &Path) -> io::Result<Status> {
         let repo = open(root)?;
         let index = index_of(&repo)?;
         let opts = repo.stat_options().map_err(err)?;
@@ -333,7 +340,12 @@ impl TreeGit for GixDoor {
         })
     }
 
-    fn ls_tree(&self, root: &Path, commit: &str) -> io::Result<Vec<TreeEntry>> {
+    fn ls_tree(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        commit: &str,
+    ) -> io::Result<Vec<TreeEntry>> {
         let repo = open(root)?;
         let mut m = BTreeMap::new();
         flatten(&repo, commit_tree(&repo, commit)?, "", &mut m)?;
@@ -346,24 +358,29 @@ impl TreeGit for GixDoor {
             .collect())
     }
 
-    fn blobs(&self, root: &Path, paths: &[String]) -> io::Result<Vec<Blob>> {
+    fn blobs(&self, b: &saman::Blocking, root: &Path, paths: &[String]) -> io::Result<Vec<Blob>> {
         let repo = open(root)?;
         let index = index_of(&repo)?;
         let uncertain: HashSet<String> = filtered_in(&repo, &index, paths)?.into_iter().collect();
-        let pinned = eitri::open_path(root, eitri::Kind::Dir)
+        let pinned = eitri::open_path(b, root, eitri::Kind::Dir)
             .map_err(|e| io::Error::other(format!("tree root: {e}")))?;
         paths
             .iter()
             .map(|p| {
                 Ok(Blob {
-                    id: raw_hash(&repo, &pinned, root, p)?,
+                    id: raw_hash(b, &repo, &pinned, root, p)?,
                     uncertain: uncertain.contains(p),
                 })
             })
             .collect()
     }
 
-    fn filtered(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+    fn filtered(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> io::Result<Vec<String>> {
         let repo = open(root)?;
         let index = index_of(&repo)?;
         filtered_in(&repo, &index, paths)
@@ -377,7 +394,7 @@ impl TreeGit for GixDoor {
 /// The file list's questions, in-process: the fallback listing of a touched tree runs on it. `history` and `show`
 /// (the eval's) are not served.
 impl Git for GixDoor {
-    fn ls_files(&self, root: &Path) -> io::Result<Vec<String>> {
+    fn ls_files(&self, _b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
         let repo = open(root)?;
         let index = index_of(&repo)?;
         let mut all: Vec<String> = index
@@ -392,27 +409,27 @@ impl Git for GixDoor {
         Ok(all)
     }
 
-    fn ignored(&self, root: &Path) -> io::Result<Vec<String>> {
-        crate::files::cli::ignored_files(root)
+    fn ignored(&self, b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
+        crate::files::cli::ignored_files(b, root)
     }
 
-    fn blobs(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+    fn blobs(&self, b: &saman::Blocking, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
         let repo = open(root)?;
-        let pinned = eitri::open_path(root, eitri::Kind::Dir)
+        let pinned = eitri::open_path(b, root, eitri::Kind::Dir)
             .map_err(|e| io::Error::other(format!("tree root: {e}")))?;
         paths
             .iter()
-            .map(|p| raw_hash(&repo, &pinned, root, p))
+            .map(|p| raw_hash(b, &repo, &pinned, root, p))
             .collect()
     }
 
-    fn head(&self, root: &Path) -> io::Result<String> {
-        TreeGit::head(self, root)?
+    fn head(&self, b: &saman::Blocking, root: &Path) -> io::Result<String> {
+        TreeGit::head(self, b, root)?
             .id
             .ok_or_else(|| io::Error::other("gix: HEAD is unborn"))
     }
 
-    fn nested(&self, root: &Path) -> io::Result<Vec<String>> {
+    fn nested(&self, _b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
         let repo = open(root)?;
         let index = index_of(&repo)?;
         let mut out = walk(&repo, &index)?.1;
@@ -428,7 +445,12 @@ impl Git for GixDoor {
         Ok(out)
     }
 
-    fn generated(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+    fn generated(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> io::Result<Vec<String>> {
         let repo = open(root)?;
         let index = index_of(&repo)?;
         attr_hits(
@@ -440,14 +462,25 @@ impl Git for GixDoor {
         )
     }
 
-    fn history(&self, _root: &Path, _limit: usize) -> io::Result<Vec<Commit>> {
+    fn history(
+        &self,
+        _b: &saman::Blocking,
+        _root: &Path,
+        _limit: usize,
+    ) -> io::Result<Vec<Commit>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "gix door: no history",
         ))
     }
 
-    fn show(&self, _root: &Path, _rev: &str, _path: &str) -> io::Result<Vec<u8>> {
+    fn show(
+        &self,
+        _b: &saman::Blocking,
+        _root: &Path,
+        _rev: &str,
+        _path: &str,
+    ) -> io::Result<Vec<u8>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "gix door: no show",

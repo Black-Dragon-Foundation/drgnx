@@ -45,11 +45,11 @@ pub fn at(dir: &Path, name: &str) -> Overlay {
 
 /// A new layer NAME under the attempt folder DIR (`DIR/NAME.upper`, `DIR/NAME.work`), empty: what an earlier try of
 /// the same attempt left there goes first.
-pub fn make(dir: &Path, name: &str) -> villa::Result<Overlay> {
+pub fn make(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Overlay> {
     let o = at(dir, name);
-    remove(&o);
+    remove(b, &o);
     for d in [&o.upper, &o.work] {
-        std::fs::create_dir_all(d)
+        eitri::fs::create_dir_all(b, d)
             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
     }
     Ok(o)
@@ -59,13 +59,13 @@ pub fn make(dir: &Path, name: &str) -> villa::Result<Overlay> {
 /// first, and the kernel's work folder of a rootless overlay (`work/work`, a sub-uid's, mode 0) is removed inside
 /// podman's user namespace (`podman unshare rm -r`). A failure is said, never fatal: the runner's cleanup removes the
 /// attempt folder later.
-pub fn remove(o: &Overlay) {
+pub fn remove(b: &saman::Blocking, o: &Overlay) {
     for d in [&o.upper, &o.work] {
-        if std::fs::symlink_metadata(d).is_err() {
+        if eitri::fs::symlink_metadata(b, d).is_err() {
             continue;
         }
-        open_up(d);
-        if std::fs::remove_dir_all(d).is_ok() {
+        open_up(b, d);
+        if eitri::fs::remove_dir_all(b, d).is_ok() {
             continue;
         }
         let args = [
@@ -75,7 +75,7 @@ pub fn remove(o: &Overlay) {
             "--".as_ref(),
             d.as_os_str(),
         ];
-        match crate::tool::limited(Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
+        match crate::tool::limited(b, Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
             Ok(out) if out.status.success() => {}
             Ok(out) => annall::eline!(
                 "sleipnir: the layer {}: {}",
@@ -89,9 +89,9 @@ pub fn remove(o: &Overlay) {
 
 /// Every folder under DIR (DIR too) made readable, writable and searchable by its owner, never following a link, so a
 /// folder left at mode 0 can be removed; one this user can't change is left as it is.
-fn open_up(dir: &Path) {
+fn open_up(b: &saman::Blocking, dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    let Ok(m) = std::fs::symlink_metadata(dir) else {
+    let Ok(m) = eitri::fs::symlink_metadata(b, dir) else {
         return;
     };
     if !m.is_dir() {
@@ -99,15 +99,16 @@ fn open_up(dir: &Path) {
     }
     let mode = m.permissions().mode();
     if mode & 0o700 != 0o700
-        && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700)).is_err()
+        && eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(mode | 0o700))
+            .is_err()
     {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
-        open_up(&e.path());
+        open_up(b, &e.path());
     }
 }
 
@@ -150,11 +151,15 @@ pub fn report_file(
 
 /// The text the parser reads: the report's (REPORT), or none (the log, LOG, is read then); and, for a report the
 /// stage did not write, the line that says so. The report is read never following a link: the stage made the file.
-pub fn report_text(report: Option<&ReportFile>, _log: &Path) -> (Option<Vec<u8>>, Option<String>) {
+pub fn report_text(
+    b: &saman::Blocking,
+    report: Option<&ReportFile>,
+    _log: &Path,
+) -> (Option<Vec<u8>>, Option<String>) {
     let Some(r) = report else {
         return (None, None);
     };
-    match eitri::read_file(std::path::Path::new(&r.host), eitri::SMALL_FILE) {
+    match eitri::read_file(b, std::path::Path::new(&r.host), eitri::SMALL_FILE) {
         Ok(bytes) => (Some(bytes), None),
         Err(e) => (
             None,
@@ -167,10 +172,10 @@ pub fn report_text(report: Option<&ReportFile>, _log: &Path) -> (Option<Vec<u8>>
 }
 
 /// Writes the attempt folder DIR's disk cap: GIB GiB (0: none, and no file).
-pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
+pub fn set_disk_cap(b: &saman::Blocking, dir: &Path, gib: u32) -> villa::Result<()> {
     let f = dir.join(DISK_CAP);
     if gib == 0 {
-        return match std::fs::remove_file(&f) {
+        return match eitri::fs::remove_file(b, &f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(villa::Error::io(format!("{}: {e}", f.display())))
             }
@@ -178,6 +183,7 @@ pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
         };
     }
     eitri::replace_file(
+        b,
         std::path::Path::new(&f),
         AsRef::<[u8]>::as_ref(&(u64::from(gib) << 30).to_string()),
     )
@@ -185,12 +191,16 @@ pub fn set_disk_cap(dir: &Path, gib: u32) -> villa::Result<()> {
 }
 
 /// The attempt folder DIR's disk cap in bytes, if it has one.
-pub fn disk_cap(dir: &Path) -> Option<u64> {
-    eitri::read_string(std::path::Path::new(&dir.join(DISK_CAP)), eitri::SMALL_FILE)
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+pub fn disk_cap(b: &saman::Blocking, dir: &Path) -> Option<u64> {
+    eitri::read_string(
+        b,
+        std::path::Path::new(&dir.join(DISK_CAP)),
+        eitri::SMALL_FILE,
+    )
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
 }
 
 #[cfg(test)]
@@ -294,53 +304,66 @@ mod tests {
     /// [D] the parser reads the report the stage wrote; one it did not write is named, and the log is read instead
     #[test]
     fn a_report_the_stage_did_not_write_is_named() {
-        let d = tempfile::tempdir().unwrap();
-        let log = d.path().join("log");
-        eitri::replace_file(std::path::Path::new(&log), "the log\n".as_bytes()).unwrap();
-        let host = d.path().join("junit.xml");
-        let r = ReportFile {
-            rel: "junit.xml".into(),
-            host: host.clone(),
-        };
-        let (text, missing) = report_text(Some(&r), &log);
-        assert_eq!(text, None);
-        assert!(
-            missing.as_deref().is_some_and(|m| m.contains("junit.xml")),
-            "{missing:?}"
-        );
-        eitri::replace_file(std::path::Path::new(&host), "<testsuites/>".as_bytes()).unwrap();
-        assert_eq!(
-            report_text(Some(&r), &log),
-            (Some(b"<testsuites/>".to_vec()), None)
-        );
-        assert_eq!(report_text(None, &log), (None, None));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            eitri::replace_file(b, std::path::Path::new(&log), "the log\n".as_bytes()).unwrap();
+            let host = d.path().join("junit.xml");
+            let r = ReportFile {
+                rel: "junit.xml".into(),
+                host: host.clone(),
+            };
+            let (text, missing) = report_text(b, Some(&r), &log);
+            assert_eq!(text, None);
+            assert!(
+                missing.as_deref().is_some_and(|m| m.contains("junit.xml")),
+                "{missing:?}"
+            );
+            eitri::replace_file(b, std::path::Path::new(&host), "<testsuites/>".as_bytes())
+                .unwrap();
+            assert_eq!(
+                report_text(b, Some(&r), &log),
+                (Some(b"<testsuites/>".to_vec()), None)
+            );
+            assert_eq!(report_text(b, None, &log), (None, None));
+        })
+        .unwrap();
     }
 
     /// [D] a layer is made empty under the attempt folder, and removed whole, even with the kernel's work folder left
     /// at mode 0
     #[test]
     fn a_layer_is_made_under_the_attempt_and_removed_whole() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let o = make(d.path(), "tree").unwrap();
-        assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
-        assert!(o.upper.is_dir() && o.work.is_dir());
-        std::fs::create_dir_all(o.upper.join("packages/app/node_modules")).unwrap();
-        let locked = o.work.join("work");
-        std::fs::create_dir_all(locked.join("x")).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        remove(&o);
-        assert!(!o.upper.exists() && !o.work.exists(), "the layer is gone");
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let d = tempfile::tempdir().unwrap();
+            let o = make(b, d.path(), "tree").unwrap();
+            assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
+            assert!(eitri::fs::is_dir(b, &o.upper) && eitri::fs::is_dir(b, &o.work));
+            eitri::fs::create_dir_all(b, o.upper.join("packages/app/node_modules")).unwrap();
+            let locked = o.work.join("work");
+            eitri::fs::create_dir_all(b, locked.join("x")).unwrap();
+            eitri::fs::set_permissions(b, &locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            remove(b, &o);
+            assert!(
+                !eitri::fs::present(b, &o.upper) && !eitri::fs::present(b, &o.work),
+                "the layer is gone"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] the disk cap is written in bytes for a job with `disk_gib`, and not at all without
     #[test]
     fn the_disk_cap_is_the_jobs_disk_gib() {
-        let d = tempfile::tempdir().unwrap();
-        set_disk_cap(d.path(), 3).unwrap();
-        assert_eq!(disk_cap(d.path()), Some(3 << 30));
-        let e = tempfile::tempdir().unwrap();
-        set_disk_cap(e.path(), 0).unwrap();
-        assert_eq!(disk_cap(e.path()), None);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            set_disk_cap(b, d.path(), 3).unwrap();
+            assert_eq!(disk_cap(b, d.path()), Some(3 << 30));
+            let e = tempfile::tempdir().unwrap();
+            set_disk_cap(b, e.path(), 0).unwrap();
+            assert_eq!(disk_cap(b, e.path()), None);
+        })
+        .unwrap();
     }
 }

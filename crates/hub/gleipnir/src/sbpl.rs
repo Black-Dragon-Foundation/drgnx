@@ -420,7 +420,7 @@ pub fn quote(s: &str) -> Result<String, Refusal> {
 /// planted before is used: an existing name is never reused, another random suffix is tried), returned as its true
 /// name. `sid` is a plain name: letters, digits, `.`, `_`, `-`, not starting with `.` or `-`, at most 64 bytes.
 /// Removing it is the caller's job.
-pub fn session_tmpdir(parent: &Path, sid: &str) -> io::Result<PathBuf> {
+pub fn session_tmpdir(b: &saman::Blocking, parent: &Path, sid: &str) -> io::Result<PathBuf> {
     use rustix::fs::{Mode as Perm, OFlags};
     use std::os::unix::fs::DirBuilderExt;
     let plain = !sid.is_empty()
@@ -435,7 +435,7 @@ pub fn session_tmpdir(parent: &Path, sid: &str) -> io::Result<PathBuf> {
     }
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
-        io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut bytes)?;
+        io::Read::read_exact(&mut eitri::fs::open(b, "/dev/urandom")?, &mut bytes)?;
         let dir = parent.join(format!("gleipnir-{sid}-{:016x}", u64::from_ne_bytes(bytes)));
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => {
@@ -443,7 +443,7 @@ pub fn session_tmpdir(parent: &Path, sid: &str) -> io::Result<PathBuf> {
                 let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
                 let fd = rustix::fs::open(&dir, flags, Perm::empty())?;
                 rustix::fs::fchmod(&fd, Perm::from_raw_mode(0o700))?;
-                return fs::canonicalize(&dir);
+                return eitri::fs::canonicalize(b, &dir);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -2091,30 +2091,33 @@ mod tests {
 
     #[test]
     fn session_tmpdir_is_private_fresh_and_its_true_name() {
-        let top = tempfile::Builder::new()
-            .prefix("glp-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let real = top.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        let link = top.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let a = session_tmpdir(&link, "S1").unwrap();
-        let b = session_tmpdir(&link, "S1").unwrap();
-        assert_ne!(a, b);
-        for d in [&a, &b] {
-            assert_eq!(d, &std::fs::canonicalize(d).unwrap());
-            assert!(d.starts_with(std::fs::canonicalize(&real).unwrap()));
-            let m = std::fs::symlink_metadata(d).unwrap();
-            assert!(m.is_dir());
-            assert_eq!(m.permissions().mode() & 0o7777, 0o700);
-            let name = d.file_name().unwrap().to_str().unwrap();
-            assert!(name.starts_with("gleipnir-S1-") && name.len() > "gleipnir-S1-".len() + 8);
-        }
-        let long = "x".repeat(65);
-        for bad in ["", ".x", "-x", "a/b", "..", "a b", "a\nb", long.as_str()] {
-            let e = session_tmpdir(&real, bad).unwrap_err();
-            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
-        }
+        saman::entry(|b2| {
+            let top = tempfile::Builder::new()
+                .prefix("glp-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let real = top.path().join("real");
+            eitri::fs::create_dir(b2, &real).unwrap();
+            let link = top.path().join("link");
+            eitri::fs::symlink(b2, &real, &link).unwrap();
+            let a = session_tmpdir(b2, &link, "S1").unwrap();
+            let b = session_tmpdir(b2, &link, "S1").unwrap();
+            assert_ne!(a, b);
+            for d in [&a, &b] {
+                assert_eq!(d, &eitri::fs::canonicalize(b2, d).unwrap());
+                assert!(d.starts_with(eitri::fs::canonicalize(b2, &real).unwrap()));
+                let m = eitri::fs::symlink_metadata(b2, d).unwrap();
+                assert!(m.is_dir());
+                assert_eq!(m.permissions().mode() & 0o7777, 0o700);
+                let name = d.file_name().unwrap().to_str().unwrap();
+                assert!(name.starts_with("gleipnir-S1-") && name.len() > "gleipnir-S1-".len() + 8);
+            }
+            let long = "x".repeat(65);
+            for bad in ["", ".x", "-x", "a/b", "..", "a b", "a\nb", long.as_str()] {
+                let e = session_tmpdir(b2, &real, bad).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+            }
+        })
+        .unwrap();
     }
 }

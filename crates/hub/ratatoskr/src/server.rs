@@ -24,6 +24,7 @@
 
 use crate::cli::{AgentSocket, ServeArgs, Supervisor};
 use crate::conn;
+use crate::control;
 use crate::coord;
 use crate::front::Front;
 use crate::gateway;
@@ -35,6 +36,7 @@ use crate::store::WorkDb;
 use crate::{Exit, log, runtime_db};
 use runstav::paths::{self, Env};
 use runstav::proof::Cap;
+use saman::tree::{End, Kind, Mode, Spec, Tree};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -46,29 +48,39 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 /// `sqlite3_libversion_number()` Ratatoskr needs: 3.51.3.
 pub const SQLITE_FLOOR: i32 = 3_051_003;
 
+/// The hub's runtime has this many workers (`ratatoskr serve`): the watchdog runs one canary on each.
+const RUNTIME_WORKERS: usize = 2;
+
 // how often work.db's schema is read (read-only while it is newer): beside work.db's writer, so the embedder's tests
 // (`muninn`) step at the same pace
 pub use vitni::coord::SCHEMA_TICK;
 
+/// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
+/// returns: a start that fails halfway ends the owners it began, the same way a stop does.
 pub async fn run(args: ServeArgs) -> Exit {
+    let tree = Tree::strict("hub", Mode::InOrder);
+    let exit = serve(args, tree.clone()).await;
+    // the tree's stop is idempotent: after the stop `serve` made, this answers the same list
+    tree.stop(&saman::Cancel::new()).await;
+    exit
+}
+
+async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // `--test-clock`: every timer of the hub's reads the virtual clock, so it is in place before any task starts
     #[cfg(feature = "test-hooks")]
     if args.test_clock {
         crate::clock::install_virtual();
     }
-    // the stall watchdog (`DRGNX_RATATOSKR_STALL_MS`; on in test builds off the virtual clock): tasks are named from
-    // here on, and its thread starts once the log does
-    let stall = crate::stall::threshold(
-        std::env::var("DRGNX_RATATOSKR_STALL_MS").ok().as_deref(),
-        cfg!(feature = "test-hooks"),
-        {
+    // the stall watchdog (`DRGNX_RATATOSKR_STALL_MS` sets its budget; on by default, off on the virtual clock): tasks are
+    // named from here on, and its thread starts once the log does
+    let stall =
+        crate::stall::threshold(std::env::var("DRGNX_RATATOSKR_STALL_MS").ok().as_deref(), {
             #[cfg(feature = "test-hooks")]
             let v = crate::clock::is_virtual();
             #[cfg(not(feature = "test-hooks"))]
             let v = false;
             v
-        },
-    );
+        });
     if stall.is_some() {
         crate::stall::enable();
     }
@@ -78,7 +90,11 @@ pub async fn run(args: ServeArgs) -> Exit {
         crate::sequencer::install();
     }
     // the executable's path, once, while it still names the file on disk (restart-when-idle, re-exec)
-    if let Err(e) = idle::resolve_exe() {
+    let resolved = crate::clock::blocking(|b| idle::resolve_exe(b).map(|_| ()))
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))
+        .and_then(|r| r);
+    if let Err(e) = resolved {
         annall::err_line(&format!(
             "ratatoskr: cannot resolve its own path ({e}): restart-when-idle is off"
         ));
@@ -94,27 +110,49 @@ pub async fn run(args: ServeArgs) -> Exit {
         return Exit::CannotStart;
     }
     let env = Env::process();
-    let socket = paths::socket_path(&env);
+    let socket = {
+        let at = env.clone();
+        match crate::clock::blocking(move |b| paths::socket_path(b, &at)).await {
+            Ok(s) => s,
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr: cannot start: the socket path: {e}"));
+                return Exit::CannotStart;
+            }
+        }
+    };
     let hub_dir = paths::state_dir(&env).join("hub");
     let log_dir = hub_dir.join("log");
-    for dir in [
-        socket.parent().unwrap_or(Path::new("/")),
-        &hub_dir,
-        &log_dir,
-    ] {
-        if let Err(e) = paths::private_dir(dir) {
-            annall::err_line(&format!("ratatoskr: cannot start: {e}"));
-            return Exit::CannotStart;
-        }
+    let private = [
+        socket.parent().unwrap_or(Path::new("/")).to_path_buf(),
+        hub_dir.clone(),
+        log_dir.clone(),
+    ];
+    let made = crate::clock::blocking(move |b| {
+        private
+            .iter()
+            .try_for_each(|dir| paths::private_dir(b, dir))
+    })
+    .await
+    .map_err(|e| std::io::Error::other(e.to_string()))
+    .and_then(|r| r);
+    if let Err(e) = made {
+        annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+        return Exit::CannotStart;
     }
     // the hub's folder by its true name, found once: what it makes under it (forks' trees, plugins) is then named
     // without a link, as the sandbox and the no-link file layer require (a link above it: macOS's /var, a moved home)
     let true_hub_dir = hub_dir.clone();
-    let hub_dir = match crate::clock::blocking(move || std::fs::canonicalize(true_hub_dir)).await {
-        Ok(Ok(real)) => real,
-        _ => hub_dir,
-    };
-    let _log = match log::init(&log_dir) {
+    let hub_dir =
+        match crate::clock::blocking(move |b| eitri::fs::canonicalize(b, true_hub_dir)).await {
+            Ok(Ok(real)) => real,
+            _ => hub_dir,
+        };
+    let log_at = log_dir.clone();
+    let started = crate::clock::blocking(move |b| log::init(b, &log_at)).await;
+    let _log = match started
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| e.to_string()))
+    {
         Ok(g) => g,
         Err(e) => {
             annall::err_line(&format!(
@@ -124,8 +162,17 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    // held until the run returns: dropped then, before `main` shuts the runtime down (`stall::Watchdog`)
-    let _watchdog = stall.map(crate::stall::start);
+    // every long-lived owner the hub starts below is started through the tree, and the stop ends them all in the reverse of
+    // their start order. An owner that has no place in it is named as kept, with its reason. The stores' threads are one
+    // sub-tree, started first and so ended last, all at once.
+    // the watchdog is the first owner, so it ends last: it watches the stop itself (`stall::Watchdog`: its thread and its
+    // canary tasks end with its `stop`, in the stop's thread)
+    if let Some(t) = stall {
+        let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
+        tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move |_b| {
+            watchdog.stop()
+        });
+    }
     let lock_path = paths::lock_path(&socket);
     // a hub a restart re-executed waits up to a second for the lock its predecessor's exec let go of
     let tries = if std::env::var_os(lock::RESTARTED).is_some() {
@@ -133,9 +180,16 @@ pub async fn run(args: ServeArgs) -> Exit {
     } else {
         0
     };
-    let lock = match lock::acquire_retrying(&lock_path, &lock::System, tries, || {
-        stund::real::sleep_blocking(Duration::from_millis(50));
-    }) {
+    let held_at = lock_path.clone();
+    let acquired = crate::clock::blocking(move |b| {
+        lock::acquire_retrying(b, &held_at, &lock::System, tries, || {
+            stund::real::sleep_blocking(Duration::from_millis(50));
+        })
+    })
+    .await;
+    let lock = match acquired
+        .unwrap_or_else(|e| Err(LockError::Io(std::io::Error::other(e.to_string()))))
+    {
         Ok(l) => l,
         Err(LockError::LispHub { pid }) => {
             tracing::error!(pid, "{}", lock::LISP_HUB_SERVES);
@@ -150,11 +204,66 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
+    let stores = tree.sub("stores", Mode::Together);
+    tree.kept(
+        "hub-control",
+        "the control thread runs the forced end and ends the process: it ends last, with the process",
+    );
+    tree.kept(
+        "hub-control-log",
+        "the control thread's log and record threads end with the control thread, with the process",
+    );
+    tree.kept(
+        "hub-stacks",
+        "a thread of the SIGUSR2 handler that holds no state: it ends with the process, and a dump while the hub ends is wanted",
+    );
+    tree.kept(
+        "terminals",
+        "terminal workers outlive the hub on purpose: the next hub connects to them again (`term::start`)",
+    );
+    tree.kept(
+        "read-connections",
+        "work.db's reader and the graph's read pool hold no write and no lease: they end with the process",
+    );
+    // the control plane: its own thread and socket, started right after the lock so a hub that stalls while it starts is
+    // watched too (docs/develop/hub.md, "The control plane")
+    let stop = Arc::new(crate::control::Stop::new());
+    let published = crate::control::Published::new(crate::version::COMMIT);
+    let launchd = args.supervisor == Supervisor::Launchd;
+    let control = {
+        let (at, dir, st, p) = (
+            socket.clone(),
+            hub_dir.clone(),
+            stop.clone(),
+            published.clone(),
+        );
+        match step(move |b| crate::control::start(b, &at, &dir, st, p, launchd)).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("cannot start: the control socket: {e}");
+                return Exit::CannotStart;
+            }
+        }
+    };
+    #[cfg(feature = "test-hooks")]
+    {
+        if args.test_control_panic {
+            control.test_panic();
+        }
+        if args.ignore_shutdown {
+            stop.ignore_control_stop();
+        }
+    }
     // a recorded or replayed run: the recorder, or the replayer the providers are pointed at, before any setting is read
     if let Err(e) = crate::recording::start(&env, crate::version::COMMIT).await {
         tracing::error!("cannot start: {e}");
         return Exit::CannotStart;
     }
+    // registered early, so it ends late: the lines the other owners send in their stop are written first
+    tree.blocking(
+        saman::tree::Spec::new("recording", saman::tree::Kind::Thread),
+        crate::recording::stop,
+    );
     let (mut term, mut int) = match (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
@@ -166,38 +275,103 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     let hardened = harden();
+    // `ratatoskr debug stacks`: the hub dumps its own state on SIGUSR2, from a thread that needs neither the runtime nor
+    // the socket (a hub that stops answering is why it exists); a hub without it still serves
+    match saman::Handle::current() {
+        Ok(handle) => {
+            if let Err(e) = crate::stacks::install(log_dir.clone(), handle) {
+                tracing::warn!("`debug stacks` is off: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("`debug stacks` is off: {e}"),
+    }
     let cap_path = paths::cap_path(&socket);
-    let (listener, cap) = match bind(&socket, &cap_path) {
+    let bound = {
+        let (at, cp) = (socket.clone(), cap_path.clone());
+        step(move |b| bind(b, &at, &cp)).await
+    };
+    let (listener, cap) = match bound {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
-            remove(&socket, &cap_path);
+            sweep(&[], &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
+    // the main socket listens: the service manager is told the hub is ready
+    control.ready();
     // the agent sockets (test-hooks: `--agent-socket SID[:JOB]`), bound under the lock too
     let (mut agents, mut agent_paths) = (Vec::new(), Vec::new());
-    for a in &args.agent_sockets {
-        match bind_agent(&env, &socket, a) {
+    for spec in args.agent_sockets.clone() {
+        let (agent_env, at) = (env.clone(), socket.clone());
+        match step(move |b| bind_agent(b, &agent_env, &at, &spec)).await {
             Ok((dir, l, s)) => {
                 agent_paths.push(dir);
                 agents.push((l, s));
             }
             Err(e) => {
                 tracing::error!("cannot start: {e}");
-                remove_all(&agent_paths);
-                remove(&socket, &cap_path);
+                sweep(&agent_paths, &socket, &cap_path).await;
                 return Exit::CannotStart;
             }
         }
     }
-    let (store, runtime) = match runtime_db::open(&hub_dir) {
+    // every store file is opened through the schema manager (`urdr::schema`): this install's commit names the snapshots it
+    // makes (`<data>/backup/pre-<commit>/`), and the hub's own start never empties a source store
+    urdr::schema::set_install(urdr::schema::Install {
+        commit: crate::version::COMMIT,
+        backup_root: paths::data_dir(&env).join("backup"),
+        log: urdr::schema::Log::default(),
+        by: urdr::schema::By::HubStart,
+    });
+    let opened = {
+        let dir = hub_dir.clone();
+        step(move |b| runtime_db::open(b, &dir)).await
+    };
+    let (store, runtime) = match opened {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
             drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
+            return Exit::CannotStart;
+        }
+    };
+    // the runners' own file, made (or its tables moved in from runtime.db, whose step 12 ran just now) before the queue
+    // opens, and closed again: the queue's job store is the one connection that writes it afterwards
+    let made = {
+        let dir = hub_dir.clone();
+        step(move |b| vitni::jobs_db::make(b, &dir)).await
+    };
+    if let Err(e) = made {
+        tracing::error!("cannot start: {e}");
+        drop(listener);
+        sweep(&agent_paths, &socket, &cap_path).await;
+        return Exit::CannotStart;
+    }
+    // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
+    // runtime.db, which an update that changes its schema makes again; each owner takes over the rows runtime.db held
+    let opened = {
+        let dir = hub_dir.clone();
+        step(move |b| vitni::decisions_db::open(b, &dir)).await
+    };
+    let (decisions_store, decisions) = match opened {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::error!("cannot start: {e}");
+            drop(listener);
+            sweep(&agent_paths, &socket, &cap_path).await;
+            return Exit::CannotStart;
+        }
+    };
+    // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
+    // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
+    let (kept_store, kept) = match crate::search::kept::open(&hub_dir, &runtime).await {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::error!("cannot start: {e}");
+            drop(listener);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -205,8 +379,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         Ok(w) => w,
         Err(e) => {
             tracing::error!("cannot start: no work.db reader: {e}");
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
@@ -217,29 +390,146 @@ pub async fn run(args: ServeArgs) -> Exit {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: no work.db writer: {e}");
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
+            sweep(&agent_paths, &socket, &cap_path).await;
             return Exit::CannotStart;
         }
     };
     // what a crashed run left, or an older hub's Lisp backend: killed before anything is served
-    if let Err(e) = reap_recorded(&runtime).await {
+    if let Err(e) = crate::proc_record::reap_recorded(&runtime).await {
         tracing::warn!("{e}");
     }
-    // what the hub's end reads of work.db's writer while it stops (its queue)
+    // from here on `runtime.db`'s `proc` rows follow the hub's children (the next start reaps what a killed hub left); the
+    // writer is taken before the first child of this hub is spawned, and reads the groups once at its start. The stop
+    // path ends it (its last diff) before runtime.db's thread closes; a start that ends early drops it, which ends it
+    let proc_rows = crate::proc_record::start(runtime.clone());
+    tree.add(
+        Spec::new("proc-rows", Kind::Task).within(Duration::from_secs(30)),
+        move || {
+            Box::pin(async move {
+                proc_rows.stop().await;
+                End::Stopped
+            })
+        },
+    );
+    // the test's child, spawned after the writer is taken (as every child of the hub is)
+    #[cfg(feature = "test-hooks")]
+    if args.test_owned_child
+        && let Some(mut c) = draugr::spawn(draugr::Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec sleep 300".into()],
+            env: draugr::env::build(&["PATH"], &[], &[]),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: vec![],
+            new_session: false,
+        })
+        .await
+        .ok()
+    {
+        // ended with the tree, before the process rows: they follow it to its end
+        tree.add(Spec::new("test-owned-child", Kind::Child), move || {
+            Box::pin(async move {
+                // SAFETY: SIGKILL to the group of a child this hub started.
+                unsafe { libc::kill(-c.id(), libc::SIGKILL) };
+                annall::done(c.wait().await, "the test's owned child");
+                End::Stopped
+            })
+        });
+    }
+    // the four stores' threads: owners of the stores sub-tree, which writes what each has queued before it ends, with no
+    // bound (a note says every 5 s which still ends; a second SIGTERM or SIGINT abandons the wait). jobs.db has no thread
+    // of its own: the runners' queue owner holds its one connection, and is an owner of the tree below.
+    let (queue, now) = (runtime.clone(), runtime.clone());
+    store_owner(
+        &stores,
+        "runtime.db's thread",
+        store.stopper(),
+        Some(Box::new(move || now.running())),
+        move || queue.queued(),
+        move |_b| store.shutdown(),
+    );
+    let (kept_queue, kept_now) = (kept.clone(), kept.clone());
+    store_owner(
+        &stores,
+        "search.db's thread",
+        kept_store.stopper(),
+        Some(Box::new(move || kept_now.running())),
+        move || kept_queue.queued(),
+        move |_b| kept_store.shutdown(),
+    );
+    let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
+    store_owner(
+        &stores,
+        "decisions.db's thread",
+        decisions_store.stopper(),
+        Some(Box::new(move || decisions_now.running())),
+        move || decisions_queue.queued(),
+        move |_b| decisions_store.shutdown(),
+    );
     let graph_queue = graph.writer.clone();
-    let front = Arc::new(Front::with_graph(
-        cap,
-        socket.clone(),
-        work_db,
-        coord_db,
-        Some(graph),
-        bus,
-    ));
+    store_owner(
+        &stores,
+        "work.db's writer thread",
+        graph_writer.stopper(),
+        None,
+        move || graph_queue.queued(),
+        move |_b| graph_writer.shutdown(),
+    );
+    // the forced end drains the same threads: its one list is the tree's
+    for (name, stopper) in tree.take_forced() {
+        control.add_drain(control::Drain { name, stopper });
+    }
+    let front = Arc::new(
+        Front::with_graph(
+            cap,
+            socket.clone(),
+            work_db,
+            coord_db,
+            Some(graph),
+            bus,
+            tree.clone(),
+        )
+        .with_stop(stop.clone()),
+    );
+    // the watchdog's notices reach the clients as `notice` events; the queue's depth and the session count are
+    // published for `status` once a second (real time: `status` is about the real hub)
+    if let Some(mut notices) = control.take_notices() {
+        let f = front.clone();
+        crate::clock::spawn_in(&tree, "control:notices", async move {
+            while let Some(n) = notices.recv().await {
+                f.broadcast("notice", n);
+            }
+        });
+    }
+    install_child_notice_sink(&front);
+    {
+        let (f, p) = (front.clone(), published.clone());
+        crate::clock::spawn_in(&tree, "control:publish", async move {
+            let mut every = crate::clock::real_interval(Duration::from_secs(1));
+            let mut sessions = 0;
+            loop {
+                every.tick().await;
+                publish_once(&f, &p, &mut sessions);
+            }
+        });
+    }
     front.tool_hub.bind(&front);
+    // `debug stacks` reads the runners queue from here on (once the runner is open; a dump before says so)
+    {
+        let weak = Arc::downgrade(&front);
+        crate::stacks::set_queue(Arc::new(move || {
+            weak.upgrade().and_then(|f| f.core.exec.queue())
+        }));
+    }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
-    front.browser_nevers.start();
+    {
+        let (nevers, t) = (front.browser_nevers.clone(), tree.clone());
+        annall::done(
+            crate::clock::blocking(move |b| nevers.start(b, &t)).await,
+            "server",
+        );
+    }
     annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,
@@ -252,13 +542,22 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.search.bind(&front);
     // before the debug sessions are made: they take the hub's parser set holder from here
     if let Some(d) = front.dirs.get() {
+        // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now (from disk)
+        let parsers = {
+            let at = env.clone();
+            crate::clock::blocking(move |b| crate::parse_worker::load(b, &at))
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("the parsers did not load, text only: {e}");
+                    hrafn::chunk::ParserSet::text_only()
+                })
+        };
         front.search.configure(
             &env,
             d.home.clone(),
             d.config.clone(),
-            runtime.clone(),
-            // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now
-            Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(&env))),
+            kept.clone(),
+            Arc::new(hrafn::chunk::Parsers::new(parsers)),
         );
     }
     front.debug.bind(&front);
@@ -273,6 +572,9 @@ pub async fn run(args: ServeArgs) -> Exit {
     let gateway_port = args.gateway_port;
     #[cfg(not(feature = "test-hooks"))]
     let gateway_port = None;
+    // the parts' owners of turns (the gateway's registrations, the settings' and records' reads), before anything calls
+    // them; the hub's stop ends them after the tasks that call them
+    front.start_owners();
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp
@@ -280,21 +582,63 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.mcp.bind_search(&front);
     front.mcp.restore().await;
     front.core.agents.open_store(runtime.clone());
-    crate::clock::spawn("sessions:watch", sessions::watch(front.clone()));
+    // the owners that end after every task below (the tree ends the last started first): the search's open projects,
+    // then the runners' queue, with the local runner (a child process) under it, then the process rows below
+    {
+        let weak = Arc::downgrade(&front);
+        tree.add(
+            Spec::new("runners-queue", Kind::Store).state(|| {
+                "the runners' tasks, links and local runner end; then the owner thread ends jobs.db's writer, then its file thread".to_string()
+            }),
+            move || {
+                Box::pin(async move {
+                    let Some(f) = weak.upgrade() else {
+                        return End::Finished;
+                    };
+                    // the runners' tasks, their links and the local runner's process end first; then the queue's threads
+                    f.core.exec.stop_tasks().await;
+                    match saman::spawn_blocking("tree:queue", move |b| f.core.exec.shutdown_queue(b))
+                        .await
+                    {
+                        Ok(_) => End::Stopped,
+                        Err(e) => End::of_error(&e),
+                    }
+                })
+            },
+        );
+        let weak = Arc::downgrade(&front);
+        tree.add(
+            Spec::new("search-projects", Kind::Store).state(|| {
+                "the open projects' code stores close, then the vector caches".to_string()
+            }),
+            move || {
+                Box::pin(async move {
+                    if let Some(f) = weak.upgrade() {
+                        f.search.close_projects().await;
+                    }
+                    End::Stopped
+                })
+            },
+        );
+    }
+    // the hub's long-lived tasks (the ones that write to a store): ended before the stores' threads stop, so none
+    // queues a write behind a stop
+    let long = Long(tree.clone());
+    long.spawn("sessions:watch", sessions::watch(front.clone()));
     // a job's end wakes the session that started it
-    crate::clock::spawn(
+    long.spawn(
         "wake:run",
         crate::agents::wake::run(front.clone(), front.core.exec.subscribe()),
     );
     // the job store's commits tell the cells of the sessions whose jobs they moved
-    crate::clock::spawn(
+    long.spawn(
         "wake:watch",
         crate::agents::wake::watch(front.clone(), front.core.exec.live().follow()),
     );
     // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
     // still busy in its tree for the gates (exec's `settling`)
     front.core.exec.settling();
-    crate::clock::spawn(
+    long.spawn(
         "orch:evidence",
         crate::orch::evidence::run(front.clone(), front.core.exec.subscribe()),
     );
@@ -302,34 +646,38 @@ pub async fn run(args: ServeArgs) -> Exit {
     #[cfg(feature = "test-hooks")]
     if std::env::var_os("RATATOSKR_SEED_SCENE").is_some_and(|v| v == "1") {
         let f = front.clone();
-        crate::clock::spawn("orch:scene", async move {
+        crate::clock::spawn_in(&tree, "orch:scene", async move {
             if let Err(e) = crate::orch::scene::seed(&f).await {
                 tracing::warn!("the scene's plan run was not seeded: {e}");
             }
         });
     }
     // a queued message reaches its session once that is free
-    crate::clock::spawn("deliver:run", crate::agents::deliver::run(front.clone()));
+    long.spawn("deliver:run", crate::agents::deliver::run(front.clone()));
     // reported machines expire; the local slots follow the job pool
-    crate::clock::spawn("machines:run", crate::work::machines::run(front.clone()));
+    long.spawn("machines:run", crate::work::machines::run(front.clone()));
     // the sessions' writes and starts link to the asks behind them; the shell's mark is taken before the hub serves, so
     // no conclusion an agent records is behind it (on a loaded machine its task once looked seconds late)
     if let Some(started) = crate::work::asks::start(&front).await {
-        crate::clock::spawn("asks:run", crate::work::asks::run(front.clone(), started));
+        long.spawn("asks:run", crate::work::asks::run(front.clone(), started));
     }
     // a planning session's turn ends, the user's revisions and ends, through each session's order
-    crate::clock::spawn("say:run", crate::say::run(front.clone()));
+    long.spawn("say:run", crate::say::run(front.clone()));
     // finished tasks, including part 1's history, become forecast samples
     {
         let f = front.clone();
-        crate::clock::spawn("forecast:backfill", async move {
+        crate::clock::spawn_in(&tree, "forecast:backfill", async move {
             crate::forecast::sweep(&f).await;
         });
     }
     // an earlier hub's what-if forks, traces and bisect slots (none outlives the hub that made it)
-    crate::debug::fork_seal::sweep(&crate::debug::fork_seal::forks_root(
-        &front.shell_env.paths_env(),
-    ));
+    {
+        let root = crate::debug::fork_seal::forks_root(&front.shell_env.paths_env());
+        annall::done(
+            crate::clock::blocking(move |b| crate::debug::fork_seal::sweep(b, &root)).await,
+            "the earlier hub's debug forks swept",
+        );
+    }
     // the editors' buffer views follow the presence model from now on
     front.core.buffers.bind(&front);
     // an edit step's file is checked against the other worktrees' from now on
@@ -337,8 +685,9 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the settings files and the shipped defaults, as data, before anything is served (its last good values in runtime.db)
     let config_dir = paths::config_dir(&env);
     front.settings.open(config_dir, runtime.clone());
+    front.settings.keep_overrides(decisions.clone());
     front.refresh_settings().await;
-    crate::settings::watch(&front);
+    crate::settings::watch(&front, &tree);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)
     {
@@ -384,7 +733,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     lifecycle_bounds(&front).await;
     {
         let weak = Arc::downgrade(&front);
-        crate::clock::spawn("lifecycle:bounds", async move {
+        long.spawn("lifecycle:bounds", async move {
             // a lease or a wait that ends by time raises no event: the bounds are a schedule by their nature
             let mut due = stund::Schedule::every(
                 "the lifecycles' time bounds (task leases and waits, grants)",
@@ -393,7 +742,7 @@ pub async fn run(args: ServeArgs) -> Exit {
             loop {
                 due.next().await;
                 let Some(front) = weak.upgrade() else { return };
-                lifecycle_bounds(&front).await;
+                beat(&front).await;
             }
         });
     }
@@ -401,25 +750,39 @@ pub async fn run(args: ServeArgs) -> Exit {
     // (in the background: a slow agent never delays serving)
     // The jobs a hub before this one left running are watched again first (a session resumed then knows it waits),
     // and a job end that reached no session is delivered once they are back.
-    crate::exec::ensure_open(&front);
-    // the records' backups and the recordings join the disk register
-    crate::records::disk::add_sources(&front, &paths::data_dir(&env));
+    // the runner opens on a blocking thread (its stores, its folders); the records' backups and the recordings join the
+    // disk register; the streams: the editors' journals taken into the store, the edit tools, the worktrees, and their
+    // bytes in the register
+    {
+        let (f, data, t) = (front.clone(), paths::data_dir(&env), tree.clone());
+        annall::done(
+            crate::clock::blocking(move |b| {
+                crate::exec::ensure_open(b, &f);
+                crate::records::disk::add_sources(&f, &data);
+                crate::hub_disk::start(&f);
+                crate::streams::start(b, &f, &t);
+            })
+            .await,
+            "the jobs, the disk sources and the streams opened",
+        );
+    }
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
-    crate::work::machines::seed(&front);
+    crate::work::machines::seed(&front).await;
     // the runners recorded before this start are linked (in the background: an unreachable one delays nothing)
     crate::runners::methods::start(&front);
     // the plugins installed in <data>/plugins: read now, their approval cards raised (nothing runs yet)
     front.core.plugins.open(
         paths::data_dir(&env).join("plugins"),
         runtime.clone(),
+        decisions.clone(),
         front.settings.clone(),
     );
     crate::plugins::start(&front).await;
     front.core.runs.set_recovering(true);
     {
         let f = front.clone();
-        crate::clock::spawn("server:recover", async move {
+        crate::clock::spawn_in(&tree, "server:recover", async move {
             // who was in which file, from the recorded sessions' steps, before they run again
             f.core.presence.rebuild_from_store(&f).await;
             f.core.agents.resume_all(&f).await;
@@ -429,40 +792,56 @@ pub async fn run(args: ServeArgs) -> Exit {
         });
     }
     // the gateway: listening, then the registrations of live owners (and their sessions' sockets) kept
-    front.core.budgets.open_store(runtime.clone()).await;
+    front
+        .core
+        .budgets
+        .open_store(runtime.clone(), decisions.clone(), &tree)
+        .await;
     if let Some(notes) = front.core.budgets.take_notes() {
-        crate::clock::spawn("budget:run", crate::budget::run(front.clone(), notes));
-        crate::clock::spawn(
+        long.spawn("budget:run", crate::budget::run(front.clone(), notes));
+        long.spawn(
             "budget:events",
             crate::budget::broadcast_changes(front.clone()),
         );
     }
     front.gate.open_store(runtime.clone());
-    match front.gate.listen(gateway_port).await {
+    match front.gate.listen(gateway_port, &tree).await {
         Ok(events) => {
             if let Some(port) = front.gate.port() {
                 front.browser_nevers.never.hold(port);
             }
             front.gate.restore(&front.mcp).await;
-            crate::clock::spawn("gateway:events", gateway::run_events(events, front.clone()));
-            crate::clock::spawn("gateway:watch", gateway::watch(front.clone()));
+            long.spawn("gateway:events", gateway::run_events(events, front.clone()));
+            long.spawn("gateway:watch", gateway::watch(front.clone()));
         }
         Err(e) => tracing::error!("the gateway does not listen: {e}"),
     }
     // read-only at start and at each tick while work.db is newer than this hub
     front.set_schema(front.work_db.schema().await.unwrap_or(0));
     note_store_marks(&front).await;
-    crate::clock::spawn("server:watch-schema", watch_schema(front.clone()));
-    crate::clock::spawn(
+    // what the schema manager did to a store file at this start: a notice for each file made again or refused
+    for notice in crate::doctor::store_notices(&crate::doctor::store_outcomes()) {
+        front.broadcast("notice", notice);
+    }
+    long.spawn(
+        "server:watch-schema",
+        watch_schema(
+            front.clone(),
+            crate::clock::Shots::new(&tree, "server:embed-backup"),
+        ),
+    );
+    long.spawn(
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
     );
+    // the stores that grow are bounded by settings: pruned at the first look and then each day
+    long.spawn("retention:run", crate::retention::run(front.clone()));
     crate::records::install_tool(&front.host());
     // the mirrors' one task: their restart, the follower's passes and the OS watch on their folders, in order
-    crate::clock::spawn("records:mirrors", crate::records::watch::run(front.clone()));
-    crate::clock::spawn("past:follow", crate::agents::past::follow(front.clone()));
+    long.spawn("records:mirrors", crate::records::watch::run(front.clone()));
+    long.spawn("past:follow", crate::agents::past::follow(front.clone()));
     // a matrix change that makes a paired chat's chat.project-edit never closes its pair door at once
-    crate::clock::spawn(
+    long.spawn(
         "pair:follow-matrix",
         crate::pair::door::follow_matrix(front.clone()),
     );
@@ -476,24 +855,28 @@ pub async fn run(args: ServeArgs) -> Exit {
     // each tree the hub makes records where it branched from (work.db's worktree_base)
     if let Some(dirs) = front.dirs.get() {
         let writer = front.writer.clone();
+        // one owner for every base written, so none is queued behind the store's stop
+        let shots = crate::clock::Shots::new(&tree, "bases:put");
         git = git.with_bases(
             dirs.hub.join("checkpoints"),
             Arc::new(move |row| {
                 let w = writer.clone();
-                crate::clock::spawn("bases:put", async move {
+                shots.spawn("bases:put", async move {
                     crate::work::bases::put(&w, row).await;
                 });
             }),
         );
     }
+    // its owners of the run stores' and the trees' turns run in the hub's stop tree, before any run asks for a tree
+    git.start(&tree);
     front.core.runs.set_git(Arc::new(git));
     front
         .core
         .runs
         .set_hooks(Arc::new(crate::runner::review::PlanHooks::default()));
-    crate::clock::spawn("runner:tick", crate::runner::tick::run(front.clone()));
-    crate::clock::spawn("supervisor:run", crate::supervisor::run(front.clone()));
-    crate::clock::spawn("manager:run", crate::manager::run(front.clone()));
+    long.spawn("runner:tick", crate::runner::tick::run(front.clone()));
+    long.spawn("supervisor:run", crate::supervisor::run(front.clone()));
+    long.spawn("manager:run", crate::manager::run(front.clone()));
     #[cfg(feature = "test-hooks")]
     front.search.embed.idle_ms.store(
         args.embed_idle_ms.unwrap_or(0),
@@ -503,9 +886,9 @@ pub async fn run(args: ServeArgs) -> Exit {
     let tick = args.idle_tick_ms.map_or(idle::TICK, Duration::from_millis);
     #[cfg(not(feature = "test-hooks"))]
     let tick = idle::TICK;
-    crate::clock::spawn("idle:run", idle::run(front.clone(), tick));
+    long.spawn("idle:run", idle::run(front.clone(), tick));
     for (l, s) in agents {
-        crate::clock::spawn_untracked(module_path!(), accept(l, front.clone(), s));
+        tree.task("agent-accept", accept(l, front.clone(), s));
     }
     tracing::info!(
         pid = front.pid,
@@ -523,6 +906,21 @@ pub async fn run(args: ServeArgs) -> Exit {
     });
     // real time on any clock: it watches a real process, and on the test clock it is no task's timer
     let mut parent = parent_pid.map(|p| (p, crate::clock::real_interval(Duration::from_secs(1))));
+    // a recording's `minutes` cap: the hub ends itself when they are over, on the hub's clock
+    let record_minutes = crate::recording::caps().and_then(|c| c.minutes);
+    let mut out_of_minutes = std::pin::pin!(async {
+        match record_minutes {
+            Some(m) => crate::clock::sleep(Duration::from_secs(m * 60)).await,
+            None => std::future::pending().await,
+        }
+    });
+    // the accept loop's beat (critical): its interval ticks inside the loop's `select!`, so a runtime that stops
+    // running this task stops the beat
+    let accept_beat = saman::beat::Beat::new("accept", &["serve"], Duration::from_secs(1), true);
+    accept_beat.busy(0);
+    // a task on the runtime: the hub's own work that holds the runtime (a task dump) makes it late, which is no stall
+    accept_beat.set_runtime_bound(true);
+    let mut accept_tick = crate::clock::real_interval(Duration::from_millis(250));
     let exit = loop {
         let parent_gone = async {
             match &mut parent {
@@ -538,7 +936,10 @@ pub async fn run(args: ServeArgs) -> Exit {
         tokio::select! {
             a = listener.accept() => match a {
                 Ok((stream, _)) => {
-                    crate::stall::spawn("conn", conn::serve(stream, front.clone(), Socket::Main));
+                    crate::stall::spawn(
+                        "conn",
+                        crate::stacks::counted(conn::serve(stream, front.clone(), Socket::Main)),
+                    );
                 }
                 Err(e) => {
                     // out of descriptors, for example: never a hot loop
@@ -546,9 +947,14 @@ pub async fn run(args: ServeArgs) -> Exit {
                     crate::clock::sleep(Duration::from_millis(50)).await;
                 }
             },
+            _ = accept_tick.tick() => accept_beat.tick(),
             how = front.stopped() => {
                 tracing::info!(exit = how as u8, "shutdown or restart asked: stopping");
                 break how;
+            }
+            () = &mut out_of_minutes => {
+                tracing::info!(minutes = record_minutes, "the recording's minutes are over: stopping");
+                break Exit::Stopped;
             }
             _ = term.recv() => {
                 tracing::info!("SIGTERM: stopping");
@@ -565,6 +971,10 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     drop(listener);
+    // the stop began, whatever asked for it (a signal, the parent's end): the control thread starts its clock, tells the
+    // service manager, and forces the end if it does not come in time
+    stop.ask(exit == Exit::Restart);
+    accept_beat.idle();
     // each stage of the end is logged with the time since the stop began, so a slow stop names its stage
     let began = crate::clock::real_now();
     let stage = |what: &str| {
@@ -589,9 +999,8 @@ pub async fn run(args: ServeArgs) -> Exit {
         seq.end().await;
     }
     // the lock is still held: these are ours (the sessions' rows stay for the next start)
-    front.mcp.unbind_all();
-    remove_all(&agent_paths);
-    remove(&socket, &cap_path);
+    front.mcp.unbind_all().await;
+    sweep(&agent_paths, &socket, &cap_path).await;
     // nothing more is served: the clients hear the end now, before any wait below that can hang
     front.end_connections().await;
     stage("the connections closed");
@@ -608,27 +1017,28 @@ pub async fn run(args: ServeArgs) -> Exit {
     if args.test_hold_store {
         hold_store(&runtime).await;
     }
-    // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
-    let (queue, now) = (runtime.clone(), runtime.clone());
-    stop_threads(
-        vec![
-            Stopping::start(
-                "runtime.db's thread",
-                move || queue.queued(),
-                move || store.shutdown(),
-            )
-            .running(move || now.running()),
-            Stopping::start(
-                "work.db's writer thread",
-                move || graph_queue.queued(),
-                move || graph_writer.shutdown(),
-            ),
-        ],
-        &mut term,
-        &mut int,
-    )
-    .await;
-    stage("the store's threads ended");
+    // nothing serves and nothing is asked: the tree ends every owner, last started first: the tasks that write to a store
+    // (their futures are dropped, and each is gone when it ends), so no write is queued behind a thread's stop and lost
+    // with `Closed`; then the open projects with their code stores; the runners' queue with the local runner (a child
+    // process) under it and its jobs.db connection; the process rows (they follow the children to their end and are made
+    // equal to the live groups one last time, while runtime.db's thread is still open: a forced end leaves them, the next
+    // start reaps them); last the four store threads, each after the write queued to it. The wait for a store has no
+    // limit; a SIGTERM or SIGINT during it abandons it. One that came before the wait began (tokio holds it for the next
+    // look) does not.
+    let abandon = saman::Cancel::new();
+    let ends = stop_tree(front.end(&abandon), &abandon, &mut term, &mut int).await;
+    stage("the tree stopped");
+    // each owner's end is in the log (one line each); a thread of the saman standard that still runs is named, so a leak
+    // shows in the hub's own end
+    tracing::info!(
+        owners = ends.len(),
+        threads = saman::live_threads().join(", "),
+        "stop: the tree ended; the threads still running are named"
+    );
+    annall::done(
+        crate::clock::blocking(move |b| control.remove_socket(b)).await,
+        "server",
+    );
     if exit == Exit::Restart && args.supervisor == Supervisor::SelfDetached {
         // nothing supervises this hub, so `main` executes the binary again: the lock stays held until the exec
         // closes it (every descriptor is close-on-exec), and the new image takes it
@@ -674,39 +1084,44 @@ pub fn harden() -> villa::Result<()> {
     r
 }
 
-/// Every process group `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose `backend`)
-/// reaped: a live one whose pid, start time and boot still match is killed, a reused pid is left alone.  The rows go.
-async fn reap_recorded(db: &urdr::Handle) -> villa::Result<()> {
-    let rows: Vec<draugr::Record> = db
-        .read(|c| {
-            let mut st = c.prepare("select pid, start_time, pgid, boot_id from proc")?;
-            let rows = st
-                .query_map([], |r| {
-                    let int = |i: usize| r.get::<_, Option<i64>>(i).ok().flatten();
-                    Ok(draugr::Record {
-                        pid: int(0).and_then(|p| i32::try_from(p).ok()),
-                        start_time: int(1).and_then(|t| u64::try_from(t).ok()),
-                        pgid: int(2).and_then(|p| i32::try_from(p).ok()),
-                        boot_id: r.get::<_, Option<String>>(3).ok().flatten(),
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .map_err(|e| villa::Error::invalid(format!("cannot read runtime.db's processes: {e}")))?;
-    let outcomes = draugr::reap(&rows, &draugr::RealSignaller).await;
-    for (r, o) in rows.iter().zip(&outcomes) {
-        if *o == draugr::ReapOutcome::Killed {
-            tracing::warn!(pid = ?r.pid, pgid = ?r.pgid, "killed an orphan a crashed or older hub left");
-        } else {
-            tracing::info!(pid = ?r.pid, outcome = ?o, "a recorded process");
+/// One round of `control:publish`: the queue's depth and the session count go to `status`. A locked session table keeps
+/// the last count in SESSIONS: this runtime worker never waits for the lock's holder.
+pub(crate) fn publish_once(f: &Front, p: &crate::control::Published, sessions: &mut usize) {
+    let report = f.core.exec.queue().map(|q| q.owner_report());
+    let depth = report.map_or(0, |r| r.depth);
+    *sessions = f.mcp.sessions_now().unwrap_or(*sessions);
+    p.publish(depth, *sessions);
+    p.publish_writer(
+        report.map_or(0, |r| r.behind_depth),
+        report.map_or(0, |r| r.behind_age_ms),
+    );
+}
+
+/// A child process the supervisor put down (its restarts in the window are used) reaches the clients as a `notice`
+/// event too, once.
+pub(crate) fn install_child_notice_sink(front: &Arc<Front>) {
+    let front = Arc::downgrade(front);
+    saman::supervise::set_notice_sink(Arc::new(move |child, text| {
+        if let Some(f) = front.upgrade() {
+            f.broadcast(
+                "notice",
+                serde_json::json!({
+                    "source": "hub",
+                    "level": "warn",
+                    "key": format!("child-down:{child}"),
+                    "life": "condition",
+                    "text": format!("{child}: {text}"),
+                }),
+            );
         }
-    }
-    db.write(|c| Ok(c.execute("delete from proc", [])?))
-        .await
-        .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's processes: {e}")))?;
-    Ok(())
+    }));
+}
+
+/// One beat of the hub's timer: the lifecycles' bounds, then the weekly memory check (it runs only when a week has
+/// passed since its last run).
+pub(crate) async fn beat(front: &Arc<Front>) {
+    lifecycle_bounds(front).await;
+    crate::memory::weekly(front).await;
 }
 
 /// The lifecycles' bounds that passed fire (`norn::lifecycle::on_start`), read from the store; a pass with nothing due
@@ -745,52 +1160,16 @@ async fn lifecycle_bounds(front: &Front) {
     }
 }
 
-/// How often, in real time, the hub's end says which store thread is still stopping.
-const STOP_NOTE_EVERY: Duration = Duration::from_secs(5);
-
-/// What a store thread runs now: the place its request was asked from and for how long (none: nothing, or unknown).
-type RunningNow = Box<dyn Fn() -> Option<(String, Duration)> + Send>;
-
-/// A store thread being stopped: its name, how much it still has queued, what it runs now, and the blocking join, run
-/// off the runtime.
-struct Stopping {
-    what: &'static str,
-    queued: Box<dyn Fn() -> usize + Send>,
-    running: Option<RunningNow>,
-    join: saman::Task<()>,
-}
-
-impl Stopping {
-    /// STOP (the thread WHAT names stops after its queue, which QUEUED reads) started off the runtime.
-    fn start(
-        what: &'static str,
-        queued: impl Fn() -> usize + Send + 'static,
-        stop: impl FnOnce() + Send + 'static,
-    ) -> Stopping {
-        Stopping {
-            what,
-            queued: Box::new(queued),
-            running: None,
-            join: saman::spawn_blocking("server:stop-store", stop),
-        }
-    }
-
-    /// RUNNING says what the thread runs now, so a note of a slow stop names the request that holds it.
-    fn running(
-        mut self,
-        running: impl Fn() -> Option<(String, Duration)> + Send + 'static,
-    ) -> Stopping {
-        self.running = Some(Box::new(running));
-        self
-    }
-}
-
-/// Wait until every one of THREADS has stopped.  Each writes what is queued to it first, so no queued write is
-/// dropped, and the wait has no limit.  Every [`STOP_NOTE_EVERY`] a thread still stopping is logged as an error,
-/// with its queue.  A SIGTERM or SIGINT (TERM, INT) meanwhile ends the wait: what the threads still stopping hold is
-/// logged as abandoned at the user's request, and the process ends without them.  One that came before the wait began
-/// (tokio holds it for the next look) does not.
-async fn stop_threads(mut threads: Vec<Stopping>, term: &mut Signal, int: &mut Signal) {
+/// The hub's stop STOPPING (the front's end, or a tree's stop, both given ABANDON): every owner ended, last started first.
+/// A SIGTERM or SIGINT (TERM, INT) during the stop cuts ABANDON: what it still waits for (a store's queue, which has no
+/// limit) ends `Abandoned`, logged at the user's request, and the process ends without it. One that came before the stop
+/// began (tokio holds it for the next look) does not.
+async fn stop_tree(
+    stopping: impl std::future::Future<Output = std::sync::Arc<saman::tree::Ends>>,
+    abandon: &saman::Cancel,
+    term: &mut Signal,
+    int: &mut Signal,
+) -> std::sync::Arc<saman::tree::Ends> {
     for s in [&mut *term, &mut *int] {
         std::future::poll_fn(|cx| {
             while let std::task::Poll::Ready(Some(())) = s.poll_recv(cx) {}
@@ -798,53 +1177,64 @@ async fn stop_threads(mut threads: Vec<Stopping>, term: &mut Signal, int: &mut S
         })
         .await;
     }
-    loop {
-        threads.retain(|t| !t.join.is_finished());
-        if threads.is_empty() {
-            return;
+    let mut stopping = std::pin::pin!(stopping);
+    tokio::select! {
+        ends = &mut stopping => ends,
+        _ = term.recv() => {
+            tracing::error!("SIGTERM: what the stop still waits for is abandoned at the user's request");
+            abandon.cancel();
+            stopping.await
         }
-        let all = async {
-            for t in threads.iter_mut() {
-                annall::done((&mut t.join).await, "server");
-            }
-        };
-        let signal = tokio::select! {
-            r = crate::clock::real_timeout(STOP_NOTE_EVERY, all) => match r {
-                Ok(()) => return,
-                Err(_) => None,
-            },
-            _ = term.recv() => Some("SIGTERM"),
-            _ = int.recv() => Some("SIGINT"),
-        };
-        for t in threads.iter().filter(|t| !t.join.is_finished()) {
-            let queued = (t.queued)();
-            let now = t
-                .running
+        _ = int.recv() => {
+            tracing::error!("SIGINT: what the stop still waits for is abandoned at the user's request");
+            abandon.cancel();
+            stopping.await
+        }
+    }
+}
+
+/// The hub's long-lived tasks: each is an owner of the hub's tree (it has no stop of its own, and none that a drop could
+/// run), ended with the hub's stop before the stores' threads, so none queues a write behind a stop.
+struct Long(Tree);
+
+impl Long {
+    /// F as a task named NAME.
+    fn spawn<F>(&self, name: &'static str, f: F)
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        crate::clock::spawn_in(&self.0, name, f);
+    }
+}
+
+/// What a store thread runs now: the place its request was asked from and for how long (none: nothing, or unknown).
+type RunningNow = Box<dyn Fn() -> Option<(String, Duration)> + Send + Sync>;
+
+/// The store thread NAME as an owner of STORES (`Kind::Store`: it writes what is queued to it first, so no write is
+/// dropped, and the wait has no limit but a note every 5 s). QUEUED reads how much it still has queued and RUNNING what
+/// it runs now: the note and a stuck end name them. STOPPER is what the forced end of the control thread runs, and STOP
+/// asks the thread to end and joins it (it blocks: the tree runs it off the runtime).
+fn store_owner(
+    stores: &Tree,
+    name: &'static str,
+    stopper: urdr::Stopper,
+    running: Option<RunningNow>,
+    queued: impl Fn() -> usize + Send + Sync + 'static,
+    stop: impl FnOnce(&saman::Blocking) + Send + 'static,
+) {
+    let spec = Spec::new(name, Kind::Store)
+        .forced(control::Drain::new(name, stopper).stopper)
+        .state(move || {
+            let now = running
                 .as_ref()
                 .and_then(|r| r())
                 .map_or_else(String::new, |(at, age)| {
                     format!(", running the request from {at} for {} ms", age.as_millis())
                 });
-            match signal {
-                None => tracing::error!(
-                    thread = t.what,
-                    queued,
-                    "{} is still stopping, {queued} more queued{now}: the hub ends once its queue is written \
-                     (SIGTERM or SIGINT abandons it)",
-                    t.what
-                ),
-                Some(sig) => tracing::error!(
-                    thread = t.what,
-                    queued,
-                    "{sig}: {}'s queued writes were abandoned at the user's request ({queued} more queued)",
-                    t.what
-                ),
-            }
-        }
-        if signal.is_some() {
-            return;
-        }
-    }
+            format!("{} more queued{now}", queued())
+        });
+    stores.blocking(spec, stop);
 }
 
 /// `--test-hold-store` (test-hooks): runtime.db's thread runs a job that holds it until the hub gets SIGUSR1, and one
@@ -863,7 +1253,8 @@ async fn hold_store(db: &urdr::Handle) {
             h.read(move |_| {
                 annall::done(held.send(()), "held send");
                 // only SIGUSR1 releases it: a runtime that ends (the sender dropped) leaves it held, as a hung job
-                if released.recv().is_err() {
+                // the store's own thread, which no runtime owns: it takes its token here
+                if saman::entry(|b| saman::recv(b, &released)).is_ok_and(|r| r.is_err()) {
                     loop {
                         std::thread::park();
                     }
@@ -907,7 +1298,10 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                crate::stall::spawn("conn", conn::serve(stream, front.clone(), socket.clone()));
+                crate::stall::spawn(
+                    "conn",
+                    crate::stacks::counted(conn::serve(stream, front.clone(), socket.clone())),
+                );
             }
             Err(e) => {
                 tracing::warn!("accept failed: {e}");
@@ -943,7 +1337,7 @@ async fn open_store(
     let data = paths::data_dir(env);
     // made 0700 when missing; one that is there (perhaps a link the user made) is used as it is
     let made = data.clone();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -960,19 +1354,27 @@ async fn open_store(
         .ok_or("HOME is not set to an absolute path: the personal-notes deny-list needs it")?;
     let config = paths::config_dir(env);
     let path = data.join(urdr::graph::WORK_DB);
-    crate::backup_timer::seed(&data.join("backup"));
+    let backup = data.join("backup");
+    crate::clock::blocking(move |b| crate::backup_timer::seed(b, &backup))
+        .await
+        .map_err(|e| e.to_string())?;
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
-    let (writer, handle) = urdr::graph::Writer::spawn(
-        &path,
-        urdr::graph::WriterOpts {
-            guard: Arc::new(guard),
-            bus: Some(bus),
-            ..urdr::graph::WriterOpts::default()
-        },
-        norn::schema::open_rule(&path),
-    )
+    let opts = urdr::graph::WriterOpts {
+        guard: Arc::new(guard),
+        bus: Some(bus),
+        ..urdr::graph::WriterOpts::default()
+    };
+    // the open rule reads the store's file: made on a blocking thread
+    let at = path.clone();
+    let (writer, handle) = crate::clock::blocking(move |b| {
+        urdr::graph::Writer::spawn(b, &at, opts, norn::schema::open_rule(b, &at))
+    })
+    .await
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
+    // a batch of work.db that stands still stops the hub's work: the watchdog counts its stall
+    writer.beat().set_critical(true);
     // the writer runs the rule before it serves anything: a tick's answer comes after it
     handle.tick().await;
     match handle.status().last_open {
@@ -982,34 +1384,37 @@ async fn open_store(
         Some(other) => tracing::warn!("work.db is not open for writing: {other:?}"),
         None => {}
     }
-    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(
-        norn::deny::DenyList::load(&home, &config),
-    )));
+    // the list reads the personal-notes entries: on a blocking thread
+    let at_home = home.clone();
+    let list = crate::clock::blocking(move |b| norn::deny::DenyList::load(b, &at_home, &config))
+        .await
+        .map_err(|e| e.to_string())?;
+    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
     let graph = norn::tools::GraphStore {
         writer: handle.clone(),
         pool: urdr::graph::ReadPool::open(&path, 4),
         deny,
     };
-    let db = crate::clock::blocking(move || norn::store::CoordDb::with_graph(handle))
+    let db = crate::clock::blocking(move |b| norn::store::CoordDb::with_graph(b, handle))
         .await
         .map_err(|e| e.to_string())?;
     Ok((writer, graph, db, home))
 }
 
-/// work.db's `instance` and `reset` into `status.store`; a read that fails keeps the last ones.
+/// work.db's `instance` and `rebuilt` into `status.store`; a read that fails keeps the last ones.
 async fn note_store_marks(front: &Front) {
-    if let (Ok(instance), Ok(reset)) = (
+    if let (Ok(instance), Ok(rebuilt)) = (
         front.work_db.meta("instance").await,
-        front.work_db.meta("reset").await,
+        front.work_db.meta("rebuilt").await,
     ) {
-        front.note_store_marks(instance, reset);
+        front.note_store_marks(instance, rebuilt);
     }
 }
 
 /// work.db's schema every 2 s: read-only while it is newer than this hub's.  A read that fails keeps the last state.
 /// The writer looks at the file too (opened when it is there, again when it was replaced), and the `events`
 /// broadcaster sends what another process wrote meanwhile (its 2 s tick).
-async fn watch_schema(front: Arc<Front>) {
+async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
     let mut every = crate::clock::interval(SCHEMA_TICK);
     every.tick().await;
     let mut privacy = norn::privacy::Watch::default();
@@ -1026,7 +1431,7 @@ async fn watch_schema(front: Arc<Front>) {
         note_store_marks(&front).await;
         let db = front.writer.db.clone();
         annall::done(
-            crate::clock::blocking(move || db.tick()).await,
+            crate::clock::blocking(move |b| db.tick(b)).await,
             "crate::clock::blocking",
         );
         // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
@@ -1050,8 +1455,8 @@ async fn watch_schema(front: Arc<Front>) {
             }
             front.writer.signals.notify_soon();
         }
-        nightly_backup(&front);
-        embed_idle(&front);
+        nightly_backup(&front, &shots);
+        embed_idle(&front, &shots);
         front.writer.signals.events_soon();
     }
 }
@@ -1064,7 +1469,7 @@ const EMBED_NOTICE: &str = "embed-chain";
 /// probes the down embedders whose backoff is over and runs a round after a quiet minute while one answers.  Each
 /// change of state is one log line, and the Notices row follows the chain.  It never starts a provider; the local engine
 /// (MP-17), a process of the hub's own, starts when the chain asks it for vectors, once its download was consented.
-fn embed_idle(front: &Arc<Front>) {
+fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     let Some(g) = front.tools.graph() else { return };
     let st = g.writer.status();
     if !matches!(st.last_open, Some(urdr::graph::OpenOutcome::Ready { .. })) {
@@ -1072,12 +1477,12 @@ fn embed_idle(front: &Arc<Front>) {
     }
     let shared = front.search.embed.clone();
     // a step still running (a round, a probe) keeps the next one away
-    let Ok(guard) = shared.driver.clone().try_lock_owned() else {
+    let Some(held) = crate::embed::Stepping::begin(&shared) else {
         return;
     };
     let now = crate::clock::now();
     let retry = shared.retry.load(std::sync::atomic::Ordering::SeqCst);
-    if guard.as_ref().is_some_and(|d| !d.wants(now, retry)) {
+    if held.driver().is_some_and(|d| !d.wants(now, retry)) {
         return;
     }
     shared
@@ -1098,7 +1503,7 @@ fn embed_idle(front: &Arc<Front>) {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone(),
     );
-    crate::clock::spawn("server:embed", async move {
+    shots.spawn("server:embed", async move {
         let builtin = front
             .search
             .builtin()
@@ -1120,8 +1525,8 @@ fn embed_idle(front: &Arc<Front>) {
             .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
         let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
         let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
-        let mut guard = guard;
-        let driver = guard.get_or_insert_with(|| {
+        let mut held = held;
+        let driver = held.get_or_insert_with(|| {
             let d = crate::embed::Driver::new(now);
             match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
                 0 => d,
@@ -1177,7 +1582,7 @@ fn embed_idle(front: &Arc<Front>) {
 
 /// The nightly backup (`backup_timer`): at 03:00 local time, or at the first tick after a missed one, once the store
 /// is open and ready and no excise runs.  The copy runs on its own task, so the tick goes on.
-fn nightly_backup(front: &Front) {
+fn nightly_backup(front: &Front, shots: &crate::clock::Shots) {
     let Some(g) = front.tools.graph() else { return };
     let ready = matches!(
         g.writer.status().last_open,
@@ -1190,12 +1595,12 @@ fn nightly_backup(front: &Front) {
         return;
     }
     let g = g.clone();
-    let hub = front.dirs.get().map(|d| d.hub.clone());
     let db = front.writer.db.clone();
-    crate::clock::spawn(
+    let settings = front.settings.clone();
+    shots.spawn(
         "server:backup",
         crate::backup_timer::guarded(async move {
-            crate::graph::run_backup(&g, hub.as_deref()).await;
+            crate::graph::run_backup(&g, &settings).await;
             // the copy is kept first; then the stages of old runs go
             if let Err(e) = crate::records::runs::compact_runs(&db, 90).await {
                 tracing::warn!("the nightly run compaction failed: {e}");
@@ -1207,14 +1612,15 @@ fn nightly_backup(front: &Front) {
 /// Under the lock: agent socket A at `hub.sock` in its session dir, `<socket dir>/s/SID/` (`paths::make_session_dir`:
 /// each level private and checked; a stale socket removed, the socket 0600).  The session dir, which the stop removes.
 fn bind_agent(
+    b: &saman::Blocking,
     env: &Env,
     socket: &Path,
     a: &AgentSocket,
 ) -> villa::Result<(PathBuf, UnixListener, Socket)> {
-    let dir = paths::make_session_dir(env, socket, &a.sid)
+    let dir = paths::make_session_dir(b, env, socket, &a.sid)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     let path = dir.join(paths::SESSION_HUB_SOCKET);
-    match std::fs::remove_file(&path) {
+    match eitri::fs::remove_file(b, &path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1225,7 +1631,7 @@ fn bind_agent(
     }
     let listener = UnixListener::bind(&path)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", path.display())))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(b, &path, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", path.display())))?;
     tracing::info!(sid = a.sid, "agent socket {}", path.display());
     let s = Socket::Agent {
@@ -1235,10 +1641,24 @@ fn bind_agent(
     Ok((dir, listener, s))
 }
 
+/// The start's end by an error: the session dirs and the socket and cap files this hub made, removed in one run of the
+/// files class.
+async fn sweep(dirs: &[PathBuf], socket: &Path, cap: &Path) {
+    let (dirs, socket, cap) = (dirs.to_vec(), socket.to_path_buf(), cap.to_path_buf());
+    annall::done(
+        crate::clock::blocking(move |b| {
+            remove_all(b, &dirs);
+            remove(b, &socket, &cap);
+        })
+        .await,
+        "server",
+    );
+}
+
 /// The session dirs this hub made, with what is in them (under the lock: they are ours).
-fn remove_all(dirs: &[PathBuf]) {
+fn remove_all(b: &saman::Blocking, dirs: &[PathBuf]) {
     for f in dirs {
-        match std::fs::remove_dir_all(f) {
+        match eitri::fs::remove_dir_all(b, f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1247,9 +1667,24 @@ fn remove_all(dirs: &[PathBuf]) {
     }
 }
 
+/// One blocking step of the start (a store opened, a file written, a socket bound) on a blocking thread; its error as
+/// text, for the "cannot start" line.
+async fn step<R, E>(
+    f: impl FnOnce(&saman::Blocking) -> Result<R, E> + Send + 'static,
+) -> Result<R, String>
+where
+    R: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    match crate::clock::blocking(f).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Under the lock: the stale socket removed, the cap written, the socket bound and made 0600.
-fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
-    match std::fs::remove_file(socket) {
+fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
+    match eitri::fs::remove_file(b, socket) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
                 "cannot remove the stale socket {}: {e}",
@@ -1259,36 +1694,36 @@ fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
         _ => {}
     }
     let cap = Cap::generate().map_err(|e| villa::Error::invalid(format!("no cap: {e}")))?;
-    write_private(cap_path, cap.expose().as_bytes())
+    write_private(b, cap_path, cap.expose().as_bytes())
         .map_err(|e| villa::Error::invalid(format!("cannot write {}: {e}", cap_path.display())))?;
     let listener = UnixListener::bind(socket)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
-    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
+    eitri::fs::set_permissions(b, socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", socket.display())))?;
     Ok((listener, cap))
 }
 
 /// FILE replaced by TEXT atomically: a temporary file beside it (0600 from the start, never a link), then a rename.
-fn write_private(file: &Path, text: &[u8]) -> std::io::Result<()> {
+fn write_private(b: &saman::Blocking, file: &Path, text: &[u8]) -> std::io::Result<()> {
     let mut name = file.as_os_str().to_owned();
     name.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     let written = (|| {
-        let mut f = eitri::create_exclusive(&tmp, 0o600).map_err(std::io::Error::from)?;
+        let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
         f.write_all(text)?;
         f.sync_all()?;
-        eitri::fs::rename(&tmp, file)
+        eitri::fs::rename(b, &tmp, file)
     })();
     if written.is_err() {
-        annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
     }
     written
 }
 
-fn remove(socket: &Path, cap: &Path) {
+fn remove(b: &saman::Blocking, socket: &Path, cap: &Path) {
     for f in [socket, cap] {
-        match std::fs::remove_file(f) {
+        match eitri::fs::remove_file(b, f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 tracing::warn!("cannot remove {}: {e}", f.display());
             }
@@ -1303,8 +1738,8 @@ mod tests {
 
     /// Whether this process has `CAP_SYS_PTRACE` (bit 19 of `CapEff`), which reads a non-dumpable process anyway.
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn has_cap_sys_ptrace() -> bool {
-        eitri::fs::read_to_string("/proc/self/status")
+    fn has_cap_sys_ptrace(b: &saman::Blocking) -> bool {
+        eitri::fs::read_to_string(b, "/proc/self/status")
             .ok()
             .and_then(|s| {
                 s.lines()
@@ -1320,6 +1755,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_hub_is_not_dumpable() {
+        saman::entry(|b| {
         use std::io::Read;
         use std::os::fd::FromRawFd;
         let mut fds = [0 as libc::c_int; 2];
@@ -1363,13 +1799,13 @@ mod tests {
         let mut d = [9u8; 1];
         r.read_exact(&mut d).unwrap();
         assert_eq!(d[0], 0, "the child is not dumpable after harden");
-        if has_cap_sys_ptrace() {
+        if has_cap_sys_ptrace(b) {
             annall::err_line(
                 "skipped: CAP_SYS_PTRACE is effective here, so /proc/PID/exe of a non-dumpable process reads",
             );
         } else {
             assert!(
-                std::fs::read_link(format!("/proc/{pid}/exe")).is_err(),
+                eitri::fs::read_link(b, format!("/proc/{pid}/exe")).is_err(),
                 "another process reads the hub's /proc/PID/exe"
             );
         }
@@ -1378,17 +1814,37 @@ mod tests {
         // and this test binary is still dumpable
         // SAFETY: prctl(PR_GET_DUMPABLE) takes no pointer
         assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 1);
+    }).unwrap();
+    }
+
+    /// The long-lived tasks end before the stores' threads stop: what a task holds (here a clone of an `Arc`) is dropped
+    /// when `stop` returns, so a task that waits on a store never queues a write behind the stop.
+    #[test]
+    fn stopping_the_long_lived_tasks_drops_what_each_holds() {
+        saman::block_on_current(async move {
+            let held = Arc::new(());
+            let tree = Tree::strict("test", Mode::InOrder);
+            let long = Long(tree.clone());
+            let mine = held.clone();
+            long.spawn("test:long", async move {
+                let _kept = mine;
+                std::future::pending::<()>().await
+            });
+            // a task that ended on its own before the stop is no error
+            long.spawn("test:short", async {});
+            assert_eq!(Arc::strong_count(&held), 2, "the task holds its clone");
+            let ends = tree.stop(&saman::Cancel::new()).await;
+            assert!(ends.iter().all(|(_, e)| e.is_clean()), "{ends:?}");
+            assert_eq!(Arc::strong_count(&held), 1, "the task is gone");
+        })
     }
 
     #[test]
     fn the_listening_socket_is_cloexec() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let (listener, _cap) = bind(
-                &dir.path().join("hub-x.sock"),
-                &dir.path().join("hub-x.cap"),
-            )
-            .unwrap();
+            let (sock, cap) = (dir.path().join("hub-x.sock"), dir.path().join("hub-x.cap"));
+            let (listener, _cap) = step(move |b| bind(b, &sock, &cap)).await.unwrap();
             let cloexec = |fd: std::os::fd::BorrowedFd<'_>| {
                 rustix::io::fcntl_getfd(fd)
                     .unwrap()
@@ -1427,15 +1883,18 @@ mod tests {
             let (release, released) = std::sync::mpsc::channel::<()>();
             let done = Arc::new(AtomicBool::new(false));
             let d = done.clone();
-            let threads = vec![Stopping::start(
-                "a test thread",
-                || 1,
-                move || {
-                    annall::done(released.recv(), "server");
-                    d.store(true, Ordering::SeqCst);
-                },
-            )];
-            let mut wait = Box::pin(stop_threads(threads, &mut term, &mut int));
+            let tree = Tree::strict("test", Mode::InOrder);
+            tree.blocking(Spec::new("a test thread", Kind::Store), move |b| {
+                annall::done(saman::recv(b, &released), "server");
+                d.store(true, Ordering::SeqCst);
+            });
+            let abandon = saman::Cancel::new();
+            let mut wait = Box::pin(stop_tree(
+                tree.stop(&abandon),
+                &abandon,
+                &mut term,
+                &mut int,
+            ));
             let ended = std::future::poll_fn(|cx| {
                 std::task::Poll::Ready(wait.as_mut().poll(cx).is_ready())
             })
@@ -1443,10 +1902,14 @@ mod tests {
             assert!(!ended, "a signal from before the wait abandoned the queue");
             raise();
             seen.recv().await;
-            wait.await;
+            let ends = wait.await;
             assert!(
                 !done.load(Ordering::SeqCst),
                 "the signal during the wait abandoned it"
+            );
+            assert_eq!(
+                ends.as_slice(),
+                [("test/a test thread".to_string(), End::Abandoned)]
             );
             release.send(()).unwrap();
         })

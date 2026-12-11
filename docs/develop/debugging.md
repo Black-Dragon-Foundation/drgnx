@@ -1116,9 +1116,9 @@ it was set) in `tools_schema`.
 `debug/bisect.rs` is the search, `debug/bisect_wire.rs` the states and the methods, `debug/bisect_card.rs` the card.
 
 - **The states** (`bisect_wire::gather`): the good state the user picked (a commit, a recorded run's launch snapshot, or
-  a save or agent step of the edit history), then everything after it, ordered by time: the commits on HEAD's
-  first-parent line (`git log good..HEAD`), the saves and agent steps of the worktree's history branch
-  (`verdandi::History::records_on`; typing is never a state), the launch snapshots of recorded runs; and last "now",
+  an agent step of the streams), then everything after it, ordered by time: the commits on HEAD's
+  first-parent line (`git log good..HEAD`), the agent steps of the branch's trunk (the takes whose cause names a
+  session, `Store::takes`; typing is never a state), the launch snapshots of recorded runs; and last "now",
   the folder as it is (`take_kept`, ref `refs/drgnx/bisect/<id>` until the next bisect of the project). At most 512
   (the newest).
 - **Their trees** (`bisect_wire::materialise`): each state is a tree in the bisect's own shadow repository
@@ -1161,7 +1161,7 @@ The editor's half, `drgnx-debug-bisect.el`: **Find the Change That Broke It…**
 the card inserts the hub's rows, and its actions are Show Step (the diff), Revert Step (`history/revert`'s card of
 the step before, for an agent's step), Ask the Agent (`agents/send` to the session that made it), Narrow and Cancel.
 Tests: `debug::tests_bisect` (the search, ddmin, slots, flaky, cancel), `debug::tests_bisect_wire` (commits and records
-as trees, a slot moved between them, hunks, the card), `verdandi`'s `tests/materialise.rs`,
+as trees, a slot moved between them, hunks, the card),
 `test/unit/debug-bisect-test.el`.
 
 ## Where did this come from: the origin trail (spec §19.4)

@@ -28,20 +28,20 @@ impl Hello {
 
 /// Whether the worker REC names still runs: its scope is active (with a user systemd), else its pid is the process
 /// that started at its start time (a reused pid is not).
-pub fn alive(rec: &Record) -> bool {
+pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
     if let Some(unit) = &rec.unit
-        && crate::exec::unit::systemd_user()
+        && crate::exec::unit::systemd_user(b)
         && let Ok(s) = crate::proc::Command::new("systemctl")
             .args(["--user", "is-active", "--quiet", &scope_unit(unit)])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
+            .status(b)
         && !s.success()
     {
         return false;
     }
-    crate::exec::unit::same_process(rec.pid, rec.start_time)
+    crate::exec::unit::same_process(b, rec.pid, rec.start_time)
 }
 
 /// The scope's full unit name (`systemctl` reads a bare name as a `.service`).
@@ -70,10 +70,10 @@ pub async fn connect_started(
     within: Duration,
 ) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
     let path = socket.to_owned();
-    let s = crate::clock::blocking(move || {
+    let s = crate::clock::blocking(move |b| {
         let deadline = crate::clock::real_now() + bind_within;
         loop {
-            match std::os::unix::net::UnixStream::connect(&path) {
+            match eitri::socket::connect_unix(b, &path) {
                 Ok(s) => return Ok(s),
                 Err(e) if crate::clock::real_now() >= deadline => return Err(e),
                 Err(_) => stund::real::sleep_blocking(Duration::from_millis(20)),

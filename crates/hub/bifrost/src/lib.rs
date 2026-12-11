@@ -70,6 +70,31 @@ pub enum Auth {
     None,
 }
 
+/// The API family of an agent's request (`admit::agent_wire`): Anthropic's Messages API, or OpenAI's Responses API
+/// (Codex's only wire).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wire {
+    Messages,
+    Responses,
+}
+
+/// The agent wires a provider speaks, so an agent's chain may use it for a request of that wire.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Wires {
+    pub messages: bool,
+    pub responses: bool,
+}
+
+impl Wires {
+    /// Whether it speaks WIRE.
+    pub fn has(self, wire: Wire) -> bool {
+        match wire {
+            Wire::Messages => self.messages,
+            Wire::Responses => self.responses,
+        }
+    }
+}
+
 /// What a provider serves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Caps {
@@ -86,8 +111,8 @@ pub struct Provider {
     /// The provider's URL, already checked by `runstav::url::provider_base`.
     pub base: http::Uri,
     pub auth: Auth,
-    /// Whether it speaks Anthropic's Messages API, so an agent's chain may use it.
-    pub messages: bool,
+    /// The agent wires it speaks, so an agent's chain may use it for a request of one of them.
+    pub wires: Wires,
     pub caps: Caps,
     pub price: Option<Price>,
 }

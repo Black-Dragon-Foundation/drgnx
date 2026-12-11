@@ -1,0 +1,13 @@
+[package]
+name = "fixb"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# the library has no test build: its one unit is the normal one, which compiles
+[lib]
+test = false
+bench = false
+
+[dev-dependencies]
+fixa = { path = "../fixa" }

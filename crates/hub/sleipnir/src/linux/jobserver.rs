@@ -38,8 +38,8 @@ impl Pool {
     /// The pool in DIR (made if need be): its fifo, emptied of tokens a `serve` before left. With ALIVE (jobs of a
     /// `serve` before still run and may hold its tokens) it counts the tokens that `serve` recorded as existing less
     /// those it found in the fifo: the ones those jobs still hold, which come back as they return them. Without, none.
-    pub fn open(dir: &Path, alive: bool) -> villa::Result<Pool> {
-        std::fs::create_dir_all(dir).map_err(|e| {
+    pub fn open(b: &saman::Blocking, dir: &Path, alive: bool) -> villa::Result<Pool> {
+        eitri::fs::create_dir_all(b, dir).map_err(|e| {
             villa::Error::io(format!("the jobserver: {}: {e}", dir.display())).with_source(e)
         })?;
         let path = dir.join(FIFO);
@@ -56,7 +56,8 @@ impl Pool {
         .map_err(|e| io("open its fifo", e))?;
         let recorded = alive
             .then(|| {
-                eitri::read_string(std::path::Path::new(&dir.join(TOTAL)), eitri::SMALL_FILE).ok()
+                eitri::read_string(b, std::path::Path::new(&dir.join(TOTAL)), eitri::SMALL_FILE)
+                    .ok()
             })
             .flatten()
             .and_then(|s| s.trim().parse::<u32>().ok())
@@ -72,14 +73,15 @@ impl Pool {
             drained += 1;
         }
         pool.total = recorded.saturating_sub(drained);
-        pool.record();
+        pool.record(b);
         Ok(pool)
     }
 
     /// The tokens that exist, written beside the fifo for the next `serve`'s [`Pool::open`].
-    fn record(&self) {
+    fn record(&self, b: &saman::Blocking) {
         let at = self.path.with_file_name(TOTAL);
         if let Err(e) = eitri::replace_file(
+            b,
             std::path::Path::new(&at),
             AsRef::<[u8]>::as_ref(&self.total.to_string()),
         ) {
@@ -98,18 +100,18 @@ impl Pool {
     }
 
     /// The pool should hold N tokens: settles at once as far as it can ([`Pool::settle`]).
-    pub fn set_target(&mut self, n: u32) -> villa::Result<u32> {
+    pub fn set_target(&mut self, b: &saman::Blocking, n: u32) -> villa::Result<u32> {
         self.target = n;
-        self.settle()
+        self.settle(b)
     }
 
     /// Moves the pool towards its target: writes tokens for a rise; for a fall reads out the tokens that are in the
     /// fifo now, and leaves the rest owed until their jobs return them (the next call). The tokens that exist after.
-    pub fn settle(&mut self) -> villa::Result<u32> {
+    pub fn settle(&mut self, b: &saman::Blocking) -> villa::Result<u32> {
         let before = self.total;
         let out = self.settle_fifo();
         if self.total != before {
-            self.record();
+            self.record(b);
         }
         out
     }
@@ -127,6 +129,27 @@ impl Pool {
             self.total -= 1;
         }
         Ok(self.total)
+    }
+
+    /// The shared POOL should hold N tokens ([`Pool::set_target`]), one size at a time: every user of POOL takes TURN
+    /// first. The pool is taken out of its lock, sized with no lock held (the size writes the count file), and put
+    /// back, on the error path too. The tokens that exist after.
+    pub fn set_target_shared(
+        b: &saman::Blocking,
+        turn: &saman::Serial,
+        pool: &std::sync::Mutex<Option<Pool>>,
+        n: u32,
+    ) -> villa::Result<u32> {
+        let _turn = turn.enter(b);
+        let taken = saman::lock(pool).take();
+        let Some(mut p) = taken else {
+            return Err(villa::Error::internal(
+                "the jobserver: its pool was not in its place: a user sized it without the pool's turn",
+            ));
+        };
+        let out = p.set_target(b, n);
+        *saman::lock(pool) = Some(p);
+        out
     }
 
     fn take_one(&mut self) -> villa::Result<bool> {
@@ -168,64 +191,132 @@ mod tests {
     /// [D] pure (a fifo in a folder) (Task 10a): a rise of the target is tokens in the fifo at once, which jobs take.
     #[test]
     fn a_rise_writes_tokens_a_job_can_take() {
-        let d = tempfile::tempdir().unwrap();
-        let mut pool = Pool::open(d.path(), false).unwrap();
-        let job = Client::of(&pool);
-        assert_eq!(job.take(1), 0, "an empty pool has none");
-        assert_eq!(pool.set_target(1).unwrap(), 1);
-        assert_eq!(job.take(5), 1);
-        assert_eq!(pool.set_target(4).unwrap(), 4);
-        assert_eq!(
-            job.take(5),
-            3,
-            "the three the rise added; the first is still out"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut pool = Pool::open(b, d.path(), false).unwrap();
+            let job = Client::of(&pool);
+            assert_eq!(job.take(1), 0, "an empty pool has none");
+            assert_eq!(pool.set_target(b, 1).unwrap(), 1);
+            assert_eq!(job.take(5), 1);
+            assert_eq!(pool.set_target(b, 4).unwrap(), 4);
+            assert_eq!(
+                job.take(5),
+                3,
+                "the three the rise added; the first is still out"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure (a fifo in a folder) (Task 10a): a fall takes back the tokens that are in the fifo, never one a job
     /// holds; the rest is owed, and comes back as the jobs return it.
     #[test]
     fn a_fall_takes_tokens_back_only_as_they_return() {
-        let d = tempfile::tempdir().unwrap();
-        let mut pool = Pool::open(d.path(), false).unwrap();
-        pool.set_target(4).unwrap();
-        let job = Client::of(&pool);
-        assert_eq!(job.take(2), 2, "two jobs hold a token each");
-        // the pool should hold 1: the two in the fifo go at once, the two held stay out
-        assert_eq!(pool.set_target(1).unwrap(), 2);
-        assert_eq!(job.take(1), 0, "nothing is left in the fifo to take");
-        // one returns: the pool reads it out (one more is still owed no longer: 2 − 1 = 1 = the target)
-        job.give(1);
-        assert_eq!(pool.settle().unwrap(), 1);
-        // the other returns: it stays in the fifo for the next job, the pool is at its target
-        job.give(1);
-        assert_eq!(pool.settle().unwrap(), 1);
-        assert_eq!(job.take(2), 1, "the returned token is the pool's one");
-        // a pool opened again, with no job of the `serve` before alive, never counts what it left in the fifo
-        job.give(3);
-        let again = Pool::open(d.path(), false).unwrap();
-        assert_eq!(again.total(), 0);
-        assert_eq!(job.take(1), 0, "emptied");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut pool = Pool::open(b, d.path(), false).unwrap();
+            pool.set_target(b, 4).unwrap();
+            let job = Client::of(&pool);
+            assert_eq!(job.take(2), 2, "two jobs hold a token each");
+            // the pool should hold 1: the two in the fifo go at once, the two held stay out
+            assert_eq!(pool.set_target(b, 1).unwrap(), 2);
+            assert_eq!(job.take(1), 0, "nothing is left in the fifo to take");
+            // one returns: the pool reads it out (one more is still owed no longer: 2 − 1 = 1 = the target)
+            job.give(1);
+            assert_eq!(pool.settle(b).unwrap(), 1);
+            // the other returns: it stays in the fifo for the next job, the pool is at its target
+            job.give(1);
+            assert_eq!(pool.settle(b).unwrap(), 1);
+            assert_eq!(job.take(2), 1, "the returned token is the pool's one");
+            // a pool opened again, with no job of the `serve` before alive, never counts what it left in the fifo
+            job.give(3);
+            let again = Pool::open(b, d.path(), false).unwrap();
+            assert_eq!(again.total(), 0);
+            assert_eq!(job.take(1), 0, "emptied");
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (a fifo in a folder): two sizes of the shared pool at the same time both land, one after the other. The
+    /// last one leaves the pool at its target, with that many tokens in the fifo and in the count file; neither finds
+    /// the pool gone. The test holds the pool's lock while it starts both threads, so both meet at the pool when it
+    /// lets go; it does that for several rounds. Mutations it catches: the turn left out of `set_target_shared` (the
+    /// second size finds the pool taken out and fails), and the put-back left out (the pool is gone after the first).
+    #[test]
+    fn two_sizes_at_once_both_land_and_the_last_target_holds() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let pool = std::sync::Arc::new(std::sync::Mutex::new(Some(
+                Pool::open(b, d.path(), false).unwrap(),
+            )));
+            let turn = std::sync::Arc::new(saman::Serial::new());
+            let job = Client::of(saman::lock(&pool).as_ref().unwrap());
+            for round in 0..16u32 {
+                let gate = saman::lock(&pool);
+                let sizes: Vec<_> = [2 + round % 3, 5 + round % 4]
+                    .into_iter()
+                    .map(|n| {
+                        let (pool, turn) = (pool.clone(), turn.clone());
+                        saman::spawn_thread("jobserver-size", move |b| {
+                            Pool::set_target_shared(b, &turn, &pool, n)
+                        })
+                        .unwrap()
+                    })
+                    .collect();
+                drop(gate);
+                for h in sizes {
+                    assert!(
+                        saman::join(b, h).unwrap().is_ok(),
+                        "round {round}: a size was lost"
+                    );
+                }
+                let (target, total) = {
+                    let g = saman::lock(&pool);
+                    let p = g.as_ref().expect("the pool is back in its place");
+                    (p.target, p.total())
+                };
+                assert!(
+                    [2 + round % 3, 5 + round % 4].contains(&target),
+                    "round {round}: the target is one of the two sizes"
+                );
+                assert_eq!(total, target, "round {round}: no job holds a token");
+                let recorded =
+                    eitri::read_string(b, &d.path().join(TOTAL), eitri::SMALL_FILE).unwrap();
+                assert_eq!(
+                    recorded.trim(),
+                    total.to_string(),
+                    "round {round}: the count file"
+                );
+                let n = job.take(64);
+                assert_eq!(n, total as usize, "round {round}: the fifo holds the total");
+                // the tokens go back, so the next round starts from this total
+                job.give(n);
+            }
+        })
+        .unwrap();
     }
 
     /// [D] pure (a fifo in a folder) (runners batch 2): a `serve` restarted while its jobs run keeps counting the tokens
     /// they hold, so the pool never grows past its target when they return them.
     #[test]
     fn the_pool_survives_a_serve_restart_while_jobs_hold_tokens() {
-        let d = tempfile::tempdir().unwrap();
-        let mut pool = Pool::open(d.path(), false).unwrap();
-        pool.set_target(4).unwrap();
-        let job = Client::of(&pool);
-        assert_eq!(job.take(3), 3, "the jobs hold three, one is in the fifo");
-        drop(pool);
-        // `serve` again, its jobs still running: the one in the fifo is drained, the three held are still counted
-        let mut again = Pool::open(d.path(), true).unwrap();
-        assert_eq!(again.total(), 3, "the tokens the jobs hold");
-        assert_eq!(again.set_target(4).unwrap(), 4);
-        assert_eq!(job.take(5), 1, "one new token, not four");
-        // the jobs return all four: the pool is over its target by none, the fifo holds four
-        job.give(4);
-        assert_eq!(again.settle().unwrap(), 4);
-        assert_eq!(job.take(9), 4, "never more than the target");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut pool = Pool::open(b, d.path(), false).unwrap();
+            pool.set_target(b, 4).unwrap();
+            let job = Client::of(&pool);
+            assert_eq!(job.take(3), 3, "the jobs hold three, one is in the fifo");
+            drop(pool);
+            // `serve` again, its jobs still running: the one in the fifo is drained, the three held are still counted
+            let mut again = Pool::open(b, d.path(), true).unwrap();
+            assert_eq!(again.total(), 3, "the tokens the jobs hold");
+            assert_eq!(again.set_target(b, 4).unwrap(), 4);
+            assert_eq!(job.take(5), 1, "one new token, not four");
+            // the jobs return all four: the pool is over its target by none, the fifo holds four
+            job.give(4);
+            assert_eq!(again.settle(b).unwrap(), 4);
+            assert_eq!(job.take(9), 4, "never more than the target");
+        })
+        .unwrap();
     }
 }

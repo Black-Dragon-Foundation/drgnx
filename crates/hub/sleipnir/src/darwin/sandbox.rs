@@ -39,6 +39,7 @@ pub struct Job<'a> {
 /// runner takes is a build or a test, so every one gets the addition; a per-user folder that can't be resolved refuses
 /// the launch.
 pub fn mac_context(
+    b: &saman::Blocking,
     developer_dir: &str,
     darwin_user_dir: &str,
 ) -> villa::Result<gleipnir::sbpl::MacContext> {
@@ -46,14 +47,14 @@ pub fn mac_context(
     let user_dir = u
         .parent()
         .filter(|_| u.is_absolute())
-        .and_then(|p| std::fs::canonicalize(p).ok())
+        .and_then(|p| eitri::fs::canonicalize(b, p).ok())
         .ok_or_else(|| {
             villa::Error::unavailable(format!(
                 "the account's per-user folder {darwin_user_dir:?} can't be resolved"
             ))
         })?;
     Ok(gleipnir::sbpl::MacContext {
-        developer_dir: std::fs::canonicalize(developer_dir.trim()).ok(),
+        developer_dir: eitri::fs::canonicalize(b, developer_dir.trim()).ok(),
         build: Some(gleipnir::sbpl::MacBuild { user_dir }),
         ..Default::default()
     })
@@ -319,15 +320,21 @@ mod tests {
     /// name; one that can't be resolved, or isn't absolute, refuses.
     #[test]
     fn a_jobs_context_has_the_build_addition() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("0")).unwrap();
-        let darwin = format!("{}/0/", d.path().display());
-        let m = mac_context("/nowhere/Developer", &darwin).unwrap();
-        assert_eq!(m.build.unwrap().user_dir, d.path().canonicalize().unwrap());
-        assert_eq!(m.developer_dir, None);
-        assert!(mac_context("", "").is_err());
-        assert!(mac_context("", "var/folders/x/0/").is_err());
-        assert!(mac_context("", "/nowhere/at/all/0/").is_err());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_all(b, d.path().join("0")).unwrap();
+            let darwin = format!("{}/0/", d.path().display());
+            let m = mac_context(b, "/nowhere/Developer", &darwin).unwrap();
+            assert_eq!(
+                m.build.unwrap().user_dir,
+                eitri::fs::canonicalize(b, d.path()).unwrap()
+            );
+            assert_eq!(m.developer_dir, None);
+            assert!(mac_context(b, "", "").is_err());
+            assert!(mac_context(b, "", "var/folders/x/0/").is_err());
+            assert!(mac_context(b, "", "/nowhere/at/all/0/").is_err());
+        })
+        .unwrap();
     }
 
     /// [D] A job runs Homebrew read-only: no update, cleanup, analytics or JSON API, and its cache, logs and temporary files in

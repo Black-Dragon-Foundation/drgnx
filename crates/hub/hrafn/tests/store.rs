@@ -32,7 +32,9 @@ fn latest() -> String {
 fn open_creates_v1() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
         assert_eq!(s.meta_get("schema").await.unwrap(), Some(latest()));
         for t in [
             "tree",
@@ -71,21 +73,67 @@ fn reopen_is_idempotent() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("p.db");
-        let s = crate::open_store(&p).unwrap();
+        let s = crate::open_store_on(&p).await.unwrap();
         // a parsed row comes with its content (the snapshot owner refuses one without)
         s.replace_chunks("a.el", "b", vec![chunk("x", "", "alpha")], vec![])
             .await
             .unwrap();
         s.meta_set("chunker_version", "1").await.unwrap();
-        saman::spawn_blocking("hrafn-test", move || s.shutdown())
+        saman::spawn_blocking("hrafn-test", move |_b| s.shutdown())
             .await
             .unwrap();
-        let s = crate::open_store(&p).unwrap();
+        let s = crate::open_store_on(&p).await.unwrap();
         assert_eq!(count(&s, "select count(*) from file").await, 1);
         assert_eq!(s.meta_get("schema").await.unwrap(), Some(latest()));
         assert_eq!(
             s.meta_get("chunker_version").await.unwrap().as_deref(),
             Some("1")
+        );
+    })
+}
+
+/// A store whose schema cannot be read when it opens is kept: the open fails and says why, and the file and its rows
+/// stay. Only a schema read as another number resets a store (urdr's one rule). Here the WAL (empty after a checkpoint
+/// into the file) is a folder, so SQLite cannot read the file; a restart that opened while the store before it still
+/// closed its connection once read nothing the same way, and every row went (the snapshot epoch went back to 0).
+#[test]
+fn a_store_whose_schema_cannot_be_read_is_kept() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("p.db");
+        let s = crate::open_store_on(&p).await.unwrap();
+        s.meta_set("chunker_version", "1").await.unwrap();
+        // every row in the file itself: the WAL is empty
+        let busy: i64 = s
+            .handle()
+            .read(|c| Ok(c.query_row("pragma wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(busy, 0, "the checkpoint ran to its end");
+        saman::spawn_blocking("hrafn-test", move |_b| s.shutdown())
+            .await
+            .unwrap();
+        // no connection is open: the empty WAL goes, and a folder in its place cannot be read
+        let wal = dir.path().join("p.db-wal");
+        if eitri::fs::present_async(&wal).await {
+            assert_eq!(
+                eitri::fs::metadata_async(&wal).await.unwrap().len(),
+                0,
+                "the WAL is empty"
+            );
+            eitri::fs::remove_file_async(&wal).await.unwrap();
+        }
+        eitri::fs::create_dir_async(&wal).await.unwrap();
+        assert!(
+            crate::open_store_on(&p).await.is_err(),
+            "an unreadable store does not open"
+        );
+        eitri::fs::remove_dir_async(&wal).await.unwrap();
+        let s = crate::open_store_on(&p).await.unwrap();
+        assert_eq!(
+            s.meta_get("chunker_version").await.unwrap().as_deref(),
+            Some("1"),
+            "the store's rows are kept"
         );
     })
 }
@@ -103,7 +151,9 @@ fn keys_change_with_the_text_and_its_kind() {
 fn symbols_column_keeps_whole_names_and_body_splits_them() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
         let c = chunk(
             "(defun drgnx-timer--fire ())",
             "drgnx-timer--fire",
@@ -141,7 +191,9 @@ fn symbols_column_keeps_whole_names_and_body_splits_them() {
 fn fts_row_deleted_with_chunk() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
         let sym = SymbolIn {
             name: "foo-bar".into(),
             kind: "function".into(),
@@ -199,7 +251,9 @@ fn fts_row_deleted_with_chunk() {
 fn vacuum_keeps_chunk_ids() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("p.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("p.db"))
+            .await
+            .unwrap();
         let ids = s
             .replace_chunks(
                 "a.el",

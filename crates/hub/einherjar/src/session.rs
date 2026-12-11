@@ -200,6 +200,9 @@ struct State {
     permissions: Vec<Pending>,
     usage: Option<Usage>,
     commands: Vec<Value>,
+    /// What the agent's `session_info_update`s said: `title`, `updatedAt` and `_meta`, each as its latest update left it
+    /// (a `null` title took the title away).  The snapshot's `info`.
+    info: Map<String, Value>,
     /// A tool call completed or failed in the last update: the reader tells the core.
     tool_ended: bool,
     /// Entries before this index are in the transcript file.
@@ -423,6 +426,8 @@ pub struct Session {
     /// The plugins that run for it differ from the ones it started with ([`crate::sessions::Sessions::plugins_flag`]).
     plugins_changed: Arc<AtomicBool>,
     capabilities: Option<Value>,
+    /// As [`Launched::agent`].
+    agent: Option<Value>,
     /// As [`Launched::proto`] and [`Launched::v2_fallback`].
     proto: Option<String>,
     v2_fallback: Option<String>,
@@ -490,6 +495,8 @@ pub struct Session {
     hooked: Option<runstav::methods::agents::Hooked>,
     /// The MCP servers the hub gave it at `session/new` (their names: the coordination tools, the search tool, the plugins').
     mcp_servers: Vec<String>,
+    /// The writing style its process runs with and how it reached the agent (none: no style).
+    style: Option<runstav::methods::agents::SessionStyle>,
     /// Its agent's `_drgnx/panel` extension: what it offers, its context breakdown.
     panel: panel::Panel,
     /// The projects' edit histories: every write the hub serves for the agent is recorded there (none: the hub has no
@@ -566,6 +573,8 @@ pub struct Launched {
     pub level: Option<RestoreLevel>,
     pub level_why: Option<String>,
     caps: Option<Value>,
+    /// Who the agent said it is: `{name, version, authMethods, proto}` (the snapshot's `agent`).
+    agent: Option<Value>,
     /// The ACP version the agent speaks (`v1`, `v2`), and why it is v1 when v2 was asked (`rejected: …`, `exited: …`).
     proto: Option<String>,
     v2_fallback: Option<String>,
@@ -580,6 +589,17 @@ pub struct Launched {
     browser_why: Option<String>,
     hooked: Option<runstav::methods::agents::Hooked>,
     mcp_servers: Vec<String>,
+    /// The writing style the agent runs with, and how it reached it.
+    style: Option<runstav::methods::agents::SessionStyle>,
+}
+
+impl Launched {
+    /// Its network ended: what a launch that no session takes (a test's) does before it goes.
+    pub async fn end_net(&mut self) {
+        if let Some(n) = self.net.take() {
+            n.end().await;
+        }
+    }
 }
 
 async fn insert_row(db: &urdr::Handle, s: &Session) {
@@ -716,10 +736,14 @@ impl Session {
     }
 
     /// Remove the empty `.envrc`-style stubs the hub made in the worktree to pin them (see `sandbox::remove_stubs`).
-    fn remove_stubs(&self) {
+    async fn remove_stubs(&self) {
         let env = runstav::paths::Env::process();
         let scratch = launch::scratch_path(&env, &self.id);
-        crate::sandbox::remove_stubs(&scratch, &self.cwd);
+        let cwd = self.cwd.clone();
+        annall::done(
+            crate::clock::blocking(move |b| crate::sandbox::remove_stubs(b, &scratch, &cwd)).await,
+            "the session's stubs removed",
+        );
     }
 
     /// The folder the session works in.
@@ -784,10 +808,10 @@ impl Session {
         let mut st = lock(&self.state);
         let fresh = st.take_flush();
         let (store, sid) = (store.clone(), self.id.clone());
-        self.disk.push(
-            format!("session {sid}: transcript not written"),
-            move || store.append(&sid, &fresh),
-        );
+        self.disk
+            .push(format!("session {sid}: transcript not written"), move |b| {
+                store.append(b, &sid, &fresh)
+            });
     }
 
     /// The row written, as the core keeps it now ([`SessionCell::sealed`]); returns once it has landed (write-ahead: what
@@ -1095,6 +1119,9 @@ impl Session {
             usage: st.usage.clone(),
             commands: st.commands.clone(),
             capabilities: self.capabilities.clone(),
+            agent: self.agent.clone(),
+            setup: self.conn.reported_setup(&self.acp),
+            info: (!st.info.is_empty()).then(|| Value::Object(st.info.clone())),
             exit: life::exit_of(&row.life).map(life::AgentExit::status),
             stderr: life::exit_of(&row.life)
                 .map(|e| e.stderr_tail.clone())
@@ -1123,6 +1150,7 @@ impl Session {
             caused: st.causes.list.clone(),
             proto: self.proto.clone(),
             v2_fallback: self.v2_fallback.clone(),
+            style: self.style.clone(),
             since: Some(row.since as f64 / 1000.0),
             ended: life::ended_of(&row.life),
             closed: life::closed_of(&row.life),
@@ -1524,11 +1552,11 @@ impl Session {
     /// The edit history's boundary of a hold in this session's worktree ([`crate::history::TreeHistory::boundary`]);
     /// none when the folder has no history.
     async fn history_boundary(&self) -> Option<i64> {
-        let hub = self.history.as_ref()?.of_tree(&self.cwd)?;
+        let (hubs, cwd) = (self.history.clone()?, self.cwd.clone());
         let now = crate::clock::wall_secs();
-        crate::clock::blocking(move || hub.boundary(now))
+        crate::clock::blocking(move |b| hubs.of_tree(b, &cwd).map(|hub| hub.boundary(b, now)))
             .await
-            .ok()?
+            .ok()??
             .map_err(|e| tracing::info!(sid = self.id, "no history boundary for the hold: {e}"))
             .ok()
     }
@@ -1536,19 +1564,21 @@ impl Session {
     /// The user's changes since record OP in the files the editor tracks in this session's worktree, and those files
     /// ([`crate::history::TreeHistory::changes_since`]).
     async fn history_changes(&self, op: i64) -> (String, Vec<String>) {
-        let Some(hubs) = &self.history else {
+        let Some(hubs) = self.history.clone() else {
             return (String::new(), Vec::new());
         };
-        let Some(hub) = hubs.of_tree(&self.cwd) else {
-            return (String::new(), Vec::new());
-        };
-        match crate::clock::blocking(move || hub.changes_since(op)).await {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => {
+        let cwd = self.cwd.clone();
+        match crate::clock::blocking(move |b| {
+            hubs.of_tree(b, &cwd).map(|hub| hub.changes_since(b, op))
+        })
+        .await
+        {
+            Ok(Some(Ok(c))) => c,
+            Ok(Some(Err(e))) => {
                 tracing::warn!(sid = self.id, "the changes since the hold not read: {e}");
                 (String::new(), Vec::new())
             }
-            Err(_) => (String::new(), Vec::new()),
+            Ok(None) | Err(_) => (String::new(), Vec::new()),
         }
     }
 
@@ -1740,7 +1770,7 @@ impl Session {
     /// What caused the agent's write at STEP (`step.seq`): this session, that step, the task it works on, and the
     /// newest conclusion it recorded in this turn at or before that step (none: "no reason recorded"; an older turn's
     /// is never borrowed).
-    pub fn write_cause(&self, step: Option<i64>) -> verdandi::Cause {
+    pub fn write_cause(&self, step: Option<i64>) -> spor::Cause {
         let st = lock(&self.state);
         crate::work::conclusions::write_cause(
             &self.id,
@@ -1815,7 +1845,9 @@ impl Session {
                 return SeamHooks::Answer(pick_reject(options));
             }
         };
-        let Some(prepared) = points::prepare(front.plugins(), &site, &call) else {
+        let links = points::root_links(site.root.as_deref()).await;
+        let Some(prepared) = points::prepare(front.plugins(), &site, &call, links.as_deref())
+        else {
             return SeamHooks::Today;
         };
         self.gate.refresh_from(&self.settings);
@@ -2152,7 +2184,7 @@ pub async fn kill(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
 
 /// Session SID's process is gone: it has no current ask any more (the workers it started keep theirs), and it is in no
 /// file now.
-fn asks_gone(f: &dyn Host, sid: &str) {
+async fn asks_gone(f: &dyn Host, sid: &str) {
     f.asks()
         .handle()
         .send(crate::work::asks::AskEv::SessionGone {
@@ -2162,7 +2194,7 @@ fn asks_gone(f: &dyn Host, sid: &str) {
         .apply(crate::work::presence::PresenceEv::SessionEnd {
             session: sid.to_string(),
         });
-    f.traces().end(sid);
+    f.traces().end_async(sid).await;
 }
 
 /// The sessions the hub recorded, with their folders (the presence model's rebuild at start).
@@ -2247,12 +2279,13 @@ async fn rekey_then<T>(
     first()
 }
 
-/// Waits up to WITHIN for OLD's turn to end, on the session's own changes (LIFE): true when none runs.
+/// Waits up to WITHIN for OLD's turn to end, on the session's own changes (LIFE): `Elapsed` when we stopped waiting
+/// (the turn may still run; the caller asks it to stop).
 async fn turn_ends(
     old: &Session,
     life: &mut tokio::sync::watch::Receiver<u64>,
     within: Duration,
-) -> bool {
+) -> Result<(), stund::Elapsed> {
     crate::clock::timeout(within, async {
         while old.status() == SessionStatus::Busy {
             if life.changed().await.is_err() {
@@ -2261,7 +2294,6 @@ async fn turn_ends(
         }
     })
     .await
-    .is_ok()
 }
 
 /// Session ID continues on PROFILE (Task 26): the old one stops after the tool running now, a new one starts in the
@@ -2287,9 +2319,12 @@ pub async fn move_session(
     hub.cancel_after_tool(id, HoldSource::Move)?;
     // (waiting on the session's own changes, not looking again on a timer)
     let mut life = old.cell().watch();
-    if !turn_ends(&old, &mut life, MOVE_WAIT).await {
+    if turn_ends(&old, &mut life, MOVE_WAIT).await.is_err() {
         old.stop_turn();
-        if !turn_ends(&old, &mut life, Duration::from_millis(500)).await {
+        if turn_ends(&old, &mut life, Duration::from_millis(500))
+            .await
+            .is_err()
+        {
             tracing::debug!(id, "the stopped turn is still ending");
         }
     }

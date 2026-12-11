@@ -7,7 +7,7 @@ use super::*;
 fn summary_up_to_names_nothing_of_an_abandoned_line() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
-        let f = crate::runner::graph_plan_tests::front(d.path());
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
         f.writer
             .db
             .write(
@@ -68,5 +68,6 @@ fn summary_up_to_names_nothing_of_an_abandoned_line() {
         for gone in ["gone", "bbbb222", "cccc333", "after", "eeee555"] {
             assert!(!s.contains(gone), "{gone:?} named in {s}");
         }
+        f.end_now().await;
     })
 }

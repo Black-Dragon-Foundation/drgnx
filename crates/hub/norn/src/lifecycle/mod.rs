@@ -10,11 +10,14 @@
 //!   fires the bound as an event.
 
 pub mod card;
+pub mod finding;
 pub mod flake;
 pub mod grant;
 pub mod lane;
 pub mod merge;
+pub mod stage;
 pub mod task;
+pub mod validity;
 
 #[cfg(test)]
 mod births_tests;
@@ -37,7 +40,8 @@ pub fn on_start(tx: &mut urdr::graph::Tx<'_>, now: f64) -> Result<usize, Refused
     Ok(task::on_start(tx, now)?
         + merge::on_start(tx, now, merge::TIMEOUT_SECS)?
         + flake::on_start(tx, now, flake::PROOF_SECS)?
-        + grant::on_start(tx, now)?)
+        + grant::on_start(tx, now)?
+        + validity::on_start(tx, now)?)
 }
 
 /// Whether [`on_start`] has anything to move at NOW (a read: a tick with nothing due writes nothing).
@@ -123,8 +127,8 @@ pub fn caller_of(tx: &urdr::graph::Tx<'_>) -> Caller {
     }
 }
 
-/// The hub's own caller (its timer, its watchers).
-pub(crate) fn hub() -> Caller {
+/// The hub's own caller (its timer, its watchers, the stage moves that follow a gate).
+pub fn hub() -> Caller {
     Caller {
         class: urdr::graph::Class::System,
         actor: "hub".into(),
@@ -214,6 +218,10 @@ pub enum Refused {
     ParentClosed { parent: String },
     /// The row cannot be read.
     Corrupt(Corrupt),
+    /// A stage is left only when its gate is met: the gate that is not.
+    Gate(stage::GateName),
+    /// A process write the rules refuse (a dispatch, a claim).
+    Process(stage::ProcessWhy),
     /// The store failed.
     Store(WriteError),
 }
@@ -249,6 +257,12 @@ impl fmt::Display for Refused {
                 "{} {} cannot be read (status {:?}: {})",
                 c.kind, c.id, c.word, c.why
             ),
+            Refused::Gate(g) => write!(
+                f,
+                "the gate `{}` is not met: the hub records it from the harness's own runs, never from a report",
+                g.word()
+            ),
+            Refused::Process(why) => f.write_str(&why.text()),
             Refused::Store(e) => write!(f, "{e}"),
         }
     }
@@ -265,6 +279,12 @@ impl From<WriteError> for Refused {
 impl From<urdr::SqliteError> for Refused {
     fn from(e: urdr::SqliteError) -> Self {
         Refused::Store(WriteError::from(e))
+    }
+}
+
+impl From<Refused> for crate::store::CoordError {
+    fn from(r: Refused) -> Self {
+        crate::store::CoordError::from(WriteError::from(r))
     }
 }
 

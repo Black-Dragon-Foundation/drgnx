@@ -135,3 +135,19 @@ fn a_relative_system_runtime_dir_is_ignored() {
     assert_eq!(at("run/user"), None);
     assert_eq!(stig::system_runtime_dir_from(|_| None), None);
 }
+
+/// The GPU driver's shader cache goes under the editor's own cache folder, never `~/.cache/mesa_shader_cache`; a value
+/// the user set wins, and an empty one is the user's too (Mesa reads it as unset, which is the user's choice).
+#[test]
+fn the_driver_cache_is_under_the_editors_cache_unless_the_user_set_it() {
+    assert_eq!(stig::DRIVER_CACHE_VAR, "MESA_SHADER_CACHE_DIR");
+    let d = Dirs::from_lookup(env(&[("DRGNX_PROFILE", "dev"), ("HOME", "/h")])).unwrap();
+    assert_eq!(
+        stig::driver_cache_from(&d, |_| None),
+        Some(std::path::PathBuf::from("/h/.cache/drgnx/dev/driver"))
+    );
+    let set =
+        |v: &'static str| move |k: &str| (k == stig::DRIVER_CACHE_VAR).then(|| OsString::from(v));
+    assert_eq!(stig::driver_cache_from(&d, set("/elsewhere")), None);
+    assert_eq!(stig::driver_cache_from(&d, set("")), None);
+}

@@ -50,18 +50,18 @@ pub(crate) fn spec(
 }
 
 /// `git ARGS` in ROOT (`git -C`), INPUT on its stdin, run to its end: its stdout, its exit status and the tail of its
-/// stderr. Run on a thread of its own: the callers are often on a task of the hub's runtime, where a second runtime
-/// cannot be started (the call blocked there before, too).
-pub(crate) fn git(root: &Path, args: &[&str], input: Vec<u8>) -> io::Result<draugr::Output> {
+/// stderr. The caller shows the [`saman::Blocking`] token: it is a thread that may wait for git (a task of the hub's
+/// runtime calls it through a blocking class, never on its worker).
+pub(crate) fn git(
+    b: &saman::Blocking,
+    root: &Path,
+    args: &[&str],
+    input: Vec<u8>,
+) -> io::Result<draugr::Output> {
     let mut all: Vec<OsString> = vec!["-C".into(), root.into()];
     all.extend(args.iter().map(OsString::from));
     let spec = spec("git", all, None, true);
-    saman::spawn_thread("hrafn-git", move || {
-        draugr::run_with_input(spec, input, GIT_DEADLINE)
-    })
-    .map_err(io::Error::other)?
-    .join()
-    .map_err(|_| io::Error::other("the git thread panicked"))?
+    draugr::run_with_input(b, spec, input, GIT_DEADLINE)
 }
 
 #[cfg(test)]
@@ -94,19 +94,22 @@ mod tests {
 
     #[test]
     fn git_runs_with_input_and_reports_its_failure_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = git(dir.path(), &["hash-object", "--stdin"], b"abc".to_vec()).unwrap();
-        assert!(out.status.success(), "{}", out.stderr_text());
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout).trim(),
-            "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f"
-        );
-        let bad = git(dir.path(), &["no-such-command"], Vec::new()).unwrap();
-        assert!(!bad.status.success());
-        assert!(
-            bad.stderr_text().contains("no-such-command"),
-            "{}",
-            bad.stderr_text()
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let out = git(b, dir.path(), &["hash-object", "--stdin"], b"abc".to_vec()).unwrap();
+            assert!(out.status.success(), "{}", out.stderr_text());
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f"
+            );
+            let bad = git(b, dir.path(), &["no-such-command"], Vec::new()).unwrap();
+            assert!(!bad.status.success());
+            assert!(
+                bad.stderr_text().contains("no-such-command"),
+                "{}",
+                bad.stderr_text()
+            );
+        })
+        .unwrap();
     }
 }

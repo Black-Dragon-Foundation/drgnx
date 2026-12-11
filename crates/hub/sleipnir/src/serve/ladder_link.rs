@@ -1,0 +1,133 @@
+//! `serve`'s side of the memory ladder (job-sizing design §5.5): the readings it gives [`forseti::ladder::step`], and the
+//! step's action carried out on the attempts (a pause, an eviction, a kill).
+
+use super::{Next, Serve, jobexec, note, now_s};
+use forseti::classify::infra;
+use forseti::safety::Level;
+use forseti::{Action, Profile};
+use std::io::Write;
+use stund::Instant;
+
+impl<W: Write + 'static> Serve<W> {
+    /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
+    /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
+    pub(super) fn rules(
+        &mut self,
+        battery_ok: bool,
+        heavy_until: Option<u64>,
+        max_job_mib: Option<u64>,
+    ) -> Next {
+        if !self.cfg.light {
+            annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
+            return Next::Go;
+        }
+        let next = self
+            .limits
+            .with_battery_ok(battery_ok)
+            .with_heavy_until(heavy_until)
+            .with_max_job_mib(max_job_mib);
+        match next {
+            Ok(l) => self.limits = l,
+            Err(e) => annall::eline!("sleipnir serve: rules refused: {e}"),
+        }
+        Next::Go
+    }
+
+    /// The runner-wide ladder on our slice tree: tight stops admissions; at pressure and danger the scheduler
+    /// holding the most memory pauses a build, then evicts (dedicated) or kills our newest (workstation), writing the
+    /// reason first. One step, then a settle ([`forseti::ladder::step`]). The hub's health canary is never a candidate.
+    /// EVENT: the kernel's own pressure level at the read, on a platform that has one (a Mac): it sets the level, and
+    /// evicts rather than kills. The pauses, resumes and kills run on the control class.
+    pub(super) fn ladder(&mut self, m: &forseti::MachineState, event: Option<Level>) {
+        let now = now_s();
+        let fall_mib_s = match self
+            .last_avail
+            .replace((Instant::now(), m.mem_available_mib))
+        {
+            Some((at, was)) if at.elapsed().as_millis() > 0 => {
+                (was as f64 - m.mem_available_mib as f64) * 1000.0 / at.elapsed().as_millis() as f64
+            }
+            _ => 0.0,
+        };
+        let psi3 = |v: f64| forseti::Psi3 {
+            avg10: v,
+            avg60: v,
+            avg300: v,
+        };
+        let signals = forseti::Signals {
+            some: psi3(m.psi.mem_some10),
+            full: forseti::Psi3::default(),
+            app_some: m.psi.app_mem_some10.map(psi3),
+            fall_mib_s,
+            platform: event,
+            over_high_s: None,
+        };
+        // the hub's health canary is never weighed: it frees nothing, and its end would fail the runner's check
+        let canary = |job: &str| {
+            self.live
+                .values()
+                .any(|l| l.meta.r.job == job && l.meta.spec.kind == forseti::Kind::Canary)
+        };
+        let jobs: Vec<forseti::LadderJob> = m
+            .running
+            .iter()
+            .filter(|rj| !canary(&rj.id.0))
+            .map(|rj| forseti::LadderJob {
+                job: rj.clone(),
+                grew_mib: rj.current_mib.saturating_sub(rj.reserve_mib),
+                evictions: 0,
+                paused: self.paused.contains(&rj.id.0),
+            })
+            .collect();
+        let (state, out) = forseti::ladder::step(
+            &self.ladder_state,
+            &forseti::LadderIn {
+                m,
+                limits: &self.limits,
+                s: &self.sizing,
+                signals,
+                jobs: &jobs,
+                now,
+            },
+        );
+        self.ladder_state = state;
+        let level = match event {
+            Some(e) => e.max(out.level),
+            None => out.level,
+        };
+        self.stop_admitting = out.stop_admitting || level != Level::Normal;
+        // paused builds go on one per tick, the oldest first, after three calm ticks in a row
+        let calm = forseti::calm(level, m, &self.limits);
+        if let Some(id) = self.resume.step(calm, &mut self.paused) {
+            self.unpause_call(&id);
+        }
+        if !forseti::ladder_acts(&self.scheduler, &m.running, &m.others) {
+            return;
+        }
+        let acts: Vec<Action> = out.act.into_iter().map(|(a, _)| a).collect();
+        for a in acts {
+            let a = match a {
+                Action::Kill(id) if event.is_some() => Action::Evict(id),
+                a => a,
+            };
+            let (id, reason) = match &a {
+                Action::Evict(id) => (id, jobexec::EVICTED.to_string()),
+                Action::Kill(id) => (id, format!("infra: {}", infra::KILLED)),
+                // a long build pauses (dedicated only); it is disturbed, so its red is suspect
+                Action::Pause(id) if self.cfg.profile == Profile::Dedicated => {
+                    self.pause(&id.0);
+                    continue;
+                }
+                Action::Pause(_) | Action::StopAdmitting => continue,
+            };
+            if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
+                annall::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
+                let evicted: fn(&saman::Blocking, &std::path::Path) =
+                    |b, d| note("evicted mark", jobexec::disturbed(b, d, "evicted"));
+                let first = matches!(a, Action::Evict(_)).then_some(evicted);
+                let (dir, job) = (l.dir.clone(), l.meta.r.job.clone());
+                self.kill(None, first, &dir, &job, &reason);
+            }
+        }
+    }
+}

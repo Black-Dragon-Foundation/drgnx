@@ -24,10 +24,23 @@ pub const CACHE_SWEEP: Duration = Duration::from_secs(3600);
 pub struct Caches {
     state: PathBuf,
     dir: PathBuf,
-    /// The caches opened, by fingerprint hex (a lock held across an open, so a fingerprint is opened once).
-    open: tokio::sync::Mutex<HashMap<String, Arc<VectorCache>>>,
+    /// The caches opened, by fingerprint hex. Locked to look and to enter, never over an open.
+    open: Arc<Mutex<HashMap<String, Arc<VectorCache>>>>,
+    /// The open of a cache, one at a time inside the blocking closure that runs it, so a fingerprint is opened once,
+    /// whoever asks and whether or not the asker is still there when the open ends (a task a stop aborts leaves its open
+    /// running: the next asker waits for it on the turn and takes its cache).
+    opening: Arc<saman::Serial>,
+    /// The fingerprints (hex) whose cache has the repo stores registered as holders.
+    registered: Mutex<std::collections::HashSet<String>>,
     cap: Mutex<Option<u64>>,
+    /// The hub's change bus, once a project gave it: each cache's pressure is a fact there ([`Caches::publish_pressure_to`]).
+    bus: Arc<std::sync::OnceLock<straumr::Bus>>,
     last_sweep: Mutex<Option<stund::Pace>>,
+    /// The repo stores open now: the one owner of which handle is on a store's file.
+    stores: hrafn::CodeStores,
+    /// Projects of this state that were ended ([`Project::close`](super::project::Project::close)), for the hub's test
+    /// hook `__test_projects_ended`.
+    ended: std::sync::atomic::AtomicU64,
 }
 
 /// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
@@ -59,9 +72,45 @@ impl Caches {
             state: state.to_path_buf(),
             dir: state.join("vectors"),
             open: Default::default(),
+            opening: Default::default(),
+            registered: Default::default(),
             cap: Mutex::new(None),
+            bus: Arc::default(),
             last_sweep: Mutex::new(None),
+            stores: Default::default(),
+            ended: Default::default(),
         })
+    }
+
+    /// Every cache's store thread publishes its pressure on BUS from now on, those open and those opened later (the first
+    /// bus given is the one; later calls change nothing).
+    pub fn publish_pressure_to(&self, bus: &straumr::Bus) {
+        if self.bus.set(bus.clone()).is_ok() {
+            for c in saman::lock(&self.open).values() {
+                c.publish_pressure(bus);
+            }
+        }
+    }
+
+    /// A project of this state was ended.
+    pub(super) fn note_ended(&self) {
+        self.ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many projects of this state were ended since the caches were made.
+    pub fn ended(&self) -> u64 {
+        self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Project ID's repo store of this state, the one open handle on its file when there is one
+    /// ([`hrafn::CodeStores::open_project`]).
+    pub fn open_store(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        parsers: Arc<hrafn::chunk::Parsers>,
+    ) -> Result<Arc<hrafn::CodeStore>, StoreError> {
+        self.stores.open_project(b, &self.state, id, parsers)
     }
 
     /// `<state>/vectors/`.
@@ -73,29 +122,60 @@ impl Caches {
     /// is a holder.
     pub async fn get(&self, id: &Identity) -> Result<Arc<VectorCache>, StoreError> {
         let hex = id.fp.hex();
-        let mut open = self.open.lock().await;
-        if let Some(c) = open.get(&hex) {
-            return Ok(c.clone());
+        // the cache file is opened on a blocking thread, one open at a time (`opening`); the map of the open caches is
+        // locked to look and to enter, never over the open
+        let (dir, name, record) = (self.dir.clone(), hex.clone(), id.record.to_json());
+        let open = Arc::clone(&self.open);
+        let opening = Arc::clone(&self.opening);
+        let bus = Arc::clone(&self.bus);
+        let c = crate::clock::blocking(move |b| {
+            let _turn = opening.enter(b);
+            let held = saman::lock(&open).get(&name).cloned();
+            if let Some(c) = held {
+                return Ok(c);
+            }
+            let c = Arc::new(VectorCache::open_writer(b, &dir, &name, &record)?);
+            if let Some(bus) = bus.get() {
+                c.publish_pressure(bus);
+            }
+            saman::lock(&open).insert(name, c.clone());
+            Ok::<_, StoreError>(c)
+        })
+        .await??;
+        // the holders are registered once; a registration that failed or was cut off is made again by the next asker
+        // two askers may register at once: a registration is idempotent (the cache keeps a holder once), and the set
+        // is written after the awaits, with no await inside the lock
+        if saman::lock(&self.registered).contains(&hex) {
+            return Ok(c);
         }
-        let c = Arc::new(VectorCache::open_writer(
-            &self.dir,
-            &hex,
-            &id.record.to_json(),
-        )?);
-        for store in repo_stores(&self.state) {
+        let state = self.state.clone();
+        let (stores, histories) = saman::blocking::FS
+            .run("muninn-cache-holders", move |b| {
+                (repo_stores(b, &state), db_stems(b, &state.join("history")))
+            })
+            .await?;
+        for store in stores {
             c.register(&store).await?;
         }
         // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
-        for stem in db_stems(&self.state.join("history")) {
+        for stem in histories {
             c.register(&super::history::holder_id(&stem)).await?;
         }
-        open.insert(hex, c.clone());
+        saman::lock(&self.registered).insert(hex);
         Ok(c)
     }
 
     /// The caches opened so far.
     pub async fn opened(&self) -> Vec<Arc<VectorCache>> {
-        self.open.lock().await.values().cloned().collect()
+        saman::lock(&self.open).values().cloned().collect()
+    }
+
+    /// Every cache opened ended: what is queued to each is written, its thread is joined and its writer lock goes (the hub's
+    /// stop, after the projects, which hold the caches). A cache asked for again stays ended.
+    pub async fn close(&self) {
+        for c in self.opened().await {
+            c.close().await;
+        }
     }
 
     /// The state directory the caches belong to (`<state>/code/` holds the repo stores).
@@ -104,30 +184,29 @@ impl Caches {
     }
 
     /// The ids of the repo stores on disk (`<state>/code/*.db`), sorted.
-    pub fn stores(&self) -> Vec<String> {
-        repo_stores(&self.state)
+    pub fn stores(&self, b: &saman::Blocking) -> Vec<String> {
+        repo_stores(b, &self.state)
     }
 
     /// The identity (record and a label) of every cache file on disk, opened or not.
-    pub fn stored(&self) -> Vec<Identity> {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        let mut out: Vec<Identity> = rd
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "db"))
-            .filter_map(|p| {
-                let c = urdr::open_readonly(&p).ok()?;
-                let record = hrafn_embed::fingerprint::FingerprintRecord::from_json(
-                    &urdr::meta(&c, "record").ok()??,
-                )
-                .ok()?;
-                let id = Identity::new(record.clone(), record.model_id.clone());
-                (urdr::meta(&c, "fingerprint").ok()?? == id.fp.hex()).then_some(id)
-            })
-            .collect();
-        out.sort_by_key(|i| i.fp);
-        out
+    pub fn stored(&self, b: &saman::Blocking) -> Vec<Identity> {
+        stored_in(b, &self.dir)
+    }
+
+    /// [`Caches::stored`] for async code: it runs on a blocking class.
+    pub async fn stored_async(&self) -> villa::Result<Vec<Identity>> {
+        let dir = self.dir.clone();
+        saman::blocking::FS
+            .run("muninn-cache-files", move |b| stored_in(b, &dir))
+            .await
+    }
+
+    /// [`Caches::stores`] for async code: it runs on a blocking class.
+    pub async fn stores_async(&self) -> villa::Result<Vec<String>> {
+        let state = self.state.clone();
+        saman::blocking::FS
+            .run("muninn-cache-stores", move |b| repo_stores(b, &state))
+            .await
     }
 
     /// `search.cache-cap`: the bytes of unheld keys a collection keeps (none: MP-7's rule).
@@ -163,14 +242,36 @@ impl Caches {
     }
 }
 
+/// The identity of every cache file in DIR (`<state>/vectors/`), sorted by fingerprint.
+fn stored_in(b: &saman::Blocking, dir: &Path) -> Vec<Identity> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Identity> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "db"))
+        .filter_map(|p| {
+            let c = urdr::open_readonly(&p).ok()?;
+            let record = hrafn_embed::fingerprint::FingerprintRecord::from_json(
+                &urdr::meta(&c, "record").ok()??,
+            )
+            .ok()?;
+            let id = Identity::new(record.clone(), record.model_id.clone());
+            (urdr::meta(&c, "fingerprint").ok()?? == id.fp.hex()).then_some(id)
+        })
+        .collect();
+    out.sort_by_key(|i| i.fp);
+    out
+}
+
 /// The ids (file stems) of STATE's repo stores, `<state>/code/*.db`.
-fn repo_stores(state: &Path) -> Vec<String> {
-    hrafn::CodeStore::projects(state)
+fn repo_stores(b: &saman::Blocking, state: &Path) -> Vec<String> {
+    hrafn::CodeStore::projects(b, state)
 }
 
 /// The stems of the `*.db` files in DIR, sorted.
-fn db_stems(dir: &Path) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn db_stems(b: &saman::Blocking, dir: &Path) -> Vec<String> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     let mut out: Vec<String> = rd

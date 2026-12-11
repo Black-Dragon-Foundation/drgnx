@@ -1,0 +1,1417 @@
+//! Starting and stopping a hub from the command line (design 3.2): `ensure` and `stop`.
+//!
+//! `ensure` pings; when nothing answers it starts a hub the way the platform supervises it, and waits for `ping`:
+//!
+//! | where | how | restarted on a crash |
+//! |---|---|---|
+//! | Linux with a user systemd | `systemd-run --user --unit=ratatoskr-HASH --collect -p Restart=on-failure …` | yes; 75 forced, 1 2 3 never |
+//! | macOS with a `gui/UID` domain | `launchctl bootstrap` of `<state>/hub/launchd.plist` (`kickstart` when loaded) | yes; `serve --supervisor launchd` maps 1 2 3 to 0 |
+//! | otherwise (`RATATOSKR_SUPERVISOR=none`, containers) | the binary starts itself detached (`setsid`), `serve --supervisor self` | no; a restart re-executes it |
+//!
+//! Only variable *names* go in an argv (`--setenv=NAME`), so no value, and no key, is ever in a command line.
+//! Programs are the root-owned ones at fixed paths, never found through `PATH`.
+//!
+//! Both refuse a socket directory that is not this user's private one ([`client::trusted`]): a `/tmp` fallback
+//! directory another user made first would otherwise name any of this user's processes in its lock.
+//!
+//! `stop` signals nothing unless the lock is really held: the lock file is probed with `flock` first, so a stale file
+//! naming a live pid (a reused one) is "not running".  A held lock gets a `shutdown` over the socket; only when that
+//! does not release it is SIGTERM sent, and only to the process listening on the hub's socket
+//! ([`peer::listener_of`]; through a pidfd on Linux and Android) when it is the pid the lock names with the start
+//! time it recorded ([`lock::signal_target`]).  Anything else is refused with "signal it yourself"; a command line or
+//! an executable's path is never evidence.  A Lisp hub from before Ratatoskr (a lock directory) gets the v0
+//! `shutdown`, and SIGTERM only for a pid whose command line names `drgnx-hub-main`.
+
+use crate::client::{self, Client};
+use crate::lock::{self, Holder, Procs};
+use eykt::clock;
+use runstav::paths::{self, Env};
+use serde_json::json;
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use stofn::peer;
+
+/// How long `ensure` waits for the hub to answer `ping`.
+pub const ENSURE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long `stop` waits for the lock to be released.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The names a supervisor passes on, each only when set (review I11): the directories (a long path would resolve
+/// differently under systemd or launchd than in the editor without `TMPDIR` and `HOME`), drgnx's own (`DRGNX_DIR`: the
+/// checkout, which the sandbox closes to agents), and the names the hub's agents use.
+pub const SUPERVISOR_ENV: &[&str] = &[
+    "DRGNX_DATA_DIR",
+    "DRGNX_CONFIG_DIR",
+    stig::SYSTEM_RUNTIME_VAR,
+    stig::Xdg::State.var(),
+    stig::Xdg::Data.var(),
+    stig::Xdg::Config.var(),
+    stig::Xdg::Cache.var(),
+    stig::HOME_VAR,
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "DRGNX_DIR",
+    "DRGNX_RATATOSKR_LOG",
+    "SSH_AUTH_SOCK",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "CLAUDE_CONFIG_DIR",
+    "TERM",
+    "COLORTERM",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+];
+
+/// The 8 hex digits of `hub-HASH.sock`.
+pub fn hash(socket: &Path) -> String {
+    socket
+        .file_stem()
+        .map(|s| s.to_string_lossy().trim_start_matches("hub-").to_string())
+        .unwrap_or_default()
+}
+
+/// The transient systemd unit of this data dir.
+pub fn unit_name(hash: &str) -> String {
+    format!("ratatoskr-{hash}")
+}
+
+/// The launchd label of this data dir.
+pub fn label(hash: &str) -> String {
+    format!("org.blackdragonfoundation.ratatoskr.{hash}")
+}
+
+/// The names of [`SUPERVISOR_ENV`] that are set (and not empty) in ENV.
+pub fn present(env: &Env) -> Vec<&'static str> {
+    SUPERVISOR_ENV
+        .iter()
+        .copied()
+        .filter(|n| env.vars.get(*n).is_some_and(|v| !v.is_empty()))
+        .collect()
+}
+
+/// The arguments of `systemd-run`: names only after `--setenv=`.  Exits 1 (cannot start), 2 (usage) and 3 (another
+/// hub serves) are never restarted (`Restart=on-failure` alone restarts every non-zero exit until the start limit),
+/// 75 always is.
+pub fn systemd_args(unit: &str, exe: &Path, names: &[&str]) -> Vec<OsString> {
+    let mut a: Vec<OsString> = [
+        "--user",
+        &format!("--unit={unit}"),
+        "--collect",
+        "-p",
+        "Restart=on-failure",
+        "-p",
+        "RestartForceExitStatus=75",
+        "-p",
+        "RestartPreventExitStatus=1 2 3",
+        "-p",
+        "KillMode=mixed",
+        // the hub says `READY=1` once its socket listens and pings `WATCHDOG=1` while its beats are live
+        // (`control::notify`): a hub that hangs is restarted, a start that never ends is stopped
+        "-p",
+        "Type=notify",
+        "-p",
+        "NotifyAccess=main",
+        "-p",
+        "WatchdogSec=60",
+        "-p",
+        "TimeoutStartSec=60",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    a.extend(
+        names
+            .iter()
+            .map(|n| OsString::from(format!("--setenv={n}"))),
+    );
+    a.push(exe.into());
+    a.push("serve".into());
+    a
+}
+
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The launchd job of this data dir.  `serve --supervisor launchd` maps its exits 1, 2 and 3 to 0 (launchd restarts
+/// on every non-zero exit and cannot be told otherwise), so `KeepAlive {SuccessfulExit: false}` restarts only a crash
+/// and a 75.
+pub fn launchd_plist(label: &str, exe: &Path, vars: &[(String, String)], log: &Path) -> String {
+    let mut env = String::new();
+    for (k, v) in vars {
+        env.push_str(&format!(
+            "    <key>{}</key><string>{}</string>\n",
+            xml(k),
+            xml(v)
+        ));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+         \x20 <key>Label</key><string>{label}</string>\n\
+         \x20 <key>ProgramArguments</key>\n\
+         \x20 <array>\n\
+         \x20   <string>{exe}</string>\n\
+         \x20   <string>serve</string>\n\
+         \x20   <string>--supervisor</string>\n\
+         \x20   <string>launchd</string>\n\
+         \x20 </array>\n\
+         \x20 <key>EnvironmentVariables</key>\n\
+         \x20 <dict>\n{env}\x20 </dict>\n\
+         \x20 <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n\
+         \x20 <key>ProcessType</key><string>Background</string>\n\
+         \x20 <key>StandardErrorPath</key><string>{log}</string>\n\
+         \x20 <key>StandardOutPath</key><string>{log}</string>\n\
+         </dict>\n\
+         </plist>\n",
+        label = xml(label),
+        exe = xml(&exe.to_string_lossy()),
+        log = xml(&log.to_string_lossy()),
+    )
+}
+
+/// FILE replaced by TEXT atomically, mode 0600 from the start (a temporary file beside it, never a link).
+pub fn write_private(b: &saman::Blocking, file: &Path, text: &str) -> io::Result<()> {
+    let mut name = file.as_os_str().to_owned();
+    name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(name);
+    annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
+    let written = (|| {
+        let mut f = eitri::create_exclusive(b, &tmp, 0o600).map_err(std::io::Error::from)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        eitri::fs::rename(b, &tmp, file)
+    })();
+    if written.is_err() {
+        annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
+    }
+    written
+}
+
+/// `launchctl`, as far as `ensure` needs it: does a command succeed?
+pub trait Launchctl {
+    fn ok(&self, b: &saman::Blocking, args: &[&str]) -> bool;
+}
+
+/// The real `/bin/launchctl`.
+pub struct RealLaunchctl(pub PathBuf);
+
+impl Launchctl for RealLaunchctl {
+    fn ok(&self, b: &saman::Blocking, args: &[&str]) -> bool {
+        stofn::proc::Command::new(&self.0)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(b)
+            .is_ok_and(|s| s.success())
+    }
+}
+
+/// What starting through launchd came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Launched {
+    Started,
+    /// No `gui/UID` domain (an SSH session): the hub detaches itself instead.
+    NoDomain,
+}
+
+/// Load the job at PLIST for LABEL in `gui/UID`: `bootstrap`, or `kickstart` when the label is already loaded (a
+/// second `bootstrap` fails).  A loaded label whose plist CHANGED (a new `DRGNX_DIR`, a new `SSH_AUTH_SOCK` after
+/// logging in again) is `bootout` first and bootstrapped again: `kickstart` would run it with the old arguments and
+/// environment until logout (review M8).
+pub fn launchd_start(
+    b: &saman::Blocking,
+    ctl: &dyn Launchctl,
+    uid: u32,
+    label: &str,
+    plist: &Path,
+    changed: bool,
+) -> villa::Result<Launched> {
+    let domain = format!("gui/{uid}");
+    if !ctl.ok(b, &["print", &domain]) {
+        return Ok(Launched::NoDomain);
+    }
+    let target = format!("{domain}/{label}");
+    let loaded = ctl.ok(b, &["print", &target]);
+    // a failed bootout leaves it loaded: the bootstrap below then fails and says so
+    if loaded && changed {
+        ctl.ok(b, &["bootout", &target]);
+    }
+    let (verb, arg): (&str, String) = if loaded && !changed {
+        ("kickstart", target)
+    } else {
+        ("bootstrap", plist.to_string_lossy().into_owned())
+    };
+    let first = if verb == "kickstart" {
+        vec![verb, arg.as_str()]
+    } else {
+        vec![verb, domain.as_str(), arg.as_str()]
+    };
+    if ctl.ok(b, &first) {
+        Ok(Launched::Started)
+    } else {
+        Err(villa::Error::invalid(format!("launchctl {verb} failed")))
+    }
+}
+
+/// `systemd-run` and `systemctl`, as far as `ensure` needs them.
+pub trait Systemd {
+    /// `systemd-run ARGS`: `Ok(Ok(()))` when it started the unit, `Ok(Err(stderr))` when it refused.
+    fn run(&self, b: &saman::Blocking, args: &[OsString]) -> villa::Result<Result<(), String>>;
+    /// UNIT's `ActiveState` (`active`, `activating`, `deactivating`, `inactive`, `failed`; empty when not known).
+    fn state(&self, b: &saman::Blocking, unit: &str) -> String;
+}
+
+/// The real programs: `systemd-run`, and `systemctl` beside it when it is there.
+pub struct RealSystemd {
+    pub run: PathBuf,
+    pub ctl: Option<PathBuf>,
+}
+
+impl Systemd for RealSystemd {
+    fn run(&self, b: &saman::Blocking, args: &[OsString]) -> villa::Result<Result<(), String>> {
+        let out = stofn::proc::Command::new(&self.run)
+            .args(args)
+            .stdin(Stdio::null())
+            .output(b)
+            .map_err(|e| villa::Error::invalid(format!("systemd-run: {e}")))?;
+        if out.status.success() {
+            Ok(Ok(()))
+        } else {
+            Ok(Err(String::from_utf8_lossy(&out.stderr).into_owned()))
+        }
+    }
+
+    fn state(&self, b: &saman::Blocking, unit: &str) -> String {
+        let Some(ctl) = &self.ctl else {
+            return String::new();
+        };
+        stofn::proc::Command::new(ctl)
+            .args(["--user", "show", "-p", "ActiveState", "--value", unit])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output(b)
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Start UNIT with ARGS through SD: Ok once a unit runs that will answer.  A unit that exists is a racing `ensure`'s
+/// only when its hub ANSWERS (both then ping).  Any other unit that exists is the last hub's, still ending: `stop`
+/// answers when that hub has let go of its lock, before its process and unit are gone, and the unit reads `active`
+/// until then.  It is waited for, calling PAUSE between looks, and `systemd-run` runs again, until DEADLINE.  A unit
+/// that stays says so: what `systemd-run` answered and the unit's state.
+pub fn systemd_start(
+    b: &saman::Blocking,
+    sd: &dyn Systemd,
+    unit: &str,
+    args: &[OsString],
+    deadline: stund::real::Instant,
+    mut pause: impl FnMut(),
+    mut answers: impl FnMut() -> bool,
+) -> villa::Result<()> {
+    loop {
+        let said = match sd.run(b, args)? {
+            Ok(()) => return Ok(()),
+            Err(said) => said,
+        };
+        if !(said.contains("already exists") || said.contains("already loaded")) {
+            return Err(villa::Error::invalid(format!(
+                "systemd-run failed: {}",
+                said.trim()
+            )));
+        }
+        if answers() {
+            return Ok(());
+        }
+        let state = sd.state(b, unit);
+        if clock::real_now() >= deadline {
+            return Err(villa::Error::timeout(format!(
+                "gave up waiting: the unit {unit} of the last hub is still there ({}) and no hub answered yet; systemd-run said: {}",
+                if state.is_empty() {
+                    "state unknown"
+                } else {
+                    state.as_str()
+                },
+                said.trim()
+            )));
+        }
+        pause();
+    }
+}
+
+/// Wait until DEADLINE for process PID to have exited, calling PAUSE between looks: `Ok` once it has; `Elapsed` when
+/// the deadline came first (the process was still there at the last look: nothing more is known).
+pub fn wait_exit(
+    procs: &impl Procs,
+    pid: u32,
+    deadline: stund::real::Instant,
+    mut pause: impl FnMut(),
+) -> Result<(), stund::Elapsed> {
+    while procs.alive(pid) {
+        if clock::real_now() >= deadline {
+            return Err(stund::Elapsed);
+        }
+        pause();
+    }
+    Ok(())
+}
+
+/// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
+fn trusted(b: &saman::Blocking, path: &Path) -> bool {
+    let safe = |p: &Path| {
+        eitri::fs::metadata(b, p).is_ok_and(|m| m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
+    };
+    eitri::fs::is_file(b, path) && safe(path) && path.parent().is_some_and(safe)
+}
+
+/// The first of CANDIDATES that is [`trusted`].
+fn program(b: &saman::Blocking, candidates: &[&str]) -> Option<PathBuf> {
+    candidates.iter().map(PathBuf::from).find(|p| trusted(b, p))
+}
+
+/// How `ensure` starts a hub here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mode {
+    Systemd(PathBuf),
+    Launchd(PathBuf),
+    /// The hub detaches itself; WHY is what made it not use a supervisor (none: it was asked not to).
+    SelfDetach(Option<String>),
+}
+
+/// The supervisor for ENV: `RATATOSKR_SUPERVISOR=none` is none; Linux with a user systemd (the manager's directory
+/// in `XDG_RUNTIME_DIR`) is systemd; macOS is launchd (its domain is checked when it starts).
+pub fn choose(b: &saman::Blocking, env: &Env) -> Mode {
+    if env.vars.get("RATATOSKR_SUPERVISOR").map(String::as_str) == Some("none") {
+        return Mode::SelfDetach(None);
+    }
+    if cfg!(target_os = "macos") {
+        return match program(b, &["/bin/launchctl"]) {
+            Some(p) => Mode::Launchd(p),
+            None => Mode::SelfDetach(Some("no /bin/launchctl".into())),
+        };
+    }
+    // Android stance: systemd and launchd are desktop facts, so the hub detaches itself there (a service is later work).
+    if cfg!(target_os = "android") {
+        return Mode::SelfDetach(Some("no supervisor on Android".into()));
+    }
+    let manager = env
+        .vars
+        .get(stig::SYSTEM_RUNTIME_VAR)
+        .filter(|r| r.starts_with('/'))
+        .is_some_and(|r| eitri::fs::is_dir(b, Path::new(r).join("systemd")));
+    if !manager {
+        return Mode::SelfDetach(Some("no systemd user manager".into()));
+    }
+    match program(b, &["/usr/bin/systemd-run", "/bin/systemd-run"]) {
+        Some(p) => Mode::Systemd(p),
+        None => Mode::SelfDetach(Some("no root-owned systemd-run".into())),
+    }
+}
+
+/// Start this binary detached from the caller: a session of its own (`setsid`), stdio on `/dev/null`, running `serve
+/// --supervisor self`.  Nothing above stderr is inherited, a descriptor a caller left inheritable included
+/// ([`isolate`]).  The child is handed back so the caller can see it end early.
+pub fn detach(b: &saman::Blocking, exe: &Path) -> io::Result<std::process::Child> {
+    draugr::spawn_std(
+        b,
+        &detached(exe, ["serve", "--supervisor", "self"]),
+        &quiet(),
+    )
+}
+
+/// The spec of EXE with ARGS as a session of its own (`setsid`), our environment. What it inherits stops at stderr:
+/// every descriptor from 3 up is close-on-exec in the child, whatever the caller left inheritable (draugr's start).
+fn detached<const N: usize>(exe: &Path, args: [&str; N]) -> draugr::Spec {
+    draugr::Spec {
+        program: exe.to_path_buf(),
+        args: args.iter().map(OsString::from).collect(),
+        env: std::env::vars_os().collect(),
+        cwd: None,
+        stdin_null: true,
+        pass_fds: Vec::new(),
+        new_session: true,
+    }
+}
+
+/// A child whose stdout and stderr are `/dev/null`.
+fn quiet() -> draugr::Opts {
+    draugr::Opts {
+        stdout: draugr::Redirect::Null,
+        stderr: draugr::Redirect::Null,
+        ..draugr::Opts::default()
+    }
+}
+
+/// What `ensure` runs once nothing answers, until DEADLINE.  Err is the reason it could not start one.
+fn start(
+    b: &saman::Blocking,
+    env: &Env,
+    socket: &Path,
+    exe: &Path,
+    deadline: stund::real::Instant,
+) -> villa::Result<Option<std::process::Child>> {
+    let h = hash(socket);
+    match choose(b, env) {
+        Mode::Systemd(prog) => {
+            let unit = unit_name(&h);
+            let args = systemd_args(&unit, exe, &present(env));
+            let sd = RealSystemd {
+                run: prog,
+                ctl: program(b, &["/usr/bin/systemctl", "/bin/systemctl"]),
+            };
+            systemd_start(
+                b,
+                &sd,
+                &unit,
+                &args,
+                deadline,
+                || stund::real::sleep_blocking(Duration::from_millis(50)),
+                || {
+                    client::ping(b, socket, Duration::from_secs(1))
+                        .pid()
+                        .is_some()
+                },
+            )?;
+            Ok(None)
+        }
+        Mode::Launchd(prog) => {
+            let state = paths::state_dir(env).join("hub");
+            paths::private_dir(b, &state)?;
+            let plist = state.join("launchd.plist");
+            let vars: Vec<(String, String)> = present(env)
+                .into_iter()
+                .filter_map(|n| env.vars.get(n).map(|v| (n.to_string(), v.clone())))
+                .collect();
+            let text = launchd_plist(&label(&h), exe, &vars, &state.join("launchd.log"));
+            let changed =
+                eitri::fs::read_to_string(b, &plist).ok().as_deref() != Some(text.as_str());
+            write_private(b, &plist, &text)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", plist.display())))?;
+            match launchd_start(
+                b,
+                &RealLaunchctl(prog),
+                env.uid,
+                &label(&h),
+                &plist,
+                changed,
+            )? {
+                Launched::Started => Ok(None),
+                Launched::NoDomain => {
+                    annall::err_line(&format!(
+                        "ratatoskr ensure: no gui/{} launchd domain (an SSH session?): the hub detaches itself and is not restarted on a crash",
+                        env.uid
+                    ));
+                    detach(b, exe)
+                        .map(Some)
+                        .map_err(|e| villa::Error::invalid(e.to_string()))
+                }
+            }
+        }
+        Mode::SelfDetach(why) => {
+            if let Some(why) = why {
+                annall::err_line(&format!(
+                    "ratatoskr ensure: {why}: the hub detaches itself and is not restarted on a crash"
+                ));
+            }
+            detach(b, exe)
+                .map(Some)
+                .map_err(|e| villa::Error::invalid(e.to_string()))
+        }
+    }
+}
+
+/// The newest error the hub logged, for a wait that timed out: the last ERROR line of the newest log file.
+fn log_reason(b: &saman::Blocking, env: &Env) -> Option<(String, PathBuf)> {
+    let dir = paths::state_dir(env).join("hub").join("log");
+    let mut files: Vec<PathBuf> = eitri::fs::read_dir(b, &dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    files.sort();
+    let file = files.pop()?;
+    let text = eitri::fs::read(b, &file).ok()?;
+    let tail = &text[text.len().saturating_sub(1 << 16)..];
+    let reason = String::from_utf8_lossy(tail)
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["level"] == "ERROR")
+        .and_then(|v| v["fields"]["message"].as_str().map(str::to_string));
+    reason.map(|r| (r, file))
+}
+
+/// The path a supervisor starts the hub at: a hub of the install runs at its stable path (`bin/ratatoskr`, through
+/// `current`), so a supervisor that restarts it after a swap of `current` starts the new build, not the folder of the old
+/// one. EXE is the running binary as resolved; any other binary (a development build) keeps its own path.
+pub fn unit_exe(b: &saman::Blocking, env: &Env, exe: &Path) -> PathBuf {
+    crate::idle::watch_target(b, exe, &paths::data_dir(env))
+}
+
+/// `ensure`: the exit code (0 running, 1 not started, 3 a Lisp hub serves).
+pub fn ensure(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
+    ensure_say(b, env, timeout, true)
+}
+
+/// `ensure` for a command that has output of its own (`graph`): the socket path is not printed.
+pub fn ensure_quiet(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
+    ensure_say(b, env, timeout, false)
+}
+
+fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i32 {
+    let socket = paths::socket_path(b, env);
+    // a socket directory that is not this user's private one: nothing there is trusted, and no hub could start there
+    if let Some(why) = client::refused(b, &socket) {
+        annall::err_line(&format!("ratatoskr ensure: {why}"));
+        return 1;
+    }
+    // a Lisp hub from before Ratatoskr serves here, answering a ping or not: said as `serve` says it (review M1)
+    let lock_path = paths::lock_path(&socket);
+    if let Some((pid, lock::LispLock::Respect)) = lock::lisp_dir(b, &lock_path, &lock::System) {
+        annall::err_line(&format!(
+            "ratatoskr ensure: {} (pid {})",
+            lock::LISP_HUB_SERVES,
+            pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
+        ));
+        return 3;
+    }
+    if client::ping(b, &socket, Duration::from_secs(1))
+        .pid()
+        .is_some()
+    {
+        if say {
+            annall::out_line(&(socket.display()).to_string());
+        }
+        return 0;
+    }
+    let deadline = clock::real_now() + timeout;
+    // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
+    // until it has ended (a killed one releases the lock at once)
+    if let Err(StillEnding(pid)) = ending(b, &lock_path, deadline) {
+        annall::err_line(&format!(
+            "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
+            pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
+        ));
+        return 1;
+    }
+    let exe = match crate::idle::resolve_exe(b) {
+        Ok(e) => e,
+        Err(e) => {
+            annall::err_line(&format!("ratatoskr ensure: cannot find its own path: {e}"));
+            return 1;
+        }
+    };
+    let exe = unit_exe(b, env, exe);
+    let mut child = match start(b, env, &socket, &exe, deadline) {
+        Ok(c) => c,
+        Err(e) => {
+            annall::err_line(&format!("ratatoskr ensure: cannot start a hub: {e}"));
+            return 1;
+        }
+    };
+    let mut ended = None;
+    loop {
+        if client::ping(b, &socket, Duration::from_secs(1))
+            .pid()
+            .is_some()
+        {
+            if say {
+                annall::out_line(&(socket.display()).to_string());
+            }
+            return 0;
+        }
+        // a hub that ended early (cannot start; or it lost a race to another `ensure`, whose hub then answers)
+        if ended.is_none()
+            && let Some(c) = child.as_mut()
+            && let Ok(Some(status)) = c.try_wait()
+        {
+            ended = Some(status);
+        }
+        if clock::real_now() >= deadline {
+            break;
+        }
+        stund::real::sleep_blocking(Duration::from_millis(50));
+    }
+    let why = match (log_reason(b, env), ended) {
+        (Some((r, file)), _) => format!("{r} (log: {})", file.display()),
+        (None, Some(s)) => format!(
+            "the hub ended with {s} (log: {}/hub/log)",
+            paths::state_dir(env).display()
+        ),
+        (None, None) => format!(
+            "no answer on {} (log: {}/hub/log)",
+            socket.display(),
+            paths::state_dir(env).display()
+        ),
+    };
+    annall::err_line(&format!(
+        "ratatoskr ensure: the hub did not answer within {} s: {why}",
+        timeout.as_secs()
+    ));
+    1
+}
+
+/// Wait up to WITHIN for the hub holding the lock at PATH to have stopped: the lock released, or marked stopping (it
+/// serves no more and only finishes its store's queue, under the lock: [`lock::Lock::mark_stopping`]).  `Elapsed` when
+/// the time came first.
+fn wait_stopped(b: &saman::Blocking, path: &Path, within: Duration) -> Result<(), stund::Elapsed> {
+    let deadline = clock::real_now() + within;
+    loop {
+        match lock::holder(b, path, &lock::System) {
+            Ok(Holder::Ratatoskr {
+                stopping: false, ..
+            }) => {}
+            _ => return Ok(()),
+        }
+        if clock::real_now() >= deadline {
+            return Err(stund::Elapsed);
+        }
+        stund::real::sleep_blocking(Duration::from_millis(50));
+    }
+}
+
+/// A hub that marked its lock stopping was still ending (its pid, when the file names one) when the wait for it ran out:
+/// what was seen at the last look, not a word on what the hub does now.
+#[derive(Debug, PartialEq, Eq)]
+struct StillEnding(Option<u32>);
+
+/// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  `Ok` when no hub is ending, or it ended;
+/// [`StillEnding`] when it was still there at the deadline.  It has ended when its process is gone, not when it let go
+/// of the lock: the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there.
+fn ending(
+    b: &saman::Blocking,
+    path: &Path,
+    deadline: stund::real::Instant,
+) -> Result<(), StillEnding> {
+    let pause = || stund::real::sleep_blocking(Duration::from_millis(50));
+    let mut seen = None;
+    loop {
+        match lock::holder(b, path, &lock::System) {
+            Ok(Holder::Ratatoskr {
+                pid,
+                stopping: true,
+                ..
+            }) if clock::real_now() >= deadline => return Err(StillEnding(pid)),
+            Ok(Holder::Ratatoskr {
+                pid,
+                stopping: true,
+                ..
+            }) => seen = pid.or(seen),
+            _ => {
+                return match seen {
+                    Some(pid) => wait_exit(&lock::System, pid, deadline, pause)
+                        .map_err(|_| StillEnding(Some(pid))),
+                    None => Ok(()),
+                };
+            }
+        }
+        pause();
+    }
+}
+
+/// Wait up to WITHIN for the Lisp lock directory at PATH to be gone: `Elapsed` when the time came first.
+fn wait_gone(b: &saman::Blocking, path: &Path, within: Duration) -> Result<(), stund::Elapsed> {
+    let deadline = clock::real_now() + within;
+    while eitri::fs::symlink_metadata(b, path).is_ok() {
+        if clock::real_now() >= deadline {
+            return Err(stund::Elapsed);
+        }
+        stund::real::sleep_blocking(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+fn term(pid: u32) {
+    if let Ok(p) = i32::try_from(pid)
+        && p > 1
+    {
+        // SAFETY: a plain kill(2) of one positive pid that the caller has checked is ours to stop
+        unsafe { libc::kill(p, libc::SIGTERM) };
+    }
+}
+
+fn start_time_of(b: &saman::Blocking, pid: u32) -> Option<u64> {
+    i32::try_from(pid)
+        .ok()
+        .and_then(|p| draugr::start_time(b, p).ok())
+}
+
+/// `stop`: the exit code (0 stopped or not running, 1 it would not stop).
+pub fn stop(b: &saman::Blocking, env: &Env, timeout: Duration) -> i32 {
+    let socket = paths::socket_path(b, env);
+    let lock_path = paths::lock_path(&socket);
+    match lock::holder(b, &lock_path, &lock::System) {
+        // a refused directory says why itself
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            annall::err_line(&format!("ratatoskr stop: {e}"));
+            1
+        }
+        Err(e) => {
+            annall::err_line(&format!(
+                "ratatoskr stop: cannot look at {}: {e}",
+                lock_path.display()
+            ));
+            1
+        }
+        // nothing holds it: no signal at all, whatever pid a stale file names
+        Ok(Holder::Nobody) => {
+            annall::out_line("not running");
+            0
+        }
+        Ok(Holder::Lisp { pid }) => stop_lisp(b, &socket, &lock_path, pid, timeout),
+        Ok(Holder::Ratatoskr { pid, start, .. }) => {
+            stop_ratatoskr(b, &socket, &lock_path, pid, start, timeout)
+        }
+    }
+}
+
+fn named(pid: Option<u32>) -> String {
+    pid.map_or_else(String::new, |p| format!(" (pid {p})"))
+}
+
+fn stop_ratatoskr(
+    b: &saman::Blocking,
+    socket: &Path,
+    lock_path: &Path,
+    pid: Option<u32>,
+    start: Option<u64>,
+    timeout: Duration,
+) -> i32 {
+    // the control socket first: it answers when the hub's runtime is blocked, and its stop is forced after 10 s
+    if crate::control::client::try_ask(b, socket, "stop", Duration::from_secs(2)).is_none() {
+        let asked = Client::user_at(b, socket, Duration::from_secs(5))
+            .and_then(|mut c| c.call("shutdown", json!({}), Duration::from_secs(5)));
+        if let Err(e) = asked {
+            annall::err_line(&format!(
+                "ratatoskr stop: the hub did not take a shutdown ({e})"
+            ));
+        }
+    }
+    if wait_stopped(b, lock_path, timeout).is_ok() {
+        annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
+        return 0;
+    }
+    // the target is the process listening on the socket, never what the lock's text or a command line names
+    let signalled = peer::listener_of(b, socket).and_then(|listener| {
+        let p = lock::signal_target(pid, start, &listener, |p| start_time_of(b, p))?;
+        listener
+            .terminate()
+            .map(|()| p)
+            .map_err(|e| villa::Error::unavailable(format!("SIGTERM to pid {p} failed ({e})")))
+    });
+    match signalled {
+        Ok(p) => {
+            if wait_stopped(b, lock_path, timeout).is_ok() {
+                annall::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
+                0
+            } else {
+                annall::err_line(&format!(
+                    "ratatoskr stop: pid {p} did not stop within {} s",
+                    timeout.as_secs()
+                ));
+                1
+            }
+        }
+        Err(why) => {
+            annall::err_line(&format!(
+                "ratatoskr stop: the hub did not stop and {why}; signal it yourself{}",
+                pid.map_or_else(String::new, |p| format!(": pid {p}"))
+            ));
+            1
+        }
+    }
+}
+
+fn stop_lisp(
+    b: &saman::Blocking,
+    socket: &Path,
+    lock_dir: &Path,
+    pid: Option<u32>,
+    timeout: Duration,
+) -> i32 {
+    // a Lisp hub serves a v0 `shutdown` without a hello
+    client::v0_call(b, socket, "shutdown");
+    if wait_gone(b, lock_dir, timeout).is_ok() {
+        annall::out_line(&format!("stopped the Lisp hub{}", named(pid)));
+        return 0;
+    }
+    // it stays: SIGTERM only a live process whose command line names the hub
+    let current = lock::lisp_dir(b, lock_dir, &lock::System)
+        .and_then(|(p, _)| p)
+        .or(pid);
+    match current {
+        Some(p) if lock::alive(p) && lock::System.is_lisp_hub(b, p) => {
+            term(p);
+            if wait_gone(b, lock_dir, timeout).is_ok() {
+                annall::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
+                0
+            } else {
+                annall::err_line(&format!(
+                    "ratatoskr stop: the Lisp hub (pid {p}) did not stop within {} s",
+                    timeout.as_secs()
+                ));
+                1
+            }
+        }
+        Some(p) => {
+            let what = if lock::alive(p) {
+                "is not a drgnx hub"
+            } else {
+                "is gone"
+            };
+            annall::err_line(&format!(
+                "ratatoskr stop: the lock names pid {p}, which {what}: remove {}",
+                lock_dir.display()
+            ));
+            1
+        }
+        None => {
+            annall::err_line(&format!(
+                "ratatoskr stop: the lock names no process: remove {}",
+                lock_dir.display()
+            ));
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a detached child inherits stops at stderr: a descriptor the caller left inheritable (here a high one, so
+    /// the child's own numbers cannot be mistaken for it) is not in the child's table.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_detached_child_inherits_nothing_above_stderr() {
+        saman::entry(|b| {
+            let mut p = [0; 2];
+            // SAFETY: pipe(2) fills the two integers; fcntl(2) and close(2) take descriptors this test owns.
+            let leaked = unsafe {
+                assert_eq!(libc::pipe(p.as_mut_ptr()), 0);
+                let high = libc::fcntl(p[0], libc::F_DUPFD, 200);
+                libc::close(p[0]);
+                libc::close(p[1]);
+                high
+            };
+            assert!(leaked >= 200);
+            let spec = detached(Path::new("/bin/sh"), ["-c", "ls /proc/self/fd"]);
+            let opts = draugr::Opts {
+                stdout: draugr::Redirect::Pipe,
+                ..quiet()
+            };
+            let out = draugr::spawn_std(b, &spec, &opts)
+                .unwrap()
+                .wait_with_output()
+                .unwrap();
+            // SAFETY: closing the descriptor made above.
+            unsafe { libc::close(leaked) };
+            let seen: Vec<i32> = String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .filter_map(|w| w.parse().ok())
+                .collect();
+            assert!(!seen.is_empty(), "the child listed nothing");
+            assert!(
+                !seen.contains(&leaked),
+                "the child holds {leaked}: {seen:?}"
+            );
+        })
+        .unwrap();
+    }
+    use std::cell::RefCell;
+
+    fn env(vars: &[(&str, &str)]) -> Env {
+        Env::new(vars, 1000)
+    }
+
+    fn after_setenv(args: &[OsString]) -> Vec<String> {
+        args.iter()
+            .filter_map(|a| a.to_str()?.strip_prefix("--setenv=").map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn systemd_run_argv_has_no_values() {
+        // a data dir with `$HOME` and a space in it: A-42's class
+        let e = env(&[
+            ("DRGNX_DATA_DIR", "/srv/u/my data/$HOME/x"),
+            (stig::HOME_VAR, "/srv/u"),
+            ("TMPDIR", "/tmp/a b"),
+            ("SSH_AUTH_SOCK", "/run/user/1000/ssh-agent.socket"),
+        ]);
+        let args = systemd_args(
+            "ratatoskr-abcd1234",
+            Path::new("/opt/r/ratatoskr"),
+            &present(&e),
+        );
+        for n in after_setenv(&args) {
+            assert!(
+                !n.contains('=') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "{n} is a name"
+            );
+        }
+        for a in &args {
+            let a = a.to_str().unwrap();
+            assert!(
+                !a.contains("my data")
+                    && !a.contains("$HOME")
+                    && !a.contains("ssh-agent")
+                    && !a.contains("/tmp/a b"),
+                "a value in argv: {a}"
+            );
+        }
+        assert_eq!(args.last().unwrap(), "serve");
+        assert_eq!(args[args.len() - 2], "/opt/r/ratatoskr");
+    }
+
+    #[test]
+    fn systemd_run_argv_passes_tmpdir_and_home() {
+        let e = env(&[(stig::HOME_VAR, "/srv/u"), ("TMPDIR", "/tmp/x")]);
+        let names = after_setenv(&systemd_args("u", Path::new("/r"), &present(&e)));
+        assert_eq!(names, vec![stig::HOME_VAR, "TMPDIR"]);
+        // a name that is not set is not passed
+        let none = after_setenv(&systemd_args("u", Path::new("/r"), &present(&env(&[]))));
+        assert!(none.is_empty());
+        // an empty value is not set either
+        assert!(present(&env(&[(stig::HOME_VAR, "")])).is_empty());
+    }
+
+    #[test]
+    fn every_supervisor_name_the_plan_lists_is_passed() {
+        for n in [
+            "DRGNX_DATA_DIR",
+            "DRGNX_CONFIG_DIR",
+            stig::SYSTEM_RUNTIME_VAR,
+            stig::Xdg::State.var(),
+            stig::Xdg::Data.var(),
+            stig::Xdg::Config.var(),
+            stig::Xdg::Cache.var(),
+            stig::HOME_VAR,
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+            "DRGNX_DIR",
+            "DRGNX_RATATOSKR_LOG",
+            "SSH_AUTH_SOCK",
+            "CLAUDE_CONFIG_DIR",
+            "TERM",
+            "COLORTERM",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+        ] {
+            assert!(SUPERVISOR_ENV.contains(&n), "{n}");
+        }
+        // no provider key is ever passed on
+        assert!(SUPERVISOR_ENV.iter().all(|n| !n.contains("KEY")));
+    }
+
+    #[test]
+    fn systemd_argv_prevents_restart_on_1_2_3() {
+        let args: Vec<String> = systemd_args("u", Path::new("/r"), &[])
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.contains(&"RestartPreventExitStatus=1 2 3".to_string()),
+            "{args:?}"
+        );
+        assert!(
+            args.contains(&"RestartForceExitStatus=75".to_string()),
+            "{args:?}"
+        );
+        assert!(args.contains(&"Restart=on-failure".to_string()));
+        assert!(args.contains(&"KillMode=mixed".to_string()));
+        assert!(args.contains(&"--unit=u".to_string()));
+    }
+
+    // the unit is `Type=notify` with a watchdog: the hub says when it is ready and the manager restarts a hub that hangs;
+    // the exits that must never loop stay prevented
+    #[test]
+    fn systemd_argv_watches_the_hub() {
+        let args: Vec<String> = systemd_args("u", Path::new("/r"), &[])
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for p in [
+            "Type=notify",
+            "NotifyAccess=main",
+            "WatchdogSec=60",
+            "TimeoutStartSec=60",
+            "RestartPreventExitStatus=1 2 3",
+        ] {
+            assert!(args.contains(&p.to_string()), "{p} missing in {args:?}");
+        }
+    }
+
+    #[test]
+    fn launchd_plist_is_0600_and_names_the_label() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("launchd.plist");
+            let label = label("abcd1234");
+            assert_eq!(label, "org.blackdragonfoundation.ratatoskr.abcd1234");
+            let text = launchd_plist(
+                &label,
+                Path::new("/opt/r/ratatoskr"),
+                &[(stig::HOME_VAR.into(), "/srv/u & <x>".into())],
+                Path::new("/s/launchd.log"),
+            );
+            write_private(b, &file, &text).unwrap();
+            assert_eq!(
+                eitri::fs::metadata(b, &file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let got = eitri::fs::read_to_string(b, &file).unwrap();
+            assert!(
+                got.contains(&format!("<key>Label</key><string>{label}</string>")),
+                "{got}"
+            );
+            assert!(got.contains("<key>SuccessfulExit</key><false/>"));
+            assert!(got.contains("<string>Background</string>"));
+            // values are escaped
+            assert!(got.contains("/srv/u &amp; &lt;x&gt;"), "{got}");
+            // no temporary file is left
+            assert_eq!(eitri::fs::read_dir(b, dir.path()).unwrap().count(), 1);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn launchd_plist_never_loops_on_exit_3() {
+        let text = launchd_plist("l", Path::new("/r"), &[], Path::new("/log"));
+        let args: Vec<&str> = text
+            .split("<array>")
+            .nth(1)
+            .unwrap()
+            .split("</array>")
+            .next()
+            .unwrap()
+            .split("<string>")
+            .skip(1)
+            .map(|s| s.split("</string>").next().unwrap())
+            .collect();
+        assert_eq!(args, vec!["/r", "serve", "--supervisor", "launchd"]);
+    }
+
+    /// A `launchctl` that records its arguments and says which `print`s succeed.
+    struct Stub {
+        calls: RefCell<Vec<Vec<String>>>,
+        loaded: bool,
+        domain: bool,
+    }
+
+    impl Launchctl for Stub {
+        fn ok(&self, _b: &saman::Blocking, args: &[&str]) -> bool {
+            self.calls
+                .borrow_mut()
+                .push(args.iter().map(|a| a.to_string()).collect());
+            match args {
+                ["print", target] if target.matches('/').count() == 2 => self.loaded,
+                ["print", _] => self.domain,
+                _ => true,
+            }
+        }
+    }
+
+    #[test]
+    fn a_loaded_label_is_kickstarted_not_bootstrapped() {
+        saman::entry(|b| {
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: true,
+                domain: true,
+            };
+            let r = launchd_start(b, &stub, 501, "L", Path::new("/p.plist"), false);
+            assert_eq!(r, Ok(Launched::Started));
+            let calls = stub.calls.borrow();
+            assert!(
+                calls
+                    .iter()
+                    .any(|c| c[0] == "kickstart" && c[1] == "gui/501/L"),
+                "{calls:?}"
+            );
+            assert!(calls.iter().all(|c| c[0] != "bootstrap"), "{calls:?}");
+            // loaded, but its plist changed: out and in again, never kickstarted with the old one
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: true,
+                domain: true,
+            };
+            assert_eq!(
+                launchd_start(b, &stub, 501, "L", Path::new("/p.plist"), true),
+                Ok(Launched::Started)
+            );
+            let calls = stub.calls.borrow();
+            let at = |verb: &str| calls.iter().position(|c| c[0] == verb);
+            assert!(
+                at("bootout").is_some_and(|b| calls[b] == ["bootout", "gui/501/L"]),
+                "{calls:?}"
+            );
+            assert!(at("bootout") < at("bootstrap"), "{calls:?}");
+            assert!(at("kickstart").is_none(), "{calls:?}");
+            // not loaded: bootstrap into the domain with the plist
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: false,
+                domain: true,
+            };
+            assert_eq!(
+                launchd_start(b, &stub, 501, "L", Path::new("/p.plist"), true),
+                Ok(Launched::Started)
+            );
+            let calls = stub.calls.borrow();
+            assert!(
+                calls
+                    .iter()
+                    .any(|c| c == &["bootstrap", "gui/501", "/p.plist"]),
+                "{calls:?}"
+            );
+            // no gui domain (ssh): nothing is loaded, the caller detaches
+            let stub = Stub {
+                calls: RefCell::new(vec![]),
+                loaded: false,
+                domain: false,
+            };
+            assert_eq!(
+                launchd_start(b, &stub, 501, "L", Path::new("/p"), true),
+                Ok(Launched::NoDomain)
+            );
+            assert!(stub.calls.borrow().iter().all(|c| c[0] == "print"));
+        })
+        .unwrap();
+    }
+
+    /// A `systemd` whose `systemd-run` answers SAID in turn (then starts) and whose unit is in STATE.
+    struct FakeSystemd {
+        said: RefCell<Vec<&'static str>>,
+        state: &'static str,
+        runs: RefCell<usize>,
+    }
+
+    impl Systemd for FakeSystemd {
+        fn run(
+            &self,
+            _b: &saman::Blocking,
+            _args: &[OsString],
+        ) -> villa::Result<Result<(), String>> {
+            *self.runs.borrow_mut() += 1;
+            let mut said = self.said.borrow_mut();
+            if said.is_empty() {
+                Ok(Ok(()))
+            } else {
+                Ok(Err(said.remove(0).to_string()))
+            }
+        }
+
+        fn state(&self, _b: &saman::Blocking, _unit: &str) -> String {
+            self.state.to_string()
+        }
+    }
+
+    const EXISTS: &str =
+        "Failed to start transient service unit: Unit ratatoskr-0a1b2c3d.service already exists.";
+
+    fn later() -> stund::real::Instant {
+        stund::real::instant() + Duration::from_secs(3600)
+    }
+
+    /// `ensure` right after `stop`: the stopped hub's unit is still ending when `systemd-run` runs, so it says the unit
+    /// exists. That is not a racing `ensure`: the start waits for the unit to go and runs again (it started nothing, and
+    /// a second `ensure` was needed).
+    #[test]
+    fn an_ending_unit_is_waited_for_and_started_again() {
+        saman::entry(|b| {
+            for state in ["deactivating", "inactive", "failed", ""] {
+                let sd = FakeSystemd {
+                    said: RefCell::new(vec![EXISTS]),
+                    state,
+                    runs: RefCell::new(0),
+                };
+                let mut pauses = 0;
+                let r = systemd_start(
+                    b,
+                    &sd,
+                    "ratatoskr-0a1b2c3d",
+                    &[],
+                    later(),
+                    || pauses += 1,
+                    || false,
+                );
+                assert_eq!(r, Ok(()), "{state}");
+                assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+                assert!(pauses >= 1, "{state}");
+            }
+            // past the deadline it says so, never a start it did not make
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS, EXISTS, EXISTS]),
+                state: "deactivating",
+                runs: RefCell::new(0),
+            };
+            let r = systemd_start(
+                b,
+                &sd,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                stund::real::instant(),
+                || {},
+                || false,
+            );
+            assert!(
+                r.as_ref().is_err_and(|e| e.to_string().contains("still")),
+                "{r:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A unit that runs when `systemd-run` says it exists and whose hub answers is a racing `ensure`'s: it is not
+    /// started twice.
+    #[test]
+    fn an_answering_unit_is_a_racing_ensures() {
+        saman::entry(|b| {
+            for state in ["active", "activating", "reloading"] {
+                let sd = FakeSystemd {
+                    said: RefCell::new(vec![EXISTS]),
+                    state,
+                    runs: RefCell::new(0),
+                };
+                assert_eq!(
+                    systemd_start(b, &sd, "ratatoskr-0a1b2c3d", &[], later(), || {}, || true),
+                    Ok(())
+                );
+                assert_eq!(*sd.runs.borrow(), 1, "{state}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// `ensure` right after `stop`: the old hub let go of its lock but its process still ends, so its unit reads
+    /// `active` and no hub answers. That is not a start: the unit is waited for, then `systemd-run` runs again.
+    #[test]
+    fn an_active_unit_without_an_answering_hub_is_started_again() {
+        saman::entry(|b| {
+            for state in ["active", "activating", "reloading"] {
+                let sd = FakeSystemd {
+                    said: RefCell::new(vec![EXISTS]),
+                    state,
+                    runs: RefCell::new(0),
+                };
+                let mut pauses = 0;
+                let r = systemd_start(
+                    b,
+                    &sd,
+                    "ratatoskr-0a1b2c3d",
+                    &[],
+                    later(),
+                    || pauses += 1,
+                    || false,
+                );
+                assert_eq!(r, Ok(()), "{state}");
+                assert_eq!(*sd.runs.borrow(), 2, "{state}: started again");
+                assert!(pauses >= 1, "{state}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// A unit that stays and never answers ends the wait at the deadline with an error that names what `systemd-run`
+    /// said and the unit's state.
+    #[test]
+    fn a_unit_that_never_answers_is_named_at_the_deadline() {
+        saman::entry(|b| {
+            let sd = FakeSystemd {
+                said: RefCell::new(vec![EXISTS, EXISTS]),
+                state: "active",
+                runs: RefCell::new(0),
+            };
+            let r = systemd_start(
+                b,
+                &sd,
+                "ratatoskr-0a1b2c3d",
+                &[],
+                stund::real::instant(),
+                || {},
+                || false,
+            );
+            let text = r
+                .as_ref()
+                .map_or_else(|e| e.to_string(), |()| String::new());
+            assert!(
+                text.contains("already exists") && text.contains("active"),
+                "{r:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// Processes that stay alive for N looks.
+    struct Dies(RefCell<u32>);
+
+    impl Procs for Dies {
+        fn alive(&self, _pid: u32) -> bool {
+            let mut n = self.0.borrow_mut();
+            *n = n.saturating_sub(1);
+            *n > 0
+        }
+
+        fn is_lisp_hub(&self, _b: &saman::Blocking, _pid: u32) -> bool {
+            false
+        }
+    }
+
+    /// The stopped hub released its lock before its process ended (its unit still runs it): `ensure` waits for the
+    /// process, and says when it is still there at the deadline.
+    #[test]
+    fn ensure_waits_for_the_stopped_hubs_process() {
+        let mut pauses = 0;
+        assert!(wait_exit(&Dies(RefCell::new(3)), 7, later(), || pauses += 1).is_ok());
+        assert_eq!(pauses, 2, "it looked until the process was gone");
+        assert!(
+            wait_exit(
+                &Dies(RefCell::new(u32::MAX)),
+                7,
+                stund::real::instant(),
+                || {}
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_hash_is_the_sockets_and_none_means_no_supervisor() {
+        saman::entry(|b| {
+            assert_eq!(
+                hash(Path::new("/run/u/drgnx/hub-0a1b2c3d.sock")),
+                "0a1b2c3d"
+            );
+            assert_eq!(unit_name("0a1b2c3d"), "ratatoskr-0a1b2c3d");
+            assert_eq!(
+                choose(b, &env(&[("RATATOSKR_SUPERVISOR", "none")])),
+                Mode::SelfDetach(None)
+            );
+        })
+        .unwrap();
+    }
+}

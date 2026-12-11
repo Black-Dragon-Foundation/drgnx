@@ -80,10 +80,15 @@ const SOCKET_TAIL: usize = "/.ssh-connectionXXXXXX/master".len() + ".XXXXXXXXXXX
 /// path fits there, else a short folder of its own under ROOT, named by a hash of the runner's folder (so the same
 /// runner gets the same one, which a later hub resumes). That is the case on macOS, whose per-user temporary folder is
 /// long, with a long name. ROOT is made private too then; a link or another user's folder is refused.
-pub fn control_dir_at(runtime_dir: &Path, name: &str, root: &Path) -> io::Result<PathBuf> {
+pub fn control_dir_at(
+    b2: &saman::Blocking,
+    runtime_dir: &Path,
+    name: &str,
+    root: &Path,
+) -> io::Result<PathBuf> {
     let d = dir(runtime_dir, name);
     if d.as_os_str().len() + SOCKET_TAIL <= SOCKET_PATH_MAX {
-        private_dir(&d)?;
+        private_dir(b2, &d)?;
         return Ok(d);
     }
     use sha2::Digest;
@@ -95,18 +100,18 @@ pub fn control_dir_at(runtime_dir: &Path, name: &str, root: &Path) -> io::Result
             .map(|b| format!("{b:02x}"))
             .collect::<String>(),
     );
-    private_dir(root)?;
-    private_dir(&short)?;
+    private_dir(b2, root)?;
+    private_dir(b2, &short)?;
     Ok(short)
 }
 
 /// [`control_dir_at`] under `/tmp/drgnx-ssh-<uid>`.
-pub fn control_dir(runtime_dir: &Path, name: &str) -> io::Result<PathBuf> {
+pub fn control_dir(b: &saman::Blocking, runtime_dir: &Path, name: &str) -> io::Result<PathBuf> {
     let root = PathBuf::from(format!(
         "/tmp/drgnx-ssh-{}",
         rustix::process::getuid().as_raw()
     ));
-    control_dir_at(runtime_dir, name, &root)
+    control_dir_at(b, runtime_dir, name, &root)
 }
 
 /// The runner's ssh config: `RUNTIME_DIR/drgnx-runners/NAME/ssh_config`.
@@ -117,25 +122,36 @@ pub fn path(runtime_dir: &Path, name: &str) -> PathBuf {
 /// Writes TEXT as the runner NAME's ssh config and returns its path, `RUNTIME_DIR/drgnx-runners/NAME/ssh_config`. The
 /// file is mode 0600 and its folders 0700, owned by the hub's user; a folder that is a link, or someone else's, is
 /// refused. The text replaces the old file in one rename.
-pub fn write(runtime_dir: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
-    write_in(runtime_dir, name, "ssh_config", text)
+pub fn write(
+    b: &saman::Blocking,
+    runtime_dir: &Path,
+    name: &str,
+    text: &str,
+) -> io::Result<PathBuf> {
+    write_in(b, runtime_dir, name, "ssh_config", text)
 }
 
 /// TEXT as the file FILE in the runner NAME's folder, as [`write`] writes the config: 0600 in 0700 folders, replaced in
 /// one rename. A cloud runner's public files go here: its certificate, its key's public half, its pinned host keys.
-pub fn write_in(runtime_dir: &Path, name: &str, file: &str, text: &str) -> io::Result<PathBuf> {
-    private_dir(&runtime_dir.join("drgnx-runners"))?;
+pub fn write_in(
+    b: &saman::Blocking,
+    runtime_dir: &Path,
+    name: &str,
+    file: &str,
+    text: &str,
+) -> io::Result<PathBuf> {
+    private_dir(b, &runtime_dir.join("drgnx-runners"))?;
     let d = dir(runtime_dir, name);
-    private_dir(&d)?;
+    private_dir(b, &d)?;
     let p = d.join(file);
-    eitri::fs::write_mode(&p, text, 0o600)?;
+    eitri::fs::write_mode(b, &p, text, 0o600)?;
     Ok(p)
 }
 
 /// D exists as a folder of the hub's user, mode 0700: made if missing, narrowed if wider; a link or someone else's
 /// folder is refused.
-pub(crate) fn private_dir(d: &Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(d) {
+pub(crate) fn private_dir(b: &saman::Blocking, d: &Path) -> io::Result<()> {
+    match eitri::fs::symlink_metadata(b, d) {
         Ok(m) => {
             if !m.file_type().is_dir() {
                 return Err(io::Error::other(format!(
@@ -150,14 +166,14 @@ pub(crate) fn private_dir(d: &Path) -> io::Result<()> {
                 )));
             }
             if m.mode() & 0o7777 != 0o700 {
-                std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+                eitri::fs::set_permissions(b, d, std::fs::Permissions::from_mode(0o700))?;
             }
             Ok(())
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             std::fs::DirBuilder::new().mode(0o700).create(d)?;
             // the umask may narrow it, never widen it; set it exactly
-            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))
+            eitri::fs::set_permissions(b, d, std::fs::Permissions::from_mode(0o700))
         }
         Err(e) => Err(e),
     }
@@ -176,41 +192,46 @@ mod tests {
     /// short run dir it stays the runner's folder. A root that is a link is refused.
     #[test]
     fn a_long_runner_name_gets_a_short_control_folder() {
-        let t = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
-        let root = t.path().join("s");
-        let long_run = Path::new("/var/folders/6m/g3m822tx5754yy400ffqz8km0000gp/T/.tmpAbCdEf/run");
-        // the long run dir has to exist for the runner's own folder to be made; the short folder doesn't need it
-        let name = "a-runner-with-a-name-as-long-as-a-host-label-may-be-0123456789ab";
-        let socket_len =
-            |d: &Path| d.as_os_str().len() + "/.ssh-connectionXXXXXX/master.XXXXXXXXXXXXXXXX".len();
-        let d = control_dir_at(long_run, name, &root).unwrap();
-        assert!(
-            socket_len(&d) <= 103,
-            "{} ({} bytes)",
-            d.display(),
-            socket_len(&d)
-        );
-        assert!(d.starts_with(&root), "{}", d.display());
-        for p in [&root, &d] {
-            assert_eq!(
-                std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
-                0o700
+        saman::entry(|b| {
+            let t = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+            let root = t.path().join("s");
+            let long_run =
+                Path::new("/var/folders/6m/g3m822tx5754yy400ffqz8km0000gp/T/.tmpAbCdEf/run");
+            // the long run dir has to exist for the runner's own folder to be made; the short folder doesn't need it
+            let name = "a-runner-with-a-name-as-long-as-a-host-label-may-be-0123456789ab";
+            let socket_len = |d: &Path| {
+                d.as_os_str().len() + "/.ssh-connectionXXXXXX/master.XXXXXXXXXXXXXXXX".len()
+            };
+            let d = control_dir_at(b, long_run, name, &root).unwrap();
+            assert!(
+                socket_len(&d) <= 103,
+                "{} ({} bytes)",
+                d.display(),
+                socket_len(&d)
             );
-        }
-        assert_eq!(control_dir_at(long_run, name, &root).unwrap(), d);
-        assert_ne!(control_dir_at(long_run, "other", &root).unwrap(), d);
-        // a short run dir keeps the runner's own folder
-        let short_run = t.path().join("r");
-        std::fs::create_dir(&short_run).unwrap();
-        write(&short_run, "mini", "x").unwrap();
-        assert_eq!(
-            control_dir_at(&short_run, "mini", &root).unwrap(),
-            dir(&short_run, "mini")
-        );
-        // a root that is a link is never followed
-        let linked = t.path().join("l");
-        std::os::unix::fs::symlink(t.path().join("elsewhere"), &linked).unwrap();
-        assert!(control_dir_at(long_run, name, &linked).is_err());
+            assert!(d.starts_with(&root), "{}", d.display());
+            for p in [&root, &d] {
+                assert_eq!(
+                    eitri::fs::metadata(b, p).unwrap().permissions().mode() & 0o777,
+                    0o700
+                );
+            }
+            assert_eq!(control_dir_at(b, long_run, name, &root).unwrap(), d);
+            assert_ne!(control_dir_at(b, long_run, "other", &root).unwrap(), d);
+            // a short run dir keeps the runner's own folder
+            let short_run = t.path().join("r");
+            eitri::fs::create_dir(b, &short_run).unwrap();
+            write(b, &short_run, "mini", "x").unwrap();
+            assert_eq!(
+                control_dir_at(b, &short_run, "mini", &root).unwrap(),
+                dir(&short_run, "mini")
+            );
+            // a root that is a link is never followed
+            let linked = t.path().join("l");
+            eitri::fs::symlink(b, t.path().join("elsewhere"), &linked).unwrap();
+            assert!(control_dir_at(b, long_run, name, &linked).is_err());
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -251,29 +272,35 @@ mod tests {
     // [D] pure
     #[test]
     fn the_file_is_0600() {
-        let t = tempfile::tempdir().unwrap();
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-        let p = write(t.path(), "desktop", "ForwardAgent no\n").unwrap();
-        assert_eq!(p, t.path().join("drgnx-runners/desktop/ssh_config"));
-        assert_eq!(eitri::fs::read_to_string(&p).unwrap(), "ForwardAgent no\n");
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(mode(&t.path().join("drgnx-runners")), 0o700);
-        assert_eq!(mode(&t.path().join("drgnx-runners/desktop")), 0o700);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mode = |p: &Path| eitri::fs::metadata(b, p).unwrap().permissions().mode() & 0o7777;
+            let p = write(b, t.path(), "desktop", "ForwardAgent no\n").unwrap();
+            assert_eq!(p, t.path().join("drgnx-runners/desktop/ssh_config"));
+            assert_eq!(
+                eitri::fs::read_to_string(b, &p).unwrap(),
+                "ForwardAgent no\n"
+            );
+            assert_eq!(mode(&p), 0o600);
+            assert_eq!(mode(&t.path().join("drgnx-runners")), 0o700);
+            assert_eq!(mode(&t.path().join("drgnx-runners/desktop")), 0o700);
 
-        // a file someone widened is replaced by a 0600 one; a widened folder is narrowed
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let d = t.path().join("drgnx-runners/desktop");
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
-        write(t.path(), "desktop", "BatchMode yes\n").unwrap();
-        assert_eq!(eitri::fs::read_to_string(&p).unwrap(), "BatchMode yes\n");
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(mode(&d), 0o700);
+            // a file someone widened is replaced by a 0600 one; a widened folder is narrowed
+            eitri::fs::set_permissions(b, &p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let d = t.path().join("drgnx-runners/desktop");
+            eitri::fs::set_permissions(b, &d, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write(b, t.path(), "desktop", "BatchMode yes\n").unwrap();
+            assert_eq!(eitri::fs::read_to_string(b, &p).unwrap(), "BatchMode yes\n");
+            assert_eq!(mode(&p), 0o600);
+            assert_eq!(mode(&d), 0o700);
 
-        // a runner folder that is a link is never written through
-        let elsewhere = t.path().join("elsewhere");
-        std::fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, t.path().join("drgnx-runners/linked")).unwrap();
-        assert!(write(t.path(), "linked", "x\n").is_err());
-        assert!(!elsewhere.join("ssh_config").exists());
+            // a runner folder that is a link is never written through
+            let elsewhere = t.path().join("elsewhere");
+            eitri::fs::create_dir(b, &elsewhere).unwrap();
+            eitri::fs::symlink(b, &elsewhere, t.path().join("drgnx-runners/linked")).unwrap();
+            assert!(write(b, t.path(), "linked", "x\n").is_err());
+            assert!(!eitri::fs::present(b, elsewhere.join("ssh_config")));
+        })
+        .unwrap();
     }
 }

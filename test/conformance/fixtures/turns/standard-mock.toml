@@ -1,0 +1,52 @@
+# The standard script's shape in the words of `ratatoskr-mock acp`: eight turns, one rejected permission, one cancel,
+# one compaction.
+cwd = "."
+# a chat never allows a code edit (the hub shows its first request as a pairing card and refuses the next ones
+# unshown), so the script runs as a worker, whose matrix cell for code.edit the rows set to `ask`
+role = "worker"
+
+[limits]
+turn_s = 60
+
+[[turn]]
+name = "prompt"
+send = "say hello"
+expect = { permissions = 0, stop = "end_turn" }
+
+[[turn]]
+name = "allow"
+send = "ask:permission edit"
+answers = ["allow"]
+expect = { permissions = 1 }
+
+[[turn]]
+name = "perm-no"
+send = "ask:permission edit"
+answers = ["reject"]
+expect = { permissions = 1 }
+
+[[turn]]
+name = "plain"
+send = "say still here"
+
+[[turn]]
+name = "cancel"
+send = "silent 30"
+cancel_after_s = 1
+expect = { stop = "cancelled" }
+
+[[turn]]
+name = "compact"
+compact = true
+
+[[turn]]
+name = "after-compact"
+send = "say back again"
+expect = { stop = "end_turn" }
+
+[[turn]]
+name = "last"
+send = "say done"
+
+[end]
+close = true

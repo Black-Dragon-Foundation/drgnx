@@ -7,13 +7,15 @@ use crate::door::TreeGit;
 use crate::exact::blob_id;
 use crate::files::{Config, Git, MAX_FILE_BYTES, judge};
 use crate::published::trusted;
+use crate::rules::Allow;
 use crate::snapshot::{Change, Outcome, Stat};
 use crate::state::Cause;
 use crate::store::{CodeStore, StoreError};
 use crate::tree::View;
 use std::collections::HashSet;
 use std::os::fd::AsFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// At most this many saves of one drain are single-file commands; the rest go to the pass.
 pub const BURST: usize = 256;
@@ -31,13 +33,14 @@ pub struct Save {
     pub seq: u64,
 }
 
-/// What a save reads: the checkout, git's door and answers, the configuration and the hub's deny-list.
+/// What a save reads: the checkout, git's door and answers, the configuration and the hub's deny-list. The doors and
+/// `allow` are owned: git's answers run on the `GIT` blocking class, which takes them with a copy of the configuration.
 pub struct SaveCtx<'a> {
     pub root: &'a Path,
-    pub git: &'a (dyn Git + Sync),
-    pub door: &'a (dyn TreeGit + Sync),
+    pub git: Arc<dyn Git + Send + Sync>,
+    pub door: Arc<dyn TreeGit + Send + Sync>,
     pub config: &'a Config,
-    pub allow: &'a (dyn Fn(&str) -> bool + Sync),
+    pub allow: Arc<Allow<'static>>,
     /// Now, in milliseconds, on the owner's clock.
     pub now_ms: i64,
 }
@@ -76,12 +79,74 @@ enum Read {
     Pass,
 }
 
-fn read_save(root_fd: &eitri::Pinned, path: &str) -> Read {
-    match eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(path), MAX_FAST_BYTES) {
+fn read_save(b: &saman::Blocking, root_fd: &eitri::Pinned, path: &str) -> Read {
+    match eitri::read_regular_meta(b, root_fd.fd.as_fd(), Path::new(path), MAX_FAST_BYTES) {
         Ok((bytes, before, after)) if before == after => Read::File(bytes, before),
         Ok(_) | Err(eitri::FsError::TooLarge { .. }) => Read::Pass,
         Err(_) => Read::Gone,
     }
+}
+
+/// What the judgement of a save's read files takes, owned: git's doors, the root, the rules, the deny-list check and
+/// each file's path, bytes and whether a row names it.
+struct Fates {
+    git: Arc<dyn Git + Send + Sync>,
+    door: Arc<dyn TreeGit + Send + Sync>,
+    root: PathBuf,
+    config: Config,
+    allow: Arc<Allow<'static>>,
+    files: Vec<(String, Vec<u8>, bool)>,
+}
+
+/// What became of one read file.
+enum Fate {
+    /// No row names it and git does not list it: not a file of the tree.
+    Unlisted,
+    /// Git converts it: the pass has it.
+    Converts,
+    /// The listing's row for it (none: the pass has it).
+    Judged(Option<crate::files::Listed>),
+}
+
+/// Each file's fate, in order, with its bytes given back: a path no row names is a new file only when git lists it
+/// (tracked, or untracked and not ignored); a conversion (`core.autocrlf`, a filter, `eol`, `ident`) makes the blob
+/// git would store another one than the bytes'; the rest are judged as the listing would.
+fn fates(b: &saman::Blocking, f: Fates) -> Result<Vec<(Vec<u8>, Fate)>, StoreError> {
+    let unknown: Vec<String> = f
+        .files
+        .iter()
+        .filter(|(_, _, known)| !known)
+        .map(|(p, ..)| p.clone())
+        .collect();
+    let present: HashSet<String> = f.git.present(b, &f.root, &unknown)?.into_iter().collect();
+    let listed = |p: &String, known: bool| known || present.contains(p);
+    let paths: Vec<String> = f
+        .files
+        .iter()
+        .filter(|(p, _, known)| listed(p, *known))
+        .map(|(p, ..)| p.clone())
+        .collect();
+    let converts: HashSet<String> = f.door.filtered(b, &f.root, &paths)?.into_iter().collect();
+    let plain: Vec<(&str, &[u8])> = f
+        .files
+        .iter()
+        .filter(|(p, _, known)| listed(p, *known) && !converts.contains(p))
+        .map(|(p, bytes, _)| (p.as_str(), bytes.as_slice()))
+        .collect();
+    let mut judged = judge(b, &f.root, &*f.git, &f.config, &*f.allow, &plain)?.into_iter();
+    drop(plain);
+    let mut out = Vec::with_capacity(f.files.len());
+    for (p, bytes, known) in f.files {
+        let fate = if !listed(&p, known) {
+            Fate::Unlisted
+        } else if converts.contains(&p) {
+            Fate::Converts
+        } else {
+            Fate::Judged(judged.next().flatten())
+        };
+        out.push((bytes, fate));
+    }
+    Ok(out)
 }
 
 /// Save SAVES under the base view: see the module doc.
@@ -102,44 +167,62 @@ pub async fn saved(
         }
     }
     let snap = store.snapshot(View::Base).await?;
-    let root_fd = eitri::open_path(ctx.root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path_async(ctx.root, eitri::Kind::Dir)
+        .await
         .map_err(|e| StoreError::Io(std::io::Error::other(format!("project root: {e}"))))?;
     let mut files: Vec<(&Save, Vec<u8>, eitri::Meta)> = Vec::new();
     let mut gone: Vec<&Save> = Vec::new();
-    for s in todo {
-        match read_save(&root_fd, &s.path) {
+    // the reads wait on the disk: one trip to the FS class for all of them, never on this worker
+    let paths: Vec<String> = todo.iter().map(|s| s.path.clone()).collect();
+    let reads = saman::blocking::FS
+        .run("hrafn-save-read", move |b| {
+            paths
+                .iter()
+                .map(|p| read_save(b, &root_fd, p))
+                .collect::<Vec<_>>()
+        })
+        .await?;
+    for (s, read) in todo.into_iter().zip(reads) {
+        match read {
             Read::File(bytes, before) => files.push((s, bytes, before)),
             Read::Gone if snap.get(&s.path).is_some() => gone.push(s),
             Read::Gone => {}
             Read::Pass => out.to_pass.push(s.path.clone()),
         }
     }
-    // a path no row names is a new file only when git lists it (tracked, or untracked and not ignored)
-    let unknown: Vec<String> = files
-        .iter()
-        .filter(|(s, ..)| snap.get(&s.path).is_none())
-        .map(|(s, ..)| s.path.clone())
-        .collect();
-    let present: HashSet<String> = ctx.git.present(ctx.root, &unknown)?.into_iter().collect();
-    files.retain(|(s, ..)| snap.get(&s.path).is_some() || present.contains(&s.path));
-    // a conversion (`core.autocrlf`, a filter, `eol`, `ident`) makes the blob git would store another one than the bytes'
-    let paths: Vec<String> = files.iter().map(|(s, ..)| s.path.clone()).collect();
-    let converts: HashSet<String> = ctx.door.filtered(ctx.root, &paths)?.into_iter().collect();
-    let (converting, plain): (Vec<_>, Vec<_>) = files
+    // git's answers and the judgement block: they run on the GIT class, with the doors, the rules and the bytes owned
+    let (heads, bodies): (Vec<_>, Vec<_>) = files
         .into_iter()
-        .partition(|(s, ..)| converts.contains(&s.path));
-    out.to_pass
-        .extend(converting.into_iter().map(|(s, ..)| s.path.clone()));
-    let judged = judge(
-        ctx.root,
-        ctx.git,
-        ctx.config,
-        ctx.allow,
-        &plain
-            .iter()
-            .map(|(s, b, _)| (s.path.as_str(), b.as_slice()))
-            .collect::<Vec<_>>(),
-    )?;
+        .map(|(s, bytes, meta)| {
+            (
+                (s, meta),
+                (s.path.clone(), bytes, snap.get(&s.path).is_some()),
+            )
+        })
+        .unzip();
+    let f = Fates {
+        git: ctx.git.clone(),
+        door: ctx.door.clone(),
+        root: ctx.root.to_path_buf(),
+        config: ctx.config.clone(),
+        allow: ctx.allow.clone(),
+        files: bodies,
+    };
+    let fates = saman::blocking::GIT
+        .run("hrafn-save-judge", move |b| fates(b, f))
+        .await??;
+    let mut plain: Vec<(&Save, Vec<u8>, eitri::Meta)> = Vec::new();
+    let mut judged: Vec<Option<crate::files::Listed>> = Vec::new();
+    for ((s, meta), (bytes, fate)) in heads.into_iter().zip(fates) {
+        match fate {
+            Fate::Unlisted => {}
+            Fate::Converts => out.to_pass.push(s.path.clone()),
+            Fate::Judged(l) => {
+                plain.push((s, bytes, meta));
+                judged.push(l);
+            }
+        }
+    }
     let at_ns = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
@@ -220,12 +303,12 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
     }
     let at = i64::try_from(now_ns).unwrap_or(i64::MAX);
     let root = root.to_path_buf();
-    let read = saman::spawn_blocking("hrafn-restamp", move || {
-        let root_fd = eitri::open_path(&root, eitri::Kind::Dir)?;
+    let read = saman::spawn_blocking("hrafn-restamp", move |b| {
+        let root_fd = eitri::open_path(b, &root, eitri::Kind::Dir)?;
         let (mut stamps, mut dirty, mut differ) = (Vec::new(), Vec::new(), Vec::new());
         for (path, blob) in rows {
             let Ok((bytes, before, after)) =
-                eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(&path), u64::MAX)
+                eitri::read_regular_meta(b, root_fd.fd.as_fd(), Path::new(&path), u64::MAX)
             else {
                 continue;
             };
@@ -253,7 +336,7 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
             Vec::new()
         } else {
             let paths: Vec<String> = differ.iter().map(|d| d.0.clone()).collect();
-            crate::files::Git::blobs(&crate::files::GitCli, &root, &paths).unwrap_or_default()
+            crate::files::Git::blobs(&crate::files::GitCli, b, &root, &paths).unwrap_or_default()
         };
         #[cfg(not(feature = "host"))]
         let ids: Vec<String> = Vec::new();

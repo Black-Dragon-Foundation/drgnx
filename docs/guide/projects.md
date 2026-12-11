@@ -1,0 +1,56 @@
+# Projects and files
+
+Open a folder or a file from the command line (`drgnx PATH`) or with a command. The editor does not wait for the hub to
+open either one.
+
+## What a project is
+
+- A folder is its own project.
+- A file opens its project: the nearest folder above the file that has a `.git`. When no folder above it has one, the
+  project is the file's own folder.
+- The project's root is the real path. A link to a folder and the folder are the same project.
+- The window's title is the project's name: the name of its folder.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `project.open` | Opens the folder in `path`. |
+| `project.open-recent` | Opens the recent project at `index` (0 is the newest). |
+| `file.open` | Opens the file in `path`, read only. |
+
+All three are in the palette. An agent cannot run them.
+
+## The recent list
+
+The editor keeps the recent projects in `recent.toml` in its state folder (`schema = 1`, one `[[project]]` row with a
+`path` per project, the newest first, at most 50). The editor is the only program that writes it.
+
+- Opening a project puts it first. A project that is in the list moves to the front.
+- The editor keeps a copy of the last good list in `recent.toml.good`. When `recent.toml` is not TOML any more, the
+  editor reads the copy, and the next open writes the list again.
+- A file with another `schema` is not changed. The editor says the file and the line, and does not write the list.
+
+The recent list is not the runners' project list (`ratatoskr jobs`).
+
+## The project's index
+
+The hub keeps a search index of the open project (see [Search](search.md)). The editor reads its state once when the
+project opens, and again each time the hub says that the state changed. The state is one of four: `idle`, `running`,
+`paused` (with the reason: you paused it, the machine is on battery, the machine is busy, the disk is near its floor,
+no embedder answers, the engine waits, or the last pass failed) and `stopped`. When the editor has no state to show, it
+says why: no project is open, or the hub link is not ready and says what it waits on.
+
+| Command | What it does |
+|---|---|
+| `index.pause` | Pauses filling the index with vectors. The text search stays current. |
+| `index.resume` | Lets the index fill again. |
+| `index.stop` | Stops the index until the next change of a file. |
+| `index.delete` | Asks, then deletes the index. The files of the project stay. |
+
+The editor starts a hub when none runs. `drgnx --no-ensure` does not: the editor then uses a hub that already runs, and
+waits for one while none does.
+
+The four are in the palette. An agent cannot run them. `index.delete` asks you first and sends the delete only when you
+say yes. Until the editor has a window for questions, it answers every question with its default, so `index.delete` keeps
+the index.

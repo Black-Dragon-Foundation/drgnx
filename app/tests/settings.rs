@@ -1,0 +1,202 @@
+//! The editor's settings (`drgnx::settings`): read-only `skipan`, a change goes to the hub, a bus change of `settings`
+//! reloads at once, and with no hub a change is the editor's own and says that it is not saved.
+//! test-pattern: real socket (the stub hub of `erindi::stub`), real files in a temp folder.
+
+use drgnx::frame::{App, Changed};
+use drgnx::link::Msg;
+use drgnx::settings::Files;
+use erindi::stub::Stub;
+use serde_json::json;
+use skipan::Level;
+use stafr::Role;
+use std::os::fd::AsFd;
+
+const W: u64 = 1;
+
+/// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
+/// UI thread does. The app's pool is a runtime of the test's own (`pool`), and the body waits on it only for what it
+/// awaits. The body ends with what it made, the apps before their pool, dropped in that order.
+macro_rules! tests {
+    ($(fn $name:ident($b:ident) $body:block)*) => {
+        $(
+            #[test]
+            fn $name() {
+                saman::entry(|$b: &saman::Blocking| {
+                    let made = $body;
+                    drop(made);
+                })
+                .unwrap();
+            }
+        )*
+    };
+}
+
+/// The pool an app's hub link runs on.
+fn pool() -> saman::Executor {
+    saman::Executor::new(1).unwrap()
+}
+
+fn app_at(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &std::path::Path,
+    socket: std::path::PathBuf,
+) -> App {
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
+    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
+    app.add_window(W, (1024, 768), 120);
+    app
+}
+
+/// Waits until the hub link has told the UI thread something.
+async fn woken(app: &App) {
+    let fd = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
+    // the wake is a socket: the same description, as tokio's own
+    tokio::net::UnixStream::from_std(std::os::unix::net::UnixStream::from(fd))
+        .unwrap()
+        .readable()
+        .await
+        .unwrap();
+}
+
+/// Waits for the hub link to tell the UI thread that the settings changed (the hub's state may come first). Every message
+/// on the way is handled as the run loop handles it. One bound for the whole wait: a link that never says it fails the
+/// test in seconds.
+/// B is the test thread's token: the wait runs under `block_on` on that thread, as the UI thread's loop would.
+async fn settings_told(b: &saman::Blocking, app: &mut App) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(app).await;
+            let (_, msgs) = app.poll_hub_told(b).unwrap();
+            if msgs.contains(&Msg::Settings) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub link never told the UI thread that the settings changed");
+}
+
+fn change(version: u64) -> serde_json::Value {
+    json!({"event": "bus/change", "data": {
+        "store": "settings", "instance_id": "i1", "version": version,
+        "delta": {"kind": "settings", "keys": ["effective"]}}})
+}
+
+/// Every file of DIR with its bytes.
+fn snapshot(b: &saman::Blocking, dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = eitri::fs::read_dir(b, dir)
+        .unwrap()
+        .map(|e| {
+            let p = e.unwrap().path();
+            (
+                p.file_name().unwrap().to_string_lossy().into_owned(),
+                eitri::fs::read(b, &p).unwrap(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+tests! {
+fn the_editor_never_writes_a_settings_file(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    eitri::fs::write(b, dir.path().join("settings.toml"), "font.code.size = 14.0\n").unwrap();
+    eitri::fs::write(b, dir.path().join("machine.toml"), "# the machine's\n").unwrap();
+    let before = snapshot(b, dir.path());
+    // with the hub ready: the change goes to the hub, the editor's files stay as they are
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/set", json!({"key": "ui.zoom", "level": "user", "file": "/x"}));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Nothing);
+    assert_eq!(rt.block_on(stub.next())["method"], "settings/set");
+    // with no hub: the change is the editor's own, in memory
+    let none = dir.path().join("none.sock");
+    let mut alone = app_at(b, &rt, dir.path(), none);
+    assert_eq!(alone.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+    alone
+        .settings()
+        .set_override(b, "font.code.size", json!(16.0), None, "test")
+        .unwrap();
+    alone.poll_settings().unwrap();
+    assert_eq!(snapshot(b, dir.path()), before, "no file was written or made");
+    (stub, app, alone, rt)
+}
+
+fn a_settings_bus_change_reloads_at_once(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    assert_eq!(app.fonts().settings().get(Role::Code).size.0, 13.5);
+    // the hub wrote the user's file, and says so on the bus: one change, one layout
+    eitri::fs::write(b, dir.path().join("settings.toml"), "font.code.size = 15.0\n").unwrap();
+    stub.push(&change(1));
+    rt.block_on(settings_told(b, &mut app));
+    assert_eq!(app.fonts().generation(), 1, "one announcement, one new generation");
+    assert_eq!(app.fonts().settings().get(Role::Code).size.0, 15.0);
+    // nothing more is waiting
+    assert_eq!(app.poll_hub(b).unwrap(), Changed::Nothing);
+    (stub, app, rt)
+}
+
+fn a_zoom_change_goes_through_settings_set(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/set", json!({"key": "ui.zoom", "level": "user", "file": "/x"}));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    // the command asks the hub to write the user's file, and changes nothing here yet
+    assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Nothing);
+    let set = rt.block_on(stub.next());
+    assert_eq!(set["method"], "settings/set");
+    assert_eq!(set["params"]["key"], "ui.zoom");
+    assert_eq!(set["params"]["level"], "user");
+    let asked = set["params"]["value"].as_f64().unwrap();
+    assert!(asked > 1.0 && asked <= 2.0, "{asked}");
+    assert_eq!(app.settings().provenance("ui.zoom").unwrap().level, Level::BuiltIn);
+    assert_eq!(app.displays().scale(W).unwrap().app, 1.0);
+    // the hub wrote it and announced it: the zoom shows
+    eitri::fs::write(b, dir.path().join("settings.toml"), format!("ui.zoom = {asked}\n")).unwrap();
+    stub.push(&change(1));
+    rt.block_on(settings_told(b, &mut app));
+    assert_eq!(f64::from(app.displays().scale(W).unwrap().app), asked);
+    (stub, app, rt)
+}
+
+fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved(b) {
+    let mut app = App::new(b).unwrap();
+    app.add_window(W, (1024, 768), 120);
+    assert_eq!(app.notices().len(), 0);
+    assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+    assert!(app.displays().scale(W).unwrap().app > 1.0);
+    assert_eq!(app.settings().provenance("ui.zoom").unwrap().level, Level::Override);
+    assert_eq!(app.notices().len(), 1);
+    let said = app.notices().get(tidindi::NoticeId(1)).unwrap();
+    assert!(said.text.contains("not saved"), "{}", said.text);
+    // the same change again is the same notice
+    app.command(b, W, "zoom.app-in").unwrap();
+    assert_eq!(app.notices().len(), 1);
+    app
+}
+
+fn the_shipped_keys_hold_the_zoom_range_of_the_look(b) {
+    let app = App::new(b).unwrap();
+    let s = app.settings();
+    let (lo, hi) = kvardi::Level::App.range();
+    assert_eq!(s.get::<f64>("ui.zoom").unwrap(), 1.0);
+    for ok in [lo, hi] {
+        s.set_override(b, "ui.zoom", json!(f64::from(ok)), None, "t").unwrap();
+    }
+    for bad in [lo - 0.1, hi + 0.1] {
+        assert!(s.set_override(b, "ui.zoom", json!(f64::from(bad)), None, "t").is_err(), "{bad}");
+    }
+    app
+}
+}

@@ -41,10 +41,17 @@ impl Session {
                     params,
                     resp,
                 }) => panel::request(self.clone(), method, params, resp),
+                // what the agent sent that nothing here knows: a notice, never nothing
+                Event::Unrecognised { method, params } => {
+                    lock(&self.state).unrecognised(&method, &params);
+                    self.schedule();
+                }
                 Event::Ext { method, params } => {
+                    let mut metered = false;
                     for (provider, window, share, resets) in
                         crate::budget::meter_of(&method, &params)
                     {
+                        metered = true;
                         let hits = self.budgets.reading(
                             &self.scope(),
                             provider,
@@ -54,6 +61,13 @@ impl Session {
                             now(),
                         );
                         self.budgets.notify(hits);
+                    }
+                    // an own extension of Antigravity CLI is no meter: it shows as a notice (the other providers'
+                    // extensions are meters, or nothing a transcript shows)
+                    if !metered && self.locked_as == Some(crate::settings::profiles::Provider::Agy)
+                    {
+                        lock(&self.state).unrecognised(&method, &params);
+                        self.schedule();
                     }
                 }
                 Event::Update { sid, update, .. } => {
@@ -194,7 +208,7 @@ impl Session {
                 Event::Request(Incoming::ReadFile(req, resp)) => {
                     let v = serde_json::to_value(&req).unwrap_or_default();
                     let path = v.get("path").and_then(Value::as_str).unwrap_or("");
-                    if self.project_chat() && self.in_project(path) {
+                    if self.project_chat() && self.in_project(path).await {
                         // the pair door asks the editor: on a task of its own, so this loop never waits on one
                         let me = self.clone();
                         crate::clock::spawn("session:pair-read", async move {
@@ -222,7 +236,7 @@ impl Session {
                 Event::Request(Incoming::WriteFile(req, resp)) => {
                     let v = serde_json::to_value(&req).unwrap_or_default();
                     let path = v.get("path").and_then(Value::as_str).unwrap_or("");
-                    if self.project_chat() && self.in_project(path) {
+                    if self.project_chat() && self.in_project(path).await {
                         // a chat's write of its project goes through the pair door, on a task of its own
                         let me = self.clone();
                         crate::clock::spawn("session:pair-write", async move {
@@ -279,9 +293,9 @@ impl Session {
                         (core.ending(), core.stop_killed())
                     };
                     if ending {
-                        // the hub ends: the row stays as it is for the next start
-                        self.remove_stubs();
-                        drop(lock(&self.net).take());
+                        // the hub ends: the row stays as it is for the next start; its network is the hub's end's
+                        // ([`Session::shutdown`] ends it)
+                        self.remove_stubs().await;
                         self.changed();
                         return;
                     }
@@ -356,22 +370,27 @@ impl Session {
             (detail, None)
         } else {
             let (dir, fallback) = (dir.clone(), detail.clone());
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |b| {
                 let mut d = detail;
-                let r = crate::work::detail::edit_lines_now(&mut d, &dir, diffs);
+                let r = crate::work::detail::edit_lines_now(b, &mut d, &dir, diffs);
                 (d, r)
             })
             .await
             .unwrap_or((fallback, None))
         };
-        let t = crate::work::presence::touches_of_detail(&detail, &dir)
-            .into_iter()
-            .next()?;
+        let line_end = detail.line_end;
+        let t = crate::clock::blocking(move |b| {
+            crate::work::presence::touches_of_detail(b, &detail, &dir)
+                .into_iter()
+                .next()
+        })
+        .await
+        .ok()??;
         Some(crate::work::presence::LiveUpdate {
             path: t.file,
             mode: t.mode,
             line: t.line,
-            line_end: detail.line_end.and_then(|l| u32::try_from(l).ok()),
+            line_end: line_end.and_then(|l| u32::try_from(l).ok()),
             col: range.map(|r| r.col),
             status,
             source: t.source,
@@ -677,6 +696,8 @@ impl Session {
             &draugr::RealSignaller,
         )
         .await;
+        // its network ends here, the one end of it while the hub ends (the exit, when it is seen, leaves it to this)
+        self.end_net().await;
     }
 }
 

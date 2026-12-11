@@ -18,16 +18,21 @@
 //! (`ratatoskr::settings::agents`).
 
 pub mod containers;
+pub mod disk;
 pub mod load;
 pub mod matrix;
 pub mod overrides;
 pub mod profiles;
 pub mod providers;
+pub mod retention;
 mod store;
+pub mod styles;
 pub mod trust;
 
 #[cfg(test)]
 mod projects;
+#[cfg(test)]
+mod styles_tests;
 #[cfg(test)]
 mod tests;
 
@@ -311,6 +316,21 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How long a job may wait, in seconds, for what may never come (a machine, a gap, a priority ahead); a wait behind other jobs has none.",
     ),
     setting(
+        "jobs.quiet-minutes",
+        S,
+        "How many minutes a running job may show no life (no CPU, no output, no test progress) before it is called quiet.",
+    ),
+    setting(
+        "jobs.checks-shown",
+        S,
+        "How many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200).",
+    ),
+    setting(
+        "jobs.sizing",
+        S,
+        "How the runners size a job: the memory margin, the cold window, the `oom` re-run, the probes and the ladder's triggers, as one table (per machine under `machine.NAME`).",
+    ),
+    setting(
         "recordings.root",
         S,
         "The folder of recorded runs the disk register counts.",
@@ -334,6 +354,21 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "work.flake-proof-runs",
         S,
         "How many green runs of a flake's test after its fix prove it fixed (the flake register).",
+    ),
+    setting(
+        "merge.coarse-above",
+        S,
+        "The size in bytes above which a file's merge is judged by lines (per project, and per stream).",
+    ),
+    setting(
+        "streams.retention-days",
+        S,
+        "How many days a merged or closed stream is kept before its log is compacted.",
+    ),
+    setting(
+        "streams.mirror-remote",
+        S,
+        "The one remote the `stream/<task>` mirror branches are pushed to (none: they stay local).",
     ),
     setting(
         "sandbox.proxy-pinned-addresses",
@@ -477,6 +512,76 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         S,
         "The agent types whose stop asks for the user's decisions (`main` is the main session).",
     ),
+    setting(
+        "ai.writing-style",
+        S,
+        "The writing style every agent session and the chat role gets: a style's name, or empty for none.",
+    ),
+    setting(
+        "retention.outbox-days",
+        S,
+        "Days an acknowledged or lost outbox row is kept (a pending row never goes).",
+    ),
+    setting(
+        "retention.req-days",
+        S,
+        "Days the outcome of a command is kept for a replay (at least the clients' retry horizon).",
+    ),
+    setting(
+        "jobs.ended-days",
+        S,
+        "Days an ended job, with its history, is kept.",
+    ),
+    setting(
+        "retention.job-check-days",
+        S,
+        "Days an ended check is kept (an open check never goes).",
+    ),
+    setting(
+        "retention.disk-evictions-days",
+        S,
+        "Days a record of a removal on a runner's disk is kept.",
+    ),
+    setting(
+        "retention.disk-evictions-rows",
+        S,
+        "The most removal records kept; the oldest go first.",
+    ),
+    setting(
+        "retention.graph-event-days",
+        S,
+        "Days the resource graph's events are kept (the state before the cut is kept too).",
+    ),
+    setting(
+        "retention.event-days",
+        S,
+        "Days an event of the work log is kept (questions, answers and decisions never go).",
+    ),
+    setting(
+        "retention.event-rows",
+        S,
+        "The most events of the work log kept; the oldest unprotected go first.",
+    ),
+    setting(
+        "retention.step-detail-days",
+        S,
+        "Days the detail of a step of an ended session is kept.",
+    ),
+    setting(
+        "retention.step-days",
+        S,
+        "Days a step of an ended session is kept (a step a history operation names stays).",
+    ),
+    setting(
+        "retention.spend-days",
+        S,
+        "Days a spend row is kept as it is; older rows are summed into one row per day, job, task, agent and model.",
+    ),
+    setting(
+        "retention.message-days",
+        S,
+        "Days a sent message stays in the store; older ones are appended to a monthly archive file first.",
+    ),
 ];
 
 /// `search.rules`: the table `{include = [GLOB…], ignore = [GLOB…], no-embed = [GLOB…]}` as a layer; any other key is
@@ -594,6 +699,13 @@ pub struct RuntimeValues {
     /// `jobs.wait-limit`: how long a job may wait for what may never come, seconds (a wait behind other jobs has no
     /// limit: each of them has its own time box).
     pub jobs_wait_limit: u64,
+    /// `jobs.quiet-minutes`: how many minutes a running job may show no life before it is called quiet.
+    pub jobs_quiet_minutes: u64,
+    /// `jobs.checks-shown`: how many ended checks the checks list shows besides the open ones (1 to 200).
+    pub jobs_checks_shown: u64,
+    /// `jobs.sizing`: the sizing table of the runners' jobs (job-sizing design §5.9) as the user (and a repository,
+    /// which may only make the rules safer) wrote it; the queue decodes it (`forseti::SizingSettings::for_machine`).
+    pub jobs_sizing: serde_json::Value,
     /// The folder of recorded runs the disk register counts (an absolute path; none: no recordings are counted).
     pub recordings_root: Option<String>,
     /// Whether a folder's record files are adopted (`records/forget-root` turns it off for a project).
@@ -604,6 +716,12 @@ pub struct RuntimeValues {
     pub work_integration_branches: Vec<String>,
     /// How many green runs after a fix prove a flake fixed.
     pub work_flake_proof_runs: u32,
+    /// `merge.coarse-above`: the bytes above which a file's merge is judged by lines (per project, and per stream).
+    pub merge_coarse_above: u64,
+    /// `streams.retention-days`: the days a merged or closed stream is kept before its log is compacted.
+    pub streams_retention_days: u32,
+    /// `streams.mirror-remote`: the one remote the stream mirror branches are pushed to (none: they stay local).
+    pub streams_mirror_remote: Option<String>,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,
@@ -670,6 +788,10 @@ pub struct RuntimeValues {
     /// `agents.hook-stop-decisions`: the agent types whose stop asks for the user's decisions; `main` is the main
     /// session.
     pub agents_hook_stop_decisions: Vec<String>,
+    /// `ai.writing-style`: the name of the writing style every agent session and the chat role gets (empty: none).
+    pub ai_writing_style: String,
+    /// The retention keys (`retention.*` and `jobs.ended-days`): how long the tables that grow keep their rows.
+    pub retention: retention::Retention,
 }
 
 /// A hook rule list as the settings hold it, checked by `norn::hooks::parse_rules` (a rule's keys may be written with
@@ -704,6 +826,18 @@ pub(crate) fn check_browser_program(p: &Option<String>) -> villa::Result<()> {
         ))),
         _ => Ok(()),
     }
+}
+
+/// The writing style setting: its name is checked against the styles folder on a write and on the load of a file, not
+/// when it decodes ([`check_style`]).
+pub(crate) const STYLE_KEY: &str = "ai.writing-style";
+
+/// The writing style setting: empty (none), or the name of a style that exists (the shipped ones, and the files of the
+/// user's `styles` folder); another name is refused with the names that exist.  It lists the folder, so it is not part
+/// of decoding (`overrides::from_json` takes any name): `settings/set`, `config/settings` and the load of a settings
+/// file call it.
+pub(crate) fn check_style(b: &saman::Blocking, name: &str) -> villa::Result<()> {
+    styles::of_setting(b, name).map(drop)
 }
 
 /// The local ports setting: each 1 to 65535 (a u16 already holds the upper bound).

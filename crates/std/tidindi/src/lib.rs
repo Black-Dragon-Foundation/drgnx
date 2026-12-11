@@ -2,13 +2,13 @@
 //! (docs/develop/standards/attention.md).
 //!
 //! A [`Notice`] has a level, a title, a body, actions and an optional [`DedupTag`]: posting a notice whose key is
-//! already on the list updates that notice in place (and keeps its id) instead of adding another. The list is shown as
-//! rows ([`Notices::rows`]), so it is a Sjá list like every other: searchable, selectable, readable by a screen reader.
+//! already on the list updates that notice in place (and keeps its id) instead of adding another. The list keeps 200
+//! notices (100 of each source) and a version that every change raises: a reader keeps a window of the list
+//! ([`Notices::window`]) with its version, so an old window is a miss, never a stale list. The UI shows the window as
+//! the chrome's notice list and toasts (`app/chrome/notices.luau`).
 
 use std::sync::Mutex;
 
-use rodd::Row;
-use rodd::RowBuilder;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -47,15 +47,6 @@ impl Level {
         [Level::Info, Level::Warning, Level::Error]
             .into_iter()
             .find(|l| l.name() == name)
-    }
-
-    /// The face of the level's mark: the standard faces, so a theme colours them.
-    fn face(self) -> &'static str {
-        match self {
-            Level::Info => rodd::faces::FaceId::Shadow.name(),
-            Level::Warning => rodd::faces::FaceId::Warning.name(),
-            Level::Error => rodd::faces::FaceId::Error.name(),
-        }
     }
 }
 
@@ -103,17 +94,55 @@ pub struct Notice {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct NoticeId(pub u64);
 
-struct Held {
-    id: NoticeId,
-    notice: Notice,
-    /// how many times it was posted (a deduplicated notice counts up)
-    count: u32,
+/// How many notices the list keeps in all: past it, the oldest goes.
+pub const RING: usize = 200;
+
+/// How many notices one source keeps: past it, that source's oldest goes.
+pub const PER_SOURCE: usize = 100;
+
+/// One notice on the list: its id, the notice, and how many times it was posted (a deduplicated notice counts up).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Entry {
+    pub id: NoticeId,
+    pub notice: Notice,
+    pub count: u32,
+}
+
+/// A part of the list, newest first, and the version it is of.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Window {
+    /// The list's [`Notices::version`] when the window was read.
+    pub version: u64,
+    /// How many notices the list holds in all.
+    pub len: usize,
+    pub entries: Vec<Entry>,
 }
 
 #[derive(Default)]
 struct List {
     next: u64,
-    items: Vec<Held>,
+    version: u64,
+    items: Vec<Entry>,
+}
+
+impl List {
+    /// Keep the ring and the per-source cap, after NEW was added: the oldest of the source, then the oldest of all.
+    fn trim(&mut self, source: &str) {
+        while self
+            .items
+            .iter()
+            .filter(|h| h.notice.source == source)
+            .count()
+            > PER_SOURCE
+        {
+            if let Some(i) = self.items.iter().position(|h| h.notice.source == source) {
+                self.items.remove(i);
+            }
+        }
+        while self.items.len() > RING {
+            self.items.remove(0);
+        }
+    }
 }
 
 /// The list. Share it by reference.
@@ -128,9 +157,10 @@ impl Notices {
     }
 
     /// Post N. A notice whose key is on the list already replaces that one in place: the same id, the new text, the
-    /// count up by one.
+    /// count up by one. The list keeps [`RING`] notices, and [`PER_SOURCE`] of each source.
     pub fn post(&self, n: Notice) -> NoticeId {
         let mut l = saman::lock(&self.list);
+        l.version += 1;
         if let Some(key) = &n.key
             && let Some(h) = l
                 .items
@@ -143,11 +173,13 @@ impl Notices {
         }
         l.next += 1;
         let id = NoticeId(l.next);
-        l.items.push(Held {
+        let source = n.source.clone();
+        l.items.push(Entry {
             id,
             notice: n,
             count: 1,
         });
+        l.trim(&source);
         id
     }
 
@@ -158,7 +190,25 @@ impl Notices {
         if l.items.len() == before {
             return Err(villa::Error::not_found("That notice is gone already."));
         }
+        l.version += 1;
         Ok(())
+    }
+
+    /// The list's version: it goes up with every [`Notices::post`] and every [`Notices::dismiss`] that changed the list.
+    /// A reader that keeps a view of the list keeps the version too: an older version is a miss, never a stale list.
+    pub fn version(&self) -> u64 {
+        saman::lock(&self.list).version
+    }
+
+    /// The N newest notices from the one that is FROM places from the newest (0: the newest), with the version they
+    /// are of.
+    pub fn window(&self, from: usize, n: usize) -> Window {
+        let l = saman::lock(&self.list);
+        Window {
+            version: l.version,
+            len: l.items.len(),
+            entries: l.items.iter().rev().skip(from).take(n).cloned().collect(),
+        }
     }
 
     pub fn get(&self, id: NoticeId) -> Option<Notice> {
@@ -176,33 +226,20 @@ impl Notices {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
 
-    /// The list as rows, newest first: one row per notice, keyed by its id. Its text is what search, copy and the
-    /// accessibility tree see: `level: title (×N): body`.
-    pub fn rows(&self) -> Vec<Row> {
-        let l = saman::lock(&self.list);
-        l.items
-            .iter()
-            .rev()
-            .map(|h| {
-                let mut b = RowBuilder::new(format!("notice:{}", h.id.0));
-                b.push(h.notice.level.name(), Some(h.notice.level.face()));
-                b.push(": ", None);
-                if !h.notice.title.is_empty() {
-                    b.push(&h.notice.title, Some(rodd::faces::FaceId::Bold.name()));
-                }
-                if h.count > 1 {
-                    b.push(
-                        &format!(" (\u{d7}{})", h.count),
-                        Some(rodd::faces::FaceId::Shadow.name()),
-                    );
-                }
-                if !h.notice.text.is_empty() {
-                    b.push(": ", None);
-                    b.push(&h.notice.text, None);
-                }
-                b.finish()
-            })
-            .collect()
+impl Entry {
+    /// The notice as a line: `level: title (×N): text`. It is what search, copy and a screen reader read.
+    pub fn line(&self) -> String {
+        let mut s = format!("{}: ", self.notice.level.name());
+        s.push_str(&self.notice.title);
+        if self.count > 1 {
+            s.push_str(&format!(" (\u{d7}{})", self.count));
+        }
+        if !self.notice.text.is_empty() {
+            s.push_str(": ");
+            s.push_str(&self.notice.text);
+        }
+        s
     }
 }

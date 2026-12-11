@@ -14,9 +14,11 @@ pub mod eval;
 pub mod exact;
 pub mod files;
 pub mod fresh;
+pub mod freshness;
 pub mod graph;
 pub mod index;
 pub mod inline_scan;
+pub mod live;
 pub mod map;
 mod memo;
 pub mod ngram;
@@ -33,6 +35,7 @@ pub mod rules;
 pub mod save;
 pub mod schema;
 pub mod snapshot;
+pub mod stamp;
 pub mod state;
 pub mod store;
 pub mod structural;
@@ -43,30 +46,31 @@ pub mod vector_pack;
 pub mod watch;
 
 pub use cache::{QuantRow, VectorCache};
-pub use coverage::{CoverageError, coverage};
+pub use coverage::{CoverageError, class_counts, coverage};
 pub use door::{Blob, DoorKind, Head, Obj, Status, TreeChange, TreeEntry, TreeGit};
 #[cfg(feature = "host")]
 pub use door::{GixDoor, door};
 pub use files::{Change, Class, Commit, Config, Git, Lang, Listed, classify, list};
 #[cfg(feature = "host")]
 pub use files::{GitCli, ignored_dirs, is_ignored_dir};
+pub use freshness::{Freshness, LagWhy, Lagging};
 pub use index::{
-    Lag, Refresh, Window, hold, lag, missing, missing_first, missing_of, missing_ordered,
-    missing_window, missing_with, refresh, reset,
+    Lag, ReadFile, Refresh, Window, hold, lag, missing, missing_first, missing_of, missing_ordered,
+    missing_window, missing_with, read_with, refresh, reset,
 };
 pub use ngram::merge::maintain;
-pub use query::{Answer, Hit, Query, Scope, search};
+pub use query::{Answer, Hit, Notice, NoticeKind, NowText, Query, Scope, now_with, search};
 pub use watch::{
     AddError, MAIN_TREE, ProjectWatch, Router, TreeSpec, Watch, WatchEvent, WatchState,
 };
 #[cfg(feature = "host")]
 pub use watch::{Adder, HostWatch, Walker};
 
-pub use schema::{MIGRATIONS, encode_symbol};
+pub use schema::{SCHEMA_CHAIN, encode_symbol};
 pub use snapshot::{Applied, Content, Entry, Outcome, Snapshot};
 pub use store::{
-    ChunkIn, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,
-    chunk_key, path_key, path_text,
+    ChunkIn, Closer, CodeStore, CodeStores, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError,
+    SymbolIn, chunk_key, path_key, path_text,
 };
 pub use tokens::TokenCount;
 pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeState, UnwatchedWhy, View};

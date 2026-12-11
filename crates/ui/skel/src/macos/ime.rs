@@ -4,24 +4,33 @@
 //! through `interpretKeyEvents:` while it is the current key; any key does while text is marked.  The input system
 //! then calls back: `insertText:` with the key's own characters and nothing marked is that key, sent as a key; other
 //! text is a commit; `setMarkedText:` is a preedit; `doCommandBySelector:` sends the current key, or, with none (a
-//! backspace the input method passes on), a delete, as NS does.  Its questions are answered from what C pushed at the
-//! last consistency point (`crate::ime_text`): the cursor rectangle, the line around point and NS's offsets of point
-//! and the region.  Nothing here calls Emacs, and no key waits on anything.
+//! backspace the input method passes on), a delete, as NS does.  Its questions are answered from what the host
+//! pushed last (`crate::ime::Surrounding`): the cursor rectangle, the text around the cursor and the cursor and anchor
+//! in characters of it.  No key waits on anything.
 
 use super::runloop::{MacEv, deliver};
 use crate::api::{ShellError, ShellResult, WindowId};
 use crate::event::{KeyEv, ShellEvent, TextEv};
-use crate::ime_text::Surrounding;
+use crate::ime::Surrounding;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-/// What C pushed for one window: the cursor rectangle (points from the content's top left) and the text around it.
+/// What the host pushed for one window: the cursor rectangle (points from the content's top left) and the text around
+/// it; and the marked text's length in characters (it sits at the cursor).
 #[derive(Clone, Debug, Default)]
 pub struct Pushed {
     pub cursor: [i32; 4],
     pub text: Surrounding,
+    pub marked: usize,
+}
+
+impl Pushed {
+    /// `markedRange`: at the cursor, as long as the marked text; `None` without it.
+    pub fn marked_range(&self) -> Option<(usize, usize)> {
+        (self.marked > 0).then_some((self.text.cursor, self.marked))
+    }
 }
 
 // The pushed state and the record texts are the process's, not a thread's: C pushes at the consistency point of
@@ -88,7 +97,7 @@ fn send(window: WindowId, ev: ShellEvent) {
 /// Whether key `k` goes through the input system: it makes text, it is `dead` (no characters, no chord), or text is
 /// marked.
 pub fn wants(window: WindowId, k: Option<&KeyEv>, dead: bool) -> bool {
-    dead || with(window, |p| p.text.marked > 0) || k.is_some_and(|k| k.utf8[0] != 0)
+    dead || with(window, |p| p.marked > 0) || k.is_some_and(|k| k.utf8[0] != 0)
 }
 
 /// Run `interpret` (the view's `interpretKeyEvents:`) with `k` and `chars` as the current key.
@@ -100,20 +109,20 @@ pub fn interpret(k: Option<KeyEv>, chars: String, interpret: impl FnOnce()) {
 
 /// `setMarkedText:selectedRange:replacementRange:` (empty text ends the composition).
 pub fn mark(window: WindowId, text: &str) {
-    with(window, |p| p.text.marked = text.chars().count());
+    with(window, |p| p.marked = text.chars().count());
     send(window, ShellEvent::Preedit(text_event(text)));
 }
 
 /// `unmarkText`.
 pub fn unmark(window: WindowId) {
-    if with(window, |p| std::mem::take(&mut p.text.marked)) > 0 {
+    if with(window, |p| std::mem::take(&mut p.marked)) > 0 {
         send(window, ShellEvent::Preedit(TextEv::default()));
     }
 }
 
 /// `insertText:replacementRange:`.
 pub fn insert(window: WindowId, text: &str) {
-    let had = with(window, |p| std::mem::take(&mut p.text.marked)) > 0;
+    let had = with(window, |p| std::mem::take(&mut p.marked)) > 0;
     if had {
         send(window, ShellEvent::Preedit(TextEv::default()));
     }
@@ -215,7 +224,7 @@ pub fn test_state(
             },
             rect(first),
             rect(window.frame()),
-            sub.map_or("nil".into(), |s| crate::pasteboard::lisp_string(
+            sub.map_or("nil".into(), |s| crate::macos::lisp::lisp_string(
                 &s.string().to_string()
             )),
             sub_range.location,
@@ -328,7 +337,7 @@ mod tis {
                 for (cid, en, sel, _) in &installed {
                     candidates.push_str(&format!(
                         "({} {} {})",
-                        crate::pasteboard::lisp_string(cid),
+                        crate::macos::lisp::lisp_string(cid),
                         b(*en),
                         b(*sel)
                     ));
@@ -362,7 +371,7 @@ mod tis {
              :candidates ({candidates}))",
             b(found),
             current_source_id()
-                .map_or_else(|| "nil".into(), |s| crate::pasteboard::lisp_string(&s))
+                .map_or_else(|| "nil".into(), |s| crate::macos::lisp::lisp_string(&s))
         ))
     }
 }

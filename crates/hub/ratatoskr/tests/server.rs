@@ -14,36 +14,43 @@ use {
     support::{Client, FAILED_AFTER, mock_binary},
 };
 
-fn mode(p: &Path) -> u32 {
-    std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+fn mode(b: &saman::Blocking, p: &Path) -> u32 {
+    eitri::fs::symlink_metadata(b, p)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777
 }
 
 #[test]
 fn methods_prints_the_committed_registry() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let run = |flag: &str| {
+    saman::entry(|b| {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let run = |flag: &str| {
+            let out = ratatoskr::proc::Command::new(BIN)
+                .args(["methods", flag])
+                .output(b)
+                .unwrap();
+            assert!(out.status.success(), "methods {flag}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let committed =
+            eitri::fs::read_to_string(b, repo.join("crates/hub/protocol/methods.json")).unwrap();
+        assert_eq!(run("--json"), committed);
+        let docs = eitri::fs::read_to_string(b, repo.join("docs/develop/hub.md")).unwrap();
+        let table = run("--markdown");
+        assert!(table.starts_with("| Method | Class |"), "{table}");
+        assert!(
+            docs.contains(&table),
+            "hub.md's table is not `methods --markdown`"
+        );
         let out = ratatoskr::proc::Command::new(BIN)
-            .args(["methods", flag])
-            .output()
+            .arg("methods")
+            .output(b)
             .unwrap();
-        assert!(out.status.success(), "methods {flag}: {out:?}");
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let committed =
-        eitri::fs::read_to_string(repo.join("crates/hub/protocol/methods.json")).unwrap();
-    assert_eq!(run("--json"), committed);
-    let docs = eitri::fs::read_to_string(repo.join("docs/develop/hub.md")).unwrap();
-    let table = run("--markdown");
-    assert!(table.starts_with("| Method | Class |"), "{table}");
-    assert!(
-        docs.contains(&table),
-        "hub.md's table is not `methods --markdown`"
-    );
-    let out = ratatoskr::proc::Command::new(BIN)
-        .arg("methods")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2), "neither flag is a usage error");
+        assert_eq!(out.status.code(), Some(2), "neither flag is a usage error");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -57,325 +64,371 @@ fn peer_uid_is_checked() {
 
 #[test]
 fn two_hubs_one_lock_second_exits_3() {
-    let root = Root::new();
-    let socket = root.socket();
-    let mut first = Hub::start(&root, 1);
-    first.wait_ready(&socket);
-    let mut second = Hub::start(&root, 2);
-    let status = second.wait_exit();
-    assert_eq!(status.code(), Some(3), "{}", second.stderr_text());
-    assert!(
-        second.stderr_text().contains("another hub serves here"),
-        "{}",
-        second.stderr_text()
-    );
-    // the first one still serves, its socket untouched
-    assert!(ping(&socket));
-    assert!(first.exited().is_none());
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut first = Hub::start(b, &root, 1);
+        first.wait_ready(b, &socket);
+        let mut second = Hub::start(b, &root, 2);
+        let status = second.wait_exit(b);
+        assert_eq!(status.code(), Some(3), "{}", second.stderr_text(b));
+        assert!(
+            second.stderr_text(b).contains("another hub serves here"),
+            "{}",
+            second.stderr_text(b)
+        );
+        // the first one still serves, its socket untouched
+        assert!(ping(b, &socket));
+        assert!(first.exited().is_none());
+        first.end(b);
+        second.end(b);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_path_is_statted_not_proc_self_exe() {
-    use ratatoskr::idle::ExeWatch;
-    let dir = tempfile::tempdir().unwrap();
-    let sleep = ["/usr/bin/sleep", "/bin/sleep"]
-        .into_iter()
-        .find(|p| Path::new(p).exists())
-        .expect("a sleep binary");
-    let (live, other) = (dir.path().join("live"), dir.path().join("other"));
-    // `live` is a link to the system's sleep, never a file this process wrote: executing a file just written can fail
-    // as busy (ETXTBSY) while another thread forks, and the link has nothing to wait for. The watch statts the path
-    // (through the link); the replacement is a file of another inode.
-    std::os::unix::fs::symlink(sleep, &live).unwrap();
-    std::fs::copy(sleep, &other).unwrap();
-    // a running process whose image is what `live` points to
-    // `spawn` can return before the exec, while /proc/PID/exe still names this test binary: wait for the exec
-    let mut cmd = Command::new(&live);
-    cmd.arg("60");
-    let (mut child, exec) = support::ExecHandshake::spawn(&mut cmd).unwrap();
-    exec.wait();
-    let by_path = ExeWatch::new(&live).unwrap();
-    #[cfg(target_os = "linux")]
-    let by_link = ExeWatch::new(Path::new(&format!("/proc/{}/exe", child.id()))).unwrap();
-    assert!(!by_path.changed());
-    // the update: a rename-replace of the file at the path
-    eitri::fs::rename(&other, &live).unwrap();
-    assert!(by_path.changed(), "the path now holds another file");
-    #[cfg(target_os = "linux")]
-    assert!(
-        !by_link.changed(),
-        "/proc/PID/exe follows the running inode, which a rename leaves alone"
-    );
-    // a missing file has not changed (it is looked at again later)
-    std::fs::remove_file(&live).unwrap();
-    assert!(!by_path.changed());
-    annall::done(child.kill(), "server");
-    annall::done(child.wait(), "server");
+    saman::entry(|b| {
+        use ratatoskr::idle::ExeWatch;
+        let dir = tempfile::tempdir().unwrap();
+        let sleep = ["/usr/bin/sleep", "/bin/sleep"]
+            .into_iter()
+            .find(|p| eitri::fs::present(b, Path::new(p)))
+            .expect("a sleep binary");
+        let (live, other) = (dir.path().join("live"), dir.path().join("other"));
+        // `live` is a link to the system's sleep, never a file this process wrote: executing a file just written can fail
+        // as busy (ETXTBSY) while another thread forks, and the link has nothing to wait for. The watch statts the path
+        // (through the link); the replacement is a file of another inode.
+        eitri::fs::symlink(b, sleep, &live).unwrap();
+        eitri::fs::copy(b, sleep, &other).unwrap();
+        // a running process whose image is what `live` points to
+        // `spawn` can return before the exec, while /proc/PID/exe still names this test binary: wait for the exec
+        let mut cmd = Command::new(&live);
+        cmd.arg("60");
+        let (mut child, exec) = support::ExecHandshake::spawn(b, &mut cmd).unwrap();
+        exec.wait(b);
+        let by_path = ExeWatch::new(b, &live).unwrap();
+        #[cfg(target_os = "linux")]
+        let by_link = ExeWatch::new(b, Path::new(&format!("/proc/{}/exe", child.id()))).unwrap();
+        assert!(!by_path.changed(b));
+        // the update: a rename-replace of the file at the path
+        eitri::fs::rename(b, &other, &live).unwrap();
+        assert!(by_path.changed(b), "the path now holds another file");
+        #[cfg(target_os = "linux")]
+        assert!(
+            !by_link.changed(b),
+            "/proc/PID/exe follows the running inode, which a rename leaves alone"
+        );
+        // a missing file has not changed (it is looked at again later)
+        eitri::fs::remove_file(b, &live).unwrap();
+        assert!(!by_path.changed(b));
+        annall::done(child.kill(), "server");
+        annall::done(child.wait(), "server");
+    })
+    .unwrap();
 }
 
 #[test]
 fn launchd_never_loops_on_exit_3() {
-    // launchd restarts on every non-zero exit: under `--supervisor launchd` "another hub serves" ends 0, with the
-    // real code and reason in the hub's log and on stderr; without it the same start ends 3 (the test above)
-    let root = Root::new();
-    let socket = root.socket();
-    let mut first = Hub::start(&root, 1);
-    first.wait_ready(&socket);
-    let mut second = Hub::start_with(&root, 2, &["--supervisor", "launchd"]);
-    let status = second.wait_exit();
-    assert_eq!(status.code(), Some(0), "{}", second.stderr_text());
-    assert!(
-        second.stderr_text().contains("another hub serves here"),
-        "{}",
-        second.stderr_text()
-    );
-    assert!(
-        second.stderr_text().contains("exit 3 mapped to 0"),
-        "{}",
-        second.stderr_text()
-    );
-    assert!(ping(&socket));
+    saman::entry(|b| {
+        // launchd restarts on every non-zero exit: under `--supervisor launchd` "another hub serves" ends 0, with the
+        // real code and reason in the hub's log and on stderr; without it the same start ends 3 (the test above)
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut first = Hub::start(b, &root, 1);
+        first.wait_ready(b, &socket);
+        let mut second = Hub::start_with(b, &root, 2, &["--supervisor", "launchd"]);
+        let status = second.wait_exit(b);
+        assert_eq!(status.code(), Some(0), "{}", second.stderr_text(b));
+        assert!(
+            second.stderr_text(b).contains("another hub serves here"),
+            "{}",
+            second.stderr_text(b)
+        );
+        assert!(
+            second.stderr_text(b).contains("exit 3 mapped to 0"),
+            "{}",
+            second.stderr_text(b)
+        );
+        assert!(ping(b, &socket));
+        first.end(b);
+        second.end(b);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
-    let root = Root::new();
-    let socket = root.socket();
-    let stop = |extra: &[&str]| {
-        ratatoskr::proc::Command::new(BIN)
-            .arg("stop")
-            .args(extra)
-            .env_clear()
-            .envs(root.vars())
-            .output()
-            .unwrap()
-    };
-    // a stale lock file naming a live process nobody holds: not running, and the process lives
-    let mut sleeper = Command::new("sleep")
-        .arg("60")
-        .spawn(Io::Inherit, Io::Inherit, Io::Inherit)
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let stop = |extra: &[&str]| {
+            ratatoskr::proc::Command::new(BIN)
+                .arg("stop")
+                .args(extra)
+                .env_clear()
+                .envs(root.vars())
+                .output(b)
+                .unwrap()
+        };
+        // a stale lock file naming a live process nobody holds: not running, and the process lives
+        let mut sleeper = Command::new("sleep")
+            .arg("60")
+            .spawn(b, Io::Inherit, Io::Inherit, Io::Inherit)
+            .unwrap();
+        eitri::fs::create_dir_all(b, socket.parent().unwrap()).unwrap();
+        // private, as a hub makes it (stop refuses a directory open to others)
+        paths::private_dir(b, socket.parent().unwrap()).unwrap();
+        eitri::fs::write(
+            b,
+            paths::lock_path(&socket),
+            format!("{} 1\n", sleeper.id()),
+        )
         .unwrap();
-    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    // private, as a hub makes it (stop refuses a directory open to others)
-    paths::private_dir(socket.parent().unwrap()).unwrap();
-    eitri::fs::write(paths::lock_path(&socket), format!("{} 1\n", sleeper.id())).unwrap();
-    let out = stop(&[]);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("not running"));
-    assert!(
-        sleeper.try_wait().unwrap().is_none(),
-        "stop signalled a stale lock's pid"
-    );
-    annall::done(sleeper.kill(), "server");
-    annall::done(sleeper.wait(), "server");
-    // a running hub: stopped by name and pid (`stop` answers at the hub's mark: its budget only bounds a failure)
-    let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
-    let out = stop(&["--timeout", &support::FAILED_AFTER.as_secs().to_string()]);
-    assert_eq!(out.status.code(), Some(0), "{out:?} {}", hub.stderr_text());
-    assert!(
-        String::from_utf8_lossy(&out.stdout)
-            .contains(&format!("stopped Ratatoskr (pid {})", hub.pid())),
-        "{out:?}"
-    );
-    assert_eq!(hub.wait_exit().code(), Some(0));
+        let out = stop(&[]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("not running"));
+        assert!(
+            sleeper.try_wait().unwrap().is_none(),
+            "stop signalled a stale lock's pid"
+        );
+        annall::done(sleeper.kill(), "server");
+        annall::done(sleeper.wait(), "server");
+        // a running hub: stopped by name and pid (`stop` answers at the hub's mark: its budget only bounds a failure)
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let out = stop(&["--timeout", &support::FAILED_AFTER.as_secs().to_string()]);
+        assert_eq!(out.status.code(), Some(0), "{out:?} {}", hub.stderr_text(b));
+        assert!(
+            String::from_utf8_lossy(&out.stdout)
+                .contains(&format!("stopped Ratatoskr (pid {})", hub.pid())),
+            "{out:?}"
+        );
+        assert_eq!(hub.wait_exit(b).code(), Some(0));
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[test]
 fn cap_is_64_hex_0600_and_gone_after_stop() {
-    let root = Root::new();
-    let socket = root.socket();
-    let cap = paths::cap_path(&socket);
-    let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
-    let text = eitri::fs::read_to_string(&cap).unwrap();
-    assert_eq!(text.len(), 64, "{text:?}");
-    assert!(
-        text.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    );
-    assert_eq!(mode(&cap), 0o600);
-    assert_eq!(mode(&socket), 0o600);
-    assert_eq!(mode(socket.parent().unwrap()), 0o700);
-    // no temporary file of the cap's is left beside it
-    let names: Vec<String> = std::fs::read_dir(socket.parent().unwrap())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names.len(), 3, "socket, cap and lock only: {names:?}");
-    hub.term();
-    let status = hub.wait_exit();
-    assert_eq!(status.code(), Some(0), "{}", hub.stderr_text());
-    assert!(!cap.exists(), "the cap is removed at stop");
-    assert!(!socket.exists(), "the socket is removed at stop");
-    // the log never holds the cap
-    for e in std::fs::read_dir(root.log_dir()).unwrap() {
-        let log = eitri::fs::read_to_string(e.unwrap().path()).unwrap();
-        assert!(!log.contains(&text), "the cap is in the log");
-    }
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let cap = paths::cap_path(&socket);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let text = eitri::fs::read_to_string(b, &cap).unwrap();
+        assert_eq!(text.len(), 64, "{text:?}");
+        assert!(
+            text.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+        assert_eq!(mode(b, &cap), 0o600);
+        assert_eq!(mode(b, &socket), 0o600);
+        assert_eq!(mode(b, socket.parent().unwrap()), 0o700);
+        // no temporary file of the cap's is left beside it
+        let names: Vec<String> = eitri::fs::read_dir(b, socket.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names.len(),
+            4,
+            "socket, control socket, cap and lock only: {names:?}"
+        );
+        hub.term();
+        let status = hub.wait_exit(b);
+        assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
+        assert!(!eitri::fs::present(b, &cap), "the cap is removed at stop");
+        assert!(
+            !eitri::fs::present(b, &socket),
+            "the socket is removed at stop"
+        );
+        // the log never holds the cap
+        for e in eitri::fs::read_dir(b, root.log_dir()).unwrap() {
+            let log = eitri::fs::read_to_string(b, e.unwrap().path()).unwrap();
+            assert!(!log.contains(&text), "the cap is in the log");
+        }
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_lock_file_holds_pid_and_start_time() {
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
-    let lock = paths::lock_path(&socket);
-    assert_eq!(mode(&lock), 0o600);
-    let text = eitri::fs::read_to_string(&lock).unwrap();
-    let fields: Vec<&str> = text
-        .strip_suffix('\n')
-        .expect("one line")
-        .split(' ')
-        .collect();
-    assert_eq!(fields.len(), 2, "{text:?}");
-    assert_eq!(fields[0], hub.pid().to_string());
-    let start: u64 = fields[1].parse().expect("a number");
-    assert!(start > 0);
-    if cfg!(target_os = "linux") {
-        let stat = eitri::fs::read_to_string(format!("/proc/{}/stat", hub.pid())).unwrap();
-        let field_22 = stat
-            .rsplit_once(')')
-            .unwrap()
-            .1
-            .split_whitespace()
-            .nth(19)
-            .unwrap();
-        assert_eq!(fields[1], field_22);
-    }
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let lock = paths::lock_path(&socket);
+        assert_eq!(mode(b, &lock), 0o600);
+        let text = eitri::fs::read_to_string(b, &lock).unwrap();
+        let fields: Vec<&str> = text
+            .strip_suffix('\n')
+            .expect("one line")
+            .split(' ')
+            .collect();
+        assert_eq!(fields.len(), 2, "{text:?}");
+        assert_eq!(fields[0], hub.pid().to_string());
+        let start: u64 = fields[1].parse().expect("a number");
+        assert!(start > 0);
+        if cfg!(target_os = "linux") {
+            let stat = eitri::fs::read_to_string(b, format!("/proc/{}/stat", hub.pid())).unwrap();
+            let field_22 = stat
+                .rsplit_once(')')
+                .unwrap()
+                .1
+                .split_whitespace()
+                .nth(19)
+                .unwrap();
+            assert_eq!(fields[1], field_22);
+        }
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
-    use std::io::Read;
-    const LINES: u64 = 512;
-    const SIZE: u64 = 64 * 1024; // 32 MiB in all
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
-    let flood =
-        json!({"id": 1, "method": "__test_flood", "params": {"lines": LINES, "size": SIZE}});
+    saman::entry(|b| {
+        use std::io::Read;
+        const LINES: u64 = 512;
+        const SIZE: u64 = 64 * 1024; // 32 MiB in all
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let flood =
+            json!({"id": 1, "method": "__test_flood", "params": {"lines": LINES, "size": SIZE}});
 
-    // the stopped reader: asks for the flood and reads nothing
-    let mut stopped = Client::open(&socket);
-    stopped.send(flood.clone());
+        // the stopped reader: asks for the flood and reads nothing
+        let mut stopped = Client::open(b, &socket);
+        stopped.send(flood.clone());
 
-    // the reader that keeps reading gets every line and then the answer
-    let mut reading = Client::open(&socket);
-    reading.send(flood);
-    let (answer, before) = reading.answer(1);
-    assert_eq!(answer["result"]["queued"], json!(LINES), "{answer}");
-    let floods = before.iter().filter(|v| v["event"] == "flood").count();
-    assert_eq!(floods as u64, LINES);
+        // the reader that keeps reading gets every line and then the answer
+        let mut reading = Client::open(b, &socket);
+        reading.send(flood);
+        let (answer, before) = reading.answer(1);
+        assert_eq!(answer["result"]["queued"], json!(LINES), "{answer}");
+        let floods = before.iter().filter(|v| v["event"] == "flood").count();
+        assert_eq!(floods as u64, LINES);
 
-    // the stopped one was dropped: what it reads now ends early, without the answer
-    let mut got = 0usize;
-    let mut buf = vec![0u8; 1 << 16];
-    let mut all = Vec::new();
-    loop {
-        match stopped.reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                got += n;
-                all.extend_from_slice(&buf[..n]);
+        // the stopped one was dropped: what it reads now ends early, without the answer
+        let mut got = 0usize;
+        let mut buf = vec![0u8; 1 << 16];
+        let mut all = Vec::new();
+        loop {
+            match stopped.reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    got += n;
+                    all.extend_from_slice(&buf[..n]);
+                }
+                Err(e) => panic!("the stopped reader was not closed: {e}"),
             }
-            Err(e) => panic!("the stopped reader was not closed: {e}"),
         }
-    }
-    assert!(
-        got < (LINES * SIZE) as usize,
-        "it got the whole flood ({got} bytes)"
-    );
-    assert!(
-        !String::from_utf8_lossy(&all).contains("\"queued\""),
-        "the dropped connection got the answer"
-    );
-    // the hub serves on, and says why it dropped the reader
-    assert!(ping(&socket));
-    // the line is written by the hub, which says nothing when it has: the log is looked at again until it shows
-    // (`FAILED_AFTER` only bounds a failure)
-    skuld::wait_until(
-        "the hub logs why it dropped the reader",
-        FAILED_AFTER.as_secs(),
-        || {
-            let log: String = std::fs::read_dir(root.log_dir())
-                .unwrap()
-                .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap())
-                .collect();
-            log.contains("queued over 16 MiB").then_some(())
-        },
-    );
+        assert!(
+            got < (LINES * SIZE) as usize,
+            "it got the whole flood ({got} bytes)"
+        );
+        assert!(
+            !String::from_utf8_lossy(&all).contains("\"queued\""),
+            "the dropped connection got the answer"
+        );
+        // the hub serves on, and says why it dropped the reader
+        assert!(ping(b, &socket));
+        // the line is written by the hub, which says nothing when it has: the log is looked at again until it shows
+        // (`FAILED_AFTER` only bounds a failure)
+        skuld::wait_until(
+            "the hub logs why it dropped the reader",
+            FAILED_AFTER.as_secs(),
+            || {
+                let log: String = eitri::fs::read_dir(b, root.log_dir())
+                    .unwrap()
+                    .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
+                    .collect();
+                log.contains("queued over 16 MiB").then_some(())
+            },
+        );
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn test_clock_emits_on_advance_only() {
-    // A session's update goes out at most every 50 ms, on the hub's clock: under `--test-clock` the start's update
-    // waits for `__test_advance` to reach its deadline, however much real time passes.
-    let root = Root::new();
-    let socket = root.socket();
-    let config = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&config).unwrap();
-    let settings = config.join("settings.toml");
-    eitri::fs::write(
-        &settings,
-        format!(
-            "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
-            mock_binary().display().to_string()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut hub = Hub::start_with(&root, 1, &["--test-clock"]);
-    hub.wait_ready(&socket);
-    let mut editor = Client::open(&socket);
-    editor.hello(&socket);
-    editor.send(json!({"id": 1, "method": "subscribe"}));
-    assert_eq!(editor.answer(1).0["result"], json!(true));
-    let mut c = Client::open(&socket);
-    c.hello(&socket);
-    c.send(json!({"id": 1, "method": "agents/start",
+    saman::entry(|b| {
+        // A session's update goes out at most every 50 ms, on the hub's clock: under `--test-clock` the start's update
+        // waits for `__test_advance` to reach its deadline, however much real time passes.
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let config = root.dir.path().join("h/c");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let settings = config.join("settings.toml");
+        eitri::fs::write(
+            b,
+            &settings,
+            format!(
+                "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
+                mock_binary(b).display().to_string()
+            ),
+        )
+        .unwrap();
+        eitri::fs::set_permissions(b, &settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-clock"]);
+        hub.wait_ready(b, &socket);
+        let mut editor = Client::open(b, &socket);
+        editor.hello(b, &socket);
+        editor.send(json!({"id": 1, "method": "subscribe"}));
+        assert_eq!(editor.answer(1).0["result"], json!(true));
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        c.send(json!({"id": 1, "method": "agents/start",
         "params": {"profile": "mock", "cwd": root.dir.path().join("h")}}));
-    let (started, _) = c.answer(1);
-    let sid = started["result"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{started}: {}", hub.stderr_text()))
-        .to_string();
-    let is_update = |v: &Value| v["event"] == "agent" && v["data"]["id"] == sid.as_str();
-    let mut advance = |id: u64, ms: u64| {
-        c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": ms}}));
-        c.answer(id).0["result"].clone()
-    };
-    // An advance returns once what it woke has run: an update it caused is queued on the editor's connection before
-    // the advance is answered, so a ping sent after the answer comes back behind it.
-    let a = advance(2, 49);
-    assert_eq!(
-        (a["now_ms"].clone(), a["busy"].clone()),
-        (json!(49), json!([])),
-        "{a}"
-    );
-    editor.send(json!({"id": 2, "method": "ping"}));
-    let (_, before) = editor.answer(2);
-    assert!(
-        !before.iter().any(is_update),
-        "an update before 50 ms: {before:?}"
-    );
-    let a = advance(3, 1);
-    assert_eq!(
-        (a["now_ms"].clone(), a["busy"].clone()),
-        (json!(50), json!([])),
-        "{a}"
-    );
-    assert!(a["woken"].as_u64().unwrap() >= 1, "{a}");
-    editor.send(json!({"id": 3, "method": "ping"}));
-    let (_, before) = editor.answer(3);
-    assert!(
-        before.iter().any(is_update),
-        "no update at 50 ms: {before:?}"
-    );
+        let (started, _) = c.answer(1);
+        let sid = started["result"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{started}: {}", hub.stderr_text(b)))
+            .to_string();
+        let is_update = |v: &Value| v["event"] == "agent" && v["data"]["id"] == sid.as_str();
+        let mut advance = |id: u64, ms: u64| {
+            c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": ms}}));
+            c.answer(id).0["result"].clone()
+        };
+        // An advance returns once what it woke has run: an update it caused is queued on the editor's connection before
+        // the advance is answered, so a ping sent after the answer comes back behind it.
+        let a = advance(2, 49);
+        assert_eq!(
+            (a["now_ms"].clone(), a["busy"].clone()),
+            (json!(49), json!([])),
+            "{a}"
+        );
+        editor.send(json!({"id": 2, "method": "ping"}));
+        let (_, before) = editor.answer(2);
+        assert!(
+            !before.iter().any(is_update),
+            "an update before 50 ms: {before:?}"
+        );
+        let a = advance(3, 1);
+        assert_eq!(
+            (a["now_ms"].clone(), a["busy"].clone()),
+            (json!(50), json!([])),
+            "{a}"
+        );
+        assert!(a["woken"].as_u64().unwrap() >= 1, "{a}");
+        editor.send(json!({"id": 3, "method": "ping"}));
+        let (_, before) = editor.answer(3);
+        assert!(
+            before.iter().any(is_update),
+            "no update at 50 ms: {before:?}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// What a live hub answers `agents/list` and `agents/get` with passes the registry's own check of those results
@@ -384,402 +437,564 @@ fn test_clock_emits_on_advance_only() {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn every_snapshot_the_hub_builds_passes_the_registry_check() {
-    let root = Root::new();
-    let socket = root.socket();
-    let config = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&config).unwrap();
-    let settings = config.join("settings.toml");
-    eitri::fs::write(
-        &settings,
-        format!(
-            "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
-            mock_binary().display().to_string()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
-    let mut c = Client::open(&socket);
-    c.hello(&socket);
-    let mut sids = Vec::new();
-    for n in 1..=2u64 {
-        c.send(json!({"id": n, "method": "agents/start",
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let config = root.dir.path().join("h/c");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let settings = config.join("settings.toml");
+        eitri::fs::write(
+            b,
+            &settings,
+            format!(
+                "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\"]\n",
+                mock_binary(b).display().to_string()
+            ),
+        )
+        .unwrap();
+        eitri::fs::set_permissions(b, &settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        let mut sids = Vec::new();
+        for n in 1..=2u64 {
+            c.send(json!({"id": n, "method": "agents/start",
             "params": {"profile": "mock", "cwd": root.dir.path().join("h")}}));
-        let (started, _) = c.answer(n);
-        sids.push(
-            started["result"]["id"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{started}: {}", hub.stderr_text()))
-                .to_string(),
-        );
-    }
-    c.send(json!({"id": 10, "method": "agents/list"}));
-    let list = c.answer(10).0["result"].clone();
-    assert_eq!(list["sessions"].as_array().map(Vec::len), Some(2), "{list}");
-    let m = runstav::registry::find("agents/list").unwrap();
-    assert!((m.check_result)(&list).is_ok(), "{list}");
-    for (i, sid) in sids.iter().enumerate() {
-        let id = 20 + i as u64;
-        c.send(json!({"id": id, "method": "agents/get", "params": {"id": sid}}));
-        let got = c.answer(id).0["result"].clone();
-        let m = runstav::registry::find("agents/get").unwrap();
-        assert!((m.check_result)(&got).is_ok(), "{got}");
-    }
+            let (started, _) = c.answer(n);
+            sids.push(
+                started["result"]["id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{started}: {}", hub.stderr_text(b)))
+                    .to_string(),
+            );
+        }
+        c.send(json!({"id": 10, "method": "agents/list"}));
+        let list = c.answer(10).0["result"].clone();
+        assert_eq!(list["sessions"].as_array().map(Vec::len), Some(2), "{list}");
+        let m = runstav::registry::find("agents/list").unwrap();
+        assert!((m.check_result)(&list).is_ok(), "{list}");
+        for (i, sid) in sids.iter().enumerate() {
+            let id = 20 + i as u64;
+            c.send(json!({"id": id, "method": "agents/get", "params": {"id": sid}}));
+            let got = c.answer(id).0["result"].clone();
+            let m = runstav::registry::find("agents/get").unwrap();
+            assert!((m.check_result)(&got).is_ok(), "{got}");
+        }
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn the_lines_a_client_sent_before_it_left_are_served() {
-    // A client asks for a flood, sends one more line once the hub is busy with it, and leaves without reading: the
-    // flood's writes to it fail, and the line it sent is served all the same (a CLI's `exec/stop` as it exits, behind
-    // answers it no longer reads).  The line is a refusal (a user method on a service connection), which `status`
-    // counts.  The hub picks between a closed connection and its next line at random, so it is tried 20 times.
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&socket);
-    let refusals = |socket: &Path| {
-        let mut c = Client::open(socket);
-        c.send(json!({"id": 1, "method": "status"}));
-        c.answer(1).0["result"]["refusals"]["count"]
-            .as_u64()
+    saman::entry(|b| {
+        // A client asks for a flood, sends one more line once the hub is busy with it, and leaves without reading: the
+        // flood's writes to it fail, and the line it sent is served all the same (a CLI's `exec/stop` as it exits, behind
+        // answers it no longer reads).  The line is a refusal (a user method on a service connection), which `status`
+        // counts.  The hub picks between a closed connection and its next line at random, so it is tried 20 times.
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let refusals = |socket: &Path| {
+            let mut c = Client::open(b, socket);
+            c.send(json!({"id": 1, "method": "status"}));
+            c.answer(1).0["result"]["refusals"]["count"]
+                .as_u64()
+                .unwrap()
+        };
+        for i in 1..=20u64 {
+            let mut c = Client::open(b, &socket);
+            assert_eq!(c.line().unwrap()["event"], "challenge");
+            c.send(
+                json!({"id": 1, "method": "__test_flood", "params": {"lines": 200, "size": 64}}),
+            );
+            // the flood is under way, so the next line waits in the socket while the hub writes to a client that left
+            assert_eq!(c.line().unwrap()["event"], "flood");
+            c.send(json!({"id": 2, "method": "gateway/keys-held"}));
+            drop(c);
+            // the hub says nothing when it served the line: `status` is asked again until it counts it (`FAILED_AFTER`
+            // only bounds a failure)
+            skuld::wait_until(
+                &format!("run {i}: the line sent before leaving is served"),
+                FAILED_AFTER.as_secs(),
+                || (refusals(&socket) >= i).then_some(()),
+            );
+        }
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The text of the files LISTED, in name order; one that is gone when it is read (an atomic write's temporary name
+/// that was renamed after the listing) is not there.
+#[cfg(feature = "test-hooks")]
+fn read_listed(b: &saman::Blocking, mut files: Vec<std::path::PathBuf>) -> String {
+    files.sort();
+    files
+        .iter()
+        .filter_map(|p| match eitri::fs::read_to_string(b, p) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("cannot read {}: {e}", p.display()),
+        })
+        .collect()
+}
+
+/// The text of every file in the hub's log folder DIR now.
+#[cfg(feature = "test-hooks")]
+fn log_text(b: &saman::Blocking, dir: impl AsRef<Path>) -> String {
+    read_listed(
+        b,
+        eitri::fs::read_dir(b, dir)
             .unwrap()
-    };
-    for i in 1..=20u64 {
-        let mut c = Client::open(&socket);
-        assert_eq!(c.line().unwrap()["event"], "challenge");
-        c.send(json!({"id": 1, "method": "__test_flood", "params": {"lines": 200, "size": 64}}));
-        // the flood is under way, so the next line waits in the socket while the hub writes to a client that left
-        assert_eq!(c.line().unwrap()["event"], "flood");
-        c.send(json!({"id": 2, "method": "gateway/keys-held"}));
-        drop(c);
-        // the hub says nothing when it served the line: `status` is asked again until it counts it (`FAILED_AFTER`
-        // only bounds a failure)
-        skuld::wait_until(
-            &format!("run {i}: the line sent before leaving is served"),
-            FAILED_AFTER.as_secs(),
-            || (refusals(&socket) >= i).then_some(()),
-        );
-    }
+            .map(|e| e.unwrap().path())
+            .collect(),
+    )
+}
+
+// a file listed and then removed (the order a rename makes) is read as not there, not as a failure
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_listed_log_file_that_is_gone_is_not_there() {
+    saman::entry(|b2| {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.log"), dir.path().join("b.log.tmp"));
+        eitri::fs::write(b2, &a, "kept\n").unwrap();
+        eitri::fs::write(b2, &b, "renamed away\n").unwrap();
+        let listed: Vec<_> = eitri::fs::read_dir(b2, dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        eitri::fs::remove_file(b2, &b).unwrap();
+        assert_eq!(read_listed(b2, listed), "kept\n");
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_queue() {
-    // `shutdown`, with runtime.db's thread held by a job until SIGUSR1 and a write queued behind it
-    // (`--test-hold-store`): each client still reads its end of file; the hub says the thread is still stopping and
-    // waits for it, however long; released, it writes the queued write and ends
-    use std::io::BufRead;
-    let logs = |root: &Root| {
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(root.log_dir())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        files.sort();
-        files
-            .iter()
-            .map(|p| eitri::fs::read_to_string(p).unwrap())
-            .collect::<String>()
-    };
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start_with(&root, 1, &["--test-hold-store"]);
-    hub.wait_ready(&socket);
-    let mut editor = Client::open(&socket);
-    editor.hello(&socket);
-    editor.send(json!({"id": 1, "method": "subscribe"}));
-    editor.answer(1);
-    let mut control = Client::open(&socket);
-    control.hello(&socket);
-    control.send(json!({"id": 1, "method": "shutdown"}));
-    control.answer(1);
-    for (name, c) in [("editor", &mut editor), ("control", &mut control)] {
-        // to the end of file; a read that runs out of time (`FAILED_AFTER`) is the failure
-        loop {
-            let mut line = String::new();
-            match c.reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(e) => panic!(
-                    "the {name}'s connection did not end: {e}\n{}",
-                    hub.stderr_text()
-                ),
+    saman::entry(|b| {
+        // `shutdown`, with runtime.db's thread held by a job until SIGUSR1 and a write queued behind it
+        // (`--test-hold-store`): each client still reads its end of file; the hub says the thread is still stopping and
+        // waits for it, however long; released, it writes the queued write and ends
+        use std::io::BufRead;
+        let logs = |root: &Root| log_text(b, root.log_dir());
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
+        hub.wait_ready(b, &socket);
+        let mut editor = Client::open(b, &socket);
+        editor.hello(b, &socket);
+        editor.send(json!({"id": 1, "method": "subscribe"}));
+        editor.answer(1);
+        let mut control = Client::open(b, &socket);
+        control.hello(b, &socket);
+        control.send(json!({"id": 1, "method": "shutdown"}));
+        control.answer(1);
+        for (name, c) in [("editor", &mut editor), ("control", &mut control)] {
+            // to the end of file; a read that runs out of time (`FAILED_AFTER`) is the failure
+            loop {
+                let mut line = String::new();
+                match c.reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e) => panic!(
+                        "the {name}'s connection did not end: {e}\n{}",
+                        hub.stderr_text(b)
+                    ),
+                }
             }
         }
-    }
-    // the hub says nothing else while it waits: the log is looked at again until it names the thread (`FAILED_AFTER`
-    // only bounds a failure)
-    skuld::wait_until(
-        "the hub says runtime.db's thread is still stopping",
-        FAILED_AFTER.as_secs(),
-        || {
+        // the hub says nothing else while it waits: the log is looked at again until it names the thread (`FAILED_AFTER`
+        // only bounds a failure); a line counts once it is whole (a JSON object ends with its brace), because the log is
+        // read while the hub writes it
+        skuld::wait_until(
+            "the hub says runtime.db's thread still ends",
+            FAILED_AFTER.as_secs(),
+            || {
+                logs(&root)
+                    .lines()
+                    .any(|l| {
+                        l.contains("stop: owner still ends")
+                            && l.contains("hub/stores/runtime.db's thread")
+                            && l.ends_with('}')
+                    })
+                    .then_some(())
+            },
+        );
+        assert!(
+            hub.exited().is_none(),
+            "the hub ended with a write still queued: {}",
+            hub.stderr_text(b)
+        );
+        let log = logs(&root);
+        let closed = log
+            .find("closed a connection: the hub ends")
+            .expect("the connections' close is logged");
+        let stopping = log.find("stop: owner still ends").unwrap();
+        assert!(closed < stopping, "the connections close first: {log}");
+        // and it names the request that holds the thread (here the hold's own `read`)
+        assert!(
+            log.contains("running the request from crates/hub/ratatoskr/src/server.rs:"),
+            "the note names what runtime.db's thread runs: {log}"
+        );
+        // released: the queued write is written, then the hub ends as asked
+        unsafe { libc::kill(hub.pid() as i32, libc::SIGUSR1) };
+        let status = hub.wait_exit(b);
+        assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
+        let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
+        assert_eq!(
+            urdr::meta(&db, "test-hold-store").unwrap().as_deref(),
+            Some("written"),
+            "the write queued behind the held job: {}",
             logs(&root)
-                .contains("runtime.db's thread is still stopping")
-                .then_some(())
-        },
-    );
-    assert!(
-        hub.exited().is_none(),
-        "the hub ended with a write still queued: {}",
-        hub.stderr_text()
-    );
-    let log = logs(&root);
-    let closed = log
-        .find("closed a connection: the hub ends")
-        .expect("the connections' close is logged");
-    let stopping = log.find("runtime.db's thread is still stopping").unwrap();
-    assert!(closed < stopping, "the connections close first: {log}");
-    // and it names the request that holds the thread (here the hold's own `read`)
-    assert!(
-        log.contains("running the request from crates/hub/ratatoskr/src/server.rs:"),
-        "the note names what runtime.db's thread runs: {log}"
-    );
-    // released: the queued write is written, then the hub ends as asked
-    unsafe { libc::kill(hub.pid() as i32, libc::SIGUSR1) };
-    let status = hub.wait_exit();
-    assert_eq!(status.code(), Some(0), "{}", hub.stderr_text());
-    let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
-    assert_eq!(
-        urdr::meta(&db, "test-hold-store").unwrap().as_deref(),
-        Some("written"),
-        "the write queued behind the held job: {}",
-        logs(&root)
-    );
-    assert!(!logs(&root).contains("abandoned"), "nothing was abandoned");
+        );
+        assert!(!logs(&root).contains("abandoned"), "nothing was abandoned");
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_second_sigterm_during_the_store_wait_abandons_it() {
-    // SIGTERM ends the serving, with runtime.db's thread held by a job and a write queued behind it
-    // (`--test-hold-store`); a second SIGTERM while the hub waits for that thread ends the wait: the hub says which
-    // queue it abandoned and exits without it
-    let logs = |root: &Root| {
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(root.log_dir())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        files.sort();
-        files
-            .iter()
-            .map(|p| eitri::fs::read_to_string(p).unwrap())
-            .collect::<String>()
-    };
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start_with(&root, 1, &["--test-hold-store"]);
-    hub.wait_ready(&socket);
-    unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
-    // the log is looked at again until it names the thread (`FAILED_AFTER` only bounds a failure)
-    skuld::wait_until(
-        "the hub says runtime.db's thread is still stopping",
-        FAILED_AFTER.as_secs(),
-        || {
-            logs(&root)
-                .contains("runtime.db's thread is still stopping")
-                .then_some(())
-        },
-    );
-    assert!(
-        hub.exited().is_none(),
-        "the hub ended with a write still queued: {}",
-        hub.stderr_text()
-    );
-    unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
-    let status = hub.wait_exit();
-    assert_eq!(status.code(), Some(0), "{}", hub.stderr_text());
-    let log = logs(&root);
-    assert!(
-        log.contains(
-            "SIGTERM: runtime.db's thread's queued writes were abandoned at the user's request"
-        ),
-        "{log}"
-    );
-    let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
-    assert_eq!(
-        urdr::meta(&db, "test-hold-store").unwrap(),
-        None,
-        "the write queued behind the held job was abandoned: {log}"
-    );
+    saman::entry(|b| {
+        // SIGTERM ends the serving, with runtime.db's thread held by a job and a write queued behind it
+        // (`--test-hold-store`); a second SIGTERM while the hub waits for that thread ends the wait: the hub says which
+        // queue it abandoned and exits without it
+        let logs = |root: &Root| log_text(b, root.log_dir());
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start_with(b, &root, 1, &["--test-hold-store"]);
+        hub.wait_ready(b, &socket);
+        unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
+        // the log is looked at again until it names the thread (`FAILED_AFTER` only bounds a failure)
+        skuld::wait_until(
+            "the hub says runtime.db's thread still ends",
+            FAILED_AFTER.as_secs(),
+            || {
+                logs(&root)
+                    .contains("hub/stores/runtime.db's thread")
+                    .then_some(())
+                    .filter(|()| logs(&root).contains("stop: owner still ends"))
+            },
+        );
+        assert!(
+            hub.exited().is_none(),
+            "the hub ended with a write still queued: {}",
+            hub.stderr_text(b)
+        );
+        unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
+        let status = hub.wait_exit(b);
+        assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
+        let log = logs(&root);
+        assert!(
+            log.contains(
+                "SIGTERM: what the stop still waits for is abandoned at the user's request"
+            ),
+            "{log}"
+        );
+        // the tree's own line for the owner: it ended abandoned, not cleanly
+        assert!(
+            log.lines()
+                .any(|l| l.contains("stop: owner did not end cleanly")
+                    && l.contains("hub/stores/runtime.db's thread")
+                    && l.contains("abandoned")),
+            "{log}"
+        );
+        let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
+        assert_eq!(
+            urdr::meta(&db, "test-hold-store").unwrap(),
+            None,
+            "the write queued behind the held job was abandoned: {log}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn every_owner_the_hub_starts_ends_with_the_hub() {
+    saman::entry(|b| {
+        // the hub's stop tree lists each owner it ended, one log line each (`stop: owner ended`, or `stop: owner kept` with the
+        // reason for one that stays on purpose): a fixed list of the owners every hub starts is looked for by name, none ended
+        // uncleanly, and the named threads of the standard (`saman::live_threads`) that still run after the tree are logged:
+        // none of the queue's, none of a store's
+        let logs = |root: &Root| log_text(b, root.log_dir());
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start_with(b, &root, 1, &[]);
+        hub.wait_ready(b, &socket);
+        unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
+        let status = hub.wait_exit(b);
+        assert_eq!(status.code(), Some(0), "{}", hub.stderr_text(b));
+        let log = logs(&root);
+        let ended = |name: &str| {
+            log.lines().any(|l| {
+                (l.contains("stop: owner ended") || l.contains("stop: owner kept"))
+                    && l.contains(&format!("hub/{name}\""))
+            })
+        };
+        for name in [
+            "stores/runtime.db's thread",
+            "stores/search.db's thread",
+            "stores/decisions.db's thread",
+            "stores/work.db's writer thread",
+            "proc-rows",
+            "runners-queue",
+            "search-projects",
+            "sessions:watch",
+            "wake:run",
+            "wake:watch",
+            "orch:evidence",
+            "deliver:run",
+            "machines:run",
+            "say:run",
+            "lifecycle:bounds",
+            "server:watch-schema",
+            "coord:broadcast-events",
+            "records:mirrors",
+            "past:follow",
+            "pair:follow-matrix",
+            "runner:tick",
+            "supervisor:run",
+            "manager:run",
+            "idle:run",
+            "control:publish",
+            "server:embed-backup",
+            "hub-control",
+            "terminals",
+            "stall-watchdog",
+            "gateway-tcp",
+            "session-sockets",
+            "settings:watch",
+            "streams:note",
+            "search:shots",
+            "browser:nevers",
+            "browser:host-addrs-thread",
+        ] {
+            assert!(ended(name), "{name} has no end line in the stop: {log}");
+        }
+        assert!(
+            !log.contains("stop: owner did not end cleanly"),
+            "an owner did not end cleanly: {log}"
+        );
+        let line = log
+            .lines()
+            .find(|l| l.contains("stop: the tree ended"))
+            .unwrap_or_else(|| panic!("the stop says what ran after the tree: {log}"));
+        for thread in ["runners-queue", "queue-files", "jobs-writer", "urdr-writer"] {
+            assert!(
+                !line.contains(thread),
+                "the thread {thread} still runs after the tree: {line}"
+            );
+        }
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// `ratatoskr stop`/`ensure` in ROOT's environment, with ARGS.
 #[cfg(feature = "test-hooks")]
-fn cli(root: &Root, args: &[&str]) -> ratatoskr::proc::Output {
+fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> ratatoskr::proc::Output {
     ratatoskr::proc::Command::new(BIN)
         .args(args)
         .env_clear()
         .envs(root.vars())
-        .output()
+        .output(b)
         .unwrap()
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lock() {
-    // a hub with runtime.db's thread held at its end and a write queued behind it (`--test-hold-store`): `stop` answers
-    // once the hub serves no more and has marked its lock stopping, though the hub still holds the lock; the hub still
-    // writes, under the lock, and `ensure` meanwhile starts no second hub on its store; released, the queued write is
-    // written and the hub ends 0, nothing abandoned.  The store is held until SIGUSR1, so a `stop` that waited for the
-    // lock's release would never answer: its budget is `FAILED_AFTER`, which only bounds that failure, and the hub's
-    // end is slowed past the old 2 s (`--test-slow-stop-ms`), which a loaded machine once took.
-    let root = Root::new();
-    let socket = root.socket();
-    let lock = paths::lock_path(&socket);
-    let mut hub = Hub::start_with(
-        &root,
-        1,
-        &["--test-hold-store", "--test-slow-stop-ms", "2500"],
-    );
-    hub.wait_ready(&socket);
-    let budget = FAILED_AFTER.as_secs().to_string();
-    let out = cli(&root, &["stop", "--timeout", &budget]);
-    assert_eq!(out.status.code(), Some(0), "{out:?} {}", hub.stderr_text());
-    assert!(
-        String::from_utf8_lossy(&out.stdout)
-            .contains(&format!("stopped Ratatoskr (pid {})", hub.pid())),
-        "{out:?}"
-    );
-    assert!(!socket.exists() && !ping(&socket), "nothing serves");
-    assert!(
-        hub.exited().is_none(),
-        "the hub ended with a write still queued: {}",
-        hub.stderr_text()
-    );
-    // the hold is in place (its SIGUSR1 handler too) once the hub says the thread is still stopping
-    let logs = |root: &Root| -> String {
-        std::fs::read_dir(root.log_dir())
-            .unwrap()
-            .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap())
-            .collect()
-    };
-    skuld::wait_until(
-        "the hub says runtime.db's thread is still stopping",
-        FAILED_AFTER.as_secs(),
-        || {
-            logs(&root)
-                .contains("runtime.db's thread is still stopping")
-                .then_some(())
-        },
-    );
-    let text = eitri::fs::read_to_string(&lock).unwrap();
-    assert!(
-        text.starts_with(&format!("{} ", hub.pid())) && text.trim_end().ends_with(" stopping"),
-        "the lock says the hub is stopping: {text:?}"
-    );
-    let out = cli(&root, &["ensure", "--timeout", "1"]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains(&format!("a hub is ending here (pid {})", hub.pid())),
-        "{out:?}"
-    );
-    assert!(!ping(&socket), "no second hub started");
-    assert_eq!(
-        eitri::fs::read_to_string(&lock).unwrap(),
-        text,
-        "the lock is still the ending hub's"
-    );
-    unsafe { libc::kill(hub.pid() as i32, libc::SIGUSR1) };
-    assert_eq!(hub.wait_exit().code(), Some(0), "{}", hub.stderr_text());
-    let logs = logs(&root);
-    let closed = logs
-        .find("stopping: the connections closed")
-        .expect("the stages are logged");
-    let ended = logs
-        .find("stopping: the store's threads ended")
-        .expect("the stages are logged");
-    assert!(closed < ended, "{logs}");
-    assert!(!logs.contains("abandoned"), "nothing was abandoned: {logs}");
-    let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
-    assert_eq!(
-        urdr::meta(&db, "test-hold-store").unwrap().as_deref(),
-        Some("written"),
-        "the write queued behind the held job: {logs}"
-    );
+    saman::entry(|b| {
+        // a hub with runtime.db's thread held at its end and a write queued behind it (`--test-hold-store`): `stop` answers
+        // once the hub serves no more and has marked its lock stopping, though the hub still holds the lock; the hub still
+        // writes, under the lock, and `ensure` meanwhile starts no second hub on its store; released, the queued write is
+        // written and the hub ends 0, nothing abandoned.  The store is held until SIGUSR1, so a `stop` that waited for the
+        // lock's release would never answer: its budget is `FAILED_AFTER`, which only bounds that failure, and the hub's
+        // end is slowed past the old 2 s (`--test-slow-stop-ms`), which a loaded machine once took.
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let lock = paths::lock_path(&socket);
+        let mut hub = Hub::start_with(
+            b,
+            &root,
+            1,
+            &["--test-hold-store", "--test-slow-stop-ms", "2500"],
+        );
+        hub.wait_ready(b, &socket);
+        let budget = FAILED_AFTER.as_secs().to_string();
+        let out = cli(b, &root, &["stop", "--timeout", &budget]);
+        assert_eq!(out.status.code(), Some(0), "{out:?} {}", hub.stderr_text(b));
+        assert!(
+            String::from_utf8_lossy(&out.stdout)
+                .contains(&format!("stopped Ratatoskr (pid {})", hub.pid())),
+            "{out:?}"
+        );
+        assert!(
+            !eitri::fs::present(b, &socket) && !ping(b, &socket),
+            "nothing serves"
+        );
+        assert!(
+            hub.exited().is_none(),
+            "the hub ended with a write still queued: {}",
+            hub.stderr_text(b)
+        );
+        // the hold is in place (its SIGUSR1 handler too) once the hub says the thread is still stopping
+        let logs = |root: &Root| -> String {
+            eitri::fs::read_dir(b, root.log_dir())
+                .unwrap()
+                .map(|e| eitri::fs::read_to_string(b, e.unwrap().path()).unwrap())
+                .collect()
+        };
+        skuld::wait_until(
+            "the hub says runtime.db's thread still ends",
+            FAILED_AFTER.as_secs(),
+            || {
+                logs(&root)
+                    .contains("hub/stores/runtime.db's thread")
+                    .then_some(())
+                    .filter(|()| logs(&root).contains("stop: owner still ends"))
+            },
+        );
+        let text = eitri::fs::read_to_string(b, &lock).unwrap();
+        assert!(
+            text.starts_with(&format!("{} ", hub.pid())) && text.trim_end().ends_with(" stopping"),
+            "the lock says the hub is stopping: {text:?}"
+        );
+        let out = cli(b, &root, &["ensure", "--timeout", "1"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains(&format!("a hub is ending here (pid {})", hub.pid())),
+            "{out:?}"
+        );
+        assert!(!ping(b, &socket), "no second hub started");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &lock).unwrap(),
+            text,
+            "the lock is still the ending hub's"
+        );
+        unsafe { libc::kill(hub.pid() as i32, libc::SIGUSR1) };
+        assert_eq!(hub.wait_exit(b).code(), Some(0), "{}", hub.stderr_text(b));
+        let logs = logs(&root);
+        let closed = logs
+            .find("stopping: the connections closed")
+            .expect("the stages are logged");
+        let ended = logs
+            .find("stopping: the tree stopped")
+            .expect("the stages are logged");
+        assert!(closed < ended, "{logs}");
+        assert!(!logs.contains("abandoned"), "nothing was abandoned: {logs}");
+        let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
+        assert_eq!(
+            urdr::meta(&db, "test-hold-store").unwrap().as_deref(),
+            Some("written"),
+            "the write queued behind the held job: {logs}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn stop_signals_a_hub_that_ignores_shutdown() {
-    // `shutdown` is answered and ignored (`--test-ignore-shutdown`): `stop` waits its budget for the mark, then sends
-    // SIGTERM to the process listening on the socket and answers once that hub marked its lock stopping.  One budget
-    // covers both waits, so the first always elapses: `FAILED_AFTER` is what reaching the signal costs, and it only
-    // bounds the second (the hub's end slowed past the old 2 s, as a loaded machine once made it).
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start_with(
-        &root,
-        1,
-        &["--test-ignore-shutdown", "--test-slow-stop-ms", "2500"],
-    );
-    hub.wait_ready(&socket);
-    let budget = FAILED_AFTER.as_secs().to_string();
-    let out = cli(&root, &["stop", "--timeout", &budget]);
-    assert_eq!(out.status.code(), Some(0), "{out:?} {}", hub.stderr_text());
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains(&format!(
-            "stopped Ratatoskr (pid {}, by SIGTERM)",
-            hub.pid()
-        )),
-        "{out:?}"
-    );
-    assert_eq!(hub.wait_exit().code(), Some(0), "{}", hub.stderr_text());
-    assert!(!ping(&socket), "nothing serves");
+    saman::entry(|b| {
+        // `shutdown` is answered and ignored (`--test-ignore-shutdown`): `stop` waits its budget for the mark, then sends
+        // SIGTERM to the process listening on the socket and answers once that hub marked its lock stopping.  Each wait has
+        // its own deadline of the same `--timeout`, so the first always elapses: `FAILED_AFTER` is what reaching the signal
+        // costs, and it is also the second wait's budget (the hub's end slowed past the old 2 s, as a loaded machine once
+        // made it).
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let mut hub = Hub::start_with(
+            b,
+            &root,
+            1,
+            &["--test-ignore-shutdown", "--test-slow-stop-ms", "2500"],
+        );
+        hub.wait_ready(b, &socket);
+        let budget = FAILED_AFTER.as_secs().to_string();
+        let out = cli(b, &root, &["stop", "--timeout", &budget]);
+        assert_eq!(out.status.code(), Some(0), "{out:?} {}", hub.stderr_text(b));
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains(&format!(
+                "stopped Ratatoskr (pid {}, by SIGTERM)",
+                hub.pid()
+            )),
+            "{out:?}"
+        );
+        assert_eq!(hub.wait_exit(b).code(), Some(0), "{}", hub.stderr_text(b));
+        assert!(!ping(b, &socket), "nothing serves");
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
-    // the stopping hub of the row above dies (SIGKILL) while its store is held: its lock went with it, so `ensure`
-    // starts a hub within its usual budget instead of waiting for a mark nobody holds.  The hub is stopped by its
-    // SIGTERM and the row waits for the stopping mark itself (`FAILED_AFTER` only bounds a failure), not for `stop`'s
-    // 2 s: how soon a hub stops is the row above's claim, and a loaded machine once took this row past it.  Its stop
-    // is slowed past those 2 s (`--test-slow-stop-ms`), so the row holds however long the stop takes.
-    let root = Root::new();
-    let socket = root.socket();
-    let lock = paths::lock_path(&socket);
-    let mut hub = Hub::start_with(
-        &root,
-        1,
-        &["--test-hold-store", "--test-slow-stop-ms", "2500"],
-    );
-    hub.wait_ready(&socket);
-    unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
-    skuld::wait_until(
-        "the hub marks its lock stopping",
-        FAILED_AFTER.as_secs(),
-        || {
-            eitri::fs::read_to_string(&lock)
-                .ok()
-                .filter(|t| t.trim_end().ends_with(" stopping"))
-                .map(|_| ())
-        },
-    );
-    unsafe { libc::kill(hub.pid() as i32, libc::SIGKILL) };
-    hub.wait_exit();
-    assert!(
-        eitri::fs::read_to_string(paths::lock_path(&socket))
-            .unwrap()
-            .trim_end()
-            .ends_with(" stopping"),
-        "the dead hub's file still says stopping"
-    );
-    // `ensure` and `stop` answer at the hub's readiness and its mark: their budget only bounds a failure (an `ensure`
-    // that waited for the dead hub's mark would never answer 0)
-    let budget = FAILED_AFTER.as_secs().to_string();
-    let out = cli(&root, &["ensure", "--timeout", &budget]);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert!(ping(&socket), "a hub serves again");
-    let out = cli(&root, &["stop", "--timeout", &budget]);
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    saman::entry(|b| {
+        // the stopping hub of the row above dies (SIGKILL) while its store is held: its lock went with it, so `ensure`
+        // starts a hub within its usual budget instead of waiting for a mark nobody holds.  The hub is stopped by its
+        // SIGTERM and the row waits for the stopping mark itself (`FAILED_AFTER` only bounds a failure), not for `stop`'s
+        // 2 s: how soon a hub stops is the row above's claim, and a loaded machine once took this row past it.  Its stop
+        // is slowed past those 2 s (`--test-slow-stop-ms`), so the row holds however long the stop takes.
+        let root = Root::new(b);
+        let socket = root.socket(b);
+        let lock = paths::lock_path(&socket);
+        let mut hub = Hub::start_with(
+            b,
+            &root,
+            1,
+            &["--test-hold-store", "--test-slow-stop-ms", "2500"],
+        );
+        hub.wait_ready(b, &socket);
+        unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
+        skuld::wait_until(
+            "the hub marks its lock stopping",
+            FAILED_AFTER.as_secs(),
+            || {
+                eitri::fs::read_to_string(b, &lock)
+                    .ok()
+                    .filter(|t| t.trim_end().ends_with(" stopping"))
+                    .map(|_| ())
+            },
+        );
+        unsafe { libc::kill(hub.pid() as i32, libc::SIGKILL) };
+        hub.wait_exit(b);
+        assert!(
+            eitri::fs::read_to_string(b, paths::lock_path(&socket))
+                .unwrap()
+                .trim_end()
+                .ends_with(" stopping"),
+            "the dead hub's file still says stopping"
+        );
+        // `ensure` and `stop` answer at the hub's readiness and its mark: their budget only bounds a failure (an `ensure`
+        // that waited for the dead hub's mark would never answer 0)
+        let budget = FAILED_AFTER.as_secs().to_string();
+        let out = cli(b, &root, &["ensure", "--timeout", &budget]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(ping(b, &socket), "a hub serves again");
+        let out = cli(b, &root, &["stop", "--timeout", &budget]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// The image PID runs: `/proc/PID/exe` on Linux; macOS has no `/proc`, so `proc_pidpath`.
 #[cfg(target_os = "linux")]
-fn image_of(pid: u32) -> std::path::PathBuf {
-    std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
+fn image_of(b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
+    eitri::fs::read_link(b, format!("/proc/{pid}/exe")).unwrap()
 }
 
 #[cfg(target_os = "macos")]
@@ -800,30 +1015,36 @@ fn image_of(pid: u32) -> std::path::PathBuf {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn a_child_is_its_image_once_the_exec_handshake_ends() {
-    use support::ExecHandshake;
-    // many spawns at once: `Command::spawn` can return before the exec, and the more threads fork, the likelier
-    let threads: Vec<_> = (0..8)
-        .map(|_| {
-            saman::spawn_thread("exec-handshake", || {
-                let mut early = 0;
-                for _ in 0..100 {
-                    let mut cmd = Command::new("/bin/sleep");
-                    cmd.arg("60");
-                    let (mut child, exec) = ExecHandshake::spawn(&mut cmd).unwrap();
-                    exec.wait();
-                    let exe = image_of(child.id());
-                    early += usize::from(exe.file_name().unwrap() != "sleep");
-                    annall::done(child.kill(), "server");
-                    annall::done(child.wait(), "server");
-                }
-                early
+    saman::entry(|b2| {
+        use support::ExecHandshake;
+        // many spawns at once: `Command::spawn` can return before the exec, and the more threads fork, the likelier
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                saman::spawn_thread("exec-handshake", |b| {
+                    let mut early = 0;
+                    for _ in 0..100 {
+                        let mut cmd = Command::new("/bin/sleep");
+                        cmd.arg("60");
+                        let (mut child, exec) = ExecHandshake::spawn(b, &mut cmd).unwrap();
+                        exec.wait(b);
+                        let exe = image_of(b, child.id());
+                        early += usize::from(exe.file_name().unwrap() != "sleep");
+                        annall::done(child.kill(), "server");
+                        annall::done(child.wait(), "server");
+                    }
+                    early
+                })
+                .unwrap()
             })
-            .unwrap()
-        })
-        .collect();
-    let early: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
-    assert_eq!(
-        early, 0,
-        "children still the test binary after the exec handshake"
-    );
+            .collect();
+        let early: usize = threads
+            .into_iter()
+            .map(|t| saman::join(b2, t).unwrap())
+            .sum();
+        assert_eq!(
+            early, 0,
+            "children still the test binary after the exec handshake"
+        );
+    })
+    .unwrap();
 }

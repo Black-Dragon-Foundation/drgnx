@@ -620,7 +620,7 @@ mod tests {
         }
     }
 
-    /// The fuzz smoke of the C ABI: mutated PNGs of every colour type (bit flips, byte sets, cuts, splices; a fixed
+    /// The fuzz smoke of the decode call: mutated PNGs of every colour type (bit flips, byte sets, cuts, splices; a fixed
     /// random seed, so a failure repeats) never panic, never break the ABI's contract and always free cleanly.
     #[test]
     fn the_abi_survives_mutated_input() {
@@ -694,7 +694,7 @@ mod tests {
             let mut out = Out::empty();
             let r =
                 unsafe { glitnir_img_decode(GLITNIR_IMG_PNG, b.as_ptr(), b.len(), &p, &mut out) };
-            assert_ne!(r, crate::ffi::GLITNIR_E_PANIC, "run {run}: {b:?}");
+            assert_ne!(r, crate::images::GLITNIR_E_PANIC, "run {run}: {b:?}");
             assert_eq!(r, out.err);
             if r == 0 {
                 ok += 1;

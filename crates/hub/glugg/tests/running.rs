@@ -17,13 +17,14 @@ struct Hub {
 }
 
 impl Hub {
-    fn start(script: &str) -> Hub {
+    fn start(b2: &saman::Blocking, script: &str) -> Hub {
         let (hub, ctl) = UnixStream::pair().unwrap();
         let env = vec![(
             "PATH".to_owned(),
             std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()),
         )];
         let pty = Pty::spawn(
+            b2,
             "/bin/sh",
             &["-c".into(), script.into()],
             "/",
@@ -31,9 +32,9 @@ impl Hub {
             winsize(40, 4, (0, 0)),
         )
         .unwrap();
-        let t = saman::spawn_thread("hub-loop", move || {
-            let w = Worker::new(&Opts::default()).expect("engine");
-            run(w, pty, Some(ctl), None)
+        let t = saman::spawn_thread("hub-loop", move |b| {
+            let w = Worker::new(b, &Opts::default()).expect("engine");
+            run(b, w, pty, Some(ctl), None)
         })
         .unwrap();
         hub.set_read_timeout(Some(Duration::from_millis(200)))
@@ -78,12 +79,9 @@ impl Hub {
         skuld::wait_until(what, 5, || (self.running() == want).then_some(()));
     }
 
-    fn close(mut self) {
+    fn close(mut self, b: &saman::Blocking) {
         self.send(In::Close { signal: Some(9) });
-        self.loop_
-            .take()
-            .unwrap()
-            .join()
+        saman::join(b, self.loop_.take().unwrap())
             .expect("the worker's loop")
             .expect("the worker's loop ended well");
     }
@@ -91,7 +89,8 @@ impl Hub {
 
 #[test]
 fn running_from_osc133() {
-    let mut h = Hub::start(
+    saman::entry(|b| {
+    let mut h = Hub::start(b,
         r#"printf '\033]133;A\007'; read x; printf '\033]133;C\007'; read y; printf '\033]133;D;0\007'; read z"#,
     );
     h.becomes(false, "at the prompt");
@@ -99,16 +98,20 @@ fn running_from_osc133() {
     h.becomes(true, "a command's output started (C)");
     h.send(In::Text { text: "\r".into() });
     h.becomes(false, "the command ended (D)");
-    h.close();
+    h.close(b);
+}).unwrap();
 }
 
 #[test]
 fn running_from_child_without_integration() {
-    let mut h = Hub::start("read x; sleep 30; true");
-    h.becomes(false, "the shell waits on its own builtin: no child");
-    h.send(In::Text { text: "\r".into() });
-    h.becomes(true, "the shell's child (sleep) runs");
-    h.close();
+    saman::entry(|b| {
+        let mut h = Hub::start(b, "read x; sleep 30; true");
+        h.becomes(false, "the shell waits on its own builtin: no child");
+        h.send(In::Text { text: "\r".into() });
+        h.becomes(true, "the shell's child (sleep) runs");
+        h.close(b);
+    })
+    .unwrap();
 }
 
 /// What a connection of uid 65534 to SOCKET reads, in a child process: 0 when the worker drops it unread, 2 when it
@@ -160,56 +163,63 @@ fn connect_as_nobody(socket: &std::path::Path) -> i32 {
 
 #[test]
 fn the_socket_is_private_and_another_uid_is_dropped() {
-    use std::os::unix::fs::PermissionsExt;
-    // under /tmp, which every user can cross: another uid must reach the socket, so only the worker stands in its way
-    // (macOS's per-user temp directory is 0700 all the way up)
-    let tmp = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
-    let socket = tmp.path().join("t.sock");
-    let l = glugg::run::listen(&socket).unwrap();
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&socket), 0o600);
-    let pty = Pty::spawn(
-        "/bin/sh",
-        &["-c".into(), "read x".into()],
-        "/",
-        &[],
-        winsize(40, 4, (0, 0)),
-    )
-    .unwrap();
-    let t = saman::spawn_thread("path-loop", move || {
-        let w = Worker::new(&Opts::default()).expect("engine");
-        run(w, pty, None, Some(l))
-    })
-    .unwrap();
-    let me = UnixStream::connect(&socket).unwrap();
-    let mut r = BufReader::new(me.try_clone().unwrap());
-    let mut line = String::new();
-    r.read_line(&mut line).unwrap();
-    assert!(
-        matches!(serde_json::from_str(&line), Ok(Out::Hello { .. })),
-        "this user's connection is served: {line}"
-    );
-    if rustix::process::geteuid().is_root() {
-        // the socket opened up, so only the worker's own check stands in the way
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert_eq!(
-            connect_as_nobody(&socket),
-            0,
-            "another uid's connection is dropped unread"
-        );
-    } else {
-        annall::cli_err(
-            "another uid's connection: not checked (needs root, as in the test container)",
+    saman::entry(|b2| {
+        use std::os::unix::fs::PermissionsExt;
+        // under /tmp, which every user can cross: another uid must reach the socket, so only the worker stands in its way
+        // (macOS's per-user temp directory is 0700 all the way up)
+        let tmp = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let socket = tmp.path().join("t.sock");
+        let l = glugg::run::listen(b2, &socket).unwrap();
+        let mode =
+            |p: &std::path::Path| eitri::fs::metadata(b2, p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&socket), 0o600);
+        let pty = Pty::spawn(
+            b2,
+            "/bin/sh",
+            &["-c".into(), "read x".into()],
+            "/",
+            &[],
+            winsize(40, 4, (0, 0)),
         )
         .unwrap();
-    }
-    // this user's connection is still the worker's hub
-    let mut w = me;
-    let mut msg = serde_json::to_vec(&In::Close { signal: Some(9) }).unwrap();
-    msg.push(b'\n');
-    w.write_all(&msg).unwrap();
-    t.join()
-        .expect("the worker's loop")
-        .expect("the worker's loop ended well");
+        let t = saman::spawn_thread("path-loop", move |b| {
+            let w = Worker::new(b, &Opts::default()).expect("engine");
+            run(b, w, pty, None, Some(l))
+        })
+        .unwrap();
+        let me = eitri::socket::connect_unix(b2, &socket).unwrap();
+        let mut r = BufReader::new(me.try_clone().unwrap());
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        assert!(
+            matches!(serde_json::from_str(&line), Ok(Out::Hello { .. })),
+            "this user's connection is served: {line}"
+        );
+        if rustix::process::geteuid().is_root() {
+            // the socket opened up, so only the worker's own check stands in the way
+            eitri::fs::set_permissions(b2, tmp.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            eitri::fs::set_permissions(b2, &socket, std::fs::Permissions::from_mode(0o666))
+                .unwrap();
+            assert_eq!(
+                connect_as_nobody(&socket),
+                0,
+                "another uid's connection is dropped unread"
+            );
+        } else {
+            annall::cli_err(
+                "another uid's connection: not checked (needs root, as in the test container)",
+            )
+            .unwrap();
+        }
+        // this user's connection is still the worker's hub
+        let mut w = me;
+        let mut msg = serde_json::to_vec(&In::Close { signal: Some(9) }).unwrap();
+        msg.push(b'\n');
+        w.write_all(&msg).unwrap();
+        saman::join(b2, t)
+            .expect("the worker's loop")
+            .expect("the worker's loop ended well");
+    })
+    .unwrap();
 }

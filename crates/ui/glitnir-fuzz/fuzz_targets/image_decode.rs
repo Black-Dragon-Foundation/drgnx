@@ -5,10 +5,9 @@
 //! next frame.  A panic (`GLITNIR_E_PANIC`), a broken contract or a leak of a result on failure is a crash.
 #![no_main]
 
-use glitnir::ffi::{GLITNIR_E_PANIC, GLITNIR_OK};
 use glitnir::images::{
-    GLITNIR_IMG_GIF, GLITNIR_IMG_PNG, GLITNIR_IMG_WEBP, Out, Params, glitnir_img_anim_free,
-    glitnir_img_decode, glitnir_img_free,
+    GLITNIR_E_PANIC, GLITNIR_IMG_GIF, GLITNIR_IMG_PNG, GLITNIR_IMG_WEBP, GLITNIR_OK, Out, Params,
+    glitnir_img_anim_free, glitnir_img_decode, glitnir_img_free,
 };
 use libfuzzer_sys::fuzz_target;
 

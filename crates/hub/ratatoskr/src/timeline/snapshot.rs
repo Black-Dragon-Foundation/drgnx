@@ -7,6 +7,7 @@ pub use eykt::snapshot::*;
 
 /// [`eykt::snapshot::restore_into`] with the hub's rule for the paths a restore never touches.
 pub fn restore_into(
+    b: &saman::Blocking,
     root: &Path,
     source: &Path,
     target: &Path,
@@ -14,7 +15,11 @@ pub fn restore_into(
     only: Option<&[PathBuf]>,
     extra: &[String],
 ) -> villa::Result<Restored> {
-    eykt::snapshot::restore_into(root, source, target, to, only, extra, &|p| {
-        crate::history::tree::restorable(p, extra)
-    })
+    let what = Restore {
+        to,
+        only,
+        extra,
+        restorable: &|p| crate::undo::tree::restorable(p, extra),
+    };
+    eykt::snapshot::restore_into(b, root, source, target, &what)
 }

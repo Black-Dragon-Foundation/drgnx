@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::Arc;
 use urdr::graph::search::{Embedder, vec_stale};
 
 struct Mock {
@@ -27,25 +28,38 @@ impl Drop for Mock {
 }
 
 impl Mock {
+    /// [`Mock::start_in`] from async code: one blocking hop.
+    async fn start(dir: &Path, script: &Value) -> Mock {
+        let (dir, script) = (dir.to_owned(), script.clone());
+        crate::clock::blocking(move |b| Mock::start_in(b, &dir, &script))
+            .await
+            .unwrap()
+    }
+
     /// `ratatoskr-mock llm` with SCRIPT (the answers), logging to a file in DIR.
-    fn start(dir: &Path, script: &Value) -> Mock {
+    fn start_in(b: &saman::Blocking, dir: &Path, script: &Value) -> Mock {
         let file = dir.join("script.json");
-        eitri::fs::write(&file, script.to_string()).unwrap();
+        eitri::fs::write(b, &file, script.to_string()).unwrap();
         let log = dir.join("mock.log");
-        let mut child =
-            crate::proc::Command::new(skuld::workspace_bin_built("domr", "ratatoskr-mock", None))
-                .args(["llm", "--script"])
-                .arg(&file)
-                .arg("--log")
-                .arg(&log)
-                .arg("--parent")
-                .arg(std::process::id().to_string())
-                .spawn(
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Pipe,
-                    crate::proc::Io::Inherit,
-                )
-                .unwrap();
+        let mut child = crate::proc::Command::new(skuld::workspace_bin_built(
+            b,
+            "domr",
+            "ratatoskr-mock",
+            None,
+        ))
+        .args(["llm", "--script"])
+        .arg(&file)
+        .arg("--log")
+        .arg(&log)
+        .arg("--parent")
+        .arg(std::process::id().to_string())
+        .spawn(
+            b,
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Pipe,
+            crate::proc::Io::Inherit,
+        )
+        .unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
@@ -60,8 +74,10 @@ impl Mock {
     }
 
     /// The texts of each request that reached `/embed`, in order.
-    fn requests(&self) -> Vec<Vec<String>> {
-        let text = eitri::fs::read_to_string(&self.log).unwrap_or_default();
+    async fn requests(&self) -> Vec<Vec<String>> {
+        let text = eitri::fs::read_to_string_async(self.log.clone())
+            .await
+            .unwrap_or_default();
         text.lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| v.get("request").cloned())
@@ -80,14 +96,15 @@ impl Mock {
 }
 
 /// A gateway listening, with the `tei` provider at PORT; and its embedder.
-async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder) {
-    let gate = Gate::new(CoordDb::spawn(dir.join("gw.db")));
+async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder, saman::tree::Tree) {
+    let gate = Gate::new(crate::runner::graph_plan_tests::coord(dir.join("gw.db")).await);
     let table: Vec<ProviderConfig> = serde_json::from_value(json!([
         {"id": "tei", "kind": "tei", "base": format!("http://127.0.0.1:{port}"), "auth": "none",
          "messages": false, "caps": ["embed"]}]))
     .unwrap();
     gate.apply(&table).unwrap();
-    gate.listen(None).await.unwrap();
+    let tree = saman::tree::Tree::strict("test", saman::tree::Mode::InOrder);
+    gate.listen(None, &tree).await.unwrap();
     let chain = [crate::settings::ChainStep {
         provider: "tei".into(),
         model: None,
@@ -109,7 +126,7 @@ async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder) {
         },
         "scripted",
     ));
-    (gate, e)
+    (gate, e, tree)
 }
 
 async fn put(db: &CoordDb, id: &str, source: Option<&str>, title: &str, data: Value) {
@@ -147,8 +164,14 @@ fn vecs(n: usize) -> String {
     json!(vec![[1.0, 0.0, 0.5, 0.25]; n]).to_string()
 }
 
-fn allow_all(dir: &Path) -> DenyList {
-    DenyList::load(&dir.join("home"), &dir.join("config"))
+/// The deny-list of DIR's `home` and `config`, loaded on a blocking thread.
+async fn allow_all(dir: &Path) -> Arc<DenyList> {
+    let dir = dir.to_owned();
+    crate::clock::blocking(move |b| {
+        Arc::new(DenyList::load(b, &dir.join("home"), &dir.join("config")))
+    })
+    .await
+    .unwrap()
 }
 
 #[test]
@@ -160,17 +183,22 @@ fn never_starts_the_provider() {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let (gate, e) = tei(dir.path(), port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let (gate, e, tree) = tei(dir.path(), port).await;
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:a", None, "alpha", json!({})).await;
-        let out = fill(&db, &e, &allow_all(dir.path())).await;
+        let out = fill(&db, &e, &allow_all(dir.path()).await).await;
         assert!(
             matches!(out, Outcome::Stopped { embedded: 0, .. }),
             "{out:?}"
         );
         assert_eq!(vectors(&db).await, 0);
         // nothing was started in its place
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        assert!(
+            eitri::socket::connect_tcp_async(("127.0.0.1", port))
+                .await
+                .is_err()
+        );
+        tree.stop(&saman::Cancel::new()).await;
         drop(gate);
     })
 }
@@ -180,13 +208,15 @@ fn a_denied_source_is_never_sent() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        std::fs::create_dir_all(home.join("org")).unwrap();
+        eitri::fs::create_dir_all_async(home.join("org"))
+            .await
+            .unwrap();
         // the canary is random bytes made here, never a real note
         let canary = runstav::proof::nonce().unwrap();
         let notes = home.join("org/notes.org");
-        let mock = Mock::start(dir.path(), &json!([{"path": "/embed", "body": vecs(2)}]));
-        let (_gate, e) = tei(dir.path(), mock.port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let mock = Mock::start(dir.path(), &json!([{"path": "/embed", "body": vecs(2)}])).await;
+        let (_gate, e, tree) = tei(dir.path(), mock.port).await;
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:ok1", None, "fine one", json!({})).await;
         put(
             &db,
@@ -221,7 +251,7 @@ fn a_denied_source_is_never_sent() {
         )
         .await;
         put(&db, "task:ok2", Some("commit"), "fine two", json!({})).await;
-        let deny = DenyList::load(&home, &dir.path().join("config"));
+        let deny = allow_all(dir.path()).await;
         let out = fill(&db, &e, &deny).await;
         assert_eq!(
             out,
@@ -230,12 +260,13 @@ fn a_denied_source_is_never_sent() {
                 denied: 4
             }
         );
-        let sent = mock.requests();
+        let sent = mock.requests().await;
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0], ["fine one", "fine two"]);
-        let log = eitri::fs::read_to_string(&mock.log).unwrap();
+        let log = eitri::fs::read_to_string_async(&mock.log).await.unwrap();
         assert!(!log.contains(&canary), "a denied text reached the provider");
         assert_eq!(vectors(&db).await, 2);
+        tree.stop(&saman::Cancel::new()).await;
     })
 }
 
@@ -249,9 +280,9 @@ fn fills_stale_vectors_in_batches() {
             {"path": "/embed", "match": "text 064", "body": vecs(64)},
             {"path": "/embed", "match": "text 128", "body": vecs(2)},
         ]);
-        let mock = Mock::start(dir.path(), &script);
-        let (_gate, e) = tei(dir.path(), mock.port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let mock = Mock::start(dir.path(), &script).await;
+        let (_gate, e, tree) = tei(dir.path(), mock.port).await;
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         for i in 0..130 {
             put(
                 &db,
@@ -262,7 +293,7 @@ fn fills_stale_vectors_in_batches() {
             )
             .await;
         }
-        let out = fill(&db, &e, &allow_all(dir.path())).await;
+        let out = fill(&db, &e, &allow_all(dir.path()).await).await;
         assert_eq!(
             out,
             Outcome::Filled {
@@ -270,7 +301,7 @@ fn fills_stale_vectors_in_batches() {
                 denied: 0
             }
         );
-        let sizes: Vec<usize> = mock.requests().iter().map(Vec::len).collect();
+        let sizes: Vec<usize> = mock.requests().await.iter().map(Vec::len).collect();
         assert_eq!(sizes, [64, 64, 2]);
         assert_eq!(vectors(&db).await, 130);
         let model = Embedder::model(&e);
@@ -282,10 +313,11 @@ fn fills_stale_vectors_in_batches() {
         assert!(stale.is_empty());
         // a second round has nothing to do and sends nothing
         assert_eq!(
-            fill(&db, &e, &allow_all(dir.path())).await,
+            fill(&db, &e, &allow_all(dir.path()).await).await,
             Outcome::Nothing
         );
-        assert_eq!(mock.requests().len(), 3);
+        assert_eq!(mock.requests().await.len(), 3);
+        tree.stop(&saman::Cancel::new()).await;
     })
 }
 
@@ -305,8 +337,8 @@ fn embed_idle_dead_provider() {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let (_gate, e) = tei(dir.path(), port).await;
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let (_gate, e, tree) = tei(dir.path(), port).await;
+        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
         for i in 0..300 {
             put(
                 &db,
@@ -317,7 +349,7 @@ fn embed_idle_dead_provider() {
             )
             .await;
         }
-        let deny = allow_all(dir.path());
+        let deny = allow_all(dir.path()).await;
         let t0 = Instant::ORIGIN;
         let mut d = Driver::new(t0);
         let span = MIN * 10;
@@ -345,5 +377,6 @@ fn embed_idle_dead_provider() {
             share < pct,
             "embed-idle-dead-provider: {share:.3} % of one core over 10 virtual minutes (budget {pct} %)"
         );
+        tree.stop(&saman::Cancel::new()).await;
     })
 }

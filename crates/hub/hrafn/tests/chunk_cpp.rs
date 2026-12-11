@@ -9,8 +9,9 @@ use hrafn::{Lang, classify};
 use std::fmt::Write;
 use std::path::PathBuf;
 
-fn fixture(name: &str) -> String {
+fn fixture(b: &saman::Blocking, name: &str) -> String {
     eitri::read_string(
+        b,
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/langs")
             .join(name),
@@ -34,6 +35,7 @@ fn cpp_files_are_cpp_and_h_stays_c() {
 /// same file gets the same language wherever it is read, in a pure C project, a mixed one or none.
 #[test]
 fn a_dot_h_is_cpp_when_its_text_is_and_c_otherwise() {
+    saman::entry(|b| {
     let c_header = "#ifndef A_H\n#define A_H\n#include <stdio.h>\n/* class Foo { is only a comment; so is std::string */\ntypedef struct { int x; } point_t;\nint add(int a, int b);\n#endif\n";
     let cpp_headers = [
         "namespace store {\nint f();\n}\n",
@@ -56,10 +58,10 @@ fn a_dot_h_is_cpp_when_its_text_is_and_c_otherwise() {
     let long = format!("/*{}*/\nclass Late {{}};\n", "x".repeat(5000));
     assert_eq!(classify("late.h", long.as_bytes()).0, Lang::Cpp);
     // and a C header chunks as C, a C++ header as C++ (symbols differ: a class is a symbol only in C++)
-    let (_, cs) = chunk_file(crate::set(), "a.h", Lang::C, false, c_header, BUDGET);
+    let (_, cs) = chunk_file(b, crate::set(b), "a.h", Lang::C, false, c_header, BUDGET);
     assert!(cs.iter().all(|s| s.kind != "class"));
-    let (_, ps) = chunk_file(
-        crate::set(),
+    let (_, ps) = chunk_file(b,
+        crate::set(b),
         "b.h",
         Lang::Cpp,
         false,
@@ -67,59 +69,72 @@ fn a_dot_h_is_cpp_when_its_text_is_and_c_otherwise() {
         BUDGET,
     );
     assert!(ps.iter().any(|s| s.name == "Cache" && s.kind == "class"));
+}).unwrap();
 }
 
 #[test]
 fn cpp_symbols_classes_templates_namespaces_methods_and_macros() {
-    let text = fixture("cache.cpp");
-    let (_, symbols) = chunk_file(crate::set(), "cache.cpp", Lang::Cpp, false, &text, BUDGET);
-    let got: Vec<(String, String)> = symbols
-        .iter()
-        .map(|s| (s.name.clone(), s.kind.clone()))
-        .collect();
-    let has = |name: &str, kind: &str| {
-        assert!(
-            got.iter().any(|(n, k)| n == name && k == kind),
-            "{name} {kind} in {got:?}"
-        )
-    };
-    has("CACHE_MAX_ENTRIES", "macro");
-    has("CACHE_MIN", "macro");
-    has("store", "namespace");
-    has("Key", "type");
-    has("Policy", "enum");
-    has("Cache", "class");
-    has("Cache", "method"); // the constructor, written in the class
-    has("get", "method");
-    has("operator==", "method");
-    has("Stats", "struct");
-    has("put", "function"); // the out-of-line definition, inside the template wrapper
-    has("~Cache", "function");
-    has("describe", "function");
-    has("cache_version", "function");
-    // a member function's name is its own, never a qualified path or the class
-    assert!(got.iter().all(|(n, _)| !n.contains("::")), "{got:?}");
-    // the doc line above a class and a function
-    let doc = |name: &str, kind: &str| {
-        symbols
+    saman::entry(|b| {
+        let text = fixture(b, "cache.cpp");
+        let (_, symbols) = chunk_file(
+            b,
+            crate::set(b),
+            "cache.cpp",
+            Lang::Cpp,
+            false,
+            &text,
+            BUDGET,
+        );
+        let got: Vec<(String, String)> = symbols
             .iter()
-            .find(|s| s.name == name && s.kind == kind)
-            .and_then(|s| s.doc1.clone())
-    };
-    assert_eq!(
-        doc("Cache", "class").as_deref(),
-        Some("A least-recently-used cache of values by key.")
-    );
-    assert_eq!(
-        doc("describe", "function").as_deref(),
-        Some("Prints the size.")
-    );
+            .map(|s| (s.name.clone(), s.kind.clone()))
+            .collect();
+        let has = |name: &str, kind: &str| {
+            assert!(
+                got.iter().any(|(n, k)| n == name && k == kind),
+                "{name} {kind} in {got:?}"
+            )
+        };
+        has("CACHE_MAX_ENTRIES", "macro");
+        has("CACHE_MIN", "macro");
+        has("store", "namespace");
+        has("Key", "type");
+        has("Policy", "enum");
+        has("Cache", "class");
+        has("Cache", "method"); // the constructor, written in the class
+        has("get", "method");
+        has("operator==", "method");
+        has("Stats", "struct");
+        has("put", "function"); // the out-of-line definition, inside the template wrapper
+        has("~Cache", "function");
+        has("describe", "function");
+        has("cache_version", "function");
+        // a member function's name is its own, never a qualified path or the class
+        assert!(got.iter().all(|(n, _)| !n.contains("::")), "{got:?}");
+        // the doc line above a class and a function
+        let doc = |name: &str, kind: &str| {
+            symbols
+                .iter()
+                .find(|s| s.name == name && s.kind == kind)
+                .and_then(|s| s.doc1.clone())
+        };
+        assert_eq!(
+            doc("Cache", "class").as_deref(),
+            Some("A least-recently-used cache of values by key.")
+        );
+        assert_eq!(
+            doc("describe", "function").as_deref(),
+            Some("Prints the size.")
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_template_specializations_name_is_the_templates() {
+    saman::entry(|b| {
     let text = "template <typename T>\nstruct Hash {};\n\ntemplate <>\nstruct Hash<int*> {\n  int v;\n};\n\ntemplate <typename P, typename D>\nclass Random<Ptr<P>*, D> {};\n";
-    let (_, symbols) = chunk_file(crate::set(), "a.cc", Lang::Cpp, false, text, BUDGET);
+    let (_, symbols) = chunk_file(b, crate::set(b), "a.cc", Lang::Cpp, false, text, BUDGET);
     let got: Vec<(&str, &str)> = symbols
         .iter()
         .map(|s| (s.name.as_str(), s.kind.as_str()))
@@ -128,48 +143,62 @@ fn a_template_specializations_name_is_the_templates() {
         got,
         [("Hash", "struct"), ("Hash", "struct"), ("Random", "class")]
     );
+}).unwrap();
 }
 
 #[test]
 fn cpp_references_are_calls_constructions_and_bases() {
+    saman::entry(|b| {
     let text = "struct B : Base {\n  void f() {\n    bee(1);\n    obj.cee();\n    ns::dee();\n    new Eff(2);\n    gee<int>(3);\n  }\n};\n";
-    let (_, _, refs) = chunk_file_refs(crate::set(), "a.cpp", Lang::Cpp, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(b, crate::set(b), "a.cpp", Lang::Cpp, false, text, BUDGET);
     let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
     names.sort();
     assert_eq!(names, ["Base", "Eff", "bee", "cee", "dee", "gee"]);
+}).unwrap();
 }
 
 #[test]
 fn cpp_chunks_and_their_vector_keys_stay_as_designed() {
-    let text = fixture("cache.cpp");
-    let (chunks, symbols) = chunk_file(crate::set(), "cache.cpp", Lang::Cpp, false, &text, BUDGET);
-    let mut out = String::new();
-    for c in &chunks {
-        let key: String = embed_text_and_key(c)
-            .1
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        writeln!(
-            out,
-            "chunk {} {} {} {} {:?} {} {}",
-            c.start, c.end, c.line_start, c.line_end, c.symbol, c.embed, key
-        )
-        .unwrap();
-    }
-    for s in &symbols {
-        writeln!(
-            out,
-            "symbol {} {} {} {} {} {} {:?}",
-            s.name, s.kind, s.start, s.end, s.chunk, s.definer, s.doc1
-        )
-        .unwrap();
-    }
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golden/chunks-cpp.golden");
-    if !path.exists() {
-        eitri::replace_file(&path, out.as_bytes()).unwrap();
-        panic!("chunks-cpp.golden was missing and is written now: read it, then commit it");
-    }
-    assert_eq!(eitri::read_string(&path, 4 << 20).unwrap(), out);
+    saman::entry(|b2| {
+        let text = fixture(b2, "cache.cpp");
+        let (chunks, symbols) = chunk_file(
+            b2,
+            crate::set(b2),
+            "cache.cpp",
+            Lang::Cpp,
+            false,
+            &text,
+            BUDGET,
+        );
+        let mut out = String::new();
+        for c in &chunks {
+            let key: String = embed_text_and_key(c)
+                .1
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            writeln!(
+                out,
+                "chunk {} {} {} {} {:?} {} {}",
+                c.start, c.end, c.line_start, c.line_end, c.symbol, c.embed, key
+            )
+            .unwrap();
+        }
+        for s in &symbols {
+            writeln!(
+                out,
+                "symbol {} {} {} {} {} {} {:?}",
+                s.name, s.kind, s.start, s.end, s.chunk, s.definer, s.doc1
+            )
+            .unwrap();
+        }
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/golden/chunks-cpp.golden");
+        if !eitri::fs::present(b2, &path) {
+            eitri::replace_file(b2, &path, out.as_bytes()).unwrap();
+            panic!("chunks-cpp.golden was missing and is written now: read it, then commit it");
+        }
+        assert_eq!(eitri::read_string(b2, &path, 4 << 20).unwrap(), out);
+    })
+    .unwrap();
 }

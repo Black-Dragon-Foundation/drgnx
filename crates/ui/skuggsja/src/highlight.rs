@@ -1,0 +1,451 @@
+//! Highlighting: a tree-sitter parse on the pool, the captures of the pack's `highlights.scm` mapped to the theme's syntax
+//! tokens. The parse is the only kept result (no span cache): a layout asks the tree for the spans of its visible chars.
+//!
+//! The first paint never waits: [`Highlighter::start`] only starts the parse on the pool, and until a tree of the text's
+//! version is installed the spans are empty (plain text). A parse is tagged with the buffer's `local_version` and is
+//! installed only when the document has not moved; a parse of an older version is dropped. After the first parse each
+//! parse reuses the tree before it (one `InputEdit` found from the old and the new bytes), so a reload costs the changed
+//! part.
+//!
+//! Spans are tokens, not colours: another theme gives the same spans other colours, with no new parse.
+
+use crate::layout::Highlights;
+use mot::Token;
+use skald::registry::{Grammars, Loaded};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::ops::Range;
+use std::sync::Arc;
+use tokio::sync::oneshot;
+use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use vefr::{Buffer, Rope};
+
+/// Why a document shows no colour.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HighlightOff {
+    /// The file is bigger than the setting `view.highlight-above`.
+    AboveLimit { size: u64, limit: u64 },
+    /// The language has no grammar loaded (not built, or removed).
+    NoGrammar { language: String },
+    /// The language's pack was fetched by the user and has no `highlights.scm` the editor knows.
+    FetchedPack { language: String },
+}
+
+impl fmt::Display for HighlightOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HighlightOff::AboveLimit { size, limit } => write!(
+                f,
+                "The file has {size} bytes, more than the {limit} bytes of the setting view.highlight-above, so it shows no colour."
+            ),
+            HighlightOff::NoGrammar { language } => write!(
+                f,
+                "No grammar for {language} is installed, so the file shows no colour."
+            ),
+            HighlightOff::FetchedPack { language } => write!(
+                f,
+                "The pack of {language} has no highlights the editor knows, so the file shows no colour."
+            ),
+        }
+    }
+}
+
+/// The reasons already told in this session: each is told once.
+#[derive(Default)]
+pub struct Told(BTreeSet<String>);
+
+impl Told {
+    /// Whether the user should be told WHY now (the first time for this reason: the size limit once, a language once).
+    pub fn say(&mut self, why: &HighlightOff) -> bool {
+        let key = match why {
+            HighlightOff::AboveLimit { .. } => "above-limit".to_string(),
+            HighlightOff::NoGrammar { language } => format!("no-grammar:{language}"),
+            HighlightOff::FetchedPack { language } => format!("fetched-pack:{language}"),
+        };
+        self.0.insert(key)
+    }
+}
+
+/// What the parses have done.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HlStats {
+    /// Parses installed.
+    pub parses: u64,
+    /// Of those, parses that reused the tree of the version before.
+    pub incremental: u64,
+    /// Parses dropped because the document moved on.
+    pub dropped: u64,
+}
+
+/// A pack's query, compiled, with the theme token of each of its captures.
+struct Compiled {
+    query: Query,
+    tokens: Vec<Option<Token>>,
+}
+
+/// The installed tree, with the text it was parsed from (a clone of the rope: shared, not copied).
+struct Live {
+    tree: Tree,
+    rope: Rope,
+    version: u64,
+}
+
+/// What a parse on the pool hands back.
+struct Done {
+    tree: Tree,
+    rope: Rope,
+    version: u64,
+    incremental: bool,
+    compiled: Arc<Compiled>,
+}
+
+/// The parse that runs now. Dropping it cancels the task.
+struct Pending {
+    version: u64,
+    rx: oneshot::Receiver<Result<Done, String>>,
+    _task: saman::Task<()>,
+}
+
+/// The highlighting of one document.
+pub struct Highlighter {
+    language: String,
+    grammar: Option<Arc<Loaded>>,
+    source: &'static str,
+    pool: saman::Handle,
+    limit: u64,
+    compiled: Option<Arc<Compiled>>,
+    live: Option<Live>,
+    pending: Option<Pending>,
+    /// The buffer version the last `sync` saw: spans are given only for a tree of this version.
+    seen: u64,
+    /// The query did not compile or the parser failed: nothing more is started.
+    broken: bool,
+    stats: HlStats,
+    off: Option<HighlightOff>,
+}
+
+impl Highlighter {
+    /// Starts the first parse of BUF as LANGUAGE on POOL, at once and without waiting for it. A file above LIMIT bytes
+    /// or a language without a grammar is plain text, with a reason.
+    pub fn start(
+        buf: &Buffer,
+        language: &str,
+        grammars: &Grammars,
+        pool: &saman::Handle,
+        limit: u64,
+    ) -> Highlighter {
+        let mut h = Highlighter {
+            language: language.to_string(),
+            grammar: None,
+            source: "",
+            pool: pool.clone(),
+            limit,
+            compiled: None,
+            live: None,
+            pending: None,
+            seen: buf.local_version(),
+            broken: false,
+            stats: HlStats::default(),
+            off: None,
+        };
+        let Ok(grammar) = grammars.get(grammar_of(language)) else {
+            h.off = Some(HighlightOff::NoGrammar {
+                language: language.to_string(),
+            });
+            return h;
+        };
+        let Some((_, source)) = builtin_queries().into_iter().find(|(p, _)| *p == language) else {
+            h.off = Some(HighlightOff::FetchedPack {
+                language: language.to_string(),
+            });
+            return h;
+        };
+        h.grammar = Some(grammar);
+        h.source = source;
+        h.sync(buf);
+        h
+    }
+
+    /// On the UI thread, after the document changed: installs a finished parse that is of BUF's version, drops one that is
+    /// not, and starts the parse of BUF's version.
+    pub fn sync(&mut self, buf: &Buffer) {
+        self.seen = buf.local_version();
+        if self.grammar.is_none() || self.broken {
+            return;
+        }
+        let size = buf.len_bytes() as u64;
+        if size > self.limit {
+            self.off = Some(HighlightOff::AboveLimit {
+                size,
+                limit: self.limit,
+            });
+            self.live = None;
+            if self.pending.take().is_some() {
+                self.stats.dropped += 1;
+            }
+            return;
+        }
+        if matches!(self.off, Some(HighlightOff::AboveLimit { .. })) {
+            self.off = None;
+        }
+        if let Some(p) = self.pending.as_mut() {
+            match p.rx.try_recv() {
+                Ok(Ok(done)) => {
+                    self.pending = None;
+                    if done.version == self.seen {
+                        self.install(done);
+                        return;
+                    }
+                    self.stats.dropped += 1;
+                }
+                Ok(Err(why)) => {
+                    self.pending = None;
+                    tracing::warn!(language = %self.language, "highlighting stops: {why}");
+                    self.broken = true;
+                    return;
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    if p.version == self.seen {
+                        return;
+                    }
+                    self.pending = None;
+                    self.stats.dropped += 1;
+                }
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    self.pending = None;
+                    tracing::warn!(language = %self.language, "highlighting stops: the parse task ended");
+                    self.broken = true;
+                    return;
+                }
+            }
+        }
+        if self.live.as_ref().is_some_and(|l| l.version == self.seen) {
+            return;
+        }
+        self.launch(buf);
+    }
+
+    fn install(&mut self, done: Done) {
+        self.stats.parses += 1;
+        if done.incremental {
+            self.stats.incremental += 1;
+        }
+        self.compiled = Some(done.compiled);
+        self.live = Some(Live {
+            tree: done.tree,
+            rope: done.rope,
+            version: done.version,
+        });
+    }
+
+    /// Starts the parse of BUF's version on the pool.
+    fn launch(&mut self, buf: &Buffer) {
+        let Some(grammar) = self.grammar.clone() else {
+            return;
+        };
+        let (tx, rx) = oneshot::channel();
+        let version = buf.local_version();
+        let rope = buf.rope().clone();
+        let old = self.live.as_ref().map(|l| (l.tree.clone(), l.rope.clone()));
+        let (compiled, source) = (self.compiled.clone(), self.source);
+        let task = self.pool.spawn("highlight:parse", async move {
+            // the parse runs on the pool's own worker, in one poll: dropping the task before it runs cancels it
+            let result = parse_job(&grammar, compiled, source, old, rope, version);
+            saman::delivered(tx.send(result), "the highlight parse");
+        });
+        self.pending = Some(Pending {
+            version,
+            rx,
+            _task: task,
+        });
+    }
+
+    /// Whether the installed tree is of BUF's version.
+    pub fn ready(&self, buf: &Buffer) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|l| l.version == buf.local_version())
+    }
+
+    pub fn off(&self) -> Option<&HighlightOff> {
+        self.off.as_ref()
+    }
+
+    pub fn stats(&self) -> HlStats {
+        self.stats
+    }
+}
+
+/// The parse of ROPE (the text of VERSION): the query compiled first where it is not yet, the old tree reused when there
+/// is one.
+fn parse_job(
+    grammar: &Loaded,
+    compiled: Option<Arc<Compiled>>,
+    source: &str,
+    old: Option<(Tree, Rope)>,
+    rope: Rope,
+    version: u64,
+) -> Result<Done, String> {
+    let bytes = rope.to_vec().map_err(|e| e.to_string())?;
+    let mut parser = Parser::new();
+    parser
+        .set_language(grammar.language())
+        .map_err(|e| format!("The grammar does not load: {e}"))?;
+    let (old_tree, incremental) = match old {
+        Some((mut tree, old_rope)) => {
+            let before = old_rope.to_vec().map_err(|e| e.to_string())?;
+            tree.edit(&input_edit(&before, &bytes));
+            (Some(tree), true)
+        }
+        None => (None, false),
+    };
+    let tree = parser
+        .parse(&bytes, old_tree.as_ref())
+        .ok_or_else(|| "The parser gave no tree.".to_string())?;
+    let compiled = match compiled {
+        Some(c) => c,
+        None => {
+            let query = Query::new(grammar.language(), source)
+                .map_err(|e| format!("The pack's highlights do not compile: {e}"))?;
+            let tokens = query.capture_names().iter().map(|n| token_for(n)).collect();
+            Arc::new(Compiled { query, tokens })
+        }
+    };
+    Ok(Done {
+        tree,
+        rope,
+        version,
+        incremental,
+        compiled,
+    })
+}
+
+/// The one edit that turns BEFORE into AFTER: the bytes between their common start and their common end.
+fn input_edit(before: &[u8], after: &[u8]) -> InputEdit {
+    let most = before.len().min(after.len());
+    let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let end = before[start..]
+        .iter()
+        .rev()
+        .zip(after[start..].iter().rev())
+        .take(most - start)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (old_end, new_end) = (before.len() - end, after.len() - end);
+    InputEdit {
+        start_byte: start,
+        old_end_byte: old_end,
+        new_end_byte: new_end,
+        start_position: point(before, start),
+        old_end_position: point(before, old_end),
+        new_end_position: point(after, new_end),
+    }
+}
+
+/// The row and column (in bytes) of byte AT of BYTES.
+fn point(bytes: &[u8], at: usize) -> Point {
+    let head = &bytes[..at];
+    let row = head.iter().filter(|&&b| b == b'\n').count();
+    let column = head.iter().rev().take_while(|&&b| b != b'\n').count();
+    Point { row, column }
+}
+
+impl Highlights for Highlighter {
+    fn spans(&self, chars: Range<usize>) -> Vec<(Range<usize>, Token)> {
+        let (Some(live), Some(compiled)) = (&self.live, &self.compiled) else {
+            return Vec::new();
+        };
+        if live.version != self.seen {
+            return Vec::new();
+        }
+        let rope = &live.rope;
+        let bytes = rope.offset_of_char(chars.start)..rope.offset_of_char(chars.end);
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(bytes.clone());
+        let text = |node: tree_sitter::Node<'_>| {
+            std::iter::once(rope.bytes_in(node.byte_range()).unwrap_or_default())
+        };
+        let mut caps = cursor.captures(&compiled.query, live.tree.root_node(), text);
+        let mut out = Vec::new();
+        while let Some((m, i)) = caps.next() {
+            let c = m.captures()[*i];
+            let Some(Some(tok)) = compiled.tokens.get(c.index as usize) else {
+                continue;
+            };
+            let r = c.node.byte_range();
+            let (s, e) = (r.start.max(bytes.start), r.end.min(bytes.end));
+            if s < e {
+                out.push((rope.char_of_offset(s)..rope.char_of_offset(e), *tok));
+            }
+        }
+        out
+    }
+}
+
+/// The theme token of the capture NAME: the longest dot-prefix of NAME that is known (`keyword.control` is `keyword`).
+pub fn token_for(name: &str) -> Option<Token> {
+    let mut prefix = name;
+    loop {
+        let known = match prefix {
+            "keyword" => Some(Token::Kw),
+            "function" => Some(Token::Fn),
+            "string" => Some(Token::Str),
+            "type" => Some(Token::Ty),
+            "constant" | "number" | "boolean" => Some(Token::Const),
+            "comment" => Some(Token::Comment),
+            "punctuation" | "operator" => Some(Token::Punct),
+            _ => None,
+        };
+        if known.is_some() {
+            return known;
+        }
+        prefix = prefix.rsplit_once('.')?.0;
+    }
+}
+
+/// The built-in packs' `highlights.scm`, as `(pack, text)`.
+pub fn builtin_queries() -> Vec<(&'static str, &'static str)> {
+    macro_rules! queries {
+        ($($p:literal),* $(,)?) => {
+            vec![$(($p, include_str!(concat!("../../../../packs/", $p, "/queries/highlights.scm")))),*]
+        };
+    }
+    queries![
+        "c",
+        "cpp",
+        "csharp",
+        "css",
+        "dart",
+        "elixir",
+        "go",
+        "haskell",
+        "html",
+        "java",
+        "javascript",
+        "json",
+        "kotlin",
+        "lua",
+        "php",
+        "python",
+        "ruby",
+        "rust",
+        "shell",
+        "sql",
+        "swift",
+        "terraform",
+        "toml",
+        "tsx",
+        "typescript",
+        "yaml",
+        "zig",
+    ]
+}
+
+/// The grammar a pack's language is parsed with.
+pub fn grammar_of(pack: &str) -> &str {
+    match pack {
+        "csharp" => "c-sharp",
+        "shell" => "bash",
+        other => other,
+    }
+}

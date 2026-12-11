@@ -12,7 +12,7 @@ use crate::linux::resize::{Resize, Sized};
 use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineState, Profile};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// An attempt's folder of output folders, under its own folder (one subfolder per declared output).
 pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
@@ -34,10 +34,10 @@ pub use linux::LinuxPlatform;
 pub(in crate::serve) use linux::{job_caps, mount_of, net_helper, unallocated};
 
 /// This machine's own platform for CFG (its binary, [`super::Config::exe_path`]).
-pub fn native(cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
+pub fn native(b: &saman::Blocking, cfg: &super::Config) -> villa::Result<Box<dyn Platform>> {
     let exe = cfg.exe_path()?;
     #[cfg(target_os = "linux")]
-    let platform = LinuxPlatform::new(cfg, &exe)?;
+    let platform = LinuxPlatform::new(b, cfg, &exe)?;
     #[cfg(target_os = "macos")]
     let platform = DarwinPlatform::new(cfg, &exe)?;
     Ok(Box::new(platform))
@@ -59,20 +59,10 @@ pub fn max_slots(text: &str) -> u32 {
         .unwrap_or(crate::sync::slot::DEFAULT_MAX_SLOTS)
 }
 
-/// The most folders one output's pool partition may have: `outputs_max = N` under `[outputs]` of the runner's
-/// `runner.conf`; [`DEFAULT_OUTPUTS_MAX`] without it.
-pub fn outputs_max(text: &str) -> u32 {
-    conf_number(text, "outputs", "outputs_max")
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(DEFAULT_OUTPUTS_MAX)
-}
-
-/// The budget of one pool folder, GB: `output_cap_gb = N` under `[outputs]`; [`DEFAULT_OUTPUT_CAP_GB`] without it.
-pub fn output_cap_gb(text: &str) -> u64 {
-    conf_number(text, "outputs", "output_cap_gb")
-        .filter(|n| *n > 0)
-        .unwrap_or(DEFAULT_OUTPUT_CAP_GB)
+/// The output pool's limits under POLICY: the most folders a partition may have (`max-folders`) and the bytes above
+/// which one folder is trimmed by its drop order (`folder-cap`). `runner.conf` sets neither (runner disk spec §7).
+pub fn pool_limits(policy: &forseti::disk::policy::DiskPolicy) -> (u32, u64) {
+    (policy.max_folders, policy.folder_cap)
 }
 
 /// The storage a `runner.conf` names: `ephemeral = true` and `hosted = true` under `[disk]`.
@@ -100,9 +90,26 @@ pub fn storage(text: &str) -> Storage {
     }
 }
 
-/// The desktop's own numbers (the shell's): six folders a partition, 80 GB each.
-pub const DEFAULT_OUTPUTS_MAX: u32 = 6;
-pub const DEFAULT_OUTPUT_CAP_GB: u64 = 80;
+/// Whether the machine's owner keeps image builds here off the network: `build-net = "off"` under `[features]` of its
+/// `runner.conf` (placement spec, decision 2). It wins over every grant: the hub's for a project and the project's
+/// consent for every `mine` runner.
+pub fn build_net_off(text: &str) -> bool {
+    let mut inside = false;
+    let mut off = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[features]";
+        } else if inside
+            && let Some(v) = line
+                .strip_prefix("build-net")
+                .map(str::trim_start)
+                .and_then(|r| r.strip_prefix('='))
+        {
+            off = v.trim().trim_matches('"') == "off";
+        }
+    }
+    off
+}
 
 /// What the runner's disk can move, MiB/s: `device_mbps = N` under `[io]` of its `runner.conf`; none: unknown (admission
 /// counts no IO and the machine's state says so).
@@ -133,22 +140,23 @@ fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
 }
 
 /// An attempt to start, as `serve` hands it to [`Platform::launch`]: its folder and record, the source it runs on,
-/// and what the hub's `start` said.
-pub struct LaunchReq<'a> {
-    pub dir: &'a Path,
-    pub meta: &'a Meta,
-    pub src: &'a Path,
+/// and what the hub's `start` said. It owns all it holds, so the call can run on a thread of its own (serve frame loop
+/// design, item 2).
+pub struct LaunchReq {
+    pub dir: PathBuf,
+    pub meta: Meta,
+    pub src: PathBuf,
     pub image: Option<String>,
-    pub env: &'a [(String, String)],
-    pub net_hosts: &'a [String],
+    pub env: Vec<(String, String)>,
+    pub net_hosts: Vec<String>,
     pub pins: Pins,
-    pub parser: &'a str,
+    pub parser: String,
     /// The read-only git dir of a `git = "ro"` job (outside its slot), mounted read-only as `GIT_DIR`.
-    pub git_ro: Option<&'a Path>,
+    pub git_ro: Option<PathBuf>,
     /// The machine's jobserver fifo, for a job that takes part in it.
-    pub jobserver: Option<&'a Path>,
+    pub jobserver: Option<PathBuf>,
     /// The folders the output pool lent the attempt (`Lease::path`), by output name: mounted for those outputs.
-    pub pooled: &'a [(String, std::path::PathBuf)],
+    pub pooled: Vec<(String, PathBuf)>,
 }
 
 /// The kind of storage a runner works on.
@@ -171,65 +179,86 @@ pub enum ArtifactEnd {
     AlreadyPresent,
 }
 
-/// The machine under `serve`. Every call is blocking and short; none prompts.
-pub trait Platform {
+/// The machine under `serve`. A call may block (a busy machine makes a short call long); none prompts. A platform is
+/// `Send + Sync`: its shared state is behind a lock and each call owns its inputs, so a call can run on a worker thread
+/// while the protocol loop answers the hub (serve frame loop design, items 1 and 2).
+pub trait Platform: Send + Sync {
     /// The machine as `forseti` reads it at NOW (the other schedulers' live reservations included).
-    fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState>;
+    fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState>;
     /// The admission limits of PROFILE on this machine.
-    fn limits(&self, profile: Profile) -> Limits;
+    fn limits(&self, b: &saman::Blocking, profile: Profile) -> Limits;
     /// This boot (empty when it can't be read).
-    fn boot_id(&self) -> String;
+    fn boot_id(&self, b: &saman::Blocking) -> String;
     /// The runner contract: the facts, or every item missing with its fix.
-    fn contract(&self) -> Result<Facts, Vec<Missing>>;
+    fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>>;
     /// Whether attempts outlive the link (Linux: linger).
-    fn survives_link(&self) -> bool;
-    /// What the job runner can't do here (none: it can), and the features it gives jobs.
-    fn job_runner(&self) -> (Option<String>, Vec<String>);
+    fn survives_link(&self, b: &saman::Blocking) -> bool;
+    /// What the job runner can't do here (none: it can), what it could not find out in time (podman's `info` that took
+    /// longer than its bound: not known, so no refusal), and the features it gives jobs.
+    fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>);
     /// The reservations between schedulers on this machine.
-    fn reservations(&self) -> Reservations;
+    fn reservations(&self, b: &saman::Blocking) -> Reservations;
     /// The start time of process PID, as the reservations compare it.
-    fn start_time(&self, pid: u32) -> io::Result<u64>;
+    fn start_time(&self, b: &saman::Blocking, pid: u32) -> io::Result<u64>;
     /// Job ID's memory in use, MiB, where it can be read.
-    fn current_mib(&self, id: &str) -> Option<u64>;
+    fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64>;
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs
     /// under (its unit) and job-exec's pid (0 when unknown).
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)>;
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)>;
     /// Runs ARGV (a stage's units command) as the attempt would run its command (REQ's image, source and mounts, with
     /// no keys and no network) and returns its output, within a time limit. An error means the job runs with no pass
     /// records.
-    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String>;
+    fn list_units(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<String>;
     /// Whether the attempt running under UNIT is still up.
-    fn active(&self, unit: &str) -> bool;
+    fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
     /// Kills job ID's command; job-exec sees it end and writes the verdict the reason written before names.
-    fn kill(&self, id: &str) -> villa::Result<()>;
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Pauses job ID (the ladder's long builds).
-    fn pause(&self, id: &str) -> villa::Result<()>;
+    fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Lets a paused job ID go on.
-    fn unpause(&self, id: &str) -> villa::Result<()>;
+    fn unpause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Job ID as a grow judges it, when it runs near its cap CAP_MIB (MAX_MIB its most); none: not near, or no grow
     /// on this platform.
-    fn grow_candidate(&self, id: &str, cap_mib: u64, max_mib: u64) -> Option<Sized>;
+    fn grow_candidate(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        cap_mib: u64,
+        max_mib: u64,
+    ) -> Option<Sized>;
     /// Carries a grow out.
-    fn resize(&self, r: &Resize) -> villa::Result<()>;
+    fn resize(&self, b: &saman::Blocking, r: &Resize) -> villa::Result<()>;
     /// What job ID's CPU weight is set on; none: no weights on this platform.
-    fn weight_unit(&self, id: &str) -> Option<String>;
+    fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String>;
     /// Sets the CPU weight of UNIT.
-    fn set_weight(&self, unit: &str, w: u32) -> villa::Result<()>;
+    fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()>;
     /// Sets the IO weight of UNIT (`IOWeight`); a platform with none says so once and does nothing.
-    fn set_io_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_io_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Ok(())
     }
     /// Caps job ID's IO at MBPS MiB/s (`io.max`), or lifts the cap (none).
-    fn io_cap(&self, _id: &str, _mbps: Option<f64>) -> villa::Result<()> {
+    fn io_cap(&self, _b: &saman::Blocking, _id: &str, _mbps: Option<f64>) -> villa::Result<()> {
         Ok(())
     }
     /// Hands key NAME's VALUE to the job helper of the attempt in DIR. `NotFound` or `ConnectionRefused`: the helper
     /// isn't listening yet (the key waits); any other error ends the key.
-    fn hand_key(&self, dir: &Path, name: &str, value: &[u8]) -> io::Result<()>;
+    fn hand_key(&self, b: &saman::Blocking, dir: &Path, name: &str, value: &[u8])
+    -> io::Result<()>;
     /// The pass that removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed,
     /// labelled items), to run on a thread of its own: its `podman ps`, `systemctl` lists and removals may take
-    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them.
-    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send>;
+    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them. The pass gets the token of
+    /// the thread it runs on.
+    fn cleanup_pass(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        owner: &cleanup::Owner,
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send>;
     /// The ladder's level from the kernel's own memory-pressure event (a Mac's), when the platform has one: it sets
     /// the ladder in place of PSI, and a kill it calls for is an eviction (the user's own load, not the runner's fault).
     /// None: the ladder reads the machine (`forseti::ladder_level`).
@@ -238,27 +267,44 @@ pub trait Platform {
     }
     /// Whether ISLAND (`--island`) may be this machine's timing island: whole L3 groups. A platform without a timing
     /// lane refuses any.
-    fn island_check(&self, island: &str) -> villa::Result<()> {
+    fn island_check(&self, _b: &saman::Blocking, island: &str) -> villa::Result<()> {
         Err(villa::Error::unavailable(format!(
             "this platform has no timing lane (--island {island})"
         )))
     }
     /// The island on (its CPU list: timing jobs there, work on the rest) or off (work on every CPU again).
-    fn island(&self, _on: Option<&str>) -> villa::Result<()> {
+    fn island(&self, _b: &saman::Blocking, _on: Option<&str>) -> villa::Result<()> {
         Ok(())
     }
     /// The runner folder ROOT's filesystem, as the disk guard reads it (`statvfs`).
-    fn df(&self, root: &Path) -> io::Result<crate::sync::guard::Df> {
-        crate::sync::guard::df(root)
+    fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {
+        crate::sync::guard::df(b, root)
     }
     /// The unallocated bytes of ROOT's filesystem when it is btrfs (sysfs, no root); none otherwise.
-    fn btrfs_unallocated(&self, _root: &Path) -> Option<u64> {
+    fn btrfs_unallocated(&self, _b: &saman::Blocking, _root: &Path) -> Option<u64> {
         None
     }
     /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the
     /// common readings only where a platform has no adapters.
-    fn fs_readings(&self, _roots: &[std::path::PathBuf]) -> Vec<forseti::disk::FsReading> {
+    fn fs_readings(
+        &self,
+        _b: &saman::Blocking,
+        _roots: &[std::path::PathBuf],
+    ) -> Vec<forseti::disk::FsReading> {
         Vec::new()
+    }
+    /// What podman holds, as the JSON of `podman system df --format json` (read with a time limit); none where there is
+    /// no podman or it does not answer in time. A fake platform answers none: no test runs podman.
+    fn podman_df(&self, b: &saman::Blocking) -> Option<String> {
+        let out = crate::tool::limited(
+            b,
+            Path::new("podman"),
+            &["system", "df", "--format", "json"],
+            &[],
+            std::time::Duration::from_secs(10),
+        )
+        .ok()?;
+        String::from_utf8(out.stdout).ok()
     }
     /// What kind of storage the runner works on (`runner.conf` `[disk] ephemeral` and `hosted`).
     fn storage(&self) -> Storage {
@@ -277,11 +323,23 @@ pub trait Platform {
     /// to do.
     fn artifact_done(
         &self,
+        _b: &saman::Blocking,
         _dir: &Path,
         _spec: &forseti::JobSpec,
         _passed: bool,
     ) -> villa::Result<ArtifactEnd> {
         Ok(ArtifactEnd::Committed)
+    }
+    /// An attempt (ATTEMPT, `<job>.<attempt>`) of SPEC in DIR ended: what it kept for itself alone goes (a networked
+    /// job's private caches). A platform with none has nothing to do.
+    fn attempt_ended(
+        &self,
+        _b: &saman::Blocking,
+        _dir: &Path,
+        _spec: &forseti::JobSpec,
+        _attempt: &str,
+    ) -> villa::Result<()> {
+        Ok(())
     }
     /// What the runner's disk can move, MiB/s (`runner.conf` `[io] device_mbps`); none: unknown.
     fn io_device_mbps(&self) -> Option<f64> {
@@ -291,6 +349,7 @@ pub trait Platform {
     /// none on a platform that has no such files (no series there, and no error).
     fn telemetry_source(
         &self,
+        _b: &saman::Blocking,
     ) -> Option<(
         crate::serve::telemetry::Roots,
         Option<Box<dyn crate::serve::telemetry::GpuReader>>,
@@ -298,7 +357,7 @@ pub trait Platform {
         None
     }
     /// Job ID's cgroup directory, where it has one.
-    fn job_cgroup(&self, _id: &str) -> Option<std::path::PathBuf> {
+    fn job_cgroup(&self, _b: &saman::Blocking, _id: &str) -> Option<std::path::PathBuf> {
         None
     }
 }

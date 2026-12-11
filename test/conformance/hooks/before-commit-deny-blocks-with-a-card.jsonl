@@ -20,10 +20,7 @@
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$any", "kind": "hook", "title": "$string"}}, "within_ms": 90000}
 {"do": "sql_expect", "sql": "select kind, state, title, json_extract(data, '$.point'), json_extract(data, '$.body') from card where kind = 'hook'", "rows": [["hook", "open", "$string", "before-commit", "$string"]]}
 {"do": "sql_expect", "sql": "select count(*) from card where kind = 'hook' and json_extract(data, '$.body') like 'freeze until Monday%no-merge%'", "rows": [[1]]}
-{"do": "connect", "conn": "q", "hub": "h"}
-{"do": "expect_silent", "conn": "q", "for_ms": 3000}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 7, "result": {"id": "$job", "tasks": [{"n": 1, "status": "needs-input"}]}}, "within_ms": 10000, "every_ms": 100}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $STATE/hub/runs/$job/_job/note.txt"], "expect_code": 0}
-{"do": "send", "conn": "c", "json": {"id": 7, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"id": "$job", "tasks": [{"n": 1, "status": "needs-input"}]}}, "within_ms": 10000}
 {"do": "sql_expect", "sql": "select json_extract(e.data, '$.point'), json_extract(e.data, '$.outcome'), json_extract(e.data, '$.job') from event e join tx t on t.id = e.tx where t.actor = 'hub:hooks'", "rows": [["before-commit", "deny", "$job"]]}
 {"do": "sql_expect", "sql": "select count(*) from card where kind = 'hook' and title like 'the before-commit hook refused the merge of %'", "rows": [[1]]}

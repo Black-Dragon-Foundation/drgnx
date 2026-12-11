@@ -1,0 +1,312 @@
+//! Fork from here, compare and take across, on streams (`history/fork`, `history/compare`, `history/take`).
+//!
+//! - A **fork** is a second checkout on a branch of its own. Its trunk starts with the texts the source's stream had at the cut
+//!   (the source's newest take of the session at or before the step), written by the disk's outside writer: no take wrote
+//!   them, so blame leaves them out, and the fork agent's writes change them as they change the disk's text.
+//! - **Compare** is the text of each file in the trunk of one branch against the other's, line by line: offsets in
+//!   characters in each text, and who wrote the other's text (its take, session and step).
+//! - **Take** puts whole hunks of the other branch's text in this branch's text, as the user's take of the trunk, and says what
+//!   the files are to hold; a hunk that is not whole is refused, and a file whose disk differs from its stream is never
+//!   overwritten.
+//! - All reads and writes run on the store's thread, through [`super::Service::call`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+
+use runstav::methods::history as w;
+use skra::StreamId;
+use spor::{Cause, Store, TakeFrom};
+
+use super::edit::whole_text_events;
+use super::revert::user_writer;
+use super::sessions::DISK_BASE;
+use super::views::{spans_of, view_stream};
+use crate::git_actions::views::head_hunks;
+
+/// The trunk of `branch`, when the store has one.
+fn trunk_of(st: &mut Store, branch: &str) -> villa::Result<Option<StreamId>> {
+    Ok(st
+        .streams()?
+        .into_iter()
+        .find(|s| s.branch.as_deref() == Some(branch))
+        .map(|s| s.id))
+}
+
+/// The text of every file of stream `s`.
+fn texts_of(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+) -> villa::Result<BTreeMap<PathBuf, String>> {
+    let mut out = BTreeMap::new();
+    for path in st.paths(b2, s)?.into_keys() {
+        if let Some(b) = st.text(b2, s, &path)? {
+            out.insert(path, String::from_utf8_lossy(&b).into_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Where each line of `text` starts, in characters, and the end: `lines + 1` offsets.
+fn starts_of(lines: &[&str]) -> Vec<usize> {
+    let mut at = 0;
+    let mut out = vec![0];
+    for l in lines {
+        at += l.chars().count();
+        out.push(at);
+    }
+    out
+}
+
+/// One place `theirs` differs from `ours`: the offsets in characters in each, and the texts.
+struct Place {
+    ours: (usize, usize),
+    theirs: (usize, usize),
+    ours_text: String,
+    theirs_text: String,
+}
+
+fn places(ours: &str, theirs: &str) -> Vec<Place> {
+    let (ol, tl): (Vec<&str>, Vec<&str>) = (
+        ours.split_inclusive('\n').collect(),
+        theirs.split_inclusive('\n').collect(),
+    );
+    let (os, ts) = (starts_of(&ol), starts_of(&tl));
+    let cut = |v: i64| usize::try_from(v).unwrap_or(0);
+    head_hunks(ours, theirs)
+        .into_iter()
+        .map(|h| {
+            // git numbers an empty side by the line before it
+            let of = if h.old_count == 0 {
+                cut(h.old_start)
+            } else {
+                cut(h.old_start).saturating_sub(1)
+            };
+            let tf = if h.new_count == 0 {
+                cut(h.new_start)
+            } else {
+                cut(h.new_start).saturating_sub(1)
+            };
+            let (oe, te) = (
+                (of + cut(h.old_count)).min(ol.len()),
+                (tf + cut(h.new_count)).min(tl.len()),
+            );
+            let (of, tf) = (of.min(oe), tf.min(te));
+            Place {
+                ours: (os[of], os[oe]),
+                theirs: (ts[tf], ts[te]),
+                ours_text: ol[of..oe].concat(),
+                theirs_text: tl[tf..te].concat(),
+            }
+        })
+        .collect()
+}
+
+/// The ways the trunks of `a` and `b` differ, file by file; none when either branch has no stream.
+pub(crate) fn compare(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    a: &str,
+    b: &str,
+) -> villa::Result<Option<w::Compared>> {
+    let (Some(sa), Some(sb)) = (trunk_of(st, a)?, trunk_of(st, b)?) else {
+        return Ok(None);
+    };
+    let (ta, tb) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
+    let paths: BTreeSet<&PathBuf> = ta.keys().chain(tb.keys()).collect();
+    let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+    let mut files = Vec::new();
+    for path in paths {
+        let (ours, theirs) = (
+            ta.get(path).map_or("", String::as_str),
+            tb.get(path).map_or("", String::as_str),
+        );
+        if ours == theirs {
+            continue;
+        }
+        let mut hunks = Vec::new();
+        for p in places(ours, theirs) {
+            let span = if p.theirs.1 > p.theirs.0 {
+                spans_of(b2, st, sb, path, p.theirs.0..p.theirs.1)?
+                    .into_iter()
+                    .next()
+            } else {
+                None
+            };
+            hunks.push(w::ComparedHunk {
+                ours_start: n(p.ours.0),
+                ours_end: n(p.ours.1),
+                theirs_start: n(p.theirs.0),
+                theirs_end: n(p.theirs.1),
+                ours_text: p.ours_text,
+                theirs_text: p.theirs_text,
+                author: span.as_ref().and_then(|s| s.author.clone()),
+                record: span.as_ref().map(|s| s.record),
+                session: span.as_ref().and_then(|s| s.session.clone()),
+                step: span.and_then(|s| s.step),
+            });
+        }
+        files.push(w::ComparedFile {
+            path: path.to_string_lossy().into_owned(),
+            hunks,
+        });
+    }
+    Ok(Some(w::Compared { files }))
+}
+
+/// The trunk of `new_branch` started from the texts of `source_branch`'s stream as they were at the cut of session `sid`'s
+/// step `seq`: the files seeded.
+pub(crate) fn seed_fork(
+    b: &saman::Blocking,
+    st: &mut Store,
+    source_branch: &str,
+    sid: &str,
+    seq: i64,
+    new_branch: &str,
+) -> villa::Result<usize> {
+    let s = view_stream(b, st, source_branch, Some(sid))?;
+    // the cut: after the session's newest write at or before the step
+    let mut cut: Option<usize> = None;
+    for t in st.takes(b, s)? {
+        let own = t.cause.session.as_deref() == Some(sid)
+            && t.cause.step.as_deref() != Some("undo")
+            && !t
+                .cause
+                .turn
+                .as_deref()
+                .is_some_and(|v| v.starts_with("revert:"));
+        let step = t.cause.step.as_deref().and_then(|v| v.parse::<i64>().ok());
+        if own && step.is_some_and(|n| n <= seq) {
+            cut = Some(cut.map_or(t.index + t.count, |c| c.max(t.index + t.count)));
+        }
+    }
+    let Some(cut) = cut else {
+        return Ok(0);
+    };
+    let version = st.version_at(b, s, cut)?;
+    let dst = st.trunk(new_branch)?;
+    let disk = bru::outside_writer(st, DISK_BASE)?;
+    let mut seeded = 0;
+    for (path, doc) in st.paths(b, s)? {
+        let text: String = st.doc_at(b, s, doc, &version)?.text.into_iter().collect();
+        if text.is_empty() || st.paths(b, dst)?.contains_key(&path) {
+            continue;
+        }
+        let evs = whole_text_events(b, st, dst, disk, None, &path, Some(&text))?;
+        if !evs.is_empty() {
+            st.take(b, dst, &evs, &Cause::default(), TakeFrom::Tool)?;
+            seeded += 1;
+        }
+    }
+    Ok(seeded)
+}
+
+/// What a take writes: the file and the text it is to hold.
+pub(crate) struct Taken {
+    /// The list index of the first take made in the trunk of the target branch.
+    pub op: i64,
+    pub files: Vec<(String, String)>,
+}
+
+/// The file `rel` under `root` as text; none where it is gone.
+fn on_disk(b2: &saman::Blocking, root: &Path, rel: &Path) -> villa::Result<Option<String>> {
+    let dir = eitri::fs::open(b2, root)?;
+    match eitri::read_regular(b2, dir.as_fd(), rel, 64 << 20) {
+        Ok(b) => String::from_utf8(b)
+            .map(Some)
+            .map_err(|_| villa::Error::refused(format!("{} is no text file here", rel.display()))),
+        Err(_) if !eitri::fs::present(b2, root.join(rel)) => Ok(None),
+        Err(e) => Err(villa::Error::refused(format!("{}: {e}", rel.display()))),
+    }
+}
+
+/// The whole hunks `hunks` of branch `from` put in branch `to`, whose checkout is `root`: one take of the user in the trunk
+/// of `to`, with the cause step `key`. A refused hunk (not whole, no such file) is invalid; a file of `root` that differs
+/// from the text of the trunk is refused as stale.
+pub(crate) fn take(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    root: &Path,
+    from: &str,
+    to: &str,
+    hunks: &[w::TakeHunk],
+    key: &str,
+) -> villa::Result<Taken> {
+    let (Some(sf), Some(st_to)) = (trunk_of(st, from)?, trunk_of(st, to)?) else {
+        return Err(villa::Error::invalid(format!(
+            "no history holds both {from} and {to}"
+        )));
+    };
+    let (ours, theirs) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
+    // the replacements of each file, by the offsets in the target's text
+    let mut by: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
+    for h in hunks {
+        let path = PathBuf::from(&h.path);
+        let (Ok(ts), Ok(te)) = (
+            usize::try_from(h.theirs_start),
+            usize::try_from(h.theirs_end),
+        ) else {
+            return Err(villa::Error::invalid("a negative offset"));
+        };
+        let here = ours.get(&path).map_or("", String::as_str);
+        let there = theirs.get(&path).map_or("", String::as_str);
+        let Some(p) = places(here, there)
+            .into_iter()
+            .find(|p| p.theirs == (ts, te))
+        else {
+            return Err(villa::Error::invalid(format!(
+                "{} {ts}..{te} is not a whole hunk of {from}: take the whole hunk",
+                h.path
+            )));
+        };
+        by.entry(path)
+            .or_default()
+            .push((p.ours.0, p.ours.1, p.theirs_text));
+    }
+    // the user's work is never overwritten: each file on disk is what its stream holds
+    for path in by.keys() {
+        let held = ours.get(path).cloned();
+        let disk = on_disk(b2, root, path)?;
+        if disk.unwrap_or_default() != held.unwrap_or_default() {
+            return Err(villa::Error::refused(format!(
+                "stale: {} on disk differs from its history: save it, then compare again",
+                path.display()
+            )));
+        }
+    }
+    let user = user_writer(st)?;
+    let cause = Cause {
+        step: Some(key.to_owned()),
+        ..Cause::default()
+    };
+    let first = st.list_len(b2, st_to)?;
+    let mut files = Vec::new();
+    for (path, mut reps) in by {
+        let mut chars: Vec<char> = ours
+            .get(&path)
+            .cloned()
+            .unwrap_or_default()
+            .chars()
+            .collect();
+        // last first, so the earlier offsets stay right
+        reps.sort_by_key(|r| std::cmp::Reverse(r.0));
+        for (a, b, text) in reps {
+            chars.splice(a..b, text.chars());
+        }
+        let text: String = chars.into_iter().collect();
+        let evs = whole_text_events(b2, st, st_to, user, None, &path, Some(&text))?;
+        if !evs.is_empty() {
+            st.take(b2, st_to, &evs, &cause, TakeFrom::Tool)?;
+        }
+        files.push((path.to_string_lossy().into_owned(), text));
+    }
+    Ok(Taken {
+        op: i64::try_from(first)
+            .map_err(|_| villa::Error::internal("a stream list is longer than i64"))?,
+        files,
+    })
+}
+
+#[cfg(test)]
+mod tests;

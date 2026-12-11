@@ -43,21 +43,21 @@ pub fn result_path(env: &Env) -> PathBuf {
 }
 
 /// Keep RESULT where the doctor reads it (a private file, written whole or not at all).
-pub fn write(env: &Env, result: &CheckResult) -> std::io::Result<()> {
+pub fn write(b: &saman::Blocking, env: &Env, result: &CheckResult) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let path = result_path(env);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        eitri::fs::create_dir_all(b, dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    eitri::fs::write(&tmp, serde_json::to_vec(result)?)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    eitri::fs::rename(&tmp, &path)
+    eitri::fs::write(b, &tmp, serde_json::to_vec(result)?)?;
+    eitri::fs::set_permissions(b, &tmp, std::fs::Permissions::from_mode(0o600))?;
+    eitri::fs::rename(b, &tmp, &path)
 }
 
 /// The last result, when there is one and it reads.
-pub fn read(env: &Env) -> Option<CheckResult> {
-    serde_json::from_slice(&std::fs::read(result_path(env)).ok()?).ok()
+pub fn read(b: &saman::Blocking, env: &Env) -> Option<CheckResult> {
+    serde_json::from_slice(&eitri::fs::read(b, result_path(env)).ok()?).ok()
 }
 
 fn failed(browser: Option<Value>, why: String) -> CheckResult {
@@ -111,9 +111,11 @@ pub async fn run(front: &Front) -> CheckResult {
             ),
         ),
     };
-    let env = Env::process();
-    if let Err(e) = write(&env, &result) {
-        tracing::warn!("the browser check's result was not kept: {e}");
+    let (env, kept) = (Env::process(), result.clone());
+    match clock::blocking(move |b| write(b, &env, &kept)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("the browser check's result was not kept: {e}"),
+        Err(e) => tracing::warn!("the browser check's result was not kept: {e}"),
     }
     result
 }
@@ -128,13 +130,17 @@ async fn attempt(
     let cur = front.settings.current();
     let v = cur.loaded.values.clone();
     let data = paths::data_dir(&Env::process());
-    let found =
-        crate::clock::blocking(move || crate::browser::resolve::resolve(&cur.loaded.values, &data))
-            .await
-            .map_err(|e| format!("the browser lookup failed: {e}"))?;
+    let found = crate::clock::blocking(move |b| {
+        crate::browser::resolve::resolve(b, &cur.loaded.values, &data)
+    })
+    .await
+    .map_err(|e| format!("the browser lookup failed: {e}"))?;
     *browser = found.as_ref().ok().map(|f| json!(f));
     let backend = launch::detect().await.ok().map(|s| s.kind());
-    let secret = crate::browser::Secret::new().map_err(|e| format!("no random bytes: {e}"))?;
+    let secret = crate::clock::blocking(crate::browser::Secret::new)
+        .await
+        .map_err(|e| format!("no random bytes: {e}"))?
+        .map_err(|e| format!("no random bytes: {e}"))?;
     let shape = crate::sandbox::browser_for(
         Verdict::Allow,
         backend,
@@ -149,15 +155,31 @@ async fn attempt(
 
     let env = front.shell_env.paths_env();
     let sid = format!("check-{}", &secret.hex()[..8]);
-    let dir = paths::make_session_dir(&env, &paths::socket_path(&env), &sid)
-        .map_err(|e| format!("the check's session directory: {e}"))?;
+    let (made_env, made_sid) = (env.clone(), sid.clone());
+    let dir = crate::clock::blocking(move |b| {
+        paths::make_session_dir(b, &made_env, &paths::socket_path(b, &made_env), &made_sid)
+    })
+    .await
+    .map_err(|e| format!("the check's session directory: {e}"))?
+    .map_err(|e| format!("the check's session directory: {e}"))?;
     let result = session(front, &env, &sid, &dir, shape, secret, pid).await;
-    let scratch = launch::scratch_dir(&env, &sid).ok();
+    let (scratch_env, scratch_sid) = (env.clone(), sid.clone());
+    let scratch =
+        crate::clock::blocking(move |b| launch::scratch_dir(b, &scratch_env, &scratch_sid).ok())
+            .await
+            .ok()
+            .flatten();
     annall::done(
-        crate::clock::blocking(move || {
-            annall::done(std::fs::remove_dir_all(&dir), "std::fs::remove_dir_all");
+        crate::clock::blocking(move |b| {
+            annall::done(
+                eitri::fs::remove_dir_all(b, &dir),
+                "std::fs::remove_dir_all",
+            );
             if let Some(scratch) = scratch {
-                annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+                annall::done(
+                    eitri::fs::remove_dir_all(b, scratch),
+                    "std::fs::remove_dir_all",
+                );
             }
         })
         .await,
@@ -201,24 +223,27 @@ async fn session(
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
+        secrets_bus: false,
     };
     let pinned = pins(&front.settings.current().loaded.values);
     let mut net = SessionNet::start(dir, sid, Vec::new(), pinned, None)
-        .map_err(|e| format!("the check's network: {e}"))?;
-    let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
         .await
-        .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
-    let hub = launched
-        .browser
-        .ok_or("the launch made no browser socketpair")?;
-    let (stderr_tx, mut stderr_rx) = mpsc::unbounded_channel();
-    let hooks = CheckHooks {
-        gate: Arc::new(|| Box::pin(async { Gate::Allow }) as mimir::BoxFuture<'static, Gate>),
-        stderr: stderr_tx,
-    };
-    let unit = crate::exec::unit::systemd_user().then(|| crate::exec::unit::session_unit_name(sid));
-    let mut spec = launched.spec;
-    if unit.is_some() {
+        .map_err(|e| format!("the check's network: {e}"))?;
+    // the check's steps; their network ends after them, whatever they answer (its end removes its sockets on a blocking
+    // thread, never in a drop)
+    let (stderr_tx, mut stderr_rx) = mpsc::unbounded_channel::<String>();
+    let ran = async {
+        let launched = launch::spawn_plain(env, &plan, sid, Some(shape), None)
+            .await
+            .map_err(|r| format!("the sandbox refused the launch: {}", r.message))?;
+        let hub = launched
+            .browser
+            .ok_or("the launch made no browser socketpair")?;
+        let hooks = CheckHooks {
+            gate: Arc::new(|| Box::pin(async { Gate::Allow }) as mimir::BoxFuture<'static, Gate>),
+            stderr: stderr_tx,
+        };
+        let mut spec = launched.spec;
         let memory = front
             .settings
             .current()
@@ -226,42 +251,67 @@ async fn session(
             .values
             .agents_session_memory
             .clone();
-        spec = crate::exec::unit::session_scope(spec, sid, &memory);
-    }
-    start_browser_with(
-        front,
-        &mut net,
-        sid,
-        Who::default(),
-        BrowserHub {
-            hub,
-            secret: secret.clone(),
-            unit: None,
-            held: None,
-        },
-        Some(hooks),
-    )
-    .await
-    .map_err(|e| format!("the check's browser: {e}"))?;
-    let child = draugr::spawn(spec)
+        let scoped = {
+            let (spec, sid, memory) = (spec.clone(), sid.to_owned(), memory);
+            crate::clock::blocking(move |b| {
+                crate::exec::unit::systemd_user(b).then(|| {
+                    (
+                        crate::exec::unit::session_scope(b, spec, &sid, &memory),
+                        crate::exec::unit::session_unit_name(&sid),
+                    )
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        };
+        let unit = scoped.map(|(scoped_spec, name)| {
+            spec = scoped_spec;
+            name
+        });
+        start_browser_with(
+            front,
+            &mut net,
+            sid,
+            Who::default(),
+            BrowserHub {
+                hub,
+                secret: secret.clone(),
+                unit: None,
+                held: None,
+            },
+            Some(hooks),
+        )
         .await
-        .map_err(|e| format!("the sandbox did not start: {e}"))?;
-    *pid = Some(child.id());
-    if let Some(fd) = launched.status {
-        let stderr = child.stderr();
-        let read = crate::clock::blocking(move || {
-            gleipnir::inner::read_status_for(fd, &|| stderr.get(), Duration::from_secs(20), true)
-        })
-        .await
-        .map_err(|e| format!("reading the sandbox status: {e}"))?;
-        read.map_err(|e| format!("the sandbox did not start: {}", e.message))?;
+        .map_err(|e| format!("the check's browser: {e}"))?;
+        let child = draugr::spawn(spec)
+            .await
+            .map_err(|e| format!("the sandbox did not start: {e}"))?;
+        *pid = Some(child.id());
+        if let Some(fd) = launched.status {
+            let stderr = child.stderr();
+            let read = crate::clock::blocking(move |_b| {
+                gleipnir::inner::read_status_for(
+                    fd,
+                    &|| stderr.get(),
+                    Duration::from_secs(20),
+                    true,
+                )
+            })
+            .await
+            .map_err(|e| format!("reading the sandbox status: {e}"))?;
+            read.map_err(|e| format!("the sandbox did not start: {}", e.message))?;
+        }
+        let (start_ms, screenshot) =
+            screenshot(&dir.join(paths::SESSION_CDP_SOCKET), &secret).await?;
+        let peak_bytes = match &unit {
+            Some(u) => peak(u).await,
+            None => None,
+        };
+        Ok::<_, String>((start_ms, screenshot, peak_bytes, child))
     }
-    let (start_ms, screenshot) = screenshot(&dir.join(paths::SESSION_CDP_SOCKET), &secret).await?;
-    let peak_bytes = match &unit {
-        Some(u) => peak(u).await,
-        None => None,
-    };
-    drop(net);
+    .await;
+    net.end().await;
+    let (start_ms, screenshot, peak_bytes, _child) = ran?;
     let mut sys_missed = false;
     while let Ok(line) = stderr_rx.try_recv() {
         sys_missed |= names_sys(&line);
@@ -280,7 +330,7 @@ async fn session(
 
 /// The scope's peak memory, when its manager says (`systemctl --user show -P MemoryPeak`, within 2 s).
 async fn peak(unit: &str) -> Option<u64> {
-    let out = clock::timeout(
+    let asked = clock::timeout(
         Duration::from_secs(2),
         crate::proc::Command::new("systemctl")
             .args(["--user", "show", "-P", "MemoryPeak", unit])
@@ -288,9 +338,12 @@ async fn peak(unit: &str) -> Option<u64> {
             .stderr(std::process::Stdio::null())
             .output_async(),
     )
-    .await
-    .ok()?
-    .ok()?;
+    .await;
+    let out = match asked {
+        Ok(out) => out.ok()?,
+        // we stopped waiting: the peak is not known
+        Err(stund::Elapsed) => return None,
+    };
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
@@ -428,27 +481,30 @@ mod tests {
 
     #[test]
     fn result_is_cached_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = env(dir.path());
-        assert!(read(&env).is_none());
-        let r = CheckResult {
-            ok: true,
-            browser: Some(json!({"path": "/usr/bin/x", "kind": "headless-shell"})),
-            start_ms: 812,
-            peak_bytes: Some(123_456_789),
-            sys_missed: false,
-            screenshot_bytes: 2048,
-            why: None,
-            at: "2026-11-04T10:00:00Z".into(),
-        };
-        write(&env, &r).unwrap();
-        assert_eq!(read(&env), Some(r.clone()));
-        // a newer result replaces it; a file that does not parse is no result
-        let failed = failed(None, "no browser".into());
-        write(&env, &failed).unwrap();
-        assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
-        eitri::fs::write(result_path(&env), b"{").unwrap();
-        assert!(read(&env).is_none());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let env = env(dir.path());
+            assert!(read(b, &env).is_none());
+            let r = CheckResult {
+                ok: true,
+                browser: Some(json!({"path": "/usr/bin/x", "kind": "headless-shell"})),
+                start_ms: 812,
+                peak_bytes: Some(123_456_789),
+                sys_missed: false,
+                screenshot_bytes: 2048,
+                why: None,
+                at: "2026-11-04T10:00:00Z".into(),
+            };
+            write(b, &env, &r).unwrap();
+            assert_eq!(read(b, &env), Some(r.clone()));
+            // a newer result replaces it; a file that does not parse is no result
+            let failed = failed(None, "no browser".into());
+            write(b, &env, &failed).unwrap();
+            assert_eq!(read(b, &env).unwrap().why.as_deref(), Some("no browser"));
+            eitri::fs::write(b, result_path(&env), b"{").unwrap();
+            assert!(read(b, &env).is_none());
+        })
+        .unwrap();
     }
 
     #[test]

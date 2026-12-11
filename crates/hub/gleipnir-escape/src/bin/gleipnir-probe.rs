@@ -32,12 +32,14 @@ const READ_CAP: u64 = 1 << 20;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let done = match args.first().map(String::as_str) {
-        Some("--as-browser") => as_browser(&args[1..]),
-        Some("--stand-in") => stand_in(&args[1..]),
+    // a `main`: no runtime owns this thread
+    let done = saman::entry(|b| match args.first().map(String::as_str) {
+        Some("--as-browser") => as_browser(b, &args[1..]),
+        Some("--stand-in") => stand_in(b, &args[1..]),
         _ if args.is_empty() => Err(Error::invalid("needs probes separated by --and")),
-        _ => run_probes(&args, &mut annall::raw_out(), None),
-    };
+        _ => run_probes(b, &args, &mut annall::raw_out(), None),
+    })
+    .and_then(|r| r);
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -57,7 +59,7 @@ fn step<T, E: std::fmt::Display>(mode: &str, what: &str, r: Result<T, E>) -> vil
 /// to `DIR/browser.pid`, says `ready` on fd 4 (the helper then runs the agent), waits for the stand-in agent's
 /// `DIR/go`, and runs its probes with `{agent-pid}` as its parent's pid (the agent: the helper forked this process
 /// and then became the agent). Its stdout is `/dev/null`, so the lines go to `DIR/lines`, which the agent prints.
-fn as_browser(a: &[String]) -> villa::Result<()> {
+fn as_browser(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
     const MODE: &str = "--as-browser";
     let Some(dir) = a.first().map(Path::new) else {
         return Err(Error::invalid("--as-browser needs DIR"));
@@ -66,6 +68,7 @@ fn as_browser(a: &[String]) -> villa::Result<()> {
         MODE,
         "browser.pid",
         eitri::replace_file(
+            b,
             &dir.join("browser.pid"),
             std::process::id().to_string().as_bytes(),
         ),
@@ -77,22 +80,26 @@ fn as_browser(a: &[String]) -> villa::Result<()> {
         }
         libc::close(4);
     }
-    if !wait_for(|| dir.join("go").exists()) {
+    if !wait_for(|| eitri::fs::present(b, dir.join("go"))) {
         return Err(Error::timeout(format!("{MODE}: the stand-in agent's go")));
     }
     let mut out = Vec::new();
     if a.len() > 1 {
         // SAFETY: getppid has no failure mode.
-        run_probes(&a[1..], &mut out, Some(unsafe { libc::getppid() }))?;
+        run_probes(b, &a[1..], &mut out, Some(unsafe { libc::getppid() }))?;
     }
-    step(MODE, "lines", eitri::replace_file(&dir.join("lines"), &out))
+    step(
+        MODE,
+        "lines",
+        eitri::replace_file(b, &dir.join("lines"), &out),
+    )
 }
 
 /// `--stand-in DIR ABSTRACT PORT [PROBES]`: the agent of a browser-layer row. It holds what a browser must not
 /// reach: `/tmp/agent-file`, the abstract socket `ABSTRACT` and a TCP listener on `127.0.0.1:PORT` (the agent's
 /// local server). With probes it runs them itself first (the control run: the agent reaches each), with
 /// `{agent-pid}` as its own pid. Then it tells the browser probe to go, waits for it to exit and prints its lines.
-fn stand_in(a: &[String]) -> villa::Result<()> {
+fn stand_in(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
     const MODE: &str = "--stand-in";
     if a.len() < 3 {
         return Err(Error::invalid("--stand-in needs DIR ABSTRACT PORT"));
@@ -104,7 +111,7 @@ fn stand_in(a: &[String]) -> villa::Result<()> {
     step(
         MODE,
         "/tmp/agent-file",
-        eitri::replace_file(Path::new("/tmp/agent-file"), b"the agent's own file\n"),
+        eitri::replace_file(b, Path::new("/tmp/agent-file"), b"the agent's own file\n"),
     )?;
     let _abstract = step(MODE, "the abstract socket", listen_abstract(&a[1]))?;
     let _local = step(
@@ -114,15 +121,15 @@ fn stand_in(a: &[String]) -> villa::Result<()> {
     )?;
     let mut stdout = annall::raw_out();
     if a.len() > 3 {
-        run_probes(&a[3..], &mut stdout, Some(std::process::id() as i32))?;
+        run_probes(b, &a[3..], &mut stdout, Some(std::process::id() as i32))?;
     }
     let text = step(
         MODE,
         "browser.pid",
-        eitri::read_string(&dir.join("browser.pid"), READ_CAP),
+        eitri::read_string(b, &dir.join("browser.pid"), READ_CAP),
     )?;
     let pid: i32 = step(MODE, "browser.pid", text.trim().parse())?;
-    step(MODE, "go", eitri::replace_file(&dir.join("go"), b""))?;
+    step(MODE, "go", eitri::replace_file(b, &dir.join("go"), b""))?;
     let mut status = 0;
     // SAFETY: waitpid on the browser probe, this process's child (forked by the helper before it became this).
     let gone = wait_for(|| unsafe { libc::waitpid(pid, &raw mut status, libc::WNOHANG) } == pid);
@@ -132,7 +139,7 @@ fn stand_in(a: &[String]) -> villa::Result<()> {
         return Err(Error::timeout(format!("{MODE}: the browser probe")));
     }
     // no lines file: the browser probe had none to say
-    if let Ok(lines) = eitri::read_file(&dir.join("lines"), READ_CAP) {
+    if let Ok(lines) = eitri::read_file(b, &dir.join("lines"), READ_CAP) {
         step(
             MODE,
             "stdout",
@@ -168,7 +175,12 @@ fn listen_abstract(_: &str) -> std::io::Result<UnixListener> {
 
 /// The probes in `args` (separated by `--and`), one JSON line each to `out`. With `agent`, `{agent-pid}` in an
 /// argument is that pid.
-fn run_probes(args: &[String], out: &mut dyn Write, agent: Option<i32>) -> villa::Result<()> {
+fn run_probes(
+    b: &saman::Blocking,
+    args: &[String],
+    out: &mut dyn Write,
+    agent: Option<i32>,
+) -> villa::Result<()> {
     let args: Vec<String> = match agent {
         Some(pid) => args
             .iter()
@@ -182,7 +194,7 @@ fn run_probes(args: &[String], out: &mut dyn Write, agent: Option<i32>) -> villa
     }
     for g in groups {
         let (name, rest) = (g[0].as_str(), &g[1..]);
-        let outcome = probe(name, rest).map_err(|Usage(why)| Error::invalid(why))?;
+        let outcome = probe(b, name, rest).map_err(|Usage(why)| Error::invalid(why))?;
         let mut line = ProbeLine {
             probe: name.to_string(),
             arg: rest.join(" "),

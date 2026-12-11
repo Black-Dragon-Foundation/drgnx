@@ -90,8 +90,8 @@ impl Worker {
         let file = list_file(&self.hub);
         if let Some(dir) = file.parent() {
             let at = dir.to_path_buf();
-            crate::clock::blocking(move || {
-                std::fs::create_dir_all(&at)
+            crate::clock::blocking(move |b| {
+                eitri::fs::create_dir_all(b, &at)
                     .map_err(|e| villa::Error::internal(format!("{}: {e}", at.display())))
             })
             .await??;
@@ -99,7 +99,8 @@ impl Worker {
         let body = json!({
             "mirrors": live.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),
         });
-        eitri::fs::write(&file, format!("{body}\n"))
+        eitri::fs::write_async(&file, format!("{body}\n"))
+            .await
             .map_err(|e| villa::Error::internal(format!("{}: {e}", file.display())))
     }
 }

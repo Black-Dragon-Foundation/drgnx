@@ -27,7 +27,7 @@ impl Flight {
 pub trait EditHistory: Send + Sync {
     /// The history of the git worktree ROOT and its tree there; none for a folder that is no git worktree, or a
     /// history that does not open.
-    fn of_tree(&self, root: &Path) -> Option<Arc<dyn TreeHistory>>;
+    fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>>;
 }
 
 /// One worktree's edit history (`history::Hub` with its `Tree`).
@@ -38,27 +38,39 @@ pub trait TreeHistory: Send + Sync {
     /// PLAIN_GIT, every path that differs from the head; one record of session SID caused by CAUSE at END.
     fn claim(
         &self,
+        b: &saman::Blocking,
         named: &[String],
         plain_git: bool,
         sid: &str,
-        cause: verdandi::Cause,
+        cause: spor::Cause,
         end: f64,
-    ) -> verdandi::Result<()>;
+    ) -> villa::Result<()>;
     /// The newest record session SID caused at or before END; with STEP, only one that step caused.
-    fn newest_caused(&self, sid: &str, end: f64, step: Option<i64>) -> Option<i64>;
+    fn newest_caused(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+        end: f64,
+        step: Option<i64>,
+    ) -> Option<i64>;
     /// The boundary of a hold at NOW: the record the user's changes are read from.
-    fn boundary(&self, now: f64) -> verdandi::Result<i64>;
+    fn boundary(&self, b: &saman::Blocking, now: f64) -> villa::Result<i64>;
     /// The user's changes since record SINCE in the files the editor tracks, and those files.
-    fn changes_since(&self, since: i64) -> verdandi::Result<(String, Vec<String>)>;
+    fn changes_since(
+        &self,
+        b: &saman::Blocking,
+        since: i64,
+    ) -> villa::Result<(String, Vec<String>)>;
     /// The cause the next batch of an open buffer's editor carries.
-    fn note_cause(&self, cause: verdandi::Cause);
+    fn note_cause(&self, cause: spor::Cause);
     /// The agent's write of BYTES to REL, recorded before it lands: one record of session SID caused by CAUSE.
     fn on_agent_write(
         &self,
+        b: &saman::Blocking,
         rel: &str,
         bytes: &[u8],
         sid: &str,
-        cause: verdandi::Cause,
+        cause: spor::Cause,
         now: f64,
-    ) -> verdandi::Result<()>;
+    ) -> villa::Result<()>;
 }

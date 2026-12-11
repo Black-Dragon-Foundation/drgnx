@@ -1,0 +1,357 @@
+//! What a window document reads of its window: which regions show, how wide they are, and the centre's tree of groups.
+//! It is a view of the workbench models ([`super::workbench`], the one store), never a source: [`Views::sync`] is its one
+//! writer, and `App` calls it in the same step that changes the workbench (a write-through copy, [[fresh-over-cached]]).
+//! A document that needs a collection reads it with `ui.field` at build time, so a change of the tree is a new tree of
+//! [`Slot`] objects (the document builds again), and a change of a width is a new `ui.switch` key.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use smidja::{Draft, Focus, GroupId, Node, SideFold, WinId};
+use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, SlabId, Stage};
+
+use super::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
+use super::workbench::{Group, Models};
+
+tafl::model! {
+    /// One part of the centre: a group (its `group` is set) or a split of `kids` along `axis` (`row` or `column`).
+    /// `weight` is the part's share of its split (the tree's weight, times 1000).
+    pub struct Slot {
+        pub axis: String,
+        pub weight: u64,
+        pub focused: bool,
+        pub group: Option<Obj<Group>>,
+        pub kids: List<Slot>,
+    }
+}
+
+tafl::model! {
+    /// What the `window` document reads for one OS window.
+    pub struct WindowView {
+        pub title: Obj<TitleRow>,
+        pub status: Obj<StatusBar>,
+        pub crumbs: Obj<Crumbs>,
+        pub left_header: Obj<DockHeader>,
+        pub right_header: Obj<DockHeader>,
+        /// The rail of places (shown when the app declares two or more).
+        pub rail: bool,
+        pub left: bool,
+        pub left_width: u64,
+        pub left_focus: bool,
+        pub right: bool,
+        /// The right region is folded to a strip.
+        pub right_folded: bool,
+        pub right_width: u64,
+        pub right_focus: bool,
+        pub bottom: bool,
+        pub bottom_height: u64,
+        pub center: Obj<Slot>,
+        /// Counts the trees written: the document builds the centre again when it moves.
+        pub tree_gen: u64,
+    }
+}
+
+/// The centre's tree as the document needs it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SlotSpec {
+    Group {
+        id: u64,
+        focused: bool,
+    },
+    Split {
+        axis: &'static str,
+        kids: Vec<(u64, SlotSpec)>,
+    },
+}
+
+/// The window's regions and centre, as a plain value (what [`Views::sync`] writes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewSpec {
+    pub rail: bool,
+    pub left: bool,
+    pub left_width: u64,
+    pub left_focus: bool,
+    pub right: bool,
+    pub right_folded: bool,
+    pub right_width: u64,
+    pub right_focus: bool,
+    pub bottom: bool,
+    pub bottom_height: u64,
+    pub tree: SlotSpec,
+}
+
+fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
+    match n {
+        Node::Leaf(g) => SlotSpec::Group {
+            id: g.0,
+            focused: *focus.base() == Focus::Center(*g),
+        },
+        Node::Split {
+            axis,
+            children,
+            weights,
+        } => SlotSpec::Split {
+            axis: match axis {
+                smidja::Axis::Row => "row",
+                smidja::Axis::Column => "column",
+            },
+            kids: children
+                .iter()
+                .zip(weights)
+                .map(|(c, w)| ((*w * 1000.0).round().max(1.0) as u64, spec_node(c, focus)))
+                .collect(),
+        },
+    }
+}
+
+/// The view of window W in DRAFT (none: no such window).
+pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
+    let win = draft.window(w)?;
+    let focus = win.focus.base().clone();
+    let tree = match win.center.full_size {
+        Some(g) => SlotSpec::Group {
+            id: g.0,
+            focused: focus == Focus::Center(g),
+        },
+        None => spec_node(&win.center.tree, &focus),
+    };
+    Some(ViewSpec {
+        rail: draft.rail_shown(w),
+        left: win.left.visible && win.fold.left == SideFold::Open,
+        left_width: u64::from(win.left.width),
+        left_focus: win.focus_visible && focus == Focus::Left,
+        right: win.right.visible,
+        right_folded: win.fold.right == SideFold::Folded,
+        right_width: u64::from(win.right.width),
+        right_focus: win.focus_visible && focus == Focus::Right,
+        bottom: win.bottom.visible,
+        bottom_height: u64::from(win.bottom.height),
+        tree,
+    })
+}
+
+/// The chrome's own objects a window view points at (the [`super::chrome::Chrome`]'s).
+#[derive(Clone, Copy)]
+pub struct ChromeObjs {
+    pub title: Obj<TitleRow>,
+    pub status: Obj<StatusBar>,
+    pub crumbs: Obj<Crumbs>,
+    pub left: Obj<DockHeader>,
+    pub right: Obj<DockHeader>,
+}
+
+/// One window's view object and what it was last written from.
+struct View {
+    obj: Obj<WindowView>,
+    read: Formula<WindowView>,
+    spec: ViewSpec,
+    /// The slab that holds the centre's [`Slot`] objects: a new tree is a new slab, and the old one is dropped with its
+    /// objects (so a replaced tree leaves nothing behind).
+    tree_slab: SlabId,
+}
+
+/// The windows' views. The writer is [`Views::sync`].
+#[derive(Default)]
+pub struct Views {
+    by_window: BTreeMap<u64, View>,
+}
+
+impl Views {
+    /// The view object of window W, for the `window` document's argument.
+    pub fn obj(&self, w: u64) -> Option<Obj<WindowView>> {
+        self.by_window.get(&w).map(|v| v.obj)
+    }
+
+    /// The group card objects the view of W holds, in order (the cards on the window).
+    pub fn groups(&self, w: u64) -> Vec<u64> {
+        fn walk(s: &SlotSpec, out: &mut Vec<u64>) {
+            match s {
+                SlotSpec::Group { id, .. } => out.push(*id),
+                SlotSpec::Split { kids, .. } => kids.iter().for_each(|(_, k)| walk(k, out)),
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(v) = self.by_window.get(&w) {
+            walk(&v.spec.tree, &mut out);
+        }
+        out
+    }
+
+    /// Window W's view holds SPEC, with the chrome's own objects HEADERS. A window not seen before gets its objects.
+    /// True when anything changed.
+    pub fn sync(
+        &mut self,
+        e: &mut Engine,
+        wb: &Models,
+        w: u64,
+        spec: ViewSpec,
+        objs: ChromeObjs,
+    ) -> bool {
+        if let Some(v) = self.by_window.get(&w)
+            && v.spec == spec
+        {
+            return false;
+        }
+        let value = |center: Obj<Slot>, tree_gen: u64| WindowView {
+            tree_gen,
+            title: objs.title,
+            status: objs.status,
+            crumbs: objs.crumbs,
+            left_header: objs.left,
+            right_header: objs.right,
+            rail: spec.rail,
+            left: spec.left,
+            left_width: spec.left_width,
+            left_focus: spec.left_focus,
+            right: spec.right,
+            right_folded: spec.right_folded,
+            right_width: spec.right_width,
+            right_focus: spec.right_focus,
+            bottom: spec.bottom,
+            bottom_height: spec.bottom_height,
+            center,
+        };
+        match self.by_window.get_mut(&w) {
+            Some(v) => {
+                // the tree is made again only when it differs; the other fields are patched in place
+                let old = e.pull(v.read);
+                let replaced = v.spec.tree != spec.tree;
+                let new = if replaced {
+                    let gen_ = old.tree_gen + 1;
+                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree);
+                    let old_slab = std::mem::replace(&mut v.tree_slab, slab);
+                    (value(center, gen_), Some(old_slab))
+                } else {
+                    (value(old.center, old.tree_gen), None)
+                };
+                e.write(Origin::Model, |wr| v.obj.update(wr, |m| *m = new.0));
+                if let Some(old_slab) = new.1 {
+                    e.drop_slab(old_slab);
+                }
+                v.spec = spec;
+            }
+            None => {
+                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree);
+                let slab = e.slab(InstanceKey {
+                    doc: format!("window-view-{w}").into(),
+                    path: Arc::from(&[][..]),
+                });
+                let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0)));
+                let read = e.formula(slab, Stage::Formula, move |r| obj.get(r));
+                self.by_window.insert(
+                    w,
+                    View {
+                        obj,
+                        read,
+                        spec,
+                        tree_slab,
+                    },
+                );
+            }
+        }
+        true
+    }
+
+    /// Window W is gone: its view goes, with the objects of its tree.
+    pub fn close(&mut self, e: &mut Engine, w: u64) {
+        if let Some(v) = self.by_window.remove(&w) {
+            e.drop_slab(v.tree_slab);
+        }
+    }
+}
+
+/// The objects of SPEC, written in one transaction into a slab of their own (generation GEN of window W's tree): a
+/// split's `kids` list is made first (the engine makes a list, a write does not). The slab goes with the tree.
+fn write_tree(
+    e: &mut Engine,
+    wb: &Models,
+    w: u64,
+    gen_: u64,
+    spec: &SlotSpec,
+) -> (Obj<Slot>, SlabId) {
+    fn lists(e: &mut Engine, slab: SlabId, s: &SlotSpec, out: &mut Vec<List<Slot>>) {
+        match s {
+            SlotSpec::Group { .. } => out.push(e.list_in::<Slot>(slab)),
+            SlotSpec::Split { kids, .. } => {
+                out.push(e.list_in::<Slot>(slab));
+                for (_, k) in kids {
+                    lists(e, slab, k, out);
+                }
+            }
+        }
+    }
+    let slab = e.slab(InstanceKey {
+        doc: format!("window-view-{w}-tree").into(),
+        path: Arc::from(&[u32::try_from(gen_).unwrap_or(u32::MAX)][..]),
+    });
+    let mut made = Vec::new();
+    lists(e, slab, spec, &mut made);
+    let groups: BTreeMap<u64, Obj<Group>> = {
+        let mut ids = Vec::new();
+        collect(spec, &mut ids);
+        ids.into_iter()
+            .filter_map(|g| wb.group(e, GroupId(g)).map(|o| (g, o)))
+            .collect()
+    };
+    let mut lists = made.into_iter();
+    let center = e.write(Origin::Model, |w| {
+        fn put(
+            w: &mut tafl::Wr,
+            slab: SlabId,
+            s: &SlotSpec,
+            weight: u64,
+            lists: &mut std::vec::IntoIter<List<Slot>>,
+            groups: &BTreeMap<u64, Obj<Group>>,
+        ) -> Obj<Slot> {
+            let own = lists.next().expect("a list for every slot");
+            match s {
+                SlotSpec::Group { id, focused } => w.insert_in(
+                    slab,
+                    Slot {
+                        axis: String::new(),
+                        weight,
+                        focused: *focused,
+                        group: groups.get(id).copied(),
+                        kids: own,
+                    },
+                ),
+                SlotSpec::Split { axis, kids } => {
+                    let objs: Vec<Obj<Slot>> = kids
+                        .iter()
+                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups))
+                        .collect();
+                    let mut prev = None;
+                    for o in &objs {
+                        own.splice(
+                            w,
+                            tafl::Splice::Insert {
+                                after: prev,
+                                items: vec![o.model_ref()],
+                            },
+                        );
+                        prev = Some(o.key());
+                    }
+                    w.insert_in(
+                        slab,
+                        Slot {
+                            axis: (*axis).to_owned(),
+                            weight,
+                            focused: false,
+                            group: None,
+                            kids: own,
+                        },
+                    )
+                }
+            }
+        }
+        put(w, slab, spec, 1000, &mut lists, &groups)
+    });
+    (center, slab)
+}
+
+fn collect(s: &SlotSpec, out: &mut Vec<u64>) {
+    match s {
+        SlotSpec::Group { id, .. } => out.push(*id),
+        SlotSpec::Split { kids, .. } => kids.iter().for_each(|(_, k)| collect(k, out)),
+    }
+}

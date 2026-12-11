@@ -41,6 +41,21 @@ is the `classname` the report gave it (nextest's binary id) and `{test}` the tes
 a row with no reported class has an empty `{class}` and the whole name as `{test}`;
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
 
+A stage may also say `progress = "nextest"`. While the stage runs, the runner reads its output as cargo-nextest prints it,
+and the hub shows how far the tests are (`jobs` shows `120/400 tests`; `jobs why` lists the tests that run slow, and the
+ones on a retry). `progress` only shows; it never changes a verdict, and it is not part of the stage's key. A name that
+is no reader is refused, with the list of readers.
+
+A compiler cache (`[caches.NAME]`) may say `stats = { command = ["sccache", "--show-stats", "--stats-format", "json"],
+reader = "cache-json" }`. After the stage's own command, in the same container, the runner runs `command` (at most 10 s,
+where the image has `timeout`) and reads its output with the reader. The hub then shows the hits and the misses of the
+cache for that stage (`jobs why`, the job's end). The stats run in the stage's container because the tool keeps its counts
+in a server process that ends with the container. They only show: the stage's verdict is the exit of its own command,
+and a stats command that fails or prints what the reader cannot read gives no counts. `command` is an argv; it names no
+placeholder. `reader = "cache-json"` reads the JSON that sccache 0.19 prints (the per-language counts of cache hits and
+cache misses, summed); a name that is no reader is refused, with the list of readers. A cache used by an artifact's build
+gets no stats.
+
 ## Defaults, tools and wall time
 
 - `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.
@@ -57,6 +72,26 @@ the tool's own exact-match flag goes in the stage's `run` before the argv item `
 
 A job that sits at its memory cap with almost no CPU for five minutes ends as `infra: thrash` (not red, not rerun):
 it is swapping its own pages, and more time would not help. Nothing to configure.
+
+## Memory, cores and `{jobs}`
+
+Do not size a stage by hand: the runner sizes it from what the stage used before.
+
+- `mem = [MIN, MAX]` are bounds, not a size. Leave `MIN` low (`2048`) and `MAX` at the most one run may ever take: the
+  grant between them comes from the stage's cold runs (the biggest need they showed, times a margin). A stage with no
+  `mem` may run with the whole machine's room. Do not set `MIN` near a cold build's peak to avoid an `oom`: that holds
+  room for every run, warm ones too.
+- `cores` is left out for a stage that compiles: the default is one core up to the cores the machine can give, learned down
+  from what the stage's runs used. A pack that names a range keeps it.
+- `{jobs}` goes where the tool takes its parallelism (`-j {jobs}`, `--build-jobs {jobs}`). It is the most units that fit
+  in the grant: the stage's measured unit peaks (`drgnx jobs peaks`) say how much each unit takes, and `unit-mib` (a
+  stage field, or the preset's: `cargo` has `2560`) says it before any peak is measured. A literal `-j 6`, `--jobs 6`
+  or `--build-jobs 6` on a stage whose preset places `{jobs}` (`jobs-flag` or `jobs-env`) is refused by the pack lint:
+  the number is the grant's, not the pack's.
+- The first run of a stage that needs much memory has no cold row. It reserves its whole `MAX` and runs alone with the
+  other such stages (one at a time per machine, `jobs.sizing.probes`): `jobs why` says `probe`. After one cold run the
+  stage is sized from its own numbers. A run that ends `oom` goes back to the queue with a larger cap, or with fewer
+  `{jobs}` when the cap is at its limit, and ends `oom` only when the machine cannot give more (`jobs.sizing.oom-rerun`).
 
 ## Where `/tmp` lives
 
@@ -91,7 +126,8 @@ stage only for trees you trust, and prefer to give it to the gate role (your own
 A stage may name a `preset`: a toolchain's defaults as data. A preset says which commands the image needs (`tools`),
 the build-output folders the tool writes (`[outputs.NAME]`: its `path`, how a borrowed folder reaches the tool through
 `point` as an env var, argv items or a bind mount, whether the tool trusts mtimes, when reuse is safe, how to trim),
-its caches (`[caches.NAME]`), where `{jobs}` goes (`jobs-env`, `jobs-flag`), how its units are listed and selected
+its caches (`[caches.NAME]`: `kind`, `env`, and `size-env`, the variable that sets the tool's own size limit, such as
+`SCCACHE_CACHE_SIZE`: the runner sets it to the cache's share, in MiB), where `{jobs}` goes (`jobs-env`, `jobs-flag`), how its units are listed and selected
 (`[units]`) and how its results are read (`[results]`). A stage's own fields win over its preset's, field by field, and
 the resolved preset is part of the stage's key: a change to a preset is a change to the key. A stage that names no
 preset uses `plain`, which adds nothing.
@@ -109,6 +145,8 @@ Built in (one file each, shipped with the hub):
 - `cmake`: the build folder through `-B`; a compiler cache.
 - `zig`: the two cache and output folders through flags.
 - `plain`: nothing, results by exit status.
+- `dotnet`, `git`, `files`: no output folder and no stage defaults; they exist for their `[fetch]` table (see "Fetching
+  what a stage needs").
 
 A preset may also give `unit-from-argv`, a regular expression over a process's command line whose captures name the
 unit it works on in `drgnx jobs peaks` (`cargo`: the crate and its kind; `cmake`: the source file). Without it a
@@ -123,6 +161,11 @@ The output folders a preset declares are **pooled** on a runner: a job borrows a
 the tool rebuilds only what changed (a gate never borrows an author's folder, and a folder tied to lock files is
 reused only for the same lock files). When every folder is in use the job waits, and `jobs why` says which output.
 A stage that must always build from scratch sets `outputs-pool = false`. A job with keys always gets fresh folders.
+
+A stage reaches its output folders through its preset (the `cargo` preset sets `CARGO_TARGET_DIR`), or by name with
+`{out:NAME}`. `{build}` and a bare `{out}` are an artifact build's own folders: a stage that names one is refused with
+its line. If a runner still meets a placeholder that is not set for the job, the job ends `infra: pack`, which never
+counts against the runner.
 
 ## Pass records
 
@@ -170,14 +213,98 @@ its own gate.
 
 ## Not built yet
 
-Matrices, sync, sparse checkouts, shards, bisect, fetch artifacts, the `ktap` parser, macOS stages and git-URL inputs are
+Matrices, sync, sparse checkouts, shards, bisect, the `ktap` parser, macOS stages and git-URL inputs are
 reserved: a pack that uses one is refused with "not built yet (after launch)" and its line.
 
 ## drgnx's own pack
 
 drgnx builds and tests itself with this file: `.drgnx/jobs.toml` in this repository. Its toolchain is an `image` artifact
 (the container `test/container/Containerfile.rust` builds, keyed by the files its tag hashes), `CARGO_HOME` and sccache
-are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser and `select = "args:--filterset=binary_id(={class}) & test(={test})"`), `doctest`, `deny`, `xtask` and `measure` (the timing lane). Two pipelines: `quick` (`fmt clippy build`) and
-`full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
+are named caches, and the stages are `fmt`, `clippy`, `build`, `nextest` (the `junit` parser, its report from nextest's
+`ci` profile in `.config/nextest.toml`, and `select = "args:--filterset=binary_id(={class}) & test(={test})"`),
+`doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
+change that breaks that build is red; it is in `full`, not in the gate) and `measure` (the timing lane). Every stage that runs cargo names the `cargo` preset, so its
+`target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
+set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
+`deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the
+models are the `test-models` fetch (`.github/ci/models.files`, the `files` preset). A test keeps each list equal to the
+pins it copies. The stages that compile give `mem = [2048, 22528]` and `-j {jobs}`
+and no `cores`: the runner sizes them from their own runs. Two pipelines: `quick` (`fmt clippy build`) and `full`. It names no machine; the timing stage's island is the `{island}` the runner fills in, and anything that pins a
 stage to one of your machines goes in your overlay (`ratatoskr jobs pack show` marks what the overlay adds or replaces).
 Run it with `ratatoskr jobs check WORKTREE quick` ([jobs](jobs.md)).
+
+## Fetch artifacts and networked stages
+
+A pack entry may reach the network in two ways. Both need `hosts`, a list of allowed targets (`name:port`).
+
+- A `fetch` artifact (`kind = "fetch"`) downloads dependencies into a tree. It takes `hosts`, `pins` and `config`
+  (files read from the base commit), and `tree` (the paths it makes). A fetch needs hosts unless its preset is `files`.
+- A stage may declare `hosts` to reach the network itself. Such an entry holds no `key`, `host` or `features`.
+
+Other keys of a fetch artifact:
+
+- `refresh = "7d"`: the key includes the current period, so the tree is fetched again each period.
+- `pinned = "none"` needs `refresh`.
+- A use may say `at = "path"` (mount the tree read-only at that path) or `use = "cow"` (a copy-on-write layer, so a
+  build may write into it).
+
+A job with `hosts` gets private caches and no pooled outputs. The runner deletes its caches when the attempt ends.
+The runner checks `hosts` again, not only the hub.
+
+## Fetching what a stage needs: `deps` and the `files` preset
+
+A built-in preset may have a `[fetch]` table: how to fetch the dependencies of its toolchain with a network, and how a
+stage then uses them with none. A stage that sets `deps = true` (or a table `deps = { pins = [...], config = [...],
+tree = [...] }` to replace those lists, or `deps = false` to turn it off) gets, with no more lines in the pack:
+
+- one fetch artifact for its preset, named `deps-PRESET` (`deps-cargo`; the name has no `:`, which a mount name may
+  not have). All the stages of one preset share it: two stages whose toolchain, `pins`, `config` or `tree` differ are
+  refused, naming the key;
+- a use of that artifact, and the environment the preset says (`CARGO_HOME`, `CARGO_NET_OFFLINE`, ...). The stage's
+  own `env` value wins;
+- when the preset has a `prepare`, the stage's `run` is wrapped so that the preparation runs before it, and the stage
+  needs a `run`.
+
+A stage with `deps` has no `hosts`: the network belongs to the fetch. `deps` needs a `preset` and a `toolchain`. A preset
+of your own under `.drgnx/presets/` has no `[fetch]` use: the pack is read before the project's presets are known, so
+a `deps` is refused unless the preset is built-in. (It is stricter on purpose: the set of hosts a stage may reach then
+never comes from a file of the branch.)
+
+| Preset | Shape | Pins | Hosts |
+|---|---|---|---|
+| `cargo` | `vendor` (`cargo vendor`, a `cow` CARGO_HOME) | `Cargo.lock`, `**/Cargo.toml` | `index.crates.io`, `static.crates.io` |
+| `go` | `vendor` (`go mod vendor`, `-mod=vendor`) | `**/go.mod`, `**/go.sum` | `proxy.golang.org`, `sum.golang.org` |
+| `python` | `vendor` (wheels with `pip download --require-hashes`, `PIP_FIND_LINKS`) | `requirements*.txt` | `pypi.org`, `files.pythonhosted.org` |
+| `npm`, `pnpm`, `yarn` | `cache` of the package manager (`npm ci`, `pnpm fetch`, `yarn install`) | `package.json` files and the lock file | `registry.npmjs.org` (`yarn`: and `registry.yarnpkg.com`) |
+| `maven`, `gradle` | `cache` (a local repository or user home; `maven` has `pinned = "none"`, so give its fetch a `refresh`) | `pom.xml`; the Gradle build and lock files | `repo.maven.apache.org`, `plugins.gradle.org` |
+| `zig` | `cache` (`zig build --fetch`) | `build.zig`, `build.zig.zon` | `github.com`, `codeload.github.com` |
+| `dotnet` | `cache` (`dotnet restore --locked-mode`) | project and lock files | `api.nuget.org` |
+| `git` | `vendor` (a shallow fetch of each commit of `.gitlinks`, no `.git`) | `.gitlinks` | `github.com` |
+| `files` | `vendor` (a list of files) | the list files you name | the hosts you name |
+
+The `files` preset has no container step. Its artifact names list files as `pins` (`URL SHA256 [NAME]` per line, `#`
+comments; `NAME` is plain words with `/` between them, and the URL's last part when absent). The runner itself downloads
+each URL through its proxy, checks the SHA-256, and writes `NAME` into the artifact. A URL whose host `hosts` do not
+cover is refused before any download. One wrong sum fails the whole fetch and leaves no file. A stage reads the folder as
+`{art:NAME}`.
+
+The commands of the presets other than `cargo` and `files` are written to the tool's documented offline flags. Check
+them against your tool's version before you rely on a stage: a stage whose tool still asks for the network fails at
+once ("an offline stage with a missing package fails fast"), it does not hang.
+
+## The `net` allow class
+
+`ratatoskr jobs allow` has a fourth class, `net`, beside `image`, `tool` and `host`. A `net` value is one of:
+
+- an exact target, `name:port`;
+- a suffix entry, `*.name.tld:port`. It matches names under the suffix at a dot boundary and the exact port. It never
+  matches an IP literal. A suffix with fewer than 2 labels, a public suffix such as `co.uk`, or a suffix that covers a
+  metadata name is refused;
+- `NAME@HASH`: a networked entry by name and the 64-hex hash of its resolved entry. It lets one version of the entry
+  reach the network.
+
+`ratatoskr jobs allow PROJECT net '*.hf.co:443'` prints a warning on stderr for a suffix of fewer than three labels
+(it covers every name under a registrable domain); the entry is still added.
+
+A job whose hosts are not all on the list waits for the project's allow list. Each refusal names `NAME@HASH`. A gate
+checks its own hash; an author checks the hash of the gate it is based on.

@@ -126,25 +126,28 @@ impl Sampler {
 /// The processes of the cgroup at SLICE (its own `cgroup.procs` and every folder below), read from `/proc`. A process
 /// that exits while it is read is left out.
 #[cfg(target_os = "linux")]
-pub fn scan(slice: &std::path::Path) -> Vec<Proc> {
-    fn pids(dir: &std::path::Path, out: &mut Vec<u32>) {
+pub fn scan(b2: &saman::Blocking, slice: &std::path::Path) -> Vec<Proc> {
+    fn pids(b: &saman::Blocking, dir: &std::path::Path, out: &mut Vec<u32>) {
         if let Ok(t) = eitri::read_string(
+            b,
             std::path::Path::new(&dir.join("cgroup.procs")),
             eitri::SMALL_FILE,
         ) {
             out.extend(t.lines().filter_map(|l| l.trim().parse::<u32>().ok()));
         }
-        if let Ok(rd) = std::fs::read_dir(dir) {
+        if let Ok(rd) = eitri::fs::read_dir(b, dir) {
             for e in rd.flatten() {
                 if e.file_type().is_ok_and(|t| t.is_dir()) {
-                    pids(&e.path(), out);
+                    pids(b, &e.path(), out);
                 }
             }
         }
     }
     let mut all = vec![];
-    pids(slice, &mut all);
-    all.into_iter().filter_map(read_proc).collect()
+    pids(b2, slice, &mut all);
+    all.into_iter()
+        .filter_map(|pid| read_proc(b2, pid))
+        .collect()
 }
 
 /// A running sample of one job's cgroup, on its own thread.
@@ -167,9 +170,9 @@ pub fn watch(slice: std::path::PathBuf, pattern: Option<&str>) -> Option<Watch> 
     };
     let stop = saman::Cancel::new();
     let flag = stop.clone();
-    match saman::spawn_thread("sleipnir-peaks", move || {
+    match saman::spawn_thread("sleipnir-peaks", move |b| {
         while !flag.is_cancelled() {
-            sampler.sample(scan(&slice));
+            sampler.sample(scan(b, &slice));
             stund::sleep_blocking(EVERY);
         }
         sampler.finish()
@@ -185,16 +188,17 @@ pub fn watch(slice: std::path::PathBuf, pattern: Option<&str>) -> Option<Watch> 
 #[cfg(target_os = "linux")]
 impl Watch {
     /// Stops the sampling: the peaks it saw.
-    pub fn end(self) -> Vec<Peak> {
+    pub fn end(self, b: &saman::Blocking) -> Vec<Peak> {
         self.stop.cancel();
-        self.thread.join().unwrap_or_default()
+        saman::join(b, self.thread).unwrap_or_default()
     }
 }
 
 /// Process PID as `/proc` has it now.
 #[cfg(target_os = "linux")]
-pub fn read_proc(pid: u32) -> Option<Proc> {
+pub fn read_proc(b2: &saman::Blocking, pid: u32) -> Option<Proc> {
     let status = eitri::read_string(
+        b2,
         std::path::Path::new(&format!("/proc/{pid}/status")),
         eitri::SMALL_FILE,
     )
@@ -204,13 +208,14 @@ pub fn read_proc(pid: u32) -> Option<Proc> {
         .find_map(|l| l.strip_prefix("VmHWM:"))
         .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())?;
     let comm = eitri::read_string(
+        b2,
         std::path::Path::new(&format!("/proc/{pid}/comm")),
         eitri::SMALL_FILE,
     )
     .ok()?
     .trim()
     .to_string();
-    let argv = std::fs::read(format!("/proc/{pid}/cmdline"))
+    let argv = eitri::fs::read(b2, format!("/proc/{pid}/cmdline"))
         .ok()?
         .split(|b| *b == 0)
         .filter(|a| !a.is_empty())
@@ -322,10 +327,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_proc_read_gives_the_command_argv_and_resident_peak() {
-        let held = vec![1u8; 64 << 20];
-        let me = read_proc(std::process::id()).expect("own /proc entry");
-        assert!(held.iter().all(|b| *b == 1));
-        assert!(!me.comm.is_empty() && !me.argv.is_empty(), "{me:?}");
-        assert!(me.hwm_kib >= 64 * 1024, "{me:?}");
+        saman::entry(|b| {
+            let held = vec![1u8; 64 << 20];
+            let me = read_proc(b, std::process::id()).expect("own /proc entry");
+            assert!(held.iter().all(|b| *b == 1));
+            assert!(!me.comm.is_empty() && !me.argv.is_empty(), "{me:?}");
+            assert!(me.hwm_kib >= 64 * 1024, "{me:?}");
+        })
+        .unwrap();
     }
 }

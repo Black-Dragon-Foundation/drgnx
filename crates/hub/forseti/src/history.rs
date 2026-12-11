@@ -9,8 +9,78 @@ use crate::model::{Expected, Grant, JobSpec, Verdict};
 pub const DEFAULT_MINUTES: f64 = 10.0;
 /// The runs a median (the time, the CPU, the wall, the disk) is taken over.
 pub const LAST_RUNS: usize = 5;
-/// The runs the memory's p95 is taken over, and so how many a key keeps: a peak is rare, so it needs a longer look.
-pub const MEMORY_RUNS: usize = 10;
+/// The runs the expected memory (the p95 that sizes a small job's start gap) is taken over.
+const EXPECTED_RUNS: usize = 10;
+/// Until the two-set prune: how many rows the queue's list keeps per key and machine.
+pub const KEEP_ROWS: usize = 10;
+
+/// Whether a run borrowed an output folder, and whether that folder was built at the same lock and toolchain epoch (the
+/// slot's key). A run with no history of it (a migrated row) counts as `SameEpoch`: warm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reuse {
+    None,
+    OtherEpoch,
+    #[default]
+    SameEpoch,
+}
+
+impl Reuse {
+    /// The word the store keeps.
+    pub fn word(self) -> &'static str {
+        match self {
+            Reuse::None => "none",
+            Reuse::OtherEpoch => "other-epoch",
+            Reuse::SameEpoch => "same-epoch",
+        }
+    }
+
+    /// The value of a stored WORD; an unknown word is a migrated row's, so `SameEpoch`.
+    pub fn from_word(word: &str) -> Reuse {
+        match word {
+            "none" => Reuse::None,
+            "other-epoch" => Reuse::OtherEpoch,
+            _ => Reuse::SameEpoch,
+        }
+    }
+}
+
+/// What a run was predicted to be at its start: a cold build (all of its work) or a warm one (a reused folder at the
+/// same epoch with no heavy unit to rebuild).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Predicted {
+    Cold,
+    Warm,
+}
+
+/// What a row says about the sizing of its run (the design `2026-12-06-job-sizing`, §5.1). The default is a migrated
+/// row's: a warm run that was not censored.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RowSizing {
+    /// The true need is above `mem_peak_mib`: the run ended `oom` (the peak is its cap), or the ladder evicted it
+    /// while it used more than its reservation (the peak is its use then).
+    #[serde(default)]
+    pub censored_mem: bool,
+    /// The `{jobs}` the run had; 0: the run took none.
+    #[serde(default)]
+    pub jobs: u32,
+    #[serde(default)]
+    pub reuse: Reuse,
+    /// The prediction at the run's start; none: made before the prediction existed.
+    #[serde(default)]
+    pub predicted: Option<Predicted>,
+    /// The reservation the run would have had as a warm run (`warm × reserve-margin`), MiB; 0: it had no warm figure.
+    /// A warm prediction is a hit when the peak is at or under it.
+    #[serde(default)]
+    pub warm_figure_mib: u64,
+    /// `cpu_s ≥ 0.9 × cores × wall_s`: the run used all its cores.
+    #[serde(default)]
+    pub censored_cpu: bool,
+    /// The run's biggest processes by unit: `(unit, peak MiB)`, the 20 biggest.
+    #[serde(default)]
+    pub units: Vec<(String, u64)>,
+}
 
 /// One finished run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +104,9 @@ pub struct HistRow {
     /// What the job's cgroup read and wrote, MiB (`io.stat`); 0: not measured.
     #[serde(default)]
     pub io_mib: u64,
+    /// What the row says of the run's sizing.
+    #[serde(default)]
+    pub sz: RowSizing,
 }
 
 /// The key runs of the same work share: the kind, then the suite (a check's stage), the class of the rows selected
@@ -59,7 +132,7 @@ pub fn history_key(spec: &JobSpec) -> String {
         );
     }
     let tree = spec.tree.to_string_lossy();
-    let args: Vec<String> = spec.command.iter().map(|a| normalise(a, &tree)).collect();
+    let args = normalise_args(&spec.command, &tree);
     format!(
         "{kind}{SEP}cmd{SEP}{}{SEP}project={project}",
         args.join(&SEP.to_string())
@@ -90,6 +163,41 @@ fn replace_through(s: &str, marker: &str, with_name: bool, token: &str) -> Strin
     out
 }
 
+/// The parallelism flags that name a number of jobs: a change of parallelism is never a new key.
+const JOBS_FLAGS: [&str; 3] = ["-j", "--jobs", "--build-jobs"];
+
+/// ARGS with the paths normalised ([`normalise`]) and every value of a parallelism flag written as `{jobs}`: `-j 6`,
+/// `-j6`, `--jobs=6`, `--build-jobs 4`.
+fn normalise_args(args: &[String], tree: &str) -> Vec<String> {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if JOBS_FLAGS.contains(&a.as_str()) && args.get(i + 1).is_some_and(|n| number(n)) {
+            out.push(a.clone());
+            out.push("{jobs}".into());
+            i += 2;
+            continue;
+        }
+        // `-j6`, `--jobs=6`: written as the two items `-j`, `{jobs}`, the same as `-j 6`
+        let joined = JOBS_FLAGS.iter().find_map(|f| {
+            let rest = a.strip_prefix(f)?;
+            let value = rest.strip_prefix('=').unwrap_or(rest);
+            (number(value) && (rest.starts_with('=') || *f == "-j")).then_some(*f)
+        });
+        match joined {
+            Some(f) => {
+                out.push(f.to_string());
+                out.push("{jobs}".into());
+            }
+            None => out.push(normalise(a, tree)),
+        }
+        i += 1;
+    }
+    out
+}
+
 fn normalise(arg: &str, tree: &str) -> String {
     let mut a = if tree.len() > 1 {
         arg.replace(tree.trim_end_matches('/'), "{tree}")
@@ -100,9 +208,13 @@ fn normalise(arg: &str, tree: &str) -> String {
     replace_through(&a, "/.claude/tmp", false, "{tmp}")
 }
 
-/// The last N undisturbed rows, newest first.
+/// The last N undisturbed rows that ran to a pass or a red, newest first: an `oom`, a timeout or an eviction ended the
+/// run early, so its time, CPU and memory say little of a full run (they teach the estimate, [`crate::estimate`]).
 fn last_undisturbed(rows: &[HistRow], n: usize) -> Vec<&HistRow> {
-    let mut good: Vec<&HistRow> = rows.iter().filter(|r| !r.disturbed).collect();
+    let mut good: Vec<&HistRow> = rows
+        .iter()
+        .filter(|r| !r.disturbed && matches!(r.verdict, Verdict::Pass | Verdict::Red))
+        .collect();
     good.sort_by_key(|r| std::cmp::Reverse(r.at));
     good.truncate(n);
     good
@@ -119,7 +231,7 @@ fn median(mut xs: Vec<f64>) -> f64 {
 }
 
 /// Time (minutes, × `ratio`), mean CPU and IO of the newest [`LAST_RUNS`] of non-empty `rows` (newest first), and the
-/// p95 peak memory (nearest rank) of all of them (up to [`MEMORY_RUNS`]).
+/// p95 peak memory (nearest rank) of all of them (up to [`EXPECTED_RUNS`]).
 fn from_rows(all: &[&HistRow], ratio: f64) -> Expected {
     let rows = &all[..all.len().min(LAST_RUNS)];
     let minutes = median(rows.iter().map(|r| r.wall_s / 60.0).collect()) * ratio;
@@ -176,11 +288,11 @@ pub fn expected(
     speed_ratio: f64,
     suite_default: Option<f64>,
 ) -> Expected {
-    let own = last_undisturbed(rows, MEMORY_RUNS);
+    let own = last_undisturbed(rows, EXPECTED_RUNS);
     if !own.is_empty() {
         return from_rows(&own, 1.0);
     }
-    let elsewhere = last_undisturbed(other, MEMORY_RUNS);
+    let elsewhere = last_undisturbed(other, EXPECTED_RUNS);
     if !elsewhere.is_empty() {
         return from_rows(&elsewhere, speed_ratio);
     }
@@ -279,6 +391,7 @@ mod tests {
             warm: true,
             disk_gib: None,
             io_mib: 0,
+            sz: RowSizing::default(),
         }
     }
 

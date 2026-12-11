@@ -106,7 +106,7 @@ where
     Ev<S>: skuld::Events,
 {
     type Event = Ev<S>;
-    fn step(&mut self, ev: Ev<S>) -> Vec<Ev<S>> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev<S>) -> Vec<Ev<S>> {
         let what = format!("{:?} at {}", ev.0, self.now);
         match &ev.0 {
             CoIn::Now(t) => self.now = *t,
@@ -311,6 +311,7 @@ fn runner_job_runs_on_edge_points_at_the_runner() {
     let runner = vegvisir::RunnerFact {
         trust: "mine".into(),
         state: "ready".into(),
+        look: vegvisir::RunnerLook::Ready,
         jobs: 1,
         icon: "server".into(),
         cost: None,
@@ -1674,6 +1675,7 @@ fn the_target_of_a_plan_is_written_and_null_clears_it() {
                 .await
                 .unwrap()
         );
+        fx.front.end_now().await;
     })
 }
 /// A session on TASK (a bare task id), in state STATE.
@@ -1817,6 +1819,7 @@ fn a_task_without_a_plan_sits_under_no_plan() {
             vegvisir::Event::Graph(vegvisir::GraphFact::Plan { id, title, .. })
                 if id == "no-plan" && title == "No plan"
         )));
+        front.end_now().await;
     })
 }
 

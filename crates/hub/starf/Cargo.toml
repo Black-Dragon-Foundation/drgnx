@@ -30,9 +30,9 @@ norn = { path = "../norn", version = "0.1.0" }
 saga = { path = "../saga", version = "0.1.0" }  # the plans' and specs' text (task_effects, comments)
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the shell tracer (trace::shell)
 vegvisir = { path = "../vegvisir", version = "0.1.0" }  # a runner's facts (machines)
-verdandi = { path = "../verdandi", version = "0.1.0" }  # a conclusion's cause (conclusions)
+spor = { path = "../spor", version = "0.1.0" }  # a conclusion's cause (conclusions)
 rusqlite.workspace = true
-similar = "2.7"
+similar = { workspace = true }
 sha2.workspace = true  # a comment anchor's key
 tokio.workspace = true
 serde_json.workspace = true
@@ -50,6 +50,7 @@ stjorn = { path = "../stjorn", version = "0.1.0", features = ["test-support"] } 
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }
+raun.workspace = true  # a full blocking class (`raun::hold`): the presence lookups' wait for git
 tempfile.workspace = true
 proptest.workspace = true  # the shell-command parser never panics and is deterministic (work::shell_read)
 

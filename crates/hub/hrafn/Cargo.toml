@@ -12,6 +12,8 @@ autotests = false  # tests/main.rs is the one binary of the files that need no p
 # The host-side doors (git CLI, the gix door of touched trees, file watcher) behind the `Git`, `TreeGit` and `Watch` traits.
 default = ["host"]
 host = ["dep:notify", "dep:gix", "dep:inotify", "dep:libc"]
+# Test-only: a store's pressure fed by a test (`CodeStore::observe_pressure`); off in the binary install.sh builds.
+test-hooks = ["urdr/test-hooks"]
 
 [dependencies]
 eitri = { path = "../eitri", version = "0.1.0" }
@@ -25,6 +27,7 @@ villa.workspace = true  # the errors of the public functions
 annall.workspace = true  # the worker process prints its failure through it
 stig.workspace = true  # the names of the environment a child sees
 tracing.workspace = true
+inventory.workspace = true  # the code index's and the vector cache's `Schema` in urdr's registry
 tokio = { workspace = true, features = ["io-util"] }  # the searchers' output, read line by line
 serde.workspace = true
 serde_json.workspace = true
@@ -53,6 +56,7 @@ notify = { workspace = true, optional = true }
 [dev-dependencies]
 hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
 skuld = { path = "../skuld", version = "0.1.0" }  # every order of the settle core
+saman = { workspace = true, features = ["test-util"] }  # `recv_held`: a test's store hook waits on a runtime worker
 tempfile.workspace = true
 proptest.workspace = true  # the index never excludes a file that matches (ngram)
 

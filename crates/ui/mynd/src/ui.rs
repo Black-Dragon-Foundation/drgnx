@@ -1,0 +1,476 @@
+//! The builder: a document or presentation function runs once per instance and builds blocks through a [`Ui`]. Only
+//! its formulas re-run. `when`, `switch`, `each` and `list` build their children when they come into view and drop them
+//! when they leave (in `Documents::sync`, which the frame runs).
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use kvardi::Lp;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tafl::{
+    AnyList, AnyObj, Engine, InstanceKey, List, Model, Obj, Rd, SlabId, Stage, State, StateKey,
+    Value,
+};
+
+use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
+use crate::present::{Form, Level, Table};
+use crate::value::{Icon, Val};
+
+/// The states shared by every instance of a document: one slab per document, and each shared state by (document,
+/// name). `Ui::state_shared` is its only writer; a rebuild keeps it.
+#[derive(Default)]
+pub(crate) struct Shared {
+    pub slabs: std::collections::HashMap<Arc<str>, SlabId>,
+    pub cells: std::collections::HashMap<(Arc<str>, Arc<str>), Box<dyn std::any::Any>>,
+}
+
+/// The builder of one instance: its engine, its slab and the block under construction.
+pub struct Ui<'a> {
+    pub(crate) e: &'a mut Engine,
+    pub(crate) tree: &'a mut Tree,
+    pub(crate) pres: &'a Table,
+    pub(crate) slab: SlabId,
+    pub(crate) inst: InstanceId,
+    pub(crate) doc: Arc<str>,
+    pub(crate) path: Arc<[u32]>,
+    pub(crate) parent: BlockId,
+    pub(crate) shared: &'a mut Shared,
+}
+
+/// A block just built: its modifiers are set through this.
+pub struct BlockRef<'b> {
+    tree: &'b mut Tree,
+    id: BlockId,
+}
+
+/// A row or column.
+pub type Track<'b> = BlockRef<'b>;
+/// A field.
+pub type Field<'b> = BlockRef<'b>;
+/// A windowed list.
+pub type ListBlock<'b> = BlockRef<'b>;
+
+impl BlockRef<'_> {
+    fn mods(&mut self, f: impl FnOnce(&mut crate::block::Mods)) -> &mut Self {
+        if let Some(n) = self.tree.get_mut(self.id) {
+            f(&mut n.mods);
+        }
+        self
+    }
+
+    /// The block's id (for the host: a list's window, a test's look at what was built).
+    pub fn id(&self) -> BlockId {
+        self.id
+    }
+    pub fn width(&mut self, s: impl Into<Size>) -> &mut Self {
+        let s = s.into();
+        self.mods(|m| m.width = Some(s))
+    }
+    pub fn height(&mut self, s: impl Into<Size>) -> &mut Self {
+        let s = s.into();
+        self.mods(|m| m.height = Some(s))
+    }
+    pub fn style(&mut self, s: Style) -> &mut Self {
+        self.mods(|m| m.style = s)
+    }
+    pub fn role(&mut self, r: Role) -> &mut Self {
+        self.mods(|m| m.role = Some(r))
+    }
+    /// When the track is too narrow, blocks go in this order, lowest first.
+    pub fn drop_order(&mut self, n: u32) -> &mut Self {
+        self.mods(|m| m.drop_order = Some(n))
+    }
+    /// A field's hint, shown while it is empty.
+    pub fn hint(&mut self, h: &str) -> &mut Self {
+        let h = h.to_string();
+        self.mods(|m| m.hint = Some(h))
+    }
+    /// The block's name for an assistive technology, when its text does not say it.
+    pub fn label(&mut self, l: &str) -> &mut Self {
+        let l = l.to_string();
+        self.mods(|m| m.label = Some(l))
+    }
+    pub fn gap(&mut self, g: Lp) -> &mut Self {
+        self.mods(|m| m.gap = Some(g))
+    }
+    /// The block has the focus when its instance opens.
+    pub fn focused(&mut self) -> &mut Self {
+        self.mods(|m| m.focused = true)
+    }
+    /// A list shows at most N rows before it scrolls.
+    pub fn max_rows(&mut self, n: usize) -> &mut Self {
+        self.mods(|m| m.max_rows = Some(n))
+    }
+    /// Lists of one group share one selection.
+    pub fn group(&mut self, g: &str) -> &mut Self {
+        let g = g.to_string();
+        self.mods(|m| m.group = Some(g))
+    }
+    /// A track's room around its blocks.
+    pub fn pad(&mut self, p: crate::block::Pad) -> &mut Self {
+        self.mods(|m| m.pad = Some(p))
+    }
+    /// A row centres its blocks on its cross axis.
+    pub fn centre(&mut self) -> &mut Self {
+        self.mods(|m| m.centre = true)
+    }
+    /// The block's surface: a colour token.
+    pub fn fill(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.fill = Some(colour))
+    }
+    /// The block's ring: a colour token (one hairline).
+    pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.ring = Some(colour))
+    }
+    /// The corner radius of the block's surface and ring: a metric token.
+    pub fn round(&mut self, radius: mot::Token) -> &mut Self {
+        self.mods(|m| m.round = Some(radius))
+    }
+    /// The colour of a text or an icon.
+    pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.colour = Some(colour))
+    }
+    /// A button with no surface of its own.
+    pub fn flat(&mut self) -> &mut Self {
+        self.mods(|m| m.flat = true)
+    }
+    /// A click on the block, or on what it holds, runs CMD on ARG (as a button does).
+    pub fn press(&mut self, cmd: &str, arg: Option<AnyObj>) -> &mut Self {
+        let cmd = bod::CommandId::from(cmd);
+        self.mods(|m| m.press = Some((cmd, arg)))
+    }
+}
+
+fn hash_of<K: Hash>(k: &K) -> u64 {
+    let mut h = DefaultHasher::new();
+    k.hash(&mut h);
+    h.finish()
+}
+
+impl<'a> Ui<'a> {
+    fn add(&mut self, kind: Kind) -> BlockRef<'_> {
+        let id = self.tree.add(self.inst, Some(self.parent), kind);
+        BlockRef {
+            tree: self.tree,
+            id,
+        }
+    }
+
+    /// Build F's blocks under block B.
+    pub(crate) fn under<R>(&mut self, b: BlockId, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let old = std::mem::replace(&mut self.parent, b);
+        let r = f(self);
+        self.parent = old;
+        r
+    }
+
+    /// Block ID, built before, for its modifiers.
+    pub(crate) fn block(&mut self, id: BlockId) -> BlockRef<'_> {
+        BlockRef {
+            tree: self.tree,
+            id,
+        }
+    }
+
+    fn formula<T: Value>(&mut self, f: impl Fn(&Rd) -> T + 'static) -> Val<T> {
+        Val::Cell(self.e.formula(self.slab, Stage::Formula, f))
+    }
+
+    /// A state of this instance found by NAME: it survives the instance being dropped and made again (a list item
+    /// scrolled out and back, a live reload).
+    pub fn state<T: Value + Serialize + DeserializeOwned>(
+        &mut self,
+        name: &str,
+        init: T,
+    ) -> State<T> {
+        let k = StateKey {
+            doc: self.doc.clone(),
+            path: self.path.clone(),
+            name: Arc::from(name),
+        };
+        self.e.named_state(self.slab, k, init)
+    }
+
+    /// A state found by NAME that every instance of this document shares (it lives with the documents, not with one
+    /// instance): two Explorers with a shared filter show the same filter.
+    pub fn state_shared<T: Value + Serialize + DeserializeOwned>(
+        &mut self,
+        name: &str,
+        init: T,
+    ) -> State<T> {
+        let key = (self.doc.clone(), Arc::<str>::from(name));
+        if let Some(s) = self
+            .shared
+            .cells
+            .get(&key)
+            .and_then(|b| b.downcast_ref::<State<T>>())
+        {
+            return *s;
+        }
+        let doc = self.doc.clone();
+        let e = &mut *self.e;
+        let slab = *self.shared.slabs.entry(doc.clone()).or_insert_with(|| {
+            e.slab(InstanceKey {
+                doc: doc.clone(),
+                path: Arc::from(&[][..]),
+            })
+        });
+        let k = StateKey {
+            doc,
+            path: Arc::from(&[][..]),
+            name: key.1.clone(),
+        };
+        let s = self.e.named_state(slab, k, init);
+        self.shared.cells.insert(key, Box::new(s));
+        s
+    }
+
+    /// The items of L for which F holds, in order (an incremental filter).
+    pub fn filter<T: Model>(
+        &mut self,
+        l: List<T>,
+        f: impl Fn(Obj<T>, &Rd) -> bool + 'static,
+    ) -> List<T> {
+        l.filter(self.e, f)
+    }
+
+    /// Text that F computes.
+    pub fn text(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
+        let v = self.formula(f);
+        self.add(Kind::Text { v, heading: false })
+    }
+
+    /// Static text.
+    pub fn label(&mut self, s: &str) -> BlockRef<'_> {
+        self.add(Kind::Text {
+            v: Val::Static(s.to_string()),
+            heading: false,
+        })
+    }
+
+    pub fn heading(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
+        let v = self.formula(f);
+        let mut b = self.add(Kind::Text { v, heading: true });
+        b.style(Style::Heading);
+        b
+    }
+
+    pub fn icon(&mut self, f: impl Fn(&Rd) -> Icon + 'static) -> BlockRef<'_> {
+        let v = self.formula(f);
+        self.add(Kind::Icon(v))
+    }
+
+    /// An icon that runs CMD; LABEL is its name (a tooltip and an assistive technology read it).
+    pub fn icon_button(&mut self, icon: Icon, label: &str, cmd: &str) -> BlockRef<'_> {
+        self.icon_button_any(icon, label, cmd, None)
+    }
+
+    /// An icon that runs CMD on ARG, whose type is known by name only (Luau's).
+    pub(crate) fn icon_button_any(
+        &mut self,
+        icon: Icon,
+        label: &str,
+        cmd: &str,
+        arg: Option<AnyObj>,
+    ) -> BlockRef<'_> {
+        self.add(Kind::Button {
+            cmd: bod::CommandId::from(cmd),
+            arg,
+            label: label.to_string(),
+            icon: Some(icon),
+        })
+    }
+
+    /// A button that runs CMD with ARG; its text is the command's title (the host's registry) or its id.
+    pub fn button<T: Model>(&mut self, cmd: &str, arg: Obj<T>) -> BlockRef<'_> {
+        self.add(Kind::Button {
+            cmd: bod::CommandId::from(cmd),
+            arg: Some(arg.erase()),
+            label: cmd.to_string(),
+            icon: None,
+        })
+    }
+
+    /// A button that runs CMD with ARG, whose type is known by name only (Luau's).
+    pub(crate) fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
+        self.add(Kind::Button {
+            cmd: bod::CommandId::from(cmd),
+            arg,
+            label: cmd.to_string(),
+            icon: None,
+        })
+    }
+
+    /// A field that edits S.
+    pub fn input(&mut self, s: State<String>) -> BlockRef<'_> {
+        self.add(Kind::Input { state: s })
+    }
+
+    pub(crate) fn track(&mut self, kind: Kind, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let id = self.tree.add(self.inst, Some(self.parent), kind);
+        self.under(id, f);
+        BlockRef {
+            tree: self.tree,
+            id,
+        }
+    }
+
+    pub fn row(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        self.track(Kind::Track(Axis::Row), f)
+    }
+
+    pub fn column(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        self.track(Kind::Track(Axis::Column), f)
+    }
+
+    pub fn card(&mut self, level: Level, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        self.track(Kind::Card(level), f)
+    }
+
+    /// Room that takes what its track has left.
+    pub fn spacer(&mut self) {
+        self.add(Kind::Spacer);
+    }
+
+    /// F's blocks while COND holds; built when it becomes true, dropped when it becomes false.
+    pub fn when(&mut self, cond: impl Fn(&Rd) -> bool + 'static, f: impl Fn(&mut Ui) + 'static) {
+        let key = self
+            .e
+            .formula(self.slab, Stage::Structure, move |r| u64::from(cond(r)));
+        let build: BuildArm = Rc::new(move |ui, k| {
+            if k != 0 {
+                f(ui);
+            }
+        });
+        self.add(Kind::Branch {
+            key,
+            build,
+            shown: None,
+            slab: None,
+        });
+    }
+
+    /// The arm for V's value: built again when the value changes.
+    pub fn switch<K: Value + Hash>(
+        &mut self,
+        v: impl Fn(&Rd) -> K + 'static,
+        arms: impl Fn(&mut Ui, &K) + 'static,
+    ) {
+        let typed = self.e.formula(self.slab, Stage::Structure, v);
+        let key = self
+            .e
+            .formula(self.slab, Stage::Structure, move |r| hash_of(&typed.get(r)));
+        let build: BuildArm = Rc::new(move |ui, _| {
+            let k = ui.e.pull(typed);
+            arms(ui, &k);
+        });
+        self.add(Kind::Branch {
+            key,
+            build,
+            shown: None,
+            slab: None,
+        });
+    }
+
+    fn each_of<T: Model>(
+        &mut self,
+        l: List<T>,
+        windowed: bool,
+        f: impl Fn(&mut Ui, Obj<T>) + 'static,
+    ) -> BlockRef<'_> {
+        self.each_any(l.erase(), windowed, move |ui, o| {
+            if let Some(it) = o.downcast::<T>() {
+                f(ui, it);
+            }
+        })
+    }
+
+    /// `each` and `list` over a collection whose item type is known by name only (Luau's).
+    pub(crate) fn each_any(
+        &mut self,
+        l: AnyList,
+        windowed: bool,
+        f: impl Fn(&mut Ui, AnyObj) + 'static,
+    ) -> BlockRef<'_> {
+        let view = self.e.state(self.slab, (0usize, 0usize));
+        let rows = self.e.formula(self.slab, Stage::Structure, move |r| {
+            let range = if windowed {
+                let (first, count) = view.get(r);
+                // one screen of overscan below, and above when there is room
+                first.saturating_sub(count)..first + 2 * count
+            } else {
+                0..l.len(r)
+            };
+            l.window(r, range)
+        });
+        let build: BuildItem = Rc::new(f);
+        self.add(Kind::Each {
+            list: l,
+            build,
+            windowed,
+            view,
+            rows,
+            items: Vec::new(),
+        })
+    }
+
+    /// F's blocks for every item of L.
+    pub fn each<T: Model>(
+        &mut self,
+        l: List<T>,
+        f: impl Fn(&mut Ui, Obj<T>) + 'static,
+    ) -> BlockRef<'_> {
+        self.each_of(l, false, f)
+    }
+
+    /// A windowed, navigable list: F's blocks for the items in view (and one screen of overscan).
+    pub fn list<T: Model>(
+        &mut self,
+        l: List<T>,
+        f: impl Fn(&mut Ui, Obj<T>) + 'static,
+    ) -> BlockRef<'_> {
+        self.each_of(l, true, f)
+    }
+
+    /// IT in its type's presentation.
+    pub fn show<T: Model>(&mut self, it: Obj<T>) -> BlockRef<'_> {
+        self.show_as(it, Form::Default)
+    }
+
+    /// IT in its type's presentation, in form F.
+    pub fn show_as<T: Model>(&mut self, it: Obj<T>, f: Form) -> BlockRef<'_> {
+        self.show_any(it.erase(), f)
+    }
+
+    /// OBJ, whose type is known by name only (Luau's), in its type's presentation in form F.
+    pub(crate) fn show_any(&mut self, obj: AnyObj, f: Form) -> BlockRef<'_> {
+        let id = self.tree.add(
+            self.inst,
+            Some(self.parent),
+            Kind::Show {
+                obj,
+                form: f,
+                slab: None,
+            },
+        );
+        if let Some(entry) = self.pres.by_type.get(obj.ty()).cloned() {
+            let key = tafl::InstanceKey {
+                doc: self.doc.clone(),
+                path: self.path.clone(),
+            };
+            let slab = self.e.slab(key);
+            if let Some(Kind::Show { slab: s, .. }) = self.tree.get_mut(id).map(|n| &mut n.kind) {
+                *s = Some(slab);
+            }
+            let old = std::mem::replace(&mut self.slab, slab);
+            self.under(id, |ui| (entry.form)(ui, obj, f));
+            self.slab = old;
+        }
+        BlockRef {
+            tree: self.tree,
+            id,
+        }
+    }
+}

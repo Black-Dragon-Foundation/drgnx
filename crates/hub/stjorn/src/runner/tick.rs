@@ -534,6 +534,7 @@ pub async fn start(
                 about: None,
                 document: None,
                 env: None,
+                style: None,
             },
             &user(),
         )
@@ -682,7 +683,7 @@ impl RunGit for BasicGit {
         Box::pin(async move {
             let path = repo.join(format!(".claude/worktrees/{run}-{task}"));
             let branch = format!("job/{run}-{task}");
-            if !path.is_dir() {
+            if !eitri::fs::is_dir_async(&path).await {
                 if git(repo, &["rev-parse", "--verify", "-q", base])
                     .await
                     .is_err()

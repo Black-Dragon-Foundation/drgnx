@@ -58,9 +58,9 @@ pub fn digest_ok(d: &str) -> bool {
 /// The files of a tree, as the tag rule reads them: by path, from the tree's root.
 pub trait TreeFiles {
     /// The sha256 (hex) of the file at PATH; none when there is no such file.
-    fn sha256(&self, path: &str) -> Option<String>;
+    fn sha256(&self, b: &saman::Blocking, path: &str) -> Option<String>;
     /// The text of the file at PATH.
-    fn text(&self, path: &str) -> Option<String>;
+    fn text(&self, b: &saman::Blocking, path: &str) -> Option<String>;
     /// Whether PATH is a folder.
     fn is_dir(&self, path: &str) -> bool;
     /// Every file under the folder DIR, as paths from DIR (`a/b.txt`), in byte order.
@@ -139,16 +139,25 @@ fn join(dir: &str, rel: &str) -> String {
 
 /// CI's tag of the image built from CONTAINERFILE in TREE: `image-tag.sh`'s rule, byte for byte. Err names the source a
 /// `COPY` takes that the tree lacks (never a tag of part of the inputs).
-pub fn image_tag(tree: &dyn TreeFiles, containerfile: &str) -> villa::Result<String> {
-    tag_at(tree, containerfile, 0).map_err(villa::Error::invalid)
+pub fn image_tag(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+) -> villa::Result<String> {
+    tag_at(b, tree, containerfile, 0).map_err(villa::Error::invalid)
 }
 
-fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String, String> {
+fn tag_at(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+    depth: u8,
+) -> Result<String, String> {
     if depth > 8 {
         return Err(format!("{containerfile}: bases nest too deep"));
     }
     let text = tree
-        .text(containerfile)
+        .text(b, containerfile)
         .ok_or_else(|| format!("{containerfile} is not in the tree"))?;
     let ctx = dirname(containerfile);
     let mut manifest = String::new();
@@ -156,12 +165,12 @@ fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String
     manifest.push('\n');
     if let Some(base) = base_file(&text) {
         let path = join(ctx, &base);
-        if tree.text(&path).is_none() {
+        if tree.text(b, &path).is_none() {
             return Err(format!(
                 "{containerfile} names the base {base}, which is not in {ctx}"
             ));
         }
-        manifest.push_str(&format!("base {}\n", tag_at(tree, &path, depth + 1)?));
+        manifest.push_str(&format!("base {}\n", tag_at(b, tree, &path, depth + 1)?));
     }
     for src in sources(&text) {
         // `find base/` and `find base` print the same names
@@ -171,11 +180,11 @@ fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String
             for f in tree.files_under(&path) {
                 let full = join(&path, &f);
                 let sha = tree
-                    .sha256(&full)
+                    .sha256(b, &full)
                     .ok_or_else(|| format!("{full} is not in the tree"))?;
                 manifest.push_str(&format!("{sha}  {}\n", join(named, &f)));
             }
-        } else if let Some(sha) = tree.sha256(&path) {
+        } else if let Some(sha) = tree.sha256(b, &path) {
             manifest.push_str(&format!("{sha}  {src}\n"));
         } else {
             return Err(format!(
@@ -211,10 +220,10 @@ pub fn image_key(e: &ImageEntry, tag: &str, inputs: &[(String, String)]) -> Arti
 pub struct MapTree(pub BTreeMap<String, Vec<u8>>);
 
 impl TreeFiles for MapTree {
-    fn sha256(&self, path: &str) -> Option<String> {
+    fn sha256(&self, _b2: &saman::Blocking, path: &str) -> Option<String> {
         self.0.get(path).map(|b| sha_hex(b))
     }
-    fn text(&self, path: &str) -> Option<String> {
+    fn text(&self, _b2: &saman::Blocking, path: &str) -> Option<String> {
         self.0
             .get(path)
             .map(|b| String::from_utf8_lossy(b).into_owned())
@@ -249,10 +258,109 @@ pub struct Recorded {
     pub reference: Option<String>,
 }
 
+/// The content digest of an image artifact whose podman image is ID: `sha256:<id>` (the id is the digest of the
+/// image's config, the same after `podman save` and `podman load`; artifact placement spec §4, §6.3).
+pub fn digest_of(id: &str) -> String {
+    format!("sha256:{}", id.strip_prefix("sha256:").unwrap_or(id))
+}
+
+/// The record REC written into the part folder PART.
+fn write_record(b: &saman::Blocking, part: &std::path::Path, rec: &Recorded) -> villa::Result<()> {
+    eitri::replace_file(
+        b,
+        std::path::Path::new(&part.join(RECORD)),
+        AsRef::<[u8]>::as_ref(
+            &serde_json::to_vec_pretty(rec).map_err(|e| villa::Error::internal(e.to_string()))?,
+        ),
+    )
+    .map_err(|e| villa::Error::io(e.to_string()))?;
+    Ok(())
+}
+
+/// Commits the image artifact PART with its record REC into REG at NOW: one artifact item, whose part the podman image
+/// is (artifact placement spec §7.1), so the guard removes the folder and the image together. Returns its folder.
+pub fn commit(
+    b: &saman::Blocking,
+    part: super::store::PartDir,
+    rec: &Recorded,
+    reg: &mut crate::sync::register::Register,
+    now: u64,
+) -> villa::Result<std::path::PathBuf> {
+    if let Err(e) = write_record(b, part.path(), rec) {
+        part.abandon(b);
+        return Err(e);
+    }
+    let id = part.item_id();
+    let done = part.commit(b, reg, now)?;
+    reg.transition(
+        b,
+        &id,
+        crate::sync::register::Change::Image(rec.id.clone()),
+        now,
+    )?;
+    Ok(done)
+}
+
+/// How long a `podman save` or `podman load` of an artifact's image may take.
+const MOVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// `podman save --format oci-archive` of image ID into the new file AT (artifact placement spec §6.2): an OCI archive
+/// keeps the image's id through a `load`, whatever format it was built in.
+pub fn save(b: &saman::Blocking, id: &str, at: &std::path::Path) -> villa::Result<()> {
+    let at_s = at
+        .to_str()
+        .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
+    let out = crate::tool::limited(
+        b,
+        std::path::Path::new("podman"),
+        &["save", "--format", "oci-archive", "-o", at_s, id],
+        &[],
+        MOVE_LIMIT,
+    )?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(villa::Error::io(format!(
+            "podman save {id}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+/// `podman load` of the archive AT: the id of the image it loaded.
+pub fn load(b2: &saman::Blocking, at: &std::path::Path) -> villa::Result<String> {
+    let at_s = at
+        .to_str()
+        .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
+    let out = crate::tool::limited(
+        b2,
+        std::path::Path::new("podman"),
+        &["load", "-q", "-i", at_s],
+        &[],
+        MOVE_LIMIT,
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() {
+        return Err(villa::Error::io(format!(
+            "podman load: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    // "Loaded image: sha256:<id>" for an archive without a name, else the name it loaded
+    let last = text.split_whitespace().last().unwrap_or_default();
+    let bare = last.strip_prefix("sha256:").unwrap_or(last);
+    if bare.len() == 64 && bare.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(bare.to_string())
+    } else {
+        id_of(b2, last)
+    }
+}
+
 /// The label of image ID (the artifact key it was built for), read from podman; none: it has none.
-pub fn label_of(id: &str) -> villa::Result<Option<String>> {
+pub fn label_of(b: &saman::Blocking, id: &str) -> villa::Result<Option<String>> {
     let format = format!("{{{{ index .Config.Labels \"{}\" }}}}", super::LABEL);
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", &format, id],
         &[],
@@ -269,8 +377,9 @@ pub fn label_of(id: &str) -> villa::Result<Option<String>> {
 }
 
 /// The ID podman gives image REFERENCE (`podman image inspect`).
-pub fn id_of(reference: &str) -> villa::Result<String> {
+pub fn id_of(b: &saman::Blocking, reference: &str) -> villa::Result<String> {
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", "{{.Id}}", reference],
         &[],
@@ -288,8 +397,8 @@ pub fn id_of(reference: &str) -> villa::Result<String> {
 }
 
 /// The ID podman wrote to IIDFILE (`podman build --iidfile`), without its `sha256:`.
-pub fn built_id(iidfile: &std::path::Path) -> villa::Result<String> {
-    let text = eitri::read_string(std::path::Path::new(&iidfile), eitri::SMALL_FILE)
+pub fn built_id(b: &saman::Blocking, iidfile: &std::path::Path) -> villa::Result<String> {
+    let text = eitri::read_string(b, std::path::Path::new(&iidfile), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", iidfile.display())))?;
     let id = text.trim();
     Ok(id.strip_prefix("sha256:").unwrap_or(id).to_string())
@@ -297,14 +406,17 @@ pub fn built_id(iidfile: &std::path::Path) -> villa::Result<String> {
 
 /// The `podman` arguments (without the program) of image artifact B's job, the one builder for a runner's `serve` and
 /// the hub's own machine: a pull by digest (checked against the recipe's allow-list), or a build of the tree SRC
-/// labelled with the key, its dnf cache (`DIR/dnf`, made here) and iidfile (`DIR/image.id`) in DIR, with the network
-/// only when RA allows `build-net`.
+/// labelled with the key, the runner's package CACHE (made here) and its iidfile (`DIR/image.id`), with the network
+/// only when RA allows `build-net`, and FROM (its base input's image ID here) as its base.
 #[cfg(feature = "linux")]
 pub fn job_argv(
+    b2: &saman::Blocking,
     b: &forseti::ArtifactBuild,
     src: &std::path::Path,
+    cache: &std::path::Path,
     dir: &std::path::Path,
     ra: &crate::linux::podman::RunnerArgs,
+    from: Option<&str>,
 ) -> villa::Result<Vec<String>> {
     use crate::linux::podman::{self, BuildReq};
     let bad = |why: String| villa::Error::invalid(why);
@@ -332,13 +444,14 @@ pub fn job_argv(
                 key: b.key.clone(),
                 containerfile: src.join(&i.containerfile),
                 context: src.join(&i.context),
-                dnf_cache: dir.join("dnf"),
+                cache: cache.to_path_buf(),
                 iidfile: dir.join(IIDFILE),
                 net: ra.allowed.contains(&podman::Feature::BuildNet),
                 proxy: None,
+                from: from.map(str::to_string),
             };
-            std::fs::create_dir_all(&req.dnf_cache)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", req.dnf_cache.display())))?;
+            eitri::fs::create_dir_all(b2, &req.cache)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", req.cache.display())))?;
             strings(podman::build_argv(&req, ra).map_err(|r| bad(r.message))?)
         }
     }
@@ -393,17 +506,18 @@ mod tests {
     }
 
     /// `image-tag.sh`'s output for FILES written under a temporary folder (the script is the repository's own).
-    fn script_tag(files: &[(&str, &str)]) -> String {
+    fn script_tag(b: &saman::Blocking, files: &[(&str, &str)]) -> String {
         let t = tempfile::tempdir().unwrap();
         for (p, c) in files {
             let f = t.path().join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            eitri::replace_file(std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
+            eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
+            eitri::replace_file(b, std::path::Path::new(&f), AsRef::<[u8]>::as_ref(&c)).unwrap();
         }
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/container/image-tag.sh");
         let file = t.path().join("test/container/Containerfile.rust");
         let out = crate::tool::limited(
+            b,
             Path::new("/bin/bash"),
             &[script.as_os_str(), file.as_os_str()],
             &[],
@@ -420,67 +534,77 @@ mod tests {
 
     #[test]
     fn the_hubs_tag_equals_image_tag_sh() {
-        let files = fixture();
-        let hub = image_tag(&tree(&files), "test/container/Containerfile.rust").unwrap();
-        assert_eq!(hub.len(), 16);
-        assert_eq!(hub, script_tag(&files));
-        // and after edits to each kind of input: a copied file, a file in a copied folder, the base
-        for (path, to) in [
-            ("test/container/nidhogg.sh", "echo changed\n"),
-            ("test/container/base/z/b.cfg", "B\n"),
-            ("test/container/base/dev.txt", "base image two\n"),
-        ] {
-            let edited: Vec<(&str, &str)> = files
-                .iter()
-                .map(|(p, c)| (*p, if *p == path { to } else { *c }))
-                .collect();
-            let hub2 = image_tag(&tree(&edited), "test/container/Containerfile.rust").unwrap();
-            assert_ne!(hub2, hub, "{path}");
-            assert_eq!(hub2, script_tag(&edited), "{path}");
-        }
+        saman::entry(|b| {
+            let files = fixture();
+            let hub = image_tag(b, &tree(&files), "test/container/Containerfile.rust").unwrap();
+            assert_eq!(hub.len(), 16);
+            assert_eq!(hub, script_tag(b, &files));
+            // and after edits to each kind of input: a copied file, a file in a copied folder, the base
+            for (path, to) in [
+                ("test/container/nidhogg.sh", "echo changed\n"),
+                ("test/container/base/z/b.cfg", "B\n"),
+                ("test/container/base/dev.txt", "base image two\n"),
+            ] {
+                let edited: Vec<(&str, &str)> = files
+                    .iter()
+                    .map(|(p, c)| (*p, if *p == path { to } else { *c }))
+                    .collect();
+                let hub2 =
+                    image_tag(b, &tree(&edited), "test/container/Containerfile.rust").unwrap();
+                assert_ne!(hub2, hub, "{path}");
+                assert_eq!(hub2, script_tag(b, &edited), "{path}");
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_source_the_tree_lacks_is_an_error_never_a_partial_tag() {
-        let mut files = fixture();
-        files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
-        let e = image_tag(&tree(&files), "test/container/Containerfile.rust")
-            .unwrap_err()
-            .message()
-            .to_string();
-        assert!(e.contains("nidhogg.sh"), "{e}");
+        saman::entry(|b| {
+            let mut files = fixture();
+            files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
+            let e = image_tag(b, &tree(&files), "test/container/Containerfile.rust")
+                .unwrap_err()
+                .message()
+                .to_string();
+            assert!(e.contains("nidhogg.sh"), "{e}");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_mise_toml_change_changes_the_image_key() {
-        let e = ImageEntry {
-            name: "dev".into(),
-            registry_repo: "registry.example/drgnx-ci".into(),
-            tag_inputs: vec![".github/ci/mise.toml".into()],
-            containerfile: "test/container/Containerfile.rust".into(),
-            context: "test/container".into(),
-        };
-        let tag = image_tag(&tree(&fixture()), &e.containerfile).unwrap();
-        let sha = |c: &str| sha_hex(c.as_bytes());
-        let inputs = |c: &str| vec![(".github/ci/mise.toml".to_string(), sha(c))];
-        let a = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n"));
-        let b = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.16\"\n"));
-        assert_ne!(a, b);
-        assert_eq!(a, image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n")));
-        assert_eq!(a.0.len(), 64);
-        // the tag and the repository are in it too
-        assert_ne!(
-            a,
-            image_key(&e, "0123456789abcdef", &inputs("[tools]\nzig = \"0.15\"\n"))
-        );
-        let other = ImageEntry {
-            registry_repo: "registry.example/other".into(),
-            ..e
-        };
-        assert_ne!(
-            a,
-            image_key(&other, &tag, &inputs("[tools]\nzig = \"0.15\"\n"))
-        );
+        saman::entry(|b2| {
+            let e = ImageEntry {
+                name: "dev".into(),
+                registry_repo: "registry.example/drgnx-ci".into(),
+                tag_inputs: vec![".github/ci/mise.toml".into()],
+                containerfile: "test/container/Containerfile.rust".into(),
+                context: "test/container".into(),
+            };
+            let tag = image_tag(b2, &tree(&fixture()), &e.containerfile).unwrap();
+            let sha = |c: &str| sha_hex(c.as_bytes());
+            let inputs = |c: &str| vec![(".github/ci/mise.toml".to_string(), sha(c))];
+            let a = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n"));
+            let b = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.16\"\n"));
+            assert_ne!(a, b);
+            assert_eq!(a, image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n")));
+            assert_eq!(a.0.len(), 64);
+            // the tag and the repository are in it too
+            assert_ne!(
+                a,
+                image_key(&e, "0123456789abcdef", &inputs("[tools]\nzig = \"0.15\"\n"))
+            );
+            let other = ImageEntry {
+                registry_repo: "registry.example/other".into(),
+                ..e
+            };
+            assert_ne!(
+                a,
+                image_key(&other, &tag, &inputs("[tools]\nzig = \"0.15\"\n"))
+            );
+        })
+        .unwrap();
     }
 
     #[test]

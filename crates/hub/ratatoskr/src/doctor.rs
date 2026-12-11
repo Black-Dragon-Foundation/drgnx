@@ -3,12 +3,17 @@
 //! `doctor --json` is
 //! `{binary: {path, commit, test_hooks}, running: {commit, pid}?, gateway: {port, registrations, providers, keys_held,
 //! warnings, keys_refused?}?, store: {schema, writer, failed, instance?, reset?}?, watch: {max_user_watches?, projects: [{root, watched, error?}]}?,
+//! degraded: [{part, kind, why}]? (the parts that are reduced and still answer: `runners/local` on `probe-down` or
+//! `probe-missing`, `search/embed` on `cpu-fallback`; absent when every part works),
+//! pressure: [{store, state, why?, since_s?}]? (the store threads' pressure facts from the change bus: `normal`, `elevated`
+//! or `saturated`, the reason, and the seconds since the state was entered; a store that never left `normal` is not listed),
 //! socket_dir: {path, mode, ok}, sqlite,
 //! engine ({installed, asset, missing_libs, devices, backend, gpu, why_not} of the first installed build, `asset` null with none; and
 //! assets: [{asset, backend, installed, bytes, ...its check}], vendors, plan, more_gpus, on_battery, limits, settings_errors}),
 //! job_agents, exe_mode (`private-table`, `lock` or `direct`: how a file written and run is kept from ETXTBSY), sandbox: {backend, version, ok, reason, fix, landlock_abi, in_use, pins_note}}`.  `store` is the running hub's
 //! work.db: why it could not be made, its `instance` and (after a reset) what it was made again from; and from files
-//! (also with no hub, when work.db exists) `wal_bytes`, `last_backup`, `backup_ok`, `backup_age_s`, `deny_list:
+//! (also with no hub, when work.db exists) `nocow: [{file, path, nocow}]` (each derived store file that exists and its NOCOW
+//! flag: true or false on btrfs, null on a file system with no such flag), `wal_bytes`, `last_backup`, `backup_ok`, `backup_age_s`, `deny_list:
 //! {opted_in, warnings}` and `warnings` (a WAL above 64 MiB, a backup older than 48 h or
 //! one that failed its check, the opt-in file's problems).
 //! `gateway` is the running hub's (its `status`): `keys_held` names providers only,
@@ -55,12 +60,16 @@ pub struct Running {
     pub store: Option<Value>,
     /// Its `watch`: Hrafn's file watches.
     pub watch: Option<Value>,
+    /// Its `pressure`: the store threads' pressure facts from the change bus, with the reason and the age of the move.
+    pub pressure: Option<Value>,
+    /// Its `degraded`: the parts that are reduced and still answer (`part`, `kind`, `why`).
+    pub degraded: Option<Value>,
 }
 
 /// The socket directory's state.
-fn socket_dir(socket: &Path, uid: u32) -> Value {
+fn socket_dir(b: &saman::Blocking, socket: &Path, uid: u32) -> Value {
     let dir = socket.parent().unwrap_or(Path::new("/"));
-    match std::fs::symlink_metadata(dir) {
+    match eitri::fs::symlink_metadata(b, dir) {
         Ok(m) => {
             let mode = m.permissions().mode() & 0o777;
             json!({
@@ -77,14 +86,17 @@ fn socket_dir(socket: &Path, uid: u32) -> Value {
 /// `installed` false when none is installed), and for the pool the vendor builds (`assets`, each with its own check and
 /// the bytes its download costs), the plan (the pinned devices, or why none runs and the user's options), the limits
 /// and any setting that is refused.
-fn engine_section(env: &Env) -> Value {
+fn engine_section(b: &saman::Blocking, env: &Env) -> Value {
     use crate::search::{engine_doctor, engine_pick, engine_setup};
-    let values =
-        crate::settings::Settings::load(&paths::config_dir(env), &crate::settings::Kv::default())
-            .values;
+    let values = crate::settings::Settings::load(
+        b,
+        &paths::config_dir(env),
+        &crate::settings::Kv::default(),
+    )
+    .values;
     let st = engine_setup::EngineSettings::from_values(&values);
-    let machine = engine_pick::Machine::read();
-    let on_battery = crate::search::power::on_battery(Path::new(crate::search::power::SYS));
+    let machine = engine_pick::Machine::read(b);
+    let on_battery = crate::search::power::on_battery(b, Path::new(crate::search::power::SYS));
     let cache = paths::cache_dir(env);
     // the doctor runs without the hub, so it checks what is unpacked on disk (the hub runs only what its install row
     // names)
@@ -92,6 +104,7 @@ fn engine_section(env: &Env) -> Value {
         .iter()
         .filter(|a| {
             crate::search::engine_install::installed(
+                b,
                 a,
                 &crate::search::engine_install::dir_for(&cache, a),
             )
@@ -100,6 +113,7 @@ fn engine_section(env: &Env) -> Value {
         .map(|a| a.id())
         .collect();
     let r = engine_setup::resolve(
+        b,
         &cache,
         &machine,
         &engine_pick::Visible::from_env(),
@@ -107,7 +121,7 @@ fn engine_section(env: &Env) -> Value {
         on_battery,
         &on_disk,
     );
-    let host = engine_doctor::Host::read();
+    let host = engine_doctor::Host::read(b);
     let mut assets = Vec::new();
     let mut first: Option<Value> = None;
     for s in &r.assets {
@@ -118,7 +132,8 @@ fn engine_section(env: &Env) -> Value {
             "bytes": s.asset.total_bytes(),
         });
         if let Some(exe) = &s.exe {
-            let mut c = engine_doctor::check(exe, s.asset.backend, Path::new("ldd"), &host).json();
+            let mut c =
+                engine_doctor::check(b, exe, s.asset.backend, Path::new("ldd"), &host).json();
             c["asset"] = json!(s.asset.id());
             for (k, v) in c.as_object().cloned().unwrap_or_default() {
                 a[k.as_str()] = v;
@@ -200,29 +215,36 @@ fn sandbox_state(c: &Check) -> String {
 }
 
 /// The doctor's report for ENV, with RUNNING when a hub answered.
-pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Check) -> Value {
-    let socket = paths::socket_path(env);
+pub fn report(
+    b: &saman::Blocking,
+    env: &Env,
+    binary: &Path,
+    running: Option<Running>,
+    sandbox: &Check,
+) -> Value {
+    let socket = paths::socket_path(b, env);
     let mut v = json!({
         "binary": {
             "path": binary,
             "commit": crate::version::COMMIT,
             "test_hooks": cfg!(feature = "test-hooks"),
         },
-        "socket_dir": socket_dir(&socket, env.uid),
+        "socket_dir": socket_dir(b, &socket, env.uid),
         "sqlite": crate::version::sqlite(),
         "sqlite_wal_fixed": urdr::wal_reset_fixed(urdr::sqlite_version_number()),
         "job_agents": JOB_AGENTS,
         "exe_mode": hlaup::mode().name(),
         "sandbox": sandbox_section(sandbox),
-        "engine": engine_section(env),
+        "engine": engine_section(b, env),
         "tei": crate::search::tei_support::section(
-            &crate::search::engine_pick::Machine::read(),
-            &crate::search::engine_pick::nvidia_compute_caps(),
+            &crate::search::engine_pick::Machine::read(b),
+            &crate::search::engine_pick::nvidia_compute_caps(b),
         ),
-        "packs": packs_section(env),
-        "debug_adapters": debug_adapters_section(env),
+        "packs": packs_section(b, env),
+        "debug_adapters": debug_adapters_section(b, env),
         // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
         "agents": crate::agents_kit::setup::report(
+            b,
             Path::new(env.home().unwrap_or("/")),
             std::env::current_dir().ok().as_deref(),
             binary,
@@ -245,24 +267,39 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
         if let Some(w) = r.watch {
             v["watch"] = w;
         }
+        if let Some(p) = r.pressure {
+            v["pressure"] = p;
+        }
+        if let Some(d) = r.degraded {
+            v["degraded"] = d;
+        }
         if let Some(s) = r.store {
             v["store"] = json!({
                 "schema": s["schema"],
                 "writer": s["writer"],
                 "failed": s.get("failed").cloned().unwrap_or(Value::Null),
             });
-            for k in ["instance", "reset", "wal_bytes", "last_backup", "backup_ok"] {
+            for k in [
+                "instance",
+                "rebuilt",
+                "not_ready",
+                "stores",
+                "wal_bytes",
+                "last_backup",
+                "backup_ok",
+            ] {
                 if let Some(x) = s.get(k) {
                     v["store"][k] = x.clone();
                 }
             }
         }
     }
-    store_files(env, &mut v, now_secs());
+    store_files(b, env, &mut v, now_secs());
     v["container_net"] = json!(container_net_verdict(
-        sleipnir::linux::confined::refusal(),
-        crate::exec::unit::find_on_path("podman").map(|podman| {
+        sleipnir::linux::confined::refusal(b),
+        crate::exec::unit::find_on_path(b, "podman").map(|podman| {
             sleipnir::linux::podman::check_limits(
+                b,
                 &podman,
                 &crate::exec::container::podman_env(&crate::shell_env::ShellEnv::default()),
                 std::time::Duration::from_secs(10),
@@ -270,17 +307,20 @@ pub fn report(env: &Env, binary: &Path, running: Option<Running>, sandbox: &Chec
             .map_err(|e| e.to_string())
         })
     ));
-    let values =
-        crate::settings::Settings::load(&paths::config_dir(env), &crate::settings::Kv::default())
-            .values;
+    let values = crate::settings::Settings::load(
+        b,
+        &paths::config_dir(env),
+        &crate::settings::Kv::default(),
+    )
+    .values;
     v["browser"] = browser_section(
-        &crate::browser::resolve::resolve(&values, &paths::data_dir(env)),
+        &crate::browser::resolve::resolve(b, &values, &paths::data_dir(env)),
         sandbox,
         v["gateway"]["port"]
             .as_u64()
             .and_then(|p| u16::try_from(p).ok()),
-        crate::browser::check::read(env),
-        crate::exec::unit::systemd_user(),
+        crate::browser::check::read(b, env),
+        crate::exec::unit::systemd_user(b),
         now_secs(),
     );
     v
@@ -436,25 +476,44 @@ fn now_secs() -> u64 {
 
 use stund::parse_rfc3339;
 
+/// Each derived store file under ENV that exists, and whether it has NOCOW (`chattr +C`): `true` or `false` on btrfs,
+/// `null` where the file system has no such flag. NOCOW is set when a derived store's file is made, so a file made before
+/// that stays copy-on-write (`false`) until the store is made again (`ratatoskr store reset`). Source and live stores keep
+/// copy-on-write and are not listed.
+fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
+    let mut out = Vec::new();
+    for s in urdr::schema::all().filter(|s| s.class == urdr::schema::Class::Derived) {
+        for path in crate::update::plan::files_of(b, env, s) {
+            // a file that is not made yet has no flag to tell
+            let Ok(flag) = eitri::nocow_of(b, &path) else {
+                continue;
+            };
+            out.push(json!({"file": s.file, "path": path.display().to_string(), "nocow": flag}));
+        }
+    }
+    out
+}
+
 /// The store section's facts that live in files, and its warnings: the WAL's size, the newest dated copy, the
 /// personal-notes opt-in file (norn's deny-list as it loads now).  The section appears when the hub told its `store` or `work.db` exists.
 /// The FTS and integrity checks run on each nightly copy before it is kept (`backup_ok`); the live file is never
 /// opened here (one writer, and `integrity-check` is a write).
-fn store_files(env: &Env, v: &mut Value, now: u64) {
+fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     let data = paths::data_dir(env);
     let work = data.join(urdr::graph::WORK_DB);
-    if v.get("store").is_none() && !work.exists() {
+    if v.get("store").is_none() && !eitri::fs::present(b2, &work) {
         return;
     }
     if v.get("store").is_none() {
         v["store"] = json!({});
     }
     let mut warnings: Vec<String> = Vec::new();
+    v["store"]["nocow"] = json!(derived_nocow(b2, env));
     // the WAL
     if v["store"].get("wal_bytes").is_none() {
         let mut wal = work.as_os_str().to_owned();
         wal.push("-wal");
-        if let Ok(m) = std::fs::metadata(&wal) {
+        if let Ok(m) = eitri::fs::metadata(b2, &wal) {
             v["store"]["wal_bytes"] = json!(m.len());
         }
     }
@@ -467,7 +526,7 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
     }
     // the last backup: the hub's word, else the newest dated copy on disk
     let backup = data.join("backup");
-    let mut dated: Vec<(u64, String)> = std::fs::read_dir(&backup)
+    let mut dated: Vec<(u64, String)> = eitri::fs::read_dir(b2, &backup)
         .into_iter()
         .flatten()
         .flatten()
@@ -496,7 +555,7 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
             "the last backup is {} hours old (the nightly one runs at 03:00): `drgnx graph backup`",
             now.saturating_sub(t) / 3600
         )),
-        None if work.exists() => {
+        None if eitri::fs::present(b2, &work) => {
             warnings.push("work.db has no backup yet: `drgnx graph backup`".into())
         }
         _ => {}
@@ -507,44 +566,13 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
                 .into(),
         );
     }
-    // the edit histories' copies (`history-<project>.db`, one each, replaced each night)
-    let history_copies: Vec<u64> = std::fs::read_dir(&backup)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with("history-") && n.ends_with(".db")
-        })
-        .filter_map(|e| {
-            e.metadata()
-                .ok()?
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_secs())
-        })
-        .collect();
-    v["store"]["history"] = json!({
-        "copies": history_copies.len(),
-        "newest_age_s": history_copies.iter().max().map(|t| now.saturating_sub(*t)),
-    });
-    if v["store"]["history_backup"] == false {
-        warnings.push(
-            "the last copy of an edit history (history.db) failed: see the hub log; the older copy was kept".into(),
-        );
-    }
-    let mut history_warnings = Vec::new();
-    v["store"]["history_size"] = json!(history_rows(env, &mut history_warnings));
-    v["store"]["history_warnings"] = json!(history_warnings);
     // the personal-notes opt-in file, as it loads now
     if let Some(home) = env
         .vars
         .get(stig::HOME_VAR)
         .filter(|h| Path::new(h).is_absolute())
     {
-        let deny = norn::deny::DenyList::load(Path::new(home), &paths::config_dir(env));
+        let deny = norn::deny::DenyList::load(b2, Path::new(home), &paths::config_dir(env));
         v["store"]["deny_list"] = json!({
             "opted_in": deny.opt_ins().len(),
             "warnings": deny.warnings(),
@@ -554,61 +582,111 @@ fn store_files(env: &Env, v: &mut Value, now: u64) {
     v["store"]["warnings"] = json!(warnings);
 }
 
-/// A history this full of its cap is warned about.
-const HISTORY_FULL: f64 = 0.8;
-
-/// One row per project history: its size, its cap and what pins the size, read from the report the hub's sweep leaves
-/// beside each `history.db` (`history::timers::REPORT`). A history near its cap adds a warning naming its biggest pin.
-fn history_rows(env: &Env, warnings: &mut Vec<String>) -> Vec<Value> {
-    let dir = paths::state_dir(env).join("hub/history");
-    let mut projects: Vec<_> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    projects.sort();
-    let mut rows = Vec::new();
-    for project in projects {
-        let Some(mut row) = std::fs::read(dir.join(&project).join(crate::history::timers::REPORT))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        else {
-            continue;
-        };
-        row["project"] = json!(project);
-        let (size, cap) = (
-            row["size"].as_f64().unwrap_or(0.0),
-            row["cap"].as_f64().unwrap_or(0.0),
-        );
-        if cap > 0.0 && size >= cap * HISTORY_FULL {
-            let pin = row["pins"][0]["name"]
-                .as_str()
-                .unwrap_or("nothing set aside");
-            warnings.push(format!(
-                "the edit history of {project} is {} MiB of its {} MiB cap; the biggest thing keeping it is {pin}",
-                (size / (1 << 20) as f64) as u64,
-                (cap / (1 << 20) as f64) as u64,
-            ));
-        }
-        rows.push(row);
-    }
-    rows
+/// What the schema manager did to each store file this hub opened and did not find current, as the wire has it
+/// (`status.store.stores`): migrated, rebuilt or refused, with the numbers, the reason and the backup.
+pub fn store_outcomes() -> Vec<runstav::methods::hub::StoreOutcome> {
+    store_outcomes_of(urdr::schema::outcomes())
 }
 
-/// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, and a file that was made
-/// again (no migrations before launch: a file of another schema is deleted and the records are imported again).
+/// The notices of the hub's start, one for each store file made again or refused: what the editors are told at once
+/// (`key` is `store-rebuilt` or `store-refused`; the text names the file, the outcome and the reason).
+pub fn store_notices(outcomes: &[runstav::methods::hub::StoreOutcome]) -> Vec<Value> {
+    outcomes
+        .iter()
+        .filter_map(|o| {
+            let why = o.why.as_deref().unwrap_or("schema");
+            let (key, text) = match o.outcome.as_str() {
+                "rebuilt" => (
+                    "store-rebuilt",
+                    format!(
+                        "{} was rebuilt ({why}); the old file is in the backup folder",
+                        o.file
+                    ),
+                ),
+                "refused" => (
+                    "store-refused",
+                    format!(
+                        "{} is refused ({why}) and left as it is: `ratatoskr doctor` names the fix",
+                        o.file
+                    ),
+                ),
+                _ => return None,
+            };
+            Some(json!({"source": "hub", "level": "warning", "key": key,
+                        "life": "event", "text": text, "file": o.file, "outcome": o.outcome}))
+        })
+        .collect()
+}
+
+/// [`store_outcomes`] of the outcomes OUTS.
+pub fn store_outcomes_of(
+    outs: Vec<urdr::schema::Outcome>,
+) -> Vec<runstav::methods::hub::StoreOutcome> {
+    use urdr::schema::Opened;
+    outs.into_iter()
+        .map(|o| {
+            let (why, backup) = match &o.opened {
+                Opened::Migrated { backup, .. } => (None, backup.as_ref()),
+                Opened::Rebuilt { why, backup, .. } => (Some(format!("{why:?}")), backup.as_ref()),
+                Opened::Refused { why, .. } => (Some(format!("{why:?}")), None),
+                Opened::Fresh | Opened::Current => (None, None),
+            };
+            runstav::methods::hub::StoreOutcome {
+                file: o.file.to_string(),
+                outcome: o.opened.word().to_string(),
+                from: o.from.map(u64::from),
+                to: u64::from(o.to),
+                why,
+                backup: backup.map(|b| b.path.display().to_string()),
+            }
+        })
+        .collect()
+}
+
+/// The lines of `outcomes` for the doctor: one per file, naming the fix of a refused one.
+pub fn outcome_lines(outcomes: &[Value]) -> String {
+    let mut out = String::new();
+    for row in outcomes {
+        let file = row["file"].as_str().unwrap_or("?");
+        let (from, to) = (row["from"].as_u64(), row["to"].as_u64().unwrap_or(0));
+        let from = from.map_or_else(|| "an unreadable file".to_string(), |n| n.to_string());
+        let why = row["why"].as_str().unwrap_or("");
+        let backup = row["backup"]
+            .as_str()
+            .map(|b| format!("; the old file is kept in {b}"))
+            .unwrap_or_default();
+        match row["outcome"].as_str().unwrap_or("") {
+            "refused" => out.push_str(&format!(
+                "\n{file}: refused (found {from}, this binary makes {to}: {why}); it does not serve. \
+                 `ratatoskr update --back` restores the older install; `ratatoskr store reset {file}` \
+                 backs the file up and makes it again"
+            )),
+            "rebuilt" => out.push_str(&format!(
+                "\n{file}: rebuilt from {from} to {to} ({why}){backup}"
+            )),
+            "migrated" => out.push_str(&format!("\n{file}: migrated from {from} to {to}{backup}")),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What the doctor and `status` say of work.db beyond "ready": a file that could not be made, a file that was rebuilt
+/// (the schema manager backed it up, the records are imported again), and each store file's end at open.
 fn store_lines(store: &Value) -> String {
     let mut out = String::new();
     if let Some(why) = store.get("failed").and_then(Value::as_str) {
         out.push_str(&format!("\nwork.db: {why}"));
     }
-    if let Some(reset) = store.get("reset").and_then(Value::as_str) {
+    if let Some(rebuilt) = store.get("rebuilt").and_then(Value::as_str) {
         let instance = store.get("instance").and_then(Value::as_str).unwrap_or("?");
         out.push_str(&format!(
-            "\nwork.db: made again ({reset}, instance {instance}): the old file was deleted, its records are imported \
+            "\nwork.db: made again ({rebuilt}, instance {instance}): the old file is in the backup folder, its records are imported \
              again from the docs"
         ));
+    }
+    if let Some(rows) = store.get("stores").and_then(Value::as_array) {
+        out.push_str(&outcome_lines(rows));
     }
     for w in store
         .get("warnings")
@@ -619,42 +697,39 @@ fn store_lines(store: &Value) -> String {
     {
         out.push_str(&format!("\nwork.db: {w}"));
     }
-    for row in store
-        .get("history_size")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        out.push_str(&format!(
-            "\nhistory {}: {} MiB of {} MiB",
-            row["project"].as_str().unwrap_or("?"),
-            row["size"].as_u64().unwrap_or(0) >> 20,
-            row["cap"].as_u64().unwrap_or(0) >> 20,
-        ));
-    }
-    for w in store
-        .get("history_warnings")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        out.push_str(&format!("\nhistory: {w}"));
-    }
     out
 }
 
 /// `status`: the hub's `status` (with `"running": true`), or `{"running": false}` and exit 1 when none answers.
-pub fn status(env: &Env, json_out: bool) -> i32 {
-    let socket = paths::socket_path(env);
-    if let Some(why) = client::refused(&socket) {
+pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
+    let socket = paths::socket_path(b, env);
+    if let Some(why) = client::refused(b, &socket) {
         if json_out {
             annall::out_line(&(json!({"running": false, "error": why})).to_string());
         }
         annall::err_line(&format!("ratatoskr status: {why}"));
         return 1;
     }
-    let asked = Client::user(env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
+    // the control socket first (it answers while the hub's runtime is blocked): a hub it says is stalled is told at once,
+    // with the beats, instead of after the main socket's timeout
+    if let Some(c) = crate::control::client::try_ask(b, &socket, "status", Duration::from_secs(1))
+        && c["stalled"] == json!(true)
+    {
+        let late = stalled_beats(&c);
+        if json_out {
+            annall::out_line(
+                &(json!({"running": true, "pid": c["pid"], "stalled": true, "control": c}))
+                    .to_string(),
+            );
+        } else {
+            annall::out_line(&format!(
+                "running (pid {}), but the hub is stalled: {late}",
+                c["pid"]
+            ));
+        }
+        return 1;
+    }
+    let asked = Client::user(b, env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
     match asked {
         Ok(mut v) => {
             if json_out {
@@ -665,9 +740,9 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
             }
             0
         }
-        Err(e) => match client::ping(&socket, Duration::from_secs(1)) {
+        Err(e) => match client::ping(b, &socket, Duration::from_secs(1)) {
             // a hub answers but would not tell: say so rather than "not running"
-            Some(pid) => {
+            client::Ping::Answered(pid) => {
                 if json_out {
                     annall::out_line(
                         &(json!({"running": true, "pid": pid, "error": e.message()})).to_string(),
@@ -677,7 +752,16 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
                 }
                 1
             }
-            None => {
+            // it took the ping and did not answer in time: a busy hub, and not "not running"
+            client::Ping::Silent => {
+                if json_out {
+                    annall::out_line(&(json!({"running": true, "error": e.message()})).to_string());
+                } else {
+                    annall::out_line(&format!("running, but it did not answer in time: {e}"));
+                }
+                1
+            }
+            client::Ping::Absent => {
                 if json_out {
                     annall::out_line(&(json!({"running": false})).to_string());
                 } else {
@@ -686,6 +770,29 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
                 1
             }
         },
+    }
+}
+
+/// The beats the control socket's `status` C calls stale, one phrase (the `stale` ones, each with its label and age).
+fn stalled_beats(c: &Value) -> String {
+    let late: Vec<String> = c["beats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["stale"] == json!(true))
+        .map(|b| {
+            format!(
+                "{} ({} for {} ms)",
+                b["name"].as_str().unwrap_or("?"),
+                b["label"].as_str().unwrap_or("?"),
+                b["age_ms"]
+            )
+        })
+        .collect();
+    if late.is_empty() {
+        "a beat stands still".into()
+    } else {
+        late.join(", ")
     }
 }
 
@@ -721,12 +828,15 @@ struct BoundedCheck {
     limit: Duration,
 }
 
-fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> BoundedCheck {
+fn bounded(
+    limit: Duration,
+    f: impl FnOnce(&saman::Blocking) -> Check + Send + 'static,
+) -> BoundedCheck {
     let (tx, rx) = std::sync::mpsc::channel();
     let started = crate::clock::real_now();
     annall::done(
-        saman::spawn_thread("ratatoskr:doctor", move || {
-            annall::done(tx.send(f()), "tx send");
+        saman::spawn_thread("ratatoskr:doctor", move |b| {
+            annall::done(tx.send(f(b)), "tx send");
         }),
         "thread",
     );
@@ -734,33 +844,33 @@ fn bounded(limit: Duration, f: impl FnOnce() -> Check + Send + 'static) -> Bound
 }
 
 impl BoundedCheck {
-    fn wait(self) -> Check {
+    fn wait(self, b: &saman::Blocking) -> Check {
         let left = self.limit.saturating_sub(self.started.elapsed());
-        self.rx.recv_timeout(left).unwrap_or_else(|_| {
-            Check::failed(
-                format!(
-                    "the sandbox check did not answer within {} ms",
-                    self.limit.as_millis()
-                ),
+        match saman::recv_timeout(b, &self.rx, left) {
+            Ok(check) => check,
+            // we stopped waiting: the check is not decided, and the report says so
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Check::late(self.limit),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Check::failed(
+                "the sandbox check's thread ended without an answer".into(),
                 None,
-            )
-        })
+            ),
+        }
     }
 }
 
 /// `doctor`: `--json` is the report; without it, a few lines of text. The sandbox check runs beside the hub ask, so
 /// the two together stay under the editor's 2 s.
-pub fn doctor(env: &Env, json_out: bool) -> i32 {
-    let socket = paths::socket_path(env);
-    let binary = crate::idle::resolve_exe()
+pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
+    let socket = paths::socket_path(b, env);
+    let binary = crate::idle::resolve_exe(b)
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let deadline = crate::clock::real_now() + DOCTOR_ASK;
     let left = || deadline.saturating_duration_since(crate::clock::real_now());
-    let check = bounded(DOCTOR_CHECK, || {
-        sandbox::check_blocking(Tier::Full, None, DOCTOR_CHECK)
+    let check = bounded(DOCTOR_CHECK, |own| {
+        sandbox::check_blocking(own, Tier::Full, None, DOCTOR_CHECK)
     });
-    let running = Client::user(env, left())
+    let running = Client::user(b, env, left())
         .and_then(|mut c| c.call("status", json!({}), left()))
         .ok()
         .map(|s| Running {
@@ -772,18 +882,28 @@ pub fn doctor(env: &Env, json_out: bool) -> i32 {
             gateway: s.get("gateway").cloned(),
             store: s.get("store").cloned(),
             watch: s.get("watch").cloned(),
+            pressure: s.get("pressure").cloned(),
+            degraded: s.get("degraded").cloned(),
         })
         .or_else(|| {
-            client::ping(&socket, left().max(DOCTOR_PING)).map(|pid| Running {
+            // a hub that took the ping and did not answer in time is there (busy), its pid not known: 0
+            let pid = match client::ping(b, &socket, left().max(DOCTOR_PING)) {
+                client::Ping::Answered(pid) => pid,
+                client::Ping::Silent => 0,
+                client::Ping::Absent => return None,
+            };
+            Some(Running {
                 pid,
                 commit: None,
                 gateway: None,
                 store: None,
                 watch: None,
+                pressure: None,
+                degraded: None,
             })
         });
-    let sandbox = check.wait();
-    let v = report(env, &binary, running, &sandbox);
+    let sandbox = check.wait(b);
+    let v = report(b, env, &binary, running, &sandbox);
     if json_out {
         annall::out_line(&v.to_string());
     } else {
@@ -808,12 +928,12 @@ fn exe_mode_line(mode: &Value) -> String {
 /// The packs whose grammar the hub parses with and whether each library is built and loads: `[{pack, built, why?,
 /// removed?}]`. A pack that is not built reads as text until `drgnx packs sync` has built it; one you removed stays
 /// removed (`removed: true`).
-fn packs_section(env: &Env) -> Value {
-    let removed = std::fs::read(paths::config_dir(env).join("drgnx.lock.eld"))
+fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
+    let removed = eitri::fs::read(b2, paths::config_dir(env).join("drgnx.lock.eld"))
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
     // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)
-    let set = crate::parse_worker::load(env);
+    let set = crate::parse_worker::load(b2, env);
     let mut rows: Vec<Value> = set
         .packs()
         .into_iter()
@@ -829,7 +949,7 @@ fn packs_section(env: &Env) -> Value {
         .collect();
     // a fetched pack whose worker cannot run (the reduced tier, no sandbox, repeated failures): its files read as text
     rows.extend(
-        set.unavailable()
+        set.unavailable(b2)
             .into_iter()
             .filter_map(|(pack, why)| match why {
                 hrafn::chunk::Unavailable::Worker(why) => {
@@ -843,7 +963,7 @@ fn packs_section(env: &Env) -> Value {
 
 /// The adapters that live inside a language server, each with the downloads it needs: what the table pins and what is
 /// installed (`[{adapter, parts: [{part, pinned, installed}]}]`; `installed: null` is a part that is not there).
-fn debug_adapters_section(env: &Env) -> Value {
+fn debug_adapters_section(b: &saman::Blocking, env: &Env) -> Value {
     let tools = paths::data_dir(env).join("debug-adapters");
     Value::Array(
         crate::debug::adapters::Table::builtin()
@@ -851,7 +971,7 @@ fn debug_adapters_section(env: &Env) -> Value {
             .iter()
             .filter(|a| a.start.as_ref().is_some_and(|s| s.lsp_command.is_some()))
             .map(|a| {
-                let parts: Vec<Value> = crate::debug::adapters::parts(a, &tools)
+                let parts: Vec<Value> = crate::debug::adapters::parts(b, a, &tools)
                     .into_iter()
                     .map(|p| json!({"part": p.part, "pinned": p.pinned, "installed": p.installed}))
                     .collect();
@@ -1004,8 +1124,14 @@ fn keys_refused_line(gateway: &Value) -> String {
 }
 
 /// `restart`: ask the running hub to restart (it answers, then exits 75 or re-executes itself).
-pub fn restart(env: &Env) -> i32 {
-    match Client::user(env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
+pub fn restart(b: &saman::Blocking, env: &Env) -> i32 {
+    // the control socket first: it answers while the hub's runtime is blocked, and ends the hub even then
+    let socket = paths::socket_path(b, env);
+    if crate::control::client::try_ask(b, &socket, "restart", Duration::from_secs(2)).is_some() {
+        annall::out_line("restarting");
+        return 0;
+    }
+    match Client::user(b, env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
         Ok(_) => {
             annall::out_line("restarting");
             0
@@ -1026,20 +1152,24 @@ mod tests {
     /// the bound, with the check still running: no elapsed time is asserted.
     #[test]
     fn a_slow_check_is_a_failed_one_at_the_bound() {
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let slow = bounded(Duration::from_millis(20), move || {
-            annall::done(held.recv(), "doctor");
-            Check::failed("late".into(), None)
+        saman::entry(|b| {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let slow = bounded(Duration::from_millis(20), move |own| {
+                annall::done(saman::recv(own, &held), "doctor");
+                Check::failed("late".into(), None)
+            })
+            .wait(b);
+            assert!(!slow.ok);
+            assert!(slow.late);
+            assert!(slow.reason.unwrap().contains("did not finish within 20 ms"));
+            drop(release);
+            let fast = bounded(Duration::from_secs(5), |_own| {
+                Check::failed("quick".into(), None)
+            })
+            .wait(b);
+            assert_eq!(fast.reason.as_deref(), Some("quick"));
         })
-        .wait();
-        assert!(!slow.ok);
-        assert!(slow.reason.unwrap().contains("did not answer within 20 ms"));
-        drop(release);
-        let fast = bounded(Duration::from_secs(5), || {
-            Check::failed("quick".into(), None)
-        })
-        .wait();
-        assert_eq!(fast.reason.as_deref(), Some("quick"));
+        .unwrap();
     }
 
     #[test]
@@ -1060,10 +1190,11 @@ mod tests {
 
     #[test]
     fn the_report_has_every_key_and_judges_the_socket_dir() {
+        saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("r");
-        std::fs::create_dir(&run).unwrap();
-        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::create_dir(b, &run).unwrap();
+        eitri::fs::set_permissions(b, &run, std::fs::Permissions::from_mode(0o700)).unwrap();
         let uid = rustix::process::geteuid().as_raw();
         let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
         let env = Env::new(
@@ -1075,10 +1206,10 @@ mod tests {
             ],
             uid,
         );
-        let sock_dir = paths::socket_path(&env).parent().unwrap().to_path_buf();
-        std::fs::create_dir_all(&sock_dir).unwrap();
-        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let v = report(&env, Path::new("/opt/ratatoskr"), None, &working());
+        let sock_dir = paths::socket_path(b, &env).parent().unwrap().to_path_buf();
+        eitri::fs::create_dir_all(b, &sock_dir).unwrap();
+        eitri::fs::set_permissions(b, &sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let v = report(b, &env, Path::new("/opt/ratatoskr"), None, &working());
         assert_eq!(v["binary"]["path"], "/opt/ratatoskr");
         assert_eq!(v["binary"]["commit"], crate::version::COMMIT);
         assert_eq!(v["binary"]["test_hooks"], cfg!(feature = "test-hooks"));
@@ -1100,11 +1231,11 @@ mod tests {
         assert!(!text(&v, &working()).contains("writing: ?"));
         assert!(v.get("running").is_none());
         // too open: not ok
-        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let open = report(&env, Path::new("/b"), None, &working());
+        eitri::fs::set_permissions(b, &sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let open = report(b, &env, Path::new("/b"), None, &working());
         assert_eq!(open["socket_dir"]["ok"], false);
         assert_eq!(open["socket_dir"]["mode"], "0755");
-        let up = report(
+        let up = report(b,
             &env,
             Path::new("/b"),
             Some(Running {
@@ -1116,18 +1247,26 @@ mod tests {
                     "warnings": [{"provider": "lan", "text": "lan's key travels in clear text over http://192.0.2.10; use https"}]}),
                 ),
                 store: Some(json!({"schema": 6, "writer": "not-ready", "writes": 0,
-                    "failed": "work.db: cannot make the schema: x", "instance": "i1", "reset": "schema 19 to 20"})),
+                    "failed": "work.db: cannot make the schema: x", "instance": "i1", "rebuilt": "{\"from\":19}"})),
                 watch: Some(watch_json()),
+                pressure: Some(json!([{"store": "code/ab.db", "state": "elevated",
+                    "why": "commits take 400 ms", "since_s": 40}])),
+                degraded: Some(json!([{"part": "runners/local", "kind": "probe-down",
+                    "why": "the probe failed: jobs are admitted by count"}])),
             }),
             &working(),
         );
+        assert_eq!(up["degraded"][0]["part"], "runners/local");
+        assert_eq!(up["degraded"][0]["kind"], "probe-down");
         assert_eq!(up["watch"], watch_json());
+        assert_eq!(up["pressure"][0]["state"], "elevated");
+        assert_eq!(up["pressure"][0]["since_s"], 40);
         for (k, want) in [
             ("schema", json!(6)),
             ("writer", json!("not-ready")),
             ("failed", json!("work.db: cannot make the schema: x")),
             ("instance", json!("i1")),
-            ("reset", json!("schema 19 to 20")),
+            ("rebuilt", json!("{\"from\":19}")),
             ("warnings", json!([])),
         ] {
             assert_eq!(up["store"][k], want, "{k}");
@@ -1139,7 +1278,7 @@ mod tests {
         let lines = store_lines(&up["store"]);
         assert!(lines.contains("cannot make the schema: x"), "{lines}");
         assert!(
-            lines.contains("made again (schema 19 to 20, instance i1)"),
+            lines.contains("made again ({\"from\":19}, instance i1)"),
             "{lines}"
         );
         assert_eq!(up["running"], json!({"pid": 7, "commit": "abc"}));
@@ -1150,6 +1289,7 @@ mod tests {
                    "warnings": [{"provider": "lan", "text": "lan's key travels in clear text over http://192.0.2.10; use https"}]})
         );
         assert!(open.get("gateway").is_none());
+    }).unwrap();
     }
 
     /// `doctor` only reads: with no hub running, a `settings.el` of an earlier install and a `settings.toml` beside it
@@ -1157,37 +1297,40 @@ mod tests {
     /// hub's start, never the doctor's).
     #[test]
     fn the_doctor_leaves_the_settings_files_as_they_are() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
-        let env = Env::new(
-            &[
-                (stig::SYSTEM_RUNTIME_VAR, &p("r")),
-                ("DRGNX_DATA_DIR", &p("d")),
-                (stig::Xdg::State.var(), &p("s")),
-                (stig::HOME_VAR, &p("h")),
-            ],
-            rustix::process::geteuid().as_raw(),
-        );
-        let config = paths::config_dir(&env);
-        std::fs::create_dir_all(&config).unwrap();
-        let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
-        let toml = "[work]\nonly-user-closes = true\n";
-        eitri::replace_file(&config.join("settings.el"), el.as_bytes()).unwrap();
-        eitri::replace_file(&config.join("settings.toml"), toml.as_bytes()).unwrap();
-        let listing = || {
-            let mut names: Vec<String> = std::fs::read_dir(&config)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        };
-        let before = listing();
-        assert_eq!(doctor(&env, true), 0);
-        assert_eq!(listing(), before);
-        let read = |name: &str| eitri::read_string(&config.join(name), 1 << 20).unwrap();
-        assert_eq!(read("settings.el"), el);
-        assert_eq!(read("settings.toml"), toml);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+            let env = Env::new(
+                &[
+                    (stig::SYSTEM_RUNTIME_VAR, &p("r")),
+                    ("DRGNX_DATA_DIR", &p("d")),
+                    (stig::Xdg::State.var(), &p("s")),
+                    (stig::HOME_VAR, &p("h")),
+                ],
+                rustix::process::geteuid().as_raw(),
+            );
+            let config = paths::config_dir(&env);
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
+            let toml = "[work]\nonly-user-closes = true\n";
+            eitri::replace_file(b, &config.join("settings.el"), el.as_bytes()).unwrap();
+            eitri::replace_file(b, &config.join("settings.toml"), toml.as_bytes()).unwrap();
+            let listing = || {
+                let mut names: Vec<String> = eitri::fs::read_dir(b, &config)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            };
+            let before = listing();
+            assert_eq!(doctor(b, &env, true), 0);
+            assert_eq!(listing(), before);
+            let read = |name: &str| eitri::read_string(b, &config.join(name), 1 << 20).unwrap();
+            assert_eq!(read("settings.el"), el);
+            assert_eq!(read("settings.toml"), toml);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1198,121 +1341,139 @@ mod tests {
         assert_eq!(parse_rfc3339("yesterday"), None);
     }
 
-    /// The `history` row: each project's size against its cap and what pins it, from the report the hub's sweep leaves
-    /// beside `history.db` (the live file is never opened here).
-    #[test]
-    fn the_history_row_names_size_cap_and_what_pins_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("s");
-        let env = Env::new(
-            &[
-                (stig::Xdg::State.var(), &state.to_string_lossy()),
-                (stig::HOME_VAR, &dir.path().to_string_lossy()),
-            ],
-            1000,
-        );
-        for (p, size) in [("p1", 1_900_000_000u64), ("p2", 5_000)] {
-            let d = paths::state_dir(&env).join("hub/history").join(p);
-            std::fs::create_dir_all(&d).unwrap();
-            eitri::fs::write(
-                d.join("size-report.json"),
-                json!({"size": size, "cap": 2u64 << 30, "pins": [
-                    {"kind": "frozen", "name": "wt-x", "bytes": 1_500_000_000u64},
-                    {"kind": "anchors", "name": "user (3 anchors)", "bytes": 0}]})
-                .to_string(),
-            )
-            .unwrap();
-        }
-        // the test writes only inside the drgnx state folder its environment names
-        let top: Vec<_> = std::fs::read_dir(&state)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        assert_eq!(
-            top,
-            [paths::state_dir(&env)],
-            "written outside {}",
-            paths::state_dir(&env).display()
-        );
-        let mut warnings = Vec::new();
-        let rows = history_rows(&env, &mut warnings);
-        assert_eq!(rows.len(), 2, "{rows:?}");
-        assert_eq!(rows[0]["project"], "p1");
-        assert_eq!(rows[0]["size"], 1_900_000_000u64);
-        assert_eq!(rows[0]["pins"][0]["name"], "wt-x");
-        // only the project near its cap warns, and says what pins it
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(
-            warnings[0].contains("p1") && warnings[0].contains("wt-x"),
-            "{warnings:?}"
-        );
-    }
-
     /// The store section from files alone: a big WAL, a stale backup and a bad opt-in file.
     #[test]
     fn the_store_section_warns_from_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let (data, home, config) = (
-            dir.path().join("d"),
-            dir.path().join("h"),
-            dir.path().join("c"),
-        );
-        std::fs::create_dir_all(data.join("backup")).unwrap();
-        std::fs::create_dir_all(home.join("org")).unwrap();
-        std::fs::create_dir_all(&config).unwrap();
-        eitri::fs::write(data.join("work.db"), b"x").unwrap();
-        let wal = eitri::create_exclusive(&data.join("work.db-wal"), 0o666)
-            .map_err(std::io::Error::from)
-            .unwrap();
-        wal.set_len(WAL_WARN + (1 << 20)).unwrap();
-        eitri::fs::write(data.join("backup/work-20200101.db"), b"x").unwrap();
-        // an opt-in file anyone can write is refused with a warning
-        let allow = config.join("personal-notes-allow.json");
-        eitri::fs::write(&allow, "[]").unwrap();
-        std::fs::set_permissions(&allow, std::fs::Permissions::from_mode(0o666)).unwrap();
-        let path = |p: &Path| p.to_string_lossy().into_owned();
-        let env = Env::new(
-            &[
-                ("DRGNX_DATA_DIR", &path(&data)),
-                ("DRGNX_CONFIG_DIR", &path(&config)),
-                (stig::HOME_VAR, &path(&home)),
-            ],
-            1000,
-        );
-        let mut v = json!({});
-        let long_after = now_secs() + 3 * 86_400;
-        store_files(&env, &mut v, long_after);
-        let s = &v["store"];
-        let w = s["warnings"].to_string();
-        assert!(w.contains("close idle editors"), "{w}");
-        assert!(w.contains("hours old"), "{w}");
-        assert!(
-            w.contains("writable") || w.contains("personal-notes-allow"),
-            "{w}"
-        );
-        assert!(s.get("copies").is_none());
-        assert_eq!(s["deny_list"]["opted_in"], 0);
-        assert!(s["backup_age_s"].as_u64().unwrap() > BACKUP_STALE);
-        // no work.db and no hub: no section
-        let mut none = json!({});
-        let empty = Env::new(&[("DRGNX_DATA_DIR", &path(&dir.path().join("none")))], 1000);
-        store_files(&empty, &mut none, 0);
-        assert!(none.get("store").is_none());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (data, home, config) = (
+                dir.path().join("d"),
+                dir.path().join("h"),
+                dir.path().join("c"),
+            );
+            eitri::fs::create_dir_all(b, data.join("backup")).unwrap();
+            eitri::fs::create_dir_all(b, home.join("org")).unwrap();
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
+            let wal = eitri::create_exclusive(b, &data.join("work.db-wal"), 0o666)
+                .map_err(std::io::Error::from)
+                .unwrap();
+            wal.set_len(WAL_WARN + (1 << 20)).unwrap();
+            eitri::fs::write(b, data.join("backup/work-20200101.db"), b"x").unwrap();
+            // an opt-in file anyone can write is refused with a warning
+            let allow = config.join("personal-notes-allow.json");
+            eitri::fs::write(b, &allow, "[]").unwrap();
+            eitri::fs::set_permissions(b, &allow, std::fs::Permissions::from_mode(0o666)).unwrap();
+            let path = |p: &Path| p.to_string_lossy().into_owned();
+            let env = Env::new(
+                &[
+                    ("DRGNX_DATA_DIR", &path(&data)),
+                    ("DRGNX_CONFIG_DIR", &path(&config)),
+                    (stig::HOME_VAR, &path(&home)),
+                ],
+                1000,
+            );
+            let mut v = json!({});
+            let long_after = now_secs() + 3 * 86_400;
+            store_files(b, &env, &mut v, long_after);
+            let s = &v["store"];
+            let w = s["warnings"].to_string();
+            assert!(w.contains("close idle editors"), "{w}");
+            assert!(w.contains("hours old"), "{w}");
+            assert!(
+                w.contains("writable") || w.contains("personal-notes-allow"),
+                "{w}"
+            );
+            assert!(s.get("copies").is_none());
+            assert_eq!(s["deny_list"]["opted_in"], 0);
+            assert!(s["backup_age_s"].as_u64().unwrap() > BACKUP_STALE);
+            // no work.db and no hub: no section
+            let mut none = json!({});
+            let empty = Env::new(&[("DRGNX_DATA_DIR", &path(&dir.path().join("none")))], 1000);
+            store_files(b, &empty, &mut none, 0);
+            assert!(none.get("store").is_none());
+        })
+        .unwrap();
+    }
+
+    /// `doctor` names the NOCOW flag of each derived store file: set on a store made by this binary, not set on one that an
+    /// older binary made (copy-on-write until the store is made again), nothing for a source store. The folder is the
+    /// test binary's own (the build's disk: btrfs on the desktop's check container, any file system elsewhere, where the
+    /// flag is `null`).
+    #[test]
+    fn the_store_section_tells_the_nocow_flag_of_each_derived_store_file() {
+        saman::entry(|b| {
+            let here = std::env::current_exe().unwrap();
+            let dir = tempfile::tempdir_in(here.parent().unwrap()).unwrap();
+            let path = |p: &Path| p.to_string_lossy().into_owned();
+            let (data, state) = (dir.path().join("d"), dir.path().join("s"));
+            eitri::fs::create_dir_all(b, &data).unwrap();
+            let env = Env::new(
+                &[
+                    ("DRGNX_DATA_DIR", &path(&data)),
+                    (stig::Xdg::State.var(), &path(&state)),
+                ],
+                1000,
+            );
+            eitri::fs::write(b, data.join("work.db"), b"x").unwrap();
+            let code = paths::state_dir(&env).join("code");
+            eitri::fs::create_dir_all(b, &code).unwrap();
+            let install = urdr::schema::Install {
+                commit: "c0",
+                backup_root: data.join("scratch-backup"),
+                by: urdr::schema::By::HubStart,
+                log: urdr::schema::Log::default(),
+            };
+            // one made by this binary, one by an older one (plain, copy-on-write)
+            let (made, older) = (code.join("made.db"), code.join("older.db"));
+            let (conn, opened) =
+                urdr::schema::open(b, &hrafn::schema::SCHEMA_CHAIN, &made, &install).unwrap();
+            let _kept = conn.unwrap_or_else(|| panic!("{opened:?}"));
+            eitri::create_new(b, &older, 0o600).unwrap();
+            let probe = data.join("probe");
+            eitri::create_new(b, &probe, 0o600).unwrap();
+            let on_btrfs = eitri::nocow_of(b, &probe).unwrap().is_some();
+            let mut v = json!({});
+            store_files(b, &env, &mut v, 0);
+            let listed = v["store"]["nocow"].as_array().unwrap();
+            let flag_of = |p: &Path| {
+                listed
+                    .iter()
+                    .find(|e| e["path"] == path(p))
+                    .unwrap_or_else(|| panic!("{} not listed: {listed:?}", p.display()))["nocow"]
+                    .clone()
+            };
+            assert_eq!(
+                flag_of(&made),
+                if on_btrfs { json!(true) } else { json!(null) }
+            );
+            assert_eq!(
+                flag_of(&older),
+                if on_btrfs { json!(false) } else { json!(null) }
+            );
+            assert!(
+                listed.iter().all(|e| e["file"] != "work.db"),
+                "a source store is not listed: {listed:?}"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_missing_socket_dir_is_fine_until_the_first_start() {
-        let env = Env::new(
-            &[
-                (stig::Xdg::State.var(), "/nonexistent/s"),
-                (stig::HOME_VAR, "/nonexistent/h"),
-            ],
-            1000,
-        );
-        let v = report(&env, Path::new("/b"), None, &working());
-        assert_eq!(v["socket_dir"]["ok"], true);
-        assert!(v["socket_dir"]["mode"].is_null());
+        saman::entry(|b| {
+            let env = Env::new(
+                &[
+                    (stig::Xdg::State.var(), "/nonexistent/s"),
+                    (stig::HOME_VAR, "/nonexistent/h"),
+                ],
+                1000,
+            );
+            let v = report(b, &env, Path::new("/b"), None, &working());
+            assert_eq!(v["socket_dir"]["ok"], true);
+            assert!(v["socket_dir"]["mode"].is_null());
+        })
+        .unwrap();
     }
 
     fn working() -> Check {
@@ -1336,6 +1497,7 @@ mod tests {
             landlock_abi: 10,
             container: false,
             stderr: None,
+            late: false,
         }
     }
 
@@ -1352,9 +1514,9 @@ mod tests {
         }
     }
 
-    fn report_of(c: &Check) -> Value {
+    fn report_of(b: &saman::Blocking, c: &Check) -> Value {
         let env = Env::new(&[(stig::HOME_VAR, "/nonexistent/h")], 1000);
-        report(&env, Path::new("/b"), None, c)
+        report(b, &env, Path::new("/b"), None, c)
     }
 
     fn found(source: crate::browser::resolve::Source) -> crate::browser::resolve::Found {
@@ -1487,7 +1649,8 @@ mod tests {
 
     #[test]
     fn sandbox_section_shape() {
-        let v = report_of(&working());
+        saman::entry(|b| {
+        let v = report_of(b, &working());
         assert_eq!(
             v["sandbox"],
             json!({
@@ -1495,7 +1658,7 @@ mod tests {
                 "landlock_abi": 10, "in_use": true, "pins_note": null,
             })
         );
-        let v = report_of(&broken());
+        let v = report_of(b, &broken());
         assert_eq!(v["sandbox"]["backend"], "none");
         assert_eq!(v["sandbox"]["ok"], false);
         assert!(
@@ -1514,6 +1677,7 @@ mod tests {
             sandbox_line(&broken()),
             "job sandbox backend: not available here: AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 and later) \u{2014} load the profile"
         );
+    }).unwrap();
     }
 
     /// The doctor's sandbox line adds that pins cannot hold on the reduced tier, and only there (the note itself is
@@ -1545,34 +1709,38 @@ mod tests {
     /// the sandbox line itself says only what works here.
     #[test]
     fn sandbox_line_says_what_works_and_agents_line_says_they_run_in_it() {
-        let seatbelt = Check {
-            backend: gleipnir::BackendKind::Seatbelt,
-            version: None,
-            layers: Some(gleipnir::LayersReport::seatbelt()),
-            ..working()
-        };
-        for c in [
-            working(),
-            broken(),
-            seatbelt,
-            Check::failed("x".into(), None),
-        ] {
-            let line = sandbox_line(&c);
-            let section = report_of(&c)["sandbox"].clone();
-            let text = text(&report_of(&c), &c);
-            assert!(line.starts_with("job sandbox backend: "), "{line}");
-            assert_eq!(section["in_use"], true, "{section}");
-            assert!(
-                text.contains(&format!("job agents: {JOB_AGENTS}")),
-                "{text}"
-            );
-        }
-        assert!(!sandbox_line(&working()).contains("phase 6"));
+        saman::entry(|b| {
+            let seatbelt = Check {
+                backend: gleipnir::BackendKind::Seatbelt,
+                version: None,
+                layers: Some(gleipnir::LayersReport::seatbelt()),
+                ..working()
+            };
+            for c in [
+                working(),
+                broken(),
+                seatbelt,
+                Check::failed("x".into(), None),
+            ] {
+                let line = sandbox_line(&c);
+                let section = report_of(b, &c)["sandbox"].clone();
+                let text = text(&report_of(b, &c), &c);
+                assert!(line.starts_with("job sandbox backend: "), "{line}");
+                assert_eq!(section["in_use"], true, "{section}");
+                assert!(
+                    text.contains(&format!("job agents: {JOB_AGENTS}")),
+                    "{text}"
+                );
+            }
+            assert!(!sandbox_line(&working()).contains("phase 6"));
+        })
+        .unwrap();
     }
 
     /// Review m2: a hub that refuses keys (on macOS, started under a debugger) says why in `doctor` and `status`.
     #[test]
     fn a_hub_that_refuses_keys_says_so() {
+        saman::entry(|b| {
         let env = Env::new(
             &[
                 (stig::Xdg::State.var(), "/nonexistent/s"),
@@ -1581,7 +1749,7 @@ mod tests {
             1000,
         );
         let why = "cannot deny debuggers the hub: Operation not permitted (os error 1)";
-        let up = report(
+        let up = report(b,
             &env,
             Path::new("/b"),
             Some(Running {
@@ -1592,6 +1760,8 @@ mod tests {
                 ),
                 store: None,
                 watch: None,
+                pressure: None,
+                degraded: None,
             }),
             &working(),
         );
@@ -1604,7 +1774,7 @@ mod tests {
         );
         assert!(s.contains(&line), "{s}");
         // a hub that takes keys: no such key, no such line
-        let fine = report(
+        let fine = report(b,
             &env,
             Path::new("/b"),
             Some(Running {
@@ -1613,11 +1783,14 @@ mod tests {
                 gateway: Some(json!({"port": 4100, "registrations": 0, "providers": 0})),
                 store: None,
                 watch: None,
+                pressure: None,
+                degraded: None,
             }),
             &working(),
         );
         assert!(fine["gateway"].get("keys_refused").is_none());
         assert!(!text(&fine, &working()).contains("keys: refused"));
+    }).unwrap();
     }
 
     fn watch_json() -> Value {
@@ -1637,6 +1810,99 @@ mod tests {
         assert!(!l.contains("/p/a runs unwatched"), "{l}");
         // no hub, no row
         assert_eq!(watch_lines(&Value::Null), "");
+    }
+
+    #[test]
+    fn doctor_names_a_refused_store_and_its_fix() {
+        let rows = json!([
+            {"file": "work.db", "outcome": "refused", "from": 99, "to": 20, "why": "NewerSource"},
+            {"file": "runtime.db", "outcome": "rebuilt", "from": 6, "to": 7, "why": "BelowBase",
+             "backup": "/d/backup/pre-abc/hub/runtime.db"},
+            {"file": "code.db", "outcome": "migrated", "from": 13, "to": 14},
+        ]);
+        let t = outcome_lines(rows.as_array().unwrap());
+        assert!(
+            t.contains("work.db: refused (found 99, this binary makes 20"),
+            "{t}"
+        );
+        assert!(t.contains("ratatoskr update --back"), "{t}");
+        assert!(t.contains("ratatoskr store reset work.db"), "{t}");
+        assert!(
+            t.contains("runtime.db: rebuilt from 6 to 7")
+                && t.contains("/d/backup/pre-abc/hub/runtime.db"),
+            "{t}"
+        );
+        assert!(t.contains("code.db: migrated from 13 to 14"), "{t}");
+        assert_eq!(outcome_lines(&[]), "");
+    }
+
+    /// A start where one store file is rebuilt (a derived one of a newer number) and one is refused (work.db, a source
+    /// store, of a newer number): the real opens end in two outcomes, and each is one notice that names the file, the
+    /// outcome and the reason.
+    #[test]
+    fn a_start_with_a_rebuilt_and_a_refused_store_sends_each_notice_once() {
+        saman::entry(|b| {
+            use urdr::schema::{By, Cfg, Install, Log, Schema, open_with};
+            static DERIVED: Schema = Schema::once("n.db", || "create table t(x);".into());
+            let dir = tempfile::tempdir().unwrap();
+            let log = Log::default();
+            let install = Install {
+                commit: "test",
+                backup_root: dir.path().join("backup"),
+                by: By::HubStart,
+                log: log.clone(),
+            };
+            let derived = dir.path().join("n.db");
+            urdr::Connection::open(&derived)
+                .unwrap()
+                .execute_batch(
+                    "create table meta(key text primary key, value text not null); \
+                 insert into meta values ('schema', '9'); create table t(x);",
+                )
+                .unwrap();
+            let (_c, opened) = open_with(b, &DERIVED, &derived, &install, Cfg::default()).unwrap();
+            assert_eq!(opened.word(), "rebuilt", "{opened:?}");
+            let work = dir.path().join("work.db");
+            norn::schema::make_file(b, &work).unwrap();
+            urdr::Connection::open(&work)
+                .unwrap()
+                .execute("update kv set value = '99' where key = 'schema'", [])
+                .unwrap();
+            let (none, opened) =
+                open_with(b, &norn::schema::CHAIN, &work, &install, Cfg::default()).unwrap();
+            assert!(none.is_none(), "{opened:?}");
+
+            let notices = store_notices(&store_outcomes_of(log.outcomes()));
+            assert_eq!(notices.len(), 2, "{notices:?}");
+            let by_key =
+                |key: &str| -> Vec<&Value> { notices.iter().filter(|n| n["key"] == key).collect() };
+            let (rebuilt, refused) = (by_key("store-rebuilt"), by_key("store-refused"));
+            assert_eq!((rebuilt.len(), refused.len()), (1, 1), "{notices:?}");
+            let (r, f) = (rebuilt[0], refused[0]);
+            assert_eq!(
+                (r["file"].as_str(), r["outcome"].as_str()),
+                (Some("n.db"), Some("rebuilt"))
+            );
+            let text = r["text"].as_str().unwrap();
+            assert!(
+                text.contains("n.db") && text.contains("rebuilt") && text.contains("Newer"),
+                "{text}"
+            );
+            assert_eq!(
+                (f["file"].as_str(), f["outcome"].as_str()),
+                (Some("work.db"), Some("refused"))
+            );
+            let text = f["text"].as_str().unwrap();
+            assert!(
+                text.contains("work.db")
+                    && text.contains("refused")
+                    && text.contains("NewerSource"),
+                "{text}"
+            );
+            // a store that was only migrated or kept says nothing
+            assert!(store_notices(&[]).is_empty());
+        })
+        .unwrap();
     }
 
     #[test]

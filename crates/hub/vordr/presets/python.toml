@@ -26,3 +26,15 @@ name = "the unit the project lists"
 parser = "junit"
 report = "junit.xml"
 unit = "file"
+
+# The wheels a stage installs, offline (`deps = true`): `pip download` of each requirements file with its hashes, wheels
+# only (a source distribution runs its own code to make its metadata). A stage installs with `--no-index`.
+[fetch]
+shape = "vendor"
+pins = ["requirements*.txt"]
+config = ["pip.conf", "pyproject.toml"]
+hosts = ["pypi.org:443", "files.pythonhosted.org:443"]
+steps = [["sh", "-c", 'for f in requirements*.txt; do pip download --only-binary=:all: --require-hashes --no-deps -r "$f" -d "$0" || exit 1; done', "{out}"]]
+use = { mode = "ro" }
+use-env = { PIP_NO_INDEX = "1", PIP_FIND_LINKS = "{art}", PIP_REQUIRE_HASHES = "1" }
+pinned = "pip"

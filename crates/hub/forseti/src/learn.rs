@@ -48,31 +48,44 @@ impl Warmth {
     }
 }
 
-/// What placement has learned: per runner the rate its transfers reached (bytes per second), and per `(machine,
-/// other)` how much longer `machine` takes than `other` on the same history key (1.6: 60 % longer).
+/// Which way a transfer went over a runner's link (artifact placement spec §6.4): from the hub to the runner (a bundle,
+/// the inputs, the target of a copy) or from the runner to the hub (the source of a copy).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Dir {
+    ToRunner,
+    FromRunner,
+}
+
+/// What placement has learned: per runner and direction the rate its transfers reached (bytes per second), and per
+/// `(machine, other)` how much longer `machine` takes than `other` on the same history key (1.6: 60 % longer).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Learned {
-    pub link_bps: HashMap<String, Ewma>,
+    pub link_bps: HashMap<(String, Dir), Ewma>,
     pub speed: HashMap<(String, String), Ewma>,
 }
 
 impl Learned {
-    /// A transfer of `bytes` to `runner` took `secs`. An empty or timeless one teaches nothing.
-    pub fn observe_transfer(&mut self, runner: &str, bytes: u64, secs: f64) {
+    /// A transfer of `bytes` over `runner`'s link in direction `dir` took `secs`. An empty or timeless one teaches
+    /// nothing.
+    pub fn observe_transfer(&mut self, runner: &str, dir: Dir, bytes: u64, secs: f64) {
         if bytes == 0 || secs.is_nan() || secs <= 0.0 {
             return;
         }
         self.link_bps
-            .entry(runner.to_string())
+            .entry((runner.to_string(), dir))
             .or_default()
             .observe(bytes as f64 / secs);
     }
 
     /// A run finished as `row`; `rows` is its key's history. For each other machine with undisturbed runs of the
-    /// key, `row`'s time over that machine's median is a sample of `(row.machine, other)`. A disturbed run teaches
-    /// nothing.
+    /// key, `row`'s time over that machine's median is a sample of `(row.machine, other)`. A disturbed run, and a run
+    /// that did not end as a pass or a red (an `oom` or an eviction ended it early), teach nothing.
     pub fn observe_run(&mut self, row: &HistRow, rows: &[HistRow]) {
-        if row.disturbed || row.wall_s.is_nan() || row.wall_s <= 0.0 {
+        let full_run = matches!(
+            row.verdict,
+            crate::model::Verdict::Pass | crate::model::Verdict::Red
+        );
+        if !full_run || row.disturbed || row.wall_s.is_nan() || row.wall_s <= 0.0 {
             return;
         }
         let same_key = |r: &&HistRow| r.key == row.key && r.machine != row.machine;
@@ -103,7 +116,14 @@ impl Learned {
 
     /// The learned link rate to `runner`, bytes per second.
     pub fn link(&self, runner: &str) -> Option<f64> {
-        self.link_bps.get(runner).and_then(|e| e.value)
+        self.link_dir(runner, Dir::ToRunner)
+    }
+
+    /// The learned rate of `runner`'s link in direction `dir`, bytes per second.
+    pub fn link_dir(&self, runner: &str, dir: Dir) -> Option<f64> {
+        self.link_bps
+            .get(&(runner.to_string(), dir))
+            .and_then(|e| e.value)
     }
 
     /// The learned ratio of `machine`'s time to `other`'s.
@@ -237,6 +257,7 @@ mod tests {
             warm,
             disk_gib: None,
             io_mib: 0,
+            sz: Default::default(),
         }
     }
 
@@ -325,22 +346,22 @@ mod tests {
             10.0,
             "the measured rate"
         );
-        l.observe_transfer("desktop", 1_000_000_000, 5.0);
+        l.observe_transfer("desktop", Dir::ToRunner, 1_000_000_000, 5.0);
         assert_eq!(
             l.link("desktop"),
             Some(200_000_000.0),
             "the first sample is the average"
         );
         assert_eq!(finish_with(&j, &c, 0, &l, None).transfer_s, 5.0);
-        l.observe_transfer("desktop", 1_000_000_000, 20.0);
+        l.observe_transfer("desktop", Dir::ToRunner, 1_000_000_000, 20.0);
         let rate = l.link("desktop").unwrap();
         assert!(
             (rate - 155_000_000.0).abs() < 1e-3,
             "2e8 + 0.3 × (5e7 − 2e8): {rate}"
         );
         // Nothing learned from an empty or timeless transfer; another runner's rate doesn't apply.
-        l.observe_transfer("desktop", 0, 3.0);
-        l.observe_transfer("desktop", 1000, 0.0);
+        l.observe_transfer("desktop", Dir::ToRunner, 0, 3.0);
+        l.observe_transfer("desktop", Dir::ToRunner, 1000, 0.0);
         assert_eq!(l.link("desktop"), Some(rate));
         assert_eq!(l.link("laptop"), None);
         let mut other = cand("laptop");
@@ -351,7 +372,7 @@ mod tests {
         let mut local = cand("local");
         local.local = true;
         local.missing_bytes = 1_000_000_000;
-        l.observe_transfer("local", 1, 1000.0);
+        l.observe_transfer("local", Dir::ToRunner, 1, 1000.0);
         assert_eq!(finish_with(&j, &local, 0, &l, None).transfer_s, 0.0);
         // In the pick: a fast measured link wins; once the link is learned to be slow, the other runner wins.
         let mut slow_link = Learned::default();
@@ -364,7 +385,7 @@ mod tests {
             pick_with(&j, &cands, &ctx(), &slow_link, &none),
             Pick::Runner("desktop".into())
         );
-        slow_link.observe_transfer("desktop", 1_000_000_000, 100.0);
+        slow_link.observe_transfer("desktop", Dir::ToRunner, 1_000_000_000, 100.0);
         assert_eq!(
             pick_with(&j, &cands, &ctx(), &slow_link, &none),
             Pick::Runner("near".into())

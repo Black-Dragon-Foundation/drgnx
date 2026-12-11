@@ -48,8 +48,8 @@ async fn turn(fx: &Fx, sid: &str, text: &str) -> i64 {
     turn_end(&mut steps, sid).await
 }
 
-fn lines(path: &PathBuf, key: &str) -> Vec<Value> {
-    eitri::fs::read_to_string(path)
+fn lines(b: &saman::Blocking, path: &PathBuf, key: &str) -> Vec<Value> {
+    eitri::fs::read_to_string(b, path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
@@ -60,9 +60,9 @@ fn lines(path: &PathBuf, key: &str) -> Vec<Value> {
 /// The mock's prompts in LOG once one says TEXT (the mock logs a prompt as its turn begins).
 async fn prompted(fx: &Fx, log: &str, text: &'static str) -> Vec<Value> {
     let path = fx.dir.path().join(log);
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 60, || {
-            let all = lines(&path, "prompt");
+            let all = lines(b, &path, "prompt");
             all.iter()
                 .any(|p| p["text"].as_str().is_some_and(|t| t.contains(text)))
                 .then_some(all)
@@ -115,7 +115,7 @@ fn of(prompts: &[Value], acp: &str) -> Vec<String> {
 #[test]
 fn keeps_the_sid_budget_task_and_queue() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let before = row_acp(&fx, &sid).await.unwrap();
@@ -137,6 +137,7 @@ fn keeps_the_sid_budget_task_and_queue() {
             "the queued message, once, in the new conversation"
         );
         assert!(!of(&prompts, &before).contains(&"later".to_string()));
+        fx.front.end_now().await;
     })
 }
 
@@ -146,7 +147,7 @@ fn keeps_the_sid_budget_task_and_queue() {
 #[test]
 fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let gate = fx.dir.path().join("late-answer");
@@ -155,7 +156,7 @@ fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
             .unwrap();
         prompted(&fx, "a.log", "linger").await;
         hub(&fx).send(&sid, "later".into()).unwrap();
-        eitri::fs::write(&gate, "go").unwrap();
+        eitri::fs::write_async(&gate, "go").await.unwrap();
         rewind_conversation(hub(&fx), &fx.front, &target(&sid, seq), None)
             .await
             .expect("the rewind");
@@ -165,13 +166,14 @@ fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
         let snap = hub(&fx).find_process(&sid).unwrap().snapshot();
         assert!(snap.queue.is_empty(), "{:?}", snap.queue);
         assert_ne!(snap.paused, Some(true), "no hold is left on the session");
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn seq_continues_after_rewind() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         turn(&fx, &sid, "two").await;
@@ -196,13 +198,14 @@ fn seq_continues_after_rewind() {
         let all = steps_of(&fx, &sid).await;
         let last = all.iter().find(|s| s.seq == end).unwrap();
         assert_eq!(last.acp, acp, "the step names the new conversation");
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn second_rewind_earlier_uses_the_steps_own_conversation() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let first = turn(&fx, &sid, "one").await;
         let second = turn(&fx, &sid, "two").await;
@@ -215,7 +218,7 @@ fn second_rewind_earlier_uses_the_steps_own_conversation() {
         rewind_conversation(hub(&fx), &fx.front, &target(&sid, first), None)
             .await
             .unwrap();
-        let forks = lines(&fx.dir.path().join("a.log"), "session/fork");
+        let forks = fx.logged("a.log", "session/fork").await;
         assert_eq!(forks.len(), 2, "{forks:?}");
         assert_eq!(forks[0]["from"], json!(a));
         assert_eq!(
@@ -229,19 +232,20 @@ fn second_rewind_earlier_uses_the_steps_own_conversation() {
             .find(|s| s.seq == first)
             .and_then(|s| s.message_id);
         assert_eq!(forks[1]["messageId"], json!(at));
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn failed_launch_leaves_the_row_resumable() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
         // its profile is gone: the rewind plans a summary (so it takes a message), and the launch after the close cannot
         // land
-        fx.write_settings(Some("mock-claude"));
+        fx.rewrite_settings(Some("mock-claude")).await;
         fx.front.refresh_settings().await;
         let r = rewind_conversation(
             hub(&fx),
@@ -252,23 +256,24 @@ fn failed_launch_leaves_the_row_resumable() {
         .await;
         assert!(r.is_err(), "{r:?}");
         assert_eq!(row_acp(&fx, &sid).await.as_deref(), Some(a.as_str()));
-        fx.write_settings(None);
+        fx.rewrite_settings(None).await;
         fx.front.refresh_settings().await;
         crate::agents::session::resume_closed(hub(&fx), &fx.front, &sid)
             .await
             .expect("the session resumes on its recorded conversation");
-        let resumed = lines(&fx.dir.path().join("a.log"), "session/resume");
+        let resumed = fx.logged("a.log", "session/resume").await;
         assert_eq!(
             resumed.last().map(|r| r["sessionId"].clone()),
             Some(json!(a))
         );
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn summary_without_a_message_is_refused() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-gemini").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await;
@@ -281,13 +286,14 @@ fn summary_without_a_message_is_refused() {
         let s = hub(&fx).find_process(&sid).unwrap();
         assert!(!s.is_closed() && s.status() != SessionStatus::Exited);
         assert_eq!(row_acp(&fx, &sid).await, a);
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn runs_with_no_live_session() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
@@ -301,13 +307,14 @@ fn runs_with_no_live_session() {
         assert_eq!(level, RestoreLevel::Message);
         assert!(fresh.find_process(&sid).is_ok());
         assert_ne!(row_acp(&fx, &sid).await.unwrap(), a);
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn a_gone_session_is_session_gone() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         hub(&fx).kill(&sid).await.unwrap();
@@ -317,13 +324,14 @@ fn a_gone_session_is_session_gone() {
             panic!("a rewind of a finished session ran")
         };
         assert!(e.message.contains(SESSION_GONE), "{}", e.message);
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn first_prompt_reaches_the_agent() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         hub(&fx).send(&sid, "silent 30".into()).unwrap();
@@ -344,13 +352,14 @@ fn first_prompt_reaches_the_agent() {
             ["again", "later"],
             "the first prompt, then the queue saved behind it"
         );
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn no_first_prompt_at_message_level_means_no_turn() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         rewind_conversation(hub(&fx), &fx.front, &target(&sid, seq), None)
@@ -361,13 +370,14 @@ fn no_first_prompt_at_message_level_means_no_turn() {
         hub(&fx).send(&sid, "probe".into()).unwrap();
         let prompts = prompted(&fx, "a.log", "probe").await;
         assert_eq!(of(&prompts, &after), ["probe"]);
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn spend_after_a_rewind_is_counted() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let scope = crate::agents::session::scope_of(Role::Chat, &sid);
@@ -395,18 +405,19 @@ fn spend_after_a_rewind_is_counted() {
         turn_end(&mut steps, &sid).await;
         // the fork's first reading (0.02, its second turn) counts from zero in the new conversation
         assert!((spent() - 0.03).abs() < 1e-9, "{}", spent());
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn fork_keeps_the_source_running() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
         let cwd = fx.dir.path().join("fork");
-        std::fs::create_dir_all(&cwd).unwrap();
+        eitri::fs::create_dir_all_async(&cwd).await.unwrap();
         let (started, level) = fork_conversation(
             hub(&fx),
             &fx.front,
@@ -428,7 +439,7 @@ fn fork_keeps_the_source_running() {
         let b = row_acp(&fx, &started.id).await.unwrap();
         let prompts = prompted(&fx, "a.log", "go on").await;
         assert_eq!(of(&prompts, &b), ["go on"]);
-        let forks = lines(&fx.dir.path().join("a.log"), "session/fork");
+        let forks = fx.logged("a.log", "session/fork").await;
         assert_eq!((forks.len(), &forks[0]["from"]), (1, &json!(a)));
         let (new, src) = (format!("session:{}", started.id), format!("session:{sid}"));
         let link: Option<String> = fx
@@ -451,13 +462,14 @@ fn fork_keeps_the_source_running() {
             (data["seq"].as_i64(), data["level"].as_str()),
             (Some(seq), Some("message"))
         );
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn fork_cross_provider_is_a_labelled_summary() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let (_, level) = fork_conversation(
@@ -480,14 +492,15 @@ fn fork_cross_provider_is_a_labelled_summary() {
             text.contains("[Handoff") && text.ends_with("go on"),
             "{text}"
         );
-        assert!(lines(&fx.dir.path().join("a.log"), "session/fork").is_empty());
+        assert!(fx.logged("a.log", "session/fork").await.is_empty());
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn fork_of_a_finished_session_reads_its_entity() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let sid = start(&fx, "mock-claude").await;
         let seq = turn(&fx, &sid, "one").await;
         let a = row_acp(&fx, &sid).await.unwrap();
@@ -514,10 +527,11 @@ fn fork_of_a_finished_session_reads_its_entity() {
         .await
         .expect("a fork of what the session left");
         assert_eq!(level, RestoreLevel::Message);
-        let forks = lines(&fx.dir.path().join("a.log"), "session/fork");
+        let forks = fx.logged("a.log", "session/fork").await;
         assert_eq!(forks[0]["from"], json!(a));
         let b = row_acp(&fx, &started.id).await.unwrap();
         let prompts = prompted(&fx, "a.log", "go on").await;
         assert_eq!(of(&prompts, &b), ["go on"]);
+        fx.front.end_now().await;
     })
 }

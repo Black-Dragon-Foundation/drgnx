@@ -18,10 +18,13 @@
 
 pub mod ask;
 pub mod container;
+pub mod disk;
 pub mod ends;
+pub mod feed;
 mod finish;
 pub mod keys;
 pub mod kind;
+pub mod logbytes;
 pub mod net;
 pub mod packages;
 pub mod progress;
@@ -32,8 +35,8 @@ pub mod toolchain;
 pub mod unit;
 
 pub use ask::Ask;
-pub use toolchain::env_stamp;
 use toolchain::tool_env;
+pub use toolchain::{env_stamp, env_stamp_ready};
 
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};
@@ -156,9 +159,9 @@ pub struct ContainerJob {
 /// finds FEATURES (`podman`).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn fake_platform(features: &'static [&'static str]) -> crate::runners::here::Platforms {
-    Arc::new(move |cfg: &sleipnir::serve::Config| {
+    Arc::new(move |b: &saman::Blocking, cfg: &sleipnir::serve::Config| {
         let runtime = cfg.root.join("run");
-        std::fs::create_dir_all(&runtime)
+        eitri::fs::create_dir_all(b, &runtime)
             .map_err(|e| villa::Error::io(format!("{}: {e}", runtime.display())))?;
         // a host that meets the runner contract: its health check passes, so the machine's runner takes jobs
         let mut fake = sleipnir::serve::platform::fake::Fake::healthy(runtime);
@@ -222,16 +225,15 @@ impl Live {
     /// The running jobs SESSION started, as (id, name, start time in seconds), by id: the name is the job's given
     /// one, else its argv.
     pub fn jobs(&self, session: &str) -> Vec<(String, String, f64)> {
-        let mut out: Vec<(String, String, f64)> = self
-            .jobs
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .map(|i| i.list(Some(session), true))
-            .unwrap_or_default()
+        let listed = match self.jobs.get().and_then(std::sync::Weak::upgrade) {
+            Some(i) => i.live_of(session),
+            None => vec![],
+        };
+        let mut out: Vec<(String, String, f64)> = listed
             .into_iter()
-            .map(|r| {
-                let label = r.name.unwrap_or_else(|| r.argv.join(" "));
-                (r.id, label, r.started)
+            .map(|(_, m)| {
+                let label = m.name.unwrap_or_else(|| m.argv.join(" "));
+                (m.id, label, m.started)
             })
             .collect();
         #[cfg(any(test, feature = "test-support"))]
@@ -259,20 +261,20 @@ impl Live {
     /// The jobs SESSION started that wait or run, by id, each once with where it is as the job store says: `queued`
     /// (not placed yet), `on RUNNER`, or `here`.
     pub fn places(&self, session: &str) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .jobs
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .map(|i| i.list(Some(session), true))
-            .unwrap_or_default()
+        let listed = match self.jobs.get().and_then(std::sync::Weak::upgrade) {
+            Some(i) => i.live_of(session),
+            None => vec![],
+        };
+        let mut out: Vec<(String, String)> = listed
             .into_iter()
-            .map(|r| {
-                let at = match (r.status, r.machine) {
-                    (ExecStatus::Queued, _) => "queued".to_string(),
-                    (_, Some(m)) if m != queue::LOCAL => format!("on {m}"),
+            .map(|(j, m)| {
+                let machine = j.phase.site().map(|s| s.name().to_string());
+                let at = match machine {
+                    _ if j.phase.queued() => "queued".to_string(),
+                    Some(m) if m != queue::LOCAL => format!("on {m}"),
                     _ => "here".to_string(),
                 };
-                (r.id, at)
+                (m.id, at)
             })
             .collect();
         #[cfg(any(test, feature = "test-support"))]
@@ -318,7 +320,8 @@ pub struct Hooks {
     /// How this machine admits the queue's jobs (`runners::local`): live on Linux, else by count.  The user's servers
     /// (no time box) never queue.
     pub admission: Admission,
-    /// `runtime.db`, where the queue is kept; none: in memory only.
+    /// `runtime.db`: what the queue reads of the sessions' rows once, at its restart story (the machine a session was
+    /// moved to, `asession.machine`); none: no such preference.
     pub runtime: Option<urdr::Handle>,
     /// The login shell's variables (`env/set`): the base environment of every job and podman the hub starts.
     pub shell_env: crate::shell_env::ShellEnv,
@@ -336,21 +339,64 @@ pub struct Hooks {
     /// Awaited after each reading of the progress guard (tests): the order of a job's output against the guard's
     /// readings is the test's, not a race against the clock.  None: the guard goes straight on.
     pub guard_read: Option<GuardRead>,
+    /// The process that leads a job's unit, found by the unit's fixed name (`drgnx-exec-<id>`): what the restart reads
+    /// for a job the store says was starting here with no process kept. None: the scope under this process's user
+    /// manager ([`unit::scope_leader`]; tests pass their own).
+    pub scope_of: Option<ScopeOf>,
+    /// What ends the process when the job store's writer is stuck past its close's bound (the hub's control thread's
+    /// forced end, [`queue::ForcedEnd`]). None: the queue exits the process itself.
+    pub forced_end: Option<queue::ForcedEnd>,
     /// The projects' edit histories and the state folder they live in: a runner's applied changes are one version
     /// there. None: they are applied unrecorded (tests).
     pub history: Option<Arc<dyn ReturnedHistory>>,
     /// `jobs.wait-limit` as the settings say now, read at each of the queue's transitions; none: the default (an hour).
     pub wait_limit: Option<queue::WaitLimit>,
-    /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the in-process runner's `serve` is installed from
-    /// there ([`crate::runners::here`]); none: it runs this process's own binary (tests).
+    /// `jobs.quiet-minutes` as the settings say now, read at each look at a running job's quiet mark; none: the default
+    /// (10).
+    pub quiet_minutes: Option<queue::QuietRead>,
+    /// The job store's retention bounds (`retention.*`, `jobs.ended-days`) as the settings say now, read at each run;
+    /// none: the start values.
+    pub retention: Option<queue::RetentionRead>,
+    /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
+    pub sizing: Option<queue::SizingRead>,
+    /// The OS's word that a file grew ([`LogWatcher`]): a plain local job's log is written by its process, so the feed
+    /// hears of it through this; none: such a log is pushed at the job's end only.
+    pub log_watch: Option<LogWatcher>,
+    /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the local runner's `sleipnir serve` process is
+    /// installed from there ([`crate::runners::here`]); none: no process (tests, which have a `platform`).
     pub bundles: Option<PathBuf>,
-    /// The platform the in-process runner's `serve` runs on; none: this machine's.  Tests pass the double of the OS
-    /// (`sleipnir`'s `fake-platform`).
+    /// The double of the OS a test's local runner runs on, in a thread of the test's process (`sleipnir`'s
+    /// `fake-platform`); none: the runner is a `sleipnir serve` process on this machine's own platform. Test builds
+    /// only: the hub has the one path.
+    #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<crate::runners::here::Platforms>,
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
     #[cfg(any(test, feature = "test-support"))]
     pub plain_sessions: bool,
+    /// Unit tests: what freezes a tree for a job (in place of `sync::freeze`), so a test holds the freeze where it likes.
+    #[cfg(any(test, feature = "test-support"))]
+    pub freezer: Option<Freezer>,
+    /// Unit tests: awaited with job ID once the job store has the job's launch (its meta names its sidecar), before the
+    /// launch goes on, so a test looks at the runner while the launch is visible and not yet done.
+    #[cfg(any(test, feature = "test-support"))]
+    pub launched_hold: Option<GuardRead>,
 }
+
+/// [`Hooks::log_watch`]: watches the file at PATH and calls TELL at once (the file may have grown before the watch) and
+/// at each change of it; the answer is the watch, which ends when it is dropped. None: the file cannot be watched. It
+/// runs on a blocking thread (its token is the first tell's); each later tell gets the token of the watch's own thread.
+pub type LogWatcher =
+    Arc<dyn Fn(&saman::Blocking, &Path, LogTell) -> Option<Box<dyn Send>> + Send + Sync>;
+
+/// What a [`LogWatcher`] calls when the log may have grown, with its thread's token (the feed reads the new bytes).
+pub type LogTell = Box<dyn Fn(&saman::Blocking) + Send + Sync>;
+
+/// [`Hooks::scope_of`]: job ID's unit's leading process and its start time; none when the unit does not live.
+pub type ScopeOf = Arc<dyn Fn(&str) -> Option<(i32, u64)> + Send + Sync>;
+
+/// [`Hooks::freezer`]: the tree's freeze, as `sync::freeze` makes it.
+#[cfg(any(test, feature = "test-support"))]
+pub type Freezer = Arc<dyn Fn(&Path) -> villa::Result<sync::Frozen> + Send + Sync>;
 
 /// [`Hooks::cards`]: for job JOB of session SID, the loop that turns its proxy's EVENTS into cards, the session's
 /// grants set on WEB first; answers the loop's task (abort it when the job ends).
@@ -371,6 +417,7 @@ pub trait ReturnedHistory: Send + Sync {
     /// The WRITES about to be applied to TREE, recorded as one version of SESSION's (or RUNNER's) at AT.
     fn record(
         &self,
+        b: &saman::Blocking,
         tree: &Path,
         writes: &crate::runners::returned::Writes,
         session: Option<&str>,
@@ -378,17 +425,31 @@ pub trait ReturnedHistory: Send + Sync {
         at: f64,
     ) -> Result<(), String>;
     /// Whether job JOB's patch is held for session SID, whose revert runs now (the revert lists it).
-    fn patch_returned(&self, sid: &str, job: &str) -> bool;
+    fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool;
 }
 
+impl Hooks {
+    /// The hooks of a hub with none installed, and the host's tools looked for now (`systemd --user`, `podman`): the
+    /// look reads the disk, so it takes the token ([`Hooks::default`] looks at nothing).
+    pub fn new(b: &saman::Blocking) -> Hooks {
+        Hooks {
+            systemd: unit::systemd_user(b),
+            podman: unit::find_on_path(b, "podman"),
+            ..Hooks::default()
+        }
+    }
+}
+
+/// No hook installed and no host tool looked for (no `systemd --user`, no `podman`): a test's base, and what
+/// [`Hooks::new`] adds the host's tools to.
 impl Default for Hooks {
     fn default() -> Hooks {
         Hooks {
             writer: None,
             editors: None,
             memory: "4G".into(),
-            systemd: unit::systemd_user(),
-            podman: unit::find_on_path("podman"),
+            systemd: false,
+            podman: None,
             px_dir: std::env::current_exe()
                 .ok()
                 .and_then(|e| e.parent().map(Path::to_path_buf)),
@@ -408,17 +469,25 @@ impl Default for Hooks {
             key_envs: Arc::new(Vec::new),
             guard_slice: None,
             guard_read: None,
+            scope_of: None,
+            forced_end: None,
             history: None,
             wait_limit: None,
+            quiet_minutes: None,
+            retention: None,
+            sizing: None,
+            log_watch: None,
             bundles: None,
             // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
             // double of the OS, with podman
             #[cfg(any(test, feature = "test-support"))]
             platform: Some(fake_platform(&["podman"])),
-            #[cfg(not(any(test, feature = "test-support")))]
-            platform: None,
             #[cfg(any(test, feature = "test-support"))]
             plain_sessions: false,
+            #[cfg(any(test, feature = "test-support"))]
+            freezer: None,
+            #[cfg(any(test, feature = "test-support"))]
+            launched_hold: None,
         }
     }
 }
@@ -464,31 +533,48 @@ pub struct Inner {
     nets: Mutex<std::collections::HashMap<String, NetStop>>,
     /// The running jobs that write a progress file (`--progress FILE`): the file and what the editors were sent of it.
     progress: Mutex<std::collections::HashMap<String, (PathBuf, progress::Watch)>>,
+    /// The OS watch on the log of each running plain local job that a connection follows, by job id (dropped at the
+    /// job's end).
+    log_watches: Mutex<std::collections::HashMap<String, Box<dyn Send>>>,
     unsettled: Arc<Unsettled>,
-    /// Who launches a job a `start` enters: see [`Admit`].
-    admit: Mutex<Admit>,
     /// The project registry: norn's project table through its door, made at its first use ([`Inner::projects`]).
     projects: tokio::sync::OnceCell<Projects>,
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
     /// when the check ends (`ratatoskr`'s `exec::check::start`).
     pub frozen: Mutex<BTreeMap<String, Arc<sync::Frozen>>>,
+    /// Runs the one freeze of a tree that no check made ([`Inner::freeze_inputs`]): such a freeze walks the whole
+    /// worktree, so a burst of jobs makes one walk at a time, never one per job.
+    freezing: saman::ordered::Ordered,
     /// Turns true once the queue is put back after a restart ([`Inner::restore`]); a read of the jobs waits for it
     /// ([`Runner::restored`]), so a queued job is never shown before its queue row (its `waiting`) is back.
     restored: tokio::sync::watch::Sender<bool>,
+    /// Every task the open runner starts (the queue's tick, links and output, a job's watch and progress, the ends and
+    /// restores): ended by [`Runner::stop_tasks`], the first step of the hub's stop of the runners; none starts after it.
+    tasks: crate::clock::Shots,
+    /// The queue's one owner handle: taken, and consumed, by [`Runner::shutdown_queue`] (the hub's stop). `queue` is the
+    /// shared handle every other use goes through.
+    owner: Mutex<Option<crate::runners::queue::QueueOwner>>,
+}
+
+/// A test's runner dropped without the hub's stop ([`Runner::shutdown_queue`]): its queue ends on a thread of its own (the
+/// drop does not wait for it; the hub ends its queue in its stop tree, and a test that needs the file free calls the
+/// stop).
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(owner) = saman::lock(&self.owner).take() {
+            // a drop never blocks: the end runs on a thread of its own, which the test does not wait for
+            annall::done(
+                saman::spawn_thread("leidangr-test-runner-end", move |b| drop(owner.end(b)))
+                    .map(drop),
+                "end the test runner's queue",
+            );
+        }
+    }
 }
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
 pub type Who = (forseti::ProjectId, Option<String>);
-
-/// The jobs whose `start` is between entering the queue and its own tick (`owned`: that `start` launches them), and
-/// those another tick (the queue's own, every 2 s) admitted in that window (`claimed`: the `start` takes them back).
-/// A queue tick and this bookkeeping are one step under the lock, so a job admitted at once is launched before its
-/// `start` answers, whichever tick took it.
-#[derive(Default)]
-struct Admit {
-    owned: HashSet<String>,
-    claimed: HashSet<String>,
-}
 
 /// The ended jobs whose end the reader of the ends (the gates' evidence, [`Runner::settling`]) has not taken yet, by
 /// id and folder: such a job is still busy in its tree ([`Runner::busy_in`]), so a gate never judges between a run's
@@ -526,7 +612,6 @@ impl Net {
 /// The end of a keyed job a restarted hub found running.
 const KEYED_RESTART: &str =
     "infra: the hub restarted (a keyed job's key socket and log went with it)";
-
 /// A keyed job's keys and the `drgnx-key` that asks for them, made before its launch: a command job's own key socket
 /// and the hub's `drgnx-key`; a container job's copy of the static one in its folder (it asks its sidecar, no socket).
 struct KeySocket {
@@ -537,22 +622,42 @@ struct KeySocket {
 
 /// A running keyed job's key socket (removed when the job ends) and the task that redacts its output into its log.
 struct Keyed {
-    _socket: Option<keys::Socket>,
+    socket: Option<keys::Socket>,
     pump: crate::clock::Spawned<()>,
 }
 
 /// How long a keyed job's log may take to drain once its process has ended (a child it left may hold the pipe).
 const DRAIN: Duration = Duration::from_secs(5);
 
+/// TEXT as job DIR's `why`, from a task (WHAT names it in a failure's log line).
+async fn write_why(dir: &Path, text: impl Into<String>, what: &str) {
+    let (file, text) = (dir.join("why"), text.into());
+    match crate::clock::blocking(move |b| eitri::fs::write(b, file, text)).await {
+        Ok(r) => {
+            annall::done(r, what);
+        }
+        Err(e) => tracing::warn!("{what}: {e}"),
+    }
+}
+
 /// Ends job DIR `infra: proxy` for REASON: the reason line goes to its log, and `why` says so (before the job's
 /// process is ended, so its result reads it).
-fn write_infra(dir: &Path, reason: &str) {
-    use std::io::Write;
-    let line = format!("{}: {reason}", net::INFRA);
-    if let Ok(mut f) = eitri::fs::append(dir.join("log"), true) {
-        annall::done(writeln!(f, "drgnx: {line}"), "writeln");
+async fn write_infra(dir: &Path, reason: &str) {
+    let (dir, line) = (dir.to_owned(), format!("{}: {reason}", net::INFRA));
+    let wrote = crate::clock::blocking(move |b| {
+        use std::io::Write;
+        if let Ok(mut f) = eitri::fs::append(b, dir.join("log"), true) {
+            annall::done(writeln!(f, "drgnx: {line}"), "writeln");
+        }
+        eitri::fs::write(b, dir.join("why"), line)
+    })
+    .await;
+    match wrote {
+        Ok(r) => {
+            annall::done(r, "eitri::fs::write");
+        }
+        Err(e) => tracing::warn!("the why of an infra stop was not written: {e}"),
     }
-    annall::done(eitri::fs::write(dir.join("why"), line), "eitri::fs::write");
 }
 
 /// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
@@ -712,11 +817,6 @@ fn mem_mib(size: &str) -> u64 {
     }
 }
 
-/// Finished job folders kept: the newest this many, and none older than [`KEEP_DAYS`] (the graph row stays).  A job
-/// that ended in the last [`KEEP_GRACE_S`] is never pruned, so its wake can still read the result.
-const KEEP_JOBS: usize = 200;
-const KEEP_DAYS: f64 = 14.0;
-const KEEP_GRACE_S: f64 = 3600.0;
 /// How long a stop waits for the job's end to be recorded.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 /// The job folder's file naming the `shared` runner the job ran on: its result is labelled and never counts for a gate.
@@ -731,8 +831,15 @@ const PEAKS: &str = "peaks";
 /// The jobs the hub runs.
 pub struct Runner {
     inner: OnceLock<Arc<Inner>>,
+    /// Why the runners are down: the queue did not open ([`Runner::open`]).
+    down: OnceLock<String>,
+    /// Held while [`Runner::open`] runs: one open at a time.
+    opening: saman::Serial,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
+    /// The runner's own strict stop tree: the freezes' turns start in it when the runner opens, [`Runner::stop_tasks`] ends
+    /// it. The runner's drop only asks the owner to end (a tree dropped with an owner that was asked is no leak).
+    owners: saman::tree::Tree,
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
     starting: Mutex<Vec<PathBuf>>,
     unsettled: Arc<Unsettled>,
@@ -753,12 +860,24 @@ impl Runner {
     pub fn with_bus(bus: straumr::Bus) -> Runner {
         Runner {
             inner: OnceLock::new(),
+            down: OnceLock::new(),
+            opening: saman::Serial::new(),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
             unsettled: Arc::default(),
+            owners: saman::tree::Tree::strict("exec-owners", saman::tree::Mode::InOrder),
             #[cfg(feature = "test-hooks")]
             gate_waited: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+impl Drop for Runner {
+    /// Only asks: the freezes' owner ends by itself, and nothing waits for it here.
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.get() {
+            inner.freezing.stop();
         }
     }
 }
@@ -812,10 +931,10 @@ async fn facts_of(spec: &ExecSpec) -> Option<(vordr::facts::Facts, Snap)> {
     let argv = spec.argv.clone();
     let env = spec.user.env.clone();
     let image = spec.container.as_ref().map(|c| c.image.clone());
-    crate::clock::blocking(move || {
-        let (top, tree_key, snap) = tree_key_at(&cwd)?;
+    crate::clock::blocking(move |b| {
+        let (top, tree_key, snap) = tree_key_at(b, &cwd)?;
         let rel = cwd.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
-        let mut stamp = env_stamp().to_string();
+        let mut stamp = env_stamp(b);
         if let Some(i) = image {
             stamp.push_str("\nimage ");
             stamp.push_str(&i);
@@ -870,7 +989,7 @@ impl Snap {
 
     /// The paths that differ between this snap and NOW, in git TOP: the commits' trees' changes, then an uncommitted
     /// path changed, added or gone; sorted, each once.  Blocking.
-    fn moved(&self, now: &Snap, top: &Path) -> Vec<String> {
+    fn moved(&self, b2: &saman::Blocking, now: &Snap, top: &Path) -> Vec<String> {
         let mut out = std::collections::BTreeSet::new();
         if self.tree != now.tree
             && let Ok(o) = crate::proc::Command::new("git")
@@ -883,7 +1002,7 @@ impl Snap {
                     &now.tree,
                 ])
                 .current_dir(top)
-                .output()
+                .output(b2)
         {
             out.extend(
                 o.stdout
@@ -912,12 +1031,12 @@ fn some_paths(paths: &[String]) -> String {
 
 /// The git tree holding CWD, its key now (the commit's tree, plus the overlay's input key when anything is
 /// uncommitted) and the tree as read.  Blocking.
-fn tree_key_at(cwd: &Path) -> Option<(PathBuf, String, Snap)> {
+fn tree_key_at(b: &saman::Blocking, cwd: &Path) -> Option<(PathBuf, String, Snap)> {
     let top = cwd
         .ancestors()
-        .find(|d| d.join(".git").exists())?
+        .find(|d| eitri::fs::present(b, d.join(".git")))?
         .to_path_buf();
-    let inputs = sleipnir::sync::capture::capture(&top, &[]).ok()?;
+    let inputs = sleipnir::sync::capture::capture(b, &top, &[]).ok()?;
     let overlay =
         (!inputs.manifest.is_empty()).then(|| sleipnir::sync::capture::input_key(&inputs));
     let key = vordr::facts::tree_key(&inputs.tree, overlay.as_deref());
@@ -952,32 +1071,66 @@ fn setup(message: impl Into<String>) -> Refusal {
 
 impl Runner {
     /// Open the runner on ROOT (`<state>/hub/exec`) and re-attach the jobs a hub before this one left running.  Runs
-    /// inside a tokio runtime.  A second call changes nothing.
-    pub fn open(&self, root: PathBuf, hooks: Hooks) {
-        let mut fresh = None;
-        let inner = self.inner.get_or_init(|| {
-            let (queue, links) = Queue::new(QueueCfg {
+    /// inside a tokio runtime.  A second call changes nothing. A queue that does not open (its store or its owner
+    /// thread) leaves the runners down with the reason ([`Runner::down`]); every call that needs them is refused with it.
+    pub fn open(&self, b: &saman::Blocking, root: PathBuf, hooks: Hooks) {
+        // one open at a time: the second caller finds the first's result
+        let _opening = self.opening.enter(b);
+        if self.inner.get().is_some() || self.down.get().is_some() {
+            return;
+        }
+        let (owner, links) = match Queue::open(
+            b,
+            QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: root.clone(),
-                local: LocalRunner::new(hooks.admission, &root),
-                db: hooks.runtime.clone(),
+                local: LocalRunner::new(b, hooks.admission, &root),
                 store: crate::runners::job::store::file_beside(&root),
-            });
+            },
+        ) {
+            Ok(q) => q,
+            Err(e) => {
+                tracing::error!("runners: down: {}", e.message());
+                annall::done(
+                    self.down.set(e.message().to_string()).map_err(|_| "set"),
+                    "the runners' down reason",
+                );
+                return;
+            }
+        };
+        let queue = owner.share();
+        let inner = {
             queue.on_job_change(self.live.bus.clone());
+            // the job folders are items of the disk engine: it removes them by the policy's rules (`disk.kinds.job-folder`)
+            queue.add_disk_source(Arc::new(disk::ExecSource::new(root.clone())));
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
             #[cfg(target_os = "linux")]
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {
-                queue.read_local_use(crate::runners::local::local_use());
+                queue.read_local_use(crate::runners::local::local_use(b));
             }
             if let Some(read) = hooks.wait_limit.clone() {
                 queue.read_wait_limit(read);
             }
+            if let Some(read) = hooks.quiet_minutes.clone() {
+                queue.read_quiet_minutes(read);
+            }
+            if let Some(read) = hooks.retention.clone() {
+                queue.read_retention(read);
+            }
+            if let Some(read) = hooks.sizing.clone() {
+                queue.read_sizing(read);
+            }
+            if let Some(end) = hooks.forced_end.clone() {
+                queue.set_forced_end(end);
+            }
             // this machine as a runner, for every job that can be placed (its probe says podman, a confined login, kvm)
             if let Err(e) = crate::runners::here::start(
+                b,
                 &queue,
                 crate::runners::here::Spec {
                     root: root.with_file_name("runner"),
                     bundles: hooks.bundles.clone(),
+                    #[cfg(any(test, feature = "test-support"))]
                     platform: hooks.platform.clone(),
                 },
             ) {
@@ -991,13 +1144,17 @@ impl Runner {
                 finishing: Mutex::new(HashSet::new()),
                 nets: Mutex::default(),
                 progress: Mutex::default(),
+                log_watches: Mutex::default(),
                 events: self.events.clone(),
                 unsettled: self.unsettled.clone(),
-                admit: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
+                freezing: saman::ordered::Ordered::new("exec-freeze"),
                 restored: tokio::sync::watch::channel(false).0,
+                tasks: crate::clock::Shots::unowned(),
+                owner: Mutex::new(Some(owner)),
             });
+            inner.freezing.start(&self.owners);
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
             let editors = inner.hooks.editors.clone();
@@ -1009,7 +1166,6 @@ impl Runner {
                     ed.broadcast("runners/check-ended", json!(e));
                 }
             }));
-            fresh = Some(links);
             annall::done(
                 self.live
                     .jobs
@@ -1017,12 +1173,45 @@ impl Runner {
                     .map_err(|_| "set"),
                 "the live jobs' view",
             );
+            annall::done(
+                self.inner.set(inner.clone()).map_err(|_| "set"),
+                "the open runner",
+            );
             inner
-        });
-        if let Some(links) = fresh {
-            inner.reattach();
-            Inner::run_queue(Arc::downgrade(inner), links);
+        };
+        inner.reattach(b);
+        Inner::run_queue(&inner, links);
+    }
+
+    /// The runners' tasks end, then the links to the runners (each session's tasks, awaited), then the local runner's
+    /// task (with its process): the first steps of the hub's stop of the runners, before [`Runner::shutdown_queue`]
+    /// ends the queue's threads. Nothing to do when the runners never opened.
+    pub async fn stop_tasks(&self) {
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
+        self.owners.stop(&saman::Cancel::new()).await;
+        let end = inner.tasks.stop().await;
+        if !end.is_clean() {
+            tracing::warn!("runners: a task did not end cleanly: {end}");
         }
+        for session in inner.queue.sessions().await.unwrap_or_default() {
+            session.close().await;
+        }
+        inner.queue.stop_runner().await;
+    }
+
+    /// The queue stopped ([`Queue::stop`]): its owner thread, the job store's writer and the file thread ended and joined,
+    /// which closes `jobs.db`'s one connection and frees its lease. The hub's stop tree calls it, off the runtime (it
+    /// blocks). Nothing happens, and none is given, when the runners never opened; else the file's end.
+    pub fn shutdown_queue(&self, b: &saman::Blocking) -> Option<crate::runners::job::Ended> {
+        let owner = saman::lock(&self.inner.get()?.owner).take()?;
+        owner.end(b)
+    }
+
+    /// Why the runners are down: their queue did not open ([`Runner::open`]). None while they are open or not yet opened.
+    pub fn down(&self) -> Option<&str> {
+        self.down.get().map(String::as_str)
     }
 
     /// The running jobs, by starter.
@@ -1036,8 +1225,8 @@ impl Runner {
     }
 
     /// This machine's job slots in the queue: `(all, free)` ([`Queue::local_slots`]); none before the runner is open.
-    pub fn slot_counts(&self) -> Option<(usize, usize)> {
-        self.inner.get().map(|i| i.queue.local_slots())
+    pub async fn slot_counts(&self) -> Option<(usize, usize)> {
+        self.inner.get()?.queue.local_slots().await.ok()
     }
 
     /// The project registry; none before the runner is open.
@@ -1052,9 +1241,10 @@ impl Runner {
 
     /// The open runner's state, or why there is none yet.
     pub fn inner(&self) -> Result<&Arc<Inner>, Refusal> {
-        self.inner
-            .get()
-            .ok_or_else(|| setup("jobs are not open yet"))
+        self.inner.get().ok_or_else(|| match self.down() {
+            Some(why) => setup(format!("the runners are down: {why}")),
+            None => setup("jobs are not open yet"),
+        })
     }
 
     /// Whether [`Runner::open`] ran.
@@ -1087,33 +1277,60 @@ impl Runner {
 
     /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env
     /// stamp the runner's name); none for a job outside a git tree, a server, or an unknown job.
-    pub fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
-        self.inner.get()?.facts(id)
+    pub async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
+        self.inner.get()?.facts(id).await
     }
 
     /// Job ID's tree moved while it ran: the files that changed (maybe none known) and the facts it had at submit.
-    pub fn moved(&self, id: &str) -> Option<(Vec<String>, vordr::facts::Facts)> {
-        let i = self.inner.get()?;
-        let files = i.moved(id)?;
-        let text = std::fs::read(i.dir(id).join(FACTS_MOVED)).ok()?;
-        Some((files, serde_json::from_slice(&text).ok()?))
+    pub async fn moved(&self, id: &str) -> Option<(Vec<String>, vordr::facts::Facts)> {
+        let (i, id) = (self.inner.get()?.clone(), id.to_string());
+        crate::clock::blocking(move |b| {
+            let files = i.moved(b, &id)?;
+            let text = eitri::fs::read(b, i.dir(&id).join(FACTS_MOVED)).ok()?;
+            Some((files, serde_json::from_slice(&text).ok()?))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// What job ID is (its command, folder, kind and image), as saved when it started; none when it is unknown.
-    pub fn meta(&self, id: &str) -> Option<unit::Meta> {
-        self.inner.get()?.meta(id)
+    pub async fn meta(&self, id: &str) -> Option<unit::Meta> {
+        self.inner.get()?.meta(id).await
     }
 
     /// Whether job ID is in the queue, as the job store says: waiting to be placed, or on a runner.
-    pub fn is_queued(&self, id: &str) -> bool {
-        self.inner
-            .get()
-            .and_then(|i| i.queue.job(id))
+    pub async fn is_queued(&self, id: &str) -> bool {
+        let Some(i) = self.inner.get() else {
+            return false;
+        };
+        i.queue
+            .job(id)
+            .await
+            .ok()
+            .flatten()
             .is_some_and(|j| j.phase.queued() || j.phase.runner().is_some())
     }
 
-    pub fn get(&self, id: &str) -> Option<ExecRow> {
-        self.inner.get()?.row(id)
+    /// How job ID ended, as `jobs/why` gives it: the typed reason, when, and the last lines of its log; none while it
+    /// waits or runs, and for a job the store does not hold.
+    pub async fn job_end(&self, id: &str) -> Option<runstav::methods::runners::JobEnd> {
+        let j = self.inner.get()?.queue.job(id).await.ok()??;
+        let end = j.phase.ended()?;
+        // the log's last bytes, cut to the last lines that fit: the tail is the words the job left
+        let lines = self
+            .log_tail_async(id, 2 * crate::runners::job::phase::TAIL_BYTES as u64)
+            .await;
+        Some(runstav::methods::runners::JobEnd {
+            reason: crate::runners::job::end_reason(end),
+            at: end.at,
+            log_tail: crate::runners::job::tail_of(&lines),
+            cache: crate::runners::job::cache_hits(end),
+        })
+    }
+
+    pub async fn get(&self, id: &str) -> Option<ExecRow> {
+        self.inner.get()?.row(id).await
     }
 
     /// Returns once the queue is back after a restart (at once on a hub that found no queued job to put back): a
@@ -1126,23 +1343,23 @@ impl Runner {
     }
 
     /// Raises queued job ID to priority 1; its row, or none when no queue holds it.
-    pub fn bump(&self, id: &str) -> Option<ExecRow> {
+    pub async fn bump(&self, id: &str) -> Option<ExecRow> {
         let i = self.inner.get()?;
-        if !i.queue.bump(id) {
+        if !i.queue.bump(id).await.ok()? {
             return None;
         }
         i.pump();
-        i.row(id)
+        i.row(id).await
     }
 
     /// The user moves job ID to TO (`machines/move`): the queue's answer ([`Queue::move_job`]), its tick run at once
     /// for a job that now waits elsewhere. A job no queue holds (ended, or a server) is refused, saying so.
-    pub fn move_job(&self, id: &str, to: Machine) -> villa::Result<queue::Moved> {
+    pub async fn move_job(&self, id: &str, to: Machine) -> villa::Result<queue::Moved> {
         let i = self
             .inner
             .get()
             .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
-        let moved = i.queue.move_job(id, to)?;
+        let moved = i.queue.move_job(id, to).await?;
         if moved == queue::Moved::Requeued {
             i.pump();
         }
@@ -1160,22 +1377,25 @@ impl Runner {
             .clone();
         let row = i
             .row(id)
+            .await
             .ok_or_else(|| villa::Error::invalid(format!("no job {id}")))?;
         if row.status != ExecStatus::Running {
             return Err(villa::Error::invalid(format!("job {id} no longer runs")));
         }
-        if let Some(why) = i.queue.refusal(id, &to) {
+        if let Some(why) = i.queue.refusal(id, &to).await? {
             return Err(villa::Error::refused(why));
         }
         if row.machine.as_deref().is_some_and(|m| m != queue::LOCAL) {
-            let outs = i.queue.restart_on(id, to, now() as u64)?;
-            i.outcomes(outs);
+            let outs = i.queue.restart_on(id, to, now() as u64).await?;
+            let me = i.clone();
+            crate::clock::blocking(move |b| me.outcomes(b, outs)).await?;
             i.pump();
             return Ok(id.to_owned());
         }
         let mut spec = i
             .queue
             .pending(id)
+            .await?
             .and_then(|v| serde_json::from_value::<Pending>(v).ok())
             .ok_or_else(|| villa::Error::invalid(format!("job {id}: its start request is gone")))?
             .into_spec();
@@ -1191,12 +1411,13 @@ impl Runner {
     }
 
     /// The user moves session SESSION's next jobs to TO ([`Queue::prefer`]).
-    pub fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
+    pub async fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
         self.inner
             .get()
             .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?
             .queue
             .prefer(session, to)
+            .await
     }
 
     /// A graceful hub stop (channel review S9): end every running networked job `infra: proxy` ("the hub stopped"),
@@ -1218,9 +1439,9 @@ impl Runner {
     }
 
     /// How job ID ended, as the event that announced it said; none while it runs (or when it is unknown).
-    pub fn done(&self, id: &str) -> Option<ExecDone> {
+    pub async fn done(&self, id: &str) -> Option<ExecDone> {
         let i = self.inner.get()?;
-        let (m, end) = (i.meta(id)?, i.end(id)?);
+        let (m, end) = (i.meta(id).await?, i.end(id).await?);
         Some(ExecDone {
             id: id.to_string(),
             session: m.session,
@@ -1231,26 +1452,29 @@ impl Runner {
     }
 
     /// Job ID's rows (`vordr::rows`) once it ended; none while it runs or when it is unknown.
-    pub fn rows(&self, id: &str) -> Option<Vec<vordr::rows::Row>> {
-        Some(self.inner.get()?.end(id)?.rows)
+    pub async fn rows(&self, id: &str) -> Option<Vec<vordr::rows::Row>> {
+        Some(self.inner.get()?.end(id).await?.rows)
     }
 
     /// Whether job ID's result may count for a gate or a job's `needs`: the job is known and didn't run on a `shared`
     /// runner.
-    pub fn counts_for_gates(&self, id: &str) -> bool {
-        self.inner
-            .get()
-            .is_some_and(|i| i.meta(id).is_some() && !i.dir(id).join(SHARED).exists())
-    }
-
-    /// Whether the job's row says running but its process is gone (the supervisor's `dead-wait`).
-    pub fn process_gone(&self, id: &str) -> bool {
+    pub async fn counts_for_gates(&self, id: &str) -> bool {
         let Some(i) = self.inner.get() else {
             return false;
         };
-        match i.meta(id) {
+        i.meta(id).await.is_some() && !eitri::fs::present_async(&i.dir(id).join(SHARED)).await
+    }
+
+    /// Whether the job's row says running but its process is gone (the supervisor's `dead-wait`).
+    pub async fn process_gone(&self, id: &str) -> bool {
+        let Some(i) = self.inner.get() else {
+            return false;
+        };
+        match i.meta(id).await {
             Some(m) => match (m.pid, m.start_time) {
-                (Some(p), Some(t)) => i.end(id).is_none() && !unit::same_process(p, t),
+                (Some(p), Some(t)) => {
+                    i.end(id).await.is_none() && !unit::same_process_async(p, t).await
+                }
                 _ => false,
             },
             None => true,
@@ -1286,10 +1510,10 @@ impl Runner {
     /// recorded by its true name, and a tree may be named through a link (macOS's `/var` is `/private/var`).
     pub async fn busy_in_tree(&self, top: &Path) -> bool {
         let t = top.to_path_buf();
-        let real = crate::clock::blocking(move || std::fs::canonicalize(&t).unwrap_or(t))
+        let real = crate::clock::blocking(move |b| eitri::fs::canonicalize(b, &t).unwrap_or(t))
             .await
             .unwrap_or_else(|_| top.to_path_buf());
-        let busy = self.busy_in(&real);
+        let busy = self.busy_in(&real).await;
         #[cfg(feature = "test-hooks")]
         if busy {
             self.gate_waited.notify_one();
@@ -1307,25 +1531,39 @@ impl Runner {
     /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
     /// job there queued or running, or one that ended whose end the reader of the ends has not taken yet.  TOP is a
     /// true name (no link on the way), as the jobs' folders are recorded: [`Runner::busy_in_tree`] finds it.
-    pub fn busy_in(&self, top: &Path) -> bool {
+    pub async fn busy_in(&self, top: &Path) -> bool {
         saman::lock(&self.starting)
             .iter()
             .any(|w| w.starts_with(top))
             || saman::lock(&self.unsettled.jobs)
                 .iter()
                 .any(|(_, cwd)| cwd.starts_with(top))
-            || self
-                .list(None, true)
-                .iter()
-                .any(|r| Path::new(&r.cwd).starts_with(top))
+            || match self.list(None, true).await {
+                Ok(rows) => rows.iter().any(|r| Path::new(&r.cwd).starts_with(top)),
+                // jobs that cannot be read cannot be shown to be absent: the tree counts as busy
+                Err(e) => {
+                    tracing::warn!(
+                        "exec: the tree {} counts as busy: {}",
+                        top.display(),
+                        e.message
+                    );
+                    true
+                }
+            }
     }
 
-    /// The jobs, newest first; SESSION only that session's, RUNNING only those that run.
-    pub fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
-        self.inner
-            .get()
-            .map(|i| i.list(session, running))
-            .unwrap_or_default()
+    /// The jobs, newest first; SESSION only that session's, RUNNING only those that run. Before the runners ever opened
+    /// nothing runs, so the list is empty and true; when their queue did not open ([`Runner::down`]) or the job store
+    /// cannot be read it is an error, never an empty list that says "no jobs".
+    pub async fn list(&self, session: Option<&str>, running: bool) -> Result<Vec<ExecRow>, Error> {
+        match (self.inner.get(), self.down()) {
+            (Some(i), _) => i.list(session, running).await,
+            (None, Some(why)) => Err(error(
+                ErrorCode::Internal,
+                format!("the jobs are down: {why}"),
+            )),
+            (None, None) => Ok(vec![]),
+        }
     }
 
     /// End a running job (its group gets SIGTERM, then SIGKILL) and answer its row once it ended.
@@ -1340,17 +1578,40 @@ impl Runner {
 
     /// The memory peaks a runner measured for job ID (biggest first); none for a job that ran here or was not
     /// sampled.
-    pub fn peaks(&self, id: &str) -> Vec<runstav::methods::runners::PeakLine> {
+    pub fn peaks(&self, b: &saman::Blocking, id: &str) -> Vec<runstav::methods::runners::PeakLine> {
+        match self.inner.get() {
+            Some(i) => Self::peaks_in(b, i, id),
+            None => vec![],
+        }
+    }
+
+    /// [`Runner::peaks`] of every job of IDS, in order, for a task: the files are read on one blocking thread.
+    pub async fn peaks_of(&self, ids: Vec<String>) -> Vec<runstav::methods::runners::PeakLine> {
+        let Some(i) = self.inner.get().cloned() else {
+            return vec![];
+        };
+        crate::clock::blocking(move |b| {
+            ids.iter()
+                .flat_map(|id| Self::peaks_in(b, &i, id))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// The memory peaks of job ID in the runner I ([`Runner::peaks`]).
+    fn peaks_in(
+        b: &saman::Blocking,
+        i: &Inner,
+        id: &str,
+    ) -> Vec<runstav::methods::runners::PeakLine> {
         #[derive(serde::Deserialize)]
         struct One {
             comm: String,
             unit: String,
             peak_mib: u64,
         }
-        let Some(i) = self.inner.get() else {
-            return vec![];
-        };
-        let Ok(text) = eitri::fs::read_to_string(i.dir(id).join(PEAKS)) else {
+        let Ok(text) = eitri::fs::read_to_string(b, i.dir(id).join(PEAKS)) else {
             return vec![];
         };
         serde_json::from_str::<Vec<One>>(&text)
@@ -1367,42 +1628,181 @@ impl Runner {
 
     /// N lines of the job's log from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8
     /// are replaced.
-    pub fn log_slice(&self, id: &str, from: usize, n: usize) -> Vec<String> {
-        use std::io::BufRead;
-        let Some(f) = self
-            .inner
-            .get()
-            .and_then(|i| std::fs::File::open(i.dir(id).join("log")).ok())
-        else {
+    pub fn log_slice(&self, b: &saman::Blocking, id: &str, from: usize, n: usize) -> Vec<String> {
+        match self.inner.get() {
+            Some(i) => slice_of(b, &i.dir(id).join("log"), from, n),
+            None => vec![],
+        }
+    }
+
+    /// [`Runner::log_slice`] for async code: the file is read on the `FS` class.
+    pub async fn log_slice_async(&self, id: &str, from: usize, n: usize) -> Vec<String> {
+        let Some(i) = self.inner.get() else {
             return vec![];
         };
-        std::io::BufReader::new(f)
-            .split(b'\n')
-            .skip(from)
-            .take(n)
-            .map_while(Result::ok)
-            .map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned())
-            .collect()
+        let path = i.dir(id).join("log");
+        saman::blocking::FS
+            .run("leidangr-log-slice", move |b| slice_of(b, &path, from, n))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// At most MAX bytes of the job's log from byte AT, with the time of each line start ([`logbytes::read`]).
+    pub fn log_bytes(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        at: u64,
+        max: u64,
+    ) -> logbytes::LogBytes {
+        match self.inner.get() {
+            Some(i) => logbytes::read(b, &i.dir(id).join("log"), at, max),
+            None => logbytes::LogBytes {
+                at,
+                next_at: at,
+                ..logbytes::LogBytes::default()
+            },
+        }
+    }
+
+    /// [`Runner::log_bytes`] for a task: the log is read on a blocking thread.
+    pub async fn log_bytes_async(&self, id: &str, at: u64, max: u64) -> logbytes::LogBytes {
+        let empty = logbytes::LogBytes {
+            at,
+            next_at: at,
+            ..logbytes::LogBytes::default()
+        };
+        let Some(i) = self.inner.get() else {
+            return empty;
+        };
+        let log = i.dir(id).join("log");
+        crate::clock::blocking(move |b| logbytes::read(b, &log, at, max))
+            .await
+            .unwrap_or(empty)
+    }
+
+    /// Connection CONN follows job ID's log from byte AT: its bytes so far, then each chunk as it is written, then the
+    /// end ([`feed::LogFeed`]). A job that ended gets the rest and the end at once. The job must exist.
+    pub async fn follow_log(
+        &self,
+        conn: u64,
+        id: &str,
+        at: u64,
+        sink: feed::Sink,
+    ) -> Result<feed::Subscribed, Error> {
+        let (Some(i), Some(row)) = (self.inner.get(), self.get(id).await) else {
+            return Err(no_job(id));
+        };
+        let path = i.dir(id).join("log");
+        let ended = |s: ExecStatus| !matches!(s, ExecStatus::Queued | ExecStatus::Running);
+        let status = ended(row.status).then_some(row.status);
+        // the feed reads the log's bytes: on a blocking thread
+        let (q, job, p) = (i.queue.clone(), id.to_string(), path.clone());
+        let subscribed = crate::clock::blocking(move |b| {
+            q.feed()
+                .subscribe(b, feed::Follow::new(b, conn, &job, &p, at), status, sink)
+        })
+        .await
+        .and_then(|r| r)
+        .map_err(|e| error(ErrorCode::Internal, e.message()))?;
+        // a running job's process writes its log itself: the OS tells the feed when it grew (the watch's first tell
+        // reads the log, so it starts on a blocking thread too)
+        if status.is_none()
+            && let Some(watch) = i.hooks.log_watch.clone()
+            && !saman::lock(&i.log_watches).contains_key(id)
+        {
+            let (tell, p) = (log_tell(i.queue.clone(), id, path.clone()), path.clone());
+            let guard = crate::clock::blocking(move |b| watch(b, &p, tell))
+                .await
+                .ok()
+                .flatten();
+            if let Some(guard) = guard {
+                // a second follow that won the race keeps its watch; this one ends here
+                saman::lock(&i.log_watches)
+                    .entry(id.to_string())
+                    .or_insert(guard);
+            }
+        }
+        // the job may have ended between the row and the registration: its end was told to no one then
+        if status.is_none()
+            && let Some(now) = self.get(id).await
+            && ended(now.status)
+        {
+            saman::lock(&i.log_watches).remove(id);
+            let len = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
+            let (q, job, st) = (i.queue.clone(), id.to_string(), now.status);
+            annall::done(
+                crate::clock::blocking(move |b| q.feed().ended(b, &job, &path, len, st)).await,
+                "the log's followers",
+            );
+        }
+        Ok(subscribed)
     }
 
     /// The end of the job's log, at most BYTES of it, as lines (the first may be cut); read from the file's end, a
     /// character cut at the start dropped and bytes that are not UTF-8 replaced.
-    pub fn log_tail(&self, id: &str, bytes: u64) -> Vec<String> {
+    pub fn log_tail(&self, b2: &saman::Blocking, id: &str, bytes: u64) -> Vec<String> {
         let Some(i) = self.inner.get() else {
             return vec![];
         };
-        let buf = tail_bytes(&i.dir(id).join("log"), bytes);
-        // the rest of a character the cut began inside (continuation bytes, at most 3)
-        let skip = buf
-            .iter()
-            .take(3)
-            .take_while(|b| (0x80..0xc0).contains(*b))
-            .count();
-        String::from_utf8_lossy(&buf[skip..])
-            .lines()
-            .map(String::from)
-            .collect()
+        log_lines(&tail_bytes(b2, &i.dir(id).join("log"), bytes))
     }
+
+    /// [`Runner::log_tail`] for async code: the file is read on the `FS` class.
+    pub async fn log_tail_async(&self, id: &str, bytes: u64) -> Vec<String> {
+        let Some(i) = self.inner.get() else {
+            return vec![];
+        };
+        let path = i.dir(id).join("log");
+        saman::blocking::FS
+            .run("leidangr-log-tail", move |b| {
+                log_lines(&tail_bytes(b, &path, bytes))
+            })
+            .await
+            .unwrap_or_default()
+    }
+}
+
+/// N lines of the log at PATH from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8 are
+/// replaced. No lines when the file does not open.
+fn slice_of(b: &saman::Blocking, path: &Path, from: usize, n: usize) -> Vec<String> {
+    use std::io::BufRead;
+    let Ok(f) = eitri::fs::open(b, path) else {
+        return vec![];
+    };
+    std::io::BufReader::new(f)
+        .split(b'\n')
+        .skip(from)
+        .take(n)
+        .map_while(Result::ok)
+        .map(|l| String::from_utf8_lossy(l.strip_suffix(b"\r").unwrap_or(&l)).into_owned())
+        .collect()
+}
+
+/// The lines of BUF, the end of a log: a character the cut began inside is dropped, bytes that are not UTF-8 replaced.
+fn log_lines(buf: &[u8]) -> Vec<String> {
+    // the rest of a character the cut began inside (continuation bytes, at most 3)
+    let skip = buf
+        .iter()
+        .take(3)
+        .take_while(|b| (0x80..0xc0).contains(*b))
+        .count();
+    String::from_utf8_lossy(&buf[skip..])
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// What a watch of job ID's log at LOG calls when the file may have grown: the feed hears the log's new end. The
+/// watch's thread gives its token: the feed reads the new bytes.
+fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> LogTell {
+    let job = id.to_string();
+    Box::new(move |b| {
+        let len = eitri::fs::metadata(b, &log).map_or(0, |m| m.len());
+        queue
+            .feed()
+            .wrote(b, &job, 1, &log, len, crate::runners::link::wall_ms());
+    })
 }
 
 /// Wait until the process PID that started at START_TIME is gone: on Linux for the pidfd's event (no polling), else (or
@@ -1413,7 +1813,7 @@ async fn wait_gone(pid: i32, start_time: u64) {
         .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok())
     {
         // checked once the descriptor is held, so a reused pid is never waited on
-        if !unit::same_process(pid, start_time) {
+        if !unit::same_process_async(pid, start_time).await {
             return;
         }
         // SAFETY: `fd` is an open pidfd that the `AsyncFd` now owns for as long as it lives.
@@ -1430,7 +1830,7 @@ async fn wait_gone(pid: i32, start_time: u64) {
         "a process's end, where no pidfd can be had",
         Duration::from_millis(100),
     );
-    while unit::same_process(pid, start_time) {
+    while unit::same_process_async(pid, start_time).await {
         look.next().await;
     }
 }
@@ -1492,9 +1892,9 @@ fn unsandboxed_for_tests(_hooks: &Hooks) -> bool {
 }
 
 /// The rows of the whole log at PATH (`vordr::rows`), read a line at a time; none when it cannot be read.
-fn rows_of(path: &Path) -> Vec<vordr::rows::Row> {
+fn rows_of(b: &saman::Blocking, path: &Path) -> Vec<vordr::rows::Row> {
     use std::io::BufRead;
-    let Ok(f) = std::fs::File::open(path) else {
+    let Ok(f) = eitri::fs::open(b, path) else {
         return Vec::new();
     };
     let mut r = std::io::BufReader::new(f);
@@ -1509,14 +1909,14 @@ fn rows_of(path: &Path) -> Vec<vordr::rows::Row> {
 }
 
 /// The last megabyte of a log, as text.
-fn tail_of(path: &Path) -> String {
-    String::from_utf8_lossy(&tail_bytes(path, 1 << 20)).into_owned()
+fn tail_of(b: &saman::Blocking, path: &Path) -> String {
+    String::from_utf8_lossy(&tail_bytes(b, path, 1 << 20)).into_owned()
 }
 
 /// The last MAX bytes of the file at PATH (seeking from its end; nothing when it cannot be read).
-fn tail_bytes(path: &Path, max: u64) -> Vec<u8> {
+fn tail_bytes(b: &saman::Blocking, path: &Path, max: u64) -> Vec<u8> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else {
+    let Ok(mut f) = eitri::fs::open(b, path) else {
         return Vec::new();
     };
     let len = f.metadata().map_or(0, |m| m.len());
@@ -1539,10 +1939,13 @@ pub fn error(code: ErrorCode, message: impl ToString) -> Error {
 }
 
 /// The request's `machine`: `auto` (the default), `local`, or a runner the queue knows; any other name is refused.
-pub fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
+pub async fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
     let m = Machine::parse(p.machine.as_deref());
     if let Machine::Runner(n) = &m
-        && !q.has_runner(n)
+        && !q
+            .has_runner(n)
+            .await
+            .map_err(|e| error(ErrorCode::Internal, e.message()))?
     {
         return Err(error(
             ErrorCode::InvalidParams,
@@ -1666,9 +2069,9 @@ pub fn user_job(sid: &Option<String>, kind: CheckKind, p: &Ask) -> Result<UserJo
 }
 
 /// CWD (a true name) when it is WORKTREE or inside it, else a refusal that says so.
-pub fn confined(cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
+pub fn confined(b: &saman::Blocking, cwd: &Path, worktree: &Path) -> Result<PathBuf, Error> {
     let real = |p: &Path| {
-        std::fs::canonicalize(p).map_err(|_| {
+        eitri::fs::canonicalize(b, p).map_err(|_| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{} is not a folder", p.display()),
@@ -1716,13 +2119,19 @@ fn stopped_row(id: &str) -> ExecRow {
         waiting: None,
         priority: None,
         placed_why: None,
+        end_reason: None,
+        artifact: None,
+        unreachable: None,
+        tests: None,
+        quiet_since: None,
+        cache: None,
     }
 }
 
 /// Job ID's row, when CALLER may see it: an agent only its own session's jobs (the user's hold the editor's argv, folders
 /// and logs, and ids are easy to guess); the user and services every job.
-pub fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
-    let row = r.get(id).ok_or_else(|| no_job(id))?;
+pub async fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
+    let row = r.get(id).await.ok_or_else(|| no_job(id))?;
     if matches!(c.class, runstav::registry::Class::Agent)
         && (c.sid.is_none() || row.session != c.sid)
     {

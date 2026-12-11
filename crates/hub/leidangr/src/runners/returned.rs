@@ -100,12 +100,18 @@ pub fn never_returned(rel: &Path) -> Option<&'static str> {
 
 /// Writes BYTES to REL beneath the job's folder JOB_DIR (mode 0644, folders on the way 0755), never through a link;
 /// the path written, or why not.
-pub fn write(job_dir: BorrowedFd<'_>, rel: &[u8], bytes: &[u8]) -> Result<PathBuf, Refusal> {
-    write_mode(job_dir, rel, bytes, 0o644)
+pub fn write(
+    b: &saman::Blocking,
+    job_dir: BorrowedFd<'_>,
+    rel: &[u8],
+    bytes: &[u8],
+) -> Result<PathBuf, Refusal> {
+    write_mode(b, job_dir, rel, bytes, 0o644)
 }
 
 /// [`write`] with the file's MODE.
 fn write_mode(
+    b: &saman::Blocking,
     job_dir: BorrowedFd<'_>,
     rel: &[u8],
     bytes: &[u8],
@@ -124,27 +130,27 @@ fn write_mode(
     let mut at = PathBuf::new();
     for c in path.parent().into_iter().flat_map(Path::components) {
         let next = at.join(c);
-        match eitri::open_beneath(job_dir, &next, Kind::Dir) {
+        match eitri::open_beneath(b, job_dir, &next, Kind::Dir) {
             Ok(_) => {}
             Err(FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mode = Mode::from_raw_mode(0o755);
                 let made = if at.as_os_str().is_empty() {
                     rustix::fs::mkdirat(job_dir, c.as_os_str(), mode)
                 } else {
-                    let parent = eitri::open_beneath(job_dir, &at, Kind::Dir).map_err(fail)?;
+                    let parent = eitri::open_beneath(b, job_dir, &at, Kind::Dir).map_err(fail)?;
                     rustix::fs::mkdirat(&parent.fd, c.as_os_str(), mode)
                 };
                 match made {
                     Ok(()) | Err(Errno::EXIST) => {}
                     Err(e) => return Err(fail(e.into())),
                 }
-                eitri::open_beneath(job_dir, &next, Kind::Dir).map_err(fail)?;
+                eitri::open_beneath(b, job_dir, &next, Kind::Dir).map_err(fail)?;
             }
             Err(e) => return Err(fail(e)),
         }
         at = next;
     }
-    eitri::write_regular(job_dir, &path, bytes, mode).map_err(fail)?;
+    eitri::write_regular(b, job_dir, &path, bytes, mode).map_err(fail)?;
     Ok(path)
 }
 
@@ -610,6 +616,7 @@ pub type Writes = [(String, Option<Vec<u8>>)];
 /// [`review_card`]. HELD: the starting session's revert runs, so the patch is kept whatever it is. The lines the job's
 /// summary gets.
 pub fn take_back(
+    b: &saman::Blocking,
     dir: &Path,
     back: &Back,
     held: bool,
@@ -618,13 +625,13 @@ pub fn take_back(
     use super::queue::returned_file;
     let mut lines = Vec::new();
     for what in ["patch", "outputs"] {
-        if let Ok(left) = eitri::fs::read_to_string(returned_file(dir, what, ".left")) {
+        if let Ok(left) = eitri::fs::read_to_string(b, returned_file(dir, what, ".left")) {
             lines.extend(
                 left.lines()
                     .map(|l| format!("the runner left out of its {what}: {l}")),
             );
         }
-        if let Ok(size) = eitri::fs::read_to_string(returned_file(dir, what, ".kept")) {
+        if let Ok(size) = eitri::fs::read_to_string(b, returned_file(dir, what, ".kept")) {
             lines.push(format!(
                 "its {what} ({} bytes) is over the limit and stayed on runner {}",
                 size.trim(),
@@ -632,8 +639,8 @@ pub fn take_back(
             ));
         }
     }
-    if let Ok(tar) = std::fs::read(returned_file(dir, "outputs", "")) {
-        match unpack(&dir.join("outputs"), &tar) {
+    if let Ok(tar) = eitri::fs::read(b, returned_file(dir, "outputs", "")) {
+        match unpack(b, &dir.join("outputs"), &tar) {
             Ok(0) => {}
             Ok(n) => lines.push(format!(
                 "its outputs: {n} file{} in {}",
@@ -643,13 +650,13 @@ pub fn take_back(
             Err(r) => lines.push(format!("its outputs were refused: {r}")),
         }
     }
-    if let Ok(bytes) = std::fs::read(returned_file(dir, "patch", ""))
+    if let Ok(bytes) = eitri::fs::read(b, returned_file(dir, "patch", ""))
         && !bytes.is_empty()
     {
         let applied = if held {
             Err((0, vec!["its session's revert was running".to_string()]))
         } else {
-            apply(back, &bytes, &dir.join("apply"), record)
+            apply(b, back, &bytes, &dir.join("apply"), record)
         };
         match applied {
             Ok(n) => lines.push(format!(
@@ -671,26 +678,31 @@ pub fn take_back(
 }
 
 /// The returned archive TAR, checked by [`archive_ok`] and its files written beneath OUT (made afresh); how many.
-fn unpack(out: &Path, tar: &[u8]) -> Result<usize, Refusal> {
+fn unpack(b: &saman::Blocking, out: &Path, tar: &[u8]) -> Result<usize, Refusal> {
     let found = entries(tar)?;
     let fail = |e: std::io::Error| Refusal(format!("{}: {e}", out.display()));
-    match std::fs::remove_dir_all(out) {
+    match eitri::fs::remove_dir_all(b, out) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(fail(e)),
     }
-    std::fs::create_dir(out).map_err(fail)?;
-    let fd = open_dir(out).map_err(fail)?;
+    eitri::fs::create_dir(b, out).map_err(fail)?;
+    let fd = open_dir(b, out).map_err(fail)?;
     let mut n = 0;
     for (e, at) in found.iter().filter(|(e, _)| !e.dir) {
-        write(fd.as_fd(), e.path.as_os_str().as_bytes(), &tar[at.clone()])?;
+        write(
+            b,
+            fd.as_fd(),
+            e.path.as_os_str().as_bytes(),
+            &tar[at.clone()],
+        )?;
         n += 1;
     }
     Ok(n)
 }
 
 /// The folder PATH, opened (a link refused).
-fn open_dir(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+fn open_dir(_b: &saman::Blocking, path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     use rustix::fs::OFlags;
     Ok(rustix::fs::open(
         path,
@@ -703,6 +715,7 @@ fn open_dir(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
 /// changes copied in; never in the worktree, so a refused hunk changes nothing there), then written through eitri:
 /// how many files, or how many it names and why it is kept.
 fn apply(
+    b2: &saman::Blocking,
     back: &Back,
     bytes: &[u8],
     scratch: &Path,
@@ -715,7 +728,7 @@ fn apply(
         .worktree
         .as_deref()
         .ok_or_else(|| kept("the job has no worktree here".into()))?;
-    let root = open_dir(tree).map_err(|e| kept(format!("{}: {e}", tree.display())))?;
+    let root = open_dir(b2, tree).map_err(|e| kept(format!("{}: {e}", tree.display())))?;
     // the tree as it is now must be what the runner changed: each file's blob id, read with no link followed
     let mut now: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut held: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -725,7 +738,7 @@ fn apply(
             if now.contains_key(&rel) {
                 continue;
             }
-            match eitri::read_regular(root.as_fd(), &rel, OUTPUTS_MAX) {
+            match eitri::read_regular(b2, root.as_fd(), &rel, OUTPUTS_MAX) {
                 Ok(b) => {
                     now.insert(rel.clone(), sleipnir::sync::returned::blob_id(&b));
                     held.push((rel, b));
@@ -740,7 +753,7 @@ fn apply(
     patch_ok(&patch, &job, &back.from, &now, back.trust).map_err(|why| (files, why))?;
     // the patch, applied to copies
     let io = |e: std::io::Error| kept(format!("{}: {e}", scratch.display()));
-    match std::fs::remove_dir_all(scratch) {
+    match eitri::fs::remove_dir_all(b2, scratch) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io(e)),
@@ -748,13 +761,13 @@ fn apply(
     for (rel, b) in &held {
         let at = scratch.join(rel);
         if let Some(parent) = at.parent() {
-            std::fs::create_dir_all(parent).map_err(io)?;
+            eitri::fs::create_dir_all(b2, parent).map_err(io)?;
         }
-        eitri::fs::write(&at, b).map_err(io)?;
+        eitri::fs::write(b2, &at, b).map_err(io)?;
     }
-    std::fs::create_dir_all(scratch).map_err(io)?;
+    eitri::fs::create_dir_all(b2, scratch).map_err(io)?;
     let file = scratch.with_extension("patch");
-    eitri::fs::write(&file, bytes).map_err(io)?;
+    eitri::fs::write(b2, &file, bytes).map_err(io)?;
     // no repository is looked for above the scratch folder: the patch applies to its files alone
     let out = crate::proc::Command::new("git")
         .args(["apply", "--whitespace=nowarn", "-p1"])
@@ -769,9 +782,9 @@ fn apply(
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
-        .output()
+        .output(b2)
         .map_err(|e| kept(format!("git apply: {e}")))?;
-    annall::done(std::fs::remove_file(&file), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b2, &file), "std::fs::remove_file");
     if !out.status.success() {
         return Err(kept(format!(
             "it doesn't apply: {}",
@@ -783,7 +796,7 @@ fn apply(
         let new = f.new.as_deref().and_then(|p| path_ok(p).ok());
         let old = f.old.as_deref().and_then(|p| path_ok(p).ok());
         if let Some(rel) = &new {
-            let b = std::fs::read(scratch.join(rel)).map_err(io)?;
+            let b = eitri::fs::read(b2, scratch.join(rel)).map_err(io)?;
             let mode = f.new_mode.map_or(0o644, |m| m & 0o777);
             writes.push((rel.to_string_lossy().into_owned(), Some(b), mode));
         }
@@ -791,7 +804,10 @@ fn apply(
             writes.push((rel.to_string_lossy().into_owned(), None, 0));
         }
     }
-    annall::done(std::fs::remove_dir_all(scratch), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b2, scratch),
+        "std::fs::remove_dir_all",
+    );
     let told: Vec<(String, Option<Vec<u8>>)> = writes
         .iter()
         .map(|(p, b, _)| (p.clone(), b.clone()))
@@ -804,8 +820,8 @@ fn apply(
     }
     for (rel, b, mode) in &writes {
         let done = match b {
-            Some(b) => write_mode(root.as_fd(), rel.as_bytes(), b, *mode).map(|_| ()),
-            None => eitri::remove_beneath(root.as_fd(), Path::new(rel))
+            Some(b) => write_mode(b2, root.as_fd(), rel.as_bytes(), b, *mode).map(|_| ()),
+            None => eitri::remove_beneath(b2, root.as_fd(), Path::new(rel))
                 .map_err(|e| Refusal(format!("{rel}: {e}"))),
         };
         // a write that fails halfway leaves the others: said, never undone behind the user's back
@@ -818,9 +834,7 @@ fn apply(
 mod tests {
     use super::*;
     use sleipnir::proto::Nonce;
-    use std::fs;
     use std::os::fd::{AsFd, OwnedFd};
-    use std::os::unix::fs::symlink;
 
     fn refused(r: Result<PathBuf, Refusal>) -> bool {
         r.is_err()
@@ -957,9 +971,9 @@ mod tests {
         assert!(archive_ok(&whole[..1536]).is_err());
     }
 
-    fn job_dir() -> (tempfile::TempDir, OwnedFd) {
+    fn job_dir(b: &saman::Blocking) -> (tempfile::TempDir, OwnedFd) {
         let d = tempfile::tempdir().unwrap();
-        let fd = fs::File::open(d.path()).unwrap().into();
+        let fd = eitri::fs::open(b, d.path()).unwrap().into();
         (d, fd)
     }
 
@@ -967,38 +981,47 @@ mod tests {
     /// nothing behind it, a linked file is replaced, never written through; the sentinel outside is untouched.
     #[test]
     fn a_planted_symlink_in_the_job_dir_is_not_followed() {
-        let (d, fd) = job_dir();
-        let outside = tempfile::tempdir().unwrap();
-        let sentinel = outside.path().join("sentinel");
-        eitri::fs::write(&sentinel, "keep").unwrap();
-        symlink(outside.path(), d.path().join("reports")).unwrap();
-        symlink(&sentinel, d.path().join("out.txt")).unwrap();
+        saman::entry(|b| {
+            let (d, fd) = job_dir(b);
+            let outside = tempfile::tempdir().unwrap();
+            let sentinel = outside.path().join("sentinel");
+            eitri::fs::write(b, &sentinel, "keep").unwrap();
+            eitri::fs::symlink(b, outside.path(), d.path().join("reports")).unwrap();
+            eitri::fs::symlink(b, &sentinel, d.path().join("out.txt")).unwrap();
 
-        let r = write(fd.as_fd(), b"reports/junit.xml", b"<testsuite/>");
-        assert!(r.is_err(), "{r:?}");
-        assert!(!outside.path().join("junit.xml").exists());
-        let r = write(fd.as_fd(), b"reports/new/deeper.txt", b"x");
-        assert!(r.is_err(), "{r:?}");
-        assert!(!outside.path().join("new").exists());
+            let r = write(b, fd.as_fd(), b"reports/junit.xml", b"<testsuite/>");
+            assert!(r.is_err(), "{r:?}");
+            assert!(!eitri::fs::present(b, outside.path().join("junit.xml")));
+            let r = write(b, fd.as_fd(), b"reports/new/deeper.txt", b"x");
+            assert!(r.is_err(), "{r:?}");
+            assert!(!eitri::fs::present(b, outside.path().join("new")));
 
-        assert_eq!(
-            write(fd.as_fd(), b"out.txt", b"returned").unwrap(),
-            PathBuf::from("out.txt")
-        );
-        assert!(
-            fs::symlink_metadata(d.path().join("out.txt"))
-                .unwrap()
-                .is_file()
-        );
-        assert_eq!(eitri::fs::read_to_string(&sentinel).unwrap(), "keep");
-        // a nested path gets its folders, beneath the job's folder only
-        assert_eq!(
-            write(fd.as_fd(), b"a/b/c.txt", b"c").unwrap(),
-            PathBuf::from("a/b/c.txt")
-        );
-        assert_eq!(fs::read(d.path().join("a/b/c.txt")).unwrap(), b"c");
-        assert!(write(fd.as_fd(), b"../escape.txt", b"x").is_err());
-        assert!(!d.path().parent().unwrap().join("escape.txt").exists());
+            assert_eq!(
+                write(b, fd.as_fd(), b"out.txt", b"returned").unwrap(),
+                PathBuf::from("out.txt")
+            );
+            assert!(
+                eitri::fs::symlink_metadata(b, d.path().join("out.txt"))
+                    .unwrap()
+                    .is_file()
+            );
+            assert_eq!(eitri::fs::read_to_string(b, &sentinel).unwrap(), "keep");
+            // a nested path gets its folders, beneath the job's folder only
+            assert_eq!(
+                write(b, fd.as_fd(), b"a/b/c.txt", b"c").unwrap(),
+                PathBuf::from("a/b/c.txt")
+            );
+            assert_eq!(
+                eitri::fs::read(b, d.path().join("a/b/c.txt")).unwrap(),
+                b"c"
+            );
+            assert!(write(b, fd.as_fd(), b"../escape.txt", b"x").is_err());
+            assert!(!eitri::fs::present(
+                b,
+                d.path().parent().unwrap().join("escape.txt")
+            ));
+        })
+        .unwrap();
     }
 
     fn nonce(b: u8) -> Nonce {
@@ -1250,39 +1273,45 @@ mod tests {
     /// declared: not written, and an archive holding one is refused.
     #[test]
     fn target_is_never_returned() {
-        for p in [
-            "target/debug/drgnx",
-            "runtime/target/release/x",
-            "build/CMakeFiles/x.o",
-            "CMakeCache.txt",
-            "out/build.ninja",
-            "image/oci-layout",
-            "dist/image.oci",
-            "vm/disk.qcow2",
-        ] {
-            assert!(never_returned(Path::new(p)).is_some(), "{p}");
-        }
-        for p in [
-            "reports/junit.xml",
-            "targets.txt",
-            "docs/target-audience.md",
-        ] {
-            assert_eq!(never_returned(Path::new(p)), None, "{p}");
-        }
-        let (d, fd) = job_dir();
-        assert!(write(fd.as_fd(), b"target/debug/drgnx", b"elf").is_err());
-        assert!(!d.path().join("target").exists());
-        let r = archive_ok(&tar(&[
-            file("reports/ok.txt", b"ok"),
-            file("runtime/target/debug/x", b"elf"),
-        ]));
-        assert!(r.is_err(), "{r:?}");
-        assert!(archive_ok(&tar(&[file("oci-layout", b"{}")])).is_err());
+        saman::entry(|b| {
+            for p in [
+                "target/debug/drgnx",
+                "runtime/target/release/x",
+                "build/CMakeFiles/x.o",
+                "CMakeCache.txt",
+                "out/build.ninja",
+                "image/oci-layout",
+                "dist/image.oci",
+                "vm/disk.qcow2",
+            ] {
+                assert!(never_returned(Path::new(p)).is_some(), "{p}");
+            }
+            for p in [
+                "reports/junit.xml",
+                "targets.txt",
+                "docs/target-audience.md",
+            ] {
+                assert_eq!(never_returned(Path::new(p)), None, "{p}");
+            }
+            let (d, fd) = job_dir(b);
+            assert!(write(b, fd.as_fd(), b"target/debug/drgnx", b"elf").is_err());
+            assert!(!eitri::fs::present(b, d.path().join("target")));
+            let r = archive_ok(&tar(&[
+                file("reports/ok.txt", b"ok"),
+                file("runtime/target/debug/x", b"elf"),
+            ]));
+            assert!(r.is_err(), "{r:?}");
+            assert!(archive_ok(&tar(&[file("oci-layout", b"{}")])).is_err());
+        })
+        .unwrap();
     }
 
     /// A job folder, the user's tree (README and src/a.rs) and the runner's copy changed as CHANGE did, its returned
     /// patch (sleipnir's own) in the folder.
-    fn returned(change: impl Fn(&Path)) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    fn returned(
+        b: &saman::Blocking,
+        change: impl Fn(&Path),
+    ) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let t = tempfile::tempdir().unwrap();
         let (tree, base, copy, job) = (
             t.path().join("tree"),
@@ -1291,14 +1320,15 @@ mod tests {
             t.path().join("job"),
         );
         for d in [&tree, &base, &copy] {
-            fs::create_dir_all(d.join("src")).unwrap();
-            eitri::fs::write(d.join("README"), "one\n").unwrap();
-            eitri::fs::write(d.join("src/a.rs"), "fn a() {}\n").unwrap();
+            eitri::fs::create_dir_all(b, d.join("src")).unwrap();
+            eitri::fs::write(b, d.join("README"), "one\n").unwrap();
+            eitri::fs::write(b, d.join("src/a.rs"), "fn a() {}\n").unwrap();
         }
-        fs::create_dir(&job).unwrap();
+        eitri::fs::create_dir(b, &job).unwrap();
         change(&copy);
-        let c = sleipnir::sync::returned::changes(&base, &copy, &["**".to_string()]).unwrap();
+        let c = sleipnir::sync::returned::changes(b, &base, &copy, &["**".to_string()]).unwrap();
         eitri::fs::write(
+            b,
             super::super::queue::returned_file(&job, "patch", ""),
             c.patch,
         )
@@ -1319,115 +1349,132 @@ mod tests {
     /// [D]A runner's changes to a tree as it was are applied, told to the history first, in one call.
     #[test]
     fn a_returned_patch_is_applied_and_told_once() {
-        let (_t, tree, job) = returned(|c| {
-            eitri::fs::write(c.join("README"), "one\ntwo\n").unwrap();
-            eitri::fs::write(c.join("src/b.rs"), "fn b() {}\n").unwrap();
-            fs::remove_file(c.join("src/a.rs")).unwrap();
-        });
-        let told = std::cell::RefCell::new(Vec::new());
-        let record = |at: &Path, w: &Writes| {
-            assert_eq!(at, tree.as_path());
-            // told before any file is written
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+                eitri::fs::write(b, c.join("src/b.rs"), "fn b() {}\n").unwrap();
+                eitri::fs::remove_file(b, c.join("src/a.rs")).unwrap();
+            });
+            let told = std::cell::RefCell::new(Vec::new());
+            let record = |at: &Path, w: &Writes| {
+                assert_eq!(at, tree.as_path());
+                // told before any file is written
+                assert_eq!(
+                    eitri::fs::read_to_string(b, at.join("README")).unwrap(),
+                    "one\n"
+                );
+                told.borrow_mut().push(w.to_vec());
+                Ok(())
+            };
+            let lines = take_back(b, &job, &back(&tree), false, &record);
+            assert_eq!(lines, vec!["runner desk's changes were applied to 3 files"]);
             assert_eq!(
-                eitri::fs::read_to_string(at.join("README")).unwrap(),
-                "one\n"
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\ntwo\n"
             );
-            told.borrow_mut().push(w.to_vec());
-            Ok(())
-        };
-        let lines = take_back(&job, &back(&tree), false, &record);
-        assert_eq!(lines, vec!["runner desk's changes were applied to 3 files"]);
-        assert_eq!(
-            eitri::fs::read_to_string(tree.join("README")).unwrap(),
-            "one\ntwo\n"
-        );
-        assert_eq!(
-            eitri::fs::read_to_string(tree.join("src/b.rs")).unwrap(),
-            "fn b() {}\n"
-        );
-        assert!(!tree.join("src/a.rs").exists());
-        let mut told = told.into_inner();
-        assert_eq!(told.len(), 1);
-        told[0].sort();
-        assert_eq!(
-            told[0],
-            vec![
-                ("README".to_string(), Some(b"one\ntwo\n".to_vec())),
-                ("src/a.rs".to_string(), None),
-                ("src/b.rs".to_string(), Some(b"fn b() {}\n".to_vec())),
-            ]
-        );
-        assert!(!job.join("apply").exists(), "the scratch copy goes");
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("src/b.rs")).unwrap(),
+                "fn b() {}\n"
+            );
+            assert!(!eitri::fs::present(b, tree.join("src/a.rs")));
+            let mut told = told.into_inner();
+            assert_eq!(told.len(), 1);
+            told[0].sort();
+            assert_eq!(
+                told[0],
+                vec![
+                    ("README".to_string(), Some(b"one\ntwo\n".to_vec())),
+                    ("src/a.rs".to_string(), None),
+                    ("src/b.rs".to_string(), Some(b"fn b() {}\n".to_vec())),
+                ]
+            );
+            assert!(
+                !eitri::fs::present(b, job.join("apply")),
+                "the scratch copy goes"
+            );
+        })
+        .unwrap();
     }
 
     /// [D]A file the user changed since the job's inputs were frozen keeps the patch back, the tree untouched.
     #[test]
     fn a_patch_against_a_file_changed_since_is_kept_for_review() {
-        let (_t, tree, job) =
-            returned(|c| eitri::fs::write(c.join("README"), "one\ntwo\n").unwrap());
-        eitri::fs::write(tree.join("README"), "mine\n").unwrap();
-        let record = |_: &Path, _: &Writes| -> Result<(), String> { panic!("nothing is applied") };
-        let lines = take_back(&job, &back(&tree), false, &record);
-        assert!(
-            lines[0].starts_with("desk returned changes to 1 file; review it (kept in "),
-            "{lines:?}"
-        );
-        assert_eq!(
-            lines[1],
-            "  not applied: README: changed since the job was submitted"
-        );
-        assert_eq!(
-            eitri::fs::read_to_string(tree.join("README")).unwrap(),
-            "mine\n"
-        );
-        // a shared runner's changes are never applied, whatever they are
-        eitri::fs::write(tree.join("README"), "one\n").unwrap();
-        let shared = Back {
-            trust: RunnerTrust::Shared,
-            ..back(&tree)
-        };
-        let lines = take_back(&job, &shared, false, &record);
-        assert!(
-            lines.iter().any(|l| l.contains("shared runner")),
-            "{lines:?}"
-        );
-        assert_eq!(
-            eitri::fs::read_to_string(tree.join("README")).unwrap(),
-            "one\n"
-        );
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap()
+            });
+            eitri::fs::write(b, tree.join("README"), "mine\n").unwrap();
+            let record =
+                |_: &Path, _: &Writes| -> Result<(), String> { panic!("nothing is applied") };
+            let lines = take_back(b, &job, &back(&tree), false, &record);
+            assert!(
+                lines[0].starts_with("desk returned changes to 1 file; review it (kept in "),
+                "{lines:?}"
+            );
+            assert_eq!(
+                lines[1],
+                "  not applied: README: changed since the job was submitted"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "mine\n"
+            );
+            // a shared runner's changes are never applied, whatever they are
+            eitri::fs::write(b, tree.join("README"), "one\n").unwrap();
+            let shared = Back {
+                trust: RunnerTrust::Shared,
+                ..back(&tree)
+            };
+            let lines = take_back(b, &job, &shared, false, &record);
+            assert!(
+                lines.iter().any(|l| l.contains("shared runner")),
+                "{lines:?}"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\n"
+            );
+        })
+        .unwrap();
     }
 
     /// [D]The outputs come back into the job's `outputs/`; what the runner left out and kept is said.
     #[test]
     fn the_outputs_are_unpacked_and_whats_left_is_said() {
-        let (_t, tree, job) = returned(|_| {});
-        let t = tempfile::tempdir().unwrap();
-        fs::create_dir_all(t.path().join("dist")).unwrap();
-        eitri::fs::write(t.path().join("dist/app.txt"), "built\n").unwrap();
-        let o = sleipnir::sync::returned::outputs(t.path(), &["dist/**".to_string()]).unwrap();
-        eitri::fs::write(
-            super::super::queue::returned_file(&job, "outputs", ""),
-            o.tar,
-        )
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |_| {});
+            let t = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("dist")).unwrap();
+            eitri::fs::write(b, t.path().join("dist/app.txt"), "built\n").unwrap();
+            let o =
+                sleipnir::sync::returned::outputs(b, t.path(), &["dist/**".to_string()]).unwrap();
+            eitri::fs::write(
+                b,
+                super::super::queue::returned_file(&job, "outputs", ""),
+                o.tar,
+            )
+            .unwrap();
+            eitri::fs::write(
+                b,
+                super::super::queue::returned_file(&job, "patch", ".left"),
+                "logo.png: a binary file\n",
+            )
+            .unwrap();
+            let record = |_: &Path, _: &Writes| Ok(());
+            let lines = take_back(b, &job, &back(&tree), false, &record);
+            assert_eq!(
+                lines,
+                vec![
+                    "the runner left out of its patch: logo.png: a binary file".to_string(),
+                    format!("its outputs: 1 file in {}", job.join("outputs").display()),
+                ]
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, job.join("outputs/dist/app.txt")).unwrap(),
+                "built\n"
+            );
+        })
         .unwrap();
-        eitri::fs::write(
-            super::super::queue::returned_file(&job, "patch", ".left"),
-            "logo.png: a binary file\n",
-        )
-        .unwrap();
-        let record = |_: &Path, _: &Writes| Ok(());
-        let lines = take_back(&job, &back(&tree), false, &record);
-        assert_eq!(
-            lines,
-            vec![
-                "the runner left out of its patch: logo.png: a binary file".to_string(),
-                format!("its outputs: 1 file in {}", job.join("outputs").display()),
-            ]
-        );
-        assert_eq!(
-            eitri::fs::read_to_string(job.join("outputs/dist/app.txt")).unwrap(),
-            "built\n"
-        );
     }
 
     // an applied patch as one version of the edit history: `ratatoskr::runners::returned_tests`

@@ -43,11 +43,11 @@ use tokio::sync::oneshot;
 
 use super::open_set::{OpenEv, OpenSet, Route};
 use super::writes::{Ev, FileQueue, Outcome, REREAD, Served, WriteId, plan_edit, plan_whole};
-use super::{Refusal, gate, read_gate};
+use super::{Refusal, gate_async, read_gate_async};
 use crate::host::Host;
 use crate::settings::agents::Editors;
 use crate::work::edit_lines::{EditRange, of_diff};
-use crate::work::presence::{CallStatus, Entry, Live, LiveUpdate, true_name};
+use crate::work::presence::{CallStatus, Entry, Live, LiveUpdate, true_name_async};
 use runstav::methods::work::{PresenceMode, PresenceSource};
 
 /// How long a write may wait in the editor's queue, counted by the editor from its arrival.
@@ -414,7 +414,7 @@ impl Door {
         eff: &Effective,
         path: &str,
     ) -> Result<Served, Refusal> {
-        let real = read_gate(eff, root, Path::new(path))?;
+        let real = read_gate_async(eff, root, Path::new(path)).await?;
         // the editor's text when a normal buffer has the file; the disk's otherwise
         let from_editor = match self.route(&real) {
             Route::Editor(conn) => self.ask_editor(conn, &real).await?,
@@ -511,16 +511,24 @@ impl Door {
         }
         if !self.paired(session, eff) {
             // the gate's own refusal (a never cell, a protected path) says more than "off"
-            gate(eff, root, Path::new(path))?;
+            gate_async(eff, root, Path::new(path)).await?;
             return Err(Refusal(PAIR_OFF.into()));
         }
-        let real = gate(eff, root, Path::new(path))?;
+        let real = gate_async(eff, root, Path::new(path)).await?;
         let conn = match self.route(&real) {
             Route::Editor(conn) => conn,
             Route::Refused(why) => return Err(Refusal(why.into())),
             // open nowhere: the disk, atomically, over the session's read
             Route::Disk => return self.disk(session, root, real, kind, record).await,
         };
+        // the file's text on disk, for a session with no served read of it: read before the lock, never under it
+        let served = lock(&self.st)
+            .served
+            .contains_key(&(session.to_string(), real.clone()));
+        let on_disk = if served { None } else { disk_text(&real).await };
+        let live_path = true_name_async(&real.to_string_lossy()).await;
+        // whether the file exists, asked before the lock: never an await under it
+        let on_disk_now = eitri::fs::present_async(&real).await;
         let (rx, id, range) = {
             let mut st = lock(&self.st);
             // the door may have closed since the checks above: decided again under the lock the close takes
@@ -532,7 +540,7 @@ impl Door {
             }
             let range = lines_of(
                 st.served.get(&(session.to_string(), real.clone())),
-                &real,
+                on_disk.as_deref(),
                 &kind,
             );
             let (planned, whole) = match kind {
@@ -543,7 +551,7 @@ impl Door {
                         .served
                         .get(&(session.to_string(), real.clone()))
                         .filter(|s| s.version.is_some());
-                    (plan_whole(served, real.exists(), &content)?, Some(content))
+                    (plan_whole(served, on_disk_now, &content)?, Some(content))
                 }
             };
             let id = self.id();
@@ -587,7 +595,7 @@ impl Door {
                 session,
                 &presence_call(id),
                 LiveUpdate {
-                    path: true_name(&real.to_string_lossy()),
+                    path: live_path,
                     mode: PresenceMode::Pending,
                     line: range.map(|r| r.line),
                     line_end: range.map(|r| r.line_end),
@@ -605,7 +613,8 @@ impl Door {
             (rx, id, range)
         };
         let (outcome, answer) = rx.await.unwrap_or((Outcome::Lost, None));
-        self.landed(session, id, &real, range, outcome == Outcome::Applied);
+        self.landed(session, id, &real, range, outcome == Outcome::Applied)
+            .await;
         self.verdict(session, &real, outcome, answer)
     }
 
@@ -630,8 +639,8 @@ impl Door {
             st.served.get(&(session.to_string(), real.clone())).cloned()
         };
         let (root, file) = (root.to_path_buf(), real.clone());
-        let text = crate::clock::blocking(move || {
-            super::disk::write(&root, &file, served.as_ref(), &kind, record)
+        let text = crate::clock::blocking(move |b| {
+            super::disk::write(b, &root, &file, served.as_ref(), &kind, record)
         })
         .await
         .map_err(|e| Refusal(format!("the write did not run: {e}")))??;
@@ -646,7 +655,7 @@ impl Door {
     }
 
     /// Write ID of SESSION to FILE ended: its pending entry goes; APPLIED, the session is in FILE on RANGE, editing.
-    fn landed(
+    async fn landed(
         &self,
         session: &str,
         id: WriteId,
@@ -654,7 +663,7 @@ impl Door {
         range: Option<EditRange>,
         applied: bool,
     ) {
-        let file = true_name(&file.to_string_lossy());
+        let file = true_name_async(&file.to_string_lossy()).await;
         let closed = applied.then(|| Entry {
             session: session.to_string(),
             step: self.presence.step_in(session, &file),
@@ -929,26 +938,34 @@ fn presence_call(id: WriteId) -> String {
     format!("pair:{id}")
 }
 
-/// Where a write KIND of REAL lands, as the hub knows its text: the session's served read SERVED, else the file on
-/// disk (at most [`crate::work::detail::EDIT_TEXT_MAX`]); none when that text is not there or `old` is not in it once.
-fn lines_of(served: Option<&Served>, real: &Path, kind: &WriteKind) -> Option<EditRange> {
-    let disk;
+/// Where a write KIND lands, as the hub knows its text: the session's served read SERVED, else the file's text on
+/// DISK ([`disk_text`]); none when that text is not there or `old` is not in it once.
+fn lines_of(served: Option<&Served>, disk: Option<&str>, kind: &WriteKind) -> Option<EditRange> {
     let text = match served {
         Some(s) => s.text.as_str(),
-        None => {
-            let small = std::fs::metadata(real)
-                .is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
-            if !small {
-                return None;
-            }
-            disk = eitri::fs::read_to_string(real).ok()?;
-            disk.as_str()
-        }
+        None => disk?,
     };
     match kind {
         WriteKind::Edit { old, new } => of_diff(text, Some(old), new, false).ok(),
         WriteKind::Whole { content } => of_diff(text, Some(text), content, true).ok(),
     }
+}
+
+/// REAL's text on disk, read before the door's lock is taken: none when it is over
+/// [`crate::work::detail::EDIT_TEXT_MAX`] or cannot be read.
+async fn disk_text(real: &Path) -> Option<String> {
+    let real = real.to_path_buf();
+    crate::clock::blocking(move |b| {
+        let small = eitri::fs::metadata(b, &real)
+            .is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
+        if !small {
+            return None;
+        }
+        eitri::fs::read_to_string(b, &real).ok()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// FILE as the wire spells it.
@@ -999,8 +1016,10 @@ mod tests {
     fn pair_off_tools_answer_with_the_hint() {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
-            let root = d.path().canonicalize().unwrap();
-            eitri::fs::write(root.join("a.txt"), "a\n").unwrap();
+            let root = eitri::fs::canonicalize_async(&d.path()).await.unwrap();
+            eitri::fs::write_async(root.join("a.txt"), "a\n")
+                .await
+                .unwrap();
             let editors = Arc::new(Editors::default());
             let out = Arc::new(Outbox::new(1));
             editors.subscribe(1, out.clone());
@@ -1029,10 +1048,10 @@ mod tests {
     }
 
     /// A checkout with a.txt, and a door whose editor (connection 1) is OUT.
-    fn fixture() -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
+    fn fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        eitri::fs::write(root.join("a.txt"), "a\n").unwrap();
+        let root = eitri::fs::canonicalize(b, d.path()).unwrap();
+        eitri::fs::write(b, root.join("a.txt"), "a\n").unwrap();
         let editors = Arc::new(Editors::default());
         let out = Arc::new(Outbox::new(1));
         editors.subscribe(1, out.clone());
@@ -1054,13 +1073,24 @@ mod tests {
             .collect()
     }
 
+    /// The events sent, once the first is there: a write reaches the editor only after its disk read's blocking hop,
+    /// so the test waits for the line, never for a number of yields.
+    async fn wait_sent(out: &Outbox) -> Vec<serde_json::Value> {
+        let first = stund::real::timeout(std::time::Duration::from_secs(5), out.next()).await;
+        assert!(
+            matches!(first, Ok(Some(_))),
+            "nothing was sent to the editor within 5 s"
+        );
+        events(out)
+    }
+
     /// [D] A file the editor has open as a large or remote buffer refuses a pair write with the reason, and the
     /// editor is sent nothing; a file no editor has goes to the disk (refused there without a read).
     #[test]
     fn large_and_remote_refuse() {
         saman::block_on_current(async move {
             use super::super::open_set::{FileKind, LARGE_OR_REMOTE};
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             for (name, kind) in [("big.log", FileKind::Large), ("far.txt", FileKind::Remote)] {
                 let f = root.join(name);
@@ -1102,7 +1132,7 @@ mod tests {
     fn a_write_carries_the_sessions_step() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1116,9 +1146,7 @@ mod tests {
                 };
                 d2.write_with("s1", 7, &r2, &e2, &path, edit, None).await
             });
-            // the write runs to its wait on the editor's answer without yielding: one yield lets it get there
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             assert_eq!(sent[0]["data"]["step"], 7, "{sent:?}");
@@ -1133,7 +1161,7 @@ mod tests {
     fn a_users_turn_and_pair_writes_take_turns() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1146,8 +1174,7 @@ mod tests {
             let first = crate::clock::spawn_untracked(module_path!(), async move {
                 d2.write("s1", &r2, &e2, &p2, edit()).await
             });
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent[0]["event"], "pair-apply");
             let id = sent[0]["data"]["write"].as_u64().unwrap();
             // the user's turn waits behind the write in the editor
@@ -1185,8 +1212,7 @@ mod tests {
                 "nothing sent during the user's turn"
             );
             drop(held);
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             second.abort();
@@ -1225,7 +1251,7 @@ mod tests {
     fn a_held_session_is_refused_at_the_door() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1239,9 +1265,7 @@ mod tests {
             let first = crate::clock::spawn_untracked(module_path!(), async move {
                 d2.write("s1", &r2, &e2, &p2, edit()).await
             });
-            // the write runs to its wait on the editor's answer without yielding: one yield lets it get there
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             let id = sent[0]["data"]["write"].as_u64().unwrap();
@@ -1277,8 +1301,7 @@ mod tests {
             let _later = crate::clock::spawn_untracked(module_path!(), async move {
                 d3.write("s1", &r3, &e3, &p3, edit()).await
             });
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
         })
@@ -1292,7 +1315,7 @@ mod tests {
     fn a_never_cell_drops_the_queued_writes() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1310,8 +1333,7 @@ mod tests {
             let first = crate::clock::spawn_untracked(module_path!(), async move {
                 d2.write("s1", &r2, &e2, &p2, edit()).await
             });
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             let id = sent[0]["data"]["write"].as_u64().unwrap();
@@ -1352,43 +1374,54 @@ mod tests {
     #[test]
     fn disk_write_resolves_links_inside_the_roots_only() {
         saman::block_on_current(async move {
-            let (d, root, door, out) = fixture();
+            let (d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
-            let outside = d
-                .path()
-                .join("..")
-                .canonicalize()
+            let outside = eitri::fs::canonicalize_async(&d.path().join(".."))
+                .await
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
-            eitri::fs::write(&outside, "secret\n").unwrap();
-            std::os::unix::fs::symlink(root.join("a.txt"), root.join("in.txt")).unwrap();
-            std::os::unix::fs::symlink(&outside, root.join("out.txt")).unwrap();
-            std::os::unix::fs::symlink(root.join("nothing"), root.join("dangling.txt")).unwrap();
-            std::fs::hard_link(root.join("a.txt"), root.join("hard.txt")).unwrap();
+            eitri::fs::write_async(&outside, "secret\n").await.unwrap();
+            eitri::fs::symlink_async(root.join("a.txt"), root.join("in.txt"))
+                .await
+                .unwrap();
+            eitri::fs::symlink_async(&outside, root.join("out.txt"))
+                .await
+                .unwrap();
+            eitri::fs::symlink_async(root.join("nothing"), root.join("dangling.txt"))
+                .await
+                .unwrap();
+            eitri::fs::hard_link_async(root.join("a.txt"), root.join("hard.txt"))
+                .await
+                .unwrap();
             let link = root.join("in.txt").to_string_lossy().into_owned();
             door.read("s1", &root, &eff, &link).await.unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
             let s2 = seen.clone();
-            let record: super::super::disk::Record = Box::new(move |p: &Path, b: &[u8]| {
-                lock(&s2).push((p.to_path_buf(), b.to_vec(), std::fs::read(p).unwrap()));
-            });
+            let record: super::super::disk::Record =
+                Box::new(move |bk: &saman::Blocking, p: &Path, b: &[u8]| {
+                    lock(&s2).push((p.to_path_buf(), b.to_vec(), eitri::fs::read(bk, p).unwrap()));
+                });
             let whole = |c: &str| WriteKind::Whole { content: c.into() };
             door.write_with("s1", 0, &root, &eff, &link, whole("A\n"), Some(record))
                 .await
                 .unwrap();
             assert_eq!(
-                eitri::fs::read_to_string(root.join("a.txt")).unwrap(),
+                eitri::fs::read_to_string_async(root.join("a.txt"))
+                    .await
+                    .unwrap(),
                 "A\n"
             );
             assert!(
-                root.join("in.txt")
-                    .symlink_metadata()
+                eitri::fs::symlink_metadata_async(&root.join("in.txt"))
+                    .await
                     .unwrap()
                     .file_type()
                     .is_symlink()
             );
             assert_eq!(
-                eitri::fs::read_to_string(root.join("hard.txt")).unwrap(),
+                eitri::fs::read_to_string_async(root.join("hard.txt"))
+                    .await
+                    .unwrap(),
                 "a\n",
                 "the hard link is broken"
             );
@@ -1419,9 +1452,12 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(r.0.contains("names nothing"), "{r}");
-            assert_eq!(eitri::fs::read_to_string(&outside).unwrap(), "secret\n");
-            assert!(!root.join("nothing").exists());
-            std::fs::remove_file(&outside).unwrap();
+            assert_eq!(
+                eitri::fs::read_to_string_async(&outside).await.unwrap(),
+                "secret\n"
+            );
+            assert!(!eitri::fs::present_async(&root.join("nothing")).await);
+            eitri::fs::remove_file_async(&outside).await.unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
         })
     }
@@ -1432,10 +1468,12 @@ mod tests {
     fn disk_write_keeps_xattrs_and_selinux_context() {
         saman::block_on_current(async move {
             use std::os::unix::fs::PermissionsExt;
-            let (_d, root, door, _out) = fixture();
+            let (_d, root, door, _out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+            eitri::fs::set_permissions_async(&f, std::fs::Permissions::from_mode(0o640))
+                .await
+                .unwrap();
             let user =
                 rustix::fs::setxattr(&f, "user.drgnx", b"kept", rustix::fs::XattrFlags::empty());
             if let Err(e) = &user {
@@ -1463,8 +1501,16 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "b\n");
-            assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "b\n");
+            assert_eq!(
+                eitri::fs::metadata_async(&f)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
             if user.is_ok() {
                 let mut v = [0u8; 16];
                 let n = rustix::fs::getxattr(&f, "user.drgnx", &mut v[..]).unwrap();

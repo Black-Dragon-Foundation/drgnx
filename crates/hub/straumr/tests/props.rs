@@ -60,9 +60,12 @@ fn id(i: usize) -> StoreId {
 fn delta(store: usize, entity: &str) -> Delta {
     let set: BTreeSet<String> = [entity.to_string()].into();
     match store {
-        0 => Delta::Jobs { ids: set },
+        0 => Delta::Jobs {
+            ids: set,
+            checks: BTreeSet::new(),
+        },
         1 => Delta::Records { ids: set },
-        _ => Delta::History { docs: set },
+        _ => Delta::Presence { keys: set },
     }
 }
 

@@ -1,0 +1,139 @@
+//! Trees: the one walk that sizes a folder and the one removal that empties it (runner disk spec §12). Every cleanup
+//! of drgnx sizes and removes through these two, so none follows a link or leaves its root.
+//!
+//! - [`tree_blocks`]: the blocks a tree holds (`st_blocks × 512`, so a sparse file counts what it uses), no link
+//!   followed and a link counted as a link; a caller's stop (a time budget) ends it early, marked incomplete.
+//! - [`remove_tree`]: `root/rel` removed whole, each folder on the way opened with `O_NOFOLLOW`; below it nothing is
+//!   followed (a link is removed as a link) and a read-only folder is made writable by its owner to be emptied.
+
+use std::ffi::OsStr;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path};
+
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, open, openat, statat, unlinkat};
+
+/// The size of a tree, bytes, and whether the walk saw all of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeSize {
+    pub bytes: u64,
+    /// False when OUT_OF_TIME stopped the walk: `bytes` is then what it saw.
+    pub complete: bool,
+}
+
+/// The blocks the tree at ROOT holds, in bytes (`st_blocks × 512`). No link is followed: a link counts its own blocks.
+/// OUT_OF_TIME is asked between entries; once it says so the walk stops, incomplete. A ROOT that is gone is 0, complete.
+pub fn tree_blocks(root: &Path, out_of_time: &dyn Fn() -> bool) -> io::Result<TreeSize> {
+    let st = match rustix::fs::lstat(root) {
+        Ok(st) => st,
+        Err(e) if e == rustix::io::Errno::NOENT => {
+            return Ok(TreeSize {
+                bytes: 0,
+                complete: true,
+            });
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut size = TreeSize {
+        bytes: blocks(&st),
+        complete: true,
+    };
+    if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
+        let dir = open(root, DIR_NOFOLLOW, Mode::empty())?;
+        walk(&dir, out_of_time, &mut size)?;
+    }
+    Ok(size)
+}
+
+/// The bytes a stat's blocks take.
+fn blocks(st: &rustix::fs::Stat) -> u64 {
+    (st.st_blocks as u64).saturating_mul(512)
+}
+
+/// Adds the blocks of everything under DIR to SIZE, until OUT_OF_TIME says stop. An entry that went meanwhile counts
+/// nothing; a folder that cannot be opened counts its own blocks only.
+fn walk(dir: &OwnedFd, out_of_time: &dyn Fn() -> bool, size: &mut TreeSize) -> io::Result<()> {
+    for n in entries(dir)? {
+        if out_of_time() {
+            size.complete = false;
+            return Ok(());
+        }
+        let Ok(st) = statat(dir, &n, AtFlags::SYMLINK_NOFOLLOW) else {
+            continue;
+        };
+        size.bytes = size.bytes.saturating_add(blocks(&st));
+        if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory
+            && let Ok(sub) = openat(dir, &n, DIR_NOFOLLOW, Mode::empty())
+        {
+            walk(&sub, out_of_time, size)?;
+            if !size.complete {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Removes `root/rel` whole. REL is a plain relative path (no `..`, no root); each folder on the way is opened with
+/// `O_NOFOLLOW` (a link there fails the removal), and below it nothing is followed: a link is removed as a link.
+pub fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
+    let names = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(n) => Ok(n),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: not a plain relative path", rel.display()),
+            )),
+        })
+        .collect::<io::Result<Vec<&OsStr>>>()?;
+    let Some((last, parents)) = names.split_last() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "an empty path"));
+    };
+    let mut dir = open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    for n in parents {
+        dir = openat(&dir, *n, DIR_NOFOLLOW, Mode::empty())?;
+    }
+    remove_at(&dir, last)
+}
+
+const DIR_NOFOLLOW: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// The names in DIR, less `.` and `..`.
+fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
+    let mut names = Vec::new();
+    for e in Dir::read_from(dir)? {
+        let e = e?;
+        let n = e.file_name().to_bytes();
+        if n != b"." && n != b".." {
+            names.push(OsStr::from_bytes(n).to_os_string());
+        }
+    }
+    Ok(names)
+}
+
+fn remove_at(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+    let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
+        let sub = openat(dir, name, DIR_NOFOLLOW, Mode::empty())?;
+        // a read-only tree (Go's module cache, a read-only checkout) is made writable by its owner to be emptied
+        if st.st_mode & 0o700 != 0o700 {
+            fchmod(&sub, Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700))?;
+        }
+        for n in &entries(&sub)? {
+            remove_at(&sub, n)?;
+        }
+        unlinkat(dir, name, AtFlags::REMOVEDIR)?;
+    } else {
+        unlinkat(dir, name, AtFlags::empty())?;
+    }
+    Ok(())
+}

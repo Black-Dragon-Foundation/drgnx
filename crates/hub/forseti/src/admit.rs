@@ -4,8 +4,7 @@
 use crate::backfill::{Reservation, backfill_ok};
 use crate::disk::disk_fits;
 use crate::model::{
-    Expected, Grant, Job, JobId, Lane, Limits, MachineState, Priority, Range, RunningJob,
-    WaitReason,
+    Expected, Job, JobId, Lane, Limits, MachineState, Priority, RunningJob, WaitReason,
 };
 use crate::reserve::count_others;
 
@@ -13,20 +12,6 @@ use crate::reserve::count_others;
 pub const START_GAP_S: u64 = 10;
 /// A job whose history peaks under this is small: two small jobs in a row start with no gap.
 pub const SMALL_PEAK_MIB: u64 = 1024;
-
-/// The memory one unit of a job's work is given when its pack names none ([`jobs_for`]).
-pub const DEFAULT_UNIT_MIB: u64 = 1024;
-
-/// `{jobs}` for a job of CORES and a memory cap of CAP_MIB whose units take UNIT_MIB each: one unit per UNIT_MIB of the
-/// cap, never more than its cores, at least one. The job's `unit_mib` ([`crate::Derived::unit_mib`]) is the pack's
-/// word; [`DEFAULT_UNIT_MIB`] without one.
-pub fn jobs_for(cores: u32, cap_mib: u64, unit_mib: u64) -> u32 {
-    let by_memory = cap_mib / unit_mib.max(1);
-    u32::try_from(by_memory)
-        .unwrap_or(u32::MAX)
-        .min(cores)
-        .max(1)
-}
 
 /// Whether EXP's history says the job peaks under [`SMALL_PEAK_MIB`].
 pub fn small(exp: &Expected) -> bool {
@@ -41,8 +26,9 @@ pub struct Budget {
 }
 
 /// The memory a running job of ours holds beyond what it already uses (which `MemAvailable` has lost):
-/// `(reserve − current)⁺` at every age. The reservation is at least the p95 peak × 1.1 ([`size`]), so its unused rest
-/// is the room the job may still grow into; counting the whole reservation while young counted the used part twice.
+/// `(reserve − current)⁺` at every age. The reservation is what the job's need says ([`crate::grant::size`]), so its
+/// unused rest is the room the job may still grow into; counting the whole reservation while young counted the used
+/// part twice.
 pub(crate) fn held_beyond_use(rj: &RunningJob, _now: u64) -> u64 {
     rj.reserve_mib.saturating_sub(rj.current_mib)
 }
@@ -140,11 +126,25 @@ pub fn heavy_by_leave(limits: &Limits, m: &MachineState) -> bool {
 /// read it.
 pub fn admit(
     job: &Job,
+    eff: Priority,
+    exp: &Expected,
+    m: &MachineState,
+    budget: &Budget,
+    limits: &Limits,
+) -> Result<(), WaitReason> {
+    admit_with_need(job, eff, exp, m, budget, limits, job.spec.mem_mib.min)
+}
+
+/// [`admit`] with the memory the job needs given: the reservation of its decision ([`crate::grant::size`], which
+/// waits on the budget itself, so a shell that sized the job passes 0 here).
+pub fn admit_with_need(
+    job: &Job,
     _eff: Priority,
     exp: &Expected,
     m: &MachineState,
     budget: &Budget,
     limits: &Limits,
+    need_mib: u64,
 ) -> Result<(), WaitReason> {
     timing(job, m)?;
     if let Some(n) = limits.fixed_slots
@@ -154,7 +154,7 @@ pub fn admit(
     }
     // a machine admitted by count (no probe, or macOS) keeps the machine's own rules: light-only and the battery
     if limits.light_only_at(m.now) && job.spec.heavy() {
-        return Err(WaitReason::Mode);
+        return Err(WaitReason::LightOnly);
     }
     if limits.no_jobs_on_battery && !m.on_ac {
         return Err(WaitReason::OnBattery);
@@ -174,7 +174,6 @@ pub fn admit(
             return Err(WaitReason::Gap { secs: gap - since });
         }
     }
-    let need_mib = job.spec.mem_mib.min;
     if budget.mem_mib < need_mib as i64 {
         return Err(WaitReason::NoRoom {
             need_mib,
@@ -223,69 +222,12 @@ pub fn admit(
         0,
         &limits.disk,
     ) {
-        return Err(WaitReason::DiskLow);
+        return Err(WaitReason::DiskLow {
+            step: 0,
+            freeing: 0,
+        });
     }
     crate::io::fits(limits, &m.running, exp)
-}
-
-/// The grant at start (jobq §5.4):
-///
-/// - `cores = clamp(cpu_budget / waiting_fit, cores_min, cores_max)`;
-/// - `mem_cap = clamp(max(p95 × 1.3, mem_min), mem_min, min(mem_max, mem_budget))`;
-/// - `reserve = max(p95 × 1.1, mem_min)`, never above the cap.
-///
-/// With no history (no p95) the cap is `min(mem_max, mem_budget)` and the reserve `mem_min`.
-pub fn size(job: &Job, exp: &Expected, budget: &Budget, waiting_fit: u32) -> Grant {
-    size_capped(job, exp, budget, waiting_fit, None)
-}
-
-/// [`size`] under the machine's per-job ceiling (`Limits::max_job_mib`): the cap and the reserve never exceed it, so a
-/// job whose history (or whose range) asks for more is held to it. A job whose own minimum is above the ceiling keeps
-/// its minimum (the submit refuses such a request; this never starts what cannot fit).
-pub fn size_capped(
-    job: &Job,
-    exp: &Expected,
-    budget: &Budget,
-    waiting_fit: u32,
-    ceiling: Option<u64>,
-) -> Grant {
-    let cores = job.spec.cores;
-    let share = (budget.cpu / f64::from(waiting_fit.max(1))).floor();
-    let grant_cores = if share <= f64::from(cores.min) {
-        cores.min
-    } else {
-        (share as u32).min(cores.max).max(cores.min)
-    };
-    let mem = job.spec.mem_mib;
-    let room = budget.mem_mib.max(0) as u64;
-    let room = ceiling.map_or(room, |c| room.min(c));
-    let hi = mem.max.min(room).max(mem.min);
-    let (cap, reserve) = match exp.mem_p95_mib {
-        Some(p95) => {
-            let cap = scale(p95, 13).max(mem.min).clamp(mem.min, hi);
-            (cap, scale(p95, 11).max(mem.min).min(cap))
-        }
-        None => (hi, mem.min.min(hi)),
-    };
-    Grant {
-        cores: grant_cores,
-        mem_cap_mib: cap,
-        reserve_mib: reserve,
-    }
-}
-
-/// `mib × tenths / 10`, rounded up.
-fn scale(mib: u64, tenths: u64) -> u64 {
-    (mib.saturating_mul(tenths)).div_ceil(10)
-}
-
-/// The memory range for the one re-run after an `oom` verdict: the minimum × 1.5 (the maximum at least that).
-pub fn oom_rerun(mem: &Range<u64>) -> Range<u64> {
-    let min = scale(mem.min, 15);
-    Range {
-        min,
-        max: mem.max.max(min),
-    }
 }
 
 /// Head protection, as the head's reservation ([`crate::backfill`]): a job that [`admit`] lets start on `machine`
@@ -312,21 +254,7 @@ mod tests {
     use super::*;
     use crate::model::Profile;
 
-    #[test]
-    fn jobs_follow_the_grant_and_unit() {
-        // [D] pure (design §3 #4): a unit per UNIT_MIB of the cap, never more than the cores, at least one
-        assert_eq!(jobs_for(12, 6144, 2560), 2);
-        assert_eq!(jobs_for(12, 6144, 1024), 6);
-        assert_eq!(
-            jobs_for(12, 512, 1024),
-            1,
-            "a cap under one unit still runs one"
-        );
-        assert_eq!(jobs_for(2, 65_536, 2560), 2, "never more than the cores");
-        assert_eq!(jobs_for(0, 0, 0), 1, "a zero unit is never divided by");
-        assert_eq!(DEFAULT_UNIT_MIB, 1024);
-    }
-    use crate::model::Island;
+    use crate::model::{Island, Range};
     use crate::testkit::{job, machine, running};
 
     fn known(cpu: f64, p95: u64) -> Expected {
@@ -592,9 +520,13 @@ mod tests {
             admit(&j, Priority::P3, &exp, &m, &b, &lim)
         };
         assert_eq!(at(100, 30, 0, 10), Ok(()));
-        assert_eq!(at(100, 30, 0, 11), Err(WaitReason::DiskLow));
+        let low = Err(WaitReason::DiskLow {
+            step: 0,
+            freeing: 0,
+        });
+        assert_eq!(at(100, 30, 0, 11), low);
         assert_eq!(at(4000, 30, 0, 10), Ok(()));
-        assert_eq!(at(100, 30, 1, 10), Err(WaitReason::DiskLow));
+        assert_eq!(at(100, 30, 1, 10), low);
     }
 
     #[test]
@@ -721,7 +653,7 @@ mod tests {
         heavy.spec.weight = crate::model::Weight::Heavy;
         assert_eq!(
             admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         lim.light_only = false;
         assert_eq!(
@@ -744,7 +676,7 @@ mod tests {
         let b = budget(&m, &lim);
         assert_eq!(
             admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         let lifted = lim.with_heavy_until(Some(m.now + 60));
         let b = budget(&m, &lifted);
@@ -868,106 +800,9 @@ mod tests {
         );
     }
 
+    /// [D] pure (Task 31): the machine's per-job ceiling is a setting that must be above 0 MiB.
     #[test]
-    fn grant_formulas() {
-        // [D] pure
-        let mut j = job("j", Priority::P3, 0);
-        j.spec.cores = Range { min: 1, max: 4 };
-        j.spec.mem_mib = Range {
-            min: 1024,
-            max: 8192,
-        };
-        let b = Budget {
-            mem_mib: 16_000,
-            cpu: 8.0,
-        };
-        let exp = known(1.0, 2000);
-        // A quiet machine: the most cores; the cap from p95 × 1.3, the reserve from p95 × 1.1.
-        assert_eq!(
-            size(&j, &exp, &b, 1),
-            Grant {
-                cores: 4,
-                mem_cap_mib: 2600,
-                reserve_mib: 2200
-            }
-        );
-        // A long queue: toward the fewest cores.
-        assert_eq!(size(&j, &exp, &b, 8).cores, 1);
-        assert_eq!(size(&j, &exp, &b, 3).cores, 2);
-        // A tight budget bounds the cap, and the reserve never passes the cap.
-        let tight = Budget {
-            mem_mib: 2000,
-            cpu: 8.0,
-        };
-        let g = size(&j, &exp, &tight, 1);
-        assert_eq!((g.mem_cap_mib, g.reserve_mib), (2000, 2000));
-        // No history: the cap is what the budget and the maximum allow, the reserve the minimum.
-        let unknown = Expected {
-            minutes: 10.0,
-            cpu: 0.0,
-            mem_p95_mib: None,
-            io_p95_mbps: None,
-        };
-        let g = size(&j, &unknown, &b, 1);
-        assert_eq!((g.mem_cap_mib, g.reserve_mib), (8192, 1024));
-        // A small p95 still gets the minimum.
-        let g = size(&j, &known(1.0, 100), &b, 1);
-        assert_eq!((g.mem_cap_mib, g.reserve_mib), (1024, 1024));
-    }
-
-    #[test]
-    fn oom_rerun_at_one_and_a_half() {
-        // [D] pure
-        assert_eq!(
-            oom_rerun(&Range {
-                min: 1024,
-                max: 4096
-            }),
-            Range {
-                min: 1536,
-                max: 4096
-            }
-        );
-        assert_eq!(
-            oom_rerun(&Range {
-                min: 3000,
-                max: 4000
-            }),
-            Range {
-                min: 4500,
-                max: 4500
-            }
-        );
-        let mut j = job("j", Priority::P3, 0);
-        j.spec.mem_mib = oom_rerun(&j.spec.mem_mib);
-        let b = Budget {
-            mem_mib: 16_000,
-            cpu: 8.0,
-        };
-        let g = size(&j, &known(1.0, 900), &b, 1);
-        assert_eq!((g.mem_cap_mib, g.reserve_mib), (1536, 1536));
-    }
-
-    /// [D] pure (Task 31): a grant from history above the machine's per-job ceiling is held to it, the reserve with it; a
-    /// ceiling above the grant changes nothing, and a ceiling of 0 MiB is refused.
-    #[test]
-    fn a_grant_over_the_ceiling_is_clamped() {
-        let mut j = job("j", Priority::P3, 0);
-        j.spec.mem_mib = Range {
-            min: 1024,
-            max: 30_000,
-        };
-        let b = Budget {
-            mem_mib: 40_000,
-            cpu: 8.0,
-        };
-        let exp = known(1.0, 20_000);
-        let free = size_capped(&j, &exp, &b, 1, None);
-        assert_eq!((free.mem_cap_mib, free.reserve_mib), (26_000, 22_000));
-        let held = size_capped(&j, &exp, &b, 1, Some(12_288));
-        assert_eq!((held.mem_cap_mib, held.reserve_mib), (12_288, 12_288));
-        let roomy = size_capped(&j, &exp, &b, 1, Some(64_000));
-        assert_eq!(roomy, free);
+    fn the_per_job_ceiling_setting_is_validated() {
         let lim = Limits::for_profile(Profile::Dedicated, 65_536, 8);
         assert_eq!(lim.max_job_mib, None);
         assert_eq!(
@@ -1024,7 +859,7 @@ mod tests {
         m.now = until;
         assert_eq!(
             admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         assert!(!heavy_by_leave(&lim, &m));
     }

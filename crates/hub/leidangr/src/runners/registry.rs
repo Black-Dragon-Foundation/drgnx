@@ -17,7 +17,6 @@ use super::ssh_config;
 use super::transport::{Channels, LinkError, Transport};
 use super::{NAME_MAX, Remote, RunnerCfg};
 use forseti::{Accept as FAccept, ProjectId, RunnerTrust};
-use mimir::BoxFuture;
 use runstav::methods::runners::{
     self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Profile, Trust,
 };
@@ -84,9 +83,30 @@ const SHORT: Duration = Duration::from_secs(120);
 const LONG: Duration = Duration::from_secs(900);
 /// How long `serve` may take to answer a `probe` (its contract tools may take 30 s each).
 const PROBE: Duration = Duration::from_secs(150);
+/// How many times in a row one file of a bundle copy is tried, each from where the last stopped.
+const BUNDLE_TRIES: u32 = 3;
+/// How often a runner whose bundle copy failed is given the hub's bundle again ([`Registry::retry_stale`]).
+const STALE_RETRY: Duration = Duration::from_secs(600);
+
+/// What [`Registry::redial_lost`] keeps from one second to the next: each runner's backoff clock, and when the failed
+/// bundle copies are tried again.
+struct RedialRound {
+    clocks: std::collections::HashMap<String, super::transport::RedialClock>,
+    next_retry: u64,
+}
+
+impl RedialRound {
+    /// A round started at NOW: the first retry of a failed copy is one [`STALE_RETRY`] later.
+    fn new(now: u64) -> Self {
+        Self {
+            clocks: Default::default(),
+            next_retry: now + STALE_RETRY.as_secs(),
+        }
+    }
+}
 
 /// The marker the last line of a command's output carries: its exit code.
-const EXIT: &str = "drgnx-exit:";
+pub(super) const EXIT: &str = "drgnx-exit:";
 
 /// Why a registry call did not do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +133,11 @@ fn refused(s: impl Into<String>) -> RegError {
 
 fn failed(s: impl Into<String>) -> RegError {
     RegError::Failed(s.into())
+}
+
+/// A queue ask that failed: the queue's owner thread is gone or never answered.
+fn owner(e: villa::Error) -> RegError {
+    failed(e.message())
 }
 
 impl From<LinkError> for RegError {
@@ -177,94 +202,10 @@ pub struct Record {
     pub mem_available_mib: Option<u64>,
 }
 
-/// Where the records are kept.
-pub trait Store: Send + Sync {
-    fn list(&self) -> BoxFuture<'_, Result<Vec<Record>, String>>;
-    fn put<'a>(&'a self, r: &'a Record) -> BoxFuture<'a, Result<(), String>>;
-    fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>>;
-}
-
-/// Records in memory: the hub's tests and the fleet's.
-#[derive(Default)]
-pub struct MemStore(Mutex<BTreeMap<String, Record>>);
-
-impl Store for MemStore {
-    fn list(&self) -> BoxFuture<'_, Result<Vec<Record>, String>> {
-        Box::pin(async move { Ok(saman::lock(&self.0).values().cloned().collect()) })
-    }
-
-    fn put<'a>(&'a self, r: &'a Record) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            saman::lock(&self.0).insert(r.name.clone(), r.clone());
-            Ok(())
-        })
-    }
-
-    fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            saman::lock(&self.0).remove(name);
-            Ok(())
-        })
-    }
-}
-
-/// Records as entities of kind `runner` in the graph, written as `("hub", Class::System)`.
-pub struct UrdrStore(pub norn::store::CoordDb);
-
-impl Store for UrdrStore {
-    fn list(&self) -> BoxFuture<'_, Result<Vec<Record>, String>> {
-        Box::pin(async move {
-            let rows = self
-                .0
-                .read(|c| norn::read::runners::list(c, "runner"))
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(rows
-                .into_iter()
-                .filter_map(
-                    |(name, data)| match serde_json::from_value::<Record>(data) {
-                        Ok(r) => Some(r),
-                        Err(e) => {
-                            tracing::warn!("runners: the record of {name} is unreadable: {e}");
-                            None
-                        }
-                    },
-                )
-                .collect())
-        })
-    }
-
-    fn put<'a>(&'a self, r: &'a Record) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let (name, data) = (
-                r.name.clone(),
-                serde_json::to_value(r).map_err(|e| e.to_string())?,
-            );
-            let meta =
-                urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "runners/registry");
-            self.0
-                .write(meta, move |tx| {
-                    norn::write::runners::put(tx, "runner", &name, data).map(|_| ())
-                })
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move {
-            let name = name.to_string();
-            let meta =
-                urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "runners/registry");
-            self.0
-                .write(meta, move |tx| {
-                    norn::write::runners::remove(tx, "runner", &name)
-                })
-                .await
-                .map_err(|e| e.to_string())
-        })
-    }
-}
+#[cfg(test)]
+mod budgeted;
+mod store;
+pub use store::{MemStore, Store, UrdrStore};
 
 /// What the registry needs from the hub.
 pub struct Cfg {
@@ -279,6 +220,9 @@ pub struct Cfg {
     pub runtime_dir: PathBuf,
     /// The built bundles: `<arch>/sleipnir` (and `drgnx-key`, `drgnx-px-<arch>-linux-musl`), as `drgnx build runner-bundle` leaves them.
     pub bundles: PathBuf,
+    /// Why those bundles are not this hub's own build (the install's manifest names another commit or runner protocol):
+    /// no runner is given them, and the runner's row says it. None: the bundle is the hub's own, or a development build.
+    pub bundle_foreign: Option<String>,
     /// The images a new runner pulls, by digest (`name@sha256:...`); the first benches it and runs its canary.
     pub images: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// The toolchains a Mac runner installs at `add` and `check` (every project's `runners.mac-toolchains`).
@@ -288,8 +232,9 @@ pub struct Cfg {
 /// The hub's runners.
 pub struct Registry {
     cfg: Cfg,
-    /// One change at a time: an `add`, `set` or `remove` of a runner never interleaves with another.
-    busy: tokio::sync::Mutex<()>,
+    /// One change at a time: an `add`, `set` or `remove` of a runner never interleaves with another. Each runs as a job
+    /// of this owner ([`Registry::turn`]).
+    turns: saman::ordered::Ordered,
     /// Why a runner still runs an older bundle than the hub's: its last link's copy failed, and why (by name).
     stale: Mutex<BTreeMap<String, String>>,
     /// Where each runner's bundle copy stands while one runs (by name): written only by [`Registry::copy_bundle`],
@@ -458,9 +403,12 @@ fn serve_flags(r: &Record) -> Vec<String> {
     if let Some(cpus) = &r.island {
         f.extend(["--island".to_string(), cpus.clone()]);
     }
-    // a `mine` Linux runner's `kvm` is a probe fact offered to every project: its serve gets it for all (`*`)
+    // a `mine` Linux runner's `kvm` is a probe fact offered to every project: its serve gets it for all (`*`); so is
+    // `build-net`, whose consent is the hub's to check (the project's `build-net mine`, placement spec decision 2): the
+    // hub sends an image build from the tree only where it is given, and the runner's own conf may still say off
     if r.trust == Trust::Mine && !r.os.starts_with("macos") {
         f.extend(["--feature".to_string(), "*:kvm".to_string()]);
+        f.extend(["--feature".to_string(), "*:build-net".to_string()]);
     }
     for (feature, project) in &r.enabled {
         f.extend([
@@ -597,12 +545,49 @@ struct Probe {
 
 impl Registry {
     pub fn new(cfg: Cfg) -> Registry {
+        if let Some(why) = &cfg.bundle_foreign {
+            tracing::error!("runners: {why}: no runner gets this bundle");
+        }
         Registry {
             cfg,
-            busy: tokio::sync::Mutex::new(()),
+            turns: saman::ordered::Ordered::new("runners-registry"),
             stale: Mutex::default(),
             copying: Mutex::default(),
         }
+    }
+
+    /// The owner of the registry's changes started in TREE (the hub's stop tree), on the runtime the caller runs in. The
+    /// hub's open of the registry does it before the registry serves a request; until then a change is refused.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.turns.start(tree);
+        self.cfg.transport.start(tree);
+    }
+}
+
+impl Drop for Registry {
+    /// Only asks: the owner of the changes ends by itself, and nothing waits for it here.
+    fn drop(&mut self) {
+        self.turns.stop();
+    }
+}
+
+impl Registry {
+    /// F as one change of the registry: after every change queued before it, and before the next. F gets the registry
+    /// to work on. A change that was queued runs to its end when its caller is dropped; the owner's stop ends the ones
+    /// still queued ([`RegError`] of the owner).
+    async fn turn<T, Fut>(
+        self: &Arc<Self>,
+        f: impl FnOnce(Arc<Registry>) -> Fut + Send + 'static,
+    ) -> Result<T, RegError>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, RegError>> + Send + 'static,
+    {
+        let me = self.clone();
+        self.turns
+            .run(async move { f(me).await })
+            .await
+            .map_err(owner)?
     }
 
     fn base_cfg(&self, name: &str, host: &str) -> RunnerCfg {
@@ -821,11 +806,18 @@ impl Registry {
 
     /// What applies to HOST's connection under the generated config (`ssh -G`), and what the host is: the facts of
     /// the runner contract, or everything it lacks. The host is not recorded; the bundle is put in its folder.
-    pub async fn probe_host(&self, host: &str) -> Result<Probed, RegError> {
+    pub async fn probe_host(self: &Arc<Self>, host: &str) -> Result<Probed, RegError> {
         let name = format!("probe-{:.8}", hex(&Sha256::digest(host.as_bytes())));
         let rc = self.base_cfg(&name, host);
         rc.check().map_err(|e| refused(e.message()))?;
-        let config = ssh_config::write(&self.cfg.runtime_dir, &name, &ssh_config::render(&rc))
+        let (dir, at, text) = (
+            self.cfg.runtime_dir.clone(),
+            name.clone(),
+            ssh_config::render(&rc),
+        );
+        let config = crate::clock::blocking(move |b| ssh_config::write(b, &dir, &at, &text))
+            .await
+            .map_err(|e| failed(format!("writing the ssh config: {e}")))?
             .map_err(|e| failed(format!("writing the ssh config: {e}")))?;
         let effective = super::transport::effective(&config, host).await?;
         let effective = Effective {
@@ -833,9 +825,14 @@ impl Registry {
             forwards: effective.forwards,
             proxy: effective.proxy,
         };
-        let _g = self.busy.lock().await;
-        let staged = self.stage(&name, host, None, None, false, false).await;
-        self.cfg.transport.stop(&name).await;
+        let (at, on) = (name.clone(), host.to_string());
+        let staged = self
+            .turn(move |me| async move {
+                let staged = me.stage(&at, &on, None, None, false, false).await;
+                me.cfg.transport.stop(&at).await;
+                Ok(staged)
+            })
+            .await?;
         let (rec, probe) = staged?;
         let _only_when_used_elsewhere = &rec;
         Ok(match probe.facts {
@@ -855,6 +852,9 @@ impl Registry {
     /// The hub's `sleipnir` for a runner of BUNDLE_DIR (its architecture, or the Mac bundle) and ARCH, read; refused,
     /// with how to build it, when the hub has none.
     async fn hub_sleipnir(&self, bundle_dir: &str, arch: &str) -> Result<Vec<u8>, RegError> {
+        if let Some(why) = &self.cfg.bundle_foreign {
+            return Err(refused(why.clone()));
+        }
         let mac = bundle_dir == MAC_BUNDLE;
         tokio::fs::read(self.cfg.bundles.join(bundle_dir).join("sleipnir"))
             .await
@@ -933,25 +933,78 @@ impl Registry {
                     Err(_) => continue,
                 }
             };
-            let sha = hex(&Sha256::digest(&bytes));
-            let script = format!(
-                "set -e; {made}d={d}; mkdir -p \"$d\"; head -c {len} > \"$d/{file}.part\"; \
-                 echo '{sha}  '\"$d/{file}.part\" | {sum} >/dev/null; chmod 755 \"$d/{file}.part\"; \
-                 mv \"$d/{file}.part\" \"$d/{file}\"",
-                d = quote(&format!("{root}/bin/{bundle}")),
-                len = bytes.len()
-            );
-            // exactly LEN bytes are read, so the copy never waits for the end of the input
-            self.sh_ok(cfg, &script, &bytes, LONG).await?;
+            let d = quote(&format!("{root}/bin/{bundle}"));
+            // a few tries in a row, each from where the last one stopped (a lost link, a closed session); a refused
+            // open is the link's own answer and ends the copy at once
+            let mut tries = 0;
+            loop {
+                tries += 1;
+                match self.send_file(cfg, &d, &made, sum, file, &bytes).await {
+                    Ok(()) => break,
+                    Err(e @ RegError::Refused(_)) => return Err(e),
+                    Err(e) if tries >= BUNDLE_TRIES => return Err(e),
+                    Err(e) => tracing::info!(
+                        "runners: {}: the copy of {file} stopped ({e}); it goes on from its part",
+                        cfg.name
+                    ),
+                }
+            }
             sent += size;
         }
         Ok(bundle)
+    }
+
+    /// FILE's BYTES into the folder D (quoted; MADE makes the root first) on the runner CFG names, resumed: the runner
+    /// says how much of `FILE.part` it holds, only the rest is sent and appended, and the whole part is checked against
+    /// the sum (SUM is the checking command) before it takes its name. A part that fails the check is removed, so the
+    /// next try starts from nothing.
+    async fn send_file(
+        &self,
+        cfg: &RunnerCfg,
+        d: &str,
+        made: &str,
+        sum: &str,
+        file: &str,
+        bytes: &[u8],
+    ) -> Result<(), RegError> {
+        let have = self
+            .sh_ok(
+                cfg,
+                &format!(
+                    "f={d}/{file}.part; if [ -f \"$f\" ]; then wc -c < \"$f\"; else echo 0; fi"
+                ),
+                &[],
+                SHORT,
+            )
+            .await?;
+        // a part longer than the file is no part of it
+        let from = have
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n <= bytes.len())
+            .unwrap_or(0);
+        let start = if from == 0 { ": > \"$f\"; " } else { "" };
+        let sha = hex(&Sha256::digest(bytes));
+        let script = format!(
+            "set -e; {made}d={d}; mkdir -p \"$d\"; f=\"$d/{file}.part\"; {start}head -c {rest} >> \"$f\"; \
+             if echo '{sha}  '\"$f\" | {sum} >/dev/null; then chmod 755 \"$f\"; mv \"$f\" \"$d/{file}\"; \
+             else rm -f \"$f\"; echo 'the copy of {file} does not match its sum' >&2; exit 1; fi",
+            rest = bytes.len() - from
+        );
+        // exactly REST bytes are read, so the copy never waits for the end of the input
+        self.sh_ok(cfg, &script, &bytes[from..], LONG).await?;
+        Ok(())
     }
 
     /// RECORD with the hub's own bundle, when it runs another: copied to the runner and recorded (its features, profile
     /// and the rest kept). None: it runs the hub's bundle already, or the hub has none for it. An error: the copy
     /// failed, and the runner keeps the bundle it has.
     async fn upgrade_bundle(&self, rec: &Record) -> Result<Option<Record>, RegError> {
+        // a bundle of another build is copied to no runner: the row says so, and `ratatoskr update` is the fix
+        if let Some(why) = &self.cfg.bundle_foreign {
+            return Err(failed(why.clone()));
+        }
         let dir = bundle_dir_of(rec);
         let Ok(sleipnir) = tokio::fs::read(self.cfg.bundles.join(&dir).join("sleipnir")).await
         else {
@@ -968,7 +1021,11 @@ impl Registry {
         new.bundle = bundle;
         self.cfg.store.put(&new).await.map_err(failed)?;
         // a new bundle has passed no check: no job goes there until its canary passes
-        self.cfg.queue.set_unproven(&rec.name);
+        self.cfg
+            .queue
+            .set_unproven(&rec.name)
+            .await
+            .map_err(owner)?;
         Ok(Some(new))
     }
 
@@ -982,20 +1039,60 @@ impl Registry {
         saman::lock(&self.stale).get(name).cloned()
     }
 
+    /// Each runner whose last bundle copy failed (its row's stale mark) given the hub's bundle again, one at a time: the
+    /// copy resumes from its parts, and a runner it reached is linked again from the new bundle (placement spec §11 M8).
+    /// [`Registry::redial_lost`] runs it every [`STALE_RETRY`]; `runner upgrade` stays the override.
+    pub async fn retry_stale(self: &Arc<Self>) {
+        let names: Vec<String> = saman::lock(&self.stale).keys().cloned().collect();
+        for name in names {
+            let at = name.clone();
+            let turn = self
+                .turn(move |me| async move {
+                    // another change (an upgrade, a remove) may have ended the mark meanwhile
+                    if me.stale_bundle(&at).is_none() {
+                        return Ok(());
+                    }
+                    let Ok(rec) = me.record(&at).await else {
+                        return Ok(());
+                    };
+                    // `connect` copies the bundle (a failure keeps the mark and the old bundle) and links it again
+                    match me.connect(&rec).await {
+                        Ok(_) => tracing::info!("runners: {at}: the hub's bundle was given again"),
+                        Err(e) => {
+                            tracing::info!(
+                                "runners: {at}: the bundle copy is tried again later: {e}"
+                            )
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = turn {
+                tracing::info!("runners: {name}: the bundle copy was not tried: {e}");
+            }
+        }
+    }
+
     /// NAME given the hub's bundle now. It drains first: no new job goes there, and the upgrade waits for its jobs to
     /// end, at most [`forseti::drain::DRAIN_ABANDON_S`] (the whole-machine drain's limit); past it the upgrade is refused
     /// naming the attempts still running, and the runner keeps its bundle and takes jobs again (never half swapped).
     /// Drained, the bundle is copied and recorded, `serve` linked again from it, and the runner is unproven until its
     /// canary passes. A failed copy is the answer's error, and the runner keeps the bundle it has (and is linked again
-    /// from it). The call dropped, the drain ends.
-    pub async fn upgrade(&self, name: &str) -> Result<wire::Runner, RegError> {
-        let _g = self.busy.lock().await;
+    /// from it). The call dropped, the upgrade runs to its end (the drain ends with it).
+    pub async fn upgrade(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
+        let name = name.to_string();
+        self.turn(move |me| async move { me.upgraded(&name).await })
+            .await
+    }
+
+    async fn upgraded(&self, name: &str) -> Result<wire::Runner, RegError> {
         let rec = self.record(name).await?;
         let drain = UpgradeEnds {
             q: &self.cfg.queue,
             name,
         };
-        match self.cfg.queue.upgrade_drain(name).await {
+        let answer = self.cfg.queue.upgrade_drain(name).await.map_err(owner)?;
+        match answer.await {
             Ok(Ok(())) => {}
             Ok(Err(left)) => {
                 return Err(refused(format!(
@@ -1142,8 +1239,11 @@ impl Registry {
 
     /// A host made a runner: the probe and the contract, the bundle, the images pulled by digest, a bench, the record,
     /// the link.
-    pub async fn add(&self, p: AddParams) -> Result<wire::Runner, RegError> {
-        let _g = self.busy.lock().await;
+    pub async fn add(self: &Arc<Self>, p: AddParams) -> Result<wire::Runner, RegError> {
+        self.turn(move |me| async move { me.added(p).await }).await
+    }
+
+    async fn added(&self, p: AddParams) -> Result<wire::Runner, RegError> {
         let host = p.host.as_str().to_string();
         let name = p
             .name
@@ -1232,10 +1332,14 @@ impl Registry {
         }
         self.cfg.store.put(rec).await.map_err(failed)?;
         // its bundle has passed no health check: no job goes there until its canary, due at its link, passes
-        self.cfg.queue.set_unproven(&rec.name);
+        self.cfg
+            .queue
+            .set_unproven(&rec.name)
+            .await
+            .map_err(owner)?;
         if let Err(e) = self.connect(rec).await {
             annall::done(self.cfg.store.remove(&rec.name).await, "registry");
-            self.cfg.queue.forget_health(&rec.name);
+            annall::done(self.cfg.queue.forget_health(&rec.name).await, "registry");
             return Err(e);
         }
         Ok(())
@@ -1265,7 +1369,7 @@ impl Registry {
     /// recorded bundle is not the hub's gets the hub's first ([`Registry::upgrade_bundle`]), so `serve` starts from
     /// it; a failed copy is said in its row and it starts from the one it has. The record it was linked with.
     pub async fn connect(&self, rec: &Record) -> Result<Record, RegError> {
-        if let Some(old) = self.cfg.queue.session(&rec.name) {
+        if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
             old.close().await;
         }
         let rec = match self.upgrade_bundle(rec).await {
@@ -1306,8 +1410,16 @@ impl Registry {
             .dial(&*self.cfg.transport, &cfg, self.remote(rec, &cfg))
             .await?;
         // what it offered at its last probe, until its next health check reads them again
-        self.cfg.queue.set_features(&rec.name, rec.features.clone());
-        self.cfg.queue.set_enabled(&rec.name, rec.enabled.clone());
+        self.cfg
+            .queue
+            .set_features(&rec.name, rec.features.clone())
+            .await
+            .map_err(owner)?;
+        self.cfg
+            .queue
+            .set_enabled(&rec.name, rec.enabled.clone())
+            .await
+            .map_err(owner)?;
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
         self.cfg
             .queue
@@ -1332,9 +1444,15 @@ impl Registry {
         }
     }
 
+    /// The records a test plays, put in the store before the hub's start links them ([`super::played::seed`]).
+    #[cfg(feature = "test-hooks")]
+    pub async fn seed_played(&self, dir: &std::path::Path) {
+        super::played::seed(&*self.cfg.store, dir).await;
+    }
+
     /// Every record linked, as the hub starts. A runner that can't be reached stays recorded (and `unreachable` in
     /// the list); `runners/check` links it again.
-    pub async fn connect_all(&self) {
+    pub async fn connect_all(self: &Arc<Self>) {
         let recs = match self.cfg.store.list().await {
             Ok(r) => r,
             Err(e) => {
@@ -1345,9 +1463,17 @@ impl Registry {
         for rec in recs {
             // one change at a time, as every other link is: a `check` or `upgrade` that comes meanwhile waits for this
             // one (bounded by the copy's own limit, [`LONG`], and the dial's bound), never refused for the sessions it holds
-            let _g = self.busy.lock().await;
-            if let Err(e) = self.connect(&rec).await {
-                tracing::warn!("runners: {} isn't connected: {e}", rec.name);
+            let name = rec.name.clone();
+            let linked = self
+                .turn(move |me| async move {
+                    if let Err(e) = me.connect(&rec).await {
+                        tracing::warn!("runners: {} isn't connected: {e}", rec.name);
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = linked {
+                tracing::warn!("runners: {name} was not connected: {e}");
             }
         }
     }
@@ -1355,30 +1481,62 @@ impl Registry {
     /// Every runner whose link is lost dialled again on the backoff of [`super::transport::Redial`], for as long as
     /// the hub runs; a login or a host key it needs stays the user's to do (those runners are not `unreachable`).
     pub async fn redial_lost(self: Arc<Self>) {
-        let mut clocks: std::collections::HashMap<String, super::transport::RedialClock> =
-            Default::default();
         // each runner's backoff runs its own clock; this is the second they are looked at on
         let mut every_second = stund::Schedule::every(
             "lost runners are dialled on their own backoff",
             std::time::Duration::from_secs(1),
         );
+        let mut round = RedialRound::new(crate::clock::wall_secs() as u64);
         loop {
             every_second.next().await;
-            let now = crate::clock::wall_secs() as u64;
-            let Ok(recs) = self.cfg.store.list().await else {
+            self.redial_round(&mut round, crate::clock::wall_secs() as u64)
+                .await;
+        }
+    }
+
+    /// One second of [`Self::redial_lost`] at NOW: a failed bundle copy tried again when its time is due, then every lost
+    /// runner whose backoff is up dialled again.
+    async fn redial_round(self: &Arc<Self>, round: &mut RedialRound, now: u64) {
+        // a failed bundle copy is tried again on its own, every STALE_RETRY (placement spec §11 M8)
+        if now >= round.next_retry {
+            round.next_retry = now + STALE_RETRY.as_secs();
+            self.retry_stale().await;
+        }
+        let Ok(recs) = self.cfg.store.list().await else {
+            return;
+        };
+        round
+            .clocks
+            .retain(|n, _| recs.iter().any(|r| &r.name == n));
+        for rec in recs {
+            let out = self
+                .cfg
+                .queue
+                .needs_redial(&rec.name)
+                .await
+                .unwrap_or(false);
+            if !round
+                .clocks
+                .entry(rec.name.clone())
+                .or_default()
+                .tick(out, now)
+            {
                 continue;
-            };
-            clocks.retain(|n, _| recs.iter().any(|r| &r.name == n));
-            for rec in recs {
-                let out = self.cfg.queue.needs_redial(&rec.name);
-                if !clocks.entry(rec.name.clone()).or_default().tick(out, now) {
-                    continue;
-                }
-                let _g = self.busy.lock().await;
-                match self.connect(&rec).await {
-                    Ok(_) => tracing::info!("runners: {} is dialled again", rec.name),
-                    Err(e) => tracing::info!("runners: {} is still out of reach: {e}", rec.name),
-                }
+            }
+            let name = rec.name.clone();
+            let dialled = self
+                .turn(move |me| async move {
+                    match me.connect(&rec).await {
+                        Ok(_) => tracing::info!("runners: {} is dialled again", rec.name),
+                        Err(e) => {
+                            tracing::info!("runners: {} is still out of reach: {e}", rec.name)
+                        }
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = dialled {
+                tracing::info!("runners: {name} was not dialled again: {e}");
             }
         }
     }
@@ -1397,8 +1555,9 @@ impl Registry {
     /// This machine as the runner `local`, in the record every runner has: a machine, with its opt-ins as
     /// `PROJECT:FEATURE`. It is never stored (the queue holds its opt-ins in `runtime.db`) and never dialled; the list
     /// shows it through [`Self::view`], so its row is built as any runner's is.
-    fn local_record(&self) -> Record {
-        Record {
+    async fn local_record(&self) -> Result<Record, RegError> {
+        let features = self.cfg.queue.local_features().await.map_err(owner)?;
+        Ok(Record {
             name: super::queue::LOCAL.into(),
             host: super::queue::LOCAL.into(),
             trust: Trust::Mine,
@@ -1415,10 +1574,7 @@ impl Registry {
             podman: String::new(),
             linger: false,
             landlock_abi: 0,
-            features: self
-                .cfg
-                .queue
-                .local_features()
+            features: features
                 .iter()
                 .map(|(f, p)| format!("{p}:{}", f.name()))
                 .collect(),
@@ -1431,21 +1587,25 @@ impl Registry {
             island: None,
             enabled: BTreeSet::new(),
             mem_available_mib: None,
-        }
+        })
     }
 
     /// The runner as the list shows it.
     async fn view(&self, r: &Record) -> Result<wire::Runner, RegError> {
-        let row = self.cfg.queue.runner(&r.name);
+        let row = self.cfg.queue.runner(&r.name).await.map_err(owner)?;
         let (state, strikes, last_strike, passed) = match row {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
-            None => ("not connected".to_string(), 0, None, None),
+            None => (wire::RunnerStatus::NotConnected, 0, None, None),
         };
         // a bundle copy in progress is the runner's state: the link is not up until it ends
-        let state = self.copy_state(&r.name).unwrap_or(state);
+        let state = match self.copy_state(&r.name) {
+            Some(detail) => wire::RunnerStatus::Copying { detail },
+            None => state,
+        };
         // the last passing health check, as the job store keeps the runner's health
         let checked = passed.map(|t| t as f64);
-        let jobs = self.cfg.queue.runner_jobs(&r.name);
+        let jobs = self.cfg.queue.runner_jobs(&r.name).await.map_err(owner)?;
+        let available = self.cfg.queue.available_mib(&r.name).await.map_err(owner)?;
         Ok(wire::Runner {
             name: r.name.clone(),
             host: r.host.clone(),
@@ -1472,15 +1632,13 @@ impl Registry {
             reserve_mib: r.reserve_mib,
             no_room: (jobs == 0)
                 .then(|| {
-                    let available = self
-                        .cfg
-                        .queue
-                        .available_mib(&r.name)
-                        .or(r.mem_available_mib)?;
+                    let available = available.or(r.mem_available_mib)?;
                     no_room(&r.name, r.profile, r.reserve_mib, available)
                 })
                 .flatten(),
             stale_bundle: self.stale_bundle(&r.name),
+            // the queue knows the link, not the registry: the `runners/list` handler fills it in
+            link: None,
         })
     }
 
@@ -1499,18 +1657,23 @@ impl Registry {
     /// then the queue's check at its next tick. While the runner's bundle is being copied it answers at once with where
     /// the copy stands, without the lock: the copy holds the runner's sessions, so a check could do nothing there, and
     /// only `upgrade` (which changes the bundle too) waits for it.
-    pub async fn check(&self, name: &str) -> Result<wire::Runner, RegError> {
+    pub async fn check(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
         if self.copy_state(name).is_some() {
             let rec = self.record(name).await?;
             return self.view(&rec).await;
         }
-        let _g = self.busy.lock().await;
+        let name = name.to_string();
+        self.turn(move |me| async move { me.checked(&name).await })
+            .await
+    }
+
+    async fn checked(&self, name: &str) -> Result<wire::Runner, RegError> {
         let rec = self.record(name).await?;
         // the sessions are free for one command only while serve isn't running on them (a Mac's attempts outlive
         // the link); the probe at the new link reads the toolchains
         let tools = rec.os.starts_with("macos") && !(self.cfg.toolchains)().is_empty();
         if tools {
-            if let Some(old) = self.cfg.queue.session(name) {
+            if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
                 old.close().await;
             }
             let cfg = self.base_cfg(&rec.name, &rec.host);
@@ -1520,17 +1683,29 @@ impl Registry {
             .cfg
             .queue
             .runner(name)
-            .is_some_and(|r| r.state != "unreachable" && r.state != "sleeping");
+            .await
+            .map_err(owner)?
+            .is_some_and(|r| {
+                !matches!(
+                    r.state,
+                    wire::RunnerStatus::Unreachable | wire::RunnerStatus::Sleeping
+                )
+            });
         if tools || !linked {
             self.connect(&rec).await?;
         }
-        self.cfg.queue.check_now(name);
+        self.cfg.queue.check_now(name).await.map_err(owner)?;
         self.view(&rec).await
     }
 
     /// NAME benched again.
-    pub async fn bench(&self, name: &str) -> Result<wire::Runner, RegError> {
-        let _g = self.busy.lock().await;
+    pub async fn bench(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
+        let name = name.to_string();
+        self.turn(move |me| async move { me.benched(&name).await })
+            .await
+    }
+
+    async fn benched(&self, name: &str) -> Result<wire::Runner, RegError> {
         let mut rec = self.record(name).await?;
         let img = rec.image.clone().ok_or_else(|| {
             refused(format!(
@@ -1538,7 +1713,7 @@ impl Registry {
             ))
         })?;
         // the sessions are free for one command only while serve isn't running on them
-        if let Some(old) = self.cfg.queue.session(name) {
+        if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
             old.close().await;
         }
         let speed = self.bench_run(&rec, &img).await;
@@ -1554,8 +1729,12 @@ impl Registry {
     }
 
     /// NAME's trust, profile or accept changed; a new profile starts `serve` again.
-    pub async fn set(&self, p: wire::SetParams) -> Result<wire::Runner, RegError> {
-        let _g = self.busy.lock().await;
+    pub async fn set(self: &Arc<Self>, p: wire::SetParams) -> Result<wire::Runner, RegError> {
+        self.turn(move |me| async move { me.changed(p).await })
+            .await
+    }
+
+    async fn changed(&self, p: wire::SetParams) -> Result<wire::Runner, RegError> {
         let mut rec = self.record(p.name.as_str()).await?;
         let profile = p.profile.unwrap_or(rec.profile);
         // a new profile without a reserve takes the profile's own
@@ -1583,11 +1762,15 @@ impl Registry {
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
         self.cfg.store.put(&rec).await.map_err(failed)?;
-        self.cfg.queue.set_runner(
-            &rec.name,
-            forseti_trust(rec.trust),
-            forseti_accept(rec.accept),
-        );
+        self.cfg
+            .queue
+            .set_runner(
+                &rec.name,
+                forseti_trust(rec.trust),
+                forseti_accept(rec.accept),
+            )
+            .await
+            .map_err(owner)?;
         if new_profile {
             self.connect(&rec).await?;
         }
@@ -1595,10 +1778,13 @@ impl Registry {
     }
 
     /// FEATURE allowed (or not) on runner NAME for the jobs of a project; `serve` starts again with it.
-    pub async fn feature(&self, p: wire::FeatureParams) -> Result<wire::Runner, RegError> {
+    pub async fn feature(
+        self: &Arc<Self>,
+        p: wire::FeatureParams,
+    ) -> Result<wire::Runner, RegError> {
         // this machine is the runner `local`: its opt-ins are the queue's, kept in `runtime.db`, with no record
         if p.name.as_str() == super::queue::LOCAL {
-            let mut enabled = self.cfg.queue.local_features();
+            let mut enabled = self.cfg.queue.local_features().await.map_err(owner)?;
             set_feature(
                 &mut enabled,
                 Trust::Mine,
@@ -1609,41 +1795,54 @@ impl Registry {
             if let Some(f) = Feature::parse(p.feature.as_str()) {
                 self.cfg
                     .queue
-                    .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on);
+                    .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on)
+                    .await
+                    .map_err(owner)?;
             }
-            return self.view(&self.local_record()).await;
+            return self.view(&self.local_record().await?).await;
         }
-        let _g = self.busy.lock().await;
-        let mut rec = self.record(p.name.as_str()).await?;
-        set_feature(
-            &mut rec.enabled,
-            rec.trust,
-            p.project.as_str(),
-            p.feature.as_str(),
-            p.on,
-        )?;
-        self.cfg.store.put(&rec).await.map_err(failed)?;
-        self.connect(&rec).await?;
-        self.view(&rec).await
+        self.turn(move |me| async move {
+            let mut rec = me.record(p.name.as_str()).await?;
+            set_feature(
+                &mut rec.enabled,
+                rec.trust,
+                p.project.as_str(),
+                p.feature.as_str(),
+                p.on,
+            )?;
+            me.cfg.store.put(&rec).await.map_err(failed)?;
+            me.connect(&rec).await?;
+            me.view(&rec).await
+        })
+        .await
     }
 
     /// NAME back in rotation, with no strikes.
-    pub async fn unbench(&self, name: &str) -> Result<wire::Runner, RegError> {
-        let _g = self.busy.lock().await;
-        let rec = self.record(name).await?;
-        self.cfg.queue.unbench(name);
-        self.view(&rec).await
+    pub async fn unbench(self: &Arc<Self>, name: &str) -> Result<wire::Runner, RegError> {
+        let name = name.to_string();
+        self.turn(move |me| async move {
+            let rec = me.record(&name).await?;
+            me.cfg.queue.unbench(&name).await.map_err(owner)?;
+            me.view(&rec).await
+        })
+        .await
     }
 
     /// NAME removed: our units, slices and containers there stopped, its folder deleted, its link and record gone.
     /// Refused while a job is on it.
-    pub async fn remove(&self, name: &str) -> Result<(), RegError> {
-        let _g = self.busy.lock().await;
+    pub async fn remove(self: &Arc<Self>, name: &str) -> Result<(), RegError> {
+        let name = name.to_string();
+        self.turn(move |me| async move { me.removed(&name).await })
+            .await
+    }
+
+    async fn removed(&self, name: &str) -> Result<(), RegError> {
         let rec = self.record(name).await?;
-        let session = self.cfg.queue.session(name);
+        let session = self.cfg.queue.session(name).await.map_err(owner)?;
         self.cfg
             .queue
             .remove_runner(name)
+            .await
             .map_err(|e| refused(e.message()))?;
         if let Some(s) = session {
             s.close().await;
@@ -1664,7 +1863,7 @@ impl Registry {
         let gone = self.sh_ok(&cfg, &script, &[], LONG).await;
         self.cfg.transport.stop(name).await;
         gone?;
-        self.cfg.queue.forget_health(name);
+        self.cfg.queue.forget_health(name).await.map_err(owner)?;
         self.cfg.store.remove(name).await.map_err(failed)
     }
 }
@@ -1743,20 +1942,23 @@ mod tests {
     // [D] a local `sh` runs the wrapper as the runner's shell does
     #[test]
     fn a_remote_scripts_exit_status_is_its_own() {
-        for (script, out, code) in [
-            ("true", "", 0),
-            ("false", "", 1),
-            ("echo hi; exit 3", "hi", 3),
-            ("printf 'a\\nb'; false", "a\nb", 1),
-        ] {
-            let o = crate::proc::Command::new("sh")
-                .args(["-c", &wrapped(script)])
-                .output()
-                .unwrap();
-            let got = parse_out(&String::from_utf8_lossy(&o.stdout));
-            assert_eq!(got, Some((out.to_string(), code)), "{script}");
-        }
-        assert_eq!(parse_out("no marker"), None);
+        saman::entry(|b| {
+            for (script, out, code) in [
+                ("true", "", 0),
+                ("false", "", 1),
+                ("echo hi; exit 3", "hi", 3),
+                ("printf 'a\\nb'; false", "a\nb", 1),
+            ] {
+                let o = crate::proc::Command::new("sh")
+                    .args(["-c", &wrapped(script)])
+                    .output(b)
+                    .unwrap();
+                let got = parse_out(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(got, Some((out.to_string(), code)), "{script}");
+            }
+            assert_eq!(parse_out("no marker"), None);
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -1854,8 +2056,11 @@ mod tests {
         assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
         r.os = "fedora 45".into();
         assert!(serve_flags(&r).contains(&"*:kvm".to_string()));
+        // so is build-net, whose consent the hub checks (placement spec decision 2)
+        assert!(serve_flags(&r).contains(&"*:build-net".to_string()));
         r.trust = Trust::MyCloud;
         assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:build-net".to_string()));
     }
 
     // [D] pure (Task 23): `runners/set` with an IO limit changes it; without one the kept limit stays
@@ -1971,183 +2176,69 @@ mod tests {
         assert_eq!(quote("it's"), r"'it'\''s'");
     }
 
-    use super::super::link::tests::Held;
     use super::super::local::{Admission, LocalRunner};
     use super::super::queue::QueueCfg;
-    use super::super::transport::{Channel, Reader};
-
-    /// The queue's clock in these rows (seconds since the epoch).
-    const NOW: u64 = 1_000_000;
-
-    /// A transport to one runner whose sessions take places in a budget of three, as `OpensshTransport` does (a second
-    /// `open` while they are held is refused the same way), and whose control channel is a `serve` played here
-    /// ([`fake_serve`]).
-    struct Budgeted {
-        budget: Arc<tokio::sync::Semaphore>,
-        /// Each command it opened, in order (`serve`'s argv, or `sh -c SCRIPT`).
-        opened: Arc<Mutex<Vec<Vec<String>>>>,
-        /// What every `sh -c` prints before it fails (exit 1); none: each one passes.
-        sh_fail: Option<String>,
-        /// Each `sh -c` answers only once it takes a place here (a copy that is still running): none: at once.
-        gate: Option<Arc<tokio::sync::Semaphore>>,
-    }
-
-    impl Transport for Budgeted {
-        fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
-            Box::pin(async move {
-                let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {
-                    LinkError::Refused(format!("{}'s sessions are open already", r.name))
-                })?;
-                saman::lock(&self.opened).push(r.remote.control.clone());
-                let (p1, p2) = (p.split(1).unwrap(), p.split(1).unwrap());
-                let (hub_tx, mut serve_rx) = tokio::io::duplex(1 << 16);
-                let (mut serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
-                if r.remote.control.first().is_some_and(|c| c == "sh") {
-                    // a shell: it reads its input to the end, then prints its exit code as `wrapped` has it print
-                    let fail = self.sh_fail.clone();
-                    let gate = self.gate.clone();
-                    drop(crate::clock::spawn("test:sh", async move {
-                        let mut input = vec![];
-                        annall::done(serve_rx.read_to_end(&mut input).await, "test sh");
-                        if let Some(g) = gate {
-                            annall::done(g.acquire().await.map(|p| p.forget()), "test sh gate");
-                        }
-                        let text = match fail {
-                            Some(why) => format!("{why}\n{EXIT}1\n"),
-                            None => format!("\n{EXIT}0\n"),
-                        };
-                        annall::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
-                        annall::done(serve_tx.shutdown().await, "test sh");
-                    }));
-                } else {
-                    drop(crate::clock::spawn(
-                        "test:serve",
-                        fake_serve(serve_rx, serve_tx),
-                    ));
-                }
-                let bulk = |p| {
-                    Channel::new(
-                        Box::new(tokio::io::sink()),
-                        Box::new(Held::new(tokio::io::empty(), p)),
-                    )
-                };
-                Ok(Channels {
-                    control: Channel::new(Box::new(hub_tx), Box::new(Held::new(hub_rx, p1))),
-                    bulk_in: bulk(p2),
-                    bulk_out: bulk(p),
-                })
-            })
-        }
-        fn round_trip<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Duration, LinkError>> {
-            Box::pin(async { Err(LinkError::Lost) })
-        }
-        fn replace_master<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
-            Box::pin(async { Ok(()) })
-        }
-        fn stop<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
-            Box::pin(async {})
-        }
-    }
-
-    /// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok`, the hub's `ping` a `pong`
-    /// with the hub's own time (its clock), a
-    /// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass.
-    async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream) {
-        let mut rx = BufReader::new(Box::new(rx) as Reader);
-        while let Ok(Some(f)) = link::read_frame(&mut rx).await {
-            let answers = match f {
-                Frame::Hello { hub_id, .. } => vec![Frame::HelloOk {
-                    version: PROTO_VERSION,
-                    bundle: String::new(),
-                    hub_id,
-                    runner_id: String::new(),
-                    boot_id: String::new(),
-                    linger: true,
-                    attempts: vec![],
-                    missing: vec![],
-                }],
-                // its clock is the hub's
-                Frame::Ping { at, ms } => vec![Frame::Pong { at, ms, now_ms: ms }],
-                Frame::Probe => vec![Frame::ProbeResult {
-                    facts: Some(sleipnir::proto::Facts {
-                        disk_free_gb: 100,
-                        ..Default::default()
-                    }),
-                    missing: vec![],
-                    limits: None,
-                    features: vec![],
-                    mem_available_mib: 8192,
-                }],
-                Frame::Offer { r, .. } => vec![Frame::Admit {
-                    r,
-                    grant: forseti::Grant {
-                        cores: 1,
-                        mem_cap_mib: 256,
-                        reserve_mib: 64,
-                    },
-                }],
-                Frame::Start { r, .. } => vec![
-                    Frame::Started {
-                        r: r.clone(),
-                        unit: "u".into(),
-                        at: NOW,
-                    },
-                    Frame::Finished {
-                        r,
-                        result: serde_json::json!({"verdict": "Pass"}),
-                    },
-                ],
-                _ => vec![],
-            };
-            for f in answers {
-                let mut w = FrameWriter::new(Vec::new());
-                w.write(&f).unwrap();
-                if tx.write_all(&w.into_inner()).await.is_err() {
-                    return;
-                }
-            }
-        }
-    }
+    use super::budgeted::{Budgeted, NOW};
 
     /// A registry over [`Budgeted`] with runner `r1` recorded (not linked yet), its queue fed by its links' events.
     struct Rig {
-        reg: Registry,
-        q: Arc<Queue>,
+        reg: Arc<Registry>,
+        q: crate::runners::queue::TestQueue,
         rec: Record,
         store: Arc<MemStore>,
         opened: Arc<Mutex<Vec<Vec<String>>>>,
+        /// The transport's [`Budgeted::sh_fail`], [`Budgeted::part`] and [`Budgeted::inputs`].
+        sh_fail: Arc<Mutex<Option<String>>>,
+        part: Arc<Mutex<Option<u64>>>,
+        inputs: Arc<Mutex<Vec<(String, usize)>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
+        /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
+        _owners: saman::tree::Tree,
     }
 
-    async fn rig() -> Rig {
-        rig_with(None, None).await
+    async fn rig(b: &saman::Blocking) -> Rig {
+        rig_with(b, None, None).await
     }
 
     /// [`rig`] with the hub's bundle for x86_64 holding SLEIPNIR (none: no bundle), and every `sh -c` on the runner
     /// failing with SH_FAIL.
-    async fn rig_with(sleipnir: Option<&[u8]>, sh_fail: Option<&str>) -> Rig {
-        rig_gated(sleipnir, sh_fail, None).await
+    async fn rig_with(b: &saman::Blocking, sleipnir: Option<&[u8]>, sh_fail: Option<&str>) -> Rig {
+        rig_gated(b, sleipnir, sh_fail, None).await
     }
 
     /// [`rig_with`], every `sh -c` answering only once GATE has a place for it (a copy that takes its time).
     async fn rig_gated(
+        b2: &saman::Blocking,
         sleipnir: Option<&[u8]>,
         sh_fail: Option<&str>,
         gate: Option<Arc<tokio::sync::Semaphore>>,
     ) -> Rig {
         let dir = tempfile::tempdir().unwrap();
-        if let Some(bytes) = sleipnir {
-            hub_bundle(dir.path(), bytes);
-        }
+        let (at, bytes) = (dir.path().to_path_buf(), sleipnir.map(<[u8]>::to_vec));
+        let local = saman::blocking::FS
+            .run("leidangr-test-rig", move |b| {
+                if let Some(bytes) = bytes {
+                    hub_bundle(b, &at, &bytes);
+                }
+                LocalRunner::new(b, Admission::Fixed(1), &at)
+            })
+            .await
+            .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
-        let (q, mut links) = Queue::new(QueueCfg {
-            hub_id: "h".into(),
-            exec_root: dir.path().join("exec"),
-            local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-            db: None,
-            store: dir.path().join("runtime.db"),
-        });
+        let (q, mut links) = Queue::for_test(
+            b2,
+            QueueCfg {
+                hub_id: "h".into(),
+                exec_root: dir.path().join("exec"),
+                local,
+                store: dir.path().join("jobs.db"),
+            },
+        );
+        // the registry asks the owner thread, which holds every message until its restore has run
+        q.restore_owned(crate::runners::queue::Kept::default(), Default::default())
+            .await
+            .unwrap();
         let fed = q.clone();
         let pump = crate::clock::spawn("test:links", async move {
             while let Some(ev) = links.recv().await {
@@ -2164,12 +2255,17 @@ mod tests {
         q.proven("r1", 5);
         let store = Arc::new(MemStore::default());
         store.put(&rec).await.unwrap();
-        let reg = Registry::new(Cfg {
+        let sh_fail = Arc::new(Mutex::new(sh_fail.map(str::to_string)));
+        let part = Arc::new(Mutex::new(None));
+        let inputs = Arc::new(Mutex::new(vec![]));
+        let reg = Arc::new(Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
                 opened: opened.clone(),
-                sh_fail: sh_fail.map(str::to_string),
+                sh_fail: sh_fail.clone(),
                 gate,
+                part: part.clone(),
+                inputs: inputs.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2177,24 +2273,31 @@ mod tests {
             hub_boot_id: String::new(),
             runtime_dir: dir.path().to_path_buf(),
             bundles: dir.path().to_path_buf(),
+            bundle_foreign: None,
             images: Arc::new(Vec::<String>::new),
             toolchains: Arc::new(Vec::<String>::new),
-        });
+        }));
+        let owners = saman::tree::Tree::strict("registry-test", saman::tree::Mode::InOrder);
+        reg.start(&owners);
         Rig {
+            _owners: owners,
             reg,
             q,
             rec,
             store,
             opened,
+            sh_fail,
+            part,
+            inputs,
             _pump: pump,
             _dir: dir,
         }
     }
 
     /// The hub's x86_64 bundle under BUNDLES, its `sleipnir` holding BYTES.
-    fn hub_bundle(bundles: &std::path::Path, bytes: &[u8]) {
-        std::fs::create_dir_all(bundles.join("x86_64")).unwrap();
-        eitri::replace_file(&bundles.join("x86_64/sleipnir"), bytes).unwrap();
+    fn hub_bundle(b: &saman::Blocking, bundles: &std::path::Path, bytes: &[u8]) {
+        eitri::fs::create_dir_all(b, bundles.join("x86_64")).unwrap();
+        eitri::replace_file(b, &bundles.join("x86_64/sleipnir"), bytes).unwrap();
     }
 
     /// The program each `serve` the rig started ran from (its argv's first word), in order.
@@ -2225,47 +2328,54 @@ mod tests {
     // from it, the user's features, profile and IO limit kept
     #[test]
     fn a_new_hub_with_an_old_bundle_record_upgrades_on_connect() {
-        saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), None).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            let v = bundle_version(b"the new sleipnir");
-            let after = stored(&r).await;
-            assert_eq!(after.bundle, v, "recorded");
-            assert_eq!(
-                (after.profile, after.io_pct, after.enabled.clone()),
-                (rec.profile, rec.io_pct, rec.enabled.clone()),
-                "the user's choices kept"
-            );
-            assert_eq!(serves(&r), vec![format!("/r/bin/{v}/sleipnir")]);
-            let copied = saman::lock(&r.opened)
-                .iter()
-                .any(|c| c[0] == "sh" && c[2].contains(&format!("/r/bin/{v}")));
-            assert!(copied, "the bundle went to its folder");
-            until_ready(&r.q).await;
-            let row = r.reg.list().await.unwrap().remove(0);
-            assert_eq!((row.state.as_str(), row.stale_bundle), ("ready", None));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(b, Some(b"the new sleipnir"), None).await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                let v = bundle_version(b"the new sleipnir");
+                let after = stored(&r).await;
+                assert_eq!(after.bundle, v, "recorded");
+                assert_eq!(
+                    (after.profile, after.io_pct, after.enabled.clone()),
+                    (rec.profile, rec.io_pct, rec.enabled.clone()),
+                    "the user's choices kept"
+                );
+                assert_eq!(serves(&r), vec![format!("/r/bin/{v}/sleipnir")]);
+                let copied = saman::lock(&r.opened)
+                    .iter()
+                    .any(|c| c[0] == "sh" && c[2].contains(&format!("/r/bin/{v}")));
+                assert!(copied, "the bundle went to its folder");
+                until_ready(&r.q).await;
+                let row = r.reg.list().await.unwrap().remove(0);
+                assert_eq!(
+                    (row.state, row.stale_bundle),
+                    (wire::RunnerStatus::Ready, None)
+                );
+            })
         })
+        .unwrap();
     }
 
     /// A rig whose hub bundle has all three files (`sleipnir` 2 MB, `drgnx-key` and the px 1 MB each) and whose copy
     /// commands each wait for a place in GATE: the start's copy of a bundle that takes its time.
-    async fn rig_copying(gate: Arc<tokio::sync::Semaphore>) -> Rig {
+    async fn rig_copying(b: &saman::Blocking, gate: Arc<tokio::sync::Semaphore>) -> Rig {
         let sleipnir = vec![7u8; 2_000_000];
-        let r = rig_gated(Some(&sleipnir[..]), None, Some(gate)).await;
+        let r = rig_gated(b, Some(&sleipnir[..]), None, Some(gate)).await;
         with_choices(&r).await;
         for file in ["drgnx-key", "drgnx-px-x86_64-linux-musl"] {
-            eitri::replace_file(
+            eitri::replace_file_async(
                 &r._dir.path().join("x86_64").join(file),
                 &vec![1u8; 1_000_000],
             )
+            .await
             .unwrap();
         }
         r
     }
 
     /// START (the hub's start task) polled, a count of executor turns and never a clock, until the copy has opened its
-    /// N-th command (each holds the runner's sessions until its gate place comes).
+    /// N-th copy command (each holds the runner's sessions until its gate place comes; a part's size question is none).
     async fn until_copy_command<S: std::future::Future<Output = ()> + Unpin>(
         start: &mut S,
         r: &Rig,
@@ -2274,7 +2384,7 @@ mod tests {
         for _ in 0..10_000 {
             if saman::lock(&r.opened)
                 .iter()
-                .filter(|c| c[0] == "sh")
+                .filter(|c| c[0] == "sh" && !c[2].contains("wc -c"))
                 .count()
                 >= n
             {
@@ -2289,23 +2399,25 @@ mod tests {
         panic!("the start's copy command {n} never opened");
     }
 
-    /// A `check` of r1 while START's copy holds the sessions: its answer, given within a bound of executor turns (the
-    /// start polled meanwhile, as the hub's task is). None: it was still waiting.
+    /// A `check` of r1 while START's copy holds the sessions: its answer (the start polled meanwhile, as the hub's task
+    /// is). The copy cannot end here, for its gate has no place until the test adds one, so an answer that comes is one
+    /// the check gave without the copy. The check reads the runners' store and the queue, which answer from threads of
+    /// their own: a count of executor turns would run out before they reply on a loaded machine, so the only bound is
+    /// real time, for a failure. None: it was still waiting for the copy.
     async fn check_while_copying<S: std::future::Future<Output = ()> + Unpin>(
         start: &mut S,
         r: &Rig,
     ) -> Option<Result<wire::Runner, RegError>> {
         let check = r.reg.check("r1");
         tokio::pin!(check);
-        for _ in 0..500 {
-            tokio::select! {
-                biased;
-                answer = &mut check => return Some(answer),
-                () = &mut *start => panic!("the start ended with its copy held"),
-                () = tokio::task::yield_now() => {}
-            }
+        let bound = stund::real::sleep(Duration::from_secs(30));
+        tokio::pin!(bound);
+        tokio::select! {
+            biased;
+            answer = &mut check => Some(answer),
+            () = &mut *start => panic!("the start ended with its copy held"),
+            () = &mut bound => None,
         }
-        None
     }
 
     // [D] (the org hub's real-path rerun, 2026-11-29: `runner check desktop` answered "sessions are open already" for
@@ -2314,54 +2426,68 @@ mod tests {
     // answer changes as the copy goes on; once the copy ends the state is the link's own
     #[test]
     fn a_check_during_the_starts_bundle_copy_answers_at_once_with_the_copy_state() {
-        saman::block_on_current(async move {
-            let gate = Arc::new(tokio::sync::Semaphore::new(0));
-            let r = rig_copying(gate.clone()).await;
-            let mut start = Box::pin(r.reg.connect_all());
-            until_copy_command(&mut start, &r, 1).await;
-            let row = check_while_copying(&mut start, &r)
-                .await
-                .expect("the check waited for the copy")
-                .expect("the check was refused during the copy");
-            assert_eq!(row.state, "copying the bundle (1 of 3, 0 MB of 4 MB)");
-            // the first file is in: the second is on its way, and the list says the same
-            gate.add_permits(1);
-            until_copy_command(&mut start, &r, 2).await;
-            let row = check_while_copying(&mut start, &r)
-                .await
-                .expect("the check waited for the copy")
-                .expect("the check was refused during the copy");
-            assert_eq!(row.state, "copying the bundle (2 of 3, 2 MB of 4 MB)");
-            assert_eq!(state(&r.reg).await, row.state, "the list says it too");
-            // the copy ends: the start ends, the copy is recorded and the state is the link's own
-            gate.add_permits(100);
-            for _ in 0..20_000 {
-                tokio::select! {
-                    biased;
-                    () = &mut start => break,
-                    () = tokio::task::yield_now() => {}
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let gate = Arc::new(tokio::sync::Semaphore::new(0));
+                let r = rig_copying(b, gate.clone()).await;
+                let mut start = Box::pin(r.reg.connect_all());
+                until_copy_command(&mut start, &r, 1).await;
+                let row = check_while_copying(&mut start, &r)
+                    .await
+                    .expect("the check waited for the copy")
+                    .expect("the check was refused during the copy");
+                assert_eq!(
+                    row.state.text(),
+                    "copying the bundle (1 of 3, 0 MB of 4 MB)"
+                );
+                // the first file is in: the second is on its way, and the list says the same
+                gate.add_permits(1);
+                until_copy_command(&mut start, &r, 2).await;
+                let row = check_while_copying(&mut start, &r)
+                    .await
+                    .expect("the check waited for the copy")
+                    .expect("the check was refused during the copy");
+                assert_eq!(
+                    row.state.text(),
+                    "copying the bundle (2 of 3, 2 MB of 4 MB)"
+                );
+                assert_eq!(
+                    state(&r.reg).await,
+                    row.state.text(),
+                    "the list says it too"
+                );
+                // the copy ends: the start ends, the copy is recorded and the state is the link's own
+                gate.add_permits(100);
+                for _ in 0..20_000 {
+                    tokio::select! {
+                        biased;
+                        () = &mut start => break,
+                        () = tokio::task::yield_now() => {}
+                    }
                 }
-            }
-            assert_eq!(
-                stored(&r).await.bundle,
-                bundle_version(&vec![7u8; 2_000_000]),
-                "the start's copy was recorded"
-            );
-            assert!(
-                !state(&r.reg).await.starts_with("copying"),
-                "the copy ended: {}",
-                state(&r.reg).await
-            );
+                assert_eq!(
+                    stored(&r).await.bundle,
+                    bundle_version(&vec![7u8; 2_000_000]),
+                    "the start's copy was recorded"
+                );
+                assert!(
+                    !state(&r.reg).await.starts_with("copying"),
+                    "the copy ended: {}",
+                    state(&r.reg).await
+                );
+            })
         })
+        .unwrap();
     }
 
-    // [D]: only `upgrade` waits for the copy (it changes the bundle, as the copy does); and a start that ends however
-    // it ends (here: dropped) leaves no copy state behind
+    // [D]: only `upgrade` waits for the copy (it changes the bundle, as the copy does); and a start whose caller is
+    // dropped still runs its turn to its end (no half-done copy), which then leaves no copy state behind
     #[test]
     fn an_upgrade_waits_for_the_copy_and_a_dropped_start_ends_the_copy_state() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
             let gate = Arc::new(tokio::sync::Semaphore::new(0));
-            let r = rig_copying(gate.clone()).await;
+            let r = rig_copying(b, gate.clone()).await;
             let mut start = Box::pin(r.reg.connect_all());
             until_copy_command(&mut start, &r, 1).await;
             {
@@ -2377,42 +2503,194 @@ mod tests {
                 }
             }
             drop(start);
+            // the turn of the dropped start runs on: the copy is still under way until it ends
+            gate.add_permits(100);
+            let mut left = String::new();
+            for _ in 0..20_000 {
+                left = state(&r.reg).await;
+                if !left.starts_with("copying") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
             assert!(
-                !state(&r.reg).await.starts_with("copying"),
-                "the dropped start left its copy state: {}",
-                state(&r.reg).await
+                !left.starts_with("copying"),
+                "the dropped start left its copy state: {left}"
             );
+            // the turn that runs holds the registry: the rig ends its owners, which wait for it
+            r._owners.stop(&saman::Cancel::new()).await;
         })
+    }).unwrap();
     }
 
     // [D]: a copy that fails ends the copy state too: the runner is linked and ready on the bundle it has
     #[test]
     fn a_failed_copy_ends_the_copy_state() {
-        saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            until_ready(&r.q).await;
-            assert_eq!(state(&r.reg).await, "ready");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                until_ready(&r.q).await;
+                assert_eq!(state(&r.reg).await, "ready");
+            })
         })
+        .unwrap();
     }
 
     // [D]: a copy that fails leaves the runner on the bundle it has, linked and running; its row says why, and the
     // record still names the old bundle
     #[test]
     fn a_failed_bundle_copy_keeps_the_old_one_running_and_says_why() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                assert_eq!(stored(&r).await.bundle, "b");
+                assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
+                until_ready(&r.q).await;
+                let row = r.reg.list().await.unwrap().remove(0);
+                assert_eq!(row.state, wire::RunnerStatus::Ready);
+                let why = row.stale_bundle.unwrap_or_default();
+                assert!(why.contains("No space left on device"), "{why}");
+            })
+        })
+        .unwrap();
+    }
+
+    // [D] (placement spec §11 M8): a bundle copy that failed is tried again by the hub itself, no `runner upgrade` asked:
+    // the runner keeps the bundle it has meanwhile, and once a copy goes through it is recorded, `serve` starts from it
+    // and the row's stale mark is gone
+    #[test]
+    fn a_failed_bundle_copy_retries_by_itself() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                assert_eq!(stored(&r).await.bundle, "b");
+                // the disk has room again
+                *saman::lock(&r.sh_fail) = None;
+                r.reg.retry_stale().await;
+                let v = bundle_version(b"the new sleipnir");
+                assert_eq!(stored(&r).await.bundle, v, "recorded");
+                assert_eq!(
+                    serves(&r).last(),
+                    Some(&format!("/r/bin/{v}/sleipnir")),
+                    "serve starts from it"
+                );
+                until_ready(&r.q).await;
+                assert_eq!(r.reg.list().await.unwrap().remove(0).stale_bundle, None);
+            })
+        })
+        .unwrap();
+    }
+
+    // [D] (placement spec §11 M8): the redial loop is what tries a failed copy again: not before STALE_RETRY has passed,
+    // and on its own once it has
+    #[test]
+    fn the_redial_loop_retries_a_failed_copy_every_stale_retry() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig_with(
+                    b,
+                    Some(b"the new sleipnir"),
+                    Some("No space left on device"),
+                )
+                .await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                *saman::lock(&r.sh_fail) = None;
+                let mut round = RedialRound::new(0);
+                r.reg
+                    .redial_round(&mut round, STALE_RETRY.as_secs() - 1)
+                    .await;
+                assert_eq!(stored(&r).await.bundle, "b", "not yet");
+                r.reg.redial_round(&mut round, STALE_RETRY.as_secs()).await;
+                assert_eq!(
+                    stored(&r).await.bundle,
+                    bundle_version(b"the new sleipnir"),
+                    "tried again by the loop"
+                );
+            })
+        })
+        .unwrap();
+    }
+
+    // [D] (placement spec §11 M8): a copy cut off part way leaves its `.part` file; the next copy sends only the rest,
+    // appended to it, and the whole file is checked against its sum before it takes its name
+    #[test]
+    fn a_bundle_copy_resumes_from_its_part() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let sleipnir = vec![7u8; 2_000_000];
+                let r = rig_with(b, Some(&sleipnir[..]), None).await;
+                *saman::lock(&r.part) = Some(1_500_000);
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                let writes: Vec<(String, usize)> = saman::lock(&r.inputs)
+                    .iter()
+                    .filter(|(s, _)| s.contains("sleipnir.part") && !s.contains("wc -c"))
+                    .cloned()
+                    .collect();
+                assert_eq!(writes.len(), 1, "{writes:?}");
+                assert_eq!(writes[0].1, 500_000, "only the rest is sent");
+                assert!(writes[0].0.contains(">>"), "appended: {}", writes[0].0);
+                assert!(
+                    writes[0].0.contains("sha256sum -c"),
+                    "checked: {}",
+                    writes[0].0
+                );
+                assert_eq!(stored(&r).await.bundle, bundle_version(&sleipnir));
+            })
+        })
+        .unwrap();
+    }
+
+    // [D]: a hub whose bundle folder is another build's (its manifest names another commit or runner protocol) copies
+    // none of it: the runner keeps the bundle it has, linked and running, and its row says to run `ratatoskr update`
+    #[test]
+    fn a_hub_with_a_foreign_bundle_copies_none_and_says_run_update() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
-            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
+            let mut r = rig_with(b, Some(b"the new sleipnir"), None).await;
+            // no job holds the registry yet: the one handle
+            Arc::get_mut(&mut r.reg).unwrap().cfg.bundle_foreign = Some(
+                "the hub's bundle is not its own build (bundle c1 proto 1, hub c2 proto 2): run ratatoskr update"
+                    .into(),
+            );
             let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            assert_eq!(stored(&r).await.bundle, "b");
+            let linked = r.reg.connect(&rec).await;
+            assert!(linked.is_ok(), "the runner stays linked: {linked:?}");
+            assert_eq!(stored(&r).await.bundle, "b", "the record is as it was");
             assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
+            let v = bundle_version(b"the new sleipnir");
+            let copied = saman::lock(&r.opened)
+                .iter()
+                .any(|c| c[0] == "sh" && c[2].contains(&format!("/r/bin/{v}")));
+            assert!(!copied, "no file of the foreign bundle went to the runner");
             until_ready(&r.q).await;
             let row = r.reg.list().await.unwrap().remove(0);
-            assert_eq!(row.state, "ready");
             let why = row.stale_bundle.unwrap_or_default();
-            assert!(why.contains("No space left on device"), "{why}");
+            assert!(why.contains("run ratatoskr update"), "{why}");
         })
+    }).unwrap();
     }
 
     // [D]: `runners/upgrade` is the door for the same: the runner drained (nothing ran there), the hub's bundle copied,
@@ -2420,51 +2698,63 @@ mod tests {
     // until its canary passes (w5f commit 8)
     #[test]
     fn runner_upgrade_moves_a_linked_runner_to_the_hubs_bundle() {
-        saman::block_on_current(async move {
-            let r = rig_with(None, None).await;
-            let rec = with_choices(&r).await;
-            r.reg.connect(&rec).await.unwrap();
-            until_ready(&r.q).await;
-            // the hub is upgraded under it: a new bundle where its was
-            hub_bundle(r._dir.path(), b"newer");
-            let ticks = ticking(&r.q);
-            let row = r.reg.upgrade("r1").await;
-            ticks.abort();
-            assert!(row.is_ok(), "{row:?}");
-            let state = row.map(|w| w.state).unwrap_or_default();
-            assert!(
-                state.starts_with("unproven") || state == "ready",
-                "the new bundle's check runs: {state}"
-            );
-            assert!(
-                !matches!(r.q.runner("r1").map(|w| w.checked), Some(Some(5))),
-                "the old bundle's check no longer proves it"
-            );
-            until_ready(&r.q).await;
-            let v = bundle_version(b"newer");
-            assert_eq!(stored(&r).await.bundle, v);
-            assert_eq!(
-                serves(&r),
-                vec![
-                    "/r/bin/b/sleipnir".to_string(),
-                    format!("/r/bin/{v}/sleipnir")
-                ]
-            );
-            assert_eq!(stored(&r).await.io_pct, Some(35));
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let r = rig_with(b2, None, None).await;
+                let rec = with_choices(&r).await;
+                r.reg.connect(&rec).await.unwrap();
+                until_ready(&r.q).await;
+                // the hub is upgraded under it: a new bundle where its was
+                let at = r._dir.path().to_path_buf();
+                saman::blocking::FS
+                    .run("leidangr-test-bundle", move |b| {
+                        hub_bundle(b, &at, b"newer")
+                    })
+                    .await
+                    .unwrap();
+                let ticks = ticking(&r.q);
+                let row = r.reg.upgrade("r1").await;
+                ticks.abort();
+                assert!(row.is_ok(), "{row:?}");
+                let state = row.map(|w| w.state).ok();
+                assert!(
+                    matches!(
+                        state,
+                        Some(wire::RunnerStatus::Unproven { .. } | wire::RunnerStatus::Ready)
+                    ),
+                    "the new bundle's check runs: {state:?}"
+                );
+                assert!(
+                    !matches!(r.q.runner_on_owner("r1").map(|w| w.checked), Some(Some(5))),
+                    "the old bundle's check no longer proves it"
+                );
+                until_ready(&r.q).await;
+                let v = bundle_version(b"newer");
+                assert_eq!(stored(&r).await.bundle, v);
+                assert_eq!(
+                    serves(&r),
+                    vec![
+                        "/r/bin/b/sleipnir".to_string(),
+                        format!("/r/bin/{v}/sleipnir")
+                    ]
+                );
+                assert_eq!(stored(&r).await.io_pct, Some(35));
+            })
         })
+        .unwrap();
     }
 
     /// Lets the link's tasks and the pump run, the queue ticking, until runner r1 is `ready` (an unproven one's check
     /// runs on those ticks; a bound, never a wait on time).
     async fn until_ready(q: &Queue) {
         for _ in 0..10_000 {
-            if q.runner("r1").is_some_and(|r| r.state == "ready") {
+            if q.runner_on_owner("r1").is_some_and(|r| r.state.is_ready()) {
                 return;
             }
             q.tick(NOW);
             tokio::task::yield_now().await;
         }
-        panic!("r1 is not ready: {:?}", q.runner("r1"));
+        panic!("r1 is not ready: {:?}", q.runner_on_owner("r1"));
     }
 
     /// The queue ticking at NOW as the hub's does, until the handle drops.
@@ -2478,8 +2768,9 @@ mod tests {
         })
     }
 
+    /// The first runner's state in the list's words.
     async fn state(reg: &Registry) -> String {
-        reg.list().await.unwrap()[0].state.clone()
+        reg.list().await.unwrap()[0].state.text()
     }
 
     // [D] the org hub, 2026-11-28 (`runners/set` and `runners/feature` refused every other time with "desktop's
@@ -2487,92 +2778,103 @@ mod tests {
     // sessions the old link let go of; both succeed and the runner ends `ready`
     #[test]
     fn a_new_profile_and_a_feature_relink_a_linked_runner() {
+        saman::entry(|b| {
         saman::block_on_current(async move {
-            let r = rig().await;
+            let r = rig(b).await;
             r.reg.connect(&r.rec).await.unwrap();
             until_ready(&r.q).await;
             let set: wire::SetParams =
                 serde_json::from_value(serde_json::json!({"name": "r1", "io_pct": 35})).unwrap();
             let after = r.reg.set(set).await;
             assert!(after.is_ok(), "the new profile: {after:?}");
-            assert_eq!(after.unwrap().state, "ready");
+            assert_eq!(after.unwrap().state, wire::RunnerStatus::Ready);
             let on: wire::FeatureParams = serde_json::from_value(
                 serde_json::json!({"name": "r1", "project": "drgnx", "feature": "render", "on": true}),
             )
             .unwrap();
             let after = r.reg.feature(on).await;
             assert!(after.is_ok(), "the feature: {after:?}");
-            assert_eq!(after.unwrap().state, "ready");
+            assert_eq!(after.unwrap().state, wire::RunnerStatus::Ready);
         })
+    }).unwrap();
     }
 
     // [D] (the org hub's step 9, 2026-11-28): this machine is the runner `local`: `runner feature local build-net on
     // --project P` lets it build P's images, and off takes that back; no runner record is made for it
     #[test]
     fn runner_feature_local_switches_this_machines_build_net_per_project() {
-        saman::block_on_current(async move {
-            let r = rig().await;
-            let p = |on: bool| -> wire::FeatureParams {
-                serde_json::from_value(serde_json::json!(
-                    {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
-                ))
-                .unwrap()
-            };
-            let row = r.reg.feature(p(true)).await;
-            assert!(row.is_ok(), "{row:?}");
-            let row = row.unwrap();
-            assert_eq!(row.name, "local");
-            assert!(
-                row.features.contains(&"drgnx:build-net".to_string()),
-                "{row:?}"
-            );
-            let drgnx = ProjectId::from("drgnx");
-            assert!(r.q.local_feature(&drgnx, Feature::BuildNet));
-            assert!(!r.q.local_feature(&ProjectId::from("other"), Feature::BuildNet));
-            assert_eq!(
-                r.store.list().await.unwrap().len(),
-                1,
-                "no record for local"
-            );
-            r.reg.feature(p(false)).await.unwrap();
-            assert!(!r.q.local_feature(&drgnx, Feature::BuildNet));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig(b).await;
+                let p = |on: bool| -> wire::FeatureParams {
+                    serde_json::from_value(serde_json::json!(
+                        {"name": "local", "project": "drgnx", "feature": "build-net", "on": on}
+                    ))
+                    .unwrap()
+                };
+                let row = r.reg.feature(p(true)).await;
+                assert!(row.is_ok(), "{row:?}");
+                let row = row.unwrap();
+                assert_eq!(row.name, "local");
+                assert!(
+                    row.features.contains(&"drgnx:build-net".to_string()),
+                    "{row:?}"
+                );
+                let drgnx = ProjectId::from("drgnx");
+                assert!(r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+                assert!(!r.q.local_feature_on_owner(&ProjectId::from("other"), Feature::BuildNet));
+                assert_eq!(
+                    r.store.list().await.unwrap().len(),
+                    1,
+                    "no record for local"
+                );
+                r.reg.feature(p(false)).await.unwrap();
+                assert!(!r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+            })
         })
+        .unwrap();
     }
 
     // [D] the org hub, 2026-11-28 (`runner add` answered `unreachable` for a runner it had linked): what a link
     // shows once `connect` returns is the link's settled state, its `hello-ok` heard
     #[test]
     fn a_link_shows_its_settled_state_when_connect_returns() {
-        saman::block_on_current(async move {
-            let r = rig().await;
-            r.reg.connect(&r.rec).await.unwrap();
-            assert_eq!(state(&r.reg).await, "ready");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig(b).await;
+                r.reg.connect(&r.rec).await.unwrap();
+                assert_eq!(state(&r.reg).await, "ready");
+            })
         })
+        .unwrap();
     }
 
     // [D] the org hub, 2026-11-28 (a check passed at 04:36, the list still said 04:31, the time of `add`): after a
     // passing health check the list shows that check's time
     #[test]
     fn a_passing_health_check_is_the_lists_checked_time() {
-        saman::block_on_current(async move {
-            let r = rig().await;
-            r.reg.connect(&r.rec).await.unwrap();
-            until_ready(&r.q).await;
-            assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
-            r.q.check_now("r1");
-            r.q.tick(NOW);
-            for _ in 0..10_000 {
-                // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
-                r.q.tick(NOW + 1);
-                if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
-                    return;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let r = rig(b).await;
+                r.reg.connect(&r.rec).await.unwrap();
+                until_ready(&r.q).await;
+                assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
+                r.q.check_now("r1").await.unwrap();
+                r.q.tick(NOW);
+                for _ in 0..10_000 {
+                    // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges
+                    r.q.tick(NOW + 1);
+                    if r.reg.list().await.unwrap()[0].checked == Some((NOW + 1) as f64) {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
-            panic!(
-                "the list's checked time after a passing check: {:?}",
-                r.reg.list().await.unwrap()[0].checked
-            );
+                panic!(
+                    "the list's checked time after a passing check: {:?}",
+                    r.reg.list().await.unwrap()[0].checked
+                );
+            })
         })
+        .unwrap();
     }
 }

@@ -50,6 +50,117 @@ has `[lints] workspace = true`); the generated files; the layers; and, over ever
 and the ownership check. The scanner resolves `use … as`, `type` aliases and glob imports within a file and reads
 macro arguments; clippy, which resolves paths across files, covers the rest.
 
+## The fixer
+
+`cargo xtask fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]` rewrites the sites of a rule that the compiler
+finds, so that a rule that has thousands of sites is not fixed by hand. The compiler (clippy, with the rule's lints at
+`warn`) finds each site; the rule turns each diagnostic into text edits, with `syn` for the context; the engine applies
+the edits that do not overlap and checks the tree again.
+
+- **Rounds.** One round: check, edit, check. Rounds go on while a round applies at least one new edit, so a fix that
+  goes up a call graph goes as deep as the graph. They end when a check has no site left that a rule edits, or at the
+  first round whose edits were all reverted (the next round would find the same sites), or at a safety cap of 30
+  rounds; the report says which (`ended`). A rule that has a clippy fix of its own gets
+  `cargo clippy --fix` before the first round. `cargo fmt` runs on the changed packages at the end.
+- **Every crate in one check.** The check runs with `--keep-going`: a crate that fails does not stop the others, so one
+  round sees the sites of every crate whose dependencies build.
+- **Unchecked crates make the run incomplete.** rustc never compiles a crate that needs a crate that fails, so its sites
+  are never seen. The fixer expects each unit that `--all-targets` checks: the library, each binary and each example in
+  the normal mode, and every target with `test = true` or `bench = true` in the test mode (a dev-dependency that fails
+  stops only that one). A unit is its target's kind, name and mode; a build script is not one. The report lists every
+  package that fails or has an expected unit that the last check did not compile in `not_checked`, with the units;
+  then `ended` says "incomplete" and the command exits 1, never "no site left". Fix the failing crate and run the fixer
+  again. Code that this target does not compile (`cfg(target_os)`) is outside this check: only its syntax is read.
+- **Every edit formats.** Before the check, the tree's rustfmt reads each file the round edits. A group whose edits
+  leave code that rustfmt refuses (a blank at a line's end that it cannot lay out again) is reverted and reported, so
+  that `cargo fmt` at the end never fails. A file that rustfmt refused before the round is not judged.
+- **The tree always compiles.** An edit that makes a new compile error is reverted, and goes into the report. A run on a
+  tree that does not compile (apart from the errors a rule is made for) stops. The revert is per group, never the
+  whole round:
+  - an error at a group's edit reverts that group;
+  - an error that no edit meets (a changed signature breaks a caller in another crate) is searched by halves: the
+    suspects are the groups of the error's crate first, then the others; the check runs with one half left out, and
+    the half that the error goes with is split again, until one group is left. That group is reverted and reported;
+    every other group stays. A search of N groups costs about log2(N) checks.
+- **Follow-ons.** An error that no rule handles, in a file that also has an error a rule handles, is a follow-on: rustc
+  reads the arguments of `write(path, text)` as shifted when the token is missing, and gives an E0277 beside the E0061.
+  A follow-on does not stop the run, and it is not counted against a round while its file has a rule error. When the
+  file has none left, the follow-on is judged again, as any error the edits may have made: the group that makes it is
+  reverted; when no group makes it (it is still there with every group left out), the edits stay. A follow-on is never
+  accepted: the report gives each one with its verdict (`resolved` or `left`), and an error left fails the command.
+- **One unit, one verdict.** The edits of one site apply together or not at all, in every file they touch. A trait
+  method is one unit: when a rule changes the signature of an impl's method, the trait's declaration and every other
+  impl of the method in the run's packages change in the same group. The fixer never edits an impl alone. The callers
+  then follow in the next round, as the callers of any changed function do.
+- **What it never edits.** A span that comes from a macro expansion, and code that this target does not compile
+  (`#[cfg(target_os = "macos")]`: clippy never sees it). Both are listed in the report with the rule's pattern's line.
+  In code this target does not compile, the `blocking` rule reads the call's text: a call that already passes a
+  token's name first (`b`, `b2`, …), an async form, and a helper that takes no token are not listed. A second run on
+  the same tree changes nothing.
+- **The report.** `target/fix-report.json` and the same as text: for each site rewritten the rule, file and line, and
+  for each site left the rule, file, line and the reason; each follow-on and its verdict; every error that the last
+  check still has, with its file and line. The exit code is 1 when such an error is left, else 0 (always 0 with
+  `--dry-run`).
+- **The shipped build (`--ship`).** The release build compiles `-p sleipnir -p ferja --bins` and `-p ratatoskr --bin
+  ratatoskr`, each call alone, so with a feature set of its own: not the workspace's, which the gate's clippy builds
+  with `--all-features`. Code under `cfg(not(feature = "test-hooks"))` is compiled there and in no other check, so the
+  default run never sees its sites. `fix RULE --ship` runs the same rounds over those two calls (no `-p`; the host
+  triple stands for the musl one) and then reports a shipped binary it could not compile. The sites that no check
+  compiles are not listed (the default run lists them). Run it after the default run, on a clean tree:
+  `fix='blocking,unblock --ship'`. The check script's `ship` stage proves that the tree compiles and lints clean there.
+- **Every scope.** The fixer knows two scopes: the workspace with every feature, and the shipped build. A rule that
+  names a lint in `Rule::every_scope` (`unblock`: `unused_variables`) edits a site only when the other scope does not
+  read it either. The run checks the other scope too, each round, and a site that it compiles and does not report
+  (a token that `cfg(feature = "test-hooks")` code reads) stays and goes into the report's `left`. A scope that does
+  not compile the package has no say, and a run with `-p` still asks the shipped scope.
+- **On the desktop.** `tooling/drgnx-check.sh WT tag=T fix=RULE` runs it in a check container on a clean, committed
+  worktree, and the rewritten files come back like those of any run; the report is `.claude/tmp/check/T/fix-report.json`.
+  `fix='RULE --dry-run'` changes nothing and gives the counts.
+- **The `blocking` rule's edits.** In sync code the call takes the token in scope; without one, the enclosing function
+  takes a parameter (a trait method as one unit, above), and its callers follow in the next round. Three cases are
+  decided as follows:
+  - **An async caller.** A helper that has an async form (`NAME_async`, or the form the concurrency page names)
+    becomes that form, awaited, only when the fixer proves two things; it never guesses by name:
+    - the form is the callee's own: it is in the same module, impl or trait as the definition that rustc's note
+      "defined here" points at, with the same receiver kind (a method's form is a method). A pair of the same names
+      elsewhere in the tree (eitri's free `open_path_async` for a method `App::open_path`) proves nothing;
+    - the call reaches it as written: a method call reaches a method of the same impl or trait; a path call
+      (`eitri::fs::write`, `Type::open`) reaches it when the segment before the name is that module, type or trait
+      (or `Self`); a bare call (`write(…)`) reaches it when the call is in the same module, or when one `use` in scope
+      imports both names from one path that ends in that module (`use eitri::fs::{write, write_async}`). A glob, a
+      rename, `self` or `super` proves nothing.
+
+    Without the proof the site goes on to the blocking class below, or is reported.
+    A function of our own with no async form runs on a blocking class:
+    `saman::blocking::CLASS.run("NAME", move |b| NAME(b, …)).await?`, where the call was followed by `?` (the class
+    call adds one more `Result`). The class is taken from the helpers that the callee reaches (its body, and the
+    bodies of the functions it gives its token to, three calls deep): `eitri` is `FS`; git (`draugr::git`,
+    `git_program`, a `git` or `git_at` call, `gix`) is `GIT`; a store open (`urdr::open_store`, `Store::spawn`,
+    `rusqlite`) is `SQLITE`. No class, more than one class, or a call not followed by `?`: the site is reported.
+    The class call is written only where it compiles by construction; else the site is reported with the reason:
+    - the first `?` passes a `villa::Error` on, so the caller is an async function whose error converts from it:
+      `villa::Result<T>`, `Result<T>` with `use villa::Result`, `Result<T, villa::Error>`, or `Result<T, E>` where the
+      workspace has `impl From<villa::Error> for E`. A call in an async block or an async closure is reported (the
+      error type of its `?` is not written down);
+    - the closure is `move` and `'static`, so the call captures no borrow: no parameter of the caller that is a
+      reference, has a lifetime, or is `impl` or `dyn`, and not `self` of a `&self` method.
+  - **A path-form call of a method** (`Trait::m(self, …)`, `Type::m(x, …)`). The token goes after the receiver, as in
+    the method's signature: `Git::blobs(self, b, root, paths)`. An associated function (`Settings::open(files, link)`)
+    takes it first. The compiler's note on the callee ("method defined here", "associated function defined here")
+    decides which; a type of the same name elsewhere never does.
+  - **Arguments on the next line.** A token put before arguments that start on the next line is followed by `,` alone,
+    never by a blank at the line's end.
+  - **A name that is taken.** The token's name is `b`, or the first of `b2`, `b3`, … that no parameter or binding of
+    the function already uses; the same for the closure of a root's `saman::entry` and of a class call. An unused
+    token is `_` and that name, and it loses the `_` when a call starts to use it.
+- **Rules.** `blocking` (the `&Blocking` token, [concurrency](concurrency.md)). `paths` (the blocking-IO lint): a
+  call of a banned `std` function (`clippy::disallowed_methods`) becomes the owner's token form (`std::fs::remove_file(p)`
+  becomes `eitri::fs::remove_file(p)`, `h.join()` becomes `saman::join(h)`, `rx.recv()` becomes `saman::recv(&rx)`), the
+  import it leaves unused goes, and a `&` that a receiver does not need goes; run it with `blocking`
+  (`fix=paths,blocking`) so the new call takes the token or its async form. A banned function that is not called is
+  reported. A new rule is one file in
+  `xtask/src/fix/rules/` and a fixture in `xtask/tests/fix/`; a rule never edits what it cannot prove, it reports.
+
 ## No allowlist
 
 `#[allow(...)]` or `#[expect(...)]` of a standard's lint, of a lint group that holds one (`clippy::all`, `style`,
@@ -58,8 +169,8 @@ site outside its owner. Code that cannot meet a standard yet sits in a crate tha
 
 ## The pages
 
-[errors](errors.md) · [logging](logging.md) · [paths](paths.md) · [files](files.md) · [processes](processes.md) ·
+[errors](errors.md) · [logging](logging.md) · [paths](paths.md) · [files](files.md) · [processes](processes.md) · [sockets](sockets.md) ·
 [time](time.md) · [concurrency](concurrency.md) · [data-hygiene](data-hygiene.md) · [test-harness](test-harness.md) ·
 [commands](commands.md) · [keys](keys.md) · [settings](settings.md) · [prompts](prompts.md) · [attention](attention.md) ·
-[api-versioning](api-versioning.md) · [ui-reactivity](ui-reactivity.md) · [state](state.md) (one owner, one writer; the
-generated [store map](../store-map.md))
+[api-versioning](api-versioning.md) · [ui-reactivity](ui-reactivity.md) · [lists-views](lists-views.md) ·
+[accessibility](accessibility.md) · [state](state.md) (one owner, one writer; the generated [store map](../store-map.md))

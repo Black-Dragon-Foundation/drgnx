@@ -237,17 +237,21 @@ fn runs(path: &str, lower: &str, words: &[String]) -> Vec<(usize, usize)> {
 
 /// ROOT's names (relative, sorted) as CALLER sees them: see the module's doc. EXCLUDE are Hrafn's exclude globs.
 pub fn names(
+    b: &saman::Blocking,
     root: &Path,
     include_ignored: bool,
     caller: Caller,
     exclude: &[String],
 ) -> io::Result<Vec<String>> {
     let exclude: Vec<Glob> = exclude.iter().map(|g| Glob::config(g)).collect();
-    let mut out = if root.ancestors().any(|d| d.join(".git").exists()) {
-        git_names(root)?
+    let mut out = if root
+        .ancestors()
+        .any(|d| eitri::fs::present(b, d.join(".git")))
+    {
+        git_names(b, root)?
     } else {
         let mut out = Vec::new();
-        walk(root, "", &mut Vec::new(), &mut out)?;
+        walk(b, root, "", &mut Vec::new(), &mut out)?;
         out
     };
     out.retain(|p| {
@@ -259,8 +263,9 @@ pub fn names(
 }
 
 /// What git lists under ROOT (paths relative to it). A nested repository is listed as its folder (`dir/`): left out.
-fn git_names(root: &Path) -> io::Result<Vec<String>> {
+fn git_names(b2: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
     let out = crate::proc::git(
+        b2,
         root,
         &[
             "ls-files",
@@ -299,8 +304,8 @@ struct Rules {
 }
 
 impl Rules {
-    fn read(file: &Path, base: &str) -> Option<Rules> {
-        let text = eitri::read_string(file, crate::proc::TEXT_CAP).ok()?;
+    fn read(b: &saman::Blocking, file: &Path, base: &str) -> Option<Rules> {
+        let text = eitri::read_string(b, file, crate::proc::TEXT_CAP).ok()?;
         let patterns = text
             .lines()
             .filter_map(|line| {
@@ -360,16 +365,22 @@ fn ignored(stack: &[Rules], rel: &str, dir: bool) -> bool {
 }
 
 /// The names under ROOT/DIR into OUT; STACK holds the `.gitignore` rules of DIR's folders.
-fn walk(root: &Path, dir: &str, stack: &mut Vec<Rules>, out: &mut Vec<String>) -> io::Result<()> {
+fn walk(
+    b: &saman::Blocking,
+    root: &Path,
+    dir: &str,
+    stack: &mut Vec<Rules>,
+    out: &mut Vec<String>,
+) -> io::Result<()> {
     let abs = root.join(dir);
-    let pushed = match Rules::read(&abs.join(".gitignore"), dir) {
+    let pushed = match Rules::read(b, &abs.join(".gitignore"), dir) {
         Some(r) => {
             stack.push(r);
             true
         }
         None => false,
     };
-    let entries = match std::fs::read_dir(&abs) {
+    let entries = match eitri::fs::read_dir(b, &abs) {
         Ok(e) => e,
         // a folder that cannot be read lists nothing (the root itself must)
         Err(_) if !dir.is_empty() => {
@@ -398,7 +409,7 @@ fn walk(root: &Path, dir: &str, stack: &mut Vec<Rules>, out: &mut Vec<String>) -
             continue;
         }
         if kind.is_dir() {
-            walk(root, &rel, stack, out)?;
+            walk(b, root, &rel, stack, out)?;
         } else {
             out.push(rel);
         }

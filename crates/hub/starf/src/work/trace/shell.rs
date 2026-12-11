@@ -75,18 +75,23 @@ const IGNORED_MAX: usize = 65_536;
 const MISSES_MAX: usize = 65_536;
 
 impl Probe for FsProbe {
-    fn real(&mut self, p: &Path) -> Option<PathBuf> {
-        std::fs::canonicalize(p).ok()
+    fn real(&mut self, b: &saman::Blocking, p: &Path) -> Option<PathBuf> {
+        eitri::fs::canonicalize(b, p).ok()
     }
 
-    fn ignored(&mut self, root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+    fn ignored(
+        &mut self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[PathBuf],
+    ) -> BTreeSet<PathBuf> {
         let ask: Vec<PathBuf> = paths
             .iter()
             .filter(|p| !self.ignored.contains_key(*p))
             .cloned()
             .collect();
         if !ask.is_empty() {
-            let yes = check_ignore(root, &ask);
+            let yes = check_ignore(b, root, &ask);
             if self.ignored.len() + ask.len() > IGNORED_MAX {
                 self.ignored.clear();
             }
@@ -104,13 +109,14 @@ impl Probe for FsProbe {
 }
 
 /// The PATHS git ignores in ROOT's repository (none when ROOT is not in one, or git fails).
-fn check_ignore(root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+fn check_ignore(b2: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let child = crate::proc::Command::new("git")
         .arg("-C")
         .arg(root)
         .args(["check-ignore", "-z", "--stdin"])
         .spawn(
+            b2,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,
             crate::proc::Io::Null,
@@ -125,7 +131,7 @@ fn check_ignore(root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
     }
     // written from a thread: git answers as it reads, and a full stdout pipe would stop it
     let stdin = child.stdin.take();
-    let writer = saman::spawn_thread("ratatoskr:shell", move || {
+    let writer = saman::spawn_thread("ratatoskr:shell", move |_b| {
         if let Some(mut s) = stdin {
             annall::done(s.write_all(&input), "shell");
         }
@@ -134,7 +140,7 @@ fn check_ignore(root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
     if let Some(mut s) = child.stdout.take() {
         annall::done(s.read_to_end(&mut out), "shell");
     }
-    annall::done(writer.map(|w| w.join()), "shell");
+    annall::done(writer.map(|w| saman::join(b2, w)), "shell");
     annall::done(child.wait(), "shell");
     out.split(|b| *b == 0)
         .filter(|s| !s.is_empty())
@@ -168,8 +174,8 @@ pub struct Traces {
 
 impl Traces {
     /// Session SID's tracing in MODE, its opens kept under DIR (the session's folder). A traced mode binds and serves
-    /// `trace.sock` in RUN (the session dir) at once, before the agent starts: call it inside the runtime.
-    pub fn open(
+    /// `trace.sock` in RUN (the session dir) at once, before the agent starts (the bind runs on the FS class).
+    pub async fn open(
         &self,
         front: &dyn Host,
         sid: &str,
@@ -177,8 +183,14 @@ impl Traces {
         run: &Path,
         mode: TraceMode,
     ) -> io::Result<Arc<SessionTrace>> {
-        self.end(sid);
-        let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        self.end_async(sid).await;
+        let at = dir.to_path_buf();
+        let root = saman::blocking::FS
+            .run("starf-trace-root", move |b| {
+                eitri::fs::canonicalize(b, &at).unwrap_or(at)
+            })
+            .await
+            .unwrap_or_else(|_| dir.to_path_buf());
         let home = std::env::var_os(stig::HOME_VAR).map(PathBuf::from);
         let learned = lock(&self.learned).entry(root.clone()).or_default().clone();
         let socket = mode
@@ -199,7 +211,7 @@ impl Traces {
             server: Mutex::new(None),
         });
         if let Some(sock) = &socket {
-            let listener = stofn::socket::bind_socket(sock)?;
+            let listener = stofn::socket::bind_socket_async(sock).await?;
             let me = st.clone();
             *lock(&st.server) = Some(crate::clock::spawn_untracked(
                 module_path!(),
@@ -215,15 +227,29 @@ impl Traces {
     }
 
     /// Session SID ended: its socket stops being served and is removed (a command still traced finishes its step).
-    pub fn end(&self, sid: &str) {
-        if let Some(st) = lock(&self.sessions).remove(sid) {
-            if let Some(h) = lock(&st.server).take() {
-                h.abort();
-            }
-            if let Some(s) = &st.socket {
-                annall::done(std::fs::remove_file(s), "std::fs::remove_file");
-            }
+    pub fn end(&self, b: &saman::Blocking, sid: &str) {
+        if let Some(s) = self.detach(sid) {
+            annall::done(eitri::fs::remove_file(b, s), "std::fs::remove_file");
         }
+    }
+
+    /// [`Traces::end`] for an async caller.
+    pub async fn end_async(&self, sid: &str) {
+        if let Some(s) = self.detach(sid) {
+            annall::done(
+                eitri::fs::remove_file_async(s).await,
+                "std::fs::remove_file",
+            );
+        }
+    }
+
+    /// SID's tracing dropped and its server stopped: the socket file still to remove, if it had one.
+    fn detach(&self, sid: &str) -> Option<PathBuf> {
+        let st = lock(&self.sessions).remove(sid)?;
+        if let Some(h) = lock(&st.server).take() {
+            h.abort();
+        }
+        st.socket.clone()
     }
 
     /// Session SID's shell step STEP (its command COMMAND) closed AT: what its traced command opened goes out once
@@ -239,7 +265,7 @@ impl Traces {
             return;
         }
         annall::done(
-            crate::clock::blocking(move || st.apply(TraceEv::StepClosed { step, command, at }))
+            crate::clock::blocking(move |b| st.apply(b, TraceEv::StepClosed { step, command, at }))
                 .await,
             "crate::clock::blocking",
         );
@@ -257,9 +283,9 @@ async fn serve(listener: tokio::net::UnixListener, st: Arc<SessionTrace>) {
         };
         let open = st.open_command();
         let me = st.clone();
-        saman::spawn_blocking("trace:offer", move || {
+        saman::spawn_blocking("trace:offer", move |b| {
             if stream.set_nonblocking(false).is_ok() {
-                me.offered(stream, open);
+                me.offered(b, stream, open);
             }
         })
         .detach("the offer is answered on its own thread");
@@ -273,17 +299,17 @@ impl SessionTrace {
         front.agents().find(&self.sid).ok()?.open_shell_command()
     }
 
-    fn apply(&self, ev: TraceEv) {
+    fn apply(&self, b: &saman::Blocking, ev: TraceEv) {
         let out = lock(&self.core).apply(ev);
         for e in out {
-            self.emit(e);
+            self.emit(b, e);
         }
     }
 
     /// A step's opens, after the rules, to the presence model and the files they changed there to the Work map; its
     /// label to its step detail.
-    fn emit(&self, e: Emit) {
-        let files = touches(&e.seen, &self.rules, &mut *lock(&self.probe));
+    fn emit(&self, b: &saman::Blocking, e: Emit) {
+        let files = touches(b, &e.seen, &self.rules, &mut *lock(&self.probe));
         if !files.is_empty() {
             self.presence.apply(PresenceEv::Step {
                 session: self.sid.clone(),
@@ -339,13 +365,18 @@ impl SessionTrace {
     }
 
     /// One hand-off (blocking): answered by scope and mode; an offer of the wrong kind is skipped.
-    fn offered(&self, stream: std::os::unix::net::UnixStream, open: Option<String>) {
+    fn offered(
+        &self,
+        b: &saman::Blocking,
+        stream: std::os::unix::net::UnixStream,
+        open: Option<String>,
+    ) {
         let Ok(offer) = gt::accept(stream) else {
             return;
         };
         match (offer.hello.scope, &self.mode) {
-            (Scope::Step, TraceMode::PerStep) => self.per_step(offer, open),
-            (Scope::Tree, TraceMode::Tree) => self.tree(offer),
+            (Scope::Step, TraceMode::PerStep) => self.per_step(b, offer, open),
+            (Scope::Tree, TraceMode::Tree) => self.tree(b, offer),
             _ => {
                 annall::done(offer.skip(), "shell");
             }
@@ -355,7 +386,7 @@ impl SessionTrace {
     /// Claude Code's Bash call: traced unless another shell step is open (a hook or a status line through the prefix
     /// while a step runs) or its heads are skipped. The hub may not have read the step's tool call yet when the wrapper
     /// offers, so with no step open the offer is traced as given and matched to its step when that closes.
-    fn per_step(&self, offer: Offer, open: Option<String>) {
+    fn per_step(&self, b: &saman::Blocking, offer: Offer, open: Option<String>) {
         let command = match open {
             Some(c) if command_matches(&offer.hello.command, &c) => c,
             Some(_) => {
@@ -366,28 +397,34 @@ impl SessionTrace {
         };
         let trace = self.next.fetch_add(1, Ordering::Relaxed);
         if skip_head(&command, &lock(&self.learned)).is_some() {
-            self.apply(TraceEv::Started {
-                trace,
-                command,
-                tree: false,
-                label: Some(LABEL_BUILD.into()),
-            });
+            self.apply(
+                b,
+                TraceEv::Started {
+                    trace,
+                    command,
+                    tree: false,
+                    label: Some(LABEL_BUILD.into()),
+                },
+            );
             annall::done(offer.skip(), "shell");
             return;
         }
-        self.apply(TraceEv::Started {
-            trace,
-            command: command.clone(),
-            tree: false,
-            label: None,
-        });
+        self.apply(
+            b,
+            TraceEv::Started {
+                trace,
+                command: command.clone(),
+                tree: false,
+                label: None,
+            },
+        );
         let fd = match offer.trace() {
             Ok(Handed::Listener(fd)) => fd,
-            _ => return self.apply(TraceEv::Ended { trace }),
+            _ => return self.apply(b, TraceEv::Ended { trace }),
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let Ok(listener) = gt::listen(fd, ListenOptions::default(), tx) else {
-            return self.apply(TraceEv::Ended { trace });
+            return self.apply(b, TraceEv::Ended { trace });
         };
         // a blocking thread's budget on the traced command, outside the hub: real time
         let begun = crate::clock::real_now();
@@ -403,24 +440,27 @@ impl SessionTrace {
                 over = true;
                 listener.set_reading(false);
                 lock(&self.learned).extend(heads(&command));
-                self.apply(TraceEv::Over { trace });
+                self.apply(b, TraceEv::Over { trace });
                 continue;
             }
-            if let Some(path) = self.worth_keeping(&o, &mut misses) {
-                self.apply(TraceEv::Opened {
-                    trace,
-                    path,
-                    write: o.writes(),
-                    parallel: 1,
-                });
+            if let Some(path) = self.worth_keeping(b, &o, &mut misses) {
+                self.apply(
+                    b,
+                    TraceEv::Opened {
+                        trace,
+                        path,
+                        write: o.writes(),
+                        parallel: 1,
+                    },
+                );
             }
         }
         listener.join();
-        self.apply(TraceEv::Ended { trace });
+        self.apply(b, TraceEv::Ended { trace });
     }
 
     /// Codex's or Gemini's whole tree: every open but the CLI's own goes to the shell step open when it arrives.
-    fn tree(&self, offer: Offer) {
+    fn tree(&self, b: &saman::Blocking, offer: Offer) {
         let cli = offer.peer_pid.and_then(|p| u32::try_from(p).ok());
         let fd = match offer.trace() {
             Ok(Handed::Listener(fd)) => fd,
@@ -438,7 +478,7 @@ impl SessionTrace {
         for o in rx.iter() {
             // the session runs one shell step at a time as the hub sees it; several would each be labelled
             let open: Vec<String> = self.open_command().into_iter().collect();
-            let Some(path) = self.worth_keeping(&o, &mut misses) else {
+            let Some(path) = self.worth_keeping(b, &o, &mut misses) else {
                 continue;
             };
             for command in &open {
@@ -447,21 +487,27 @@ impl SessionTrace {
                     Some(t) => t,
                     None => {
                         let t = self.next.fetch_add(1, Ordering::Relaxed);
-                        self.apply(TraceEv::Started {
-                            trace: t,
-                            command: command.clone(),
-                            tree: true,
-                            label: None,
-                        });
+                        self.apply(
+                            b,
+                            TraceEv::Started {
+                                trace: t,
+                                command: command.clone(),
+                                tree: true,
+                                label: None,
+                            },
+                        );
                         t
                     }
                 };
-                self.apply(TraceEv::Opened {
-                    trace,
-                    path: path.clone(),
-                    write: o.writes(),
-                    parallel: open.len(),
-                });
+                self.apply(
+                    b,
+                    TraceEv::Opened {
+                        trace,
+                        path: path.clone(),
+                        write: o.writes(),
+                        parallel: open.len(),
+                    },
+                );
             }
         }
         listener.join();
@@ -469,7 +515,12 @@ impl SessionTrace {
 
     /// O's path, unless it can be dropped now: a system or toolchain path, or a read of a file that is not there (a
     /// failed probe, remembered for the step). Writes are looked at when their step closes.
-    fn worth_keeping(&self, o: &gt::Open, misses: &mut HashSet<PathBuf>) -> Option<PathBuf> {
+    fn worth_keeping(
+        &self,
+        b: &saman::Blocking,
+        o: &gt::Open,
+        misses: &mut HashSet<PathBuf>,
+    ) -> Option<PathBuf> {
         let p = clean(&o.full()?);
         if self.rules.never.iter().any(|n| p.starts_with(n)) {
             return None;
@@ -478,7 +529,7 @@ impl SessionTrace {
             if misses.contains(&p) {
                 return None;
             }
-            if std::fs::symlink_metadata(&p).is_err() {
+            if eitri::fs::symlink_metadata(b, &p).is_err() {
                 if misses.len() < MISSES_MAX {
                     misses.insert(p);
                 }

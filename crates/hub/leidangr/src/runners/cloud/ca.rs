@@ -338,7 +338,7 @@ impl Ca {
 
 /// The hub's own `ssh-agent` (design §6.7.4): a socket in the runners' folder under `$XDG_RUNTIME_DIR` (`$TMPDIR` on
 /// macOS). Every command it runs has a clean environment with only `PATH` and our `SSH_AUTH_SOCK`, so the user's agent
-/// is never asked anything. Dropping it stops the agent and removes its socket.
+/// is never asked anything. [`Agent::end`] stops the agent and removes its socket.
 pub struct Agent {
     sock: PathBuf,
     child: std::process::Child,
@@ -349,11 +349,11 @@ pub struct Agent {
 impl Agent {
     /// Starts the agent under RUNTIME_DIR (`drgnx-runners/agent.sock`) and returns once its socket is there: it prints
     /// `SSH_AUTH_SOCK=…` after binding it. Blocking.
-    pub fn start(runtime_dir: &Path) -> io::Result<Agent> {
+    pub fn start(b: &saman::Blocking, runtime_dir: &Path) -> io::Result<Agent> {
         let dir = runtime_dir.join("drgnx-runners");
-        crate::runners::ssh_config::private_dir(&dir)?;
+        crate::runners::ssh_config::private_dir(b, &dir)?;
         let sock = dir.join("agent.sock");
-        match std::fs::remove_file(&sock) {
+        match eitri::fs::remove_file(b, &sock) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
@@ -362,6 +362,7 @@ impl Agent {
             .arg("-a")
             .arg(&sock)
             .spawn(
+                b,
                 crate::proc::Io::Null,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Null,
@@ -387,13 +388,14 @@ impl Agent {
     }
 
     /// KEY to the agent for LIFETIME, through `ssh-add -t SECS -` with the key on stdin: never a file. Blocking.
-    pub fn add(&self, key: &UserKey, lifetime: Duration) -> io::Result<()> {
+    pub fn add(&self, b: &saman::Blocking, key: &UserKey, lifetime: Duration) -> io::Result<()> {
         let mut child = clean("ssh-add", Some(self.sock.as_path()))
             .arg("-q")
             .arg("-t")
             .arg(lifetime.as_secs().max(1).to_string())
             .arg("-")
             .spawn(
+                b,
                 crate::proc::Io::Pipe,
                 crate::proc::Io::Null,
                 crate::proc::Io::Pipe,
@@ -414,11 +416,26 @@ impl Agent {
     }
 }
 
-impl Drop for Agent {
-    fn drop(&mut self) {
+impl Agent {
+    /// The agent stopped and its socket removed.
+    pub fn end(mut self, b: &saman::Blocking) {
+        self.stop(b);
+    }
+
+    fn stop(&mut self, b: &saman::Blocking) {
         annall::done(self.child.kill(), "ca");
         annall::done(self.child.wait(), "ca");
-        annall::done(std::fs::remove_file(&self.sock), "std::fs::remove_file");
+        annall::done(
+            eitri::fs::remove_file(b, &self.sock),
+            "std::fs::remove_file",
+        );
+    }
+}
+
+/// The owner ends the agent with [`Agent::end`]; a drop stops it only while a panic unwinds.
+impl Drop for Agent {
+    fn drop(&mut self) {
+        saman::unwinding(|b| self.stop(b));
     }
 }
 
@@ -592,17 +609,23 @@ mod tests {
     }
 
     /// Every file under DIR (to depth 4) that holds NEEDLE.
-    fn files_holding(dir: &Path, needle: &[u8], depth: u32, hits: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+    fn files_holding(
+        b2: &saman::Blocking,
+        dir: &Path,
+        needle: &[u8],
+        depth: u32,
+        hits: &mut Vec<PathBuf>,
+    ) {
+        let Ok(entries) = eitri::fs::read_dir(b2, dir) else {
             return;
         };
         for e in entries.flatten() {
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() && depth > 0 {
-                files_holding(&e.path(), needle, depth - 1, hits);
+                files_holding(b2, &e.path(), needle, depth - 1, hits);
             } else if t.is_file()
                 && e.metadata().is_ok_and(|m| m.len() < 16 << 20)
-                && std::fs::read(e.path())
+                && eitri::fs::read(b2, e.path())
                     .is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
             {
                 hits.push(e.path());
@@ -613,70 +636,78 @@ mod tests {
     // [D] pure (a real ssh-agent, waited on through its own announcement)
     #[test]
     fn the_ca_never_reaches_a_file() {
-        let runtime = tempfile::tempdir().unwrap();
-        let (ca, _) = Ca::new();
-        let seed = ca.key.seed.to_vec();
-        let pem = ca.to_secret();
-        let user = UserKey::generate();
-        let cert = ca.sign(&user.public(), "drgnx-c1", Duration::from_secs(3600));
-        let agent = Agent::start(runtime.path()).unwrap();
-        agent.add(&user, Duration::from_secs(60)).unwrap();
-        let d = crate::runners::ssh_config::dir(runtime.path(), "c1");
-        crate::runners::ssh_config::write_in(
-            runtime.path(),
-            "c1",
-            "id-cert.pub",
-            &cert.to_openssh(),
-        )
+        saman::entry(|b| {
+            let runtime = tempfile::tempdir().unwrap();
+            let (ca, _) = Ca::new();
+            let seed = ca.key.seed.to_vec();
+            let pem = ca.to_secret();
+            let user = UserKey::generate();
+            let cert = ca.sign(&user.public(), "drgnx-c1", Duration::from_secs(3600));
+            let agent = Agent::start(b, runtime.path()).unwrap();
+            agent.add(b, &user, Duration::from_secs(60)).unwrap();
+            let d = crate::runners::ssh_config::dir(runtime.path(), "c1");
+            crate::runners::ssh_config::write_in(
+                b,
+                runtime.path(),
+                "c1",
+                "id-cert.pub",
+                &cert.to_openssh(),
+            )
+            .unwrap();
+            assert!(eitri::fs::present(b, d.join("id-cert.pub")));
+            let body: String = pem
+                .expose_secret()
+                .lines()
+                .filter(|l| !l.starts_with("-----"))
+                .collect();
+            for needle in [
+                &seed[..],
+                body.as_bytes(),
+                &body.as_bytes()[..40],
+                b64(&seed).as_bytes(),
+            ] {
+                let mut hits = Vec::new();
+                files_holding(b, runtime.path(), needle, 4, &mut hits);
+                files_holding(b, &std::env::temp_dir(), needle, 2, &mut hits);
+                assert!(hits.is_empty(), "the CA's bytes are in {hits:?}");
+            }
+            agent.end(b);
+        })
         .unwrap();
-        assert!(d.join("id-cert.pub").exists());
-        let body: String = pem
-            .expose_secret()
-            .lines()
-            .filter(|l| !l.starts_with("-----"))
-            .collect();
-        for needle in [
-            &seed[..],
-            body.as_bytes(),
-            &body.as_bytes()[..40],
-            b64(&seed).as_bytes(),
-        ] {
-            let mut hits = Vec::new();
-            files_holding(runtime.path(), needle, 4, &mut hits);
-            files_holding(&std::env::temp_dir(), needle, 2, &mut hits);
-            assert!(hits.is_empty(), "the CA's bytes are in {hits:?}");
-        }
     }
 
     // [D] pure (a real ssh-agent; the user's agent is a listener that records any connection)
     #[test]
     fn the_users_agent_is_never_touched() {
-        let runtime = tempfile::tempdir().unwrap();
-        let users = runtime.path().join("users-agent.sock");
-        let fake = std::os::unix::net::UnixListener::bind(&users).unwrap();
-        fake.set_nonblocking(true).unwrap();
-        // SAFETY: no other test of this crate reads SSH_AUTH_SOCK from the process environment (the sandbox reads its
-        // own copy of the environment); it is set for this test's children to inherit if anything let them.
-        unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
-        let agent = Agent::start(runtime.path()).unwrap();
-        let key = UserKey::generate();
-        agent.add(&key, Duration::from_secs(60)).unwrap();
-        // the key is in our agent
-        let listed = clean("ssh-add", Some(agent.socket()))
-            .arg("-L")
-            .output()
-            .unwrap();
-        assert!(
-            String::from_utf8_lossy(&listed.stdout).contains(&b64(key.public().blob())),
-            "{listed:?}"
-        );
-        drop(agent);
-        unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
-        // every command above has finished: a request to the user's agent would be waiting to be accepted
-        match fake.accept() {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-            other => panic!("the user's agent was asked: {other:?}"),
-        }
+        saman::entry(|b| {
+            let runtime = tempfile::tempdir().unwrap();
+            let users = runtime.path().join("users-agent.sock");
+            let fake = eitri::socket::listen_unix(b, &users).unwrap();
+            fake.set_nonblocking(true).unwrap();
+            // SAFETY: no other test of this crate reads SSH_AUTH_SOCK from the process environment (the sandbox reads its
+            // own copy of the environment); it is set for this test's children to inherit if anything let them.
+            unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
+            let agent = Agent::start(b, runtime.path()).unwrap();
+            let key = UserKey::generate();
+            agent.add(b, &key, Duration::from_secs(60)).unwrap();
+            // the key is in our agent
+            let listed = clean("ssh-add", Some(agent.socket()))
+                .arg("-L")
+                .output(b)
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&listed.stdout).contains(&b64(key.public().blob())),
+                "{listed:?}"
+            );
+            agent.end(b);
+            unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
+            // every command above has finished: a request to the user's agent would be waiting to be accepted
+            match fake.accept() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                other => panic!("the user's agent was asked: {other:?}"),
+            }
+        })
+        .unwrap();
     }
 
     /// A fake host key of ALGO: its wire blob with BODY.

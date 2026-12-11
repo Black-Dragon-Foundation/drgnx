@@ -14,7 +14,12 @@ mod tests {
     use runstav::registry::Class;
     use serde_json::{Value, json};
     use std::path::PathBuf;
-    use stjorn::records::fixture::{Fix, fix};
+    use stjorn::records::fixture::Fix;
+
+    /// [`stjorn::records::fixture::fixed`]: one blocking hop, and the owners of the fixture start.
+    async fn fix() -> Fix {
+        stjorn::records::fixture::fixed().await
+    }
 
     fn user(f: &Fix) -> Actor {
         Actor {
@@ -93,9 +98,9 @@ mod tests {
     #[test]
     fn a_new_spec_creates_its_file_adopted_and_in_the_graph() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
-            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             let want = saga::spec::new_text(
                 "Menus",
                 "proposed",
@@ -128,7 +133,7 @@ mod tests {
     #[test]
     fn a_write_behind_base_version_is_refused_and_writes_nothing() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let before = f.count(TX).await;
             let stale = w(json!({"record": r.record, "kind": "spec",
@@ -149,7 +154,7 @@ mod tests {
     #[test]
     fn a_section_edit_reaches_the_file_and_keeps_other_ids() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
@@ -157,7 +162,7 @@ mod tests {
             let r2 = write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             assert!(text.contains("New rows."), "{text}");
             assert!(text.contains("Small."), "{text}");
             assert_eq!(key_id(&r, "section goals"), key_id(&r2, "section goals"));
@@ -170,10 +175,12 @@ mod tests {
     #[test]
     fn a_written_file_that_became_git_ignored_is_not_rewritten() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
-            let before = eitri::fs::read_to_string(file_of(&f)).unwrap();
-            eitri::fs::write(f.root.join(".gitignore"), format!("{SPEC_PATH}\n")).unwrap();
+            let before = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
+            eitri::fs::write_async(f.root.join(".gitignore"), format!("{SPEC_PATH}\n"))
+                .await
+                .unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
             "base_version": r.version}));
@@ -181,7 +188,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                eitri::fs::read_to_string(file_of(&f)).unwrap(),
+                eitri::fs::read_to_string_async(file_of(&f)).await.unwrap(),
                 before,
                 "never rewritten"
             );
@@ -191,20 +198,21 @@ mod tests {
     #[test]
     fn a_hand_edit_of_another_section_is_merged() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let p = file_of(&f);
-            let hand = eitri::fs::read_to_string(&p)
+            let hand = eitri::fs::read_to_string_async(&p)
+                .await
                 .unwrap()
                 .replace("Rows.", "Hand rows.");
-            eitri::fs::write(&p, hand).unwrap();
+            eitri::fs::write_async(&p, hand).await.unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(&p).unwrap();
+            let text = eitri::fs::read_to_string_async(&p).await.unwrap();
             assert!(text.contains("Hand rows."), "{text}");
             assert!(text.contains("Graph goals."), "{text}");
         })
@@ -213,20 +221,21 @@ mod tests {
     #[test]
     fn a_hand_edit_of_the_same_section_is_a_conflict() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let p = file_of(&f);
-            let hand = eitri::fs::read_to_string(&p)
+            let hand = eitri::fs::read_to_string_async(&p)
+                .await
                 .unwrap()
                 .replace("Small.", "Hand small.");
-            eitri::fs::write(&p, hand).unwrap();
+            eitri::fs::write_async(&p, hand).await.unwrap();
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section goals", "heading": "Goals", "body": "Graph goals.\n\n"}],
             "base_version": r.version}));
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(&p).unwrap();
+            let text = eitri::fs::read_to_string_async(&p).await.unwrap();
             assert!(
                 text.contains("Hand small."),
                 "the file keeps its text: {text}"
@@ -240,7 +249,7 @@ mod tests {
     #[test]
     fn remove_retires_the_section() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let edit = w(
                 json!({"record": r.record, "kind": "spec", "remove": ["section data"],
@@ -249,7 +258,7 @@ mod tests {
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             assert!(!text.contains("## Data"), "{text}");
             let id = key_id(&r, "section data");
             let live: i64 =
@@ -269,7 +278,7 @@ mod tests {
     #[test]
     fn an_agent_cannot_approve_by_status_or_by_text() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let me = agent(&f, "s-7", false);
             for status in ["done", "approved", "accepted"] {
@@ -292,7 +301,7 @@ mod tests {
             write_core(&f.db, &f.mirrors, &user(&f), edit)
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             assert!(text.contains("**Status:** approved"), "{text}");
         })
     }
@@ -300,7 +309,7 @@ mod tests {
     #[test]
     fn an_agent_write_touching_matrix_lines_is_refused() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let me = agent(&f, "s-7", false);
             let edit = w(json!({"record": r.record, "kind": "spec",
@@ -308,7 +317,7 @@ mod tests {
             "base_version": r.version}));
             let e = write_core(&f.db, &f.mirrors, &me, edit).await.unwrap_err();
             assert!(e.message.contains("only the user"), "{}", e.message);
-            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             assert!(!text.contains("matrix:"), "{text}");
         })
     }
@@ -316,12 +325,12 @@ mod tests {
     #[test]
     fn a_new_agent_record_starts_proposed() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let me = agent(&f, "s-7", false);
             write_core(&f.db, &f.mirrors, &me, new_spec(SPEC_PATH))
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(file_of(&f)).unwrap();
+            let text = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
             let st: Option<String> =
                 f.db.read(|c| {
@@ -406,7 +415,7 @@ mod tests {
     #[test]
     fn proposed_needs_every_required_section() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = design_draft(&f, &ALL_DESIGN[..3]).await;
             reviewed(&f, &r.record).await;
             let before = f.count(TX).await;
@@ -424,7 +433,9 @@ mod tests {
             let r = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!(rest)))
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string_async(f.root.join(DESIGN_PATH))
+                .await
+                .unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
             assert!(!r.sections.is_empty());
         })
@@ -434,19 +445,23 @@ mod tests {
     #[test]
     fn proposed_needs_a_linked_review() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = design_draft(&f, &ALL_DESIGN).await;
             let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
                 .unwrap_err();
             assert!(e.message.contains("review"), "{}", e.message);
-            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string_async(f.root.join(DESIGN_PATH))
+                .await
+                .unwrap();
             assert!(text.contains("**Status:** draft"), "{text}");
             reviewed(&f, &r.record).await;
             write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string_async(f.root.join(DESIGN_PATH))
+                .await
+                .unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
         })
     }
@@ -457,7 +472,7 @@ mod tests {
     #[test]
     fn proposed_needs_a_state_ownership_section() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let without: Vec<&str> = ALL_DESIGN
                 .iter()
                 .copied()
@@ -469,13 +484,17 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.message.contains("state-ownership"), "{}", e.message);
-            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string_async(f.root.join(DESIGN_PATH))
+                .await
+                .unwrap();
             assert!(text.contains("**Status:** draft"), "{text}");
             let owned = json!([{"heading": "State ownership", "body": "A menu: the view's store, one writer.\n"}]);
             write_core(&f.db, &f.mirrors, &user(&f), propose(&r, owned))
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(f.root.join(DESIGN_PATH)).unwrap();
+            let text = eitri::fs::read_to_string_async(f.root.join(DESIGN_PATH))
+                .await
+                .unwrap();
             assert!(text.contains("**Status:** proposed"), "{text}");
         })
     }
@@ -485,7 +504,7 @@ mod tests {
     #[test]
     fn an_agent_cannot_approve() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = design_draft(&f, &ALL_DESIGN).await;
             reviewed(&f, &r.record).await;
             let me = agent(&f, "s-7", false);
@@ -504,7 +523,7 @@ mod tests {
     #[test]
     fn the_write_is_one_tx_with_the_callers_actor() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let me = agent(&f, "s-7", false);
             // the hub's own bookkeeping of a sync is its own tx: the write is the rows of the caller
             const MINE: &str = "select count(*) from tx where actor = 'agent:s-7' and tool = 'proto:records/write'";
@@ -527,7 +546,7 @@ mod tests {
     #[test]
     fn records_read_lists_pieces_keys_links_and_version() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let v = super::super::read::read_core(
                 &f.db,
@@ -554,7 +573,7 @@ mod tests {
     #[test]
     fn another_projects_record_is_refused() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let mut other = agent(&f, "s-9", true);
             other.scope = Scope::Project {
@@ -597,7 +616,7 @@ mod tests {
     #[test]
     fn a_plans_new_tasks_are_born() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let u = user(&f);
             let got = crate::runner::effects::write_plan_as(
                 &f.db,
@@ -639,7 +658,7 @@ mod tests {
     #[test]
     fn a_new_plan_with_a_path_has_its_view_file() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let got = create_plan_core(
                 &f.db,
                 &f.mirrors,
@@ -649,7 +668,9 @@ mod tests {
             )
             .await
             .unwrap();
-            let text = eitri::fs::read_to_string(f.root.join("docs/plans/r/p2.md")).unwrap();
+            let text = eitri::fs::read_to_string_async(f.root.join("docs/plans/r/p2.md"))
+                .await
+                .unwrap();
             let d = saga::plan::parse(&text);
             assert_eq!(d.title, "A plan");
             let nums: Vec<&str> = d.tasks.iter().map(|t| t.number.as_str()).collect();
@@ -669,10 +690,50 @@ mod tests {
         })
     }
 
+    /// A plan made from a spec that is still a draft is refused, and the refusal names the gate; an approved spec lets
+    /// the plan be made, and the plan is `derives`-linked to it.
+    #[test]
+    fn plan_from_a_draft_spec_is_refused_naming_the_gate() {
+        saman::block_on_current(async move {
+            let f = fix().await;
+            let made = created(&f).await;
+            let spec = made.record.clone();
+            let before = f.count(TX).await;
+            let e = create_plan_core(
+                &f.db,
+                &f.mirrors,
+                &user(&f),
+                &plan_params(json!({"spec": spec})),
+                "docs/plans/r/p3.md",
+            )
+            .await
+            .unwrap_err();
+            assert!(e.message.contains("spec_approved"), "{}", e.message);
+            assert_eq!(f.count(TX).await, before, "nothing was written");
+            assert!(!eitri::fs::present_async(&f.root.join("docs/plans/r/p3.md")).await);
+            // the user approves the spec
+            let approve = w(json!({"record": spec, "kind": "spec", "status": "approved",
+                                   "base_version": made.version}));
+            write_core(&f.db, &f.mirrors, &user(&f), approve)
+                .await
+                .unwrap();
+            let got = create_plan_core(
+                &f.db,
+                &f.mirrors,
+                &user(&f),
+                &plan_params(json!({"spec": spec})),
+                "docs/plans/r/p3.md",
+            )
+            .await
+            .unwrap();
+            assert!(got.plan.starts_with("plan:rec-"), "{}", got.plan);
+        })
+    }
+
     #[test]
     fn a_plan_path_under_specs_is_refused() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let e = create_plan_core(
                 &f.db,
                 &f.mirrors,
@@ -683,7 +744,7 @@ mod tests {
             .await
             .unwrap_err();
             assert!(e.message.contains("docs/plans"), "{}", e.message);
-            assert!(!f.root.join("docs/specs/r/p.md").exists());
+            assert!(!eitri::fs::present_async(&f.root.join("docs/specs/r/p.md")).await);
         })
     }
 
@@ -703,8 +764,8 @@ mod tests {
     #[test]
     fn an_agents_new_plan_needs_a_path() {
         saman::block_on_current(async move {
-            let f = fix();
-            let front = crate::runner::effects::tests::front_in(f._dir.path());
+            let f = fix().await;
+            let front = crate::runner::effects::tests::front(f._dir.path()).await;
             let c = Caller {
                 class: Class::Agent,
                 sid: Some("s-7".into()),
@@ -715,13 +776,14 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.message.contains("names its view file"), "{}", e.message);
+            front.end_now().await;
         })
     }
 
     #[test]
     fn a_plan_write_reaches_the_file_at_the_next_sync() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let user = user(&f);
             let got = create_plan_core(
                 &f.db,
@@ -734,10 +796,11 @@ mod tests {
             .unwrap();
             let p = f.root.join("docs/plans/r/p3.md");
             // a hand edit of task 2, in the file
-            let hand = eitri::fs::read_to_string(&p)
+            let hand = eitri::fs::read_to_string_async(&p)
+                .await
                 .unwrap()
                 .replace("### Task 2: second", "### Task 2: second (hand)");
-            eitri::fs::write(&p, hand).unwrap();
+            eitri::fs::write_async(&p, hand).await.unwrap();
             // plan_write changes task 1's title, body and steps
             let change: WriteParams = serde_json::from_value(json!({"plan": got.plan, "tasks": [
             {"number": "1", "title": "first, renamed", "body": "Do it differently.\n",
@@ -750,7 +813,7 @@ mod tests {
             crate::records::mirror::records_changed(f.mirrors.lane(), &f.db, &p)
                 .await
                 .unwrap();
-            let text = eitri::fs::read_to_string(&p).unwrap();
+            let text = eitri::fs::read_to_string_async(&p).await.unwrap();
             assert!(text.contains("### Task 1: first, renamed"), "{text}");
             assert!(text.contains("Do it differently."), "{text}");
             assert!(text.contains("- [ ] think"), "{text}");
@@ -765,14 +828,14 @@ mod tests {
     #[test]
     fn an_imported_plans_task_is_read_only_until_adopted() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let user = user(&f);
             let rel = "docs/plans/drgnx/doors.md";
             let p = f.root.join(rel);
-            eitri::fs::write(
+            eitri::fs::write_async(
             &p,
             "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n- [ ] b\n\n### Task 2: second\n\n- [ ] c\n",
-        )
+        ).await
         .unwrap();
             f.import(None, false).await;
             let plan: String =
@@ -789,14 +852,14 @@ mod tests {
             {"number": "1", "status": "done",
              "steps": [{"done": true, "text": "a"}, {"done": true, "text": "b"}]}]}))
             .unwrap();
-            let before = eitri::fs::read_to_string(&p).unwrap();
+            let before = eitri::fs::read_to_string_async(&p).await.unwrap();
             let r = crate::runner::effects::write_plan_as(&f.db, &user.meta, &change, &user.scope)
                 .await;
             assert!(
                 matches!(&r, Err(e) if e.message.contains("records adopt")),
                 "an imported, unadopted plan is its file's: {r:?}"
             );
-            assert_eq!(eitri::fs::read_to_string(&p).unwrap(), before);
+            assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), before);
             let status = |n: &'static str| {
                 let db = f.db.clone();
                 async move {
@@ -821,13 +884,15 @@ mod tests {
     #[test]
     fn an_agents_plan_write_on_an_unadopted_plan_creates_no_task() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let a = Actor {
                 scope: Scope::Anyone,
                 ..agent(&f, "s-plan", false)
             };
             let p = f.root.join("docs/plans/drgnx/doors.md");
-            eitri::fs::write(&p, "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n").unwrap();
+            eitri::fs::write_async(&p, "# Doors plan\n\n### Task 1: first\n\n- [ ] a\n")
+                .await
+                .unwrap();
             f.import(None, false).await;
             let plan: String = f
                 .db
@@ -859,7 +924,7 @@ mod tests {
     #[test]
     fn a_spec_from_records_write_is_a_mirror() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             created(&f).await;
             let s = stjorn::records::mirror::state(&f.db, &file_of(&f))
                 .await

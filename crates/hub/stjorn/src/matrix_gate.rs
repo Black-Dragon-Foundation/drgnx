@@ -196,10 +196,11 @@ fn granted(conn: &urdr::Connection, a: Action, ctx: &ActionCtx, now: f64) -> boo
 /// [`norn::matrix::OUTSIDE_ASK_AT_MOST`] row), if one is: a change grant to CTX's session naming the same method,
 /// record and argument digest, not expired at NOW, whose card has not let a call through yet.
 fn change_grant(conn: &urdr::Connection, a: Action, ctx: &ActionCtx, now: f64) -> Option<i64> {
-    let ch = ctx
-        .change
-        .as_ref()
-        .filter(|_| norn::matrix::OUTSIDE_ASK_AT_MOST.contains(&a) && is_outside(ctx))?;
+    let ch = ctx.change.as_ref().filter(|_| {
+        (norn::matrix::OUTSIDE_ASK_ON_OTHERS.contains(&a)
+            || norn::matrix::OUTSIDE_ASK_AT_MOST.contains(&a))
+            && is_outside(ctx)
+    })?;
     let found = grants::matrix_grants_for(conn, a.id(), ctx.session.as_deref(), None, now).ok()?;
     found
         .iter()
@@ -794,7 +795,11 @@ impl MatrixGate {
             effective: eff,
             outside: OutsideCaps {
                 never: norn::matrix::OUTSIDE_NEVER.to_vec(),
-                ask_at_most: norn::matrix::OUTSIDE_ASK_AT_MOST.to_vec(),
+                ask_at_most: {
+                    let mut l = norn::matrix::OUTSIDE_ASK_AT_MOST.to_vec();
+                    l.extend(norn::matrix::OUTSIDE_ASK_ON_OTHERS);
+                    l
+                },
             },
         }
     }

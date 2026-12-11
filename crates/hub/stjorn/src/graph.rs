@@ -159,10 +159,10 @@ async fn resolve(dirs: Vec<PathBuf>) -> Result<ProjectCache, Error> {
     if dirs.is_empty() {
         return Ok(ProjectCache::default());
     }
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         let mut cache = ProjectCache::default();
         for d in &dirs {
-            cache.fill(d).map_err(|e| e.to_string())?;
+            cache.fill(b, d).map_err(|e| e.to_string())?;
         }
         Ok::<_, String>(cache)
     })
@@ -256,7 +256,7 @@ pub async fn serve(
         Params::GraphSql(p) => sql(tools, p).await,
         Params::GraphExport(p) => export_of(w, tools, p).await,
         Params::GraphImport(p) => import(w, tools, p).await,
-        Params::GraphBackup(_) => backup_now(tools, dirs).await,
+        Params::GraphBackup(_) => backup_now(tools, hub).await,
         Params::GraphCompact(p) => compact_of(w, tools, caller, p).await,
         Params::GraphScrub(_) => scrub_of(w).await,
         Params::GraphSettings(p) => settings(hub, caller, p).await,
@@ -270,6 +270,7 @@ pub async fn serve(
         Params::TasksReady(p) => tasks_ready(w, p).await,
         Params::TasksFind(p) => tasks_find(w, p).await,
         Params::TasksWrite(p) => tasks_write(w, caller, p).await,
+        Params::TasksApprove(p) => tasks_approve(w, caller, p).await,
         other => return Err(Box::new(other)),
     })
 }
@@ -287,7 +288,7 @@ pub async fn put_parsed(
     let (d, r) = (deny, req.clone());
     let dirs = g
         .pool
-        .with(move |conn| parsed::dirs(conn, &d, &r))
+        .with(move |b, conn| parsed::dirs(b, conn, &d, &r))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(|e| internal(e.to_string()))?;
@@ -305,7 +306,9 @@ pub async fn put_parsed(
     let now = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
         let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
-        parsed::put_with(tx, &deny, &mut projects, req)
+        // the writer's thread is no runtime's: it takes its own token
+        saman::entry(|b| parsed::put_with(b, tx, &deny, &mut projects, req))
+            .map_err(|e| WriteError::Sql(e.to_string()))?
     })
     .await?;
     w.signals.wrote();
@@ -320,7 +323,11 @@ pub async fn record(
     p: api::RecordParams,
 ) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
-    let mut projects = resolve(parsed::record_dir(&deny, &p).into_iter().collect()).await?;
+    let (d, repo) = (deny.clone(), p.clone());
+    let dir = crate::clock::blocking(move |b| parsed::record_dir(b, &d, &repo))
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    let mut projects = resolve(dir.into_iter().collect()).await?;
     #[cfg(test)]
     hooks::between_resolve_and_write(g.writer.path()).await;
     let mut meta = coord::tx_meta(caller, "graph/record");
@@ -329,7 +336,9 @@ pub async fn record(
     let now = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
         let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
-        parsed::record(tx, &deny, &mut projects, p)
+        // the writer's thread is no runtime's: it takes its own token
+        saman::entry(|b| parsed::record(b, tx, &deny, &mut projects, p))
+            .map_err(|e| WriteError::Sql(e.to_string()))?
     })
     .await?;
     if !written.replayed {
@@ -359,7 +368,7 @@ async fn settings_record(
     let changes = p.changes.clone();
     let project = g
         .pool
-        .with(move |conn| write_options::project_of(conn, &changes))
+        .with(move |_b, conn| write_options::project_of(conn, &changes))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(fail)?;
@@ -789,15 +798,15 @@ async fn proposed(w: &Writer, caller: &Caller, p: api::ProposedParams) -> Result
 }
 
 /// The regular `*.jsonl` files in DIR (the session transcripts), sorted.
-fn transcripts(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn transcripts(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .filter(|p| eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file()))
         .collect();
     out.sort();
     out
@@ -813,7 +822,8 @@ fn blocker(b: Option<Blocker>) -> Option<String> {
     })
 }
 
-/// `graph/scrub`: `VACUUM` and a TRUNCATE checkpoint as a writer request (what an excise ends with, on its own).
+/// `graph/scrub`: a TRUNCATE checkpoint as a writer request (what an excise ends with, on its own). No `VACUUM`: deleted
+/// text is zeroed when it is deleted, and a start gives free space back.
 async fn scrub_of(w: &Writer) -> Result<Value, Error> {
     let writer =
         w.db.graph_writer()
@@ -821,7 +831,6 @@ async fn scrub_of(w: &Writer) -> Result<Value, Error> {
             .ok_or_else(|| internal("the graph store is not open"))?;
     let s = excise::scrub(&writer).await.map_err(fail)?;
     Ok(json!(api::ScrubAnswer {
-        vacuumed: s.vacuumed,
         wal_truncated: s.wal_truncated,
         blocked_by: blocker(s.blocked_by),
     }))
@@ -895,17 +904,21 @@ async fn excise_of(
     };
     match excise::scrub(&writer).await {
         Ok(s) => {
-            a.vacuumed = s.vacuumed;
             a.wal_truncated = s.wal_truncated;
             a.blocked_by = blocker(s.blocked_by);
         }
         Err(e) => tracing::warn!("the scrub after an excise failed: {e}"),
     }
-    let holding = excise::holding(&excise::kept_copies(writer.path()), &rep.needles);
+    let (work_db, kept_needles) = (writer.path().to_path_buf(), rep.needles.clone());
+    let holding = crate::clock::blocking(move |b| {
+        excise::holding(b, &excise::kept_copies(b, &work_db), &kept_needles)
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?;
     for f in holding {
         if p.rotate_backups == Some(true) {
             let gone = f.clone();
-            match crate::clock::blocking(move || std::fs::remove_file(&gone)).await {
+            match crate::clock::blocking(move |b| eitri::fs::remove_file(b, &gone)).await {
                 Ok(Ok(())) => {
                     a.backups_removed.push(show(&f));
                     continue;
@@ -917,19 +930,39 @@ async fn excise_of(
         a.backups_holding.push(show(&f));
     }
     if let Some(d) = dirs {
+        // the transcripts are searched and rewritten on a blocking thread of the runtime: each with whether it was redacted
         let marker = excise::marker(rep.tx);
-        let files = transcripts(&d.hub.join("sessions"));
-        for f in excise::holding(&files, &rep.needles) {
-            if p.transcripts == Some(true) {
-                match excise::redact(&f, &rep.needles, &marker) {
-                    Ok(_) => {
+        let (sessions, needles) = (d.hub.join("sessions"), rep.needles.clone());
+        let rewrite = p.transcripts == Some(true);
+        let found = crate::clock::blocking(move |b| {
+            let files = transcripts(b, &sessions);
+            excise::holding(b, &files, &needles)
+                .into_iter()
+                .map(|f| {
+                    let done = rewrite
+                        && match excise::redact(b, &f, &needles, &marker) {
+                            Ok(_) => true,
+                            Err(e) => {
+                                tracing::warn!("cannot redact {}: {e}", f.display());
+                                false
+                            }
+                        };
+                    (f, done)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        match found {
+            Ok(list) => {
+                for (f, done) in list {
+                    if done {
                         a.transcripts_redacted.push(show(&f));
-                        continue;
+                    } else {
+                        a.transcripts_holding.push(show(&f));
                     }
-                    Err(e) => tracing::warn!("cannot redact {}: {e}", f.display()),
                 }
             }
-            a.transcripts_holding.push(show(&f));
+            Err(e) => tracing::warn!("the transcripts were not searched: {e}"),
         }
     }
     Ok(json!(a))
@@ -1927,8 +1960,8 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
         with_activity: p.with_activity == Some(true),
     };
     // door 5: the personal-notes deny-list (`norn::deny::may_export`)
-    let allow: export::Allow = Arc::new(move |e: &Ent| {
-        may_export(&deny, e.source.as_deref(), &e.id, &e.data)
+    let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)
             && project.is_none_or(|n| e.project == Some(n))
     });
     Ok(port(export::export(&g.pool, dir, opts, allow).await))
@@ -1938,8 +1971,8 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
 async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
     // door 2: the personal-notes deny-list (`norn::deny::may_import`)
-    let allow: export::Allow = Arc::new(move |e: &Ent| {
-        e.kind != "grant" && may_import(&deny, e.source.as_deref(), &e.id, &e.data)
+    let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
+        e.kind != "grant" && may_import(b, &deny, e.source.as_deref(), &e.id, &e.data)
     });
     let r = export::import(&g.writer, PathBuf::from(p.dir.as_str()), allow).await;
     w.signals.wrote();
@@ -1947,16 +1980,20 @@ async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value
 }
 
 /// `graph/backup`: `<data>/backup/work-YYYYMMDD.db`, then the rotation.
-async fn backup_now(tools: &Coord, dirs: Option<&StoreDirs>) -> Result<Value, Error> {
+async fn backup_now(tools: &Coord, hub: &Arc<hattr::Settings>) -> Result<Value, Error> {
     let (g, _) = store(tools)?;
-    Ok(json!(run_backup(&g, dirs.map(|d| d.hub.as_path())).await))
+    Ok(json!(run_backup(&g, hub).await))
 }
 
-/// A checked copy in `<data>/backup/` and the rotation after it, logged and recorded for `status.store` and the
-/// doctor (the nightly timer's body, and `graph/backup`'s).  With the hub's state folder HUB, each project's
-/// `history.db` is copied after the `work.db` copy, one copy each (`history::backup`); a failed one is logged and shown
-/// in `status.store`, and never fails the `work.db` copy.
-pub async fn run_backup(g: &GraphStore, hub: Option<&Path>) -> api::BackupAnswer {
+/// The rotation of the backups under the hub's settings now (`disk.kinds.store-backup`, spec §12).
+pub fn backup_policy(hub: &hattr::Settings) -> backup::Policy {
+    leidangr::runners::disk_policy::backup_policy(&hub.stack().snapshot())
+}
+
+/// A checked copy in `<data>/backup/` and the rotation the hub's settings give after it ([`backup_policy`]), logged and
+/// recorded for `status.store` and the doctor (the nightly timer's body, and `graph/backup`'s).
+pub async fn run_backup(g: &GraphStore, hub: &hattr::Settings) -> api::BackupAnswer {
+    let policy = backup_policy(hub);
     let dir = data_dir(g).join("backup");
     let day: String = stund::rfc3339(now() as u64)
         .chars()
@@ -1965,10 +2002,18 @@ pub async fn run_backup(g: &GraphStore, hub: Option<&Path>) -> api::BackupAnswer
         .collect();
     let r = backup::vacuum_into(&g.pool, dir.join(format!("work-{day}.db"))).await;
     let removed = if r.ok {
-        backup::rotate(&dir, backup::Policy::default()).unwrap_or_else(|e| {
-            tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
-            Vec::new()
-        })
+        let at = dir.clone();
+        match crate::clock::blocking(move |b| backup::rotate(b, &at, policy)).await {
+            Ok(Ok(gone)) => gone,
+            Ok(Err(e)) => {
+                tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
+                Vec::new()
+            }
+            Err(e) => {
+                tracing::warn!("cannot rotate the backups in {}: {e}", dir.display());
+                Vec::new()
+            }
+        }
     } else {
         Vec::new()
     };
@@ -1977,18 +2022,6 @@ pub async fn run_backup(g: &GraphStore, hub: Option<&Path>) -> api::BackupAnswer
         None => tracing::info!(bytes = r.bytes, ms = r.ms, "backup {}", r.path.display()),
         Some(e) => tracing::warn!("backup {} failed: {e}", r.path.display()),
     }
-    let history = match hub {
-        Some(hub) => {
-            let (hub, backup) = (hub.to_path_buf(), dir);
-            crate::clock::blocking(move || crate::history_backup::copy_all(&hub, &backup))
-                .await
-                .unwrap_or_default()
-        }
-        None => Vec::new(),
-    };
-    if !history.is_empty() {
-        crate::backup_timer::record_history(now() as u64, history.iter().all(|c| c.ok));
-    }
     api::BackupAnswer {
         path: show(&r.path),
         ok: r.ok,
@@ -1996,7 +2029,6 @@ pub async fn run_backup(g: &GraphStore, hub: Option<&Path>) -> api::BackupAnswer
         bytes: r.bytes,
         ms: r.ms,
         removed: removed.iter().map(|p| show(p)).collect(),
-        history,
     }
 }
 
@@ -2017,13 +2049,13 @@ async fn settings(
         }
         let folder = set.project.map(PathBuf::from);
         let hub = hub.clone();
-        crate::clock::blocking(move || hub.set_only_user_closes(on, folder.as_deref()))
+        crate::clock::blocking(move |b| hub.set_only_user_closes(b, on, folder.as_deref()))
             .await
             .map_err(|e| internal(e.to_string()))?
             .map_err(|e| invalid("set", e.to_string()))?;
     }
     Ok(json!(api::Settings {
-        only_user_closes: hub.only_user_closes_for(None)
+        only_user_closes: hub.only_user_closes_default()
     }))
 }
 
@@ -2041,7 +2073,7 @@ async fn privacy(
     let d = dirs.ok_or_else(|| internal("the store's folders are not known yet"))?;
     let (home, config) = (d.home.clone(), d.config.clone());
     let new = Arc::new(
-        crate::clock::blocking(move || DenyList::load(&home, &config))
+        crate::clock::blocking(move |b| DenyList::load(b, &home, &config))
             .await
             .map_err(|e| internal(e.to_string()))?,
     );
@@ -2061,7 +2093,7 @@ async fn privacy(
         Vec::new()
     } else {
         let db = g.writer.path().to_path_buf();
-        crate::clock::blocking(move || norn::privacy::delete_copies(&db, &wanted))
+        crate::clock::blocking(move |b| norn::privacy::delete_copies(b, &db, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };
@@ -2346,6 +2378,37 @@ fn task_op(p: tasks_api::WriteParams) -> TaskOp {
             tracker: p.tracker,
         },
     }
+}
+
+/// `tasks/approve`: the user's approval of a task's spec or plan, through the task's stage (its one writer), and the
+/// stage the task rests in after it moved on ([`norn::lifecycle::stage::settle`]).
+async fn tasks_approve(
+    w: &Writer,
+    caller: &Caller,
+    p: tasks_api::ApproveParams,
+) -> Result<Value, Error> {
+    use norn::lifecycle::stage::{self, Event, GateName};
+    let gate = match p.gate {
+        tasks_api::ApproveGate::Spec => GateName::SpecApproved,
+        tasks_api::ApproveGate::Plan => GateName::PlanApproved,
+    };
+    let task = p.task.to_string();
+    let after = w
+        .write(caller, "tasks/approve", move |tx| {
+            let who = StoreCaller::user();
+            stage::ensure(tx, &task, &who)?;
+            let by_user = Event::Approved {
+                by_user: "user".into(),
+                gate,
+            };
+            stage::transition(tx, &task, by_user, &who, 0.0)?;
+            // the moves that follow a gate are the hub's
+            Ok(stage::settle(tx, &task, &norn::lifecycle::hub())?)
+        })
+        .await
+        .map_err(coord::fail)?;
+    w.signals.notify_soon();
+    Ok(json!({"stage": after.word()}))
 }
 
 /// `tasks/write`: one tracker op as the user, in the project named or the folder's (registered when new).

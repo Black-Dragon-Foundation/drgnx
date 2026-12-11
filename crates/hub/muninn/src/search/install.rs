@@ -8,10 +8,8 @@
 //! resumes its parts), one of this run goes on; `Installed`, `Failed` and `NotInstalled` stay as they are.
 
 use hrafn_embed::ModelFile;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 /// A model's install row.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -187,7 +185,6 @@ pub struct Installs {
     db: urdr::Handle,
     /// This hub run: an `Installing` row of another run was cut off.
     run: String,
-    locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Runs of this process, so two owners made in the same microsecond are two runs.
@@ -204,36 +201,43 @@ impl Installs {
                 std::process::id(),
                 RUNS.fetch_add(1, Ordering::Relaxed)
             ),
-            locks: Mutex::new(HashMap::new()),
         }
     }
 
     /// MODEL's row; none: never asked for.
     pub async fn row(&self, model: &str) -> Option<Install> {
-        let text = crate::gateway::kv_get(&self.db, &key(model)).await?;
+        let text = super::kept::install(&self.db, model).await?;
         serde_json::from_str(&text).ok()
     }
 
-    /// The one writer: MODEL's row under EV, read and written under MODEL's lock. The row after it, or why not. The
-    /// transition itself is [`step`], a plain `fn`; this is the store round trip around it.
+    /// The one writer: MODEL's row under EV, read and written as one job of the store's writer, so two events never
+    /// read the same row. The row after it, or why not. The transition itself is [`step`], a plain `fn`; this is the
+    /// store round trip around it.
     pub async fn apply(&self, model: &str, ev: Event) -> Result<Option<Install>, Refused> {
-        let lock = {
-            let mut locks = saman::lock(&self.locks);
-            locks.entry(model.to_owned()).or_default().clone()
-        };
-        let _held = lock.lock().await;
-        let row = self.row(model).await;
+        let run = self.run.clone();
         let now = crate::clock::wall_secs().max(0.0) as u64;
-        let next = step(row.as_ref(), &ev, &self.run, now)?;
-        if next != row
-            && let Some(n) = &next
-        {
-            match serde_json::to_string(n) {
-                Ok(text) => crate::gateway::kv_set(&self.db, &key(model), &text).await,
-                Err(e) => tracing::warn!("the install of {model} does not encode: {e}"),
+        let name = model.to_owned();
+        super::kept::change_install(&self.db, model, move |old| {
+            let row: Option<Install> = old.and_then(|text| serde_json::from_str(&text).ok());
+            match step(row.as_ref(), &ev, &run, now) {
+                Err(refused) => (None, Err(refused)),
+                Ok(next) => {
+                    let body = match &next {
+                        Some(n) if next != row => match serde_json::to_string(n) {
+                            Ok(text) => Some(text),
+                            Err(e) => {
+                                tracing::warn!("the install of {name} does not encode: {e}");
+                                None
+                            }
+                        },
+                        _ => None,
+                    };
+                    (body, Ok(next))
+                }
             }
-        }
-        Ok(next)
+        })
+        .await
+        .unwrap_or(Ok(None))
     }
 
     /// The restart story for MODELS: an install cut off by the hub's end has failed.
@@ -254,11 +258,24 @@ impl Installs {
         let Install::Installed { sha, assets } = &row else {
             return None;
         };
-        if let Some(file) = files(assets).into_iter().find_map(|(p, size)| {
-            let there = std::fs::metadata(&p)
-                .is_ok_and(|m| m.is_file() && size.is_none_or(|s| s == m.len()));
-            (!there).then(|| p.display().to_string())
-        }) {
+        let described = files(assets);
+        let gone = saman::blocking::FS
+            .run("muninn-install-files", move |b| {
+                described.into_iter().find_map(|(p, size)| {
+                    let there = eitri::fs::metadata(b, &p)
+                        .is_ok_and(|m| m.is_file() && size.is_none_or(|s| s == m.len()));
+                    (!there).then(|| p.display().to_string())
+                })
+            })
+            .await;
+        let gone = match gone {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!("search: {model}: its files were not checked: {e}");
+                return None;
+            }
+        };
+        if let Some(file) = gone {
             tracing::warn!("search: {model}: {file} is gone");
             annall::done(
                 self.apply(model, Event::FileGone { file }).await,
@@ -272,11 +289,6 @@ impl Installs {
             version: serde_json::to_string(&row).unwrap_or_default(),
         })
     }
-}
-
-/// The `kv` key of MODEL's install row.
-fn key(model: &str) -> String {
-    format!("search.install.{model}")
 }
 
 /// Why an import did not install.
@@ -303,10 +315,15 @@ impl std::fmt::Display for ImportError {
 /// FILE from the folder FROM into DIR under NAME (the file's own name when none): its sum checked first, then linked
 /// (a hard link, on the same filesystem) or copied (across filesystems; a copy is checked again), and it lands under
 /// its real name only whole.
-pub fn place(from: &Path, dir: &Path, file: &ModelFile) -> Result<PathBuf, ImportError> {
+pub fn place(
+    b: &saman::Blocking,
+    from: &Path,
+    dir: &Path,
+    file: &ModelFile,
+) -> Result<PathBuf, ImportError> {
     let io = |e: std::io::Error| ImportError::Io(format!("{}: {e}", file.name));
     let source = from.join(file.name);
-    if !source.is_file() {
+    if !eitri::fs::is_file(b, &source) {
         return Err(ImportError::Missing {
             file: file.name.to_string(),
         });
@@ -314,26 +331,28 @@ pub fn place(from: &Path, dir: &Path, file: &ModelFile) -> Result<PathBuf, Impor
     let corrupt = || ImportError::Corrupt {
         file: file.name.to_string(),
     };
-    let sum = |p: &Path| hrafn_embed::cache::sha256_file(p).map_err(io);
-    if std::fs::metadata(&source).map_err(io)?.len() != file.bytes || sum(&source)? != file.sha256 {
+    let sum = |p: &Path| hrafn_embed::cache::sha256_file(b, p).map_err(io);
+    if eitri::fs::metadata(b, &source).map_err(io)?.len() != file.bytes
+        || sum(&source)? != file.sha256
+    {
         return Err(corrupt());
     }
     let dest = dir.join(file.name);
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
+        eitri::fs::create_dir_all(b, parent).map_err(io)?;
     }
     let part = dir.join(format!("{}.import", file.name));
-    if part.exists() {
-        std::fs::remove_file(&part).map_err(io)?;
+    if eitri::fs::present(b, &part) {
+        eitri::fs::remove_file(b, &part).map_err(io)?;
     }
-    if std::fs::hard_link(&source, &part).is_err() {
-        std::fs::copy(&source, &part).map_err(io)?;
+    if eitri::fs::hard_link(b, &source, &part).is_err() {
+        eitri::fs::copy(b, &source, &part).map_err(io)?;
         if sum(&part)? != file.sha256 {
-            annall::done(std::fs::remove_file(&part), "std::fs::remove_file");
+            annall::done(eitri::fs::remove_file(b, &part), "std::fs::remove_file");
             return Err(corrupt());
         }
     }
-    eitri::rename_file(&part, &dest).map_err(|e| ImportError::Io(e.to_string()))?;
+    eitri::rename_file(b, &part, &dest).map_err(|e| ImportError::Io(e.to_string()))?;
     Ok(dest)
 }
 
@@ -352,7 +371,7 @@ mod tests {
         run(async {
             let dir = tempfile::tempdir().unwrap();
             {
-                let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+                let (store, db) = crate::search::kept::open_test(dir.path()).await;
                 let first = Installs::new(db);
                 assert_eq!(first.row("m").await, None);
                 first.apply("m", Event::Start(By::Download)).await.unwrap();
@@ -367,8 +386,11 @@ mod tests {
                     )
                     .await
                     .unwrap();
+                // joined before the file is opened again (a dropped store only queues its stop)
+                drop(first);
+                crate::search::kept::end_test(store).await;
             }
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let next = Installs::new(db);
             next.apply("o", Event::Start(By::Download)).await.unwrap();
             for _ in 0..2 {
@@ -400,7 +422,7 @@ mod tests {
     fn a_download_before_the_start_story_is_one_install() {
         run(async {
             let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let i = Installs::new(db);
             i.apply("m", Event::Start(By::Download)).await.unwrap();
             i.at_start(&["m"]).await;
@@ -435,7 +457,7 @@ mod tests {
     fn one_install_at_a_time_per_model() {
         run(async {
             let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let i = Installs::new(db);
             i.apply("m", Event::Start(By::Download)).await.unwrap();
             assert_eq!(
@@ -463,10 +485,10 @@ mod tests {
     fn a_gone_file_moves_the_row() {
         run(async {
             let dir = tempfile::tempdir().unwrap();
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let i = Installs::new(db);
             let file = dir.path().join("w.bin");
-            eitri::fs::write(&file, b"four").unwrap();
+            eitri::fs::write_async(&file, b"four").await.unwrap();
             i.apply("m", Event::Start(By::Import)).await.unwrap();
             i.apply(
                 "m",
@@ -483,7 +505,7 @@ mod tests {
             };
             let ready = i.ready("m", files).await.unwrap();
             assert_eq!((ready.sha.as_str(), ready.assets.len()), ("s", 1));
-            std::fs::remove_file(&file).unwrap();
+            eitri::fs::remove_file_async(&file).await.unwrap();
             assert_eq!(i.ready("m", files).await, None);
             assert_eq!(
                 i.row("m").await,
@@ -499,27 +521,30 @@ mod tests {
     /// An import checks the sum before it links or copies, and a wrong or missing file leaves nothing.
     #[test]
     fn place_checks_the_sum_first() {
-        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        eitri::fs::write(from.path().join("f"), b"abc").unwrap();
-        let good = ModelFile {
-            name: "f",
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            bytes: 3,
-        };
-        let bad = ModelFile {
-            sha256: "00",
-            ..good
-        };
-        assert_eq!(
-            place(from.path(), to.path(), &bad),
-            Err(ImportError::Corrupt { file: "f".into() })
-        );
-        assert!(!to.path().join("f").exists());
-        assert_eq!(
-            place(from.path(), to.path(), &ModelFile { name: "g", ..good }),
-            Err(ImportError::Missing { file: "g".into() })
-        );
-        let dest = place(from.path(), to.path(), &good).unwrap();
-        assert_eq!(eitri::fs::read_to_string(dest).unwrap(), "abc");
+        saman::entry(|b| {
+            let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            eitri::fs::write(b, from.path().join("f"), b"abc").unwrap();
+            let good = ModelFile {
+                name: "f",
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                bytes: 3,
+            };
+            let bad = ModelFile {
+                sha256: "00",
+                ..good
+            };
+            assert_eq!(
+                place(b, from.path(), to.path(), &bad),
+                Err(ImportError::Corrupt { file: "f".into() })
+            );
+            assert!(!eitri::fs::present(b, to.path().join("f")));
+            assert_eq!(
+                place(b, from.path(), to.path(), &ModelFile { name: "g", ..good }),
+                Err(ImportError::Missing { file: "g".into() })
+            );
+            let dest = place(b, from.path(), to.path(), &good).unwrap();
+            assert_eq!(eitri::fs::read_to_string(b, dest).unwrap(), "abc");
+        })
+        .unwrap();
     }
 }

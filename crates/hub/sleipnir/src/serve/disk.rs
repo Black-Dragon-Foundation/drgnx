@@ -1,31 +1,126 @@
-//! `serve`'s disk guard (`docs/develop/sleipnir.md`, "The disk guard"; editing-model design §4.8): the register's
-//! items, the pass that evicts them ([`crate::sync::guard`]'s `plan` and `apply`), and the frames that carry them.
+//! `serve`'s disk guard (`docs/develop/sleipnir.md`, "The disk guard"; runner disk spec §6.3): the register's items,
+//! the pass that removes them ([`crate::sync::guard`]'s `plan_pass` and `carry_out`, under the register's policy or the
+//! built-in one), and the frames that carry them.
 //!
-//! - A pass runs before an admission while the disk is below the evict floor, every [`super::CLEANUP_EVERY`] from
-//!   `tick` (after the register is reconciled and sized), and on the hub's `evict` order.
-//! - A pass on a live link runs on a thread of its own (a removal may wait up to a minute on IO pressure), so pings go
-//!   on; an offer that comes while it runs is refused, and admitted once it is done.
+//! - A pass runs on events: a job's end when [`needs_pass`] says so, before an admission while the disk is below
+//!   `clean-below`, and on the hub's `evict` order. The free-space check (for writers outside drgnx) runs at the
+//!   interval [`check_interval`] sets from the fill rate (none for `check = "events"`), after the register is
+//!   reconciled and sized.
+//! - Job folders, runner bundles and telemetry day files are items like any other: a running attempt's folder is
+//!   active, an uncollected one a queued job's pin until `keep-uncollected` ([`job_folder_holds`]); older bundles go by
+//!   [`old_bundles`]; day files go past their kind's `max-age`.
+//! - A pass runs on the `serve-guard` class (its plan reads the register and the folder; a removal may wait up to a
+//!   minute on IO pressure), and so does the free-space check's reconcile and sizing: the loop never waits for them.
+//!   One pass at a time; the hub's orders that come meanwhile wait for it.
 //! - The hub's `pins` are kept in `<root>/pins.json`: without the hub, `serve` goes on with the last ones it had.
 //! - After a pass, and at hello and on the timer, a `disk` frame reports the items changed or gone since the last.
 
-use super::attempts::COLLECTED;
+use super::attempts::Found;
+use super::calls;
+use super::cleanup::Bundle;
+use super::work::Ctx;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
-use crate::sync::guard::{self as sg, Df, Evict, Evicted, Pins, Why};
+use crate::sync::guard::{self as sg, Df, Evicted, Pins};
 use crate::sync::outputs;
+#[cfg(test)]
+use crate::sync::register::next_round;
 use crate::sync::register::{Register, blocks_bytes, epoch_s};
 use crate::sync::slot::{self, SlotFamily};
+use forseti::disk::plan::{self as fplan, Pass, PlanPins};
+use forseti::disk::policy::{Check, DiskPolicy};
 use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use stund::Instant;
 
 /// The hub's last pins, kept under the runner folder.
 pub const PINS: &str = "pins.json";
+
+/// The artifacts among the register's ITEMS, each with its project, key and variant (its id,
+/// `forseti::artifact::item_id`), its kind, its content digest and its size.
+fn holdings(b: &saman::Blocking, root: &Path, items: &[DiskItem]) -> Vec<crate::proto::Held> {
+    let store = crate::artifact::store::Store::at(root);
+    let reg = Register::open(b, root).ok();
+    items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Artifact)
+        .filter_map(|i| forseti::artifact::parse_item_id(&i.id).map(|p| (i, p)))
+        .filter_map(|(i, (variant, project, key))| {
+            // its kind is the one its committed folder has; an item whose folder is gone is no holding
+            let (kind, dir) = crate::artifact::store::KINDS
+                .iter()
+                .find_map(|k| store.path(b, &project, variant, k, &key).map(|d| (*k, d)))?;
+            let digest = reg
+                .as_ref()
+                .and_then(|r| r.digest_of(&i.id))
+                .or_else(|| crate::artifact::store::content_digest(b, &dir).ok())
+                .unwrap_or_default();
+            Some(crate::proto::Held {
+                project,
+                key: key.0,
+                variant,
+                kind: kind.to_string(),
+                digest,
+                bytes: i.bytes,
+            })
+        })
+        .collect()
+}
+
+/// The digest and size of artifact KEY of PROJECT, VARIANT and KIND committed in ROOT's store: the register's record,
+/// else the folder's (an artifact committed before digests were recorded).
+fn digest_and_bytes(
+    b: &saman::Blocking,
+    root: &Path,
+    project: &str,
+    variant: forseti::artifact::Variant,
+    kind: &str,
+    key: &forseti::ArtifactKey,
+) -> (String, u64) {
+    let Some(dir) = crate::artifact::store::Store::at(root).path(b, project, variant, kind, key)
+    else {
+        return (String::new(), 0);
+    };
+    let id = forseti::artifact::item_id(variant, project, key);
+    let digest = Register::open(b, root)
+        .ok()
+        .and_then(|r| r.digest_of(&id))
+        .or_else(|| crate::artifact::store::content_digest(b, &dir).ok())
+        .unwrap_or_default();
+    (digest, blocks_bytes(b, &dir))
+}
+
+/// The `committed` frame of a build of KEY of KIND by a job of PROJECT in ROLE, committed in ROOT's store: the artifact
+/// is that project's, of the variant the build makes, with its content digest, size and COST_S.
+pub(super) fn committed(
+    b: &saman::Blocking,
+    root: &Path,
+    project: &forseti::ProjectId,
+    role: forseti::Role,
+    kind: &str,
+    key: &forseti::ArtifactKey,
+    cost_s: f64,
+) -> Frame {
+    let variant = forseti::artifact::variant_of(kind, role);
+    let (digest, bytes) = digest_and_bytes(b, root, &project.0, variant, kind, key);
+    Frame::Committed {
+        project: project.0.clone(),
+        key: key.0.clone(),
+        variant,
+        kind: kind.to_string(),
+        digest,
+        bytes,
+        cost_s,
+    }
+}
 /// How long a timer pass may spend sizing the register's items.
 const MEASURE_BUDGET: Duration = Duration::from_secs(5);
+
+/// How long a report may spend sizing the user's `disk.report-paths`.
+const FOREIGN_BUDGET: Duration = Duration::from_secs(5);
 
 /// What `serve` keeps of the disk between passes.
 pub(super) struct DiskState {
@@ -35,21 +130,28 @@ pub(super) struct DiskState {
     pub last_pass: Instant,
     /// A pass runs on its thread.
     pub guarding: bool,
+    /// The running pass's plan: the step of its first removal and the bytes it frees ([`freeing_of`]); `(0, 0)` while no
+    /// pass runs or the plan is not made yet.
+    pub freeing: (u8, u64),
     /// The hub's orders that came while a pass ran.
-    pub pending: Vec<(u64, Vec<Evict>)>,
+    pub pending: Vec<(u64, Vec<fplan::Evict>)>,
     /// The items as the last report had them.
     pub reported: BTreeMap<String, DiskItem>,
     /// Items gone since the last report.
     pub gone: BTreeSet<String>,
-    /// What evictions really gave back, per kind (the plan counts with it).
-    pub ratios: sg::Ratios,
+    /// When the next free-space check is due after the last pass ([`check_interval`]); none: `check = "events"`.
+    pub next_check: Option<Duration>,
+    /// The free bytes at the last check, and when: the fill rate is read from two checks.
+    pub last_free: Option<(Instant, u64)>,
+    /// The artifact copies this runner sends or takes ([`super::copies`]): what they hold of the disk.
+    pub copies: super::copies::Copies,
 }
 
 impl DiskState {
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
-    pub fn load(root: &Path, now: Instant) -> DiskState {
+    pub fn load(b: &saman::Blocking, root: &Path, now: Instant) -> DiskState {
         let pins: Pins =
-            eitri::read_string(std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
+            eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or_default();
@@ -58,74 +160,859 @@ impl DiskState {
                 "sleipnir serve: the disk guard keeps the hub's pins of {at} until it hears again"
             );
         }
+        // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
+        match Register::open(b, root) {
+            Ok(mut reg) => {
+                let n = sg::restart(b, &mut reg);
+                if n > 0 {
+                    annall::eline!(
+                        "sleipnir serve: the disk register: {n} item(s) finished after a restart"
+                    );
+                }
+            }
+            Err(e) => annall::eline!("sleipnir serve: the disk register at start: {e}"),
+        }
         DiskState {
             pins,
             last_pass: now,
             guarding: false,
+            freeing: (0, 0),
             pending: vec![],
             reported: BTreeMap::new(),
             gone: BTreeSet::new(),
-            ratios: sg::Ratios::default(),
+            // the first check comes soon after the start
+            next_check: Some(FIRST_CHECK),
+            last_free: None,
+            copies: super::copies::Copies::default(),
         }
     }
 }
 
+/// The first free-space check after `serve`'s start.
+const FIRST_CHECK: Duration = Duration::from_secs(60);
+
 /// IO pressure now, `full avg10` percent, from `/proc/pressure/io` (0 where it can't be read).
-fn io_full10_now() -> f64 {
-    eitri::read_string(std::path::Path::new("/proc/pressure/io"), eitri::SMALL_FILE)
-        .ok()
-        .and_then(|t| {
-            t.lines()
-                .find(|l| l.starts_with("full"))?
-                .split_whitespace()
-                .find_map(|w| w.strip_prefix("avg10="))?
-                .parse()
-                .ok()
-        })
-        .unwrap_or(0.0)
+fn io_full10_now(b: &saman::Blocking) -> f64 {
+    eitri::read_string(
+        b,
+        std::path::Path::new("/proc/pressure/io"),
+        eitri::SMALL_FILE,
+    )
+    .ok()
+    .and_then(|t| {
+        t.lines()
+            .find(|l| l.starts_with("full"))?
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("avg10="))?
+            .parse()
+            .ok()
+    })
+    .unwrap_or(0.0)
 }
 
-/// Whether item ID is in use: LIVE names it, or it is a job folder whose attempt the hub hasn't collected yet (read
-/// from the folder now, so a pass that waited sees an attempt that started meanwhile).
-fn in_use(root: &Path, live: &BTreeSet<String>, id: &str) -> bool {
-    live.contains(id) || (id.starts_with("jobs/") && !root.join(id).join(COLLECTED).exists())
+/// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
+/// pass plans ([`job_folder_holds`]): an attempt that starts meanwhile has a folder of its own, never a planned one.
+fn in_use(live: &BTreeSet<String>, id: &str) -> bool {
+    live.contains(id)
+}
+
+/// The `image:<id>` ids of the image artifacts named in IDS: each `artifact:` id whose folder in ROOT's store holds an
+/// image's record adds its podman image, so the image is kept as long as its artifact (placement spec §7.2, §7.3).
+pub fn image_pins(b: &saman::Blocking, root: &Path, ids: &BTreeSet<String>) -> BTreeSet<String> {
+    let store = crate::artifact::store::Store::at(root);
+    ids.iter()
+        .filter_map(|id| forseti::artifact::parse_item_id(id))
+        .filter_map(|(variant, project, key)| store.path(b, &project, variant, "image", &key))
+        .filter_map(|dir| {
+            let text = eitri::read_string(
+                b,
+                Path::new(&dir.join(crate::artifact::image::RECORD)),
+                eitri::SMALL_FILE,
+            )
+            .ok()?;
+            let rec: crate::artifact::image::Recorded = serde_json::from_str(&text).ok()?;
+            let id = rec.id.trim();
+            let id = id.strip_prefix("sha256:").unwrap_or(id);
+            (!id.is_empty()).then(|| format!("image:{id}"))
+        })
+        .collect()
+}
+
+/// The cost of the job whose `result.json` is RESULT, seconds: `max(cpu_s, wall_s)`; none for a disturbed job (its time is
+/// no fair sample) or a result without them.
+pub(super) fn job_cost(result: &serde_json::Value) -> Option<f64> {
+    if result["disturbed"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let (cpu, wall) = result["cpu_s"].as_f64().zip(result["wall_s"].as_f64())?;
+    Some(cpu.max(wall))
+}
+
+/// PINS as a pass reads them in ROOT: each pinned or active image artifact pins its podman image the same way
+/// ([`image_pins`]).
+fn pass_pins(b: &saman::Blocking, root: &Path, pins: &Pins) -> Pins {
+    let mut out = pins.clone();
+    out.active.extend(image_pins(b, root, &pins.active));
+    out.pinned.extend(image_pins(b, root, &pins.pinned));
+    out
+}
+
+/// The hub's PINS as the plan takes them (placement spec §7.2), with LIVE (what runs here now) active: what a queued
+/// job will need (the hub's `pinned`) yields only to the stop floor, after every unpinned item.
+fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
+    let p = pass_pins(b, root, pins);
+    let mut active = p.active;
+    active.extend(live);
+    PlanPins {
+        active,
+        queued: p.pinned,
+        user: BTreeSet::new(),
+    }
+}
+
+/// The plan of the user's `reclaim` (spec §6.2): every item of ITEMS that the six steps may take now: not active, not
+/// pinned (by the hub or the user), not `Unknown`, and past the `min-age` of its kind or unused as long as its kind's
+/// `max-age`; the lowest value first, each with the step and rule that name it.
+pub fn reclaim_plan(
+    items: &[forseti::disk::value::Entry],
+    pins: &PlanPins,
+    policy: &DiskPolicy,
+    now: u64,
+) -> Vec<fplan::Evict> {
+    let mut list: Vec<(f64, &str)> = items
+        .iter()
+        .filter(|e| {
+            let k = policy.kind(e.item.kind);
+            e.item.kind != ItemKind::Unknown
+                && k.style != forseti::disk::policy::Style::Never
+                && now.saturating_sub(e.item.last_used) >= k.min_age_s
+                && ![&pins.active, &pins.queued, &pins.user]
+                    .iter()
+                    .any(|set| forseti::disk::names(set, &e.item.id))
+        })
+        .map(|e| {
+            let k = policy.kind(e.item.kind);
+            (
+                forseti::disk::value::value(e, now, &k, 1.0).per_gb,
+                e.item.id.as_str(),
+            )
+        })
+        .collect();
+    list.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    list.into_iter()
+        .map(|(score, id)| fplan::Evict {
+            id: id.to_string(),
+            step: 0,
+            why: fplan::Why::Ordered("reclaim".into()),
+            score: Some(score),
+            rule: "reclaim".into(),
+        })
+        .collect()
+}
+
+/// What podman holds, from the JSON of `podman system df --format json` (an array of `{Type, RawSize, RawReclaimable}`):
+/// one entry per kind of thing that takes space, with the command for the user that would free it (never run here).
+pub fn podman_foreign(json: &str) -> Vec<forseti::disk::Foreign> {
+    let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|r| {
+            let bytes = r.get("RawSize")?.as_u64().filter(|b| *b > 0)?;
+            let what = match r.get("Type")?.as_str()? {
+                "Images" => "podman images (free with `podman image prune`)".to_string(),
+                "Containers" => {
+                    "podman containers (free with `podman container prune`)".to_string()
+                }
+                "Local Volumes" => "podman volumes (free with `podman volume prune`)".to_string(),
+                other => format!("podman {}", other.to_lowercase()),
+            };
+            Some(forseti::disk::Foreign { what, bytes })
+        })
+        .collect()
+}
+
+/// What the user's `disk.report-paths` hold: each path sized by [`eitri::tree_blocks`], which OUT_OF_TIME stops (the
+/// check's time budget); a path that was not read to its end is marked, a path that is not there is left out.
+pub fn paths_foreign(
+    b: &saman::Blocking,
+    paths: &[std::path::PathBuf],
+    out_of_time: &dyn Fn() -> bool,
+) -> Vec<forseti::disk::Foreign> {
+    paths
+        .iter()
+        .filter(|p| eitri::fs::symlink_metadata(b, p).is_ok())
+        .filter_map(|p| {
+            let size = eitri::tree_blocks(b, p, out_of_time).ok()?;
+            let mut what = p.display().to_string();
+            if !size.complete {
+                what.push_str(" (not read to its end)");
+            }
+            Some(forseti::disk::Foreign {
+                what,
+                bytes: size.bytes,
+            })
+        })
+        .collect()
+}
+
+/// FOREIGN with the rest: what `TOTAL` holds that is neither free (FREE), drgnx's (OURS) nor in FOREIGN, as "other
+/// programs" (none when it is nothing).
+pub fn with_the_rest(
+    mut foreign: Vec<forseti::disk::Foreign>,
+    total: u64,
+    free: u64,
+    ours: u64,
+) -> Vec<forseti::disk::Foreign> {
+    let known: u64 = foreign.iter().map(|f| f.bytes).sum();
+    let rest = total
+        .saturating_sub(free)
+        .saturating_sub(ours)
+        .saturating_sub(known);
+    if rest > 0 {
+        foreign.push(forseti::disk::Foreign {
+            what: "other programs".into(),
+            bytes: rest,
+        });
+    }
+    foreign
 }
 
 /// The bytes are GiB, rounded up.
-fn gib(bytes: u64) -> u64 {
+pub(super) fn gib(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)
 }
 
-impl<W: Write> Serve<W> {
-    /// The rules this runner's passes keep: §4.8's, with the owner's cap from its own `runner.conf` (the hub's own
-    /// cap applies to its orders, [`owners_quota`]).
-    pub(super) fn disk_rules(&self) -> DiskRules {
-        let storage = self.platform.storage();
-        // a hosted runner's small disk gets floors that scale to it
-        // (read only for a hosted runner: a pass's own `df` reads are the guard's to count)
-        let total_gb = if storage.hosted {
-            self.platform
-                .df(&self.cfg.root)
-                .map_or(0, |d| d.total / sg::GB)
-        } else {
-            0
+/// Whether an event (spec §6.3: a job's end, a commit, a pull, a new slot, an admission that needs NEED more bytes, a
+/// new policy) starts a pass over ITEMS under POLICY with DF: free space under `clean-below` (plus NEED), a class over
+/// its budget, or drgnx over `total`.
+pub fn needs_pass(
+    items: &[DiskItem],
+    policy: &DiskPolicy,
+    df: forseti::disk::plan::Df,
+    need: u64,
+) -> bool {
+    if df.avail < policy.clean_below.saturating_add(need) {
+        return true;
+    }
+    let ours: u64 = items.iter().map(|i| i.bytes).sum();
+    if ours > policy.total {
+        return true;
+    }
+    let mut per_class: BTreeMap<ItemKind, u64> = BTreeMap::new();
+    for i in items {
+        *per_class
+            .entry(forseti::disk::policy::class_of(i.kind))
+            .or_default() += i.bytes;
+    }
+    // a class with no share has no budget to be over
+    per_class.into_iter().any(|(k, bytes)| {
+        let budget = policy.budget(k);
+        budget > 0 && bytes > budget
+    })
+}
+
+/// When the free-space check reads the disk next (spec §6.3), for writers outside drgnx: `auto` at
+/// `clamp((F - F_low) / fill rate / 4, 1 min, 30 min)` (30 min with no fill rate or a disk that does not fill), `every`
+/// at its own interval, `events` never.
+pub fn check_interval(
+    check: Check,
+    free: u64,
+    clean_below: u64,
+    fill_rate: Option<f64>,
+) -> Option<Duration> {
+    const MIN_S: f64 = 60.0;
+    const MAX_S: f64 = 1800.0;
+    match check {
+        Check::Events => None,
+        Check::Every(s) => Some(Duration::from_secs(s)),
+        Check::Auto => {
+            let s = match fill_rate {
+                _ if free <= clean_below => MIN_S,
+                Some(rate) if rate > 0.0 => {
+                    ((free - clean_below) as f64 / rate / 4.0).clamp(MIN_S, MAX_S)
+                }
+                // no fill rate yet, or a disk that empties
+                _ => MAX_S,
+            };
+            Some(Duration::from_secs(s as u64))
+        }
+    }
+}
+
+/// The job folders of FOLDERS (every hub's, under ROOT) that a pass must keep (spec §12): a running attempt's is active;
+/// one its hub has not collected stays as a queued job's pin (only the stop floor takes it, last) until it is
+/// `keep-uncollected` (KEEP_UNCOLLECTED_S) old. A collected one goes by its kind's `keep`. Returns (active, queued).
+pub fn job_folder_holds(
+    root: &Path,
+    folders: &[Found],
+    keep_uncollected_s: u64,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut active, mut queued) = (BTreeSet::new(), BTreeSet::new());
+    for f in folders {
+        // the register's id of a job folder is its path under the runner folder
+        let Ok(rel) = f.dir.strip_prefix(root) else {
+            continue;
         };
+        let id = rel.display().to_string();
+        if f.state == crate::proto::AttemptState::Running {
+            active.insert(id);
+        } else if !f.collected && f.age_s < keep_uncollected_s {
+            queued.insert(id);
+        }
+    }
+    (active, queued)
+}
+
+/// The runner bundles (`bin/<name>`) to remove (spec §12, kind `version`): OWN (the one this `serve` runs from), every
+/// newer one, every one a process runs from or a running attempt (any hub's, of FOLDERS) started from stays; of the older
+/// ones, the newest KEEP_NEWEST stay.
+pub fn old_bundles(
+    own: &str,
+    bundles: &[Bundle],
+    folders: &[Found],
+    keep_newest: u32,
+) -> Vec<String> {
+    let list: Vec<fplan::Version> = bundles
+        .iter()
+        .map(|b| fplan::Version {
+            name: b.name.clone(),
+            mtime: b
+                .mtime
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            held: b.in_use
+                || folders.iter().any(|f| {
+                    f.meta.bundle == b.name && f.state == crate::proto::AttemptState::Running
+                }),
+        })
+        .collect();
+    fplan::versions_to_drop(&list, own, keep_newest)
+}
+
+/// The register's sidecar images (named [`PX_NAME`]) to remove: CURRENT (`image:<id>`, the one this `serve` runs its
+/// sidecars from) and every newer one stay; of the older ones, the newest one stays (spec §12, `keep-newest = 1`).
+pub fn old_px(items: &[DiskItem], current: &str) -> Vec<String> {
+    let list: Vec<fplan::Version> = items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Image && i.name.as_deref() == Some(PX_NAME))
+        .map(|i| fplan::Version {
+            name: i.id.clone(),
+            mtime: i.created,
+            held: false,
+        })
+        .collect();
+    fplan::versions_to_drop(&list, current, 1)
+}
+
+/// The register's name of the relay sidecar's images.
+pub const PX_NAME: &str = "localhost/drgnx-px";
+
+/// What a `disk` report reads of the folder and the machine ([`Ctx::disk_read`]); the owner makes the report of it.
+pub(super) struct DiskRead {
+    items: Vec<DiskItem>,
+    df: Df,
+    quota: Option<u64>,
+    btrfs_unallocated: Option<u64>,
+    fs: Vec<forseti::disk::FsReading>,
+    storage: super::platform::Storage,
+    rules: DiskRules,
+    /// The report's number ([`crate::sync::register::next_round`]).
+    round: u64,
+    /// The hash of the policy the register keeps (none sent yet: empty).
+    policy_hash: String,
+    profile: forseti::Profile,
+    /// Every item's state, as the register has it.
+    states: BTreeMap<String, forseti::disk::state::ItemState>,
+    /// Every item's value under the policy now.
+    values: BTreeMap<String, forseti::disk::value::ItemValue>,
+    /// What other programs hold, never planned.
+    foreign: Vec<forseti::disk::Foreign>,
+}
+
+impl Ctx {
+    /// The policy this runner's passes keep (runner disk spec §5.2, §9): the hub's last `disk-policy`, else the built-in
+    /// one for this disk's size and profile; the owner's own cap (`runner.conf` `[disk] quota_gb`) lowers the quota.
+    pub(super) fn disk_policy(&self, b: &saman::Blocking) -> DiskPolicy {
+        let total = self.platform.df(b, &self.cfg.root).map_or(0, |d| d.total);
+        self.disk_policy_for(b, total)
+    }
+
+    /// [`Self::disk_policy`] for a disk of TOTAL bytes: a pass that has read `df` takes its size from that reading, so
+    /// one decision costs one `statvfs`.
+    pub(super) fn disk_policy_for(&self, b: &saman::Blocking, total: u64) -> DiskPolicy {
+        let root = &self.cfg.root;
+        let mut p = match Register::open(b, root) {
+            Ok(reg) => reg.policy_or_builtin(total, self.cfg.profile),
+            Err(_) => {
+                forseti::disk::policy::resolve(
+                    total,
+                    self.cfg.profile,
+                    &Default::default(),
+                    Default::default(),
+                )
+                .0
+            }
+        };
+        if let Some(own) = owners_quota(self.platform.disk_quota_gb(), None) {
+            let own = own.saturating_mul(sg::GB);
+            p.quota = Some(p.quota.map_or(own, |q| q.min(own)));
+        }
+        p
+    }
+
+    /// The rules the `disk` report's per-kind figures still read (the hub's view moves onto the policy in W3).
+    fn report_rules(&self) -> DiskRules {
         DiskRules {
             quota_gb: owners_quota(self.platform.disk_quota_gb(), None),
-            ..DiskRules::for_machine(total_gb, storage.hosted)
+            ..DiskRules::standard()
         }
     }
 
     /// Every filesystem the runner's folders live on: the runner folder's first, then the image store's graph root.
-    fn fs_now(&self) -> Vec<forseti::disk::FsReading> {
+    fn fs_now(&self, b: &saman::Blocking) -> Vec<forseti::disk::FsReading> {
         self.platform
-            .fs_readings(std::slice::from_ref(&self.cfg.root))
+            .fs_readings(b, std::slice::from_ref(&self.cfg.root))
     }
 
-    /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
-    /// active.
-    pub(super) fn live_ids(&self) -> BTreeSet<String> {
-        let mut out = self.disk.pins.active.clone();
+    /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
+    /// never reported as empty.
+    fn disk_read(&self, b: &saman::Blocking) -> Option<DiskRead> {
+        let root = &self.cfg.root;
+        let mut reg = match Register::open(b, root) {
+            Ok(r) => r,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the disk register: {e}: no disk report");
+                return None;
+            }
+        };
+        let df: Df = self.platform.df(b, root).ok()?;
+        let policy = self.disk_policy_for(b, df.total);
+        let round = match reg.next_round(b, epoch_s().saturating_mul(1000)) {
+            Ok(n) => n,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the disk register: {e}: no disk report");
+                return None;
+            }
+        };
+        let items = reg.items();
+        let ours: u64 = items.iter().map(|i| i.bytes).sum();
+        // what other programs hold is read within a time budget and never planned
+        let start = stund::now();
+        let out_of_time = || stund::now().saturating_sub(start) >= FOREIGN_BUDGET;
+        let mut foreign = self
+            .platform
+            .podman_df(b)
+            .map(|json| podman_foreign(&json))
+            .unwrap_or_default();
+        let paths: Vec<std::path::PathBuf> = policy.report_paths.iter().map(Into::into).collect();
+        foreign.extend(paths_foreign(b, &paths, &out_of_time));
+        Some(DiskRead {
+            values: forseti::disk::value::item_values(&reg.kept(), epoch_s(), &policy),
+            states: reg.states().into_iter().collect(),
+            items,
+            df,
+            quota: policy.quota,
+            btrfs_unallocated: self.platform.btrfs_unallocated(b, root),
+            fs: self.fs_now(b),
+            storage: self.platform.storage(),
+            rules: self.report_rules(),
+            round,
+            policy_hash: reg.policy().map(|p| p.hash).unwrap_or_default(),
+            profile: self.cfg.profile,
+            foreign: with_the_rest(foreign, df.total, df.avail, ours),
+        })
+    }
+
+    /// The `inventory` frame: every artifact this runner holds, whole (the hub's presence is the runner's word). A
+    /// register that can't be read says nothing: a torn register is never an empty inventory.
+    fn inventory(&self, b: &saman::Blocking) -> Option<Frame> {
+        let reg = match Register::open(b, &self.cfg.root) {
+            Ok(r) => r,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the disk register: {e}: no inventory");
+                return None;
+            }
+        };
+        let artifacts = holdings(b, &self.cfg.root, &reg.items());
+        Some(Frame::Inventory { artifacts })
+    }
+
+    /// The plan of the user's `reclaim` from the register and the policy now (none when either can't be read), with
+    /// HUB_PINS and what HELD says runs here.
+    fn reclaim_now(
+        &self,
+        b: &saman::Blocking,
+        hub_pins: Pins,
+        held: BTreeSet<String>,
+    ) -> Vec<fplan::Evict> {
+        let root = &self.cfg.root;
+        let (Ok(reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
+            return Vec::new();
+        };
+        let live = live_ids(b, root, &hub_pins, held);
+        let pins = plan_pins(b, root, &hub_pins, live);
+        reclaim_plan(
+            &reg.kept(),
+            &pins,
+            &self.disk_policy_for(b, df.total),
+            epoch_s(),
+        )
+    }
+
+    /// Whether a pass is due now ([`needs_pass`]: a budget over, the disk low).
+    fn pass_due(&self, b: &saman::Blocking) -> bool {
+        let root = &self.cfg.root;
+        let (Ok(reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
+            return false;
+        };
+        needs_pass(&reg.items(), &self.disk_policy_for(b, df.total), df, 0)
+    }
+
+    /// The `committed` frame of SPEC's artifact build, which passed with RESULT (none: SPEC builds no artifact).
+    pub(super) fn committed_of(
+        &self,
+        b2: &saman::Blocking,
+        spec: &forseti::JobSpec,
+        result: &serde_json::Value,
+    ) -> Option<Frame> {
+        let b = spec.derived.build.as_ref()?;
+        Some(committed(
+            b2,
+            &self.cfg.root,
+            &spec.project,
+            spec.role,
+            &b.kind,
+            &b.key,
+            job_cost(result).unwrap_or(0.0),
+        ))
+    }
+
+    /// The attempt in DIR (job SPEC's) joins the register as a job folder, at admission.
+    pub(super) fn register_job(&self, b: &saman::Blocking, dir: &Path, spec: &forseti::JobSpec) {
+        let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
+            return;
+        };
+        let key = SlotFamily::of(spec);
+        let now = epoch_s();
+        let item = DiskItem {
+            id: rel.display().to_string(),
+            kind: ItemKind::JobFolder,
+            owner: key.project,
+            machine: String::new(),
+            bytes: 0,
+            last_used: now,
+            created: now,
+            name: None,
+            budget_bytes: None,
+            trust: key.trust,
+        };
+        let added = Register::open(b, &self.cfg.root).and_then(|mut r| r.add(b, item, rel));
+        super::note("the disk register", added);
+    }
+
+    /// Instance N of the slot family job SPEC runs on joins the register (or is used again), at its start.
+    pub(super) fn register_slot(&self, b: &saman::Blocking, spec: &forseti::JobSpec, n: u32) {
+        let key = SlotFamily::of(spec);
+        let p = slot::paths(&self.cfg.root, &key, n);
+        let added = Register::open(b, &self.cfg.root)
+            .and_then(|mut r| slot::register(b, &mut r, &p, &key, n, epoch_s()));
+        super::note("the disk register", added);
+    }
+
+    /// How many instances a slot family may have here: what the free disk above `clean-below` holds at the p95 sizes
+    /// the register measured ([`slot::slot_limit`]), at most the runner's `max_slots`.
+    pub(super) fn slot_limit(&self, b: &saman::Blocking) -> u32 {
+        let free = self.platform.df(b, &self.cfg.root).map_or(0, |d| d.avail);
+        let floor = self.disk_policy(b).clean_below;
+        let (slot_p95, build_p95) = Register::open(b, &self.cfg.root).map_or((0, 0), |r| {
+            (r.p95(ItemKind::Slot), r.p95(ItemKind::BuildDir))
+        });
+        slot::slot_limit(
+            free.saturating_sub(floor),
+            slot_p95,
+            build_p95,
+            self.platform.max_slots(),
+        )
+    }
+
+    /// What the attempt in DIR took on the disk at its end, GiB: its folder and its slot's build dir (`st_blocks`).
+    /// The register keeps the folder's size.
+    pub(super) fn measured_gib(&self, b: &saman::Blocking, dir: &Path, slot: Option<&str>) -> u64 {
+        let own = blocks_bytes(b, dir);
+        let build = slot.map_or(0, |sid| {
+            blocks_bytes(b, &self.cfg.root.join("slots-target").join(sid))
+        });
+        if let Ok(rel) = dir.strip_prefix(&self.cfg.root)
+            && let Ok(mut reg) = Register::open(b, &self.cfg.root)
+            && let Some((mut item, rel_kept)) = reg.get(&rel.display().to_string())
+        {
+            item.bytes = own;
+            item.last_used = epoch_s();
+            super::note("the disk register", reg.add(b, item, &rel_kept));
+        }
+        gib(own + build)
+    }
+}
+
+/// What is in use now in ROOT: HELD (what the live attempts hold, [`Serve::live_held`]) and what the hub's PINS say is
+/// active (an active image artifact's podman image with it, read from its folder).
+pub(super) fn live_ids(
+    b: &saman::Blocking,
+    root: &Path,
+    pins: &Pins,
+    held: BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut out = pass_pins(b, root, pins).active;
+    out.extend(held);
+    out
+}
+
+/// What a disk guard pass is given by the loop.
+struct GuardIn {
+    /// The hub's order (its number, its removals); none: the plan for the register now.
+    order: Option<(u64, Vec<fplan::Evict>)>,
+    /// Nothing runs here.
+    idle: bool,
+    /// What the live attempts hold ([`Serve::live_held`]).
+    held: BTreeSet<String>,
+    /// The hub's last pins.
+    pins: Pins,
+    /// The loop's events, on a live link: the hub hears `evicting` before the first removal. None: driven by hand.
+    events: Option<std::sync::mpsc::Sender<Event>>,
+}
+
+/// The step of the first removal of PLAN and the bytes of the items it removes (ITEMS: the register now), as a waiting
+/// job's text names them ([`forseti::WaitReason::DiskLow`]). Step 0: the plan removes nothing.
+pub(super) fn freeing_of(plan: &[fplan::Evict], items: &[DiskItem]) -> (u8, u64) {
+    let Some(first) = plan.first() else {
+        return (0, 0);
+    };
+    let ids: BTreeSet<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+    let bytes = items
+        .iter()
+        .filter(|i| ids.contains(i.id.as_str()))
+        .map(|i| i.bytes)
+        .sum();
+    (first.step, bytes)
+}
+
+/// What a pass did: for the hub's order NUMBER, the removals DONE, and the `evicting` items a pass driven by hand
+/// kept for the loop to send.
+struct GuardOut {
+    number: Option<u64>,
+    done: Vec<Evicted>,
+    going: Vec<sg::Going>,
+}
+
+/// What the free-space check read: the disk (none when `df` failed), the items the register lost.
+struct TimerRead {
+    df: Option<Df>,
+    gone: Vec<String>,
+}
+
+impl Ctx {
+    /// The free-space check's reads: `df`, the register reconciled with the folder and sized (a bounded walk).
+    fn guard_read(&self, b: &saman::Blocking) -> TimerRead {
+        let root = &self.cfg.root;
+        let df = self.platform.df(b, root).ok();
+        let mut gone = vec![];
+        if let Ok(mut reg) = Register::open(b, root) {
+            for rel in reg.reconcile(b) {
+                annall::eline!(
+                    "sleipnir serve: the disk register doesn't know {}: reported, kept",
+                    rel.display()
+                );
+            }
+            gone = reg.take_gone();
+            reg.measure(b, MEASURE_BUDGET);
+        }
+        TimerRead { df, gone }
+    }
+
+    /// One pass: G's order, or the plan for the register now, carried out. None: nothing to do, or the register or
+    /// the disk can't be read.
+    fn guard(&self, b: &saman::Blocking, g: GuardIn) -> Option<GuardOut> {
+        let GuardIn {
+            order,
+            idle,
+            held,
+            pins: hub_pins,
+            events,
+        } = g;
+        let root = self.cfg.root.clone();
+        let live = live_ids(b, &root, &hub_pins, held);
+        let (number, plan, policy) = match order {
+            Some((n, p)) => (Some(n), p, self.disk_policy(b)),
+            None => {
+                let (plan, policy) = self.plan(b, &hub_pins, &live, idle)?;
+                (None, plan, policy)
+            }
+        };
+        if plan.is_empty() && number.is_none() {
+            return None;
+        }
+        let planned = plan_pins(b, &root, &hub_pins, BTreeSet::new());
+        let mut going: Vec<sg::Going> = vec![];
+        let done = match events {
+            Some(tx) => {
+                // the loop learns what the pass frees before the first removal: an offer that waits names it
+                let items = Register::open(b, &root)
+                    .map(|r| r.items())
+                    .unwrap_or_default();
+                let (step, bytes) = freeing_of(&plan, &items);
+                if tx.send(Event::Freeing { step, bytes }).is_err() {
+                    tracing::debug!("the disk guard's plan came after serve ended");
+                }
+                // the hub hears which artifacts go before the first removal: the loop sends it in order
+                let mut evicting = |items: &[sg::Going]| {
+                    let f = Frame::Evicting {
+                        items: items.to_vec(),
+                    };
+                    if tx.send(Event::Telemetry(f)).is_err() {
+                        tracing::debug!("the disk guard's evicting came after serve ended");
+                    }
+                };
+                run_pass(
+                    b,
+                    &root,
+                    &plan,
+                    (&live, &planned),
+                    &mut evicting,
+                    &mut sg::Means {
+                        b,
+                        df: &mut || sg::df(b, &root).map_err(statvfs_error),
+                        io_full10: &mut || io_full10_now(b),
+                        policy: &policy,
+                        log: &mut log_outcome,
+                    },
+                )
+            }
+            None => run_pass(
+                b,
+                &root,
+                &plan,
+                (&live, &planned),
+                &mut |items: &[sg::Going]| going.extend_from_slice(items),
+                &mut sg::Means {
+                    b,
+                    df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
+                    io_full10: &mut || {
+                        self.platform
+                            .machine(b, epoch_s(), &self.limits)
+                            .map_or(0.0, |m| m.psi.io_full10)
+                    },
+                    policy: &policy,
+                    log: &mut log_outcome,
+                },
+            ),
+        };
+        Some(GuardOut {
+            number,
+            done,
+            going,
+        })
+    }
+
+    /// The plan for the register now, with the policy it was made under (LIVE: what is in use now; IDLE: nothing
+    /// runs here). None when the register or the disk can't be read.
+    fn plan(
+        &self,
+        b2: &saman::Blocking,
+        hub_pins: &Pins,
+        live: &BTreeSet<String>,
+        idle: bool,
+    ) -> Option<(Vec<fplan::Evict>, DiskPolicy)> {
+        let root = &self.cfg.root;
+        let mut reg = Register::open(b2, root).ok()?;
+        let df = self.platform.df(b2, root).ok()?;
+        let policy = self.disk_policy_for(b2, df.total);
+        // what slots left under `slots-target/` from before is registered idle and goes at the next pass
+        if let Err(e) = outputs::register_legacy_targets(b2, &mut reg, epoch_s()) {
+            annall::eline!("sleipnir serve: the legacy build dirs: {e}");
+        }
+        // the runner bundles and the telemetry day files are items too (spec §12)
+        let bundles = super::cleanup::bundles(b2, root);
+        super::note(
+            "the disk register",
+            super::cleanup::register_bundles(b2, &mut reg, &bundles),
+        );
+        super::note(
+            "the disk register",
+            super::telemetry_store::Store::at(&root.join("telemetry"))
+                .register_days(b2, &mut reg)
+                .map(|_| ()),
+        );
+        // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
+        let folders = super::attempts::scan(b2, root, &|u| self.platform.active(b2, u));
+        let (running, uncollected) = job_folder_holds(root, &folders, policy.keep_uncollected_s);
+        let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
+        let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
+        // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
+        let forced = self.fs_now(b2).iter().any(|r| {
+            r.btrfs
+                .as_ref()
+                .is_some_and(|b| forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor)
+        });
+        let pass = Pass {
+            df: Df {
+                total: df.total,
+                avail: if forced { 0 } else { df.avail },
+            },
+            trash_pending: 0,
+            idle,
+            now: epoch_s(),
+        };
+        let mut pins = plan_pins(b2, root, hub_pins, live.clone());
+        pins.active.extend(running);
+        pins.queued.extend(uncollected);
+        // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
+        // newest older one) is never taken, not even at the stop floor
+        pins.active.extend(
+            bundles
+                .iter()
+                .filter(|b| !old.contains(&b.name))
+                .map(|b| format!("version:{}", b.name)),
+        );
+        let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
+        plan.extend(old.iter().map(|name| fplan::Evict {
+            id: format!("version:{name}"),
+            step: 0,
+            why: fplan::Why::Ordered("an older runner bundle".into()),
+            score: None,
+            rule: "disk.kinds.version.keep-newest".into(),
+        }));
+        if forced {
+            // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
+            // allocation, which `df` does not show
+            for e in plan.iter_mut().filter(|e| e.step == 1) {
+                e.step = 0;
+                e.why = fplan::Why::Ordered("btrfs under 16 GiB unallocated".into());
+            }
+        }
+        let legacy: Vec<fplan::Evict> = reg
+            .items()
+            .iter()
+            .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
+            .filter(|i| !plan.iter().any(|e| e.id == i.id))
+            .map(|i| fplan::Evict {
+                id: i.id.clone(),
+                step: 0,
+                why: fplan::Why::Ordered("a build dir from before the output pool".into()),
+                score: None,
+                rule: "legacy".into(),
+            })
+            .collect();
+        plan.extend(legacy);
+        Some((plan, policy))
+    }
+}
+
+impl<W: Write + 'static> Serve<W> {
+    /// What the live attempts hold now: their job folders, their slots and build dirs, and the caches they mount
+    /// (with the hub's active pins, [`live_ids`]: what is in use).
+    pub(super) fn live_held(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
         for l in self.live.values() {
             if let Ok(rel) = l.dir.strip_prefix(&self.cfg.root) {
                 out.insert(rel.display().to_string());
@@ -153,188 +1040,254 @@ impl<W: Write> Serve<W> {
         out
     }
 
-    /// The pins the hub sent: kept, and written down for a `serve` that runs without the hub.
+    /// The pins the hub sent: kept, and written down (on the control class) for a `serve` that runs without the hub.
     pub(super) fn pins(&mut self, mut pins: Pins) -> Next {
         pins.learned_at = Some(epoch_s());
         let body = serde_json::to_vec(&pins).unwrap_or_default();
-        super::note(
-            "pins",
-            eitri::replace_file(
-                std::path::Path::new(&self.cfg.root.join(PINS)),
-                AsRef::<[u8]>::as_ref(&body),
-            ),
-        );
         self.disk.pins = pins;
-        Next::Go
+        let path = self.cfg.root.join(PINS);
+        self.call(
+            &calls::CONTROL,
+            "pins",
+            None,
+            move |b| {
+                super::note(
+                    "pins",
+                    eitri::replace_file(
+                        b,
+                        std::path::Path::new(&path),
+                        AsRef::<[u8]>::as_ref(&body),
+                    ),
+                )
+            },
+            |_, _b, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the pins: {e}");
+                }
+                Next::Go
+            },
+        )
     }
 
     /// The hub's order ORDER: IDS removed for WHY, each re-checked first.
     pub(super) fn evict(&mut self, order: u64, ids: Vec<String>, why: String) -> Next {
         let plan = ids
             .into_iter()
-            .map(|id| Evict {
+            .map(|id| fplan::Evict {
                 id,
-                why: Why::Ordered(why.clone()),
+                step: 0,
+                why: fplan::Why::Ordered(why.clone()),
+                score: None,
+                rule: "reclaim".into(),
             })
             .collect();
         self.guard_pass(Some((order, plan)))
     }
 
-    /// Before an admission: below the evict floor a pass runs first. True while it runs on its thread (the offer
-    /// waits for it).
-    pub(super) fn guard_before_admission(&mut self) -> bool {
-        if self.disk.guarding {
-            return true;
+    /// The hub's policy POLICY (of hash HASH): kept in the register, across restarts, and the next pass runs by it.
+    pub(super) fn disk_policy_frame(&mut self, hash: &str, policy: &DiskPolicy) -> Next {
+        // a policy whose hash is not the one the frame names was damaged on the way: it is not kept
+        if policy.hash != hash {
+            annall::eline!(
+                "sleipnir serve: a disk policy of another hash than its frame's: not kept"
+            );
+            return Next::Go;
         }
-        let low = self
-            .platform
-            .df(&self.cfg.root)
-            .is_ok_and(|d| d.below_evict(&self.disk_rules()));
-        if low {
-            self.guard_pass(None);
-        }
-        self.disk.guarding
+        let (root, policy) = (self.cfg.root.clone(), policy.clone());
+        self.call(
+            &calls::CONTROL,
+            "disk-policy",
+            None,
+            move |b| {
+                super::note(
+                    "the disk policy",
+                    Register::open(b, &root).and_then(|mut r| r.set_policy(b, &policy)),
+                )
+            },
+            |s, _b, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the disk policy: {e}");
+                    return Next::Go;
+                }
+                // the next pass runs by it: a policy that makes the disk over budget starts one now
+                s.disk_event()
+            },
+        )
     }
 
-    /// The timer's pass: the register reconciled with the folder and sized (a bounded walk), a pass, a report.
+    /// The user's `reclaim` (spec §6.2): planned here from the register and the policy, answered as `reclaimed`; unless
+    /// DRY_RUN, the plan is carried out as the order's pass.
+    pub(super) fn reclaim(&mut self, order: u64, dry_run: bool) -> Next {
+        let (ctx, hub_pins, held) = (self.ctx(), self.disk.pins.clone(), self.live_held());
+        self.call(
+            &calls::PROBE,
+            "reclaim",
+            None,
+            move |b| ctx.reclaim_now(b, hub_pins, held),
+            move |s, _b, done| {
+                let plan = match done {
+                    Ok(p) => p,
+                    Err(e) => {
+                        annall::eline!("sleipnir serve: the reclaim plan: {e}");
+                        Vec::new()
+                    }
+                };
+                let again = Frame::Reclaimed {
+                    order,
+                    plan: plan.clone(),
+                };
+                if s.send(&again) == Next::Stop {
+                    return Next::Stop;
+                }
+                if dry_run || plan.is_empty() {
+                    return Next::Go;
+                }
+                s.guard_pass(Some((order, plan)))
+            },
+        )
+    }
+
+    /// The free-space check is due (spec §6.3): the interval the last check set has passed since the last pass.
+    pub(super) fn disk_check_due(&self) -> bool {
+        !self.disk.guarding
+            && self
+                .disk
+                .next_check
+                .is_some_and(|every| self.disk.last_pass.elapsed() >= every)
+    }
+
+    /// An event that may need a pass (spec §6.3: a job's end): a pass runs when [`needs_pass`] says so.
+    pub(super) fn disk_event(&mut self) -> Next {
+        if self.disk.guarding || self.running("disk-event") {
+            return Next::Go;
+        }
+        let ctx = self.ctx();
+        self.call(
+            &calls::PROBE,
+            "disk-event",
+            None,
+            move |b| ctx.pass_due(b),
+            |s, _b, due| match due {
+                Ok(true) if !s.disk.guarding => s.guard_pass(None),
+                Ok(_) => Next::Go,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the disk event: {e}");
+                    Next::Go
+                }
+            },
+        )
+    }
+
+    /// The free-space check (for writers outside drgnx): the register reconciled with the folder and sized (a bounded
+    /// walk), a pass, a report; the next check's interval set by the fill rate since the last.
+    /// The reads run on the guard class ([`Ctx::guard_read`]).
     pub(super) fn guard_timer(&mut self) -> Next {
         self.disk.last_pass = Instant::now();
-        if let Ok(mut reg) = Register::open(&self.cfg.root) {
-            for rel in reg.reconcile() {
-                annall::eline!(
-                    "sleipnir serve: the disk register doesn't know {}: reported, kept",
-                    rel.display()
-                );
-            }
-            self.disk.gone.extend(reg.take_gone());
-            reg.measure(MEASURE_BUDGET);
+        if self.running("guard-timer") {
+            return Next::Go;
         }
+        let ctx = self.ctx();
+        self.call(
+            &calls::GUARD,
+            "guard-timer",
+            None,
+            move |b| {
+                let read = ctx.guard_read(b);
+                let policy = read.df.map(|df| ctx.disk_policy_for(b, df.total));
+                (read, policy)
+            },
+            |s, _b, done| match done {
+                Ok((read, policy)) => s.guard_timed(read, policy),
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the free-space check: {e}");
+                    Next::Go
+                }
+            },
+        )
+    }
+
+    /// The free-space check read READ (POLICY: the disk's, when `df` answered): the next check's interval, then a
+    /// pass and a report.
+    fn guard_timed(&mut self, read: TimerRead, policy: Option<DiskPolicy>) -> Next {
+        if let (Some(df), Some(policy)) = (read.df, policy) {
+            let rate = self.disk.last_free.and_then(|(at, free)| {
+                let s = at.elapsed().as_secs_f64();
+                (s > 0.0).then(|| (free as f64 - df.avail as f64) / s)
+            });
+            self.disk.last_free = Some((Instant::now(), df.avail));
+            self.disk.next_check = check_interval(policy.check, df.avail, policy.clean_below, rate);
+        }
+        self.disk.gone.extend(read.gone);
         if self.guard_pass(None) == Next::Stop {
             return Next::Stop;
         }
         self.disk_report()
     }
 
-    /// One pass: ORDER's evictions, or the plan for the register now. On a live link it runs on a thread of its own;
-    /// in a test (no events) it runs here.
-    pub(super) fn guard_pass(&mut self, order: Option<(u64, Vec<Evict>)>) -> Next {
+    /// One pass: ORDER's evictions, or the plan for the register now, on the guard class ([`Ctx::guard`]); one at a
+    /// time, and an order that comes meanwhile waits for it.
+    pub(super) fn guard_pass(&mut self, order: Option<(u64, Vec<fplan::Evict>)>) -> Next {
         if self.disk.guarding {
             if let Some(o) = order {
                 self.disk.pending.push(o);
             }
             return Next::Go;
         }
-        let root = self.cfg.root.clone();
-        let rules = self.disk_rules();
-        // a timer pass also trims the output pool: below the floor every unheld folder, above it one a day each
-        let mut trim_below = None;
-        let (number, plan) = match order {
-            Some((n, p)) => (Some(n), p),
-            None => {
-                let Ok(mut reg) = Register::open(&root) else {
-                    return Next::Go;
-                };
-                let Ok(df) = self.platform.df(&root) else {
-                    return Next::Go;
-                };
-                trim_below = Some(df.below_evict(&rules));
-                // what slots left under `slots-target/` from before is registered idle and goes at the next pass
-                if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
-                    annall::eline!("sleipnir serve: the legacy build dirs: {e}");
-                }
-                let items = reg.items();
-                let ours = items.iter().map(|i| i.bytes).sum();
-                // btrfs under 16 GiB unallocated plans as if below the floor, whatever `df` says
-                let forced = self.fs_now().iter().any(|r| {
-                    r.btrfs.as_ref().is_some_and(|b| {
-                        forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
-                    })
-                });
-                let extra = sg::Extra {
-                    force_floor: forced,
-                    ratios: Some(&self.disk.ratios),
-                };
-                let mut plan =
-                    sg::plan_with(df, ours, &items, &self.disk.pins, &rules, epoch_s(), &extra);
-                if forced {
-                    // `apply` stops a floor eviction once `df` says the floor is met: these are ordered by btrfs's
-                    // allocation, which `df` does not show
-                    for e in &mut plan {
-                        if e.why == Why::Floor {
-                            e.why = Why::Ordered("btrfs under 16 GiB unallocated".into());
-                        }
-                    }
-                }
-                plan.extend(
-                    items
-                        .iter()
-                        .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
-                        .filter(|i| !plan.iter().any(|e| e.id == i.id))
-                        .map(|i| Evict {
-                            id: i.id.clone(),
-                            why: Why::Ordered("a build dir from before the output pool".into()),
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                (None, plan)
-            }
+        let g = GuardIn {
+            order,
+            idle: self.live.is_empty(),
+            held: self.live_held(),
+            pins: self.disk.pins.clone(),
+            events: self.events.clone(),
         };
-        let pool = trim_below
-            .filter(|_| root.join("pool").is_dir())
-            .and_then(|below| self.pool().map(|p| (p, below)));
-        if plan.is_empty() && number.is_none() && pool.is_none() {
-            return Next::Go;
-        }
-        let live = self.live_ids();
-        if let Some(tx) = self.events.clone() {
-            let started = saman::spawn_thread("sleipnir-disk-guard", move || {
-                let done = run_pass(
-                    &root,
-                    &plan,
-                    &live,
-                    &mut || sg::df(&root),
-                    &mut io_full10_now,
-                    &rules,
-                    pool,
-                );
-                // the loop may have ended meanwhile: nothing then waits for the answer
-                if tx.send(Event::Guarded(number, done)).is_err() {
-                    tracing::debug!("the disk guard's answer came after serve ended");
+        let ctx = self.ctx();
+        self.disk.guarding = true;
+        self.call(
+            &calls::GUARD,
+            "guard",
+            None,
+            move |b| ctx.guard(b, g),
+            |s, _b, done| match done {
+                Ok(Some(g)) => {
+                    if !g.going.is_empty()
+                        && s.send(&Frame::Evicting { items: g.going }) == Next::Stop
+                    {
+                        return Next::Stop;
+                    }
+                    s.guarded(g.number, g.done)
                 }
-            });
-            match started {
-                Ok(_) => self.disk.guarding = true,
-                Err(e) => annall::eline!("sleipnir serve: the disk guard did not start: {e}"),
-            }
+                Ok(None) => s.guard_idle(),
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the disk guard: {e}");
+                    s.guard_idle()
+                }
+            },
+        )
+    }
+
+    /// The running pass says what it frees (its first step, the bytes): an offer refused meanwhile names them.
+    pub(super) fn freeing(&mut self, step: u8, bytes: u64) {
+        self.disk.freeing = (step, bytes);
+    }
+
+    /// No pass runs now: an order that waited runs next.
+    fn guard_idle(&mut self) -> Next {
+        self.disk.guarding = false;
+        self.disk.freeing = (0, 0);
+        if self.disk.pending.is_empty() {
             return Next::Go;
         }
-        let platform = &self.platform;
-        let limits = &self.limits;
-        let done = run_pass(
-            &root,
-            &plan,
-            &live,
-            &mut || platform.df(&root),
-            &mut || {
-                platform
-                    .machine(epoch_s(), limits)
-                    .map_or(0.0, |m| m.psi.io_full10)
-            },
-            &rules,
-            pool,
-        );
-        self.guarded(number, done)
+        let next = self.disk.pending.remove(0);
+        self.guard_pass(Some(next))
     }
 
     /// A pass ended with DONE (for the hub's order NUMBER): the hub hears what went and what stayed, and the disk now;
     /// an order that waited runs next.
     pub(super) fn guarded(&mut self, number: Option<u64>, done: Vec<Evicted>) -> Next {
         self.disk.guarding = false;
+        self.disk.freeing = (0, 0);
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
-            if let Some(freed) = e.freed {
-                self.disk.ratios.observe(e.kind, e.bytes, freed);
-            }
             self.mark(&e.id, "evicted", &e.why.text());
             self.disk.gone.insert(e.id.clone());
             if let Some(sid) = e.id.strip_prefix("slot:") {
@@ -352,31 +1305,27 @@ impl<W: Write> Serve<W> {
         if self.disk_report() == Next::Stop {
             return Next::Stop;
         }
-        if !self.disk.pending.is_empty() {
-            let next = self.disk.pending.remove(0);
-            return self.guard_pass(Some(next));
-        }
-        Next::Go
+        self.guard_idle()
     }
 
     /// The `inventory` frame, at hello: every artifact this runner holds, whole (the hub's presence is the runner's word).
     /// A register that can't be read says nothing: a torn register is never an empty inventory.
     pub(super) fn inventory(&mut self) -> Next {
-        let reg = match Register::open(&self.cfg.root) {
-            Ok(r) => r,
-            Err(e) => {
-                annall::eline!("sleipnir serve: the disk register: {e}: no inventory");
-                return Next::Go;
-            }
-        };
-        let artifacts = reg
-            .items()
-            .iter()
-            .filter(|i| i.kind == ItemKind::Artifact)
-            .filter_map(|i| forseti::artifact::parse_item_id(&i.id))
-            .map(|(role, _, key)| crate::proto::Held { key: key.0, role })
-            .collect();
-        self.send(&Frame::Inventory { artifacts })
+        let ctx = self.ctx();
+        self.call(
+            &calls::PROBE,
+            "inventory",
+            None,
+            move |b| ctx.inventory(b),
+            |s, _b, done| match done {
+                Ok(Some(f)) => s.send(&f),
+                Ok(None) => Next::Go,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the inventory: {e}");
+                    Next::Go
+                }
+            },
+        )
     }
 
     /// The `disk` frame: the disk now and the items changed or gone since the last one (none sent before a hello).
@@ -384,25 +1333,43 @@ impl<W: Write> Serve<W> {
         if !self.hello {
             return Next::Go;
         }
-        let Some(report) = self.disk_now() else {
-            return Next::Go;
-        };
-        self.send(&Frame::Disk(report))
+        let ctx = self.ctx();
+        self.call(
+            &calls::PROBE,
+            "disk-report",
+            None,
+            move |b| ctx.disk_read(b),
+            |s, _b, done| match done {
+                Ok(Some(read)) => {
+                    let report = s.disk_now(read);
+                    s.send(&Frame::Disk(Box::new(report)))
+                }
+                Ok(None) => Next::Go,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the disk report: {e}");
+                    Next::Go
+                }
+            },
+        )
     }
 
-    /// The report as it stands; the items it carries become the last reported. None, said on stderr, when the
-    /// register can't be read: a torn register is never reported as empty.
-    fn disk_now(&mut self) -> Option<DiskReport> {
-        let root = self.cfg.root.clone();
-        let reg = match Register::open(&root) {
-            Ok(r) => r,
-            Err(e) => {
-                annall::eline!("sleipnir serve: the disk register: {e}: no disk report");
-                return None;
-            }
-        };
-        let df: Df = self.platform.df(&root).ok()?;
-        let items = reg.items();
+    /// The report of what READ found; the items it carries become the last reported.
+    fn disk_now(&mut self, read: DiskRead) -> DiskReport {
+        let DiskRead {
+            items,
+            df,
+            quota,
+            btrfs_unallocated,
+            fs,
+            storage,
+            rules,
+            round,
+            policy_hash,
+            profile,
+            states,
+            values,
+            foreign,
+        } = read;
         let now: BTreeMap<String, DiskItem> =
             items.iter().map(|i| (i.id.clone(), i.clone())).collect();
         let changed: Vec<DiskItem> = items
@@ -419,152 +1386,745 @@ impl<W: Write> Serve<W> {
                 .cloned(),
         );
         gone.retain(|id| !now.contains_key(id));
-        let rules = self.disk_rules();
-        let storage = self.platform.storage();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
             ours: items.iter().map(|i| i.bytes).sum(),
-            quota: rules.quota_gb.map(|q| q.saturating_mul(sg::GB)),
-            btrfs_unallocated: self.platform.btrfs_unallocated(&root),
+            quota,
+            btrfs_unallocated,
             classes: classes(&items, epoch_s(), &self.disk.pins, &rules),
             changed,
             gone: gone.into_iter().collect(),
-            fs: self.fs_now(),
+            fs,
             ephemeral: storage.ephemeral,
             hosted: storage.hosted,
+            round,
+            policy_hash,
+            profile: Some(profile),
+            states,
+            values,
+            foreign,
         };
         self.disk.reported = now;
-        Some(report)
-    }
-
-    /// The attempt in DIR (job SPEC's) joins the register as a job folder, at admission.
-    pub(super) fn register_job(&self, dir: &Path, spec: &forseti::JobSpec) {
-        let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
-            return;
-        };
-        let key = SlotFamily::of(spec);
-        let now = epoch_s();
-        let item = DiskItem {
-            id: rel.display().to_string(),
-            kind: ItemKind::JobFolder,
-            owner: key.project,
-            machine: String::new(),
-            bytes: 0,
-            last_used: now,
-            created: now,
-            name: None,
-            budget_bytes: None,
-            trust: key.trust,
-        };
-        let added = Register::open(&self.cfg.root).and_then(|mut r| r.add(item, rel));
-        super::note("the disk register", added);
-    }
-
-    /// Instance N of the slot family job SPEC runs on joins the register (or is used again), at its start.
-    pub(super) fn register_slot(&self, spec: &forseti::JobSpec, n: u32) {
-        let key = SlotFamily::of(spec);
-        let p = slot::paths(&self.cfg.root, &key, n);
-        let added = Register::open(&self.cfg.root)
-            .and_then(|mut r| slot::register(&mut r, &p, &key, n, epoch_s()));
-        super::note("the disk register", added);
-    }
-
-    /// How many instances a slot family may have here: what the free disk above the evict floor holds at the p95 sizes
-    /// the register measured ([`slot::slot_limit`]), at most the runner's `max_slots`.
-    pub(super) fn slot_limit(&self) -> u32 {
-        let free = self.platform.df(&self.cfg.root).map_or(0, |d| d.avail);
-        let floor = self.disk_rules().evict_below_gb.saturating_mul(sg::GB);
-        let (slot_p95, build_p95) = Register::open(&self.cfg.root).map_or((0, 0), |r| {
-            (r.p95(ItemKind::Slot), r.p95(ItemKind::BuildDir))
-        });
-        slot::slot_limit(
-            free.saturating_sub(floor),
-            slot_p95,
-            build_p95,
-            self.platform.max_slots(),
-        )
-    }
-
-    /// What the attempt in DIR took on the disk at its end, GiB: its folder and its slot's build dir (`st_blocks`).
-    /// The register keeps the folder's size.
-    pub(super) fn measured_gib(&self, dir: &Path, slot: Option<&str>) -> u64 {
-        let own = blocks_bytes(dir);
-        let build = slot.map_or(0, |sid| {
-            blocks_bytes(&self.cfg.root.join("slots-target").join(sid))
-        });
-        if let Ok(rel) = dir.strip_prefix(&self.cfg.root)
-            && let Ok(mut reg) = Register::open(&self.cfg.root)
-            && let Some((mut item, rel_kept)) = reg.get(&rel.display().to_string())
-        {
-            item.bytes = own;
-            item.last_used = epoch_s();
-            super::note("the disk register", reg.add(item, &rel_kept));
-        }
-        gib(own + build)
-    }
-
-    /// The running jobs' declared disk need they have not used yet, GiB (admission counts it as taken).
-    pub(super) fn disk_unused_gib(&self) -> u64 {
-        self.live
-            .values()
-            .filter(|l| {
-                l.meta.started.is_some() && !l.dir.join(crate::linux::result::RESULT).exists()
-            })
-            .map(|l| u64::from(l.meta.spec.disk_gib).saturating_sub(gib(blocks_bytes(&l.dir))))
-            .sum()
+        report
     }
 }
 
-/// PLAN carried out on ROOT's register, LIVE (and the job folders not collected yet) kept.
+/// A `statvfs` that failed, as the guard's `df` reports it.
+fn statvfs_error(e: std::io::Error) -> villa::Error {
+    villa::Error::io(format!("statvfs: {e}"))
+}
+
+/// The log line of one outcome of the disk guard.
+fn log_outcome(e: &Evicted) {
+    match &e.refused {
+        None => annall::eline!(
+            "sleipnir serve: the disk guard removed {} ({} bytes, {})",
+            e.id,
+            e.bytes,
+            e.why.text()
+        ),
+        Some(why) => annall::eline!(
+            "sleipnir serve: the disk guard kept {} ({}): {why}",
+            e.id,
+            e.why.text()
+        ),
+    }
+}
+
+/// PLAN carried out on ROOT's register with M, LIVE kept. The hub hears the artifacts that go first (EVICTING,
+/// artifact placement spec §7.2), and the pins it sent meanwhile (`pins.json`, which the loop writes at each `pins`)
+/// are read again at each removal.
 fn run_pass(
+    b: &saman::Blocking,
     root: &Path,
-    plan: &[Evict],
-    live: &BTreeSet<String>,
-    df: &mut dyn FnMut() -> std::io::Result<Df>,
-    io: &mut dyn FnMut() -> f64,
-    rules: &DiskRules,
-    pool: Option<(outputs::Pool, bool)>,
+    plan: &[fplan::Evict],
+    (live, planned): (&BTreeSet<String>, &PlanPins),
+    evicting: &mut dyn FnMut(&[sg::Going]),
+    m: &mut sg::Means<'_>,
 ) -> Vec<Evicted> {
-    let Ok(mut reg) = Register::open(root) else {
+    let Ok(mut reg) = Register::open(b, root) else {
         return vec![];
     };
-    let root: PathBuf = root.to_path_buf();
-    let done = sg::apply(
-        &mut reg,
-        plan,
-        &|id| in_use(&root, live, id),
-        &mut || df().map_err(|e| villa::Error::io(format!("statvfs: {e}"))),
-        io,
-        rules,
-        &mut |e| match &e.refused {
-            None => annall::eline!(
-                "sleipnir serve: the disk guard removed {} ({} bytes, {})",
-                e.id,
-                e.bytes,
-                e.why.text()
-            ),
-            Some(why) => annall::eline!(
-                "sleipnir serve: the disk guard kept {} ({}): {why}",
-                e.id,
-                e.why.text()
-            ),
-        },
-    );
-    // the output pool's folders are trimmed, never removed (below the floor: all of them)
-    if let Some((mut pool, below_floor)) = pool {
-        match pool.trim_pass(below_floor, epoch_s()) {
-            Ok(trimmed) => {
-                for t in trimmed {
-                    annall::eline!(
-                        "sleipnir serve: the disk guard trimmed {} ({} bytes)",
-                        t.id,
-                        t.freed
-                    );
-                }
-            }
-            Err(e) => annall::eline!("sleipnir serve: the disk guard's pool trim: {e}"),
+    let read = || {
+        let pins: Pins =
+            eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+        plan_pins(b, root, &pins, BTreeSet::new())
+    };
+    // only a pin the hub added after the plan (PLANNED: the pins it was made with) refuses a planned removal (a queued
+    // pin the plan took at the stop floor goes)
+    let added = || {
+        let now = read();
+        PlanPins {
+            active: now.active.difference(&planned.active).cloned().collect(),
+            queued: now.queued.difference(&planned.queued).cloned().collect(),
+            user: BTreeSet::new(),
+        }
+    };
+    let mut told = sg::Told {
+        live: &|id| in_use(live, id),
+        pins: &added,
+        evicting,
+    };
+    sg::carry_out_told(b, &mut reg, plan, &mut told, m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forseti::{ArtifactKey, JobTrust, ProjectId, Role};
+
+    fn item(id: String, kind: ItemKind) -> DiskItem {
+        DiskItem {
+            id,
+            kind,
+            owner: String::new(),
+            machine: String::new(),
+            bytes: 0,
+            last_used: 0,
+            created: 0,
+            name: None,
+            budget_bytes: None,
+            trust: JobTrust::Private,
         }
     }
-    done
+
+    // [D] tmpfs root (the 7 red fixture rows, 2026-11-30; artifact placement spec §12): the inventory names each
+    // artifact's project and variant, read from its register id, so the hub keeps one project's artifact apart from
+    // another's of the same key; and its kind and content digest, which the hub checks against the artifact's; other
+    // items are no artifacts
+    #[test]
+    fn the_inventory_names_each_artifacts_project() {
+        saman::entry(|b| {
+            use crate::artifact::store::{Store, content_digest};
+            use forseti::artifact::Variant;
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("a".repeat(64));
+            let store = Store::at(t.path());
+            let mut dirs = vec![];
+            for (project, variant, kind) in [
+                ("pold", Variant::Gate, "command"),
+                ("pnew", Variant::Any, "fetch"),
+            ] {
+                let part = store
+                    .begin(b, project, variant, kind, &k)
+                    .unwrap()
+                    .part()
+                    .unwrap();
+                eitri::replace_file(b, &part.path().join("f"), project.as_bytes()).unwrap();
+                dirs.push(part.commit(b, &mut reg, 1).unwrap());
+            }
+            eitri::fs::create_dir_all(b, t.path().join("jobs/x1")).unwrap();
+            reg.add(
+                b,
+                item("jobs/x1".into(), ItemKind::JobFolder),
+                Path::new("jobs/x1"),
+            )
+            .unwrap();
+            let held = holdings(b, t.path(), &reg.items());
+            let named: Vec<(&str, &str, Variant, &str, &str)> = held
+                .iter()
+                .map(|h| {
+                    (
+                        h.project.as_str(),
+                        h.key.as_str(),
+                        h.variant,
+                        h.kind.as_str(),
+                        h.digest.as_str(),
+                    )
+                })
+                .collect();
+            let (d0, d1) = (
+                content_digest(b, &dirs[0]).unwrap(),
+                content_digest(b, &dirs[1]).unwrap(),
+            );
+            assert!(!d0.is_empty() && d0 != d1, "{d0:?} {d1:?}");
+            let mut want = vec![
+                ("pold", k.0.as_str(), Variant::Gate, "command", d0.as_str()),
+                ("pnew", k.0.as_str(), Variant::Any, "fetch", d1.as_str()),
+            ];
+            want.sort();
+            let mut named = named;
+            named.sort();
+            assert_eq!(named, want);
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (placement spec §7.2, §7.3): an image artifact whose record names podman's image `36ed…` is pinned
+    // by a queued job; its `image:36ed…` item is pinned with it, and a quota pass keeps both while it takes the cache
+    #[test]
+    fn a_pinned_image_artifact_pins_its_podman_image() {
+        saman::entry(|b| {
+            use crate::artifact::image::{RECORD, Recorded};
+            use crate::artifact::store::Store;
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let k = ArtifactKey("e".repeat(64));
+            let image_id = format!("36ed{}", "0".repeat(60));
+            let part = Store::at(t.path())
+                .begin(b, "p", forseti::artifact::Variant::Gate, "image", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let rec = Recorded {
+                id: image_id.clone(),
+                source: "built".into(),
+                reference: None,
+            };
+            eitri::replace_file(
+                b,
+                Path::new(&part.path().join(RECORD)),
+                AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
+            )
+            .unwrap();
+            part.commit(b, &mut reg, 0).unwrap();
+            reg.add(
+                b,
+                sg::image_item(&image_id, "localhost/p-image", "p", 0),
+                Path::new(""),
+            )
+            .unwrap();
+            let art = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &k);
+            let pinned: BTreeSet<String> = [art.clone(), "artifact:gate:p:nokey".into()].into();
+            assert_eq!(
+                image_pins(b, t.path(), &pinned),
+                BTreeSet::from([format!("image:{image_id}")])
+            );
+            eitri::fs::create_dir_all(b, t.path().join("cache/c")).unwrap();
+            reg.add(
+                b,
+                DiskItem {
+                    bytes: 50 * sg::GB,
+                    ..item("cache:c".into(), ItemKind::Cache)
+                },
+                Path::new("cache/c"),
+            )
+            .unwrap();
+            let pins = Pins {
+                pinned,
+                ..Pins::default()
+            };
+            let quota = DiskPolicy {
+                quota: Some(0),
+                ..builtin(1000 * GB)
+            };
+            let pass = Pass {
+                df: Df {
+                    total: 1000 * GB,
+                    avail: 900 * GB,
+                },
+                trash_pending: 0,
+                idle: false,
+                now: 10 * 86_400,
+            };
+            let plan = sg::plan_pass(
+                &reg,
+                &quota,
+                &pass,
+                &plan_pins(b, t.path(), &pins, BTreeSet::new()),
+            );
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert!(ids.contains(&"cache:c"), "{ids:?}");
+            assert!(
+                !ids.contains(&format!("image:{image_id}").as_str()),
+                "the quota took the image of a pinned artifact: {ids:?}"
+            );
+            // an active artifact keeps its image as in use
+            let active = Pins {
+                active: [art].into(),
+                ..Pins::default()
+            };
+            assert!(
+                pass_pins(b, t.path(), &active)
+                    .active
+                    .contains(&format!("image:{image_id}"))
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (spec §6.2): the runner plans a `reclaim` from its own register: what is not in use, not pinned, not
+    // unknown, not a `never` kind and unused for its kind's `min-age`; each says it was named by the user's reclaim
+    #[test]
+    fn the_runner_plans_a_reclaim_from_its_register() {
+        const NOW: u64 = 100 * 86_400;
+        let entry = |id: &str, kind: ItemKind, age: u64| forseti::disk::value::Entry {
+            item: DiskItem {
+                last_used: NOW - age,
+                created: NOW - age,
+                bytes: GB,
+                ..item(id.into(), kind)
+            },
+            cost_s: None,
+            uses: 1.0,
+            decayed_at: NOW - age,
+        };
+        let items = vec![
+            entry("cache:old", ItemKind::Cache, 30 * 86_400),
+            entry("cache:fresh", ItemKind::Cache, 60),
+            entry("build:busy", ItemKind::BuildDir, 30 * 86_400),
+            entry("build:queued", ItemKind::BuildDir, 30 * 86_400),
+            entry("unknown:x", ItemKind::Unknown, 30 * 86_400),
+            entry("records:b1", ItemKind::RecordsBackup, 30 * 86_400),
+        ];
+        let pins = PlanPins {
+            active: ["build:busy".to_string()].into(),
+            queued: ["build:queued".to_string()].into(),
+            user: BTreeSet::new(),
+        };
+        let plan = reclaim_plan(&items, &pins, &builtin(500 * GB), NOW);
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["cache:old"]
+        );
+        assert_eq!(plan[0].why, fplan::Why::Ordered("reclaim".into()));
+        assert_eq!(plan[0].rule, "reclaim");
+    }
+
+    // [D] pure (spec §5.5): the wait text of a job that waits on the disk guard comes from the pass's plan: the step of
+    // its first removal and the bytes of the items it removes (an item the plan does not name adds nothing); an empty
+    // plan says step 0
+    #[test]
+    fn the_guard_names_its_step_and_what_it_frees() {
+        let evict = |id: &str, step: u8| fplan::Evict {
+            id: id.into(),
+            step,
+            why: fplan::Why::Step(step),
+            score: None,
+            rule: "disk.clean-below".into(),
+        };
+        let sized = |id: &str, bytes: u64| DiskItem {
+            bytes,
+            ..item(id.into(), ItemKind::Cache)
+        };
+        let items = [sized("a", 3 * GB), sized("b", 4 * GB), sized("c", 100 * GB)];
+        let plan = [evict("b", 3), evict("a", 5)];
+        assert_eq!(freeing_of(&plan, &items), (3, 7 * GB));
+        assert_eq!(freeing_of(&[], &items), (0, 0));
+    }
+
+    // [D] tmpfs root, the fake machine (spec §5.5): a pass on a live link tells the loop its step and the bytes it
+    // frees before its first removal (`Event::Freeing`), and an offer the loop refuses while the pass runs names them
+    // in its `disk-low` wait reason
+    #[test]
+    fn an_offer_refused_during_a_pass_names_the_passs_step_and_bytes() {
+        use crate::proto::{Frame, FrameReader, JobRef, Nonce};
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                saman::lock(&self.0).extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("root");
+            let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let cfg = crate::serve::Config {
+                root: root.clone(),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                profile: forseti::Profile::Dedicated,
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                reserve_mib: None,
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                scheduler: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, Sink(out.clone()), Box::new(fake)).unwrap();
+            eitri::fs::create_dir_all(b, root.join("caches/big")).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            reg.add(
+                b,
+                DiskItem {
+                    bytes: 3 * GB,
+                    ..item("cache:big".into(), ItemKind::Cache)
+                },
+                Path::new("caches/big"),
+            )
+            .unwrap();
+            drop(reg);
+            // the pass, on a live link: it tells the loop before it removes anything
+            let (tx, rx) = std::sync::mpsc::channel();
+            let plan = vec![fplan::Evict {
+                id: "cache:big".into(),
+                step: 3,
+                why: fplan::Why::Step(3),
+                score: None,
+                rule: "disk.clean-below".into(),
+            }];
+            let pass = GuardIn {
+                order: Some((1, plan)),
+                idle: true,
+                held: BTreeSet::new(),
+                pins: Pins::default(),
+                events: Some(tx),
+            };
+            drop(s.ctx().guard(b, pass));
+            let (step, bytes) = rx
+                .try_iter()
+                .find_map(|e| match e {
+                    Event::Freeing { step, bytes } => Some((step, bytes)),
+                    _ => None,
+                })
+                .expect("the pass sent no `freeing` event");
+            assert_eq!((step, bytes), (3, 3 * GB));
+            // the loop takes it, and an offer that comes while the pass runs is refused with it
+            s.disk.guarding = true;
+            s.freeing(step, bytes);
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: Nonce([1; 16]),
+            };
+            s.offer(
+                r,
+                super::super::tests_spec(),
+                forseti::Priority::P3,
+                None,
+                String::new(),
+                None,
+            );
+            let sent = saman::lock(&out).clone();
+            let mut frames = FrameReader::new(std::io::BufReader::new(std::io::Cursor::new(sent)));
+            let mut reason = None;
+            while let Ok(Some(f)) = frames.read() {
+                if let Frame::Refuse {
+                    reason: Some(w), ..
+                } = f
+                {
+                    reason = Some(w);
+                }
+            }
+            assert!(
+                matches!(
+                    reason,
+                    Some(forseti::WaitReason::DiskLow { step: 3, freeing }) if freeing == 3 * GB
+                ),
+                "{reason:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure over a temp folder (spec §8): what other programs hold is listed, the user's report paths sized within the
+    // time budget, and the rest of the disk is "other programs". Nothing here is an item: the plan takes entries, which
+    // `Foreign` is not, so no entry of it is ever planned; the bytes drgnx keeps are what its items say.
+    #[test]
+    fn foreign_entries_are_listed_and_never_planned() {
+        saman::entry(foreign_entries_body).unwrap();
+    }
+
+    fn foreign_entries_body(b: &saman::Blocking) {
+        let json = r#"[
+            {"Type":"Images","Total":4,"Active":1,"RawSize":3221225472,"Reclaimable":"2.1GB (65%)","RawReclaimable":2147483648},
+            {"Type":"Containers","Total":0,"Active":0,"RawSize":0,"RawReclaimable":0},
+            {"Type":"Local Volumes","Total":1,"Active":0,"RawSize":1048576,"RawReclaimable":1048576}
+        ]"#;
+        let got = podman_foreign(json);
+        assert_eq!(got.len(), 2, "a kind with no bytes is left out: {got:?}");
+        assert_eq!(got[0].bytes, 3_221_225_472);
+        assert!(got[0].what.starts_with("podman images"), "{}", got[0].what);
+        assert!(
+            got[0].what.contains("podman image prune"),
+            "{}",
+            got[0].what
+        );
+        assert_eq!(got[1].bytes, 1_048_576);
+        assert!(
+            got[1].what.contains("podman volume prune"),
+            "{}",
+            got[1].what
+        );
+        assert!(podman_foreign("not json").is_empty());
+        // the user's paths
+        let d = tempfile::tempdir().unwrap();
+        let there = d.path().join("builder");
+        eitri::fs::create_dir_all(b, &there).unwrap();
+        eitri::replace_file(b, &there.join("big"), &vec![1u8; 64 * 1024]).unwrap();
+        let missing = d.path().join("missing");
+        let paths = [there.clone(), missing];
+        let sized = paths_foreign(b, &paths, &|| false);
+        assert_eq!(sized.len(), 1, "{sized:?}");
+        assert_eq!(sized[0].what, there.display().to_string());
+        assert!(sized[0].bytes >= 64 * 1024, "{}", sized[0].bytes);
+        let cut = paths_foreign(b, &paths, &|| true);
+        assert_eq!(cut.len(), 1);
+        assert!(
+            cut[0].what.ends_with("(not read to its end)"),
+            "{}",
+            cut[0].what
+        );
+        // the rest: 1000 total, 300 free, 400 ours, 100 foreign: 200 are other programs
+        let all = with_the_rest(
+            vec![forseti::disk::Foreign {
+                what: "podman images".into(),
+                bytes: 100,
+            }],
+            1000,
+            300,
+            400,
+        );
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[1].what, "other programs");
+        assert_eq!(all[1].bytes, 200);
+        // nothing is left over: no entry
+        assert_eq!(with_the_rest(vec![], 1000, 600, 400).len(), 0);
+    }
+
+    // [D] pure (spec §6.2): a report's round grows with each report and a restarted runner starts above its last
+    // (the time in milliseconds is the floor); a clock that went back never lowers it
+    #[test]
+    fn the_round_grows_across_restarts() {
+        assert_eq!(next_round(0, 5_000), 5_000);
+        assert_eq!(next_round(5_000, 5_000), 5_001);
+        assert_eq!(next_round(7_000, 5_000), 7_001);
+        assert_eq!(next_round(7_000, 9_000), 9_000);
+    }
+
+    const GB: u64 = 1_000_000_000;
+
+    fn builtin(total: u64) -> DiskPolicy {
+        forseti::disk::policy::resolve(
+            total,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0
+    }
+
+    fn df(avail: u64) -> forseti::disk::plan::Df {
+        forseti::disk::plan::Df {
+            total: 500 * GB,
+            avail,
+        }
+    }
+
+    // [D] pure (runner disk spec §6.3): a job's end starts a pass when a class is over its budget or the disk is under
+    // `clean-below` (with an admission's need added); with the disk free and every class in budget, none
+    #[test]
+    fn a_job_end_starts_a_pass_when_a_budget_is_over() {
+        let p = builtin(500 * GB);
+        let budget = p.budget(ItemKind::Cache);
+        assert!(budget > 0);
+        let cache = |bytes| DiskItem {
+            bytes,
+            ..item("cache:c".into(), ItemKind::Cache)
+        };
+        let free = df(400 * GB);
+        assert!(!needs_pass(&[cache(budget / 2)], &p, free, 0));
+        assert!(
+            needs_pass(&[cache(budget + GB)], &p, free, 0),
+            "over its budget"
+        );
+        assert!(
+            needs_pass(&[], &p, df(p.clean_below - 1), 0),
+            "under clean-below"
+        );
+        assert!(
+            needs_pass(&[], &p, df(p.clean_below + GB), 2 * GB),
+            "the admission's need takes it under"
+        );
+    }
+
+    // [D] pure (spec §6.3): `auto` reads the disk at a quarter of the time the fill rate takes to reach `clean-below`,
+    // between one and 30 minutes; a disk that does not fill is read every 30 minutes
+    #[test]
+    fn the_check_interval_follows_the_fill_rate() {
+        let low = 40 * GB;
+        let secs = |free, rate| {
+            check_interval(Check::Auto, free, low, rate).map(|d: Duration| d.as_secs())
+        };
+        // 80 GB above the floor at 100 MB/s: 800 s to fill, read after 200 s
+        assert_eq!(secs(120 * GB, Some(1e8)), Some(200));
+        // a fast fill: one minute at least
+        assert_eq!(secs(41 * GB, Some(1e10)), Some(60));
+        // a slow one, none, or a disk that empties: 30 minutes at most
+        assert_eq!(secs(400 * GB, Some(1e3)), Some(1800));
+        assert_eq!(secs(400 * GB, None), Some(1800));
+        assert_eq!(secs(400 * GB, Some(-5e6)), Some(1800));
+        // already under the floor: the shortest
+        assert_eq!(secs(30 * GB, Some(1e8)), Some(60));
+    }
+
+    // [D] pure (spec §6.3, Q3): `check = "events"` reads no timer; `every` reads its own
+    #[test]
+    fn check_events_reads_no_timer() {
+        assert_eq!(check_interval(Check::Events, GB, 40 * GB, Some(1e9)), None);
+        assert_eq!(
+            check_interval(Check::Every(600), 400 * GB, 40 * GB, Some(1e9)),
+            Some(Duration::from_secs(600))
+        );
+        assert!(check_interval(Check::Auto, 400 * GB, 40 * GB, None).is_some());
+    }
+
+    // [D] tmpfs root (Review Focus 1): a runner that never heard from a hub keeps its disk with the built-in policy for
+    // its size, and a pass under the stop floor plans by it; once the hub sends one, that one stands
+    #[test]
+    fn a_runner_without_a_hub_keeps_the_disk_with_builtin_defaults() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            eitri::fs::create_dir_all(b, t.path().join("jobs/old.1")).unwrap();
+            reg.add(
+                b,
+                DiskItem {
+                    bytes: GB,
+                    last_used: 1,
+                    created: 1,
+                    ..item("jobs/old.1".into(), ItemKind::JobFolder)
+                },
+                Path::new("jobs/old.1"),
+            )
+            .unwrap();
+            let p = reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated);
+            assert_eq!(p, builtin(500 * GB));
+            let pass = forseti::disk::plan::Pass {
+                df: df(p.stop_floor - 1),
+                trash_pending: 0,
+                idle: false,
+                now: 10 * 86_400,
+            };
+            let plan = sg::plan_pass(&reg, &p, &pass, &Default::default());
+            assert_eq!(
+                plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                ["jobs/old.1"]
+            );
+            let hubs = DiskPolicy {
+                stop_floor: 33 * GB,
+                ..builtin(500 * GB)
+            };
+            reg.set_policy(b, &hubs).unwrap();
+            assert_eq!(
+                reg.policy_or_builtin(500 * GB, forseti::Profile::Dedicated),
+                hubs
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (spec §12): telemetry day files are `telemetry` items made on their day; one past `max-age` (14
+    // days) goes at any free space, a newer one stays
+    #[test]
+    fn telemetry_day_files_go_by_max_age() {
+        saman::entry(|b| {
+            // 2026-11-01 and 2026-12-01, 00:00 UTC; the pass runs on 2026-12-06
+            const NOV1: u64 = 1_793_491_200;
+            const DEC1: u64 = 1_796_083_200;
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path().join("telemetry");
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            for f in ["2026-11-01.bin", "2026-12-01.bin"] {
+                eitri::fs::write(b, dir.join(f), "x").unwrap();
+            }
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let n = super::super::telemetry_store::Store::at(&dir)
+                .register_days(b, &mut reg)
+                .unwrap();
+            assert_eq!(n, 2);
+            let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");
+            // last used at its day's end
+            assert_eq!(
+                (old.kind, old.last_used),
+                (ItemKind::Telemetry, NOV1 + 86_400)
+            );
+            assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
+            let pass = forseti::disk::plan::Pass {
+                df: df(400 * GB),
+                trash_pending: 0,
+                idle: true,
+                now: DEC1 + 5 * 86_400,
+            };
+            let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
+            assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        })
+        .unwrap();
+    }
+
+    // [D] pure (spec §12): of the sidecar's images the current one, every newer one and the newest older one stay;
+    // the older ones go, and an image of another name is not one of them
+    #[test]
+    fn an_old_sidecar_image_goes_by_keep_newest() {
+        let px = |hex: &str, created| DiskItem {
+            created,
+            ..sg::image_item(hex, PX_NAME, "", created)
+        };
+        let items = vec![
+            px("aa", 10),
+            px("bb", 20),
+            px("cc", 30),
+            px("dd", 40),
+            px("ee", 50),
+            DiskItem {
+                created: 5,
+                ..sg::image_item("ff", "q.io/other@sha256:00", "p", 5)
+            },
+        ];
+        assert_eq!(old_px(&items, "image:dd"), ["image:aa", "image:bb"]);
+        assert!(old_px(&items, "image:aa").is_empty());
+        assert!(
+            old_px(&items, "image:zz").is_empty(),
+            "an unknown current removes nothing"
+        );
+    }
+
+    // [D] tmpfs root (artifact placement spec §9.1, §6.3): a build's `committed` frame names the project of the job that
+    // built it, the variant its kind and role make (a gate's fetch is `any`), the content digest of what it committed,
+    // its size and its cost
+    #[test]
+    fn a_committed_frame_names_the_builds_project() {
+        saman::entry(|b| {
+            use crate::artifact::store::{Store, content_digest};
+            use forseti::artifact::Variant;
+            let t = tempfile::tempdir().unwrap();
+            let k = ArtifactKey("b".repeat(64));
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let part = Store::at(t.path())
+                .begin(b, "pnew", Variant::Any, "fetch", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::replace_file(b, &part.path().join("pkg"), "x".repeat(5000).as_bytes()).unwrap();
+            let dir = part.commit(b, &mut reg, 1).unwrap();
+            assert_eq!(
+                committed(
+                    b,
+                    t.path(),
+                    &ProjectId::from("pnew"),
+                    Role::Gate,
+                    "fetch",
+                    &k,
+                    12.5
+                ),
+                Frame::Committed {
+                    project: "pnew".into(),
+                    key: k.0.clone(),
+                    variant: Variant::Any,
+                    kind: "fetch".into(),
+                    digest: content_digest(b, &dir).unwrap(),
+                    bytes: blocks_bytes(b, &dir),
+                    cost_s: 12.5,
+                }
+            );
+            assert!(!content_digest(b, &dir).unwrap().is_empty());
+        })
+        .unwrap();
+    }
 }

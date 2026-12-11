@@ -1,0 +1,608 @@
+//! The control thread's loop: the socket, its clients, the six methods, the fd reserve, and, each turn, the watchdog's
+//! look and the stop's clock. Nothing here waits: sockets are non-blocking, the poll has a 100 ms timeout, and a client
+//! that is slow, silent or too large is closed.
+
+use super::forced::{self, Drain};
+use super::hangs::{self, Hangs};
+use super::notify::Notifier;
+use super::watch::{Act, Watch};
+use super::{Control, Log, Published, Stop};
+use runstav::control::{LINE_WITHIN, MAX_CLIENTS, MAX_LINE, answer_line};
+use saman::beat::{Beat, BeatNow, State};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+use stund::real::Instant;
+
+/// How long one poll waits: the longest a look, a stop's clock or a new beat waits for the thread.
+const POLL: Duration = Duration::from_millis(100);
+
+/// How often the open descriptors are counted.
+const FD_EVERY: Duration = Duration::from_secs(1);
+
+/// How often the service manager is told the stop may still take time, and for how long it may.
+const EXTEND_EVERY: Duration = Duration::from_secs(5);
+const EXTEND_USEC: u64 = 30_000_000;
+
+fn wall_secs() -> u64 {
+    stund::real::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The soft limit of open files raised to the hard one (macOS caps it at 10240): the limit now.
+fn raise_nofile() -> u64 {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let now = getrlimit(Resource::Nofile);
+    let Some(hard) = now.maximum else {
+        return now.current.unwrap_or(0);
+    };
+    let want = if cfg!(target_os = "macos") {
+        hard.min(10240)
+    } else {
+        hard
+    };
+    if now.current.is_some_and(|c| c >= want) {
+        return now.current.unwrap_or(want);
+    }
+    match setrlimit(
+        Resource::Nofile,
+        Rlimit {
+            current: Some(want),
+            maximum: now.maximum,
+        },
+    ) {
+        Ok(()) => want,
+        Err(e) => {
+            tracing::warn!("cannot raise the limit of open files to {want}: {e}");
+            now.current.unwrap_or(0)
+        }
+    }
+}
+
+/// The uid of the process at the other end of S.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn peer_uid(s: &UnixStream) -> std::io::Result<u32> {
+    Ok(rustix::net::sockopt::socket_peercred(s)?.uid.as_raw())
+}
+
+/// The uid of the process at the other end of S.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn peer_uid(s: &UnixStream) -> std::io::Result<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid(3) writes the two ids of a connected socket
+    if unsafe { libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(uid)
+}
+
+/// The control socket bound at PATH, mode 0600: a stale file removed first (the hub holds the lock).
+fn bind(b: &saman::Blocking, path: &Path) -> villa::Result<UnixListener> {
+    match eitri::fs::remove_file(b, path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(villa::Error::io(format!(
+                "cannot remove the stale socket {}: {e}",
+                path.display()
+            )));
+        }
+        _ => {}
+    }
+    let listener = eitri::socket::listen_unix(b, path)
+        .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", path.display())))?;
+    eitri::fs::set_permissions(b, path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| villa::Error::io(format!("cannot chmod {}: {e}", path.display())))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    Ok(listener)
+}
+
+/// How the thread ends when its loop panics: the process ends with 70.
+const PANIC_EXIT: i32 = 70;
+
+pub(super) fn start(
+    b2: &saman::Blocking,
+    socket: &Path,
+    state_dir: &Path,
+    stop: Arc<Stop>,
+    published: Arc<Published>,
+    launchd: bool,
+    notifier: Notifier,
+) -> villa::Result<Control> {
+    let path = runstav::paths::ctl_path(socket);
+    published.fd_limit.store(raise_nofile(), Ordering::Relaxed);
+    let listener = bind(b2, &path)?;
+    let notifier = Arc::new(notifier);
+    // the file is read here, once; the control thread reads and writes none after this
+    let hangs = Hangs::start(b2, state_dir);
+    let at_limit = hangs.recent(wall_secs()) >= hangs::LIMIT;
+    let (drain_tx, drain_rx) = channel();
+    let (notice_tx, notice_rx) = tokio::sync::mpsc::channel(8);
+    let own = Beat::new("control", &["serve"], Duration::from_secs(1), true);
+    own.busy(0);
+    let log = Log::start();
+    if at_limit {
+        log.warn(format!(
+            "{} restarts of hangs in the last hour: a stall is dumped and told, and the hub is not restarted for it",
+            hangs::LIMIT
+        ));
+    }
+    let test_panic = Arc::new(AtomicBool::new(false));
+    let server = Server {
+        listener,
+        clients: Vec::new(),
+        reserve: eitri::fs::open(b2, "/dev/null").ok(),
+        stop,
+        published: published.clone(),
+        notifier: notifier.clone(),
+        beat_rx: saman::beat::listen(),
+        beats: Vec::new(),
+        own: own.clone(),
+        watch: {
+            let watch = Watch::new(
+                notifier.ping_every().unwrap_or(Duration::from_secs(30)),
+                at_limit,
+            );
+            if launchd { watch.launchd() } else { watch }
+        },
+        hangs,
+        drains: Vec::new(),
+        drain_rx,
+        log,
+        notices: notice_tx,
+        asked_at: None,
+        last_extend: None,
+        last_count: None,
+        test_panic: test_panic.clone(),
+    };
+    saman::spawn_thread("hub-control", move |b| {
+        let _beat = own.guard();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || server.run(b)));
+        if ran.is_err() {
+            // a hub with no control plane is not one to keep: the service manager starts a new one
+            std::process::exit(PANIC_EXIT);
+        }
+    })
+    .map_err(|e| villa::Error::internal(format!("the control thread: {e}")))?;
+    Ok(Control {
+        path,
+        published,
+        notifier,
+        drains: drain_tx,
+        notices: Mutex::new(Some(notice_rx)),
+        test_panic,
+    })
+}
+
+/// One client: its stream, what it sent so far, and since when.
+struct Client {
+    stream: UnixStream,
+    buf: Vec<u8>,
+    /// When it connected: its line is due within [`LINE_WITHIN`] of that.
+    since: stund::Pace,
+}
+
+/// What reading a client came to.
+enum Read1 {
+    /// No whole line yet.
+    More,
+    /// The line, without its newline.
+    Line(Vec<u8>),
+    /// Close it.
+    Close,
+}
+
+struct Server {
+    listener: UnixListener,
+    clients: Vec<Client>,
+    /// An open `/dev/null`: closed when `accept` fails for want of descriptors, so that one more client is served.
+    reserve: Option<File>,
+    stop: Arc<Stop>,
+    published: Arc<Published>,
+    notifier: Arc<Notifier>,
+    beat_rx: Receiver<Weak<Beat>>,
+    beats: Vec<Weak<Beat>>,
+    own: Arc<Beat>,
+    watch: Watch,
+    hangs: Hangs,
+    drains: Vec<Drain>,
+    drain_rx: Receiver<Drain>,
+    log: Log,
+    notices: tokio::sync::mpsc::Sender<Value>,
+    asked_at: Option<Instant>,
+    last_extend: Option<Instant>,
+    last_count: Option<Instant>,
+    test_panic: Arc<AtomicBool>,
+}
+
+impl Server {
+    fn run(mut self, b: &saman::Blocking) {
+        loop {
+            self.own.tick();
+            if self.test_panic.load(Ordering::SeqCst) {
+                panic!("--test-control-panic");
+            }
+            self.wait();
+            self.accept(b);
+            self.serve_clients();
+            self.look(b);
+            self.count_fds(b);
+            self.stopping(b);
+        }
+    }
+
+    /// Wait for the listener or a client to be ready, at most [`POLL`].
+    fn wait(&self) {
+        let mut fds: Vec<libc::pollfd> = std::iter::once(self.listener.as_raw_fd())
+            .chain(self.clients.iter().map(|c| c.stream.as_raw_fd()))
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: poll(2) on a live array of pollfd, its length as given; the descriptors are open (this thread owns them)
+        unsafe {
+            libc::poll(
+                fds.as_mut_ptr(),
+                fds.len() as libc::nfds_t,
+                POLL.as_millis() as libc::c_int,
+            );
+        }
+    }
+
+    fn accept(&mut self, b: &saman::Blocking) {
+        // a reserve closed for the last client is opened again as soon as a descriptor is free
+        if self.reserve.is_none() {
+            self.reserve = eitri::fs::open(b, "/dev/null").ok();
+        }
+        loop {
+            match self.listener.accept() {
+                Ok((s, _)) => self.admit(s),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                    // out of descriptors: the reserve's one is this client's
+                    if self.reserve.take().is_none() {
+                        return;
+                    }
+                    match self.listener.accept() {
+                        Ok((s, _)) => self.admit(s),
+                        Err(e) => self.log.debug(format!("accept at the fd limit: {e}")),
+                    }
+                    return;
+                }
+                Err(e) => {
+                    self.log.warn(format!("accept failed: {e}"));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn admit(&mut self, s: UnixStream) {
+        match peer_uid(&s) {
+            Ok(uid) if uid == rustix::process::geteuid().as_raw() => {}
+            Ok(uid) => {
+                self.log.warn(format!("refused a client of uid {uid}"));
+                return;
+            }
+            Err(e) => {
+                self.log
+                    .warn(format!("refused a client whose peer does not read: {e}"));
+                return;
+            }
+        }
+        if self.clients.len() >= MAX_CLIENTS || s.set_nonblocking(true).is_err() {
+            return;
+        }
+        self.clients.push(Client {
+            stream: s,
+            buf: Vec::new(),
+            since: stund::Pace::sent_at(crate::clock::now()),
+        });
+    }
+
+    fn serve_clients(&mut self) {
+        let clients = std::mem::take(&mut self.clients);
+        for mut c in clients {
+            match read_line(&mut c) {
+                Read1::More => {
+                    if c.since.since(crate::clock::now()) < LINE_WITHIN {
+                        self.clients.push(c);
+                    }
+                }
+                Read1::Close => {}
+                Read1::Line(line) => {
+                    let answer = self.answer(&line);
+                    // one answer, written at once: a client that cannot take it is closed
+                    write_line(&mut c.stream, &answer);
+                }
+            }
+        }
+    }
+
+    /// The answer line to LINE.
+    fn answer(&mut self, line: &[u8]) -> String {
+        let req: Value = match serde_json::from_slice(line) {
+            Ok(v) => v,
+            Err(e) => {
+                return answer_line(&Value::Null, Err(("invalid", format!("not JSON: {e}"))));
+            }
+        };
+        let id = req.get("id").cloned().unwrap_or(Value::Null);
+        let Some(method) = req.get("method").and_then(Value::as_str) else {
+            return answer_line(&id, Err(("invalid", "no method".into())));
+        };
+        let result = match method {
+            "ping" => Ok(json!({"pong": true, "pid": self.published.pid})),
+            "health" => Ok(self.health()),
+            "status" => Ok(self.status()),
+            "stacks" => match crate::stacks::request() {
+                Some(path) => Ok(json!({"path": path.display().to_string()})),
+                None => Err(("unavailable", "the hub's dump is not installed".into())),
+            },
+            "stop" => {
+                self.stop.ask_by_control(false);
+                Ok(json!({"stopping": true}))
+            }
+            "restart" => {
+                // a restart the user asks for starts the hang count again
+                self.hangs.clear();
+                self.stop.ask(true);
+                Ok(json!({"restarting": true}))
+            }
+            other => Err((
+                "unknown-method",
+                format!("the control socket has no `{other}`"),
+            )),
+        };
+        answer_line(&id, result)
+    }
+
+    /// The live beats as they are now; the beats whose owner ended are forgotten (the watch's list moves with it).
+    fn beats_now(&mut self) -> Vec<BeatNow> {
+        while let Ok(w) = self.beat_rx.try_recv() {
+            self.beats.push(w);
+        }
+        let mut i = self.beats.len();
+        while i > 0 {
+            i -= 1;
+            if self.beats[i].strong_count() == 0 {
+                self.beats.remove(i);
+                self.watch.forget(i);
+            }
+        }
+        self.beats
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|b| b.now())
+            .collect()
+    }
+
+    fn health(&mut self) -> Value {
+        let beats = self.beats_now();
+        let late: Vec<&str> = beats
+            .iter()
+            .enumerate()
+            .filter(|(i, b)| b.critical && self.watch.is_stalled(*i, b))
+            .map(|(_, b)| b.name)
+            .collect();
+        json!({"ok": late.is_empty(), "late": late})
+    }
+
+    fn status(&mut self) -> Value {
+        let beats = self.beats_now();
+        let rows: Vec<Value> = beats
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                json!({
+                    "name": b.name,
+                    "state": match b.state {
+                        State::Idle => "idle",
+                        State::Busy => "busy",
+                        State::Dead => "dead",
+                        State::Slow => "slow",
+                    },
+                    "label": b.label,
+                    "progress": b.progress,
+                    "age_ms": b.age.as_millis() as u64,
+                    "budget_ms": b.budget.as_millis() as u64,
+                    "critical": b.critical,
+                    "stale": self.watch.is_stalled(i, b),
+                })
+            })
+            .collect();
+        let p = &self.published;
+        let up = p.started.elapsed();
+        let at = p.published_ms.load(Ordering::Relaxed);
+        json!({
+            "pid": p.pid,
+            "build": p.build,
+            "uptime_ms": up.as_millis() as u64,
+            "ready": p.ready.load(Ordering::Relaxed),
+            "stopping": p.stopping.load(Ordering::Relaxed),
+            "beats": rows,
+            "runners_queue": p.queue.load(Ordering::Relaxed),
+            "sessions": p.sessions.load(Ordering::Relaxed),
+            // jobs.db's writer behind the queue's owner: the batches that wait for it, and the oldest one's age
+            "jobs_writer": {
+                "depth": p.writer_depth.load(Ordering::Relaxed),
+                "age_ms": p.writer_age_ms.load(Ordering::Relaxed),
+            },
+            // how old the queue and session numbers are: they come from the runtime, once a second
+            "published_ago_ms": if at == 0 { Value::Null } else { json!((up.as_millis() as u64).saturating_sub(at)) },
+            "fds": p.fds.load(Ordering::Relaxed),
+            "fd_limit": p.fd_limit.load(Ordering::Relaxed),
+            "stalled": self.watch.stalled(),
+            // the hub's own work that holds the runtime (a task dump): never a silent excuse
+            "own_work": crate::stacks::own::own_json(
+                saman::stall::own_now(stund::real::instant()),
+                &saman::stall::own_counts(),
+            ),
+            "hang_restarts_in_the_last_hour": self.hangs.recent(wall_secs()),
+            "log_lines_dropped": self.log.dropped(),
+        })
+    }
+
+    /// The watchdog's look, and what it says to do.
+    fn look(&mut self, b: &saman::Blocking) {
+        let beats = self.beats_now();
+        let acts = self.watch.look(stund::real::instant(), &beats);
+        for act in acts {
+            match act {
+                Act::Dump => {
+                    let dump = crate::stacks::request_for_stall();
+                    match &dump {
+                        Some(p) => self.log.warn(format!("a stall: the dump will be {}", p.display())),
+                        None => self.log.warn("a stall, and the dump is not installed".into()),
+                    }
+                    // the stall record, written by the record thread before the service manager's kill: the beats as
+                    // they stood at the look that found the stall
+                    let at = wall_secs();
+                    let beats = self.status();
+                    let dump = dump.map_or("none".to_owned(), |p| p.display().to_string());
+                    self.hangs
+                        .stall(format!("stall at unix {at}\ndump: {dump}\n{beats}\n"));
+                }
+                Act::Warn(text) => self.log.warn(text),
+                Act::Notice(n) => {
+                    if self.notices.try_send(n).is_err() {
+                        self.log.debug("a notice was dropped: the hub does not read them".into());
+                    }
+                }
+                Act::Ping => self.notifier.send("WATCHDOG=1"),
+                Act::HoldPing => self
+                    .log
+                    .warn("the watchdog ping is held: the service manager restarts the hub if the stall lasts".into()),
+                Act::CountHang => self.hangs.add(wall_secs()),
+                Act::UncountHang => {
+                    self.hangs.remove_last();
+                    self.log.info("the stall ended: the hang is not counted".into());
+                }
+                Act::ForcedEnd(exit) => {
+                    self.log
+                        .error("the stall lasts: launchd has no watchdog, so the hub ends and restarts".into());
+                    forced::end(b, &self.drains, exit == crate::Exit::Restart, &self.log);
+                }
+            }
+        }
+    }
+
+    /// The open descriptors and the limit, once a second.
+    fn count_fds(&mut self, b: &saman::Blocking) {
+        if self.last_count.is_some_and(|t| t.elapsed() < FD_EVERY) {
+            return;
+        }
+        self.last_count = Some(stund::real::instant());
+        let dir = if cfg!(target_os = "linux") {
+            "/proc/self/fd"
+        } else {
+            "/dev/fd"
+        };
+        // the limit is read again: a hub may change its own (and tests do)
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
+            .current
+            .unwrap_or(0);
+        self.published.fd_limit.store(limit, Ordering::Relaxed);
+        // the reserve stays open: another thread would take a descriptor freed for the count, and the next client could
+        // not be accepted. Without a descriptor for the directory, the process has all it may have open.
+        match eitri::fs::read_dir(b, dir) {
+            Ok(d) => self
+                .published
+                .fds
+                .store(d.count().saturating_sub(1), Ordering::Relaxed),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                self.published.fds.store(
+                    usize::try_from(limit).unwrap_or(usize::MAX),
+                    Ordering::Relaxed,
+                );
+            }
+            Err(e) => self
+                .log
+                .debug(format!("the open descriptors were not counted: {e}")),
+        }
+    }
+
+    /// The stop's clock: the service manager is told, and a stop that does not end in time is forced.
+    fn stopping(&mut self, b: &saman::Blocking) {
+        while let Ok(d) = self.drain_rx.try_recv() {
+            self.drains.push(d);
+        }
+        let Some(restart) = self.stop.asked() else {
+            return;
+        };
+        let now = stund::real::instant();
+        let begun = *self.asked_at.get_or_insert_with(|| {
+            self.published.stopping.store(true, Ordering::Relaxed);
+            self.notifier.send("STOPPING=1");
+            self.log
+                .info(format!("the hub is stopping (restart: {restart})"));
+            now
+        });
+        if self.last_extend.is_none_or(|t| t.elapsed() >= EXTEND_EVERY) {
+            self.last_extend = Some(now);
+            self.notifier
+                .send(&format!("EXTEND_TIMEOUT_USEC={EXTEND_USEC}"));
+        }
+        // a part of the hub that cannot end in order asked for the forced end now: its record first
+        if let Some(record) = self.stop.forced() {
+            self.log
+                .error(format!("the forced end is asked for: {record}"));
+            self.hangs
+                .stall(format!("stall at unix {}\n{record}\n", wall_secs()));
+            forced::end(b, &self.drains, restart, &self.log);
+        }
+        if now.saturating_duration_since(begun) >= forced::STOP_WITHIN {
+            forced::end(b, &self.drains, restart, &self.log);
+        }
+    }
+}
+
+/// What C has sent: read until a newline, at most [`MAX_LINE`] bytes.
+fn read_line(c: &mut Client) -> Read1 {
+    let mut chunk = [0u8; 512];
+    loop {
+        match c.stream.read(&mut chunk) {
+            Ok(0) => return Read1::Close,
+            Ok(n) => {
+                c.buf.extend_from_slice(&chunk[..n]);
+                if let Some(at) = c.buf.iter().position(|b| *b == b'\n') {
+                    c.buf.truncate(at);
+                    return Read1::Line(std::mem::take(&mut c.buf));
+                }
+                if c.buf.len() > MAX_LINE {
+                    return Read1::Close;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Read1::More,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return Read1::Close,
+        }
+    }
+}
+
+/// LINE and a newline to S in one go: a stream that does not take it whole is dropped by the caller.
+fn write_line(s: &mut UnixStream, line: &str) {
+    let mut bytes = line.as_bytes().to_vec();
+    bytes.push(b'\n');
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        match s.write(rest) {
+            Ok(0) => return,
+            Ok(n) => rest = &rest[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}

@@ -63,6 +63,7 @@ pub fn binary_for(dir: &Path, podman_arch: &str) -> PathBuf {
 /// Makes sure the image for TAR exists and returns its reference: `podman image exists`, else `podman import`
 /// from stdin with the entrypoint `/px`. PODMAN runs with exactly ENV and is killed when it outlives LIMIT.
 pub fn ensure_image(
+    b: &saman::Blocking,
     podman: &Path,
     env: &[(OsString, OsString)],
     tar: &[u8],
@@ -70,13 +71,13 @@ pub fn ensure_image(
 ) -> villa::Result<String> {
     let image = image_ref(tar);
     let start = stund::Instant::now();
-    let exists = podman_run(podman, env, &["image", "exists", &image], &[], limit)?;
+    let exists = podman_run(b, podman, env, &["image", "exists", &image], &[], limit)?;
     if exists.0 {
         return Ok(image);
     }
     let left = limit.saturating_sub(start.elapsed());
     let args = ["import", "--change", "ENTRYPOINT [\"/px\"]", "-", &image];
-    let (ok, stderr) = podman_run(podman, env, &args, tar, left)?;
+    let (ok, stderr) = podman_run(b, podman, env, &args, tar, left)?;
     if ok {
         Ok(image)
     } else {
@@ -90,6 +91,7 @@ pub fn ensure_image(
 /// Runs `podman ARGS` with exactly ENV and STDIN; (success, stderr). Its whole process group is killed when it outlives
 /// LIMIT. Blocks this thread (`draugr::run`), so never from a runtime's thread.
 fn podman_run(
+    b: &saman::Blocking,
     podman: &Path,
     env: &[(OsString, OsString)],
     args: &[&str],
@@ -105,7 +107,7 @@ fn podman_run(
         pass_fds: Vec::new(),
         new_session: false,
     };
-    let out = draugr::run_with_input(spec, stdin.to_vec(), limit).map_err(|e| {
+    let out = draugr::run_with_input(b, spec, stdin.to_vec(), limit).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             villa::Error::timeout(format!(
                 "podman {} took longer than {}s",
@@ -126,9 +128,9 @@ mod tests {
 
     /// A podman that logs its argv (one line per call) and stdin length, and exists-or-not by a marker file.  Written
     /// through `hlaup`: another test's fork never holds it open for writing (its exec would fail with ETXTBSY).
-    fn fake_podman(dir: &Path, body: &str) -> PathBuf {
+    fn fake_podman(b: &saman::Blocking, dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("podman");
-        hlaup::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        hlaup::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
         p
     }
 
@@ -231,9 +233,10 @@ mod tests {
 
     #[test]
     fn a_missing_image_is_imported_from_stdin_with_the_entrypoint() {
+        saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
         let log = t.path().join("log");
-        let p = fake_podman(
+        let p = fake_podman(b,
             t.path(),
             &format!(
                 "echo \"$@\" >> {l}\n[ \"$1 $2\" = \"image exists\" ] && exit 1\n[ \"$1\" = import ] && wc -c >> {l}\nexit 0",
@@ -241,9 +244,9 @@ mod tests {
             ),
         );
         let tar = image_tar(b"px");
-        let got = ensure_image(&p, &[], &tar, Duration::from_secs(20)).unwrap();
+        let got = ensure_image(b, &p, &[], &tar, Duration::from_secs(20)).unwrap();
         assert_eq!(got, image_ref(&tar));
-        let lines: Vec<String> = eitri::read_string(&log, 1 << 20)
+        let lines: Vec<String> = eitri::read_string(b, &log, 1 << 20)
             .unwrap()
             .lines()
             .map(String::from)
@@ -254,85 +257,105 @@ mod tests {
             format!("import --change ENTRYPOINT [\"/px\"] - {got}")
         );
         assert_eq!(lines[2].trim(), tar.len().to_string());
+    }).unwrap();
     }
 
     #[test]
     fn an_existing_image_is_not_imported_again() {
-        let t = tempfile::tempdir().unwrap();
-        let log = t.path().join("log");
-        let p = fake_podman(
-            t.path(),
-            &format!("echo \"$@\" >> {}\nexit 0", log.display()),
-        );
-        let tar = image_tar(b"px");
-        ensure_image(&p, &[], &tar, Duration::from_secs(20)).unwrap();
-        assert_eq!(
-            eitri::read_string(&log, 1 << 20).unwrap().lines().count(),
-            1
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let log = t.path().join("log");
+            let p = fake_podman(
+                b,
+                t.path(),
+                &format!("echo \"$@\" >> {}\nexit 0", log.display()),
+            );
+            let tar = image_tar(b"px");
+            ensure_image(b, &p, &[], &tar, Duration::from_secs(20)).unwrap();
+            assert_eq!(
+                eitri::read_string(b, &log, 1 << 20)
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_failed_import_says_what_podman_said_and_a_slow_one_is_killed() {
-        let t = tempfile::tempdir().unwrap();
-        let p = fake_podman(
-            t.path(),
-            "[ \"$1 $2\" = \"image exists\" ] && exit 1\necho 'no space left' >&2\nexit 125",
-        );
-        let e = ensure_image(&p, &[], &image_tar(b"px"), Duration::from_secs(20)).unwrap_err();
-        assert!(e.to_string().contains("no space left"), "{e}");
-        let t2 = tempfile::tempdir().unwrap();
-        let p = fake_podman(
-            t2.path(),
-            "[ \"$1 $2\" = \"image exists\" ] && exit 1\nexec sleep 30",
-        );
-        let e = ensure_image(&p, &[], &image_tar(b"px"), Duration::from_millis(300)).unwrap_err();
-        assert!(e.to_string().contains("longer than"), "{e}");
-        assert_eq!(e.kind(), villa::Kind::Timeout);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let p = fake_podman(
+                b,
+                t.path(),
+                "[ \"$1 $2\" = \"image exists\" ] && exit 1\necho 'no space left' >&2\nexit 125",
+            );
+            let e =
+                ensure_image(b, &p, &[], &image_tar(b"px"), Duration::from_secs(20)).unwrap_err();
+            assert!(e.to_string().contains("no space left"), "{e}");
+            let t2 = tempfile::tempdir().unwrap();
+            let p = fake_podman(
+                b,
+                t2.path(),
+                "[ \"$1 $2\" = \"image exists\" ] && exit 1\nexec sleep 30",
+            );
+            let e = ensure_image(b, &p, &[], &image_tar(b"px"), Duration::from_millis(300))
+                .unwrap_err();
+            assert!(e.to_string().contains("longer than"), "{e}");
+            assert_eq!(e.kind(), villa::Kind::Timeout);
+        })
+        .unwrap();
     }
 
     /// Needs rootless podman: the imported image runs the relay.
     #[test]
     #[ignore = "podman-host"]
     fn an_imported_image_runs_px() {
-        let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
-            .map(PathBuf::from)
-            .expect("DRGNX_TEST_PX_DIR: the folder of drgnx-px-<arch>-linux-musl");
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "amd64"
-        };
-        let px = std::fs::read(binary_for(&dir, arch)).unwrap();
-        let tar = image_tar(&px);
-        let env: Vec<(OsString, OsString)> = ["PATH", stig::HOME_VAR, stig::SYSTEM_RUNTIME_VAR]
-            .iter()
-            .filter_map(|k| std::env::var_os(k).map(|v| (OsString::from(k), v)))
-            .collect();
-        let r = ensure_image(Path::new("podman"), &env, &tar, Duration::from_secs(120)).unwrap();
-        let podman = |args: &[&str]| {
-            draugr::run(
-                draugr::Spec {
-                    program: "podman".into(),
-                    args: args.iter().map(OsString::from).collect(),
-                    env: env.clone(),
-                    cwd: None,
-                    stdin_null: true,
-                    pass_fds: Vec::new(),
-                    new_session: false,
-                },
-                Duration::from_secs(120),
-            )
-            .unwrap()
-        };
-        let out = podman(&["run", "--rm", "--pull=never", &r, "--version"]);
-        assert!(out.status.success(), "{}", out.stderr_text());
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("drgnx-px"),
-            "{}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        // the clean-up: whether the image could go matters to no one
-        podman(&["rmi", &r]);
+        saman::entry(|b| {
+            let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
+                .map(PathBuf::from)
+                .expect("DRGNX_TEST_PX_DIR: the folder of drgnx-px-<arch>-linux-musl");
+            let arch = if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "amd64"
+            };
+            let px = eitri::fs::read(b, binary_for(&dir, arch)).unwrap();
+            let tar = image_tar(&px);
+            let env: Vec<(OsString, OsString)> = ["PATH", stig::HOME_VAR, stig::SYSTEM_RUNTIME_VAR]
+                .iter()
+                .filter_map(|k| std::env::var_os(k).map(|v| (OsString::from(k), v)))
+                .collect();
+            let r =
+                ensure_image(b, Path::new("podman"), &env, &tar, Duration::from_secs(120)).unwrap();
+            let podman = |args: &[&str]| {
+                draugr::run(
+                    b,
+                    draugr::Spec {
+                        program: "podman".into(),
+                        args: args.iter().map(OsString::from).collect(),
+                        env: env.clone(),
+                        cwd: None,
+                        stdin_null: true,
+                        pass_fds: Vec::new(),
+                        new_session: false,
+                    },
+                    Duration::from_secs(120),
+                )
+                .unwrap()
+            };
+            let out = podman(&["run", "--rm", "--pull=never", &r, "--version"]);
+            assert!(out.status.success(), "{}", out.stderr_text());
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("drgnx-px"),
+                "{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            // the clean-up: whether the image could go matters to no one
+            podman(&["rmi", &r]);
+        })
+        .unwrap();
     }
 }

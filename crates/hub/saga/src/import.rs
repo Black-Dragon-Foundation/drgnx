@@ -51,6 +51,10 @@ pub struct GraphOp {
     pub repo: Option<String>,
     /// The head of a plan: the paths each lane owns (a table with an `Owns` column), backticks dropped.
     pub owns: Vec<(String, Vec<String>)>,
+    /// A plan's task: the wave it is in, counted from 1 by the `Wave …` headings before it (0: before the first).
+    pub wave: u32,
+    /// The head of a plan: the rows of its mutations table.
+    pub mutations: Vec<crate::record::MutationRow>,
 }
 
 /// A plan task's fields beyond its text.
@@ -203,6 +207,8 @@ impl Out {
             parent: None,
             repo: None,
             owns: Vec::new(),
+            wave: 0,
+            mutations: Vec::new(),
         });
     }
 }
@@ -231,8 +237,13 @@ pub fn ops(doc: &AnyDoc, source: &std::path::Path) -> Vec<GraphOp> {
                     (bare(lane), paths.into_iter().map(bare).collect())
                 })
                 .collect();
+            o.ops[0].mutations = crate::record::mutations_of(&crate::plan::render(p));
+            let is_wave = |s: &crate::plan::Section| s.title().trim_start().starts_with("Wave");
+            let mut wave = p.preamble.iter().filter(|s| is_wave(s)).count() as u32;
             for t in &p.tasks {
                 let mut raw = format!("{}{}", t.heading, t.body);
+                let task_wave = wave;
+                wave += t.after.iter().filter(|s| is_wave(s)).count() as u32;
                 for s in &t.after {
                     raw.push_str(&s.heading);
                     raw.push_str(&s.body);
@@ -248,6 +259,7 @@ pub fn ops(doc: &AnyDoc, source: &std::path::Path) -> Vec<GraphOp> {
                 let op = o.ops.last_mut().expect("just pushed");
                 op.task = Some(meta_of(t));
                 op.parent = Some(0);
+                op.wave = task_wave;
             }
             // the plan's own status, from its tasks' (`work_status` shows it)
             let own = crate::record::plan_status(

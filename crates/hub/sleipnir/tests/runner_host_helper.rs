@@ -22,7 +22,6 @@ use sleipnir::linux::podman::{
 };
 use sleipnir::linux::result::ResultJson;
 use sleipnir::linux::{slices, unit};
-use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -51,9 +50,9 @@ fn drgnx_key_bin() -> PathBuf {
 }
 
 /// A fresh value no test output ever shows: 32 hex digits from the kernel's random source.
-fn secret() -> String {
+fn secret(b2: &saman::Blocking) -> String {
     let mut b = [0u8; 16];
-    fs::File::open("/dev/urandom")
+    eitri::fs::open(b2, "/dev/urandom")
         .unwrap()
         .read_exact(&mut b)
         .unwrap();
@@ -65,15 +64,17 @@ fn holds(hay: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Every regular file under DIR (never following a link, none over 64 MiB) that holds NEEDLE.
-fn files_holding(dir: &Path, needle: &[u8], found: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
+fn files_holding(b2: &saman::Blocking, dir: &Path, needle: &[u8], found: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b2, dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
-            files_holding(&e.path(), needle, found);
+            files_holding(b2, &e.path(), needle, found);
         } else if ft.is_file()
             && e.metadata().is_ok_and(|m| m.len() <= 64 << 20)
-            && fs::read(e.path()).is_ok_and(|b| holds(&b, needle))
+            && eitri::fs::read(b2, e.path()).is_ok_and(|b| holds(&b, needle))
         {
             found.push(e.path());
         }
@@ -87,19 +88,19 @@ struct Attempt {
     dir: PathBuf,
 }
 
-fn attempt_in(root: &Path, id: &str) -> PathBuf {
+fn attempt_in(b: &saman::Blocking, root: &Path, id: &str) -> PathBuf {
     let dir = root.join("jobs").join(format!("{id}.1"));
-    fs::create_dir_all(dir.join("target")).unwrap();
+    eitri::fs::create_dir_all(b, dir.join("target")).unwrap();
     dir
 }
 
-fn attempt(id: &str) -> Attempt {
+fn attempt(b: &saman::Blocking, id: &str) -> Attempt {
     let t = tempfile::Builder::new()
         .prefix("slhelp")
         .tempdir_in("/tmp")
         .unwrap();
     let root = t.path().to_path_buf();
-    let dir = attempt_in(&root, id);
+    let dir = attempt_in(b, &root, id);
     Attempt { _t: t, root, dir }
 }
 
@@ -129,6 +130,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         silent_s: None,
         unit_from_argv: None,
         helper: Some(helper),
+        cache_stats: None,
     }
 }
 
@@ -139,11 +141,12 @@ struct Helper {
 }
 
 impl Helper {
-    fn start(dir: &Path, extra: &[&str]) -> Helper {
+    fn start(b: &saman::Blocking, dir: &Path, extra: &[&str]) -> Helper {
         let mut args: Vec<&std::ffi::OsStr> =
             vec!["job-helper".as_ref(), "--dir".as_ref(), dir.as_ref()];
         args.extend(extra.iter().map(|a| std::ffi::OsStr::new(*a)));
         let mut child = support::start(
+            b,
             &support::spec(sleipnir_bin(), &args, &[]),
             true,
             draugr::Redirect::Pipe,
@@ -168,8 +171,8 @@ impl Drop for Helper {
     }
 }
 
-fn uid() -> u32 {
-    fs::metadata("/proc/self").unwrap().uid()
+fn uid(b: &saman::Blocking) -> u32 {
+    eitri::fs::metadata(b, "/proc/self").unwrap().uid()
 }
 
 /// [C] The helper, announced by its `ready` line, is not dumpable: its /proc files belong to root and its
@@ -179,57 +182,71 @@ fn uid() -> u32 {
 #[test]
 #[ignore = "runner-host"]
 fn helper_is_not_dumpable() {
-    let a = attempt("dump1");
-    spec("dump1", &a.dir, vec!["true".into()], HelperSpec::default())
-        .write(&a.dir)
+    saman::entry(|b| {
+        let a = attempt(b, "dump1");
+        spec("dump1", &a.dir, vec!["true".into()], HelperSpec::default())
+            .write(b, &a.dir)
+            .unwrap();
+        let h = Helper::start(b, &a.dir, &[]);
+        let mut plain = support::start(
+            b,
+            &support::spec("sleep", &["600"], &[]),
+            false,
+            draugr::Redirect::Inherit,
+            draugr::Redirect::Inherit,
+        );
+        let me = uid(b);
+        assert_ne!(me, 0, "the row runs as the runner user");
+        let owner = |pid: u32| {
+            eitri::fs::metadata(b, format!("/proc/{pid}/environ"))
+                .unwrap()
+                .uid()
+        };
+        assert_eq!(owner(plain.id()), me, "a dumpable child is its user's");
+        assert!(eitri::fs::read(b, format!("/proc/{}/environ", plain.id())).is_ok());
+        assert_ne!(
+            owner(h.pid),
+            me,
+            "the helper's /proc files are not its user's"
+        );
+        assert!(
+            eitri::fs::read(b, format!("/proc/{}/environ", h.pid)).is_err(),
+            "the helper's environment was readable"
+        );
+        let limits = eitri::read_string(
+            b,
+            std::path::Path::new(&format!("/proc/{}/limits", h.pid)),
+            eitri::SMALL_FILE,
+        )
         .unwrap();
-    let h = Helper::start(&a.dir, &[]);
-    let mut plain = support::start(
-        &support::spec("sleep", &["600"], &[]),
-        false,
-        draugr::Redirect::Inherit,
-        draugr::Redirect::Inherit,
-    );
-    let me = uid();
-    assert_ne!(me, 0, "the row runs as the runner user");
-    let owner = |pid: u32| fs::metadata(format!("/proc/{pid}/environ")).unwrap().uid();
-    assert_eq!(owner(plain.id()), me, "a dumpable child is its user's");
-    assert!(fs::read(format!("/proc/{}/environ", plain.id())).is_ok());
-    assert_ne!(
-        owner(h.pid),
-        me,
-        "the helper's /proc files are not its user's"
-    );
-    assert!(
-        fs::read(format!("/proc/{}/environ", h.pid)).is_err(),
-        "the helper's environment was readable"
-    );
-    let limits = eitri::read_string(
-        std::path::Path::new(&format!("/proc/{}/limits", h.pid)),
-        eitri::SMALL_FILE,
-    )
+        let core = limits
+            .lines()
+            .find(|l| l.starts_with("Max core file size"))
+            .unwrap();
+        let w: Vec<&str> = core.split_whitespace().collect();
+        assert_eq!((w[4], w[5]), ("1", "1"), "{core}");
+        // already gone is as good as killed
+        drop(plain.kill());
+        drop(plain.wait());
+    })
     .unwrap();
-    let core = limits
-        .lines()
-        .find(|l| l.starts_with("Max core file size"))
-        .unwrap();
-    let w: Vec<&str> = core.split_whitespace().collect();
-    assert_eq!((w[4], w[5]), ("1", "1"), "{core}");
-    // already gone is as good as killed
-    drop(plain.kill());
-    drop(plain.wait());
 }
 
 /// How long one tool call of these rows may take.
 const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// PROGRAM ARGS to its end, its output.
-fn tool<S: AsRef<std::ffi::OsStr>>(program: &str, args: &[S]) -> sleipnir::tool::Output {
-    sleipnir::tool::limited(Path::new(program), args, &[], TOOL_LIMIT).unwrap()
+fn tool<S: AsRef<std::ffi::OsStr>>(
+    b: &saman::Blocking,
+    program: &str,
+    args: &[S],
+) -> sleipnir::tool::Output {
+    sleipnir::tool::limited(b, Path::new(program), args, &[], TOOL_LIMIT).unwrap()
 }
 
-fn base_ref() -> String {
+fn base_ref(b: &saman::Blocking) -> String {
     let out = tool(
+        b,
         "podman",
         &["image", "inspect", BASE, "--format", "{{.Digest}}"],
     );
@@ -240,8 +257,8 @@ fn base_ref() -> String {
     )
 }
 
-fn podman_out(args: &[&str]) -> Vec<u8> {
-    tool("podman", args).stdout
+fn podman_out(b: &saman::Blocking, args: &[&str]) -> Vec<u8> {
+    tool(b, "podman", args).stdout
 }
 
 fn unit_req(name: &str, s: &JobExec, dir: &Path) -> unit::UnitReq {
@@ -262,9 +279,10 @@ fn unit_req(name: &str, s: &JobExec, dir: &Path) -> unit::UnitReq {
     }
 }
 
-fn helper_pid(dir: &Path) -> u32 {
+fn helper_pid(b: &saman::Blocking, dir: &Path) -> u32 {
     skuld::wait_until("the helper's pid", 120, || {
         eitri::read_string(
+            b,
             std::path::Path::new(&dir.join(sleipnir::helper::PID)),
             eitri::SMALL_FILE,
         )
@@ -275,8 +293,9 @@ fn helper_pid(dir: &Path) -> u32 {
     })
 }
 
-fn cgroup_of(pid: u32) -> String {
+fn cgroup_of(b: &saman::Blocking, pid: u32) -> String {
     eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{pid}/cgroup")),
         eitri::SMALL_FILE,
     )
@@ -292,39 +311,46 @@ fn cgroup_of(pid: u32) -> String {
 #[test]
 #[ignore = "runner-host"]
 fn the_helper_dies_with_the_job_unit() {
-    let a = attempt("bind1");
-    let h = HelperSpec {
-        keys: vec!["TOKEN".into()],
-        ..HelperSpec::default()
-    };
-    let s = spec("bind1", &a.dir, vec!["sleep".into(), "600".into()], h);
-    s.write(&a.dir).unwrap();
-    let u = unit::start(&unit_req("slhelp-bind1-1", &s, &a.dir)).unwrap();
-    let pid = helper_pid(&a.dir);
-    let main: u32 = String::from_utf8_lossy(
-        &tool(
-            "systemctl",
-            &["--user", "show", "-p", "MainPID", "--value", &u],
+    saman::entry(|b| {
+        let a = attempt(b, "bind1");
+        let h = HelperSpec {
+            keys: vec!["TOKEN".into()],
+            ..HelperSpec::default()
+        };
+        let s = spec("bind1", &a.dir, vec!["sleep".into(), "600".into()], h);
+        s.write(b, &a.dir).unwrap();
+        let u = unit::start(b, &unit_req("slhelp-bind1-1", &s, &a.dir)).unwrap();
+        let pid = helper_pid(b, &a.dir);
+        let main: u32 = String::from_utf8_lossy(
+            &tool(
+                b,
+                "systemctl",
+                &["--user", "show", "-p", "MainPID", "--value", &u],
+            )
+            .stdout,
         )
-        .stdout,
-    )
-    .trim()
-    .parse()
+        .trim()
+        .parse()
+        .unwrap();
+        assert_eq!(
+            cgroup_of(b, pid),
+            cgroup_of(b, main),
+            "the helper runs in the job's unit"
+        );
+        assert!(
+            cgroup_of(b, pid).contains(&s.slice),
+            "and in the job's slice"
+        );
+        unit::stop(b, &u).unwrap();
+        skuld::wait_until("the helper gone", 120, || {
+            (!eitri::fs::present(b, Path::new(&format!("/proc/{pid}")))).then_some(())
+        });
+        assert!(
+            eitri::socket::connect_unix(b, a.dir.join(keys::HELPER_SOCK)).is_err(),
+            "the helper socket still answers"
+        );
+    })
     .unwrap();
-    assert_eq!(
-        cgroup_of(pid),
-        cgroup_of(main),
-        "the helper runs in the job's unit"
-    );
-    assert!(cgroup_of(pid).contains(&s.slice), "and in the job's slice");
-    unit::stop(&u).unwrap();
-    skuld::wait_until("the helper gone", 120, || {
-        (!Path::new(&format!("/proc/{pid}")).exists()).then_some(())
-    });
-    assert!(
-        std::os::unix::net::UnixStream::connect(a.dir.join(keys::HELPER_SOCK)).is_err(),
-        "the helper socket still answers"
-    );
 }
 
 /// [C] Two jobs with their helpers in their units: one has grown 8 MB since its start, the other 1 MB, and each
@@ -334,8 +360,9 @@ fn the_helper_dies_with_the_job_unit() {
 #[test]
 #[ignore = "runner-host"]
 fn a_job_that_grew_most_is_stopped_below_the_floor() {
-    let a = attempt("gbig");
-    let small_dir = attempt_in(&a.root, "gsml");
+    saman::entry(|b| {
+    let a = attempt(b, "gbig");
+    let small_dir = attempt_in(b, &a.root, "gsml");
     let job = |id: &str, dir: &Path, bytes: u64| {
         let cmd = format!(
             "head -c {bytes} /dev/zero > '{d}/target/fill' && touch '{d}/filled' && exec sleep 600",
@@ -346,43 +373,44 @@ fn a_job_that_grew_most_is_stopped_below_the_floor() {
             ..HelperSpec::default()
         };
         let s = spec(id, dir, vec!["sh".into(), "-c".into(), cmd], h);
-        s.write(dir).unwrap();
-        unit::start(&unit_req(&format!("slhelp-{id}-1"), &s, dir)).unwrap()
+        s.write(b, dir).unwrap();
+        unit::start(b, &unit_req(&format!("slhelp-{id}-1"), &s, dir)).unwrap()
     };
     let big = job("gbig", &a.dir, 8_000_000);
     let small = job("gsml", &small_dir, 1_000_000);
     for d in [&a.dir, &small_dir] {
         skuld::wait_until("the job filled its folder", 120, || {
-            d.join("filled").exists().then_some(())
+            eitri::fs::present(b, d.join("filled")).then_some(())
         });
     }
-    eitri::replace_file(
+    eitri::replace_file(b,
         std::path::Path::new(&a.root.join("test-machine.json")),
         AsRef::<[u8]>::as_ref(&r#"{"disk_free_gb": 1, "disk_total_gb": 100}"#),
     )
     .unwrap();
     let r = skuld::wait_until("the big job's result", 120, || {
-        ResultJson::read(&a.dir).ok()
+        ResultJson::read(b, &a.dir).ok()
     });
     // the row wrote it; a missing file is no loss
-    drop(fs::remove_file(a.root.join("test-machine.json")));
+    drop(eitri::fs::remove_file(b, a.root.join("test-machine.json")));
     assert_eq!(
         (r.verdict, r.infra.as_deref()),
         (forseti::Verdict::Infra("disk".into()), Some("infra: disk"))
     );
-    let result_at = fs::metadata(a.dir.join("result.json"))
+    let result_at = eitri::fs::metadata(b, a.dir.join("result.json"))
         .unwrap()
         .modified()
         .unwrap();
-    if let Ok(m) = fs::metadata(small_dir.join("kill_reason")) {
+    if let Ok(m) = eitri::fs::metadata(b, small_dir.join("kill_reason")) {
         assert!(
             m.modified().unwrap() >= result_at,
             "the small job was stopped before the one that grew most"
         );
     }
     // cleanup of units that may have ended already
-    drop(unit::stop(&big));
-    drop(unit::stop(&small));
+    drop(unit::stop(b, &big));
+    drop(unit::stop(b, &small));
+}).unwrap();
 }
 
 /// Keys over the relay (the confined-users addendum, option A): every keyed job has a relay sidecar, and `drgnx-key`
@@ -397,13 +425,14 @@ mod relay_keys {
     use std::time::Duration;
 
     /// The relay's image, imported from the static binary once.
-    fn px_image() -> String {
+    fn px_image(b: &saman::Blocking) -> String {
         let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
             .map(PathBuf::from)
             .expect("DRGNX_TEST_PX_DIR: the folder of drgnx-px-<arch>-linux-musl");
-        let px = fs::read(ferja::image::binary_for(&dir, "amd64")).unwrap();
+        let px = eitri::fs::read(b, ferja::image::binary_for(&dir, "amd64")).unwrap();
         let env: Vec<_> = std::env::vars_os().collect();
         ferja::image::ensure_image(
+            b,
             Path::new("podman"),
             &env,
             &ferja::image::image_tar(&px),
@@ -431,10 +460,10 @@ mod relay_keys {
 
     /// A keyed job ID's attempt and its started helper (the sidecar ready), keys NAMES, the key TOKEN handed over
     /// (its value returned).
-    fn keyed(id: &str, names: &[&str]) -> (Attempt, Helper, String) {
-        let a = attempt(id);
+    fn keyed(b: &saman::Blocking, id: &str, names: &[&str]) -> (Attempt, Helper, String) {
+        let a = attempt(b, id);
         let n = podman::net_names(&ra(), id).unwrap();
-        let argv = podman::sidecar_argv(&n, &ra(), &px_image(), true)
+        let argv = podman::sidecar_argv(&n, &ra(), &px_image(b), true)
             .unwrap()
             .into_iter()
             .map(|s| s.into_string().unwrap())
@@ -449,19 +478,25 @@ mod relay_keys {
             ..HelperSpec::default()
         };
         spec(id, &a.dir, vec!["true".into()], h)
-            .write(&a.dir)
+            .write(b, &a.dir)
             .unwrap();
-        let helper = Helper::start(&a.dir, &["--key-wait-s", "3"]);
-        let value = secret();
-        keys::hand(&a.dir.join(keys::HELPER_SOCK), names[0], value.as_bytes()).unwrap();
+        let helper = Helper::start(b, &a.dir, &["--key-wait-s", "3"]);
+        let value = secret(b);
+        keys::hand(
+            b,
+            &a.dir.join(keys::HELPER_SOCK),
+            names[0],
+            value.as_bytes(),
+        )
+        .unwrap();
         (a, helper, value)
     }
 
-    fn caps(id: &str) -> Caps {
+    fn caps(b: &saman::Blocking, id: &str) -> Caps {
         Caps {
             images: vec![ContainerImage {
                 name: "base".into(),
-                image: base_ref(),
+                image: base_ref(b),
             }],
             memory: "256M".into(),
             cpus: 1,
@@ -476,11 +511,11 @@ mod relay_keys {
 
     /// The keyed job's `podman run` (its command CMD under `sh -c`, the key TOKEN as JOB_TOKEN), as the runner builds
     /// it: the job joins its sidecar, no key socket, no label override.
-    fn job_argv(id: &str, dir: &Path, cmd: &str) -> Vec<String> {
+    fn job_argv(b: &saman::Blocking, id: &str, dir: &Path, cmd: &str) -> Vec<String> {
         let key_copy = dir.join("drgnx-key");
-        hlaup::copy(&drgnx_key_bin(), &key_copy).unwrap();
+        hlaup::copy(b, &drgnx_key_bin(), &key_copy).unwrap();
         let src = dir.join("src");
-        fs::create_dir_all(&src).unwrap();
+        eitri::fs::create_dir_all(b, &src).unwrap();
         let req = ContainerReq {
             features: vec![],
             image: "base".into(),
@@ -508,7 +543,7 @@ mod relay_keys {
                 env: vec![],
             }),
         };
-        podman::argv(&req, &caps(id), &ra())
+        podman::argv(&req, &caps(b, id), &ra())
             .unwrap()
             .into_iter()
             .map(|s| s.into_string().unwrap())
@@ -516,23 +551,29 @@ mod relay_keys {
     }
 
     /// `podman run` of `drgnx-key ARGS…` in the base image on NETWORK (`container:<sidecar>`, or `none`).
-    fn key_cmd(dir: &Path, network: &str, args: &[&str]) -> sleipnir::tool::Output {
+    fn key_cmd(
+        b: &saman::Blocking,
+        dir: &Path,
+        network: &str,
+        args: &[&str],
+    ) -> sleipnir::tool::Output {
         let key_copy = dir.join("drgnx-key-cmd");
-        hlaup::copy(&drgnx_key_bin(), &key_copy).unwrap();
+        hlaup::copy(b, &drgnx_key_bin(), &key_copy).unwrap();
         let mut argv: Vec<String> = ["run", "--rm", "--pull=never", "--userns=keep-id"]
             .map(String::from)
             .into();
         argv.push(format!("--network={network}"));
         argv.push("-v".into());
         argv.push(format!("{}:/run/drgnx/key:ro,Z", key_copy.display()));
-        argv.extend(["--entrypoint".into(), "/run/drgnx/key".into(), base_ref()]);
+        argv.extend(["--entrypoint".into(), "/run/drgnx/key".into(), base_ref(b)]);
         argv.extend(args.iter().map(|a| a.to_string()));
-        tool("podman", &argv)
+        tool(b, "podman", &argv)
     }
 
-    fn rm(name: &str) {
+    fn rm(b: &saman::Blocking, name: &str) {
         // the container may be gone already
         drop(sleipnir::tool::limited(
+            b,
             Path::new("podman"),
             &["rm", "-f", "-t", "0", name],
             &[],
@@ -546,8 +587,9 @@ mod relay_keys {
     #[test]
     #[ignore = "keys"]
     fn a_keyed_job_reads_its_key_through_its_sidecar() {
-        let (a, _h, value) = keyed("rk1", &["TOKEN"]);
-        let argv = job_argv(
+        saman::entry(|b| {
+        let (a, _h, value) = keyed(b, "rk1", &["TOKEN"]);
+        let argv = job_argv(b,
             "rk1",
             &a.dir,
             "test -n \"$JOB_TOKEN\" && sed -n '3,$s/:.*//p' /proc/net/dev | tr -d ' ' > /outputs/scratch/ifaces; \
@@ -558,17 +600,17 @@ mod relay_keys {
             "the key is in podman's argv"
         );
         let name = format!("{PREFIX}rk1");
-        let mut run = support::start(
+        let mut run = support::start(b,
             &support::spec("podman", &argv, &[]),
             false,
             draugr::Redirect::Null,
             draugr::Redirect::Pipe,
         );
         skuld::wait_until("the command started", 120, || {
-            a.dir.join("target/started").exists().then_some(())
+            eitri::fs::present(b, a.dir.join("target/started")).then_some(())
         });
         assert_eq!(
-            eitri::read_string(
+            eitri::read_string(b,
                 std::path::Path::new(&a.dir.join("target/ifaces")),
                 eitri::SMALL_FILE
             )
@@ -578,27 +620,27 @@ mod relay_keys {
             "the job's namespace has lo alone"
         );
         let pid: u32 =
-            String::from_utf8_lossy(&podman_out(&["inspect", "-f", "{{.State.Pid}}", &name]))
+            String::from_utf8_lossy(&podman_out(b, &["inspect", "-f", "{{.State.Pid}}", &name]))
                 .trim()
                 .parse()
                 .unwrap();
-        let environ = fs::read(format!("/proc/{pid}/environ")).unwrap();
+        let environ = eitri::fs::read(b, format!("/proc/{pid}/environ")).unwrap();
         let want = format!("JOB_TOKEN={value}");
         assert!(
             environ.split(|b| *b == 0).any(|v| v == want.as_bytes()),
             "the command's environment lacks the key's variable"
         );
-        let inspect = podman_out(&["inspect", &name]);
+        let inspect = podman_out(b, &["inspect", &name]);
         assert!(
             !holds(&inspect, value.as_bytes()),
             "the key is in podman inspect"
         );
         let mut found = vec![];
-        files_holding(&a.root, value.as_bytes(), &mut found);
-        rm(&name);
+        files_holding(b, &a.root, value.as_bytes(), &mut found);
+        rm(b, &name);
         drop(run.wait());
         assert!(found.is_empty(), "the key's value is in {found:?}");
-        let uses = eitri::read_string(
+        let uses = eitri::read_string(b,
             std::path::Path::new(&a.dir.join(keys::KEY_USE)),
             eitri::SMALL_FILE,
         )
@@ -607,6 +649,7 @@ mod relay_keys {
             uses.contains("\"TOKEN\"") && !uses.contains(&value),
             "the key-use record"
         );
+    }).unwrap();
     }
 
     /// [C, VM gate] A request waits for its key, then `drgnx-key` exits 75 having printed nothing, and the helper has
@@ -615,39 +658,42 @@ mod relay_keys {
     #[test]
     #[ignore = "keys"]
     fn a_missing_key_is_75_and_an_unlisted_one_is_no() {
-        let (a, _h, _value) = keyed("rk2", &["TOKEN", "LATER"]);
-        let net = format!("container:{}", sidecar_of("rk2"));
-        let out = key_cmd(&a.dir, &net, &["get", "LATER"]);
-        assert_eq!(
-            out.status.code(),
-            Some(75),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.stdout.is_empty());
-        assert_eq!(keys::timed_out(&a.dir), ["LATER"]);
-        let later = secret();
-        keys::hand(&a.dir.join(keys::HELPER_SOCK), "LATER", later.as_bytes()).unwrap();
-        let out = key_cmd(&a.dir, &net, &["get", "LATER"]);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            out.stdout == later.as_bytes(),
-            "drgnx-key get printed another value"
-        );
-        let out = key_cmd(&a.dir, &net, &["get", "OTHER"]);
-        assert_eq!(out.status.code(), Some(64));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("doesn't name the key"));
-        assert_eq!(
-            keys::timed_out(&a.dir),
-            ["LATER"],
-            "a refusal is no timeout"
-        );
-        rm(&sidecar_of("rk2"));
+        saman::entry(|b| {
+            let (a, _h, _value) = keyed(b, "rk2", &["TOKEN", "LATER"]);
+            let net = format!("container:{}", sidecar_of("rk2"));
+            let out = key_cmd(b, &a.dir, &net, &["get", "LATER"]);
+            assert_eq!(
+                out.status.code(),
+                Some(75),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.stdout.is_empty());
+            assert_eq!(keys::timed_out(b, &a.dir), ["LATER"]);
+            let later = secret(b);
+            keys::hand(b, &a.dir.join(keys::HELPER_SOCK), "LATER", later.as_bytes()).unwrap();
+            let out = key_cmd(b, &a.dir, &net, &["get", "LATER"]);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                out.stdout == later.as_bytes(),
+                "drgnx-key get printed another value"
+            );
+            let out = key_cmd(b, &a.dir, &net, &["get", "OTHER"]);
+            assert_eq!(out.status.code(), Some(64));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("doesn't name the key"));
+            assert_eq!(
+                keys::timed_out(b, &a.dir),
+                ["LATER"],
+                "a refusal is no timeout"
+            );
+            rm(b, &sidecar_of("rk2"));
+        })
+        .unwrap();
     }
 
     /// [C, VM gate] Nothing outside the job's namespace reaches its keys: a container in a namespace of its own and
@@ -656,39 +702,43 @@ mod relay_keys {
     #[test]
     #[ignore = "keys"]
     fn other_namespaces_and_other_jobs_get_nothing() {
-        let (a, _ha, _va) = keyed("rk3", &["TOKEN"]);
-        let (b, _hb, vb) = keyed("rk4", &["TOKEN_B"]);
-        let out = key_cmd(&a.dir, "none", &["get", "TOKEN"]);
-        assert_eq!(out.status.code(), Some(75));
-        assert!(out.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("refused"),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let host =
-            sleipnir::tool::limited(&drgnx_key_bin(), &["get", "TOKEN"], &[], TOOL_LIMIT).unwrap();
-        assert_eq!(
-            host.status.code(),
-            Some(75),
-            "{}",
-            String::from_utf8_lossy(&host.stderr)
-        );
-        assert!(host.stdout.is_empty());
-        let net_b = format!("container:{}", sidecar_of("rk4"));
-        let out = key_cmd(&b.dir, &net_b, &["get", "TOKEN"]);
-        assert_eq!(
-            out.status.code(),
-            Some(64),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(out.stdout.is_empty());
-        let out = key_cmd(&b.dir, &net_b, &["get", "TOKEN_B"]);
-        assert_eq!(out.status.code(), Some(0));
-        assert!(out.stdout == vb.as_bytes());
-        rm(&sidecar_of("rk3"));
-        rm(&sidecar_of("rk4"));
+        saman::entry(|b2| {
+            let (a, _ha, _va) = keyed(b2, "rk3", &["TOKEN"]);
+            let (b, _hb, vb) = keyed(b2, "rk4", &["TOKEN_B"]);
+            let out = key_cmd(b2, &a.dir, "none", &["get", "TOKEN"]);
+            assert_eq!(out.status.code(), Some(75));
+            assert!(out.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("refused"),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let host =
+                sleipnir::tool::limited(b2, &drgnx_key_bin(), &["get", "TOKEN"], &[], TOOL_LIMIT)
+                    .unwrap();
+            assert_eq!(
+                host.status.code(),
+                Some(75),
+                "{}",
+                String::from_utf8_lossy(&host.stderr)
+            );
+            assert!(host.stdout.is_empty());
+            let net_b = format!("container:{}", sidecar_of("rk4"));
+            let out = key_cmd(b2, &b.dir, &net_b, &["get", "TOKEN"]);
+            assert_eq!(
+                out.status.code(),
+                Some(64),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.stdout.is_empty());
+            let out = key_cmd(b2, &b.dir, &net_b, &["get", "TOKEN_B"]);
+            assert_eq!(out.status.code(), Some(0));
+            assert!(out.stdout == vb.as_bytes());
+            rm(b2, &sidecar_of("rk3"));
+            rm(b2, &sidecar_of("rk4"));
+        })
+        .unwrap();
     }
 
     /// [C, VM gate] The job can't take its sidecar's keys name while the sidecar lives (the bind fails: a relay run
@@ -697,14 +747,15 @@ mod relay_keys {
     #[test]
     #[ignore = "keys"]
     fn the_job_can_neither_take_the_name_nor_ask_the_proxy() {
-        let (a, _h, value) = keyed("rk5", &["TOKEN"]);
+        saman::entry(|b| {
+        let (a, _h, value) = keyed(b, "rk5", &["TOKEN"]);
         let dir = std::env::var_os("DRGNX_TEST_PX_DIR")
             .map(PathBuf::from)
             .unwrap();
         let px_copy = a.dir.join("px-copy");
-        hlaup::copy(&ferja::image::binary_for(&dir, "amd64"), &px_copy).unwrap();
+        hlaup::copy(b, &ferja::image::binary_for(&dir, "amd64"), &px_copy).unwrap();
         let net = format!("--network=container:{}", sidecar_of("rk5"));
-        let out = tool(
+        let out = tool(b,
             "podman",
             &[
                 "run",
@@ -716,7 +767,7 @@ mod relay_keys {
                 format!("{}:/px:ro,Z", px_copy.display()).as_str(),
                 "--entrypoint",
                 "/px",
-                base_ref().as_str(),
+                base_ref(b).as_str(),
                 "--listen",
                 "127.0.0.1:0",
                 "--job-ip",
@@ -732,7 +783,7 @@ mod relay_keys {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(String::from_utf8_lossy(&out.stderr).contains("@drgnx-key"));
-        let out = tool(
+        let out = tool(b,
             "podman",
             &[
                 "run",
@@ -740,7 +791,7 @@ mod relay_keys {
                 "--pull=never",
                 "--userns=keep-id",
                 net.as_str(),
-                base_ref().as_str(),
+                base_ref(b).as_str(),
                 "bash",
                 "-c",
                 // the key request as a complete head (CRLF), so the proxy judges it at once: a head it has to wait
@@ -758,13 +809,14 @@ mod relay_keys {
             "the proxy's refusal: {said:?} ({:?}, stderr {:?}; the helper's log {:?})",
             out.status,
             String::from_utf8_lossy(&out.stderr),
-            eitri::read_string(
+            eitri::read_string(b,
                 std::path::Path::new(&a.dir.join(sleipnir::helper::LOG)),
                 eitri::SMALL_FILE
             )
             .unwrap_or_default()
         );
-        rm(&sidecar_of("rk5"));
+        rm(b, &sidecar_of("rk5"));
+    }).unwrap();
     }
 
     /// [C, VM gate] The sidecar of a keyed job can't dump core (`RLIMIT_CORE` 1, not dumpable: its /proc files are
@@ -773,55 +825,61 @@ mod relay_keys {
     #[test]
     #[ignore = "keys"]
     fn the_sidecar_has_no_core_and_no_test_hooks() {
-        let (_a, _h, _v) = keyed("rk6", &["TOKEN"]);
-        let pid: u32 = String::from_utf8_lossy(&podman_out(&[
-            "inspect",
-            "-f",
-            "{{.State.Pid}}",
-            &sidecar_of("rk6"),
-        ]))
-        .trim()
-        .parse()
-        .unwrap();
-        let limits = eitri::read_string(
-            std::path::Path::new(&format!("/proc/{pid}/limits")),
-            eitri::SMALL_FILE,
-        )
-        .unwrap();
-        let core = limits
-            .lines()
-            .find(|l| l.starts_with("Max core file size"))
+        saman::entry(|b| {
+            let (_a, _h, _v) = keyed(b, "rk6", &["TOKEN"]);
+            let pid: u32 = String::from_utf8_lossy(&podman_out(
+                b,
+                &["inspect", "-f", "{{.State.Pid}}", &sidecar_of("rk6")],
+            ))
+            .trim()
+            .parse()
             .unwrap();
-        assert_eq!(core.split_whitespace().nth(4), Some("1"), "{core}");
-        // a dumpable process's /proc files are its own uid's (65534 inside, a subordinate id here); a process that isn't
-        // dumpable has them owned by its user namespace's root, which for rootless podman is this login
-        assert_eq!(
-            fs::metadata(format!("/proc/{pid}/environ")).unwrap().uid(),
-            uid(),
-            "the sidecar is dumpable"
-        );
-        let out = tool(
-            "podman",
-            &[
-                "run",
-                "--rm",
-                "--pull=never",
-                px_image().as_str(),
-                "--listen",
-                "127.0.0.1:0",
-                "--job-ip",
-                "127.0.0.1",
-                "--test-log-frames",
-            ],
-        );
-        assert_eq!(out.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&out.stderr).contains("unknown argument"));
-        drop(sleipnir::tool::limited(
-            Path::new("podman"),
-            &["kill", "--signal", "ABRT", sidecar_of("rk6").as_str()],
-            &[],
-            TOOL_LIMIT,
-        ));
-        rm(&sidecar_of("rk6"));
+            let limits = eitri::read_string(
+                b,
+                std::path::Path::new(&format!("/proc/{pid}/limits")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            let core = limits
+                .lines()
+                .find(|l| l.starts_with("Max core file size"))
+                .unwrap();
+            assert_eq!(core.split_whitespace().nth(4), Some("1"), "{core}");
+            // a dumpable process's /proc files are its own uid's (65534 inside, a subordinate id here); a process that isn't
+            // dumpable has them owned by its user namespace's root, which for rootless podman is this login
+            assert_eq!(
+                eitri::fs::metadata(b, format!("/proc/{pid}/environ"))
+                    .unwrap()
+                    .uid(),
+                uid(b),
+                "the sidecar is dumpable"
+            );
+            let out = tool(
+                b,
+                "podman",
+                &[
+                    "run",
+                    "--rm",
+                    "--pull=never",
+                    px_image(b).as_str(),
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--job-ip",
+                    "127.0.0.1",
+                    "--test-log-frames",
+                ],
+            );
+            assert_eq!(out.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("unknown argument"));
+            drop(sleipnir::tool::limited(
+                b,
+                Path::new("podman"),
+                &["kill", "--signal", "ABRT", sidecar_of("rk6").as_str()],
+                &[],
+                TOOL_LIMIT,
+            ));
+            rm(b, &sidecar_of("rk6"));
+        })
+        .unwrap();
     }
 }

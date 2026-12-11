@@ -7,7 +7,7 @@ use crate::style::{Cell, Wide, colour_of};
 use ghostty_vt_sys::bindings::*;
 use rodd::{CursorShape, Style};
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::{NonNull, null, null_mut};
 
 pub use crate::rows::RowId;
 
@@ -41,7 +41,8 @@ pub enum Effect {
     Hold(bool),
 }
 
-/// Where the engine's callbacks write. Boxed, so its address is stable for the callbacks' userdata.
+/// Where the engine's callbacks write. Heap-allocated and held by a raw pointer, so its address is stable for the
+/// callbacks' userdata.
 #[derive(Debug, Default)]
 pub struct Sink {
     /// Bytes the terminal answers the program with (device reports, DECRQM, ...), for the PTY.
@@ -51,6 +52,9 @@ pub struct Sink {
     pub clipboard_write: bool,
     /// The hub's socket for clipboard reads (`drgnx-term-clipboard-read` `ask`): none, or no hub, denies every read.
     pub ask: Option<crate::ask::Asker>,
+    /// The token of the `write` that runs: a callback cannot take a parameter, and a read that asks the editor waits.
+    /// Set for the length of one [`Engine::write`], none outside it (a read then is denied).
+    blocking: Option<NonNull<saman::Blocking>>,
     pub size: GhosttySizeReportSize,
     /// The answer to ENQ (`drgnx-term-enquiry-response`; empty: none).
     pub enquiry: String,
@@ -75,7 +79,9 @@ pub struct Engine {
     kev: GhosttyKeyEvent,
     menc: GhosttyMouseEncoder,
     mev: GhosttyMouseEvent,
-    sink: Box<Sink>,
+    /// From `Box::into_raw`, freed in `Drop`: the terminal's callbacks hold this address, so it is never a `Box` that a
+    /// move or a `&mut` of the box could retag.
+    sink: NonNull<Sink>,
     palette: [[u8; 3]; 256],
     cols: u16,
     rows_n: u16,
@@ -195,7 +201,11 @@ unsafe extern "C" fn on_clipboard_read(
     let Some(r) = (unsafe { r.as_ref() }) else {
         return;
     };
-    let text = s.ask.as_mut().and_then(|a| a.ask(r.location != 0));
+    // SAFETY: `blocking` is set only inside `Engine::write`, whose token outlives the call that runs this callback.
+    let text = s
+        .blocking
+        .zip(s.ask.as_mut())
+        .and_then(|(b, a)| a.ask(unsafe { b.as_ref() }, r.location != 0));
     let Some(reply) = r.reply else {
         return;
     };
@@ -383,7 +393,9 @@ impl Engine {
             kev: null_mut(),
             menc: null_mut(),
             mev: null_mut(),
-            sink: Box::default(),
+            // the box becomes a raw pointer here and is a box again only in `Drop`
+            // SAFETY: `Box::into_raw` never returns null
+            sink: unsafe { NonNull::new_unchecked(Box::into_raw(Box::<Sink>::default())) },
             palette: [[0; 3]; 256],
             cols,
             rows_n: rows,
@@ -425,7 +437,7 @@ impl Engine {
                 ghostty_mouse_event_new(null(), &mut e.mev),
                 "mouse_event_new",
             )?;
-            let u: *mut Sink = &mut *e.sink;
+            let u: *mut Sink = e.sink.as_ptr();
             let t = e.term;
             ok(
                 ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_USERDATA, u as *const c_void),
@@ -487,13 +499,17 @@ impl Engine {
     }
 
     pub fn sink(&mut self) -> &mut Sink {
-        &mut self.sink
+        // SAFETY: made by `new`, freed only in `Drop`; `&mut self` makes this the only access from Rust, and the
+        // terminal's callbacks run only inside calls on `self`.
+        unsafe { self.sink.as_mut() }
     }
 
     /// The program's output.  DECCOLM is refused, as in xterm's default: mode 40 (allow 80 ⇄ 132 columns) stays off,
     /// so mode 3 does nothing and the grid keeps the window's width (the workbench owns pane sizes).  A program can set
     /// 40 only with `CSI ? … h`: such a sequence is held until it ends (it may span writes) and written without 40.
-    pub fn write(&mut self, mut bytes: &[u8]) {
+    pub fn write(&mut self, b: &saman::Blocking, mut bytes: &[u8]) {
+        // the clipboard-read callback waits for the editor, so it takes this token for the length of the write
+        self.sink().blocking = Some(NonNull::from(b));
         while !bytes.is_empty() {
             if self.held.is_empty() {
                 let at = private_csi(bytes);
@@ -502,6 +518,7 @@ impl Engine {
             }
             bytes = self.hold(bytes);
         }
+        self.sink().blocking = None;
     }
 
     /// Hold the bytes of a `CSI ?` sequence from BYTES, until it ends or is not one: what is left of BYTES.
@@ -698,7 +715,7 @@ impl Engine {
         self.cols = cols;
         self.rows_n = rows;
         self.cell = cell;
-        self.sink.size = GhosttySizeReportSize {
+        self.sink().size = GhosttySizeReportSize {
             rows,
             columns: cols,
             cell_width: cell.0,
@@ -1252,6 +1269,8 @@ impl Drop for Engine {
             if !self.term.is_null() {
                 ghostty_terminal_free(self.term);
             }
+            // the terminal is gone: nothing calls back into the sink any more
+            drop(Box::from_raw(self.sink.as_ptr()));
         }
     }
 }

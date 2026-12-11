@@ -6,8 +6,6 @@
 use crate::caps::NhShellCaps;
 use crate::event::Record;
 use glitnir::geom::Rect;
-use glitnir::layout::LayoutLeg;
-use glitnir::motion::MotionSpec;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::Thread;
@@ -167,7 +165,8 @@ pub struct WindowDesc {
     pub flags: u32,
 }
 
-/// `ChildDesc::kind`: a top-level window (made by `window_new`), a child (a subsurface) or a popup.
+/// `ChildDesc::kind`: a top-level window (made by `window_new`), a child (an `NSView` on macOS; none on Wayland) or a
+/// popup.
 pub const NHSHELL_KIND_TOPLEVEL: u32 = 0;
 pub const NHSHELL_KIND_CHILD: u32 = 1;
 pub const NHSHELL_KIND_POPUP: u32 = 2;
@@ -220,14 +219,10 @@ pub struct NhShellBuffer {
     pub age: u32,
 }
 
-/// A windowing backend: connection, windows, events and the presenter.
+/// A windowing backend: connection, windows, events and inline presenting.
 ///
-/// **Threads.** The glue (`nidhogg/glue`) calls a backend on the Lisp thread that holds Emacs's global lock, which is
-/// usually the main thread but may be another Lisp thread.  A backend may require the main thread (AppKit is main-thread
-/// only); it then defers or refuses other Lisp threads' calls itself, as `nsterm.m`'s `ns_select` falls back off the
-/// main thread.  The macOS backend hands the pump and a commit to the main thread's next pump (`dispatch_main`,
-/// `publish`), as it does a title; it records the input method's pushes without telling Zoom, and refuses
-/// `app_call` and `app_query` with `State`.  The Wayland backend does not require it.
+/// **Threads.** The host calls a backend on one thread.  A backend may require the main thread (AppKit is main-thread
+/// only); it then defers or refuses other threads' calls itself.  The Wayland backend does not require it.
 pub trait ShellBackend {
     /// A descriptor that becomes readable when `next_event` has something; the host adds it to its wait set.
     fn wake_fd(&self) -> i32;
@@ -371,7 +366,8 @@ pub trait ShellBackend {
     /// (its ancestors too, for a child).  `Unsupported` when the compositor cannot apply it: the host multiplies.
     fn set_alpha(&mut self, window: WindowId, factor: u32) -> ShellResult;
 
-    /// Create a child (`NHSHELL_KIND_CHILD`) or popup (`NHSHELL_KIND_POPUP`) window.
+    /// Create a child (`NHSHELL_KIND_CHILD`) or popup (`NHSHELL_KIND_POPUP`) window.  Wayland makes no child windows
+    /// (`Unsupported`): a window's subsurfaces there are its layers.
     fn child_new(&mut self, desc: &ChildDesc) -> ShellResult<WindowId>;
     /// `window`, a top-level or a child, takes another place among the trees, keeping its id and its surfaces with
     /// their picture (`parent-frame` changed): `desc.kind` `NHSHELL_KIND_TOPLEVEL` makes it a top-level titled
@@ -384,90 +380,13 @@ pub trait ShellBackend {
     /// Move a child (applied with its parent's next commit) or a popup (its anchor rectangle's origin).
     /// `true` when the whole window must be redrawn (a popup that was made again).
     fn set_position(&mut self, window: WindowId, x: i32, y: i32) -> ShellResult<bool>;
-    /// Put a child above or below `sibling` (0: its parent), applied with the parent's next commit.
+    /// Put a child above or below `sibling` (0: its parent), applied with the parent's next commit (`Unsupported` on
+    /// Wayland, which has no child windows).
     fn stack(&mut self, window: WindowId, sibling: WindowId, above: bool) -> ShellResult;
     /// The part of the window that takes input (logical pixels); none at all means the whole surface.
     fn set_input_region(&mut self, window: WindowId, rects: &[Rect]) -> ShellResult;
-    /// Child `window`'s position and input region as the host's publish step has them for its next picture (`None`:
-    /// unchanged), recorded as `set_position` and `set_input_region` record them.  Nothing wakes for them: the publish
-    /// that follows does, so the commit that shows the picture carries them (a publish with nothing new to show still
-    /// wakes a tree that owes a commit).  `State` for a window that is not a child.
-    fn set_child_place(
-        &mut self,
-        window: WindowId,
-        pos: Option<(i32, i32)>,
-        input: Option<&[Rect]>,
-    ) -> ShellResult;
-    /// Off: show nothing (a null buffer); on: the next present shows the window again.  A child with a motion spec
-    /// (`set_motion`) stays mapped, showing its last picture, while its hide leg runs, and unmaps in the tree commit
-    /// after the leg's end; on, its show leg starts at the first tree commit that carries its new picture.  A hide and
-    /// a show in one command run no leg: on the presenter thread a hide waits a few milliseconds for the show.
+    /// Off: show nothing (a null buffer); on: the next present shows the window again.
     fn set_mapped(&mut self, window: WindowId, on: bool) -> ShellResult;
-    /// Child `window`'s show and hide transitions, run by whoever presents its tree (`None`: none, and a leg that
-    /// runs ends at once: a show jumps to its end, a hide unmaps in the next tree commit).  `State` for any other
-    /// window.
-    fn set_motion(&mut self, _window: WindowId, _spec: Option<MotionSpec>) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
-    /// Child `window` has what lies beneath it in its parent blurred under its pixels, with σ `blur_px` logical pixels
-    /// (0: none).  Whoever presents its tree recomputes it from the parent's damage alone, and shows it in the tree
-    /// commit that shows the change.  `State` for any other window, `Arg` for a negative or non-finite σ.
-    fn set_backdrop(&mut self, _window: WindowId, _blur_px: f32) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
-    /// Whether the shell shows a root's window cards on layers of its own over the root's pixels (`set_cards`), so
-    /// the host composes none into the root's surface.
-    fn cards_on_layers(&self) -> bool {
-        false
-    }
-    /// Root `window`'s window cards, each an image put over the root's pixels at its place, from the tree's next
-    /// commit.  The list replaces the last: a card left out goes; one given without an image keeps the one it has.
-    /// `Unsupported` where `cards_on_layers` is false; `State` for any other window, `Arg` for an image whose length
-    /// is not its size or a card new to the window without one.
-    fn set_cards(&mut self, _window: WindowId, _cards: &[CardImage]) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
-    /// Whether the shell draws a child's chrome on the window's own layers (`set_chrome`): its surface is then the
-    /// native area alone, with no shadow margin, and the host composes no chrome into it.
-    fn chrome_on_layers(&self) -> bool {
-        false
-    }
-    /// Child `window`'s chrome (corners, border, shadow; device pixels at the window's scale), drawn by the shell on
-    /// the window's layers from the tree's next commit (`None`: none).  `Unsupported` where `chrome_on_layers` is
-    /// false; `State` for any other window.
-    fn set_chrome(
-        &mut self,
-        _window: WindowId,
-        _chrome: Option<&glitnir::scene::Chrome>,
-    ) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
-    /// Capture `serial` of the window the host calls `key` in root `root`: its rectangle `rect` (root device px) of
-    /// the picture as the presenter has it before the packets published after this call, the old layout a layout leg
-    /// moves from (`layout_leg`).  Without a picture yet (none published, or dropped idle), it is taken after the
-    /// tree's next packet.  A new capture of `key` replaces the one before; `layout_captured` says when it is taken.
-    /// `State` for a window that is not a top-level.
-    fn layout_capture(
-        &mut self,
-        _root: WindowId,
-        _key: u64,
-        _serial: u64,
-        _rect: Rect,
-    ) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
-    /// Window `key`'s layout leg in root `root`'s picture, from its capture `leg.capture` to the picture of the next
-    /// packet: it starts at the first tree commit after that packet, and every frame of the tree draws it until it ends
-    /// at the new picture.  A leg whose capture is not the newest taken, or whose damage per frame is over the budget,
-    /// is skipped (the new picture shows plain).  A leg while one runs starts each move from where the running one
-    /// shows it.  `None`: none, and a leg that runs ends at once, its new picture shown plain.
-    fn layout_leg(&mut self, _root: WindowId, _key: u64, _leg: Option<LayoutLeg>) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
-    /// What the presenter did with window `key`'s captures and legs in root `root`.
-    fn layout_captured(&self, _root: WindowId, _key: u64) -> ShellResult<LayoutAck> {
-        Err(ShellError::Unsupported)
-    }
     /// Whether popup `window` holds a grab (asked with `NHSHELL_WIN_GRAB`, granted, not dismissed); false for other
     /// windows.
     fn window_grabbed(&self, window: WindowId) -> ShellResult<bool>;
@@ -520,86 +439,32 @@ pub trait ShellBackend {
         w: i32,
         h: i32,
     ) -> ShellResult;
-    /// The text around the cursor (UTF-8; `cursor` and `anchor` are byte offsets), cut to 4000 bytes.
+    /// The text around the cursor, with the cursor and the anchor in characters of it (`crate::ime::Surrounding`);
+    /// a backend cuts it to what its protocol carries (Wayland: 4000 bytes around the cursor).
     fn text_input_surrounding(
         &mut self,
         window: WindowId,
-        text: &str,
-        cursor: usize,
-        anchor: usize,
+        s: &crate::ime::Surrounding,
     ) -> ShellResult;
-    /// Where the line pushed by `text_input_surrounding` starts, point and the selection's other end (the mark when it
-    /// is active, else point), in characters from the buffer's accessible start: the ranges an input method gets on
-    /// macOS, as NS counts them.
-    fn text_input_offsets(
-        &mut self,
-        _window: WindowId,
-        _line_start: usize,
-        _point: usize,
-        _mark: usize,
-    ) -> ShellResult {
-        Err(ShellError::Unsupported)
-    }
     /// The size of text `id` from a `PREEDIT` or `COMMIT_TEXT` record.
     fn text_len(&self, id: u32) -> ShellResult<usize>;
     /// Take text `id` (single-use).
     fn take_text(&mut self, id: u32) -> ShellResult<Vec<u8>>;
 
-    /// Publish the tree of root `root` at a consistency point: one frame per drawable surface, the root first, then
-    /// its child windows deepest first.  The shell presents: `FRAME_READY` comes for roots only, when the tree's pacer
-    /// lets it present (inline mode), and the host answers with `present_tree`.  Each surface's scene is committed and its damaged pixels copied; nothing is
-    /// read after the call.  `true` when a packet was queued (damage, or a content ack that waits for a picture drawn
-    /// after it).  `t_key_ns` is the key the picture answers (0: none).
-    fn publish(
-        &mut self,
-        root: WindowId,
-        frames: &[SurfaceFrame],
-        t_key_ns: u64,
-    ) -> ShellResult<bool>;
-    /// Commit now what publishes left for the next pump or wait (macOS: the commit is off the redisplay path, as
-    /// NS's).  The host's deadline after a redisplay calls it, so Lisp that runs on without waiting still has its
-    /// frame shown.  Default: a publish leaves nothing.
-    fn flush_presents(&mut self) -> ShellResult {
-        Ok(())
-    }
-    /// Inline mode: present root `root`'s tree by the present path's rule; `true` when the root committed a buffer.
-    /// `State` in thread mode.
-    fn present_tree(&mut self, root: WindowId) -> ShellResult<bool>;
-    /// Present on the shell's own thread (`on`) or inline, when the host calls `present_tree` (off at open).
-    fn set_presenter_thread(&mut self, on: bool) -> ShellResult;
-    fn presenter_stats(&self) -> ShellResult<NhShellPresenterStats>;
     /// The child windows of root `root` as the compositor was told to stack them, bottom to top, hidden ones too, each
     /// child's own right after it.  A record for tests.
     fn window_stacking(&self, root: WindowId) -> ShellResult<Vec<WindowId>>;
-    /// The commits of root `root` that showed something: a buffer, a child's buffer or a child's new state.  A record
-    /// for tests.
-    fn draw_count(&self, root: WindowId) -> ShellResult<u64>;
     /// Test hook: a roundtrip through the thread that handles the compositor's input.  Every request sent so far has
     /// reached the compositor, and every event it sent before its answer has been handled (its records are queued).
     /// `Timeout` when no answer comes within `timeout`; `Unsupported` for a backend without one.
     #[doc(hidden)]
-    fn reader_roundtrip(&self, _timeout: std::time::Duration) -> ShellResult {
+    fn reader_roundtrip(&self, _b: &saman::Blocking, _timeout: std::time::Duration) -> ShellResult {
         Err(ShellError::Unsupported)
     }
-
-    /// Root `root`'s tree as the compositor was given it: `frames` (the root's first; a surface not listed is hidden,
-    /// and any that is not in the tree is ignored) composed whole, their chrome and shadows included, at their places,
-    /// in their stacking, with their alpha, popups on top, each placed from the root's own corner (a popup root's
-    /// picture starts at the popup, not at its place in the toplevel).  The root's size, row by row, premultiplied.  For tests and
-    /// captures: it costs presenting nothing, and `frames` must be what was published.  `composed` false: the same
-    /// without Glitnir, the frames' own pixels, square and with no shadows.
-    fn tree_snapshot(
-        &self,
-        root: WindowId,
-        frames: &[SurfaceFrame],
-        composed: bool,
-    ) -> ShellResult<Vec<u32>>;
 
     /// What a host needs to abandon this backend without touching its state again: the glue calls it once at open and
     /// uses it only after a panic left the backend's state in doubt.  Every thread the backend runs is in the list.
     fn abandon(&self) -> Abandon;
-    /// The presenter's own timing since open (Rust only): which frames it committed late.
-    fn presenter_timing(&self) -> ShellResult<PresenterTiming>;
 
     /// Post a `Timer` record at `CLOCK_MONOTONIC` nanoseconds `at_ns` (`None`: never), replacing the deadline set
     /// before: the host's own deadlines (the glue's minimap timers) end its wait as an event does.  `Unsupported` for
@@ -619,7 +484,7 @@ pub trait ShellBackend {
         Err(ShellError::Unsupported)
     }
 
-    /// The main wait (`nhg_wait`, `crate::wait::run`): register `want`, then put the ready registrations in `out`,
+    /// The main wait (`crate::wait::run`): register `want`, then put the ready registrations in `out`,
     /// running the backend's event loop meanwhile; empty after a wake or `timeout`.  `Unsupported` for a backend whose
     /// host waits in its own select.
     fn wait(
@@ -686,81 +551,6 @@ impl ThreadDone {
     }
 }
 
-/// The presenter's timing.  A frame is a root buffer that shows published drawing; it was ready when its tree could
-/// first commit it (the later of its first publish and the pacer's opening: a frame callback, the end of starvation).
-/// It is late when committed more than one refresh period after that (the period presentation feedback reports, else
-/// 1/120 s): a vblank the presenter missed, whatever the host's thread did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PresenterTiming {
-    pub frames: u64,
-    pub late: u64,
-    pub ready_to_commit_max_ns: u64,
-}
-
-/// What the presenter did with a window's layout legs (`ShellBackend::layout_captured`): the number of the newest
-/// capture it took (0: none), how many legs it skipped (no capture to move from, over the budget), and whether a leg
-/// runs or waits for its first frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LayoutAck {
-    pub captured: u64,
-    pub skipped: u64,
-    pub running: bool,
-}
-
-/// `SurfaceFrame` flags: the surface may show a buffer (without it, its damage waits); the presenter multiplies the
-/// surface's pixels by its alpha (the compositor cannot).
-pub const NHSHELL_SF_DRAWABLE: u32 = 1;
-pub const NHSHELL_SF_ALPHA_HOST: u32 = 2;
-
-/// One surface of a published tree.  `pixels` is the host's backing, `h` rows of `stride` bytes (`w` x `h` device
-/// pixels, premultiplied ARGB32), borrowed for the call.  `glitnir_root` is the surface's scene; `(src_x, src_y)`
-/// is where its layer starts in the backing.  `alpha_cut`: with `NHSHELL_SF_ALPHA_HOST`, the pixels are multiplied
-/// by `1 - alpha_cut / u32::MAX`.
-#[derive(Clone, Copy, Debug)]
-pub struct SurfaceFrame<'a> {
-    pub window: WindowId,
-    pub glitnir_root: u64,
-    pub pixels: &'a [u8],
-    pub w: i32,
-    pub h: i32,
-    pub stride: i32,
-    pub src_x: i32,
-    pub src_y: i32,
-    pub flags: u32,
-    pub alpha_cut: u32,
-}
-
-/// The presenter's counters since open: packets published, those merged into one still waiting or gone with their
-/// window (`superseded`: `packets - superseded` packets commit), buffer and bare commits (counted once flushed to the
-/// compositor), the longest wait of the host's thread and the longest publish copy, fronts dropped idle, and how far
-/// the pictures have gone out.  C reads it as `NhgPresenterCounters` (`nhglue.h`), inside the glue's
-/// `NhgPresenterStats`.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NhShellPresenterStats {
-    pub packets: u64,
-    pub superseded: u64,
-    pub commits: u64,
-    pub bare_commits: u64,
-    pub main_wait_max_ns: u64,
-    pub publish_copy_max_ns: u64,
-    pub front_trims: u64,
-    /// The newest request's number (0: none yet): each packet published takes the next one, and so does each
-    /// configure ack and piece of surface state recorded for a commit.
-    pub published: u64,
-    /// The newest request that, with every older one, has gone out to this connection's compositor in a flushed
-    /// commit, or needs none any more (its window is gone or hidden; a content ack whose picture is not published
-    /// yet waits for that packet's number).  `presented < published` while a picture, an ack or recorded state waits
-    /// for its commit, whatever else was committed meanwhile; 0 after a connection loss until the new compositor has
-    /// every picture.
-    pub presented: u64,
-    /// The same, once moreover the compositor has used each shown window's newest commit (its frame callback is
-    /// done): `presented` says the requests are on their way, `shown` that the compositor acted on them.  It stays
-    /// behind while a window the compositor shows holds back its callback.
-    pub shown: u64,
-    pub thread_on: u32,
-}
-
 #[cfg(test)]
 mod tests {
     /// The shell API names no backend: the files of the API name no Wayland backend identifier, and, apart from
@@ -785,16 +575,4 @@ mod tests {
             }
         }
     }
-}
-
-/// One window card for [`ShellBackend::set_cards`]: its id, its place in the root's surface (device pixels: x, y, width,
-/// height) and its image there (premultiplied ARGB, row by row), or `None` to keep the image it has; `shown`, the part
-/// of the place that shows (inside it; `None`: all of it), so a card that slides past an edge is cut there without a
-/// new image (the minimap's pieces).
-#[derive(Debug, Clone)]
-pub struct CardImage {
-    pub id: u64,
-    pub rect: (i32, i32, u32, u32),
-    pub argb: Option<std::sync::Arc<[u32]>>,
-    pub shown: Option<(i32, i32, u32, u32)>,
 }

@@ -29,11 +29,32 @@ pub(super) fn normalize(p: &Path) -> PathBuf {
 }
 
 /// P with its longest existing part resolved (symlinks included), the rest as written.
-pub(super) fn resolve(p: &Path) -> PathBuf {
+pub(super) fn resolve(b: &saman::Blocking, p: &Path) -> PathBuf {
     let mut cur = normalize(p);
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(mut c) = cur.canonicalize() {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, &cur) {
+            for r in rest.iter().rev() {
+                c.push(r);
+            }
+            return c;
+        }
+        match cur.file_name().map(std::ffi::OsStr::to_owned) {
+            Some(n) => {
+                rest.push(n);
+                cur.pop();
+            }
+            None => return normalize(p),
+        }
+    }
+}
+
+/// [`resolve`] for an async caller.
+pub(super) async fn resolve_async(p: &Path) -> PathBuf {
+    let mut cur = normalize(p);
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(mut c) = eitri::fs::canonicalize_async(&cur).await {
             for r in rest.iter().rev() {
                 c.push(r);
             }
@@ -59,7 +80,12 @@ impl Fence {
         )
     }
 
-    pub(super) fn check(&self, path: &str, write: bool) -> Result<PathBuf, String> {
+    pub(super) fn check(
+        &self,
+        b: &saman::Blocking,
+        path: &str,
+        write: bool,
+    ) -> Result<PathBuf, String> {
         let p = Path::new(path);
         if !p.is_absolute() {
             return Err(format!("{path}: not an absolute path"));
@@ -67,9 +93,9 @@ impl Fence {
         if write && self.held {
             return Err(format!("{path}: {}", wheel::HELD));
         }
-        let real = resolve(p);
+        let real = resolve(b, p);
         if write && let Some(doc) = &self.document {
-            return if real == resolve(doc) {
+            return if real == resolve(b, doc) {
                 Ok(real)
             } else {
                 Err(format!(
@@ -82,8 +108,12 @@ impl Fence {
                 "{path}: a chat reads its project and writes nothing in it"
             ));
         }
-        if real.starts_with(resolve(&self.cwd))
-            || (!write && self.document.as_ref().is_some_and(|d| real == resolve(d)))
+        if real.starts_with(resolve(b, &self.cwd))
+            || (!write
+                && self
+                    .document
+                    .as_ref()
+                    .is_some_and(|d| real == resolve(b, d)))
         {
             Ok(real)
         } else {
@@ -140,9 +170,18 @@ pub(super) fn answer_read(
 }
 
 impl Session {
+    /// [`Fence::check`] of PATH for an async caller: on the blocking pool.
+    pub(super) async fn fenced(&self, path: &str, write: bool) -> Result<PathBuf, String> {
+        let fence = self.fence();
+        let owned = path.to_string();
+        crate::clock::blocking(move |b| fence.check(b, &owned, write))
+            .await
+            .map_err(|e| format!("{path}: {e}"))?
+    }
+
     pub(super) async fn read_file(&self, req: &Value) -> Result<String, String> {
         let path = req.get("path").and_then(Value::as_str).unwrap_or("");
-        let real = self.fence().check(path, false)?;
+        let real = self.fenced(path, false).await?;
         let text = tokio::fs::read_to_string(&real)
             .await
             .map_err(|e| format!("{path}: {e}"))?;
@@ -160,9 +199,12 @@ impl Session {
     }
 
     /// Whether PATH (absolute) is inside the session's project: a chat's `fs/*` call there goes to the pair door.
-    pub(super) fn in_project(&self, path: &str) -> bool {
+    pub(super) async fn in_project(&self, path: &str) -> bool {
         let p = Path::new(path);
-        p.is_absolute() && resolve(p).starts_with(resolve(&self.cwd))
+        p.is_absolute()
+            && resolve_async(p)
+                .await
+                .starts_with(resolve_async(&self.cwd).await)
     }
 
     /// The session's matrix cells now.
@@ -213,10 +255,17 @@ impl Session {
         let step = self.current_step().unwrap_or(0);
         // an open buffer's editor applies the write and names only this session and step: the history keeps the
         // rest of the cause (the task, this turn's conclusion) for its batch
-        if let Some(hubs) = &self.history
-            && let Some(hub) = hubs.of_tree(&self.cwd)
-        {
-            hub.note_cause(self.write_cause(Some(step)));
+        if let Some(hubs) = self.history.clone() {
+            let (cwd, cause) = (self.cwd.clone(), self.write_cause(Some(step)));
+            annall::done(
+                crate::clock::blocking(move |b| {
+                    if let Some(hub) = hubs.of_tree(b, &cwd) {
+                        hub.note_cause(cause);
+                    }
+                })
+                .await,
+                "the pair write's cause noted",
+            );
         }
         let (path, mut kind) = match w {
             PairWrite::Edit { path, old, new } => (path, WriteKind::Edit { old, new }),
@@ -224,7 +273,7 @@ impl Session {
         };
         // a mirror is written from its records only (work tracking §5.0)
         if let Some(front) = self.front() {
-            let full = resolve(&self.cwd).join(&path);
+            let full = resolve_async(&self.cwd).await.join(&path);
             if let Ok(Some(why)) =
                 stjorn::records::adopt::mirror_refusal(front.tools().db(), &full).await
             {
@@ -259,10 +308,11 @@ impl Session {
         // the read gate (a chat's fence is read-only, and the door decides the write itself), on the path as the door
         // reads it: relative to the checkout
         let abs = self.cwd.join(path);
-        let (Some(front), Some(Ok(real))) = (
-            self.front(),
-            abs.to_str().map(|a| self.fence().check(a, false)),
-        ) else {
+        let checked = match abs.to_str() {
+            Some(a) => Some(self.fenced(a, false).await),
+            None => None,
+        };
+        let (Some(front), Some(Ok(real))) = (self.front(), checked) else {
             return Ok(());
         };
         let (diff, content) = match &*kind {
@@ -307,22 +357,26 @@ impl Session {
         let (cwd, sid) = (self.cwd.clone(), self.id.clone());
         // the cause as it stands at the write's step: a conclusion recorded after it is not its reason
         let cause = self.write_cause(Some(step));
-        Some(Box::new(move |real: &Path, bytes: &[u8]| {
-            let Some(rel) = real
-                .strip_prefix(resolve(&cwd))
-                .ok()
-                .and_then(|r| r.to_str())
-                .filter(|r| !r.is_empty())
-            else {
-                return;
-            };
-            let Some(hub) = hubs.of_tree(&cwd) else {
-                return;
-            };
-            if let Err(e) = hub.on_agent_write(rel, bytes, &sid, cause, crate::clock::wall_secs()) {
-                tracing::info!(sid, "the agent's write is not in the history: {e}");
-            }
-        }))
+        Some(Box::new(
+            move |b: &saman::Blocking, real: &Path, bytes: &[u8]| {
+                let Some(rel) = real
+                    .strip_prefix(resolve(b, &cwd))
+                    .ok()
+                    .and_then(|r| r.to_str())
+                    .filter(|r| !r.is_empty())
+                else {
+                    return;
+                };
+                let Some(hub) = hubs.of_tree(b, &cwd) else {
+                    return;
+                };
+                if let Err(e) =
+                    hub.on_agent_write(b, rel, bytes, &sid, cause, crate::clock::wall_secs())
+                {
+                    tracing::info!(sid, "the agent's write is not in the history: {e}");
+                }
+            },
+        ))
     }
 
     /// The user's pair toggle ON for this chat: on needs `chat.project-edit` not never; off closes the door at once
@@ -419,7 +473,7 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let real = self.fence().check(path, true).map_err(|m| (-32602, m))?;
+        let real = self.fenced(path, true).await.map_err(|m| (-32602, m))?;
         if let Some(front) = self.front() {
             // a mirror is written from its records only (work tracking §5.0)
             match stjorn::records::adopt::mirror_refusal(front.tools().db(), &real).await {
@@ -559,8 +613,9 @@ impl Session {
         let Some(hubs) = &self.history else {
             return;
         };
+        let cwd_real = resolve_async(&self.cwd).await;
         let Some(rel) = real
-            .strip_prefix(resolve(&self.cwd))
+            .strip_prefix(cwd_real)
             .ok()
             .and_then(|r| r.to_str())
             .filter(|r| !r.is_empty())
@@ -568,17 +623,20 @@ impl Session {
         else {
             return;
         };
-        let Some(hub) = hubs.of_tree(&self.cwd) else {
-            return;
-        };
         let cause = self.write_cause(self.current_step());
-        let (sid, bytes, now) = (
+        let (hubs, cwd, sid, bytes, now) = (
+            hubs.clone(),
+            self.cwd.clone(),
             self.id.clone(),
             content.as_bytes().to_vec(),
             crate::clock::wall_secs(),
         );
-        let r = crate::clock::blocking(move || hub.on_agent_write(&rel, &bytes, &sid, cause, now))
-            .await;
+        // no history for the folder: the write stays as it is
+        let r = crate::clock::blocking(move |b| match hubs.of_tree(b, &cwd) {
+            Some(hub) => hub.on_agent_write(b, &rel, &bytes, &sid, cause, now),
+            None => Ok(()),
+        })
+        .await;
         if let Ok(Err(e)) = r {
             tracing::info!(
                 sid = self.id,
@@ -594,13 +652,13 @@ impl Session {
 /// let one read it empty, which the history recorded as an outside change that emptied the file, and the version that
 /// refilled it then took the lines from the agent's write and the reason that went with them.
 pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Result<()> {
-    let joined = crate::clock::blocking(move || {
+    let joined = crate::clock::blocking(move |b| {
         let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
             return Err(std::io::Error::other("the path names no file"));
         };
-        let dir = std::fs::File::open(parent)?;
+        let dir = eitri::fs::open(b, parent)?;
         let name = Path::new(name);
-        let mode = eitri::open_beneath(std::os::fd::AsFd::as_fd(&dir), name, eitri::Kind::File)
+        let mode = eitri::open_beneath(b, std::os::fd::AsFd::as_fd(&dir), name, eitri::Kind::File)
             .ok()
             .and_then(|o| rustix::fs::fstat(&o.fd).ok())
             .map_or(0o644, |st| {
@@ -609,6 +667,7 @@ pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Resu
                 mode & 0o777
             });
         eitri::write_regular(
+            b,
             std::os::fd::AsFd::as_fd(&dir),
             name,
             content.as_bytes(),
@@ -634,9 +693,11 @@ mod write_tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("b.txt");
-            eitri::fs::write(&f, "one\n").unwrap();
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
-            let mut reader = std::fs::File::open(&f).unwrap();
+            eitri::fs::write_async(&f, "one\n").await.unwrap();
+            eitri::fs::set_permissions_async(&f, std::fs::Permissions::from_mode(0o640))
+                .await
+                .unwrap();
+            let mut reader = eitri::fs::open_async(&f).await.unwrap();
             write_whole(f.clone(), "one\ntwo\n".to_owned())
                 .await
                 .unwrap();
@@ -646,12 +707,23 @@ mod write_tests {
                 old, "one\n",
                 "the open reader still sees the whole old file"
             );
-            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "one\ntwo\n");
             assert_eq!(
-                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                eitri::fs::read_to_string_async(&f).await.unwrap(),
+                "one\ntwo\n"
+            );
+            assert_eq!(
+                eitri::fs::metadata_async(&f)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o640
             );
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert_eq!(
+                eitri::fs::read_dir_async(dir.path()).await.unwrap().count(),
+                1
+            );
         })
     }
 
@@ -663,7 +735,7 @@ mod write_tests {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("new.txt");
             write_whole(f.clone(), "x\n".to_owned()).await.unwrap();
-            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "x\n");
+            assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "x\n");
         })
     }
 }

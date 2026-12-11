@@ -37,18 +37,22 @@ impl Fx {
     }
 }
 
-fn fx() -> Fx {
+fn fx(b: &saman::Blocking) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    std::fs::create_dir_all(home.join("org")).unwrap();
-    crate::put_file(home.join("org/notes.org"), format!("* {CANARY} private\n"));
+    eitri::fs::create_dir_all(b, home.join("org")).unwrap();
+    crate::put_file(
+        b,
+        home.join("org/notes.org"),
+        format!("* {CANARY} private\n"),
+    );
     let plans = dir.path().join("work/docs/plans");
-    std::fs::create_dir_all(&plans).unwrap();
+    eitri::fs::create_dir_all(b, &plans).unwrap();
     let plan = plans.join("p.md");
-    crate::put_file(&plan, "# P\n### Task 1: one\n- [ ] a\n");
+    crate::put_file(b, &plan, "# P\n### Task 1: one\n- [ ] a\n");
     let file = dir.path().join("work/notes.md");
-    crate::put_file(&file, "P\n- [ ] one\n  - [ ] a\n");
-    let deny = DenyList::load(&home, &dir.path().join("config"));
+    crate::put_file(b, &file, "P\n- [ ] one\n  - [ ] a\n");
+    let deny = DenyList::load(b, &home, &dir.path().join("config"));
     Fx {
         plan: plan.to_string_lossy().into_owned(),
         file: file.to_string_lossy().into_owned(),
@@ -80,10 +84,10 @@ fn scan() -> TxMeta {
     TxMeta::new("scan:/w", Class::System, "scan")
 }
 
-fn put(c: &mut Connection, deny: &DenyList, req: Value) -> PutAnswer {
+fn put(b: &saman::Blocking, c: &mut Connection, deny: &DenyList, req: Value) -> PutAnswer {
     let req: PutParsed = serde_json::from_value(req).unwrap();
     let mut tx = Tx::for_test(c, scan(), guard());
-    let a = parsed::put(&mut tx, deny, req).unwrap();
+    let a = parsed::put(b, &mut tx, deny, req).unwrap();
     tx.commit_for_test().unwrap();
     a
 }
@@ -133,10 +137,11 @@ fn refused_why(a: &PutAnswer) -> Vec<&str> {
 
 #[test]
 fn rechecks_the_deny_list() {
-    let f = fx();
+    saman::entry(|b| {
+    let f = fx(b);
     let mut c = db();
     let notes = f.notes();
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [{
@@ -159,15 +164,17 @@ fn rechecks_the_deny_list() {
     assert_eq!((a.changed, a.retired), (0, 0));
     assert_eq!(count(&c, "select count(*) from entity"), 0);
     nothing_of_the_notes(&c, &f);
+}).unwrap();
 }
 
 #[test]
 fn the_spec_form_is_checked_by_its_path() {
-    let f = fx();
+    saman::entry(|b| {
+    let f = fx(b);
     let mut c = db();
     let notes = f.notes();
     // the spec source of a plan's `**Spec:**` naming ../../org/notes.org (schema 6's `"spec <path>"` source)
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [{
@@ -178,7 +185,7 @@ fn the_spec_form_is_checked_by_its_path() {
     assert_eq!(refused_why(&a), [DENIED]);
     // a `..` form of the same file is the same file
     let dotted = format!("{}/../org/notes.org", f.home.join("org").display());
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [{"source": {"kind": "spec", "path": dotted},
@@ -186,196 +193,227 @@ fn the_spec_form_is_checked_by_its_path() {
     );
     assert_eq!(refused_why(&a), [DENIED]);
     nothing_of_the_notes(&c, &f);
+}).unwrap();
 }
 
 #[test]
 fn an_id_path_into_org_is_refused() {
-    let f = fx();
-    let mut c = db();
-    let notes = f.notes();
-    // the source is an allowed file; one entity's id names the notes
-    let mut src = file_source(&f.file);
-    src["entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": format!("todo:{notes}#2"), "kind": "todo", "title": CANARY}));
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-    assert_eq!(refused_why(&a), [DENIED]);
-    // the whole source: none of its entities is stored, nor its file's time
-    assert_eq!(count(&c, "select count(*) from entity"), 0);
-    assert_eq!(count(&c, "select count(*) from parsed_file"), 0);
-    nothing_of_the_notes(&c, &f);
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let notes = f.notes();
+        // the source is an allowed file; one entity's id names the notes
+        let mut src = file_source(&f.file);
+        src["entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": format!("todo:{notes}#2"), "kind": "todo", "title": CANARY}));
+        let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+        assert_eq!(refused_why(&a), [DENIED]);
+        // the whole source: none of its entities is stored, nor its file's time
+        assert_eq!(count(&c, "select count(*) from entity"), 0);
+        assert_eq!(count(&c, "select count(*) from parsed_file"), 0);
+        nothing_of_the_notes(&c, &f);
+    })
+    .unwrap();
 }
 
 #[test]
 fn data_path_into_org_is_refused() {
-    let f = fx();
-    let mut c = db();
-    let notes = f.notes();
-    // each refused by its own check: data.path through the record's paths, data.repo and data.worktree by name
-    for (key, value) in [
-        ("path", notes.clone()),
-        ("repo", f.home.join("org").display().to_string()),
-        ("worktree", f.home.join("org").display().to_string()),
-    ] {
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let notes = f.notes();
+        // each refused by its own check: data.path through the record's paths, data.repo and data.worktree by name
+        for (key, value) in [
+            ("path", notes.clone()),
+            ("repo", f.home.join("org").display().to_string()),
+            ("worktree", f.home.join("org").display().to_string()),
+        ] {
+            let mut src = file_source(&f.file);
+            src["entities"][1]["data"][key] = json!(value);
+            let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+            assert_eq!(refused_why(&a), [DENIED], "data.{key}");
+        }
+        // a parent id into ~/org
         let mut src = file_source(&f.file);
-        src["entities"][1]["data"][key] = json!(value);
-        let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-        assert_eq!(refused_why(&a), [DENIED], "data.{key}");
-    }
-    // a parent id into ~/org
-    let mut src = file_source(&f.file);
-    src["entities"][2]["data"]["parent"] = json!(format!("todo:{notes}#1"));
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-    assert_eq!(refused_why(&a), [DENIED]);
-    assert_eq!(count(&c, "select count(*) from entity"), 0);
-    nothing_of_the_notes(&c, &f);
+        src["entities"][2]["data"]["parent"] = json!(format!("todo:{notes}#1"));
+        let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+        assert_eq!(refused_why(&a), [DENIED]);
+        assert_eq!(count(&c, "select count(*) from entity"), 0);
+        nothing_of_the_notes(&c, &f);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_link_to_a_denied_id_is_refused() {
-    let f = fx();
+    saman::entry(|b| {
+    let f = fx(b);
     let mut c = db();
     let notes = f.notes();
     let p = &f.file;
     let mut src = file_source(p);
     src["links"] =
         json!([{"src": format!("todo:{p}#2"), "kind": "relates", "dst": format!("spec:{notes}")}]);
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
+    let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
     assert_eq!(refused_why(&a), [DENIED]);
     assert_eq!(count(&c, "select count(*) from entity"), 0);
     assert_eq!(count(&c, "select count(*) from link"), 0);
     nothing_of_the_notes(&c, &f);
+}).unwrap();
 }
 
 #[test]
 fn an_entity_path_unlike_its_source_is_refused() {
-    let f = fx();
-    let mut c = db();
-    let p = &f.file;
-    let other = format!("{}/q.md", Path::new(p).parent().unwrap().display());
-    // an entity of another file
-    let mut src = file_source(p);
-    src["entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": format!("todo:{other}#1"), "kind": "todo"}));
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-    assert_eq!(a.refused.len(), 1);
-    assert!(
-        a.refused[0]
-            .why
-            .contains("does not carry its source's path"),
-        "{a:?}"
-    );
-    // a data.path unlike its source's
-    let mut src = file_source(p);
-    src["entities"][0]["data"]["path"] = json!(other);
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-    assert!(a.refused[0].why.contains("data.path"), "{a:?}");
-    // a spec is its own source: a file source holds none, and a spec source holds only its own spec
-    let mut src = file_source(p);
-    src["entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": format!("spec:{p}"), "kind": "spec"}));
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-    assert!(a.refused[0].why.contains("holds no spec"), "{a:?}");
-    // a commit source carries no path
-    let a = put(
-        &mut c,
-        &f.deny,
-        json!({"sources": [{"source": {"kind": "commit", "path": p}}]}),
-    );
-    assert!(
-        a.refused[0].why.contains("commit or branch source none"),
-        "{a:?}"
-    );
-    assert_eq!(count(&c, "select count(*) from entity"), 0);
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let p = &f.file;
+        let other = format!("{}/q.md", Path::new(p).parent().unwrap().display());
+        // an entity of another file
+        let mut src = file_source(p);
+        src["entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": format!("todo:{other}#1"), "kind": "todo"}));
+        let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+        assert_eq!(a.refused.len(), 1);
+        assert!(
+            a.refused[0]
+                .why
+                .contains("does not carry its source's path"),
+            "{a:?}"
+        );
+        // a data.path unlike its source's
+        let mut src = file_source(p);
+        src["entities"][0]["data"]["path"] = json!(other);
+        let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+        assert!(a.refused[0].why.contains("data.path"), "{a:?}");
+        // a spec is its own source: a file source holds none, and a spec source holds only its own spec
+        let mut src = file_source(p);
+        src["entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": format!("spec:{p}"), "kind": "spec"}));
+        let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+        assert!(a.refused[0].why.contains("holds no spec"), "{a:?}");
+        // a commit source carries no path
+        let a = put(
+            b,
+            &mut c,
+            &f.deny,
+            json!({"sources": [{"source": {"kind": "commit", "path": p}}]}),
+        );
+        assert!(
+            a.refused[0].why.contains("commit or branch source none"),
+            "{a:?}"
+        );
+        assert_eq!(count(&c, "select count(*) from entity"), 0);
+    })
+    .unwrap();
 }
 
 #[test]
 fn unchanged_is_untouched() {
-    let f = fx();
-    let mut c = db();
-    let a = put(&mut c, &f.deny, json!({"sources": [file_source(&f.file)]}));
-    assert_eq!((a.changed, a.retired, a.refused.len()), (3, 0, 0));
-    // the source's link (the step relates to its todo); a todo's data.parent makes no parent_of
-    assert_eq!(
-        count(&c, "select count(*) from link where kind = 'relates'"),
-        1
-    );
-    assert_eq!(
-        count(&c, "select count(*) from link where kind = 'parent_of'"),
-        0
-    );
-    assert_eq!(
-        count(&c, "select count(*) from parsed_file where mtime = 10.0"),
-        1
-    );
-    let a = put(&mut c, &f.deny, json!({"sources": [file_source(&f.file)]}));
-    assert_eq!((a.changed, a.retired, a.refused.len()), (0, 0, 0));
-    assert_eq!(count(&c, "select count(*) from entity_hist"), 0);
-    assert_eq!(count(&c, "select max(ver) from entity"), 1);
-    assert_eq!(count(&c, "select count(*) from link"), 1);
-    // a changed title is one new version, nothing else
-    let mut src = file_source(&f.file);
-    src["entities"][1]["title"] = json!("one, renamed");
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-    assert_eq!((a.changed, a.retired), (1, 0));
-    assert_eq!(count(&c, "select count(*) from entity_hist"), 1);
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let a = put(
+            b,
+            &mut c,
+            &f.deny,
+            json!({"sources": [file_source(&f.file)]}),
+        );
+        assert_eq!((a.changed, a.retired, a.refused.len()), (3, 0, 0));
+        // the source's link (the step relates to its todo); a todo's data.parent makes no parent_of
+        assert_eq!(
+            count(&c, "select count(*) from link where kind = 'relates'"),
+            1
+        );
+        assert_eq!(
+            count(&c, "select count(*) from link where kind = 'parent_of'"),
+            0
+        );
+        assert_eq!(
+            count(&c, "select count(*) from parsed_file where mtime = 10.0"),
+            1
+        );
+        let a = put(
+            b,
+            &mut c,
+            &f.deny,
+            json!({"sources": [file_source(&f.file)]}),
+        );
+        assert_eq!((a.changed, a.retired, a.refused.len()), (0, 0, 0));
+        assert_eq!(count(&c, "select count(*) from entity_hist"), 0);
+        assert_eq!(count(&c, "select max(ver) from entity"), 1);
+        assert_eq!(count(&c, "select count(*) from link"), 1);
+        // a changed title is one new version, nothing else
+        let mut src = file_source(&f.file);
+        src["entities"][1]["title"] = json!("one, renamed");
+        let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+        assert_eq!((a.changed, a.retired), (1, 0));
+        assert_eq!(count(&c, "select count(*) from entity_hist"), 1);
+    })
+    .unwrap();
 }
 
 #[test]
 fn gone_retires() {
-    let f = fx();
-    let mut c = db();
-    let p = &f.file;
-    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
-    // the step left the file: retired, its link too
-    let mut src = file_source(p);
-    src["entities"].as_array_mut().unwrap().pop();
-    src["links"] = json!([]);
-    let a = put(&mut c, &f.deny, json!({"sources": [src]}));
-    assert_eq!((a.changed, a.retired), (0, 1));
-    assert_eq!(
-        count(
-            &c,
-            "select count(*) from link where tx_to = 4611686018427387904"
-        ),
-        0
-    );
-    // it came back: the same entity again
-    let a = put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
-    assert_eq!((a.changed, a.retired), (1, 0));
-    assert_eq!(
-        count(&c, "select count(*) from entity where retired_tx is null"),
-        3
-    );
-    // the file is gone: everything it held retired, its links, its row
-    let a = put(
-        &mut c,
-        &f.deny,
-        json!({"gone": [{"kind": "file", "path": p}]}),
-    );
-    assert_eq!(a.retired, 3);
-    assert_eq!(
-        count(&c, "select count(*) from entity where retired_tx is null"),
-        0
-    );
-    assert_eq!(
-        count(
-            &c,
-            "select count(*) from link where tx_to = 4611686018427387904"
-        ),
-        0
-    );
-    assert_eq!(count(&c, "select count(*) from parsed_file"), 0);
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let p = &f.file;
+        put(b, &mut c, &f.deny, json!({"sources": [file_source(p)]}));
+        // the step left the file: retired, its link too
+        let mut src = file_source(p);
+        src["entities"].as_array_mut().unwrap().pop();
+        src["links"] = json!([]);
+        let a = put(b, &mut c, &f.deny, json!({"sources": [src]}));
+        assert_eq!((a.changed, a.retired), (0, 1));
+        assert_eq!(
+            count(
+                &c,
+                "select count(*) from link where tx_to = 4611686018427387904"
+            ),
+            0
+        );
+        // it came back: the same entity again
+        let a = put(b, &mut c, &f.deny, json!({"sources": [file_source(p)]}));
+        assert_eq!((a.changed, a.retired), (1, 0));
+        assert_eq!(
+            count(&c, "select count(*) from entity where retired_tx is null"),
+            3
+        );
+        // the file is gone: everything it held retired, its links, its row
+        let a = put(
+            b,
+            &mut c,
+            &f.deny,
+            json!({"gone": [{"kind": "file", "path": p}]}),
+        );
+        assert_eq!(a.retired, 3);
+        assert_eq!(
+            count(&c, "select count(*) from entity where retired_tx is null"),
+            0
+        );
+        assert_eq!(
+            count(
+                &c,
+                "select count(*) from link where tx_to = 4611686018427387904"
+            ),
+            0
+        );
+        assert_eq!(count(&c, "select count(*) from parsed_file"), 0);
+    })
+    .unwrap();
 }
 
 #[test]
 fn refuses_non_parsed_kinds() {
-    let f = fx();
+    saman::entry(|b| {
+    let f = fx(b);
     let mut c = db();
     let p = &f.file;
     for (id, kind) in [
@@ -384,14 +422,14 @@ fn refuses_non_parsed_kinds() {
         ("todo:abc-1x2y3".to_string(), "todo"),
         ("todo:J1#2".to_string(), "todo"),
     ] {
-        let a = put(
+        let a = put(b,
             &mut c,
             &f.deny,
             json!({"sources": [{"source": {"kind": "file", "path": p}, "entities": [{"id": id, "kind": kind}]}]}),
         );
         assert_eq!(a.refused.len(), 1, "{id}");
     }
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [{"source": {"kind": "commit"}, "entities": [{"id": "commit:/x/y", "kind": "commit"}]}]}),
@@ -403,7 +441,7 @@ fn refuses_non_parsed_kinds() {
         json!({"id": "branch:", "kind": "branch", "data": {"repo": dir}}),
         json!({"id": "commit:aaaa1111", "kind": "commit", "data": {"repo": dir}}),
     ] {
-        let a = put(
+        let a = put(b,
             &mut c,
             &f.deny,
             json!({"sources": [{"source": {"kind": "branch"}, "entities": [e]}]}),
@@ -411,12 +449,13 @@ fn refuses_non_parsed_kinds() {
         assert_eq!(a.refused.len(), 1, "{e}");
     }
     assert_eq!(count(&c, "select count(*) from entity"), 0);
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [{"source": {"kind": "branch"}, "entities": [{"id": "branch:main", "kind": "branch", "data": {"repo": dir}}]}]}),
     );
     assert_eq!((a.changed, a.refused.len()), (1, 0), "{a:?}");
+}).unwrap();
 }
 
 /// A repository's `.drgnx/settings.toml` (unified-settings Task 24): its shared settings come in as parsed options, the
@@ -424,123 +463,129 @@ fn refuses_non_parsed_kinds() {
 /// malformed id or `data` beyond `value`, `file` and `line` refuses the source, which then stores nothing.
 #[test]
 fn a_repositorys_settings_file_brings_its_shared_options() {
-    let f = fx();
-    let mut c = db();
-    let file = "/w/a/.drgnx/settings.toml";
-    let shared = "option:shared/root-0123456789ab:fill-column";
-    let source = |path: &str, id: &str, data: Value| {
-        json!({"sources": [{"source": {"kind": "file", "path": path}, "mtime": 1.0,
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let file = "/w/a/.drgnx/settings.toml";
+        let shared = "option:shared/root-0123456789ab:fill-column";
+        let source = |path: &str, id: &str, data: Value| {
+            json!({"sources": [{"source": {"kind": "file", "path": path}, "mtime": 1.0,
                             "entities": [{"id": id, "kind": "option", "data": data}]}]})
-    };
-    let good = json!({"value": "80", "file": file, "line": 3});
-    let a = put(&mut c, &f.deny, source(file, shared, good.clone()));
-    assert_eq!((a.changed, a.refused.len()), (1, 0), "{a:?}");
-    let e = entity::by_id(&c, shared).unwrap().unwrap();
-    assert_eq!(
-        (e.kind.as_str(), e.origin, e.project, e.data.clone()),
-        ("option", Origin::Parsed, None, good.clone())
-    );
-    // The same file again writes nothing; a value only is enough; the file without it retires it.
-    let a = put(&mut c, &f.deny, source(file, shared, good.clone()));
-    assert_eq!((a.changed, a.retired), (0, 0));
-    let a = put(
-        &mut c,
-        &f.deny,
-        source(file, shared, json!({"value": "100"})),
-    );
-    assert_eq!((a.changed, a.refused.len()), (1, 0), "{a:?}");
-    let a = put(
-        &mut c,
-        &f.deny,
-        json!({"sources": [{"source": {"kind": "file", "path": file}, "entities": []}]}),
-    );
-    assert_eq!(a.retired, 1);
-    let before = count(&c, "select count(*) from entity");
-    for (path, id, data, why) in [
-        (
-            f.plan.as_str(),
-            shared,
-            good.clone(),
-            "options come only from a repository's .drgnx/settings.toml",
-        ),
-        (
-            "/w/a/not.drgnx/settings.toml",
-            shared,
-            good.clone(),
-            "options come only from",
-        ),
-        (
-            file,
-            "option:global:fill-column",
-            good.clone(),
-            "holds only shared settings",
-        ),
-        (
-            file,
-            "option:global:mode/c-mode:fill-column",
-            good.clone(),
-            "holds only shared settings",
-        ),
-        (
-            file,
-            "option:private/root-0123456789ab:fill-column",
-            good.clone(),
-            "holds only shared settings",
-        ),
-        (
-            file,
-            "option:shared/:fill-column",
-            good.clone(),
-            "not an option id",
-        ),
-        (
-            file,
-            shared,
-            json!({"value": "80", "repo": "/w/b"}),
-            "an option's data is",
-        ),
-        (
-            file,
-            shared,
-            json!({"value": "80", "path": file}),
-            "an option's data is",
-        ),
-        (
-            file,
-            shared,
-            json!({"value": "80", "file": "/w/b/.drgnx/settings.toml"}),
-            "an option's data is",
-        ),
-        (file, shared, json!({"value": 80}), "an option's data is"),
-        (
-            file,
-            shared,
-            json!({"value": "80", "line": "3"}),
-            "an option's data is",
-        ),
-    ] {
-        let a = put(&mut c, &f.deny, source(path, id, data.clone()));
-        assert_eq!((a.changed, a.refused.len()), (0, 1), "{id} {data}");
-        assert!(a.refused[0].why.contains(why), "{id} {data}: {a:?}");
-    }
-    assert_eq!(count(&c, "select count(*) from entity"), before);
-    assert_eq!(
-        count(
-            &c,
-            "select count(*) from entity where kind = 'option' and retired_tx is null"
-        ),
-        0
-    );
+        };
+        let good = json!({"value": "80", "file": file, "line": 3});
+        let a = put(b, &mut c, &f.deny, source(file, shared, good.clone()));
+        assert_eq!((a.changed, a.refused.len()), (1, 0), "{a:?}");
+        let e = entity::by_id(&c, shared).unwrap().unwrap();
+        assert_eq!(
+            (e.kind.as_str(), e.origin, e.project, e.data.clone()),
+            ("option", Origin::Parsed, None, good.clone())
+        );
+        // The same file again writes nothing; a value only is enough; the file without it retires it.
+        let a = put(b, &mut c, &f.deny, source(file, shared, good.clone()));
+        assert_eq!((a.changed, a.retired), (0, 0));
+        let a = put(
+            b,
+            &mut c,
+            &f.deny,
+            source(file, shared, json!({"value": "100"})),
+        );
+        assert_eq!((a.changed, a.refused.len()), (1, 0), "{a:?}");
+        let a = put(
+            b,
+            &mut c,
+            &f.deny,
+            json!({"sources": [{"source": {"kind": "file", "path": file}, "entities": []}]}),
+        );
+        assert_eq!(a.retired, 1);
+        let before = count(&c, "select count(*) from entity");
+        for (path, id, data, why) in [
+            (
+                f.plan.as_str(),
+                shared,
+                good.clone(),
+                "options come only from a repository's .drgnx/settings.toml",
+            ),
+            (
+                "/w/a/not.drgnx/settings.toml",
+                shared,
+                good.clone(),
+                "options come only from",
+            ),
+            (
+                file,
+                "option:global:fill-column",
+                good.clone(),
+                "holds only shared settings",
+            ),
+            (
+                file,
+                "option:global:mode/c-mode:fill-column",
+                good.clone(),
+                "holds only shared settings",
+            ),
+            (
+                file,
+                "option:private/root-0123456789ab:fill-column",
+                good.clone(),
+                "holds only shared settings",
+            ),
+            (
+                file,
+                "option:shared/:fill-column",
+                good.clone(),
+                "not an option id",
+            ),
+            (
+                file,
+                shared,
+                json!({"value": "80", "repo": "/w/b"}),
+                "an option's data is",
+            ),
+            (
+                file,
+                shared,
+                json!({"value": "80", "path": file}),
+                "an option's data is",
+            ),
+            (
+                file,
+                shared,
+                json!({"value": "80", "file": "/w/b/.drgnx/settings.toml"}),
+                "an option's data is",
+            ),
+            (file, shared, json!({"value": 80}), "an option's data is"),
+            (
+                file,
+                shared,
+                json!({"value": "80", "line": "3"}),
+                "an option's data is",
+            ),
+        ] {
+            let a = put(b, &mut c, &f.deny, source(path, id, data.clone()));
+            assert_eq!((a.changed, a.refused.len()), (0, 1), "{id} {data}");
+            assert!(a.refused[0].why.contains(why), "{id} {data}: {a:?}");
+        }
+        assert_eq!(count(&c, "select count(*) from entity"), before);
+        assert_eq!(
+            count(
+                &c,
+                "select count(*) from entity where kind = 'option' and retired_tx is null"
+            ),
+            0
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn updates_set_status_from_the_fixed_list() {
-    let f = fx();
+    saman::entry(|b| {
+    let f = fx(b);
     let mut c = db();
     let p = &f.file;
     let task = format!("step:{p}#2.1");
     // folded into the request's own entity: made done at once, one version
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [file_source(p)], "updates": [{"id": task, "status": "done", "data_patch": {"range-stale": true}}]}),
@@ -550,14 +595,14 @@ fn updates_set_status_from_the_fixed_list() {
     assert_eq!((t.status.as_deref(), t.ver), (Some("done"), 1));
     assert_eq!(t.data["range-stale"], json!(true));
     // the same derivation again writes nothing
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [file_source(p)], "updates": [{"id": task, "status": "done", "data_patch": {"range-stale": true}}]}),
     );
     assert_eq!(a.changed, 0);
     // a later update on its own: a new version
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"updates": [{"id": task, "data_patch": {"stale": true, "range-stale": null}}]}),
@@ -569,7 +614,7 @@ fn updates_set_status_from_the_fixed_list() {
         (json!(true), None)
     );
     // a later update's status on its own: a new version with that status (URDR-MUT-RECORD-1, parsed.rs:734)
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"updates": [{"id": task, "status": "open"}]}),
@@ -579,28 +624,30 @@ fn updates_set_status_from_the_fixed_list() {
     assert_eq!(t.status.as_deref(), Some("open"));
     // a status off the list, or on a kind that takes none
     for (id, status) in [(task.clone(), "blocked"), (format!("todo:{p}#2"), "done")] {
-        let a = put(
+        let a = put(b,
             &mut c,
             &f.deny,
             json!({"updates": [{"id": id, "status": status}]}),
         );
         assert_eq!(a.refused.len(), 1, "{status}");
     }
+}).unwrap();
 }
 
 #[test]
 fn updates_refuse_other_fields() {
-    let f = fx();
+    saman::entry(|b| {
+    let f = fx(b);
     let mut c = db();
     let p = &f.file;
     let task = format!("step:{p}#2.1");
-    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
+    put(b, &mut c, &f.deny, json!({"sources": [file_source(p)]}));
     for patch in [
         json!({"title": "x"}),
         json!({"path": "/elsewhere"}),
         json!({"gone": "yes"}),
     ] {
-        let a = put(
+        let a = put(b,
             &mut c,
             &f.deny,
             json!({"updates": [{"id": task, "data_patch": patch}]}),
@@ -608,7 +655,7 @@ fn updates_refuse_other_fields() {
         assert_eq!(a.refused.len(), 1, "{patch}");
     }
     // a path into ~/org through an update
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"updates": [{"id": format!("file:{p}"), "data_patch": {"worktree": f.home.join("org").display().to_string()}}]}),
@@ -639,7 +686,7 @@ fn updates_refuse_other_fields() {
         tx.commit_for_test().unwrap();
     }
     for id in ["step:abc-1x2y3".to_string(), format!("step:{p}#9")] {
-        let a = put(
+        let a = put(b,
             &mut c,
             &f.deny,
             json!({"updates": [{"id": id, "status": "done"}]}),
@@ -651,15 +698,16 @@ fn updates_refuse_other_fields() {
         count(&c, "select count(*) from entity where status = 'done'"),
         0
     );
+}).unwrap();
 }
 
 #[test]
 fn record_with_collected_is_idempotent() {
-    saman::block_on_current(async {
-        let f = fx();
+    saman::entry(|b| saman::block_on_current(async {
+        let f = fx(b);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work.db");
-        let db = CoordDb::spawn(&path);
+        let db = CoordDb::spawn(b, &path);
         let w = db.graph_writer().unwrap().clone();
         let deny = Arc::new(f.deny);
         let p = f.file.clone();
@@ -667,8 +715,11 @@ fn record_with_collected_is_idempotent() {
             serde_json::from_value(json!({"sources": [file_source(&p)], "collected": ["job j3"]}))
                 .unwrap();
         let d = deny.clone();
-        w.write(scan(), move |tx| parsed::put(tx, &d, req))
-            .await
+        // the writer's thread is no runtime's: it takes its own token
+        w.write(scan(), move |tx| {
+            saman::entry(|b| parsed::put(b, tx, &d, req)).unwrap()
+        })
+        .await
             .unwrap();
         let repo = Path::new(&p).parent().unwrap().display().to_string();
         let record = |key: &str| -> (TxMeta, Record) {
@@ -688,7 +739,10 @@ fn record_with_collected_is_idempotent() {
             let d = deny.clone();
             answers.push(
                 w.write(meta, move |tx| {
-                    parsed::record(tx, &d, &mut ProjectCache::default(), req)
+                    saman::entry(|b| {
+                        parsed::record(b, tx, &d, &mut ProjectCache::default(), req)
+                    })
+                    .unwrap()
                 })
                 .await
                 .unwrap(),
@@ -703,7 +757,8 @@ fn record_with_collected_is_idempotent() {
         let d = deny.clone();
         let third = w
             .write(meta, move |tx| {
-                parsed::record(tx, &d, &mut ProjectCache::default(), req)
+                saman::entry(|b| parsed::record(b, tx, &d, &mut ProjectCache::default(), req))
+                    .unwrap()
             })
             .await
             .unwrap();
@@ -733,12 +788,13 @@ fn record_with_collected_is_idempotent() {
             count(&c, "select count(*) from meta where key = 'job j1'"),
             1
         );
-    })
+    })).unwrap()
 }
 
 #[test]
 fn orphan_commits_and_unnamed_specs_are_retired() {
-    let f = fx();
+    saman::entry(|b| {
+    let f = fx(b);
     let mut c = db();
     let p = &f.file;
     let dir = Path::new(p).parent().unwrap().display().to_string();
@@ -746,7 +802,7 @@ fn orphan_commits_and_unnamed_specs_are_retired() {
     let spec = format!("{dir}/s.md");
     let ledger = format!("{dir}/p.ledger.md");
     let task = format!("todo:{p}#2");
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [
@@ -775,7 +831,7 @@ fn orphan_commits_and_unnamed_specs_are_retired() {
         1
     );
     // the ledger forgets the commit, and the spec is not sent again: both go at the end of the next put
-    let a = put(
+    let a = put(b,
         &mut c,
         &f.deny,
         json!({"sources": [
@@ -796,6 +852,7 @@ fn orphan_commits_and_unnamed_specs_are_retired() {
             "{id}"
         );
     }
+}).unwrap();
 }
 
 /// DIR as a project of its own (a made-up root commit, no git): the cache `put_with` and `record` are given.
@@ -811,6 +868,7 @@ fn projects_for(dir: &Path) -> ProjectCache {
 
 /// One `graph/record` of commit aaaa1111 with SUBJECT and DATE on todo 2 of the file P, its repository P's folder.
 fn record_once(
+    b: &saman::Blocking,
     c: &mut Connection,
     deny: &DenyList,
     projects: &mut ProjectCache,
@@ -829,7 +887,7 @@ fn record_once(
         TxMeta::new("hub", Class::System, "proto:graph/record"),
         guard(),
     );
-    let a = parsed::record(&mut tx, deny, projects, req).unwrap();
+    let a = parsed::record(b, &mut tx, deny, projects, req).unwrap();
     tx.commit_for_test().unwrap();
     a.ids
 }
@@ -838,88 +896,101 @@ fn record_once(
 /// its title (Task 19's report-shape mutants of `apply_want`).
 #[test]
 fn a_re_put_brings_project_status_and_data_up_to_date() {
-    let f = fx();
-    let mut c = db();
-    let p = &f.file;
-    let dir = Path::new(p).parent().unwrap();
-    let task = format!("todo:{p}#2");
-    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
-    let t = entity::by_id(&c, &task).unwrap().unwrap();
-    assert_eq!(
-        (t.project, t.status.as_deref(), t.data["line"].clone()),
-        (None, Some("open"), json!(2))
-    );
-    let mut src = file_source(p);
-    src["entities"][1]["status"] = json!("done");
-    src["entities"][1]["data"]["line"] = json!(4);
-    let req: PutParsed = serde_json::from_value(json!({"sources": [src]})).unwrap();
-    let mut projects = projects_for(dir);
-    let mut tx = Tx::for_test(&mut c, scan(), guard());
-    let a = parsed::put_with(&mut tx, &f.deny, &mut projects, req).unwrap();
-    tx.commit_for_test().unwrap();
-    // all three take the project; the todo its status and line too
-    assert_eq!((a.changed, a.retired, a.refused.len()), (3, 0, 0), "{a:?}");
-    let n = projects.project_n(dir).expect("registered");
-    let t = entity::by_id(&c, &task).unwrap().unwrap();
-    assert_eq!(
-        (
-            t.project,
-            t.status.as_deref(),
-            t.data["line"].clone(),
-            t.title.as_deref(),
-            t.ver
-        ),
-        (Some(n), Some("done"), json!(4), Some("one"), 2)
-    );
-    let file = entity::by_id(&c, &format!("file:{p}")).unwrap().unwrap();
-    assert_eq!((file.project, file.status.as_deref()), (Some(n), None));
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let p = &f.file;
+        let dir = Path::new(p).parent().unwrap();
+        let task = format!("todo:{p}#2");
+        put(b, &mut c, &f.deny, json!({"sources": [file_source(p)]}));
+        let t = entity::by_id(&c, &task).unwrap().unwrap();
+        assert_eq!(
+            (t.project, t.status.as_deref(), t.data["line"].clone()),
+            (None, Some("open"), json!(2))
+        );
+        let mut src = file_source(p);
+        src["entities"][1]["status"] = json!("done");
+        src["entities"][1]["data"]["line"] = json!(4);
+        let req: PutParsed = serde_json::from_value(json!({"sources": [src]})).unwrap();
+        let mut projects = projects_for(dir);
+        let mut tx = Tx::for_test(&mut c, scan(), guard());
+        let a = parsed::put_with(b, &mut tx, &f.deny, &mut projects, req).unwrap();
+        tx.commit_for_test().unwrap();
+        // all three take the project; the todo its status and line too
+        assert_eq!((a.changed, a.retired, a.refused.len()), (3, 0, 0), "{a:?}");
+        let n = projects.project_n(dir).expect("registered");
+        let t = entity::by_id(&c, &task).unwrap().unwrap();
+        assert_eq!(
+            (
+                t.project,
+                t.status.as_deref(),
+                t.data["line"].clone(),
+                t.title.as_deref(),
+                t.ver
+            ),
+            (Some(n), Some("done"), json!(4), Some("one"), 2)
+        );
+        let file = entity::by_id(&c, &format!("file:{p}")).unwrap().unwrap();
+        assert_eq!((file.project, file.status.as_deref()), (Some(n), None));
+    })
+    .unwrap();
 }
 
 /// A commit recorded again takes its project (resolved meanwhile), its subject and its data as they are now (Task
 /// 19's report-shape mutants of `record`).
 #[test]
 fn a_recorded_commit_again_takes_its_project_subject_and_data() {
-    let f = fx();
-    let mut c = db();
-    let p = &f.file;
-    let dir = Path::new(p).parent().unwrap();
-    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
-    let ids = record_once(
-        &mut c,
-        &f.deny,
-        &mut ProjectCache::default(),
-        p,
-        "first",
-        1.0,
-    );
-    assert_eq!(ids, ["commit:aaaa1111"]);
-    let first = entity::by_id(&c, "commit:aaaa1111").unwrap().unwrap();
-    assert_eq!(
-        (
-            first.project,
-            first.title.as_deref(),
-            first.data["date"].clone()
-        ),
-        (None, Some("first"), json!(1.0))
-    );
-    let mut projects = projects_for(dir);
-    let ids = record_once(&mut c, &f.deny, &mut projects, p, "first, amended", 2.0);
-    assert_eq!(ids, ["commit:aaaa1111"]);
-    let n = projects.project_n(dir).expect("registered");
-    let again = entity::by_id(&c, "commit:aaaa1111").unwrap().unwrap();
-    assert_eq!(
-        (
-            again.project,
-            again.title.as_deref(),
-            again.data["date"].clone(),
-            again.ver
-        ),
-        (Some(n), Some("first, amended"), json!(2.0), 2)
-    );
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let p = &f.file;
+        let dir = Path::new(p).parent().unwrap();
+        put(b, &mut c, &f.deny, json!({"sources": [file_source(p)]}));
+        let ids = record_once(
+            b,
+            &mut c,
+            &f.deny,
+            &mut ProjectCache::default(),
+            p,
+            "first",
+            1.0,
+        );
+        assert_eq!(ids, ["commit:aaaa1111"]);
+        let first = entity::by_id(&c, "commit:aaaa1111").unwrap().unwrap();
+        assert_eq!(
+            (
+                first.project,
+                first.title.as_deref(),
+                first.data["date"].clone()
+            ),
+            (None, Some("first"), json!(1.0))
+        );
+        let mut projects = projects_for(dir);
+        let ids = record_once(b, &mut c, &f.deny, &mut projects, p, "first, amended", 2.0);
+        assert_eq!(ids, ["commit:aaaa1111"]);
+        let n = projects.project_n(dir).expect("registered");
+        let again = entity::by_id(&c, "commit:aaaa1111").unwrap().unwrap();
+        assert_eq!(
+            (
+                again.project,
+                again.title.as_deref(),
+                again.data["date"].clone(),
+                again.ver
+            ),
+            (Some(n), Some("first, amended"), json!(2.0), 2)
+        );
+    })
+    .unwrap();
 }
 
 /// The refusal of one `graph/record` of commit aaaa1111 on TASK in REPO (the tx is dropped, never committed).
-fn record_refusal(c: &mut Connection, deny: &DenyList, task: &str, repo: &str) -> String {
+fn record_refusal(
+    b: &saman::Blocking,
+    c: &mut Connection,
+    deny: &DenyList,
+    task: &str,
+    repo: &str,
+) -> String {
     let req: Record = serde_json::from_value(json!({
         "task": task, "repo": repo,
         "commits": [{"sha": "aaaa1111", "date": 1.0, "subject": "s", "seq": -1}]
@@ -930,7 +1001,7 @@ fn record_refusal(c: &mut Connection, deny: &DenyList, task: &str, repo: &str) -
         TxMeta::new("hub", Class::System, "proto:graph/record"),
         guard(),
     );
-    match parsed::record(&mut tx, deny, &mut ProjectCache::default(), req) {
+    match parsed::record(b, &mut tx, deny, &mut ProjectCache::default(), req) {
         Err(urdr::graph::WriteError::Refused(why)) => why,
         other => panic!("{task} in {repo}: not refused: {other:?}"),
     }
@@ -940,62 +1011,71 @@ fn record_refusal(c: &mut Connection, deny: &DenyList, task: &str, repo: &str) -
 /// notes with an allowed repository; either alone is enough (URDR-MUT-RECORD-1, parsed.rs's `||`).
 #[test]
 fn record_refuses_a_denied_repo_or_a_denied_task_alone() {
-    let f = fx();
-    let mut c = db();
-    let p = &f.file;
-    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
-    let org_repo = f.home.join("org/proj");
-    std::fs::create_dir_all(&org_repo).unwrap();
-    let task = format!("todo:{p}#2");
-    let repo = Path::new(p).parent().unwrap().display().to_string();
-    let notes_task = format!("todo:{}#1", f.notes());
-    assert_eq!(
-        record_refusal(&mut c, &f.deny, &task, &org_repo.display().to_string()),
-        DENIED
-    );
-    assert_eq!(record_refusal(&mut c, &f.deny, &notes_task, &repo), DENIED);
-    assert_eq!(
-        count(&c, "select count(*) from entity where kind = 'commit'"),
-        0
-    );
-    nothing_of_the_notes(&c, &f);
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let p = &f.file;
+        put(b, &mut c, &f.deny, json!({"sources": [file_source(p)]}));
+        let org_repo = f.home.join("org/proj");
+        eitri::fs::create_dir_all(b, &org_repo).unwrap();
+        let task = format!("todo:{p}#2");
+        let repo = Path::new(p).parent().unwrap().display().to_string();
+        let notes_task = format!("todo:{}#1", f.notes());
+        assert_eq!(
+            record_refusal(b, &mut c, &f.deny, &task, &org_repo.display().to_string()),
+            DENIED
+        );
+        assert_eq!(
+            record_refusal(b, &mut c, &f.deny, &notes_task, &repo),
+            DENIED
+        );
+        assert_eq!(
+            count(&c, "select count(*) from entity where kind = 'commit'"),
+            0
+        );
+        nothing_of_the_notes(&c, &f);
+    })
+    .unwrap();
 }
 
 /// A commit is recorded only on a live task, step or todo: a retired todo and a live entity of another kind are
 /// "no task" (URDR-MUT-RECORD-1, parsed.rs's `&&` of the task filter).
 #[test]
 fn record_needs_a_live_task_of_a_task_kind() {
-    let f = fx();
-    let mut c = db();
-    let p = &f.file;
-    put(&mut c, &f.deny, json!({"sources": [file_source(p)]}));
-    let repo = Path::new(p).parent().unwrap().display().to_string();
-    let file = format!("file:{p}");
-    assert_eq!(
-        record_refusal(&mut c, &f.deny, &file, &repo),
-        format!("no task {file}")
-    );
-    let task = format!("todo:{p}#2");
-    let n = entity::by_id(&c, &task).unwrap().unwrap().n;
-    let mut tx = Tx::for_test(&mut c, scan(), guard());
-    entity::retire(&mut tx, n).unwrap();
-    tx.commit_for_test().unwrap();
-    assert_eq!(
-        record_refusal(&mut c, &f.deny, &task, &repo),
-        format!("no task {task}")
-    );
-    // the step is still live: a commit on it is recorded
-    let step = format!("step:{p}#2.1");
-    let req: Record = serde_json::from_value(json!({
-        "task": step, "repo": repo,
-        "commits": [{"sha": "aaaa1111", "date": 1.0, "subject": "s", "seq": -1}]
-    }))
+    saman::entry(|b| {
+        let f = fx(b);
+        let mut c = db();
+        let p = &f.file;
+        put(b, &mut c, &f.deny, json!({"sources": [file_source(p)]}));
+        let repo = Path::new(p).parent().unwrap().display().to_string();
+        let file = format!("file:{p}");
+        assert_eq!(
+            record_refusal(b, &mut c, &f.deny, &file, &repo),
+            format!("no task {file}")
+        );
+        let task = format!("todo:{p}#2");
+        let n = entity::by_id(&c, &task).unwrap().unwrap().n;
+        let mut tx = Tx::for_test(&mut c, scan(), guard());
+        entity::retire(&mut tx, n).unwrap();
+        tx.commit_for_test().unwrap();
+        assert_eq!(
+            record_refusal(b, &mut c, &f.deny, &task, &repo),
+            format!("no task {task}")
+        );
+        // the step is still live: a commit on it is recorded
+        let step = format!("step:{p}#2.1");
+        let req: Record = serde_json::from_value(json!({
+            "task": step, "repo": repo,
+            "commits": [{"sha": "aaaa1111", "date": 1.0, "subject": "s", "seq": -1}]
+        }))
+        .unwrap();
+        let mut tx = Tx::for_test(
+            &mut c,
+            TxMeta::new("hub", Class::System, "proto:graph/record"),
+            guard(),
+        );
+        let a = parsed::record(b, &mut tx, &f.deny, &mut ProjectCache::default(), req).unwrap();
+        assert_eq!(a.ids, ["commit:aaaa1111"]);
+    })
     .unwrap();
-    let mut tx = Tx::for_test(
-        &mut c,
-        TxMeta::new("hub", Class::System, "proto:graph/record"),
-        guard(),
-    );
-    let a = parsed::record(&mut tx, &f.deny, &mut ProjectCache::default(), req).unwrap();
-    assert_eq!(a.ids, ["commit:aaaa1111"]);
 }

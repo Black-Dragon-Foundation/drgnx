@@ -88,7 +88,7 @@ fn instance_json(st: &State, i: &Instance) -> Value {
     })
 }
 
-pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
+pub(crate) fn handle(b2: &saman::Blocking, st: &mut State, req: &Req) -> Out {
     let path = req.path.clone();
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let Some((op, a)) = route(&req.method, &segs) else {
@@ -100,7 +100,7 @@ pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
         Gate::OperationError(c, m) => Some((c, m)),
     };
     match op {
-        "instances.insert" => insert(st, req, &a[0], fault),
+        "instances.insert" => insert(b2, st, req, &a[0], fault),
         "instances.get" => match st.find(Provider::Gcp, &a[1]) {
             Some(p) => Out::json(200, instance_json(st, &st.instances[p])),
             None => not_found(&a[1]),
@@ -113,7 +113,7 @@ pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
                 i.end_at = Some(now);
                 let target = format!("zones/{}/instances/{}", a[0], a[1]);
                 let op = operation(st, "delete", &target, None);
-                st.settle();
+                st.settle(b2);
                 Out::json(200, op)
             }
             None => not_found(&a[1]),
@@ -125,7 +125,7 @@ pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
                 // a stop clears the deadline
                 i.termination_at = None;
                 i.termination_raw = None;
-                st.podman.stop(i);
+                st.podman.stop(b2, i);
                 let target = format!("zones/{}/instances/{}", a[0], a[1]);
                 Out::json(200, operation(st, "stop", &target, None))
             }
@@ -134,7 +134,7 @@ pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
         "instances.getSerialPortOutput" => match st.find(Provider::Gcp, &a[1]) {
             Some(p) => {
                 let i = &st.instances[p];
-                let text = st.podman.console(i).unwrap_or_else(|| i.console_text());
+                let text = st.podman.console(b2, i).unwrap_or_else(|| i.console_text());
                 Out::json(
                     200,
                     json!({"kind": "compute#serialPortOutput", "contents": text, "start": 0, "next": text.len()}),
@@ -248,7 +248,13 @@ fn image_json(r: &Res) -> Value {
     json!({"kind": "compute#image", "id": r.id, "name": r.data["name"], "family": r.data["family"], "status": "READY", "labels": r.tags})
 }
 
-fn insert(st: &mut State, req: &Req, zone: &str, fault: Option<(String, String)>) -> Out {
+fn insert(
+    b2: &saman::Blocking,
+    st: &mut State,
+    req: &Req,
+    zone: &str,
+    fault: Option<(String, String)>,
+) -> Out {
     let b = req.json();
     let Some(name) = b["name"].as_str().map(str::to_string) else {
         return error(Api::Gce, 400, "required", "the instance needs a name");
@@ -306,7 +312,7 @@ fn insert(st: &mut State, req: &Req, zone: &str, fault: Option<(String, String)>
         i.scheduling = sched.clone();
         st.add_instance(i);
         let op = operation(st, "insert", &target, None);
-        st.settle();
+        st.settle(b2);
         op
     };
     if let Some(r) = rid {

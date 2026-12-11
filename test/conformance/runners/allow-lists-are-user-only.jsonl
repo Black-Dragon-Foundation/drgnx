@@ -1,15 +1,20 @@
-{"scenario": "runners/allow-lists-are-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] a project's allow-lists are the user's: the user's connection adds a host entry and reads it back, and the list of another project stays empty; an agent's connection is not-allowed to add one (host included) or read."}
+{"scenario": "runners/allow-lists-are-user-only", "requires": ["v1", "test-hooks"], "doc": "[B] a project's allow-lists are the user's, and the queue keys them by the project's id: the user's connection adds a host entry under the project's name and reads it back under its id, and the list of a PROJECT that is no registered project is refused (invalid-params, naming `jobs project list`), never stored under that text; an agent's connection is not-allowed to add one (host included) or read."}
 {"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first"], "expect_code": 0}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
-{"do": "send", "conn": "a", "json": {"id": 1, "method": "jobs/allow", "params": {"project": "p1", "class": "host", "value": "make-docs"}}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "jobs/allow", "params": {"project": "fx", "class": "host", "value": "make-docs"}}}
 {"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}
-{"do": "send", "conn": "a", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "p1", "class": "host"}}}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "fx", "class": "host"}}}
 {"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/allow", "params": {"project": "p1", "class": "host", "value": "make-docs"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"project": "p1", "class": "host", "values": ["make-docs"]}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "p2", "class": "host"}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"project": "p2", "class": "host", "values": []}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/allow", "params": {"project": "p1", "class": "bogus", "value": "x"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "fx", "class": "host", "value": "make-docs"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"project": "$pid", "class": "host", "values": ["make-docs"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/allow", "params": {"project": "$pid", "class": "host"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"project": "$pid", "class": "host", "values": ["make-docs"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "jobs/allow", "params": {"project": "p2", "class": "host"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/allow", "params": {"project": "fx", "class": "bogus", "value": "x"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params"}}, "within_ms": 10000}

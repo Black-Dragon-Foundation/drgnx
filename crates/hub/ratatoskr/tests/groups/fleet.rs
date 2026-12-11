@@ -12,7 +12,7 @@ mod fleet_registry;
 mod fleet_runners;
 #[path = "../fleet_sync.rs"]
 mod fleet_sync;
-#[path = "../support/mod.rs"]
+#[path = "../support/hub.rs"]
 mod support;
 #[path = "../term_scope.rs"]
 mod term_scope;

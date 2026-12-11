@@ -33,14 +33,14 @@ mod sync {
         )
     }
 
-    fn ok(c: draugr::Spec) -> String {
+    fn ok(b: &saman::Blocking, c: draugr::Spec) -> String {
         let name = format!("{} {:?}", c.program.display(), c.args);
-        let out = support::run(c);
+        let out = support::run(b, c);
         assert!(out.status.success(), "{name}: {}", out.stderr_text());
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let mut all = vec![
             "-c",
             "user.name=t",
@@ -59,7 +59,7 @@ mod sync {
             ],
         );
         c.cwd = Some(dir.to_path_buf());
-        ok(c)
+        ok(b, c)
     }
 
     /// One connection to the runner's bundle receiver: it announces `at OFFSET` at the start and after each chunk.
@@ -70,12 +70,17 @@ mod sync {
     }
 
     impl Link {
-        fn open(sha: &str, size: usize) -> Link {
+        fn open(b: &saman::Blocking, sha: &str, size: usize) -> Link {
             let c = ssh(&format!(
                 "{BIN} sync-bundle --root {ROOT} --repo r --sha256 {sha} --size {size}"
             ));
-            let mut child =
-                support::start(&c, true, draugr::Redirect::Pipe, draugr::Redirect::Inherit);
+            let mut child = support::start(
+                b,
+                &c,
+                true,
+                draugr::Redirect::Pipe,
+                draugr::Redirect::Inherit,
+            );
             let to = child.stdin.take().unwrap();
             let from = BufReader::new(child.stdout.take().unwrap());
             Link { child, to, from }
@@ -111,62 +116,73 @@ mod sync {
     #[test]
     #[ignore = "fleet"]
     fn a_dropped_bundle_resumes_not_restarts() {
-        ok(ssh(&format!("rm -rf {ROOT}")));
-        let t = tempfile::tempdir().unwrap();
-        let repo = t.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-q"]);
-        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
-        let noise: Vec<u8> = (0..10 * MIB)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                x as u8
-            })
-            .collect();
-        eitri::replace_file(
-            std::path::Path::new(&repo.join("noise")),
-            AsRef::<[u8]>::as_ref(&noise),
-        )
+        saman::entry(|b2| {
+            ok(b2, ssh(&format!("rm -rf {ROOT}")));
+            let t = tempfile::tempdir().unwrap();
+            let repo = t.path().join("repo");
+            eitri::fs::create_dir(b2, &repo).unwrap();
+            git(b2, &repo, &["init", "-q"]);
+            let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+            let noise: Vec<u8> = (0..10 * MIB)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect();
+            eitri::replace_file(
+                b2,
+                std::path::Path::new(&repo.join("noise")),
+                AsRef::<[u8]>::as_ref(&noise),
+            )
+            .unwrap();
+            git(b2, &repo, &["add", "-A"]);
+            git(b2, &repo, &["commit", "-qm", "one"]);
+            let commit = git(b2, &repo, &["rev-parse", "HEAD"]);
+            let file = t.path().join("b.bundle");
+            git(
+                b2,
+                &repo,
+                &["bundle", "create", file.to_str().unwrap(), "main"],
+            );
+            let b = eitri::fs::read(b2, &file).unwrap();
+            let sha: String = Sha256::digest(&b)
+                .iter()
+                .map(|x| format!("{x:02x}"))
+                .collect();
+            let cut = b.len() * 2 / 5;
+
+            let mut first = Link::open(b2, &sha, b.len());
+            assert_eq!(first.next(), Some(0));
+            assert_eq!(first.send(0, &b[..cut]), cut);
+            // the link drops: the ssh client dies with the receiver mid-bundle
+            first.child.kill().unwrap();
+            first.child.wait().unwrap();
+
+            let mut second = Link::open(b2, &sha, b.len());
+            let resumed = second.next().unwrap();
+            assert_eq!(resumed, cut, "the runner kept what it had announced");
+            second.send(resumed, &b[resumed..]);
+            assert_eq!(second.next(), None, "the bundle is in the mirror");
+            drop(second.to);
+            assert!(second.child.wait().unwrap().success());
+            let sent_after = b.len() - resumed;
+            assert!(
+                sent_after <= b.len() * 3 / 5 + MIB,
+                "{sent_after} of {} bytes were sent again",
+                b.len()
+            );
+
+            let got = ok(
+                b2,
+                ssh(&format!(
+                    "git --git-dir {ROOT}/git/r rev-parse refs/hub/heads/main"
+                )),
+            );
+            assert_eq!(got, commit);
+            ok(b2, ssh(&format!("rm -rf {ROOT}")));
+        })
         .unwrap();
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-qm", "one"]);
-        let commit = git(&repo, &["rev-parse", "HEAD"]);
-        let file = t.path().join("b.bundle");
-        git(&repo, &["bundle", "create", file.to_str().unwrap(), "main"]);
-        let b = std::fs::read(&file).unwrap();
-        let sha: String = Sha256::digest(&b)
-            .iter()
-            .map(|x| format!("{x:02x}"))
-            .collect();
-        let cut = b.len() * 2 / 5;
-
-        let mut first = Link::open(&sha, b.len());
-        assert_eq!(first.next(), Some(0));
-        assert_eq!(first.send(0, &b[..cut]), cut);
-        // the link drops: the ssh client dies with the receiver mid-bundle
-        first.child.kill().unwrap();
-        first.child.wait().unwrap();
-
-        let mut second = Link::open(&sha, b.len());
-        let resumed = second.next().unwrap();
-        assert_eq!(resumed, cut, "the runner kept what it had announced");
-        second.send(resumed, &b[resumed..]);
-        assert_eq!(second.next(), None, "the bundle is in the mirror");
-        drop(second.to);
-        assert!(second.child.wait().unwrap().success());
-        let sent_after = b.len() - resumed;
-        assert!(
-            sent_after <= b.len() * 3 / 5 + MIB,
-            "{sent_after} of {} bytes were sent again",
-            b.len()
-        );
-
-        let got = ok(ssh(&format!(
-            "git --git-dir {ROOT}/git/r rev-parse refs/hub/heads/main"
-        )));
-        assert_eq!(got, commit);
-        ok(ssh(&format!("rm -rf {ROOT}")));
     }
 }

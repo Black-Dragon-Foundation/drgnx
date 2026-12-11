@@ -67,7 +67,7 @@ impl Drop for Leader {
 /// The conmon stand-in: one thread, `poll` on every input, each read copied to its output with a blocking `write_all`.
 /// An input at its end (or an output that fails) closes that link.
 fn conmon(links: Vec<(OwnedFd, OwnedFd, usize)>) {
-    saman::spawn_thread("conmon", move || {
+    saman::spawn_thread("conmon", move |_b| {
         let mut live: Vec<Option<(File, File, usize)>> = links
             .into_iter()
             .map(|(from, to, size)| Some((File::from(from), File::from(to), size)))
@@ -402,12 +402,13 @@ async fn saturate(px: Px) {
             j.await.expect("a stream's job");
         }
     };
-    if timeout(HANG, all).await.is_err() {
-        panic!(
+    match timeout(HANG, all).await {
+        Ok(()) => {}
+        Err(_) => panic!(
             "a hang: {} of streams 49–64 finished; the owner's log: {}",
             done.load(Ordering::SeqCst),
             String::from_utf8_lossy(&owner_log.take())
-        );
+        ),
     }
     assert!(!owner_end.is_finished(), "the owner's channel is still up");
     if let Some(e) = &shell_end {

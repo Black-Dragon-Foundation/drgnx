@@ -45,17 +45,17 @@ impl Listener {
 }
 
 /// The process listening on SOCKET, for `stop` (above).
-pub fn listener_of(socket: &Path) -> villa::Result<Listener> {
+pub fn listener_of(b: &saman::Blocking, socket: &Path) -> villa::Result<Listener> {
     let dir = socket.parent().unwrap_or(Path::new("/"));
     let name = Path::new(socket.file_name().unwrap_or_default());
-    let fd = runstav::paths::trusted_dir(dir)?;
-    runstav::paths::owned_in_trusted(&fd, name)
+    let fd = runstav::paths::trusted_dir(b, dir)?;
+    runstav::paths::owned_in_trusted(b, &fd, name)
         .map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{} is gone", socket.display()),
             _ => e.to_string(),
         })
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let l = listen::listener(socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let l = listen::listener(b, socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let me = rustix::process::geteuid().as_raw();
     if l.uid != me {
         return Err(villa::Error::invalid(format!(
@@ -83,7 +83,7 @@ mod listen {
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     const SO_PEERPIDFD: Option<libc::c_int> = None;
 
-    pub(super) fn listener(socket: &Path) -> Result<Listener, String> {
+    pub(super) fn listener(_b: &saman::Blocking, socket: &Path) -> Result<Listener, String> {
         let sock = rustix::net::socket_with(
             AddressFamily::UNIX,
             SocketType::STREAM,
@@ -159,8 +159,12 @@ mod listen {
 
     /// The pid FD names: the `Pid:` line of `/proc/self/fdinfo/FD` (-1 or 0: the process is gone).
     fn pid_of(fd: &OwnedFd) -> Result<u32, String> {
-        let info = eitri::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))
-            .map_err(|e| format!("the pidfd's process does not read: {e}"))?;
+        let info = eitri::read_under_string(
+            std::path::Path::new("/proc"),
+            std::path::Path::new(&format!("/proc/self/fdinfo/{}", fd.as_raw_fd())),
+            1 << 16,
+        )
+        .map_err(|e| format!("the pidfd's process does not read: {e}"))?;
         info.lines()
             .find_map(|l| l.strip_prefix("Pid:"))
             .and_then(|p| p.trim().parse::<i64>().ok())
@@ -195,8 +199,8 @@ mod listen {
     use std::os::fd::AsRawFd;
     use std::path::Path;
 
-    pub(super) fn listener(socket: &Path) -> Result<Listener, String> {
-        let sock = std::os::unix::net::UnixStream::connect(socket)
+    pub(super) fn listener(b: &saman::Blocking, socket: &Path) -> Result<Listener, String> {
+        let sock = eitri::socket::connect_unix(b, socket)
             .map_err(|e| format!("nothing listens on {} ({e})", socket.display()))?;
         let mut pid: libc::pid_t = 0;
         let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
@@ -247,7 +251,7 @@ mod listen {
     use std::io;
     use std::path::Path;
 
-    pub(super) fn listener(_socket: &Path) -> Result<Listener, String> {
+    pub(super) fn listener(_b: &saman::Blocking, _socket: &Path) -> Result<Listener, String> {
         Err("this platform cannot tell which process listens on the hub's socket".into())
     }
 
@@ -285,14 +289,14 @@ pub fn zombie(pid: i32) -> bool {
 
 /// The working directory of PID as the kernel holds it (an outside bridge's real folder, `outside::attach`):
 /// `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS; `Unsupported` elsewhere.
-pub fn cwd_of(pid: i32) -> io::Result<std::path::PathBuf> {
+pub fn cwd_of(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
     if pid <= 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a process id",
         ));
     }
-    os::cwd(pid)
+    os::cwd(b, pid)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -301,8 +305,14 @@ mod os {
 
     /// The fields of `/proc/PID/stat` from field 3 (the state) on: comm, field 2, may hold spaces and parens, so they
     /// are counted from after the last `)`.
+    /// A file of /proc as text.
+    fn proc_text(path: &str) -> io::Result<String> {
+        let root = std::path::Path::new("/proc");
+        eitri::read_under_string(root, std::path::Path::new(path), 1 << 16).map_err(io::Error::from)
+    }
+
     fn fields(pid: i32) -> io::Result<Vec<String>> {
-        let line = eitri::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+        let line = proc_text(&format!("/proc/{pid}/stat"))?;
         Ok(after_comm(&line)?.map(str::to_owned).collect())
     }
 
@@ -330,8 +340,8 @@ mod os {
         number(field(&fields(pid)?, 4)?)
     }
 
-    pub(super) fn cwd(pid: i32) -> io::Result<std::path::PathBuf> {
-        std::fs::read_link(format!("/proc/{pid}/cwd"))
+    pub(super) fn cwd(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
+        eitri::fs::read_link(b, format!("/proc/{pid}/cwd"))
     }
 
     pub(super) fn zombie(pid: i32) -> io::Result<bool> {
@@ -342,7 +352,7 @@ mod os {
     /// since boot: the same every time it is read, so the identity's hash never moves.
     pub(super) fn start_secs(pid: i32) -> io::Result<f64> {
         let ticks: u64 = number(field(&fields(pid)?, 22)?)?;
-        let stat = eitri::fs::read_to_string("/proc/stat")?;
+        let stat = proc_text("/proc/stat")?;
         let btime: u64 = stat
             .lines()
             .find_map(|l| l.strip_prefix("btime "))
@@ -386,12 +396,12 @@ mod os {
         Ok(unsafe { info.assume_init() })
     }
 
-    pub(super) fn ppid(pid: i32) -> io::Result<i32> {
+    pub(super) fn ppid(_b: &saman::Blocking, pid: i32) -> io::Result<i32> {
         Ok(info(pid)?.pbi_ppid as i32)
     }
 
     /// `pvi_cdir.vip_path` of PROC_PIDVNODEPATHINFO: the current directory's path, NUL-terminated.
-    pub(super) fn cwd(pid: i32) -> io::Result<std::path::PathBuf> {
+    pub(super) fn cwd(_b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt;
         let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
         let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
@@ -432,11 +442,11 @@ mod os {
         Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&raw)))
     }
 
-    pub(super) fn zombie(pid: i32) -> io::Result<bool> {
+    pub(super) fn zombie(_b: &saman::Blocking, pid: i32) -> io::Result<bool> {
         Ok(info(pid)?.pbi_status == libc::SZOMB)
     }
 
-    pub(super) fn start_secs(pid: i32) -> io::Result<f64> {
+    pub(super) fn start_secs(_b: &saman::Blocking, pid: i32) -> io::Result<f64> {
         let i = info(pid)?;
         Ok(i.pbi_start_tvsec as f64 + i.pbi_start_tvusec as f64 / 1e6)
     }
@@ -446,19 +456,19 @@ mod os {
 mod os {
     use std::io;
 
-    pub(super) fn ppid(_pid: i32) -> io::Result<i32> {
+    pub(super) fn ppid(_b: &saman::Blocking, _pid: i32) -> io::Result<i32> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn cwd(_pid: i32) -> io::Result<std::path::PathBuf> {
+    pub(super) fn cwd(_b: &saman::Blocking, _pid: i32) -> io::Result<std::path::PathBuf> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn zombie(_pid: i32) -> io::Result<bool> {
+    pub(super) fn zombie(_b: &saman::Blocking, _pid: i32) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub(super) fn start_secs(_pid: i32) -> io::Result<f64> {
+    pub(super) fn start_secs(_b: &saman::Blocking, _pid: i32) -> io::Result<f64> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -469,64 +479,76 @@ mod tests {
 
     #[test]
     fn parent_of_self_matches_getppid() {
-        let me = std::process::id() as i32;
-        let p = parent_of(me).unwrap();
-        // SAFETY: getppid takes nothing and cannot fail.
-        assert_eq!(p.pid as i32, unsafe { libc::getppid() });
-        let start = p.start.expect("the parent's start time reads");
-        let now = skuld::host_now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64();
-        assert!(start > 0.0 && start <= now + 1.0, "{start} vs now {now}");
-        // the same every time: the identity's hash never moves
-        assert_eq!(parent_of(me).unwrap(), p);
-        assert!(!zombie(me));
-        assert!(parent_of(0).is_err() && !zombie(-1));
+        saman::entry(|_b| {
+            let me = std::process::id() as i32;
+            let p = parent_of(me).unwrap();
+            // SAFETY: getppid takes nothing and cannot fail.
+            assert_eq!(p.pid as i32, unsafe { libc::getppid() });
+            let start = p.start.expect("the parent's start time reads");
+            let now = skuld::host_now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            assert!(start > 0.0 && start <= now + 1.0, "{start} vs now {now}");
+            // the same every time: the identity's hash never moves
+            assert_eq!(parent_of(me).unwrap(), p);
+            assert!(!zombie(me));
+            assert!(parent_of(0).is_err() && !zombie(-1));
+        })
+        .unwrap();
     }
 
     /// [Task 14] A process's folder as the kernel holds it: a child started in a temp folder is in it.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn cwd_of_a_child_is_the_folder_it_started_in() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut kid = crate::proc::Command::new("sleep")
-            .arg("60")
-            .current_dir(dir.path())
-            .spawn(
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-                crate::proc::Io::Inherit,
-            )
-            .unwrap();
-        let got = cwd_of(kid.id() as i32);
-        kid.kill().unwrap();
-        kid.wait().unwrap();
-        assert_eq!(
-            std::fs::canonicalize(got.unwrap()).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap()
-        );
-        assert!(cwd_of(0).is_err());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut kid = crate::proc::Command::new("sleep")
+                .arg("60")
+                .current_dir(dir.path())
+                .spawn(
+                    b,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                    crate::proc::Io::Inherit,
+                )
+                .unwrap();
+            let got = cwd_of(b, kid.id() as i32);
+            kid.kill().unwrap();
+            kid.wait().unwrap();
+            assert_eq!(
+                eitri::fs::canonicalize(b, got.unwrap()).unwrap(),
+                eitri::fs::canonicalize(b, dir.path()).unwrap()
+            );
+            assert!(cwd_of(b, 0).is_err());
+        })
+        .unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn listener_of_a_socket_we_listen_on_is_us() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("hub-x.sock");
-        let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let l = listener_of(&path).unwrap();
-        assert_eq!(l.pid, std::process::id());
-        assert_eq!(l.uid, rustix::process::geteuid().as_raw());
-        assert!(l.running(), "signal 0 reaches this process");
-        // nothing listening, and a directory open to others: refused, with why
-        let gone = listener_of(&dir.path().join("none.sock")).err().unwrap();
-        assert!(gone.message().contains("is gone"), "{gone}");
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let open = listener_of(&path).err().unwrap();
-        assert!(open.message().contains("open to other users"), "{open}");
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let path = dir.path().join("hub-x.sock");
+            let _listening = eitri::socket::listen_unix(b, &path).unwrap();
+            let l = listener_of(b, &path).unwrap();
+            assert_eq!(l.pid, std::process::id());
+            assert_eq!(l.uid, rustix::process::geteuid().as_raw());
+            assert!(l.running(), "signal 0 reaches this process");
+            // nothing listening, and a directory open to others: refused, with why
+            let gone = listener_of(b, &dir.path().join("none.sock")).err().unwrap();
+            assert!(gone.message().contains("is gone"), "{gone}");
+            eitri::fs::set_permissions(b, dir.path(), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let open = listener_of(b, &path).err().unwrap();
+            assert!(open.message().contains("open to other users"), "{open}");
+        })
+        .unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

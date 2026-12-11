@@ -130,117 +130,129 @@ fn hit_frame(seq: u64, value: String) -> Frame {
 
 #[test]
 fn the_run_file_writes_zstd_blocks_with_an_index() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("r1.drun");
-    let k = super::runkey::random_key();
-    let mut f = RunFile::create(&p, 64 << 20, &k).unwrap();
-    let mut seq = 0;
-    for i in 0..3000u64 {
-        seq += 1;
-        if i % 500 == 0 {
-            f.append(stop_frame(seq, i as u32));
-        } else {
-            f.append(hit_frame(
-                seq,
-                format!("value {i} {}", "same text ".repeat(10)),
-            ));
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("r1.drun");
+        let k = super::runkey::random_key();
+        let mut f = RunFile::create(b2, &p, 64 << 20, &k).unwrap();
+        let mut seq = 0;
+        for i in 0..3000u64 {
+            seq += 1;
+            if i % 500 == 0 {
+                f.append(b2, stop_frame(seq, i as u32));
+            } else {
+                f.append(
+                    b2,
+                    hit_frame(seq, format!("value {i} {}", "same text ".repeat(10))),
+                );
+            }
         }
-    }
-    f.flush();
-    let r = Reader::open(&p, &k).unwrap();
-    assert!(r.index.blocks.len() > 1, "{} blocks", r.index.blocks.len());
-    // compressed: the file is much smaller than the frames
-    let raw: u64 = r.index.blocks.iter().map(|b| u64::from(b.raw)).sum();
-    assert!(f.size() * 4 < raw, "{} of {raw}", f.size());
-    assert_eq!(r.frames().len(), 3000);
-    assert_eq!(r.index.stops.len(), 6);
-    assert_eq!(r.index.hits["p1"], 2994);
-    // a stop is read from its block
-    let (s, c) = r.stop(r.index.stops[3].index).unwrap();
-    assert_eq!((s.line, &c["line"]), (1500, &json!(1500)));
-    assert!(r.stop(2).is_none());
+        f.flush(b2);
+        let r = Reader::open(b2, &p, &k).unwrap();
+        assert!(r.index.blocks.len() > 1, "{} blocks", r.index.blocks.len());
+        // compressed: the file is much smaller than the frames
+        let raw: u64 = r.index.blocks.iter().map(|b| u64::from(b.raw)).sum();
+        assert!(f.size() * 4 < raw, "{} of {raw}", f.size());
+        assert_eq!(r.frames().len(), 3000);
+        assert_eq!(r.index.stops.len(), 6);
+        assert_eq!(r.index.hits["p1"], 2994);
+        // a stop is read from its block
+        let (s, c) = r.stop(r.index.stops[3].index).unwrap();
+        assert_eq!((s.line, &c["line"]), (1500, &json!(1500)));
+        assert!(r.stop(2).is_none());
+    })
+    .unwrap();
 }
 
 #[test]
 fn past_the_cap_the_oldest_hits_go_and_stops_stay() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("r1.drun");
-    let k = super::runkey::random_key();
-    let cap = 600 * 1024;
-    let mut f = RunFile::create(&p, cap, &k).unwrap();
-    let mut seq = 0;
-    for i in 0..2000u64 {
-        seq += 1;
-        if i % 100 == 0 {
-            f.append(stop_frame(seq, i as u32));
-        } else {
-            f.append(hit_frame(seq, noise(i, 1000)));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("r1.drun");
+        let k = super::runkey::random_key();
+        let cap = 600 * 1024;
+        let mut f = RunFile::create(b, &p, cap, &k).unwrap();
+        let mut seq = 0;
+        for i in 0..2000u64 {
+            seq += 1;
+            if i % 100 == 0 {
+                f.append(b, stop_frame(seq, i as u32));
+            } else {
+                f.append(b, hit_frame(seq, noise(i, 1000)));
+            }
         }
-    }
-    f.flush();
-    assert!(f.size() <= cap, "{} > {cap}", f.size());
-    let r = Reader::open(&p, &k).unwrap();
-    let frames = r.frames();
-    let stops = frames
-        .iter()
-        .filter(|f| matches!(f, Frame::Stop { .. }))
-        .count();
-    assert_eq!(stops, 20, "every stop stays");
-    assert!(r.index.dropped > 0);
-    // the hits kept are the newest: the last one is there, the first is gone
-    let hits: Vec<u64> = frames
-        .iter()
-        .filter_map(|f| match f {
-            Frame::Hit(h) => Some(h.seq),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(hits.last(), Some(&2000));
-    assert!(hits[0] > 2);
-    assert_eq!(hits.len() as u64 + r.index.dropped, 1980);
-    // every stop is still read from its block
-    for s in &r.index.stops {
-        assert!(r.stop(s.index).is_some(), "stop {}", s.index);
-    }
+        f.flush(b);
+        assert!(f.size() <= cap, "{} > {cap}", f.size());
+        let r = Reader::open(b, &p, &k).unwrap();
+        let frames = r.frames();
+        let stops = frames
+            .iter()
+            .filter(|f| matches!(f, Frame::Stop { .. }))
+            .count();
+        assert_eq!(stops, 20, "every stop stays");
+        assert!(r.index.dropped > 0);
+        // the hits kept are the newest: the last one is there, the first is gone
+        let hits: Vec<u64> = frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Hit(h) => Some(h.seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits.last(), Some(&2000));
+        assert!(hits[0] > 2);
+        assert_eq!(hits.len() as u64 + r.index.dropped, 1980);
+        // every stop is still read from its block
+        for s in &r.index.stops {
+            assert!(r.stop(s.index).is_some(), "stop {}", s.index);
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn stops_and_hits_share_one_counter() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("r1.drun");
-    let k = super::runkey::random_key();
-    let mut f = RunFile::create(&p, 64 << 20, &k).unwrap();
-    // hit, hit, stop, hit, stop, hit
-    for (seq, is_stop) in [
-        (1, false),
-        (2, false),
-        (3, true),
-        (4, false),
-        (5, true),
-        (6, false),
-    ] {
-        f.append(if is_stop {
-            stop_frame(seq, 1)
-        } else {
-            hit_frame(seq, format!("{seq}"))
-        });
-    }
-    f.flush();
-    let r = Reader::open(&p, &k).unwrap();
-    let hits: Vec<RunHit> = r
-        .frames()
-        .into_iter()
-        .filter_map(|f| match f {
-            Frame::Hit(h) => Some(h),
-            _ => None,
-        })
-        .collect();
-    let before = |k: usize| -> Vec<u64> {
-        let at = r.index.stops[k].index;
-        hits.iter().filter(|h| h.seq < at).map(|h| h.seq).collect()
-    };
-    assert_eq!(before(0), [1, 2]);
-    assert_eq!(before(1), [1, 2, 4]);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("r1.drun");
+        let k = super::runkey::random_key();
+        let mut f = RunFile::create(b, &p, 64 << 20, &k).unwrap();
+        // hit, hit, stop, hit, stop, hit
+        for (seq, is_stop) in [
+            (1, false),
+            (2, false),
+            (3, true),
+            (4, false),
+            (5, true),
+            (6, false),
+        ] {
+            f.append(
+                b,
+                if is_stop {
+                    stop_frame(seq, 1)
+                } else {
+                    hit_frame(seq, format!("{seq}"))
+                },
+            );
+        }
+        f.flush(b);
+        let r = Reader::open(b, &p, &k).unwrap();
+        let hits: Vec<RunHit> = r
+            .frames()
+            .into_iter()
+            .filter_map(|f| match f {
+                Frame::Hit(h) => Some(h),
+                _ => None,
+            })
+            .collect();
+        let before = |k: usize| -> Vec<u64> {
+            let at = r.index.stops[k].index;
+            hits.iter().filter(|h| h.seq < at).map(|h| h.seq).collect()
+        };
+        assert_eq!(before(0), [1, 2]);
+        assert_eq!(before(1), [1, 2, 4]);
+    })
+    .unwrap();
 }
 
 /// Every Urdr record put, and every one gone.
@@ -289,74 +301,48 @@ fn meta(id: &str, root: &str, ended_days_ago: Option<f64>, now: f64) -> RunMeta 
     }
 }
 
-fn put_run(dir: &Path, m: &RunMeta, bytes: usize) {
-    std::fs::create_dir_all(dir).unwrap();
-    eitri::fs::write(
+async fn put_run(dir: &Path, m: &RunMeta, bytes: usize) {
+    eitri::fs::create_dir_all_async(dir).await.unwrap();
+    eitri::fs::write_async(
         dir.join(format!("{}.json", m.id)),
         serde_json::to_string(m).unwrap(),
     )
+    .await
     .unwrap();
-    eitri::fs::write(dir.join(format!("{}.drun", m.id)), vec![0u8; bytes]).unwrap();
+    eitri::fs::write_async(dir.join(format!("{}.drun", m.id)), vec![0u8; bytes])
+        .await
+        .unwrap();
 }
 
+/// [D] a temp runs folder (runner disk spec §12): the runs the disk engine never plans are the ones with no recorded end,
+/// the pinned ones and the ones whose task is open; a run of a closed task and a plain old one are the engine's to plan.
 #[test]
-fn runs_are_kept_14_days_unless_pinned_or_their_task_is_open() {
+fn a_debug_run_of_an_open_task_is_kept() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let runs = d.path().join("runs");
         let now = 2_000_000_000.0;
-        let store = Arc::new(Store::default());
         let mut opts = Opts::new(runs.clone(), d.path().join("cp"));
-        opts.store = store.clone();
         opts.task_open = Arc::new(|t| Box::pin(async move { t == "task:open" }));
-        opts.project_cap = 1000;
         let mut pinned = meta("r-pinned", "/p", Some(20.0), now);
         pinned.pinned = true;
         let mut open = meta("r-open", "/p", Some(20.0), now);
         open.task = Some("task:open".into());
         let mut closed = meta("r-closed", "/p", Some(20.0), now);
         closed.task = Some("task:done".into());
-        for (m, b) in [
-            (meta("r-old", "/p", Some(15.0), now), 10),
-            (meta("r-new", "/p", Some(1.0), now), 10),
-            (meta("r-live", "/p", None, now), 10),
-            (pinned, 10),
-            (open, 10),
-            (closed, 10),
+        for m in [
+            meta("r-old", "/p", Some(15.0), now),
+            meta("r-new", "/p", Some(1.0), now),
+            meta("r-live", "/p", None, now),
+            pinned,
+            open,
+            closed,
         ] {
-            put_run(&runs, &m, b);
+            put_run(&runs, &m, 10).await;
         }
         let rec = record::Records::new(opts, Arc::new(Events::default()));
-        let mut gone = rec.prune(now).await;
-        gone.sort();
-        assert_eq!(gone, ["r-closed", "r-old"]);
-        assert!(!runs.join("r-old.drun").exists() && !runs.join("r-old.json").exists());
-        assert!(runs.join("r-new.drun").exists() && runs.join("r-pinned.drun").exists());
-        let mut told = saman::lock(&store.1).clone();
-        told.sort();
-        assert_eq!(told, ["r-closed", "r-old"]);
-    })
-}
-
-#[test]
-fn a_project_past_its_cap_loses_its_oldest_runs() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let runs = d.path().join("runs");
-        let now = 2_000_000_000.0;
-        let mut opts = Opts::new(runs.clone(), d.path().join("cp"));
-        opts.project_cap = 250;
-        for (i, id) in ["r1", "r2", "r3", "r4"].iter().enumerate() {
-            let mut m = meta(id, "/p", Some(1.0), now);
-            m.started = now - 86400.0 + i as f64;
-            put_run(&runs, &m, 100);
-        }
-        // another project's runs count for it alone
-        put_run(&runs, &meta("q1", "/q", Some(1.0), now), 200);
-        let rec = record::Records::new(opts, Arc::new(Events::default()));
-        let mut gone = rec.prune(now).await;
-        gone.sort();
-        assert_eq!(gone, ["r1", "r2"]);
+        let kept: Vec<String> = rec.kept_ids().await.into_iter().collect();
+        assert_eq!(kept, ["r-live", "r-open", "r-pinned"]);
     })
 }
 
@@ -413,6 +399,15 @@ impl Launcher for Mocks {
     }
 }
 
+/// F with REC and a blocking thread's token (the clock's blocking pool): the sync reads of a test on a runtime.
+pub(super) async fn on_rec<R: Send + 'static>(
+    rec: &Arc<record::Records>,
+    f: impl FnOnce(&saman::Blocking, &record::Records) -> R + Send + 'static,
+) -> R {
+    let rec = Arc::clone(rec);
+    crate::clock::blocking(move |b| f(b, &rec)).await.unwrap()
+}
+
 pub(super) async fn until(what: &str, mut cond: impl FnMut() -> bool) {
     for _ in 0..2000 {
         if cond() {
@@ -442,11 +437,13 @@ fn a_run_is_recorded_against_the_files_that_ran() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let project = d.path().join("proj");
-        std::fs::create_dir_all(&project).unwrap();
+        eitri::fs::create_dir_all_async(&project).await.unwrap();
         let file = project.join("stock.py");
-        eitri::fs::write(&file, "shortfall = 16\nprint(shortfall)\nprint('done')\n").unwrap();
+        eitri::fs::write_async(&file, "shortfall = 16\nprint(shortfall)\nprint('done')\n")
+            .await
+            .unwrap();
         let other = project.join("other.py");
-        eitri::fs::write(&other, "x = 1\n").unwrap();
+        eitri::fs::write_async(&other, "x = 1\n").await.unwrap();
         let root = project.to_string_lossy().into_owned();
         let path = file.to_string_lossy().into_owned();
 
@@ -457,16 +454,21 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         opts.store = store.clone();
         let rec = dbg.record_into(opts);
         // "Probe the result" of line 1: the probe sits on line 2
-        rec.probes(&root, |p| {
-            p.apply(super::probes::Op::Result {
-                path: path.clone(),
-                line: 1,
-                expr: "shortfall".into(),
-                text: eitri::fs::read_to_string(&file).unwrap(),
-                lang: super::probes::Lang::Python,
+        let (r, p, f) = (root.clone(), path.clone(), file.clone());
+        on_rec(&rec, move |b, rec| {
+            rec.probes(b, &r, |probes| {
+                probes
+                    .apply(super::probes::Op::Result {
+                        path: p,
+                        line: 1,
+                        expr: "shortfall".into(),
+                        text: eitri::fs::read_to_string(b, &f).unwrap(),
+                        lang: super::probes::Lang::Python,
+                    })
+                    .unwrap()
             })
-            .unwrap()
-        });
+        })
+        .await;
 
         let mut script = vec![
             json!({"expect": "initialize", "ok": {"supportsConfigurationDoneRequest": true, "supportsLogPoints": true}}),
@@ -518,7 +520,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         rec.heap(&id, epoch, json!({"graph": "h1", "nodes": [], "n": 2}));
         rec.heap(&id, epoch, json!({"graph": "h2", "nodes": []}));
         // the file changes on disk after the launch: the run keeps the launch's text
-        eitri::fs::write(&file, "changed\n").unwrap();
+        eitri::fs::write_async(&file, "changed\n").await.unwrap();
         dbg.control(&id, Op::Next { thread: None }).await.unwrap();
         until("the step stop", || {
             dbg.stop_of(&id).is_some_and(|s| s.reason == "step")
@@ -557,11 +559,23 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         // the hub picked a PYTHONHASHSEED and kept it
         let seed = last.hash_seed.unwrap();
         assert!(seed > 0);
-        let runs = rec.list(&root);
+        let other_path = other.to_string_lossy().into_owned();
+        let (runs, info, past, past4, other_past, strip) = on_rec(&rec, move |b, rec| {
+            let runs = rec.list(b, &root);
+            let run = runs[0].id.clone();
+            (
+                runs.clone(),
+                rec.run(b, &run),
+                rec.past_stop(b, &run, 3, None),
+                rec.past_stop(b, &run, 4, None),
+                rec.past_stop(b, &run, 3, Some(&other_path)),
+                rec.get(b, &run, 0, 50),
+            )
+        })
+        .await;
         assert_eq!(runs.len(), 1);
-        let run = runs[0].id.clone();
 
-        let info = rec.run(&run).unwrap();
+        let info = info.unwrap();
         assert_eq!(info.adapter_id, "debugpy");
         assert_eq!(info.request, "launch");
         assert!(info.snapshot.is_some());
@@ -584,7 +598,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         assert!(info.to_stop_ms.is_some());
 
         // a past stop: its capture and the file as it ran
-        let past = rec.past_stop(&run, 3, None).unwrap();
+        let past = past.unwrap();
         assert_eq!(past["capture"]["scopes"][0]["variables"][0]["value"], "16");
         assert_eq!(
             past["source"]["text"],
@@ -596,13 +610,11 @@ fn a_run_is_recorded_against_the_files_that_ran() {
             json!([{"graph": "h1", "nodes": [], "n": 2}, {"graph": "h2", "nodes": []}]),
             "the graphs read at the stop"
         );
-        assert_eq!(rec.past_stop(&run, 4, None).unwrap()["heaps"], json!([]));
-        let other_past = rec
-            .past_stop(&run, 3, Some(&other.to_string_lossy()))
-            .unwrap();
+        assert_eq!(past4.unwrap()["heaps"], json!([]));
+        let other_past = other_past.unwrap();
         assert_eq!(other_past["source"]["not_what_ran"], true);
         // the strip: stops and the probe's lane
-        let strip = rec.get(&run, 0, 50).unwrap();
+        let strip = strip.unwrap();
         assert_eq!(strip["total"], 2);
         assert_eq!(strip["lanes"][0]["hits"].as_array().unwrap().len(), 3);
         // the events
@@ -621,9 +633,15 @@ fn an_unknown_run_is_refused() {
             Opts::new(d.path().join("runs"), d.path().join("cp")),
             Arc::new(Events::default()),
         );
-        assert!(rec.get("../../etc/passwd", 0, 10).is_err());
-        assert!(rec.past_stop("r1", 1, None).is_err());
-        assert!(rec.run("nope").is_none());
+        let (get, past, run) = on_rec(&rec, |b, rec| {
+            (
+                rec.get(b, "../../etc/passwd", 0, 10).is_err(),
+                rec.past_stop(b, "r1", 1, None).is_err(),
+                rec.run(b, "nope").is_none(),
+            )
+        })
+        .await;
+        assert!(get && past && run, "{get} {past} {run}");
     })
 }
 
@@ -634,9 +652,11 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
         let project = d.path().join("proj");
-        std::fs::create_dir_all(&project).unwrap();
+        eitri::fs::create_dir_all_async(&project).await.unwrap();
         let file = project.join("app.py");
-        eitri::fs::write(&file, "a = 1\nb = 2\nc = 3\nd = 4\n").unwrap();
+        eitri::fs::write_async(&file, "a = 1\nb = 2\nc = 3\nd = 4\n")
+            .await
+            .unwrap();
         let root = project.to_string_lossy().into_owned();
         let path = file.to_string_lossy().into_owned();
         let ev = Arc::new(Events::default());
@@ -683,7 +703,8 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
                 .any(|e| e["stop"]["reason"] == "breakpoint")
         })
         .await;
-        let run = rec.list(&root)[0].id.clone();
+        let r = root.clone();
+        let run = on_rec(&rec, move |b, rec| rec.list(b, &r)[0].id.clone()).await;
         let drun = runs.join(format!("{run}.drun"));
         let slow = eitri::fs::disk::slow(&drun);
         // the step's stop is written to the run file, which waits for the disk

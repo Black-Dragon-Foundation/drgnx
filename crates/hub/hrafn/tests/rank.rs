@@ -6,15 +6,15 @@ use hrafn::rank::{NameList, names};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-fn write(root: &Path, rel: &str, bytes: &[u8]) {
+fn write(b: &saman::Blocking, root: &Path, rel: &str, bytes: &[u8]) {
     let p = root.join(rel);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::replace_file(&p, bytes).unwrap();
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+    eitri::replace_file(b, &p, bytes).unwrap();
 }
 
-fn repo() -> tempfile::TempDir {
+fn repo(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    let ok = crate::gitfx::out(d.path(), &["init", "-q"])
+    let ok = crate::gitfx::out(b, d.path(), &["init", "-q"])
         .status
         .success();
     assert!(ok, "git init");
@@ -68,84 +68,98 @@ fn by_name_only_the_basenames_count() {
 /// Pattern D. In a repository the list is git's: `.gitignore` leaves files out, and the exclude globs do too.
 #[test]
 fn respects_ignore_rules() {
-    let d = repo();
-    write(d.path(), ".gitignore", b"build/\n*.log\n");
-    for f in ["a.rs", "build/out.rs", "x.log", "vendor/v.rs"] {
-        write(d.path(), f, b"x\n");
-    }
-    let got = names(d.path(), false, Caller::Agent, &["vendor/**".into()]).unwrap();
-    assert_eq!(got, ["a.rs"]);
+    saman::entry(|b| {
+        let d = repo(b);
+        write(b, d.path(), ".gitignore", b"build/\n*.log\n");
+        for f in ["a.rs", "build/out.rs", "x.log", "vendor/v.rs"] {
+            write(b, d.path(), f, b"x\n");
+        }
+        let got = names(b, d.path(), false, Caller::Agent, &["vendor/**".into()]).unwrap();
+        assert_eq!(got, ["a.rs"]);
+    })
+    .unwrap();
 }
 
 /// Pattern D. Nothing is read: a binary file and one over the index's size limit are names like any other.
 #[test]
 fn lists_binary_and_large_files() {
-    let d = repo();
-    write(d.path(), "bin.dat", b"\0\x01\x02\0");
-    write(
-        d.path(),
-        "big.txt",
-        &vec![b'a'; 2 * hrafn::files::MAX_FILE_BYTES as usize],
-    );
-    assert_eq!(
-        names(d.path(), false, Caller::Agent, &[]).unwrap(),
-        ["big.txt", "bin.dat"]
-    );
+    saman::entry(|b| {
+        let d = repo(b);
+        write(b, d.path(), "bin.dat", b"\0\x01\x02\0");
+        write(
+            b,
+            d.path(),
+            "big.txt",
+            &vec![b'a'; 2 * hrafn::files::MAX_FILE_BYTES as usize],
+        );
+        assert_eq!(
+            names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
+            ["big.txt", "bin.dat"]
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. A link is a name: to a file or to a folder, it is listed and never followed.
 #[test]
 fn lists_links_without_following() {
-    let d = tempfile::tempdir().unwrap();
-    write(d.path(), "d/f.rs", b"x\n");
-    std::os::unix::fs::symlink(d.path().join("d"), d.path().join("ld")).unwrap();
-    std::os::unix::fs::symlink(d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
-    std::os::unix::fs::symlink("/", d.path().join("root")).unwrap();
-    assert_eq!(
-        names(d.path(), false, Caller::Agent, &[]).unwrap(),
-        ["d/f.rs", "ld", "lf", "root"]
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        write(b, d.path(), "d/f.rs", b"x\n");
+        eitri::fs::symlink(b, d.path().join("d"), d.path().join("ld")).unwrap();
+        eitri::fs::symlink(b, d.path().join("d/f.rs"), d.path().join("lf")).unwrap();
+        eitri::fs::symlink(b, "/", d.path().join("root")).unwrap();
+        assert_eq!(
+            names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
+            ["d/f.rs", "ld", "lf", "root"]
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. Outside a repository the walk applies every `.gitignore` it meets (a deeper file's rules first, the last
 /// matching line of a file wins, `!` keeps), and skips `.git` folders.
 #[test]
 fn non_git_root_lists_files() {
-    let d = tempfile::tempdir().unwrap();
-    write(
-        d.path(),
-        ".gitignore",
-        b"# built\ntarget/\n*.log\n!keep.log\n/top.rs\n",
-    );
-    write(d.path(), "sub/.gitignore", b"gen.rs\n!x.log\n");
-    for f in [
-        "a.rs",
-        "gen.rs",
-        "keep.log",
-        "x.log",
-        "top.rs",
-        "target/t.rs",
-        "sub/b.rs",
-        "sub/gen.rs",
-        "sub/top.rs",
-        "sub/x.log",
-        "inner/.git/HEAD",
-        "inner/c.rs",
-    ] {
-        write(d.path(), f, b"x\n");
-    }
-    assert_eq!(
-        names(d.path(), false, Caller::Agent, &[]).unwrap(),
-        [
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            b,
+            d.path(),
+            ".gitignore",
+            b"# built\ntarget/\n*.log\n!keep.log\n/top.rs\n",
+        );
+        write(b, d.path(), "sub/.gitignore", b"gen.rs\n!x.log\n");
+        for f in [
             "a.rs",
             "gen.rs",
-            "inner/c.rs",
             "keep.log",
+            "x.log",
+            "top.rs",
+            "target/t.rs",
             "sub/b.rs",
+            "sub/gen.rs",
             "sub/top.rs",
-            "sub/x.log"
-        ]
-    );
+            "sub/x.log",
+            "inner/.git/HEAD",
+            "inner/c.rs",
+        ] {
+            write(b, d.path(), f, b"x\n");
+        }
+        assert_eq!(
+            names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
+            [
+                "a.rs",
+                "gen.rs",
+                "inner/c.rs",
+                "keep.log",
+                "sub/b.rs",
+                "sub/top.rs",
+                "sub/x.log"
+            ]
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. Only the N best come back, and the shortest win among equals.
@@ -167,10 +181,10 @@ fn cancels_stale_query() {
     assert!(l.top("f", 5, &AtomicBool::new(false)).is_some());
 }
 
-fn dotted() -> tempfile::TempDir {
-    let d = repo();
+fn dotted(b: &saman::Blocking) -> tempfile::TempDir {
+    let d = repo(b);
     for f in [".github/ci.yml", ".env", "id_rsa.pem", "a.rs"] {
-        write(d.path(), f, b"x\n");
+        write(b, d.path(), f, b"x\n");
     }
     d
 }
@@ -178,33 +192,42 @@ fn dotted() -> tempfile::TempDir {
 /// Pattern D. The user's query with ignored files included: dot paths and secret-looking names are listed.
 #[test]
 fn search_setting_real_lists_dot_paths() {
-    let d = dotted();
-    assert_eq!(
-        names(d.path(), true, Caller::User, &[]).unwrap(),
-        [".env", ".github/ci.yml", "a.rs", "id_rsa.pem"]
-    );
+    saman::entry(|b| {
+        let d = dotted(b);
+        assert_eq!(
+            names(b, d.path(), true, Caller::User, &[]).unwrap(),
+            [".env", ".github/ci.yml", "a.rs", "id_rsa.pem"]
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. Without ignored files (the default): the one admission leaves them out.
 #[test]
 fn search_setting_index_hides_them() {
-    let d = dotted();
-    assert_eq!(
-        names(d.path(), false, Caller::Agent, &[]).unwrap(),
-        ["a.rs"]
-    );
+    saman::entry(|b| {
+        let d = dotted(b);
+        assert_eq!(
+            names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
+            ["a.rs"]
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. A `.gitignore` that is a link is not read: the walk never follows a link out of the tree for rules.
 #[test]
 fn a_gitignore_that_is_a_link_is_not_read() {
-    let d = tempfile::tempdir().unwrap();
-    write(d.path(), "rules.txt", b"linked.rs\n");
-    std::os::unix::fs::symlink("rules.txt", d.path().join(".gitignore")).unwrap();
-    write(d.path(), "linked.rs", b"x\n");
-    write(d.path(), "a.rs", b"x\n");
-    assert_eq!(
-        names(d.path(), false, Caller::Agent, &[]).unwrap(),
-        ["a.rs", "linked.rs", "rules.txt"]
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        write(b, d.path(), "rules.txt", b"linked.rs\n");
+        eitri::fs::symlink(b, "rules.txt", d.path().join(".gitignore")).unwrap();
+        write(b, d.path(), "linked.rs", b"x\n");
+        write(b, d.path(), "a.rs", b"x\n");
+        assert_eq!(
+            names(b, d.path(), false, Caller::Agent, &[]).unwrap(),
+            ["a.rs", "linked.rs", "rules.txt"]
+        );
+    })
+    .unwrap();
 }

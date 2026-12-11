@@ -13,11 +13,12 @@ async fn heard_of(
     mark: u64,
     tag: &str,
 ) -> Vec<Value> {
-    assert!(
-        q.lock().runners[runner]
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        st.runners[&name]
             .session
             .send(Frame::Ping { at: mark, ms: 0 })
-    );
+    }));
     let mut found = vec![];
     while let Some(line) = lines.next_line().await.unwrap() {
         let Ok(f) = serde_json::from_str::<Value>(&line) else {
@@ -37,25 +38,31 @@ async fn heard_of(
 // there over the link and never started in place, whatever the machine's own slot says
 #[test]
 fn a_stage_is_never_placed_in_place() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &[]);
-        q.submit(stage_job("x1", Priority::P3, 64), 100);
-        assert!(
-            q.tick(100).starts.is_empty(),
-            "a stage was started in place"
-        );
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some(LOCAL));
-        assert!(
-            matches!(
-                q.job("x1").and_then(|j| j.phase.site()),
-                Some(Site::Runner(ref name)) if name == LOCAL
-            ),
-            "its site is the runner, never `Site::Local`"
-        );
-        assert!(q.lock().attempts.current("x1").is_some(), "offered");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &[]);
+            q.submit_on_owner(stage_job("x1", Priority::P3, 64), 100);
+            assert!(
+                q.tick(100).starts.is_empty(),
+                "a stage was started in place"
+            );
+            assert_eq!(
+                q.row_on_owner("x1").unwrap().machine.as_deref(),
+                Some(LOCAL)
+            );
+            assert!(
+                matches!(
+                    q.job_on_owner("x1").and_then(|j| j.phase.site()),
+                    Some(Site::Runner(ref name)) if name == LOCAL
+                ),
+                "its site is the runner, never `Site::Local`"
+            );
+            assert!(q.core(|st| st.attempts.current("x1").is_some()), "offered");
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (runners rebuild, item 3): a job that acts in place (a session's, a sealed, a keyed, a progress-watched one,
@@ -63,42 +70,48 @@ fn a_stage_is_never_placed_in_place() {
 // waits for the machine when it has none
 #[test]
 fn an_in_place_kind_is_never_offered_to_a_runner() {
-    saman::block_on_current(async move {
-        let pinned = |id: &str| {
-            let mut s = job(id, Priority::P3, 64);
-            s.spec.local_only = true;
-            s
-        };
-        let fleet = |q: &Arc<Queue>| {
-            local_runner(q, &[]);
-            add(q, "r1", 600);
-            hello(q, "r1", true, 100);
-            ready(q, "r1", 8000, &[], &[], 100);
-        };
-        // room here: it starts in place, and no runner holds an attempt of it
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        fleet(&q);
-        q.submit(pinned("x1"), 100);
-        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        assert!(
-            matches!(q.job("x1").and_then(|j| j.phase.site()), Some(Site::Local)),
-            "{:?}",
-            q.job("x1")
-        );
-        assert!(q.lock().attempts.current("x1").is_none(), "offered");
-        // no room here, a runner free: it waits for this machine
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        fleet(&q);
-        q.submit(pinned("x2"), 100);
-        assert!(q.tick(100).starts.is_empty());
-        assert_eq!(q.row("x2").unwrap().machine, None);
-        assert!(
-            q.lock().attempts.current("x2").is_none(),
-            "offered to a runner while this machine was full"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let pinned = |id: &str| {
+                let mut s = job(id, Priority::P3, 64);
+                s.spec.local_only = true;
+                s
+            };
+            let fleet = |q: &Arc<Queue>| {
+                local_runner(q, &[]);
+                add(q, "r1", 600);
+                hello(q, "r1", true, 100);
+                ready(q, "r1", 8000, &[], &[], 100);
+            };
+            // room here: it starts in place, and no runner holds an attempt of it
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            fleet(&q);
+            q.submit_on_owner(pinned("x1"), 100);
+            assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+            assert!(
+                matches!(
+                    q.job_on_owner("x1").and_then(|j| j.phase.site()),
+                    Some(Site::Local)
+                ),
+                "{:?}",
+                q.job_on_owner("x1")
+            );
+            assert!(q.core(|st| st.attempts.current("x1").is_none()), "offered");
+            // no room here, a runner free: it waits for this machine
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            fleet(&q);
+            q.submit_on_owner(pinned("x2"), 100);
+            assert!(q.tick(100).starts.is_empty());
+            assert_eq!(q.row_on_owner("x2").unwrap().machine, None);
+            assert!(
+                q.core(|st| st.attempts.current("x2").is_none()),
+                "offered to a runner while this machine was full"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (runners rebuild, item 3: the laptop's light rules): this machine's own runner hears the user's live
@@ -106,27 +119,30 @@ fn an_in_place_kind_is_never_offered_to_a_runner() {
 // a heavy stage as the in-place path did
 #[test]
 fn the_laptops_switches_reach_its_runner_as_rules() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        let (mut heard, _answer) = add_heard(&q, LOCAL);
-        hello(&q, LOCAL, true, 100);
-        let first = heard_of(&q, LOCAL, &mut heard, 1, "rules").await;
-        assert_eq!(first.len(), 1, "{first:?}");
-        assert!(first[0]["heavy_until"].is_null(), "{first:?}");
-        q.switches(Some(true), Some(30), Some(2048), 100);
-        let then = heard_of(&q, LOCAL, &mut heard, 2, "rules").await;
-        assert_eq!(then.len(), 1, "{then:?}");
-        assert_eq!(then[0]["battery_ok"], true, "{then:?}");
-        assert_eq!(then[0]["heavy_until"], 100 + 30 * 60, "{then:?}");
-        assert_eq!(then[0]["max_job_mib"], 2048, "{then:?}");
-        // a read changes nothing and sends nothing
-        q.switches(None, None, None, 101);
-        assert!(
-            heard_of(&q, LOCAL, &mut heard, 3, "rules").await.is_empty(),
-            "a read sent rules"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let (mut heard, _answer) = add_heard(&q, LOCAL);
+            hello(&q, LOCAL, true, 100);
+            let first = heard_of(&q, LOCAL, &mut heard, 1, "rules").await;
+            assert_eq!(first.len(), 1, "{first:?}");
+            assert!(first[0]["heavy_until"].is_null(), "{first:?}");
+            q.switches_on_owner(Some(true), Some(30), Some(2048), 100);
+            let then = heard_of(&q, LOCAL, &mut heard, 2, "rules").await;
+            assert_eq!(then.len(), 1, "{then:?}");
+            assert_eq!(then[0]["battery_ok"], true, "{then:?}");
+            assert_eq!(then[0]["heavy_until"], 100 + 30 * 60, "{then:?}");
+            assert_eq!(then[0]["max_job_mib"], 2048, "{then:?}");
+            // a read changes nothing and sends nothing
+            q.switches_on_owner(None, None, None, 101);
+            assert!(
+                heard_of(&q, LOCAL, &mut heard, 3, "rules").await.is_empty(),
+                "a read sent rules"
+            );
+        })
     })
+    .unwrap();
 }
 
 // [D] pure (runners rebuild, item 3: a restart reattaches through hello): this machine's own runner's serve outlives the
@@ -134,48 +150,57 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
 // where an attempt the serve does not list is lost
 #[test]
 fn a_restart_reattaches_a_running_stage_through_hello() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        local_runner(&q, &[]);
-        q.submit(stage_job("x1", Priority::P3, 64), 100);
-        q.tick(100);
-        let r = current(&q, "x1");
-        admitted(&q, LOCAL, &r, 64, 101);
-        started(&q, LOCAL, &r, 102);
-        // the link goes (the hub restarts, or its serve thread was restarted by the supervisor)
-        lost(&q, LOCAL, 110);
-        assert!(q.set_session(
-            LOCAL,
-            Session::start(LOCAL, idle(), q.route(), q.link_events())
-        ));
-        frame(
-            &q,
-            LOCAL,
-            Frame::HelloOk {
-                version: PROTO_VERSION,
-                bundle: String::new(),
-                hub_id: "h".into(),
-                runner_id: String::new(),
-                boot_id: String::new(),
-                linger: true,
-                attempts: vec![AttemptInfo {
-                    r: r.clone(),
-                    state: AttemptState::Running,
-                    log_offset: 0,
-                }],
-                missing: vec![],
-            },
-            120,
-        );
-        let row = q.row("x1").unwrap();
-        assert_eq!(
-            (row.machine.as_deref(), row.attempt),
-            (Some(LOCAL), Some(r.attempt)),
-            "{row:?}"
-        );
-        let st = q.lock();
-        let a = st.attempts.attempt("x1", r.attempt).unwrap();
-        assert!(matches!(a.state, attempts::AttemptState::Running), "{a:?}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            local_runner(&q, &[]);
+            q.submit_on_owner(stage_job("x1", Priority::P3, 64), 100);
+            q.tick(100);
+            let r = current(&q, "x1");
+            admitted(&q, LOCAL, &r, 64, 101);
+            started(&q, LOCAL, &r, 102);
+            // the link goes (the hub restarts, or its serve thread was restarted by the supervisor)
+            lost(&q, LOCAL, 110);
+            assert!(q.set_session_on_owner(
+                LOCAL,
+                Session::start(LOCAL, idle(), q.route(), q.link_events())
+            ));
+            frame(
+                &q,
+                LOCAL,
+                Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id: "h".into(),
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![AttemptInfo {
+                        r: r.clone(),
+                        state: AttemptState::Running,
+                        log_offset: 0,
+                    }],
+                    missing: vec![],
+                },
+                120,
+            );
+            let row = q.row_on_owner("x1").unwrap();
+            assert_eq!(
+                (row.machine.as_deref(), row.attempt),
+                (Some(LOCAL), Some(r.attempt)),
+                "{row:?}"
+            );
+            let attempt = r.attempt;
+            let running = q.core(move |st| {
+                let a = st.attempts.attempt("x1", attempt).unwrap();
+                (
+                    matches!(a.state, attempts::AttemptState::Running),
+                    format!("{a:?}"),
+                )
+            });
+            assert!(running.0, "{}", running.1);
+        })
     })
+    .unwrap();
 }

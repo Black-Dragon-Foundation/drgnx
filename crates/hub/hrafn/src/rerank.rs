@@ -85,7 +85,7 @@ pub async fn search_reranked(
     q: &crate::query::Query,
     view: crate::View,
     qvec: Option<(&crate::cache::VectorCache, &[f32])>,
-    now: &(dyn Fn(&str) -> Option<String> + Sync),
+    now: &crate::query::NowText,
     rr: Option<&dyn Reranker>,
 ) -> Result<Answer, crate::StoreError> {
     let Some(rr) = rr else {
@@ -96,10 +96,10 @@ pub async fn search_reranked(
     wide.k = q.k.max(TOP as u32);
     let mut a = crate::query::search(store, &wide, view, qvec, now).await?;
     if let Err(e) = apply(&mut a, &q.text, rr, TOP).await {
-        a.notice = Some(match a.notice.take() {
-            Some(n) => format!("{n}; {e}"),
-            None => e.to_string(),
-        });
+        a.say(crate::query::Notice::new(
+            crate::query::NoticeKind::Rerank,
+            e.to_string(),
+        ));
     }
     a.hits.truncate(k);
     Ok(a)

@@ -1,0 +1,97 @@
+//! What an answer says about itself: exact, or where it lags (the cache rule, `AGENTS.md` "State: one owner, one
+//! writer": a derived index that can lag must close the gap at read time or say that it lags).
+//!
+//! The project's gate (`muninn`'s `Project::view_for` and `fresh_for_query`) reads the stamp of the view at query time and
+//! brings the rows up to it. What it could not bring up is a [`Lagging`], with the paths when it knows them. The hub puts
+//! the same [`Freshness`] on the wire, and every tool prints it from there: no text says "current" without having looked.
+
+/// Why an answer lags: a typed reason, never free text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LagWhy {
+    /// The worktree's first rows are being made: the base answers.
+    Seeding,
+    /// The worktree's seed gave up after the overlay's `BASE_ROUNDS` rounds because the base kept moving paths it had
+    /// found equal: the base answers, and the seed starts over at the next question.
+    SeedBaseMoved,
+    /// The worktree's check did not end within the gate's wait: its stored rows answer.
+    Checking,
+    /// Git holds `index.lock`: the base's pass for a git change waits until git lets go.
+    GitLocked,
+    /// The base's pass did not end, or failed: the rows are the last pass's.
+    BasePass,
+    /// Saved files whose symbols and chunks come with the next pass (their text is searched at once).
+    Owed,
+    /// Files changed since the rows were written, and not read at query time within the budget.
+    Budget,
+    /// Tier 1 is behind (a pass is due, a save is owed) and the store thread says its disk is saturated
+    /// (`urdr::pressure`): the pass goes on, and the rows come when the disk can take them.
+    StoreBusy,
+}
+
+impl LagWhy {
+    /// The wire's name of the reason.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LagWhy::Seeding => "seeding",
+            LagWhy::SeedBaseMoved => "seed-base-moved",
+            LagWhy::Checking => "checking",
+            LagWhy::GitLocked => "git-locked",
+            LagWhy::BasePass => "base-pass",
+            LagWhy::Owed => "owed",
+            LagWhy::Budget => "budget",
+            LagWhy::StoreBusy => "store-busy",
+        }
+    }
+}
+
+/// One thing that lags: why, and the paths it knows of (the first of them), with how many more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lagging {
+    pub why: LagWhy,
+    pub files: Vec<String>,
+    pub more: u32,
+}
+
+/// The paths a lag names at most; the rest are counted.
+pub const LAG_FILES: usize = 8;
+
+impl Lagging {
+    /// A lag with no paths.
+    pub fn of(why: LagWhy) -> Lagging {
+        Lagging {
+            why,
+            files: Vec::new(),
+            more: 0,
+        }
+    }
+
+    /// A lag of FILES, sorted: the first [`LAG_FILES`] named, the rest counted.
+    pub fn with_files(why: LagWhy, mut files: Vec<String>) -> Lagging {
+        files.sort();
+        files.dedup();
+        let more = files.len().saturating_sub(LAG_FILES);
+        files.truncate(LAG_FILES);
+        Lagging {
+            why,
+            files,
+            more: u32::try_from(more).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// What a view says about its answer: the commits it was made at, and what lags. No lag: the answer is exact.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Freshness {
+    /// The commit the worktree's HEAD was at when its rows were made (none for the base).
+    pub at: Option<String>,
+    /// The base's commit its rows were built from.
+    pub base: Option<String>,
+    pub lags: Vec<Lagging>,
+}
+
+impl Freshness {
+    /// Whether the answer is exact.
+    pub fn exact(&self) -> bool {
+        self.lags.is_empty()
+    }
+}

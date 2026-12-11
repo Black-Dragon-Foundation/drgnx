@@ -1,0 +1,771 @@
+//! The queue's public methods. Each is an ask to the owner thread (`owner.rs`): it takes a permit, sends one message,
+//! and waits for the answer, so no runtime worker waits on the queue's state, however long a tick takes. The answer is
+//! a [`villa::Result`]: the error is the owner's (it is gone, or the call came from the owner thread itself, which is
+//! never allowed to ask). The body of each runs on the owner thread, as the method of the same name with the suffix
+//! `_in`, which takes the state as an argument; those are the queue's own code, never a caller's. The hand-fed tests
+//! reach them through `hand.rs`.
+
+use super::*;
+use runstav::methods::runners as wire;
+
+/// How long the user's `reclaim` waits for the runner's plan.
+const RECLAIM_WAIT: Duration = Duration::from_secs(30);
+
+/// The plan MACHINE's runner answers on RX, waited for up to WAIT. A link that ended before the answer is the runner's
+/// absence; a wait that ran out says only that we stopped waiting (the runner may still plan it, and its link is not
+/// judged by a timer).
+pub(super) async fn reclaim_answer(
+    machine: &str,
+    rx: tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>,
+    wait: Duration,
+) -> villa::Result<Vec<forseti::disk::plan::Evict>> {
+    match crate::clock::timeout(wait, rx).await {
+        Ok(Ok(plan)) => Ok(plan),
+        Ok(Err(_)) => Err(villa::Error::unavailable(format!(
+            "{machine} ended the link before it answered the reclaim"
+        ))),
+        Err(stund::Elapsed) => Err(villa::Error::timeout(format!(
+            "Gave up waiting for {machine} to answer the reclaim."
+        ))),
+    }
+}
+
+impl Queue {
+    // checks and views
+
+    /// `jobs/check-state`: where CHECK stands.
+    pub async fn check_state(&self, check: &str) -> villa::Result<Option<wire::CheckState>> {
+        let name = check.to_string();
+        let (later, jobs) = self
+            .ask_owner(move |_, q, st| q.check_state_in(st, &name))
+            .await?;
+        let found = jb::answered(later).await?;
+        // the stages' log files are looked for on the owner thread, which holds the token
+        let name = check.to_string();
+        self.ask_owner(move |b, q, _| q.check_state_from(b, &jobs, &name, found))
+            .await
+    }
+
+    /// `jobs/checks`: the open checks and the last LIMIT ended ones, as lines.
+    pub async fn checks(&self, limit: usize) -> villa::Result<Vec<wire::CheckLine>> {
+        let (later, read) = self
+            .ask_owner(move |_, q, st| q.checks_in(st, limit))
+            .await?;
+        let listed = jb::answered(later).await?;
+        let now = crate::clock::wall_secs() as u64;
+        Ok(self.checks_from(&read, listed, now, limit))
+    }
+
+    /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
+    pub async fn find_live(
+        &self,
+        identity: &str,
+        role: forseti::Role,
+    ) -> villa::Result<Option<super::checks::LiveJob>> {
+        let identity = identity.to_string();
+        self.ask_owner(move |_, q, st| q.find_live_in(st, &identity, role))
+            .await
+    }
+
+    /// A check under way. REUSED are the stages a reused pass answered.
+    pub async fn open_check(
+        &self,
+        rec: super::checks::CheckRec,
+        reused: BTreeMap<String, super::checks::JobEnd>,
+    ) -> villa::Result<()> {
+        self.ask_owner(move |_, q, st| q.open_check_in(st, rec, reused))
+            .await
+    }
+
+    /// The graph now (the owner's), or as it was at AT: replayed from `graph_event` on the owner, on the store's one
+    /// connection, after the writes made before it. The owner serves every write, so the replay is bounded: more than
+    /// [`super::graph::REPLAY_MAX_ROWS`] events up to AT is refused, never held.
+    pub async fn graph_at(&self, at: Option<u64>) -> villa::Result<super::graph::Graph> {
+        let Some(t) = at else {
+            return self.ask_owner(|_, q, st| q.graph_now_in(st)).await;
+        };
+        // the writer replays it after every batch sent before: the owner reads no file
+        let later = self
+            .ask_owner(move |_, _, st| {
+                st.store
+                    .later(move |c| super::graph::at_db(c, t, Some(super::graph::REPLAY_MAX_ROWS)))
+            })
+            .await?;
+        later
+            .await
+            .map_err(|_| villa::Error::cancelled("the job store's writer ended"))?
+            .map_err(|e| villa::Error::invalid(e.to_string()))
+    }
+
+    /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
+    pub async fn why(&self, id: &str) -> villa::Result<Vec<wire::WhyStep>> {
+        let id = id.to_string();
+        // the chain may reach any live job: the writer reads each one's history, then the owner walks the chain
+        let hist = self.histories(None).await?;
+        self.ask_owner(move |_, q, st| q.why_in(st, &id, &hist))
+            .await
+    }
+
+    /// The phase histories of job ID, or of every live job (none), read by the writer: the owner reads no file.
+    async fn histories(&self, id: Option<String>) -> villa::Result<super::views::Histories> {
+        let later = self
+            .ask_owner(move |_, _, st| {
+                let ids = match id {
+                    Some(id) => vec![id],
+                    None => st.store.live().into_iter().map(|j| j.id).collect(),
+                };
+                st.store.histories_later(ids)
+            })
+            .await?;
+        jb::answered(later).await
+    }
+
+    /// `jobs/tests`: how far job ID's tests are, as its runner last told; none when it is not running or reports none.
+    pub async fn tests_of(&self, id: &str) -> villa::Result<Option<wire::TestProgress>> {
+        let id = id.to_string();
+        self.ask_owner(move |_, _, st| st.live.tests(&id).map(super::live::progress_wire))
+            .await
+    }
+
+    /// The hub's own supervision of a job here read CPU above the guard's floor at NOW: a fact of life for job ID.
+    pub async fn cpu_seen(&self, id: &str, now: u64) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, _, st| {
+            // a job here has no frame that ends it: the facts of jobs that left the store go at each reading
+            let live: BTreeSet<String> = st.store.live().into_iter().map(|j| j.id).collect();
+            st.live.retain(&live);
+            if live.contains(&id) {
+                st.live.touch(&id, now, super::live::Fact::Cpu);
+            }
+        })
+        .await
+    }
+
+    /// Job ID's live facts at NOW for its row and `jobs/why`: its test counts and its quiet mark.
+    pub async fn live_row(&self, id: &str, now: u64) -> villa::Result<super::live::LiveRow> {
+        let id = id.to_string();
+        self.ask_owner(move |_, _, st| {
+            let minutes = st.quiet_minutes.as_ref().map_or(QUIET_MINUTES, |r| r());
+            st.live.row(&id, now, minutes)
+        })
+        .await
+    }
+
+    /// The job store's place on the change bus now: what `jobs/status` gives with its rows, read before them.
+    pub async fn jobs_cursor(&self) -> villa::Result<straumr::Cursor> {
+        self.ask_owner(|_, q, st| q.jobs_cursor_in(st)).await
+    }
+
+    /// Each runner's link health ([`Core::link_health`]), by name; a runner with none is not in the map.
+    pub async fn link_health(
+        &self,
+    ) -> villa::Result<std::collections::BTreeMap<String, wire::LinkHealth>> {
+        self.ask_owner(|_, _, st| {
+            st.runners
+                .keys()
+                .filter_map(|n| st.link_health(n).map(|l| (n.clone(), l)))
+                .collect()
+        })
+        .await
+    }
+
+    /// `jobs/status`'s machine block at NOW.
+    pub async fn machine_block(&self, now: u64) -> villa::Result<Vec<wire::MachineLine>> {
+        self.ask_owner(move |b, q, st| q.machine_block_in(b, st, now))
+            .await
+    }
+
+    /// `jobs/status`'s waiters.
+    pub async fn waiter_lines(&self) -> villa::Result<Vec<wire::WaiterLine>> {
+        self.ask_owner(|_, q, st| q.waiter_lines_in(st)).await
+    }
+
+    /// `jobs/history`: the runs of the job named NAME on each machine.
+    pub async fn history_by_name(&self, name: &str) -> villa::Result<Vec<wire::HistoryLine>> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.history_by_name_in(st, &name))
+            .await
+    }
+
+    /// `jobs/artifacts`: the artifacts the queue knows, of KIND when given.
+    pub async fn artifact_lines(
+        &self,
+        kind: Option<&str>,
+    ) -> villa::Result<Vec<wire::ArtifactLine>> {
+        let kind = kind.map(String::from);
+        self.ask_owner(move |_, q, st| q.artifact_lines_in(st, kind.as_deref()))
+            .await
+    }
+
+    /// `jobs pin add|rm ID`: the user's pin on the artifacts whose key starts with ID. False: no artifact has that key.
+    pub async fn pin_artifact(&self, id: &str, on: bool) -> villa::Result<bool> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.pin_artifact_in(st, &id, on))
+            .await?
+    }
+
+    /// The user's pins now: artifact keys.
+    pub async fn pins(&self) -> villa::Result<Vec<String>> {
+        self.ask_owner(|_, q, st| q.pins_in(st)).await
+    }
+
+    /// `jobs retire`: the queue lets go of what the retired worktrees held; how many pins went.
+    pub async fn retire(&self, paths: &[String]) -> villa::Result<u32> {
+        let paths = paths.to_vec();
+        self.ask_owner(move |_, q, st| q.retire_in(st, &paths))
+            .await
+    }
+
+    /// Jobs waiting at least ten minutes that were not said yet, once each.
+    pub async fn wait_notices(&self, now: u64) -> villa::Result<Vec<super::checks::Notice>> {
+        self.ask_owner(move |_, q, st| q.wait_notices_in(st, now))
+            .await
+    }
+
+    /// Looks at the graph now: every edge that appeared or went since the last look is one event.
+    pub async fn graph_tick(&self, now: u64) -> villa::Result<()> {
+        self.ask_owner(move |_, q, st| q.graph_tick_in(st, now))
+            .await
+    }
+
+    /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
+    pub async fn wait_lines(&self, id: &str, now: u64) -> villa::Result<Vec<String>> {
+        let hist = self.histories(Some(id.to_string())).await?;
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.wait_lines_in(st, &id, now, &hist))
+            .await
+    }
+
+    /// This machine's switches: the ones given are set, then all three are returned as they stand at NOW.
+    pub async fn switches(
+        &self,
+        battery_ok: Option<bool>,
+        heavy_for_min: Option<u32>,
+        max_job_mib: Option<u64>,
+        now: u64,
+    ) -> villa::Result<(bool, Option<u64>, Option<u64>)> {
+        self.ask_owner(move |_, q, st| {
+            q.switches_in(st, battery_ok, heavy_for_min, max_job_mib, now)
+        })
+        .await
+    }
+
+    // the disk register and the telemetry
+
+    /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
+    pub async fn disk_view(
+        &self,
+        machine: Option<&str>,
+        now: u64,
+    ) -> villa::Result<Vec<super::disk::DiskView>> {
+        let machine = machine.map(String::from);
+        self.ask_owner(move |_, q, st| q.disk_view_in(st, machine.as_deref(), now))
+            .await
+    }
+
+    /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
+    pub async fn disk_pin(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
+        let (machine, id) = (machine.to_string(), id.to_string());
+        self.ask_owner(move |_, q, st| q.disk_pin_in(st, &machine, &id, on))
+            .await?
+    }
+
+    /// The lines that say why item ID of MACHINE is in its state, at NOW.
+    pub async fn disk_why(&self, machine: &str, id: &str, now: u64) -> villa::Result<Vec<String>> {
+        let (machine, id) = (machine.to_string(), id.to_string());
+        self.ask_owner(move |_, _q, st| st.disk.why(&machine, &id, now))
+            .await?
+    }
+
+    /// The user's `runner reclaim`: MACHINE's runner plans it (DRY_RUN: only the plan, nothing removed) and answers.
+    /// What goes, in order.
+    pub async fn disk_reclaim(
+        &self,
+        machine: &str,
+        dry_run: bool,
+    ) -> villa::Result<Vec<forseti::disk::plan::Evict>> {
+        let name = machine.to_string();
+        let rx = self
+            .ask_owner(move |_, q, st| q.disk_reclaim_in(st, &name, dry_run))
+            .await??;
+        reclaim_answer(machine, rx, RECLAIM_WAIT).await
+    }
+
+    /// The progress guard stopped job ID: a notice for the hub, told (the guard's task never waits for the owner).
+    pub fn guard_stop(&self, id: &str, why: &str, report: &std::path::Path) {
+        let (id, why, report) = (id.to_owned(), why.to_owned(), report.to_owned());
+        self.tell_owner(move |_, q, st| q.guard_stop_in(st, &id, &why, &report));
+    }
+
+    /// The progress guard's reading of local job ID (none: no longer under the guard), told.
+    pub fn set_guard_line(&self, id: &str, line: Option<String>) {
+        let id = id.to_owned();
+        self.tell_owner(move |_, q, st| q.set_guard_line_in(st, &id, line));
+    }
+
+    /// The hub's policy source: from now on a runner whose report names another policy hash than this source's for its
+    /// disk hears the source's policy (`disk-policy`). A registration at the hub's start, so a `tell`.
+    pub fn set_disk_policy(&self, f: super::disk::PolicyFn) {
+        self.tell_owner(move |_, q, st| q.set_disk_policy_in(st, f));
+    }
+
+    /// A hub-side producer's items join the disk register: a registration at the hub's start, so a `tell`.
+    pub fn add_disk_source(&self, s: Arc<dyn super::disk::DiskSource>) {
+        self.tell_owner(move |_, q, st| q.add_disk_source_in(st, s));
+    }
+
+    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK. The
+    /// watch's id.
+    pub async fn telemetry_watch(
+        &self,
+        runner: &str,
+        level: sleipnir::proto::telemetry::Level,
+        ids: Vec<String>,
+        every_ms: u64,
+        sink: super::telemetry::Sink,
+    ) -> villa::Result<u64> {
+        let runner = runner.to_string();
+        self.ask_owner(move |_, q, st| {
+            q.telemetry_watch_in(st, &runner, level, ids, every_ms, sink)
+        })
+        .await?
+    }
+
+    /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
+    pub async fn telemetry_range(
+        &self,
+        runner: &str,
+        range: sleipnir::proto::telemetry::Range,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<wire::TelemetryHistory>> {
+        let runner = runner.to_string();
+        self.ask_owner(move |_, q, st| q.telemetry_range_in(st, &runner, range))
+            .await?
+    }
+
+    // the job keys, the allow-lists and the pass records
+
+    /// `runners/keys`: PAIRS held from now on. The names now held.
+    pub async fn take_keys(
+        &self,
+        pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
+        now: u64,
+    ) -> villa::Result<Vec<String>> {
+        let pairs: Vec<_> = pairs.into_iter().collect();
+        self.ask_owner(move |b, q, st| q.take_keys_in(b, st, pairs, now))
+            .await
+    }
+
+    /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list; the list after.
+    pub async fn set_allow(
+        &self,
+        project: &ProjectId,
+        class: &str,
+        value: &str,
+        on: bool,
+    ) -> villa::Result<Vec<String>> {
+        let (project, class, value) = (project.clone(), class.to_string(), value.to_string());
+        self.ask_owner(move |_, q, st| q.set_allow_in(st, &project, &class, &value, on))
+            .await?
+    }
+
+    /// PROJECT's CLASS allow-list.
+    pub async fn allow_list(&self, project: &ProjectId, class: &str) -> villa::Result<Vec<String>> {
+        let (project, class) = (project.clone(), class.to_string());
+        self.ask_owner(move |_, q, st| q.allow_list_in(st, &project, &class))
+            .await
+    }
+
+    /// `jobs records prune`: the jobs ended for [`PASSES_KEPT_S`] go with their passes; how many went.
+    pub async fn prune_records(&self, now: u64) -> villa::Result<usize> {
+        self.ask_owner(move |_, q, st| q.prune_records_in(st, now))
+            .await
+    }
+
+    /// The units of stage ID at TREE_KEY (its files FILES) that `jobs green` finds no pass for within MAX_AGE of NOW.
+    pub async fn green_missing(
+        &self,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+        files: &[(String, String)],
+        now: u64,
+        max_age: Option<u64>,
+    ) -> villa::Result<Option<Vec<String>>> {
+        let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
+        let later = self
+            .ask_owner(move |_, q, st| q.green_missing_in(st, &id, &tree_key, &files, now, max_age))
+            .await?;
+        jb::answered(later).await
+    }
+
+    /// The pass that answers a check's job in place of a run (see `reusable_in`).
+    pub async fn reusable(
+        &self,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+        files: &[(String, String)],
+        fresh: bool,
+        timing: bool,
+    ) -> villa::Result<Option<(String, u64)>> {
+        let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
+        let later = self
+            .ask_owner(move |_, q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))
+            .await?;
+        jb::answered(later).await
+    }
+
+    /// The architecture of the fleet's first runner: what [`Queue::target_arch_with`] gives a stage that names none.
+    pub async fn fleet_arch(&self) -> villa::Result<String> {
+        self.ask_owner(|_, q, st| q.fleet_arch_in(st)).await
+    }
+
+    // the runners
+
+    /// Whether a runner of that name is known.
+    pub async fn has_runner(&self, name: &str) -> villa::Result<bool> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.has_runner_in(st, &name))
+            .await
+    }
+
+    /// Runner NAME's row.
+    pub async fn runner(&self, name: &str) -> villa::Result<Option<RunnerRow>> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.runner_in(st, &name)).await
+    }
+
+    /// How many runners are known.
+    pub async fn runners(&self) -> villa::Result<usize> {
+        self.ask_owner(|_, q, st| q.runners_in(st)).await
+    }
+
+    /// How many runners other than this machine's own are known.
+    pub async fn remote_runners(&self) -> villa::Result<usize> {
+        self.ask_owner(|_, q, st| q.remote_runners_in(st)).await
+    }
+
+    /// This machine's job slots, `(all, free)`.
+    pub async fn local_slots(&self) -> villa::Result<(usize, usize)> {
+        self.ask_owner(|b, q, st| q.local_slots_in(b, st)).await
+    }
+
+    /// Whether a tick has work.
+    pub async fn busy(&self) -> villa::Result<bool> {
+        self.ask_owner(|_, q, st| q.busy_in(st)).await
+    }
+
+    /// Runner NAME's bundle is new: unproven, offered no job until its health check passes.
+    pub async fn set_unproven(&self, name: &str) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_unproven_in(st, &name))
+            .await
+    }
+
+    /// Runner NAME is gone: its health row goes with it.
+    pub async fn forget_health(&self, name: &str) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.forget_health_in(st, &name))
+            .await
+    }
+
+    /// `runner upgrade`'s drain of runner NAME; the receiver gets the answer once its jobs have ended.
+    pub async fn upgrade_drain(
+        &self,
+        name: &str,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<Result<(), Vec<String>>>> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.upgrade_drain_in(st, &name))
+            .await
+    }
+
+    /// Runner NAME's health check is due at the next tick.
+    pub async fn check_now(&self, name: &str) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.check_now_in(st, &name))
+            .await
+    }
+
+    /// Whether runner NAME has no link and wants one.
+    pub async fn needs_redial(&self, name: &str) -> villa::Result<bool> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.needs_redial_in(st, &name))
+            .await
+    }
+
+    /// A runner the queue may place on, over SESSION.
+    pub async fn add_runner(&self, r: RemoteRunner, session: Session) -> villa::Result<()> {
+        self.ask_owner(move |_, q, st| q.add_runner_in(st, r, session))
+            .await
+    }
+
+    /// A runner the queue may place on, registered by the hub's start: it runs at once, before the restore (which the
+    /// owner waits for before it takes any other message), and nothing waits for it.
+    pub fn register_runner(&self, r: RemoteRunner, session: Session) {
+        self.setup_tell(move |_, q, st| q.add_runner_in(st, r, session));
+    }
+
+    /// Runner NAME's upgrade is over (its bundle swapped, or the swap failed): its drain ends. Told, as it runs in a
+    /// `Drop`.
+    pub fn upgrade_done(&self, name: &str) {
+        let name = name.to_string();
+        self.tell_owner(move |_, q, st| q.upgrade_done_in(st, &name));
+    }
+
+    /// Runner NAME's features as its probe offered them.
+    pub async fn set_features(&self, name: &str, features: Vec<String>) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_features_in(st, &name, features))
+            .await
+    }
+
+    /// Runner NAME's opt-in features per project, as the registry's record has them.
+    pub async fn set_enabled(
+        &self,
+        name: &str,
+        enabled: BTreeSet<(Feature, ProjectId)>,
+    ) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_enabled_in(st, &name, enabled))
+            .await
+    }
+
+    /// The user's `runners/unbench`: NAME back in rotation, with no strikes.
+    pub async fn unbench(&self, name: &str) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.unbench_in(st, &name))
+            .await
+    }
+
+    /// Runner NAME's session now.
+    pub async fn session(&self, name: &str) -> villa::Result<Option<Session>> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.session_in(st, &name))
+            .await
+    }
+
+    /// Every runner's session now (the hub's stop ends them all).
+    pub async fn sessions(&self) -> villa::Result<Vec<Session>> {
+        self.ask_owner(move |_, q, st| q.sessions_in(st)).await
+    }
+
+    /// Runner NAME on a new SESSION; false when no runner of that name is known.
+    pub async fn set_session(&self, name: &str, session: Session) -> villa::Result<bool> {
+        let name = name.to_string();
+        self.ask_owner(move |b, q, st| q.set_session_in(b, st, &name, session))
+            .await
+    }
+
+    /// Runner NAME's trust and accept as its registry record now says; false when it is unknown.
+    pub async fn set_runner(
+        &self,
+        name: &str,
+        trust: RunnerTrust,
+        accept: Accept,
+    ) -> villa::Result<bool> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_runner_in(st, &name, trust, accept))
+            .await
+    }
+
+    /// How many jobs are offered to, or running on, runner NAME.
+    pub async fn runner_jobs(&self, name: &str) -> villa::Result<u32> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.runner_jobs_in(st, &name))
+            .await
+    }
+
+    /// The memory runner NAME had available at its last ready, MiB.
+    pub async fn available_mib(&self, name: &str) -> villa::Result<Option<u64>> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.available_mib_in(st, &name))
+            .await
+    }
+
+    /// Runner NAME forgotten. Refused, with the reason, while a job is on it.
+    pub async fn remove_runner(&self, name: &str) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |b, q, st| q.remove_runner_in(b, st, &name))
+            .await?
+    }
+
+    /// FEATURE switched ON or off on this machine for PROJECT's jobs; the set after.
+    pub async fn set_local_feature(
+        &self,
+        project: &ProjectId,
+        feature: Feature,
+        on: bool,
+    ) -> villa::Result<BTreeSet<(Feature, ProjectId)>> {
+        let project = project.clone();
+        self.ask_owner(move |_, q, st| q.set_local_feature_in(st, &project, feature, on))
+            .await
+    }
+
+    /// This machine's opt-in features, per project.
+    pub async fn local_features(&self) -> villa::Result<BTreeSet<(Feature, ProjectId)>> {
+        self.ask_owner(|_, q, st| q.local_features_in(st)).await
+    }
+
+    /// Whether this machine has FEATURE switched on for PROJECT's jobs.
+    pub async fn local_feature(
+        &self,
+        project: &ProjectId,
+        feature: Feature,
+    ) -> villa::Result<bool> {
+        let project = project.clone();
+        self.ask_owner(move |_, q, st| q.local_feature_in(st, &project, feature))
+            .await
+    }
+
+    /// Job ID's spec as the queue holds it.
+    pub async fn spec(&self, id: &str) -> villa::Result<Option<JobSpec>> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.spec_in(st, &id)).await
+    }
+
+    /// The unit list the latest job of stage ID listed at the tree TREE_KEY.
+    pub async fn unit_list(
+        &self,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+    ) -> villa::Result<Option<Vec<forseti::passkey::UnitDef>>> {
+        let (id, tree_key) = (id.clone(), tree_key.to_string());
+        let later = self
+            .ask_owner(move |_, q, st| q.unit_list_in(st, &id, &tree_key))
+            .await?;
+        jb::answered(later).await
+    }
+
+    /// Whether a job of SPEC may need what it names.
+    pub async fn check_needs(&self, spec: &JobSpec) -> villa::Result<()> {
+        let spec = spec.clone();
+        self.ask_owner(move |b, q, st| q.check_needs_in(b, st, &spec))
+            .await?
+    }
+
+    // the jobs
+
+    /// A job that runs here since before a hub restart: it counts against this machine's room. The hub's start adopts
+    /// before the restore, so this runs at once (a setup message), and nothing waits for it.
+    pub fn adopt(&self, _b: &saman::Blocking, id: &str, own: Priority, now: u64) {
+        let id = id.to_string();
+        self.setup_tell(move |b, q, st| q.adopt_in(b, st, &id, own, now));
+    }
+
+    /// The user's server S enters the job store running here at NOW.
+    pub async fn serve(&self, s: Submit, now: u64) -> villa::Result<()> {
+        self.ask_owner(move |b, q, st| q.serve_in(b, st, s, now))
+            .await?
+    }
+
+    /// Job ID's attempt here ended as E says.
+    pub async fn ended(&self, id: &str, e: Exited, now: u64) -> villa::Result<Option<End>> {
+        let id = id.to_string();
+        self.ask_owner(move |b, q, st| q.ended_in(b, st, &id, e, now))
+            .await
+    }
+
+    /// Job ID's process P, found at the hub's start by its unit's name (the last hub stopped before it kept it): the
+    /// store's before the restart story runs (a setup is taken before the restore), so the restart adopts the job.
+    pub fn found_unit(&self, id: &str, p: jb::Proc) {
+        let id = id.to_string();
+        self.setup_tell(move |_, q, st| {
+            if let Err(e) = q.launched_in(st, &id, p) {
+                tracing::warn!(
+                    "runners: job {id}: the process found by its unit is not kept: {}",
+                    e.message()
+                );
+            }
+        });
+    }
+
+    /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by).
+    pub async fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.launched_in(st, &id, p))
+            .await?
+    }
+
+    /// Job ID's process here exited, or it never started: its room goes.
+    pub async fn release(&self, id: &str) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |b, q, st| q.release_in(b, st, &id))
+            .await
+    }
+
+    /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after.
+    pub async fn stop(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.ask_owner(move |b, q, st| q.stop_in(b, st, &id, &by, now))
+            .await?
+    }
+
+    /// Job ID is bumped to priority 1; false when the queue doesn't hold it.
+    pub async fn bump(&self, id: &str) -> villa::Result<bool> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.bump_in(st, &id)).await
+    }
+
+    /// What job ID starts from (its `Pending`).
+    pub async fn pending(&self, id: &str) -> villa::Result<Option<Value>> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
+    }
+
+    /// Why this machine admits jobs by count (its probe is down or missing); none while the probe admits. Read from the
+    /// local runner's own state, not through the owner: it answers while the owner is busy.
+    pub fn local_degraded(&self) -> Option<runstav::methods::hub::Degraded> {
+        self.local.degraded()
+    }
+
+    /// Every job the job store holds (LIVE: only those that have not ended).
+    pub async fn jobs(&self, live: bool) -> villa::Result<Vec<QJob>> {
+        self.ask_owner(move |_, q, st| q.jobs_in(st, live)).await
+    }
+
+    /// Job ID as the job store holds it, ended or not.
+    pub async fn job(&self, id: &str) -> villa::Result<Option<QJob>> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.job_in(st, &id)).await
+    }
+
+    /// Job ID's row as the job store has it, while it is live.
+    pub async fn row(&self, id: &str) -> villa::Result<Option<Row>> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.row_in(st, &id)).await
+    }
+
+    /// The user moves job ID to TO.
+    pub async fn move_job(&self, id: &str, to: Machine) -> villa::Result<Moved> {
+        let id = id.to_string();
+        self.ask_owner(move |_, q, st| q.move_job_in(st, &id, to))
+            .await?
+    }
+
+    /// Why TO can't take job ID.
+    pub async fn refusal(&self, id: &str, to: &Machine) -> villa::Result<Option<String>> {
+        let (id, to) = (id.to_string(), to.clone());
+        self.ask_owner(move |_, q, st| q.refusal_in(st, &id, &to))
+            .await
+    }
+
+    /// The user's Restart of job ID, which runs on a runner, on TO.
+    pub async fn restart_on(&self, id: &str, to: Machine, now: u64) -> villa::Result<Vec<Outcome>> {
+        let id = id.to_string();
+        self.ask_owner(move |b, q, st| q.restart_on_in(b, st, &id, to, now))
+            .await?
+    }
+
+    /// The user moves session SESSION: its next jobs go to TO (those started without a machine of their own), kept in
+    /// `runtime.db` with the session's row. A machine the queue doesn't know is refused. The keeper's callback runs here,
+    /// after the owner answered: a session with no recorded row is not restored after a restart, and neither is its
+    /// preference.
+    pub async fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
+        let id = session.to_string();
+        let word = self
+            .ask_owner(move |_, q, st| q.prefer_in(st, &id, to))
+            .await??;
+        if let Some(keep) = saman::lock(&self.keep_machine).clone() {
+            keep(session, &word);
+        }
+        Ok(())
+    }
+}

@@ -51,6 +51,30 @@ fn limits(steps: u64, memory_bytes: usize, ticks: u64) -> Limits {
     }
 }
 
+/// The epoch's clock ticks only while a guest runs a call: not while it is idle, not after the guest's calls ended.
+#[test]
+fn the_epoch_clock_ticks_only_while_a_guest_runs_a_call() {
+    let (api, ex) = editor();
+    let engine = wasm::engine().expect("the engine");
+    let component = guest::component(&engine, &guest::spin());
+    let linker = wasm::linker::<Editor>(&engine).expect("links");
+    let clock = wasm::ticker(&ex, engine.clone());
+    assert!(!clock.ticking(), "no call runs: no tick");
+    let mut g = wasm::Guest::instantiate(
+        &engine,
+        &linker,
+        &component,
+        &api,
+        "idle",
+        limits(100_000, 1 << 20, 5_000),
+        &clock,
+    )
+    .expect("instantiates");
+    assert!(!clock.ticking(), "a guest that lives is not a call");
+    g.init(user()).expect_err("the spin runs out of fuel");
+    assert!(!clock.ticking(), "the call ended: the ticks stopped");
+}
+
 #[test]
 fn a_component_that_never_ends_runs_out_of_fuel() {
     // the epoch (5 s, ticking) is the backstop: if the fuel limit were broken the guest would end in seconds as an

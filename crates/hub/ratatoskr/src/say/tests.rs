@@ -22,6 +22,7 @@ fn profile(name: &str, command: &str) -> AgentProfile {
         provider: None,
         job_safe: false,
         acp_v2: None,
+        login: None,
     }
 }
 
@@ -221,7 +222,7 @@ fn the_digest_holds_no_graph_text() {
     saman::Executor::new(2).unwrap().block_on(async move {
         use crate::runner::graph_plan_tests::{front, set_profiles};
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         set_profiles(
             &f,
             json!({"opus": {"command": ["claude-agent-acp"], "model": "claude-opus-5-5"}}),
@@ -245,6 +246,7 @@ fn the_digest_holds_no_graph_text() {
             assert!(d.contains(&format!("- {role}: ")), "{d}");
         }
         assert!(!d.contains("SECRET"), "{d}");
+        f.end_now().await;
     })
 }
 
@@ -264,7 +266,7 @@ fn a_chat_session_gets_no_repo() {
 fn the_planning_line_is_numbers_only() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let dir = tempfile::tempdir().unwrap();
-    let f = crate::runner::graph_plan_tests::front(dir.path());
+    let f = crate::runner::graph_plan_tests::front(dir.path()).await;
     f.writer
         .db
         .write(
@@ -291,6 +293,7 @@ fn the_planning_line_is_numbers_only() {
     assert_eq!(line["tokens"], 137);
     assert_eq!(line["usd_est"], 0.5);
     assert!(!line.to_string().contains("SECRET"));
+    f.end_now().await;
 })
 }
 
@@ -346,7 +349,7 @@ impl Shell {
 
 impl skuld::Core for Shell {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         let ev = match ev {
             Ev::TurnEnded => {
                 self.flight = self.flight.saturating_sub(1);
@@ -433,10 +436,10 @@ struct Approving(Shell);
 
 impl skuld::Core for Approving {
     type Event = WithOk;
-    fn step(&mut self, ev: WithOk) -> Vec<WithOk> {
+    fn step(&mut self, b: &saman::Blocking, ev: WithOk) -> Vec<WithOk> {
         match ev {
             WithOk::Ev(e) => {
-                skuld::Core::step(&mut self.0, e);
+                skuld::Core::step(&mut self.0, b, e);
             }
             WithOk::Approve(job) => {
                 if self.0.jobs.contains(job) {
@@ -452,117 +455,130 @@ impl skuld::Core for Approving {
 /// flight.  The shell keeps one edge: a check's answer follows its turn's end, a proposal's its check.
 #[test]
 fn every_order_a_turn_end_and_a_revise_give_one_prompt() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        vec![Ev::TurnEnded, Ev::Checked(true), Ev::Proposed("J1")],
-    );
-    p.source("user", vec![Ev::Revise]);
-    p.source("other", vec![Ev::Stop, Ev::End]);
-    let r = every_order(&p, Bound::default(), Shell::new, |s, order| {
-        if s.two_in_flight {
-            return Err(format!("two prompts in flight: {order:?}"));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            vec![Ev::TurnEnded, Ev::Checked(true), Ev::Proposed("J1")],
+        );
+        p.source("user", vec![Ev::Revise]);
+        p.source("other", vec![Ev::Stop, Ev::End]);
+        let r = every_order(b, &p, Bound::default(), Shell::new, |s, order| {
+            if s.two_in_flight {
+                return Err(format!("two prompts in flight: {order:?}"));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 /// A (every order): after a stop nothing is prompted or proposed, and no proposal stands.
 #[test]
 fn every_order_a_stop_leaves_no_prompt_and_no_job() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        vec![
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J1"),
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J2"),
-        ],
-    );
-    p.source("user", vec![Ev::Revise]);
-    p.source("other", vec![Ev::Stop, Ev::End]);
-    let r = every_order(&p, Bound::default(), Shell::new, |s, order| {
-        if !s.after_stop.is_empty() {
-            return Err(format!("after the stop: {:?} in {order:?}", s.after_stop));
-        }
-        if s.stopped && !s.jobs.is_empty() {
-            return Err(format!("{:?} still stand in {order:?}", s.jobs));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            vec![
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J1"),
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J2"),
+            ],
+        );
+        p.source("user", vec![Ev::Revise]);
+        p.source("other", vec![Ev::Stop, Ev::End]);
+        let r = every_order(b, &p, Bound::default(), Shell::new, |s, order| {
+            if !s.after_stop.is_empty() {
+                return Err(format!("after the stop: {:?} in {order:?}", s.after_stop));
+            }
+            if s.stopped && !s.jobs.is_empty() {
+                return Err(format!("{:?} still stand in {order:?}", s.jobs));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 /// A (every order): the user approves the first proposal while a revision comes, before or after it: one say never
 /// has two live jobs (a proposal standing beside the job that started).
 #[test]
 fn every_order_an_approved_job_and_a_revision_give_one_live_job() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        [
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J1"),
-            Ev::TurnEnded,
-            Ev::Checked(true),
-            Ev::Proposed("J2"),
-        ]
-        .into_iter()
-        .map(WithOk::Ev)
-        .collect(),
-    );
-    p.source("user", vec![WithOk::Approve("J1"), WithOk::Ev(Ev::Revise)]);
-    let r = every_order(
-        &p,
-        Bound::default(),
-        || Approving(Shell::new()),
-        |s, order| {
-            if s.0.jobs.len() > 1 {
-                return Err(format!("two live jobs {:?} in {order:?}", s.0.jobs));
-            }
-            Ok(())
-        },
-    );
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            [
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J1"),
+                Ev::TurnEnded,
+                Ev::Checked(true),
+                Ev::Proposed("J2"),
+            ]
+            .into_iter()
+            .map(WithOk::Ev)
+            .collect(),
+        );
+        p.source("user", vec![WithOk::Approve("J1"), WithOk::Ev(Ev::Revise)]);
+        let r = every_order(
+            b,
+            &p,
+            Bound::default(),
+            || Approving(Shell::new()),
+            |s, order| {
+                if s.0.jobs.len() > 1 {
+                    return Err(format!("two live jobs {:?} in {order:?}", s.0.jobs));
+                }
+                Ok(())
+            },
+        );
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 /// A (every order): two ends, a stop and a failure after three bad blocks forget the session once, and nothing
 /// happens after it is forgotten.
 #[test]
 fn every_order_end_forgets_once() {
-    let mut p = Partial::new();
-    p.source(
-        "agent",
-        vec![
-            Ev::TurnEnded,
-            Ev::Checked(false),
-            Ev::TurnEnded,
-            Ev::Checked(false),
-            Ev::TurnEnded,
-            Ev::Checked(false),
-            Ev::Proposed("J1"),
-        ],
-    );
-    p.source("user", vec![Ev::Revise, Ev::End]);
-    p.source("other", vec![Ev::Stop, Ev::End]);
-    let r = every_order(&p, Bound::default(), Shell::new, |s, order| {
-        if s.forgets != 1 {
-            return Err(format!("forgotten {} times in {order:?}", s.forgets));
-        }
-        if !s.after_forget.is_empty() {
-            return Err(format!(
-                "after the forget: {:?} in {order:?}",
-                s.after_forget
-            ));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 1, "{r:?}");
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        p.source(
+            "agent",
+            vec![
+                Ev::TurnEnded,
+                Ev::Checked(false),
+                Ev::TurnEnded,
+                Ev::Checked(false),
+                Ev::TurnEnded,
+                Ev::Checked(false),
+                Ev::Proposed("J1"),
+            ],
+        );
+        p.source("user", vec![Ev::Revise, Ev::End]);
+        p.source("other", vec![Ev::Stop, Ev::End]);
+        let r = every_order(b, &p, Bound::default(), Shell::new, |s, order| {
+            if s.forgets != 1 {
+                return Err(format!("forgotten {} times in {order:?}", s.forgets));
+            }
+            if !s.after_forget.is_empty() {
+                return Err(format!(
+                    "after the forget: {:?} in {order:?}",
+                    s.after_forget
+                ));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 1, "{r:?}");
+    })
+    .unwrap();
 }
 
 // ---- the OK, and the Autonomous rule -------------------------------------------------------------------------------
@@ -623,7 +639,7 @@ fn week(provider: &str, used: f64, added: Option<Range>) -> PaceEffect {
 /// store, the shipped cells.
 async fn rule_in(preset: &str, f: Forecast, tasks: usize, subs: &[&str]) -> villa::Result<()> {
     let dir = tempfile::tempdir().unwrap();
-    let db = norn::store::CoordDb::spawn(dir.path().join("work.db"));
+    let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
     let g = MatrixGate::default();
     g.apply_setting(&json!({ "preset": preset })).unwrap();
     let subs: Vec<String> = subs.iter().map(|s| (*s).to_owned()).collect();
@@ -805,7 +821,7 @@ fn autonomous_over_the_agent_cell_waits() {
 /// A front with the `opus` profile (Claude, no key: a subscription).
 async fn say_front(dir: &std::path::Path) -> Arc<Front> {
     use crate::runner::graph_plan_tests::{front, set_profiles};
-    let f = Arc::new(front(dir));
+    let f = Arc::new(front(dir).await);
     set_profiles(&f, json!({"opus": {"command": ["claude-agent-acp"]}})).await;
     f
 }
@@ -895,6 +911,7 @@ fn the_users_words_do_not_change_the_rule() {
         rows[0][3].as_str().is_some_and(|w| w.contains("balanced")),
         "{rows:?}"
     );
+    f.end_now().await;
 })
 }
 
@@ -929,6 +946,7 @@ fn the_card_title_has_no_text_from_the_block() {
     assert_eq!(rows[0][0], json!("APPROVED BY USER"));
     let card = rows[0][1].as_str().unwrap();
     assert!(!card.to_lowercase().contains("approved"), "{card}");
+    f.end_now().await;
 })
 }
 
@@ -984,6 +1002,7 @@ fn a_revision_replaces_the_proposal() {
             json!([second, "proposed", "open", null])
         ]
     );
+    f.end_now().await;
 })
 }
 
@@ -1042,6 +1061,7 @@ fn a_revision_after_the_job_started_makes_no_second_job() {
             e.message,
             format!("{job} has started: stop it, then say it again")
         );
+        f.end_now().await;
     })
 }
 
@@ -1085,5 +1105,6 @@ fn say_end_closes_the_planning_session() {
         )
         .await;
         assert_eq!(rows, [json!(["proposed"])]);
+        f.end_now().await;
     })
 }

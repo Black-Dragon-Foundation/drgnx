@@ -1,20 +1,12 @@
-//! Decorations: label anchors, label placement and the sprite cache.
+//! Decorations: label placement and the sprite cache (the kit's name tags, such as other writers' cursors).
 //!
-//! An anchor states something about a layer's retained pixels: where the first glyph of a `:label` run sits
-//! (layer-local device px), the clip the label is limited to, and the key of the sprite (a name tag, rendered once
-//! by the host) to put over it.  The host keeps anchors exactly as true as the pixels: every glyph draw drops the
-//! anchors of the glyphs it overdraws and records the ones it contains, clears drop what they cover, and a scroll
-//! moves the anchors in its band.  So the set of anchors depends only on the draw sequence, never on how a redraw
-//! was cut.
+//! An anchor says where a label goes: the glyph it names (layer-local device px), the clip the label is limited to,
+//! and the key of the sprite (a name tag, rendered once) to put over it. [`place`] places the labels: above the anchor
+//! glyph, below it on the window's first text row, shifted right past an earlier label on the same row, and one row
+//! further from the text (up for a label above, down for one below) when the shift would take it out of the layer.
 //!
-//! At commit the scene places the labels ([`place`]): above the anchor glyph, below it on the window's first text
-//! row, shifted right past an earlier label on the same row, and one row further from the text (up for a label above,
-//! down for one below) when the shift would take it out of the layer.  A label that appears, moves or goes damages
-//! its old and new bounds, and compose draws the sprites over the layer's pixels ([`crate::compose`]).  The native
-//! shell's frames have one frame layer, which holds their windows' anchors.
-//!
-//! Sprites are premultiplied ARGB at the layer's device scale, so compose never resamples them.  The cache keeps
-//! the [`SPRITE_CAP`] most recently used.
+//! Sprites are premultiplied ARGB at the layer's device scale, so a draw never resamples them. The cache keeps the
+//! [`SPRITE_CAP`] most recently used.
 
 use crate::geom::Rect;
 use kvardi::Px;
@@ -28,8 +20,7 @@ pub const SPRITE_CAP: usize = 64;
 /// The most rows or columns of stacking tried for one label.
 const MAX_TRIES: usize = 16;
 
-/// One anchor, in window-layer coordinates (device px).  Layout equals `GlitnirAnchor`.
-#[repr(C)]
+/// One anchor, in window-layer coordinates (device px).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Anchor {
     /// The anchor glyph's rectangle.
@@ -40,50 +31,6 @@ pub struct Anchor {
     pub sprite: u64,
     /// The window's first text row's top; a glyph on that row (`glyph.y <= row_top`) gets its label below.
     pub row_top: i32,
-}
-
-/// A window layer's anchors.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Anchors(Vec<Anchor>);
-
-impl Anchors {
-    pub fn as_slice(&self) -> &[Anchor] {
-        &self.0
-    }
-
-    /// Record A, replacing the anchors whose glyph it overlaps (the same pixels, drawn again).
-    pub fn put(&mut self, a: &Anchor) {
-        self.0.retain(|o| o.glyph.intersect(&a.glyph).is_empty());
-        self.0.push(*a);
-    }
-
-    /// Drop the anchors whose glyph meets EXTENT (a glyph string drew over it).
-    pub fn drop_extent(&mut self, extent: Rect) {
-        self.0.retain(|o| o.glyph.intersect(&extent).is_empty());
-    }
-
-    /// Drop the anchors whose glyph lies wholly inside R (a clear covered it).
-    pub fn drop_rect(&mut self, r: Rect) {
-        self.0.retain(|o| r.intersect(&o.glyph) != o.glyph);
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    /// Move the anchors whose glyph lies in BAND by DY; those that would end outside BAND or LAYER (the layer's
-    /// extent, layer-local) are dropped, as the pixels they describe are.
-    pub fn scroll(&mut self, band: Rect, dy: i32, layer: Rect) {
-        let room = band.intersect(&layer);
-        self.0.retain_mut(|a| {
-            if band.intersect(&a.glyph) != a.glyph {
-                return true;
-            }
-            a.glyph = a.glyph.translate(Px(0), Px(dy));
-            a.clip = a.clip.translate(Px(0), Px(dy));
-            room.intersect(&a.glyph) == a.glyph
-        });
-    }
 }
 
 /// A placed label in root device px.
@@ -107,7 +54,7 @@ impl Label {
     }
 }
 
-/// A cached sprite.  The pixels are shared by the copies a committed snapshot holds.
+/// A cached sprite. The pixels are shared by the copies a snapshot holds.
 #[derive(Debug)]
 pub struct Sprite {
     pub w: i32,
@@ -134,12 +81,11 @@ impl Clone for Sprite {
     }
 }
 
-/// The labels of a committed scene, in paint order within each window layer.
+/// Placed labels, in paint order within each window layer.
 pub type Labels = Vec<Label>;
 
-/// The sprite cache, least recently used out first.  A commit shares it with its snapshot (`Arc<Sprites>`), and a
-/// put copies it on write, so a snapshot keeps the sprites its labels were placed from.  Uses are counted through
-/// `&self`, so a lookup never copies the cache.
+/// The sprite cache, least recently used out first. Uses are counted through `&self`, so a lookup never copies the
+/// cache.
 #[derive(Debug, Default)]
 pub struct Sprites {
     map: BTreeMap<u64, Sprite>,
@@ -213,7 +159,7 @@ impl Sprites {
         Some(s)
     }
 
-    /// KEY's sprite, without counting a use (compose reads a snapshot's sprites).
+    /// KEY's sprite, without counting a use (a draw reads a snapshot's sprites).
     pub fn lookup(&self, key: u64) -> Option<&Sprite> {
         self.map.get(&key)
     }
@@ -225,7 +171,7 @@ impl Sprites {
 }
 
 /// Place the labels of window layer LAYER, whose rectangle is LAYER_RECT (root px), from its ANCHORS; appended to
-/// OUT.  The result depends only on the set of anchors and the sprites (anchors are taken in reading order).
+/// OUT. The result depends only on the set of anchors and the sprites (anchors are taken in reading order).
 /// An anchor whose sprite is not cached gets no label.
 pub fn place(
     layer: u64,
@@ -234,12 +180,24 @@ pub fn place(
     sprites: &Sprites,
     out: &mut Vec<Label>,
 ) {
+    place_by(layer, layer_rect, anchors, &|k| sprites.peek(k), out);
+}
+
+/// [`place`] with each label's size (width, height, generation) from SIZE instead of a sprite cache: a label drawn as
+/// primitives (a name tag's chip and text) has no sprite. A key SIZE gives nothing for gets no label.
+pub fn place_by(
+    layer: u64,
+    layer_rect: Rect,
+    anchors: &[Anchor],
+    size: &dyn Fn(u64) -> Option<(i32, i32, u64)>,
+    out: &mut Vec<Label>,
+) {
     let extent = Rect::new(Px(0), Px(0), Px(layer_rect.w), Px(layer_rect.h));
     let mut order: Vec<&Anchor> = anchors.iter().collect();
     order.sort_by_key(|a| (a.glyph.y, a.glyph.x, a.sprite));
     let mut placed: Vec<Rect> = Vec::new();
     for a in order {
-        let Some((sw, sh, generation)) = sprites.peek(a.sprite) else {
+        let Some((sw, sh, generation)) = size(a.sprite) else {
             continue;
         };
         let below = a.glyph.y <= a.row_top;
@@ -279,24 +237,13 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compose::{SourceView, TargetView, compose_with};
-    use crate::damage::Frames;
-    use crate::kernels::kernels;
     use crate::rng::XorShift;
-    use crate::scene::{LayerDesc, Scene};
-    use crate::shadow::ShadowCache;
-    use kvardi::Px;
 
-    const ROOT: u64 = 1;
     const WIN: u64 = 2;
     const CW: i32 = 8;
     const CH: i32 = 16;
     const COLS: i32 = 10;
     const ROWS: i32 = 8;
-
-    fn cell(c: i32, r: i32) -> Rect {
-        Rect::new(Px(c * CW), Px(r * CH), Px(CW), Px(CH))
-    }
 
     fn anchor(glyph: Rect, sprite: u64) -> Anchor {
         Anchor {
@@ -304,121 +251,6 @@ mod tests {
             clip: Rect::new(Px(0), Px(0), Px(COLS * CW), Px(ROWS * CH)),
             sprite,
             row_top: 0,
-        }
-    }
-
-    fn sorted(a: &Anchors) -> Vec<Anchor> {
-        // the clip travels with its glyph; it is the host's per-draw choice, not part of what the pixels say
-        let mut v: Vec<Anchor> = a
-            .as_slice()
-            .iter()
-            .map(|a| Anchor {
-                clip: Rect::default(),
-                ..*a
-            })
-            .collect();
-        v.sort_by_key(|a| (a.glyph.y, a.glyph.x));
-        v
-    }
-
-    /// The anchors a fresh full redraw of CANVAS (one label id per cell, 0 none) records.
-    fn redraw(canvas: &[u64]) -> Vec<Anchor> {
-        let mut a = Anchors::default();
-        for r in 0..ROWS {
-            for c in 0..COLS {
-                let id = canvas[(r * COLS + c) as usize];
-                if id != 0 {
-                    a.put(&anchor(cell(c, r), id));
-                }
-            }
-        }
-        sorted(&a)
-    }
-
-    #[test]
-    fn anchors_depend_only_on_draw_sequence() {
-        let layer = Rect::new(Px(0), Px(0), Px(COLS * CW), Px(ROWS * CH));
-        for seed in 1..=60u64 {
-            let mut g = XorShift::new(seed);
-            let mut canvas = vec![0u64; (COLS * ROWS) as usize];
-            let mut a = Anchors::default();
-            for step in 0..120 {
-                match g.below(4) {
-                    0 | 1 => {
-                        // a glyph draw: drop what it overdraws, record what it contains
-                        let (c, r) = (g.below(COLS as u32) as i32, g.below(ROWS as u32) as i32);
-                        let id = g.below(4) as u64;
-                        a.drop_extent(cell(c, r));
-                        if id != 0 {
-                            a.put(&anchor(cell(c, r), id));
-                        }
-                        canvas[(r * COLS + c) as usize] = id;
-                    }
-                    2 => {
-                        let (c0, r0) = (g.below(COLS as u32) as i32, g.below(ROWS as u32) as i32);
-                        let (cn, rn) = (1 + g.below(4) as i32, 1 + g.below(3) as i32);
-                        let rect = Rect::new(Px(c0 * CW), Px(r0 * CH), Px(cn * CW), Px(rn * CH));
-                        a.drop_rect(rect);
-                        for r in r0..(r0 + rn).min(ROWS) {
-                            for c in c0..(c0 + cn).min(COLS) {
-                                canvas[(r * COLS + c) as usize] = 0;
-                            }
-                        }
-                    }
-                    _ => {
-                        let (r0, rn) = (g.below(ROWS as u32) as i32, 1 + g.below(5) as i32);
-                        let rn = rn.min(ROWS - r0);
-                        let dy_rows = g.below(5) as i32 - 2;
-                        let band = Rect::new(Px(0), Px(r0 * CH), Px(COLS * CW), Px(rn * CH));
-                        a.scroll(band, dy_rows * CH, layer);
-                        let old = canvas.clone();
-                        for r in r0..r0 + rn {
-                            for c in 0..COLS {
-                                canvas[(r * COLS + c) as usize] = 0;
-                            }
-                        }
-                        for r in r0..r0 + rn {
-                            let to = r + dy_rows;
-                            if to >= r0 && to < r0 + rn {
-                                for c in 0..COLS {
-                                    canvas[(to * COLS + c) as usize] = old[(r * COLS + c) as usize];
-                                }
-                            }
-                        }
-                    }
-                }
-                assert_eq!(sorted(&a), redraw(&canvas), "seed {seed} step {step}");
-            }
-        }
-    }
-
-    #[test]
-    fn translation_equals_redraw() {
-        let layer = Rect::new(Px(0), Px(0), Px(100), Px(100));
-        let band = Rect::new(Px(0), Px(20), Px(100), Px(60));
-        let at = [(0, 0), (10, 20), (30, 40), (50, 64), (70, 90)];
-        for dy in [-30, -10, 0, 7, 25] {
-            let mut moved = Anchors::default();
-            let mut fresh = Anchors::default();
-            for (i, (x, y)) in at.iter().enumerate() {
-                let g = Rect::new(Px(*x), Px(*y), Px(8), Px(16));
-                moved.put(&anchor(g, i as u64 + 1));
-                let to = g.translate(Px(0), Px(dy));
-                let inside = |r: Rect, b: Rect| b.intersect(&r) == r;
-                // the redraw: content of the band lands moved; what leaves the band or the layer is gone
-                if !inside(g, band) {
-                    fresh.put(&anchor(g, i as u64 + 1));
-                } else if inside(to, band) && inside(to, layer) {
-                    fresh.put(&anchor(to, i as u64 + 1));
-                }
-            }
-            moved.scroll(band, dy, layer);
-            let key = |a: &Anchors| {
-                let mut v: Vec<_> = a.as_slice().iter().map(|a| (a.glyph, a.sprite)).collect();
-                v.sort_by_key(|(g, s)| (g.y, g.x, *s));
-                v
-            };
-            assert_eq!(key(&moved), key(&fresh), "dy {dy}");
         }
     }
 
@@ -501,165 +333,6 @@ mod tests {
         };
         let l = labels(layer, &[top(10), top(20), top(30)], &s);
         assert_eq!(l[2].rect, Rect::new(Px(30), Px(28), Px(40), Px(12)));
-    }
-
-    fn win_scene() -> (Scene, Frames) {
-        let (mut s, f) = (Scene::default(), Frames::new());
-        let d = |id, parent, kind, rect| LayerDesc {
-            id,
-            parent,
-            kind,
-            rect,
-            scale: 1.0,
-            visible: 1,
-        };
-        s.upsert(&d(ROOT, 0, 1, Rect::new(Px(0), Px(0), Px(200), Px(120))))
-            .unwrap();
-        s.upsert(&d(WIN, ROOT, 2, Rect::new(Px(10), Px(10), Px(150), Px(90))))
-            .unwrap();
-        (s, f)
-    }
-
-    fn covers(damage: &[Rect], r: Rect) -> bool {
-        (r.y..r.y + r.h)
-            .all(|y| (r.x..r.x + r.w).all(|x| damage.iter().any(|d| d.contains(Px(x), Px(y)))))
-    }
-
-    #[test]
-    fn label_change_damages_old_and_new_bounds() {
-        let sp = sprites_of(&[(1, 30, 10), (2, 20, 8)]);
-        let (mut s, mut f) = win_scene();
-        s.commit_with(ROOT, &mut f, &sp);
-        s.decor_put(WIN, &anchor(cell(2, 3), 1)).unwrap();
-        let d = s.commit_with(ROOT, &mut f, &sp).to_vec();
-        let a = labels(
-            Rect::new(Px(10), Px(10), Px(150), Px(90)),
-            &[anchor(cell(2, 3), 1)],
-            &sp,
-        )[0]
-        .visible();
-        assert!(covers(&d, a), "appears: {d:?}");
-        assert!(
-            s.commit_with(ROOT, &mut f, &sp).is_empty(),
-            "nothing changed"
-        );
-        // moves
-        s.decor_drop_extent(WIN, cell(2, 3)).unwrap();
-        s.decor_put(WIN, &anchor(cell(5, 1), 1)).unwrap();
-        let b = labels(
-            Rect::new(Px(10), Px(10), Px(150), Px(90)),
-            &[anchor(cell(5, 1), 1)],
-            &sp,
-        )[0]
-        .visible();
-        let d = s.commit_with(ROOT, &mut f, &sp).to_vec();
-        assert!(covers(&d, a) && covers(&d, b), "moves: {d:?}");
-        // a different sprite under the same key
-        let sp2 = sprites_of(&[(1, 30, 10), (2, 20, 8), (1, 24, 10)]);
-        let d = s.commit_with(ROOT, &mut f, &sp2).to_vec();
-        assert!(covers(&d, b), "replaced: {d:?}");
-        // goes
-        s.decor_drop_all(0).unwrap();
-        let d = s.commit_with(ROOT, &mut f, &sp2).to_vec();
-        assert!(
-            !d.is_empty() && d.iter().all(|r| r.intersect(&b.bounds(&a)) == *r),
-            "{d:?}"
-        );
-    }
-
-    struct Img {
-        w: i32,
-        px: Vec<u32>,
-    }
-
-    fn compose_into(s: &Scene, sp: &Sprites, src: &Img, out: &mut Img, clips: &[Rect]) {
-        let h = src.px.len() as i32 / src.w;
-        let sv = SourceView {
-            layer: ROOT,
-            data: &src.px,
-            stride: src.w as usize,
-            width: src.w,
-            height: h,
-            scale: 1.0,
-        };
-        let mut t = TargetView {
-            data: &mut out.px,
-            stride: out.w as usize,
-            rect: Rect::new(Px(0), Px(0), Px(out.w), Px(h)),
-            scale: 1.0,
-        };
-        compose_with(
-            kernels(),
-            s.committed(),
-            s.labels(),
-            &mut t,
-            clips,
-            &[sv],
-            &mut ShadowCache::new(),
-            sp,
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn sprite_compose_matches_full() {
-        let (w, h) = (200, 120);
-        for seed in 1..=20u64 {
-            let mut g = XorShift::new(seed);
-            let src = Img {
-                w,
-                px: (0..(w * h) as usize)
-                    .map(|_| 0xff00_0000 | g.below(1 << 24))
-                    .collect(),
-            };
-            let sp = sprites_of(&[(1, 30, 10), (2, 20, 8), (3, 44, 12)]);
-            let (mut s, mut f) = win_scene();
-            let random = |g: &mut XorShift, s: &mut Scene| {
-                for _ in 0..1 + g.below(3) {
-                    let c = (g.below(COLS as u32) as i32, g.below(ROWS as u32) as i32);
-                    match g.below(3) {
-                        0 => s.decor_drop_extent(WIN, cell(c.0, c.1)).unwrap(),
-                        _ => {
-                            let a = Anchor {
-                                clip: Rect::new(Px(0), Px(0), Px(70 + g.below(80) as i32), Px(90)),
-                                ..anchor(cell(c.0, c.1), 1 + g.below(3) as u64)
-                            };
-                            s.decor_put(WIN, &a).unwrap()
-                        }
-                    }
-                }
-            };
-            random(&mut g, &mut s);
-            s.commit_with(ROOT, &mut f, &sp);
-            let mut inc = Img {
-                w,
-                px: vec![0; (w * h) as usize],
-            };
-            compose_into(
-                &s,
-                &sp,
-                &src,
-                &mut inc,
-                &[Rect::new(Px(0), Px(0), Px(w), Px(h))],
-            );
-            for round in 0..6 {
-                random(&mut g, &mut s);
-                let d = s.commit_with(ROOT, &mut f, &sp).to_vec();
-                compose_into(&s, &sp, &src, &mut inc, &d);
-                let mut full = Img {
-                    w,
-                    px: vec![0; (w * h) as usize],
-                };
-                compose_into(
-                    &s,
-                    &sp,
-                    &src,
-                    &mut full,
-                    &[Rect::new(Px(0), Px(0), Px(w), Px(h))],
-                );
-                assert!(inc.px == full.px, "seed {seed} round {round}");
-            }
-        }
     }
 
     #[test]

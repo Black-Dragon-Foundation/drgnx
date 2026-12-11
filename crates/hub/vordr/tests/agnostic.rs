@@ -32,7 +32,12 @@ const DENY: [&str; 10] = [
 /// The overlay: the files that may name a tool, each with the reason and its owner (path under `crates/hub/`). The
 /// runner's own formats are generic (`exit`, `regex`, `tap`, `junit`, the `args` template, the `lines` unit listing);
 /// a tool's output, selection and unit listing are turned into them by its preset.
-const PLUGINS: [(&str, &str); 9] = [
+const PLUGINS: [(&str, &str); 10] = [
+    (
+        "sleipnir/src/linux/testrun.rs",
+        "names the test-output readers a stage's `progress` picks, one per tool (owner: the jobs panel, J3; the next \
+         reader goes in a file of its own beside it)",
+    ),
     (
         "leidangr/src/exec/kind.rs",
         "the names of a local job's kind, one of them a tool's (owner: Task 26, which retires local jobs for the runners)",
@@ -76,16 +81,16 @@ fn crates_hub() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn rs_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             if name != "tests" {
-                rs_files(&p, out);
+                rs_files(b, &p, out);
             }
         } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
             out.push(p);
@@ -122,12 +127,12 @@ fn product_lines(src: &str) -> Vec<(usize, String)> {
 }
 
 /// Every line of product code that names a tool, outside the named plugins: `file:line: text`.
-fn hits() -> Vec<String> {
+fn hits(b: &saman::Blocking) -> Vec<String> {
     let root = crates_hub();
     let mut hits = vec![];
     for tree in TREES {
         let mut files = vec![];
-        rs_files(&root.join(tree), &mut files);
+        rs_files(b, &root.join(tree), &mut files);
         for f in files {
             let rel = f
                 .strip_prefix(&root)
@@ -137,7 +142,7 @@ fn hits() -> Vec<String> {
             if PLUGINS.iter().any(|(p, _)| *p == rel) {
                 continue;
             }
-            let text = eitri::read_string(&f, 16 << 20).unwrap_or_default();
+            let text = eitri::read_string(b, &f, 16 << 20).unwrap_or_default();
             for (no, code) in product_lines(&text) {
                 let is_build_var =
                     code.contains("CARGO_MANIFEST_DIR") || code.contains("CARGO_PKG");
@@ -152,17 +157,23 @@ fn hits() -> Vec<String> {
 
 #[test]
 fn no_project_literal_in_product_code() {
-    let hits = hits();
-    assert!(
-        hits.is_empty(),
-        "product code names a tool (put it in a preset, or a named plugin file):\n{}",
-        hits.join("\n")
-    );
+    saman::entry(|b| {
+        let hits = hits(b);
+        assert!(
+            hits.is_empty(),
+            "product code names a tool (put it in a preset, or a named plugin file):\n{}",
+            hits.join("\n")
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn every_named_plugin_exists() {
-    for (p, why) in PLUGINS {
-        assert!(crates_hub().join(p).is_file(), "{p}: {why}");
-    }
+    saman::entry(|b| {
+        for (p, why) in PLUGINS {
+            assert!(eitri::fs::is_file(b, crates_hub().join(p)), "{p}: {why}");
+        }
+    })
+    .unwrap();
 }

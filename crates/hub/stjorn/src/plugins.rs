@@ -4,8 +4,9 @@
 //! - Installing is the CLI's ([`install`], `ratatoskr plugins install PATH`): it copies a folder into
 //!   `<data>/plugins/NAME/`. The hub reads that folder with `brokkr::scan` at start and at every `plugins/list`
 //!   ([`Plugins::sync`]); nothing else makes a plugin known.
-//! - Approval is a row of `runtime.db`'s `plugin` table: the hash the user was shown ([`Plugins::approve`]), kept with
-//!   the manifest's whole reach. A plugin whose files hash differently is `changed`: it stops being offered and a card
+//! - Approval is a row of `decisions.db` (`vitni::decisions_db`, kind `approval`, a source store an update never makes
+//!   again): the hash the user was shown ([`Plugins::approve`]), kept with the manifest's whole reach. `runtime.db`'s
+//!   `plugin` table holds only the hash of the files on disk. A plugin whose files hash differently is `changed`: it stops being offered and a card
 //!   asks again. Only the user's connection calls `plugins/approve` and `plugins/disable` (the method registry's
 //!   classes); no agent tool or manager tool reaches them.
 //! - Which approved plugins run for a project is the settings' ([`Plugins::enabled_for`], [`Plugins::rules_for`]): the
@@ -32,7 +33,9 @@ use runstav::methods::plugins::{
     ApproveParams, DisableParams, HookReach, PluginList, PluginRow, PluginState, Reach,
 };
 use runstav::wire::{Error, ErrorCode};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use vitni::decisions_db::{self, APPROVAL};
 
 use crate::dispatch::Caller;
 use crate::host::Host;
@@ -120,10 +123,11 @@ pub fn reach_of(m: &Manifest) -> Reach {
     }
 }
 
-/// What a plugin's row in `runtime.db` says.
-#[derive(Clone, Debug, PartialEq)]
+/// What a plugin's `approval` row in `decisions.db` says (its body, as JSON).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Stored {
     approved_hash: Option<String>,
+    approved_at: Option<f64>,
     enabled: bool,
     approved_reach: Option<Reach>,
 }
@@ -163,11 +167,16 @@ struct Snapshot {
     approved: Vec<Arc<Plugin>>,
     /// Every plugin's row, as of the look.
     rows: Vec<PluginRow>,
+    /// The ticket of the look that wrote this: a look that began earlier does not replace it ([`Plugins::sync`]).
+    applied: u64,
 }
 
 struct Open {
     root: PathBuf,
+    /// `runtime.db`: the hash of each plugin's files on disk, and the plugins' key-value stores.
     db: urdr::Handle,
+    /// `decisions.db`: the approvals.
+    kept: urdr::Handle,
     settings: Arc<Settings>,
 }
 
@@ -177,19 +186,65 @@ pub struct Plugins {
     /// The bus this is the owner of `plugins` on, once the hub made it so ([`Plugins::publish_to`]).
     bus: OnceLock<straumr::Volatile>,
     open: OnceLock<Open>,
+    /// The old approvals of `runtime.db` taken over, once ([`adopt`]).
+    adopted: tokio::sync::OnceCell<()>,
     snap: Mutex<Snapshot>,
-    /// One look at a time: two racing syncs would each announce the same change.
-    looking: tokio::sync::Mutex<()>,
+    /// The tickets of the looks, in the order they began: two racing syncs never announce the same change (the diff and
+    /// the write are one step under `snap`), and the one that began first never replaces the later one's result.
+    looking: std::sync::atomic::AtomicU64,
     /// The network plugins reach, made at the first [`host_io`].
     net: OnceLock<Arc<hub_io::Net>>,
     /// The plugin host, started at the first plugin call ([`Plugins::host`]).
-    host: OnceLock<villa::Result<brokkr::Host>>,
+    host: Arc<OnceLock<villa::Result<brokkr::Host>>>,
     /// The plugins loaded into it, by the hash the user approved: a plugin is read and checked once per approval.
-    loaded: Mutex<BTreeMap<[u8; 32], Arc<brokkr::Plugin>>>,
+    loaded: Arc<Mutex<BTreeMap<[u8; 32], Arc<brokkr::Plugin>>>>,
     /// The ability calls waiting for a card's answer.
     waits: Arc<Waits>,
     /// The ability tools of the last plugin set asked for, by its [`Plugins::set_key`].
     pub tools: Mutex<BTreeMap<String, Arc<Vec<crate::abilities::AbilityTool>>>>,
+}
+
+/// The hub's one plugin host, started at the first ask, or why it could not start.
+fn host_of(cell: &OnceLock<villa::Result<brokkr::Host>>) -> villa::Result<&brokkr::Host> {
+    cell.get_or_init(|| {
+        brokkr::Host::new(brokkr::Limits::default())
+            .map_err(|e| villa::Error::invalid(e.to_string()))
+    })
+    .as_ref()
+    .map_err(|e| {
+        villa::Error::unavailable(format!("the plugin host did not start: {}", e.message()))
+    })
+}
+
+/// What loading plugins needs of [`Plugins`], owned: so the load (reads, hashes, compiles) runs on a CPU thread.
+#[derive(Clone)]
+pub struct Loader {
+    host: Arc<OnceLock<villa::Result<brokkr::Host>>>,
+    loaded: Arc<Mutex<BTreeMap<[u8; 32], Arc<brokkr::Plugin>>>>,
+}
+
+impl Loader {
+    /// See [`Plugins::loaded`].
+    pub fn loaded(
+        &self,
+        b: &saman::Blocking,
+        plugins: &[Arc<Plugin>],
+    ) -> Vec<Result<Arc<brokkr::Plugin>, (String, String)>> {
+        plugins
+            .iter()
+            .map(|p| {
+                let name = p.manifest.name.as_str().to_owned();
+                if let Some(l) = lock(&self.loaded).get(&p.hash) {
+                    return Ok(l.clone());
+                }
+                let host =
+                    host_of(&self.host).map_err(|e| (name.clone(), e.message().to_owned()))?;
+                let l = Arc::new(host.load(b, p, p.hash).map_err(|e| (name, e.to_string()))?);
+                lock(&self.loaded).insert(p.hash, l.clone());
+                Ok(l)
+            })
+            .collect()
+    }
 }
 
 /// The ability calls waiting on matrix cards: who waits on which card, how many wait, and how many cards a call that
@@ -276,9 +331,34 @@ impl Plugins {
         }
     }
 
-    /// The plugins under ROOT (`<data>/plugins`), their approvals in DB (`runtime.db`) and the lists in SETTINGS.
-    pub fn open(&self, root: PathBuf, db: urdr::Handle, settings: Arc<Settings>) {
-        annall::done(self.open.set(Open { root, db, settings }), "plugins");
+    /// The plugins under ROOT (`<data>/plugins`), the hashes of their files in DB (`runtime.db`), their approvals in KEPT
+    /// (`decisions.db`) and the lists in SETTINGS.
+    pub fn open(
+        &self,
+        root: PathBuf,
+        db: urdr::Handle,
+        kept: urdr::Handle,
+        settings: Arc<Settings>,
+    ) {
+        annall::done(
+            self.open.set(Open {
+                root,
+                db,
+                kept,
+                settings,
+            }),
+            "plugins",
+        );
+    }
+
+    /// [`Plugins::opened`], after the approvals an older hub kept in `runtime.db` moved to `decisions.db`: every read and
+    /// write of an approval goes through this.
+    async fn ready(&self) -> Result<&Open, Error> {
+        let o = self.opened()?;
+        self.adopted
+            .get_or_try_init(|| adopt(&o.db, &o.kept))
+            .await?;
+        Ok(o)
     }
 
     /// Every plugin's row and the names the user's setting turns on, as of the last [`Plugins::sync`]: memory only,
@@ -361,15 +441,7 @@ impl Plugins {
 
     /// The hub's one plugin host (its guest runtime and epoch ticker start with it), or why it could not start.
     pub fn host(&self) -> villa::Result<&brokkr::Host> {
-        self.host
-            .get_or_init(|| {
-                brokkr::Host::new(brokkr::Limits::default())
-                    .map_err(|e| villa::Error::invalid(e.to_string()))
-            })
-            .as_ref()
-            .map_err(|e| {
-                villa::Error::unavailable(format!("the plugin host did not start: {}", e.message()))
-            })
+        host_of(&self.host)
     }
 
     /// PLUGINS loaded into the host, in their order: each the first time its approved hash is asked for (its files
@@ -377,35 +449,34 @@ impl Plugins {
     /// whatever the folder holds later. One that does not load is named with why.
     pub fn loaded(
         &self,
+        b: &saman::Blocking,
         plugins: &[Arc<Plugin>],
     ) -> Vec<Result<Arc<brokkr::Plugin>, (String, String)>> {
-        plugins
-            .iter()
-            .map(|p| {
-                let name = p.manifest.name.as_str().to_owned();
-                if let Some(l) = lock(&self.loaded).get(&p.hash) {
-                    return Ok(l.clone());
-                }
-                let host = self
-                    .host()
-                    .map_err(|e| (name.clone(), e.message().to_owned()))?;
-                let l = Arc::new(host.load(p, p.hash).map_err(|e| (name, e.to_string()))?);
-                lock(&self.loaded).insert(p.hash, l.clone());
-                Ok(l)
-            })
-            .collect()
+        self.loader().loaded(b, plugins)
+    }
+
+    /// The parts of [`Plugins::loaded`] a blocking thread may own: the host and the loaded set (shared with this).
+    pub fn loader(&self) -> Loader {
+        Loader {
+            host: self.host.clone(),
+            loaded: self.loaded.clone(),
+        }
     }
 
     /// The folder is read again: the list, and what changed since the last look (every plugin at the first).
     pub async fn sync(&self) -> Result<Synced, Error> {
-        let _one = self.looking.lock().await;
-        let o = self.opened()?;
+        let ticket = self
+            .looking
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let o = self.ready().await?;
         let root = o.root.clone();
-        let present = root.is_dir();
-        let scanned = crate::clock::blocking(move || brokkr::scan(&root))
+        let present = eitri::fs::is_dir_async(&root).await;
+        let scanned = crate::clock::blocking(move |b| brokkr::scan(b, &root))
             .await
             .map_err(internal)?;
-        let stored = read_rows(&o.db).await?;
+        let stored = read_rows(&o.kept).await;
+        let on_disk = seen_names(&o.db).await?;
 
         // the hash on disk now, kept for the next approval check
         let seen: Vec<(String, String)> = scanned
@@ -416,6 +487,9 @@ impl Plugins {
         let gone: Vec<String> = if present {
             stored
                 .keys()
+                .chain(&on_disk)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
                 .filter(|n| {
                     !scanned.iter().any(|r| match r {
                         Ok(i) => i.manifest.name.as_str() == n.as_str(),
@@ -427,6 +501,9 @@ impl Plugins {
         } else {
             Vec::new()
         };
+        for name in &gone {
+            decisions_db::del(&o.kept, APPROVAL, name).await;
+        }
         if !seen.is_empty() || !gone.is_empty() {
             o.db.write(move |c| {
                 for (name, hash) in &seen {
@@ -480,6 +557,14 @@ impl Plugins {
         let mut changes = Vec::new();
         {
             let mut snap = lock(&self.snap);
+            // a look that began later has written already: its rows are newer, and this look announces nothing
+            if snap.applied > ticket {
+                return Ok(Synced {
+                    rows: snap.rows.clone(),
+                    changes: Vec::new(),
+                });
+            }
+            snap.applied = ticket;
             let now: BTreeMap<String, PluginState> =
                 rows.iter().map(|r| (r.name.clone(), r.state)).collect();
             for (name, state) in &now {
@@ -517,39 +602,33 @@ impl Plugins {
                 Some("hash"),
             ));
         }
-        let reach = serde_json::to_string(&reach_of(&installed.manifest)).map_err(internal)?;
-        let (n, at) = (name.to_owned(), crate::clock::wall_secs());
-        let o = self.opened()?;
-        o.db.write(move |c| {
-            c.execute(
-                "insert into plugin(name, hash, approved_hash, approved_at, enabled, approved_reach) \
-                 values (?1, ?2, ?2, ?3, 1, ?4) \
-                 on conflict(name) do update set hash = excluded.hash, approved_hash = excluded.approved_hash, \
-                 approved_at = excluded.approved_at, enabled = 1, approved_reach = excluded.approved_reach",
-                (&n, &now, at, &reach),
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(internal)?;
+        let o = self.ready().await?;
+        keep(
+            &o.kept,
+            name,
+            &Stored {
+                approved_hash: Some(now),
+                approved_at: Some(crate::clock::wall_secs()),
+                enabled: true,
+                approved_reach: Some(reach_of(&installed.manifest)),
+            },
+        )
+        .await?;
         self.after(name).await
     }
 
     /// Switch the plugin NAME off until the user approves it again.
     pub async fn disable(&self, name: &str) -> Result<(PluginRow, Vec<Change>), Error> {
-        let installed = self.installed(name).await?;
-        let (n, h) = (name.to_owned(), hex(&installed.hash));
-        let o = self.opened()?;
-        o.db.write(move |c| {
-            c.execute(
-                "insert into plugin(name, hash, enabled) values (?1, ?2, 0) \
-                 on conflict(name) do update set enabled = 0",
-                (&n, &h),
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(internal)?;
+        self.installed(name).await?;
+        let o = self.ready().await?;
+        let mut stored = read_rows(&o.kept).await.remove(name).unwrap_or(Stored {
+            approved_hash: None,
+            approved_at: None,
+            enabled: true,
+            approved_reach: None,
+        });
+        stored.enabled = false;
+        keep(&o.kept, name, &stored).await?;
         self.after(name).await
     }
 
@@ -557,7 +636,7 @@ impl Plugins {
     async fn installed(&self, name: &str) -> Result<Installed, Error> {
         let o = self.opened()?;
         let root = o.root.clone();
-        let scanned = crate::clock::blocking(move || brokkr::scan(&root))
+        let scanned = crate::clock::blocking(move |b| brokkr::scan(b, &root))
             .await
             .map_err(internal)?;
         for r in scanned {
@@ -680,26 +759,95 @@ fn row_of(inst: &Installed, state: PluginState, approved_reach: Option<Reach>) -
     }
 }
 
-/// Every row of the `plugin` table.
-async fn read_rows(db: &urdr::Handle) -> Result<BTreeMap<String, Stored>, Error> {
+/// Every approval row of `decisions.db`. A row that does not read is left out: its plugin is unapproved, and the user
+/// is asked again (never the other way round).
+async fn read_rows(kept: &urdr::Handle) -> BTreeMap<String, Stored> {
+    decisions_db::all(kept, APPROVAL)
+        .await
+        .into_iter()
+        .filter_map(|(name, body)| match serde_json::from_str::<Stored>(&body) {
+            Ok(s) => Some((name, s)),
+            Err(e) => {
+                tracing::warn!("the approval of the plugin {name} does not read: {e}");
+                None
+            }
+        })
+        .collect()
+}
+
+/// NAME's approval, kept.
+async fn keep(kept: &urdr::Handle, name: &str, stored: &Stored) -> Result<(), Error> {
+    let body = serde_json::to_string(stored).map_err(internal)?;
+    if decisions_db::put(kept, APPROVAL, name, &body).await {
+        Ok(())
+    } else {
+        Err(internal(format!(
+            "the approval of {name} was not kept: decisions.db does not write"
+        )))
+    }
+}
+
+/// The names of the plugins `runtime.db`'s `plugin` table has a row for.
+async fn seen_names(db: &urdr::Handle) -> Result<Vec<String>, Error> {
     db.read(|c| {
-        let mut st = c.prepare(
-            "select name, approved_hash, enabled, approved_reach from plugin order by name",
-        )?;
+        let mut st = c.prepare("select name from plugin order by name")?;
         let rows = st
-            .query_map([], |r| {
-                let reach: Option<String> = r.get(3)?;
-                Ok((
-                    r.get::<_, String>(0)?,
-                    Stored {
-                        approved_hash: r.get(1)?,
-                        enabled: r.get::<_, i64>(2)? != 0,
-                        approved_reach: reach.and_then(|t| serde_json::from_str(&t).ok()),
-                    },
-                ))
-            })?
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    })
+    .await
+    .map_err(internal)
+}
+
+/// The first start of a hub with `decisions.db`: the approvals an older hub kept in `runtime.db`'s `plugin` table move
+/// to it (one transaction, only when it holds no approval yet), and the table's approval columns are cleared. A crash
+/// between the two leaves the old columns set and unread: the file has approvals by then, so they are never taken a
+/// second time.
+async fn adopt(db: &urdr::Handle, kept: &urdr::Handle) -> Result<(), Error> {
+    if decisions_db::holds(kept, APPROVAL).await {
+        return Ok(());
+    }
+    let old: Vec<(String, Stored)> = db
+        .read(|c| {
+            let mut st = c.prepare(
+                "select name, approved_hash, approved_at, enabled, approved_reach from plugin \
+                 where approved_hash is not null or enabled = 0 order by name",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    let reach: Option<String> = r.get(4)?;
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        Stored {
+                            approved_hash: r.get(1)?,
+                            approved_at: r.get(2)?,
+                            enabled: r.get::<_, i64>(3)? != 0,
+                            approved_reach: reach.and_then(|t| serde_json::from_str(&t).ok()),
+                        },
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .map_err(internal)?;
+    if old.is_empty() {
+        return Ok(());
+    }
+    let rows = old
+        .iter()
+        .map(|(n, s)| Ok((n.clone(), serde_json::to_string(s).map_err(internal)?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    if !decisions_db::put_many(kept, APPROVAL, rows).await {
+        return Err(internal("decisions.db does not take the old approvals"));
+    }
+    db.write(|c| {
+        c.execute(
+            "update plugin set approved_hash = null, approved_at = null, approved_reach = null, enabled = 1",
+            [],
+        )?;
+        Ok(())
     })
     .await
     .map_err(internal)
@@ -857,15 +1005,19 @@ pub struct Installation {
 /// mode 0700. A plugin of that name is installed already: refused, unless REPLACE (the new files take the folder's
 /// place whole, and the plugin turns `changed` if it was approved). The files are parsed first; nothing is copied for a
 /// manifest that does not read.
-pub fn install(root: &Path, src: &Path, replace: bool) -> villa::Result<Installation> {
+pub fn install(
+    b: &saman::Blocking,
+    root: &Path,
+    src: &Path,
+    replace: bool,
+) -> villa::Result<Installation> {
     use brokkr::store::MAX_WASM_BYTES;
-    let src = src
-        .canonicalize()
+    let src = eitri::fs::canonicalize(b, src)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", src.display())))?;
-    let dir = eitri::open_path(&src, Kind::Dir)
+    let dir = eitri::open_path(b, &src, Kind::Dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", src.display())))?;
     let read = |file: &str, cap: u64| {
-        eitri::read_regular(dir.fd.as_fd(), Path::new(file), cap)
+        eitri::read_regular(b, dir.fd.as_fd(), Path::new(file), cap)
             .map_err(|e| villa::Error::io(format!("{}: {file}: {e}", src.display())))
     };
     let manifest_bytes = read("plugin.json", brokkr::manifest::MAX_MANIFEST_BYTES)?;
@@ -873,16 +1025,15 @@ pub fn install(root: &Path, src: &Path, replace: bool) -> villa::Result<Installa
     let manifest = brokkr::parse(&manifest_bytes)
         .map_err(|e| villa::Error::invalid(format!("plugin.json: {e}")))?;
     let name = manifest.name.as_str().to_owned();
-    if root.join(&name).symlink_metadata().is_ok() && !replace {
+    if eitri::fs::symlink_metadata(b, root.join(&name)).is_ok() && !replace {
         return Err(villa::Error::invalid(format!(
             "{name} is installed already: install it with --replace to put these files in its place"
         )));
     }
-    private_dir(root).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    private_dir(b, root).map_err(|e| villa::Error::invalid(e.to_string()))?;
     // ROOT by its true name, as SRC: a link above it (macOS's /var, a moved home) is the system's; the files below
     // it are written with none followed
-    let root = &root
-        .canonicalize()
+    let root = &eitri::fs::canonicalize(b, root)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", root.display())))?;
     let dest = root.join(&name);
     let parent = root.parent().ok_or_else(|| {
@@ -890,26 +1041,38 @@ pub fn install(root: &Path, src: &Path, replace: bool) -> villa::Result<Installa
     })?;
     let stage = parent.join(format!(".plugin-new-{name}-{}", std::process::id()));
     let old = parent.join(format!(".plugin-old-{name}-{}", std::process::id()));
-    annall::done(std::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
-    annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, &stage),
+        "std::fs::remove_dir_all",
+    );
+    annall::done(
+        eitri::fs::remove_dir_all(b, &old),
+        "std::fs::remove_dir_all",
+    );
     let made = (|| -> villa::Result<()> {
-        private_dir(&stage)?;
+        private_dir(b, &stage)?;
         let pinned =
-            eitri::open_path(&stage, Kind::Dir).map_err(|e| villa::Error::io(e.to_string()))?;
+            eitri::open_path(b, &stage, Kind::Dir).map_err(|e| villa::Error::io(e.to_string()))?;
         for (file, bytes) in [("plugin.json", &manifest_bytes), ("plugin.wasm", &wasm)] {
-            eitri::write_regular(pinned.fd.as_fd(), Path::new(file), bytes, 0o600)
+            eitri::write_regular(b, pinned.fd.as_fd(), Path::new(file), bytes, 0o600)
                 .map_err(|e| villa::Error::io(format!("{file}: {e}")))?;
         }
-        if dest.symlink_metadata().is_ok() {
-            eitri::fs::rename(&dest, &old)
+        if eitri::fs::symlink_metadata(b, &dest).is_ok() {
+            eitri::fs::rename(b, &dest, &old)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
         }
-        eitri::fs::rename(&stage, &dest)
+        eitri::fs::rename(b, &stage, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))
     })();
-    annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, &old),
+        "std::fs::remove_dir_all",
+    );
     if let Err(e) = made {
-        annall::done(std::fs::remove_dir_all(&stage), "std::fs::remove_dir_all");
+        annall::done(
+            eitri::fs::remove_dir_all(b, &stage),
+            "std::fs::remove_dir_all",
+        );
         return Err(e);
     }
     Ok(Installation {
@@ -920,29 +1083,30 @@ pub fn install(root: &Path, src: &Path, replace: bool) -> villa::Result<Installa
 }
 
 /// DIR made (with its parents) and set to 0700.
-fn private_dir(dir: &Path) -> villa::Result<()> {
+fn private_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
 }
 
 /// Delete the installed plugin NAME's folder. The hub forgets its approval at its next look.
-pub fn remove(root: &Path, name: &str) -> villa::Result<()> {
+pub fn remove(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<()> {
     if brokkr::PluginName::try_from(name.to_owned()).is_err() {
         return Err(villa::Error::invalid(format!(
             "{name:?} is not a plugin name"
         )));
     }
     let dir = root.join(name);
-    if dir.symlink_metadata().is_err() {
+    if eitri::fs::symlink_metadata(b, &dir).is_err() {
         return Err(villa::Error::invalid(format!(
             "no plugin {name} is installed"
         )));
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
+    eitri::fs::remove_dir_all(b, &dir)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))
 }

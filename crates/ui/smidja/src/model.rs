@@ -189,42 +189,12 @@ pub enum Region {
     Bottom,
 }
 
-/// The right's four fixed tabs [D1].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RightTab {
-    Detail,
-    Agents,
-    Inbox,
-    PullRequests,
-}
-
-impl RightTab {
-    pub const ALL: [RightTab; 4] = [
-        RightTab::Detail,
-        RightTab::Agents,
-        RightTab::Inbox,
-        RightTab::PullRequests,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            RightTab::Detail => "detail",
-            RightTab::Agents => "agents",
-            RightTab::Inbox => "inbox",
-            RightTab::PullRequests => "pull-requests",
-        }
-    }
-
-    pub fn from_name(s: &str) -> Option<RightTab> {
-        RightTab::ALL.into_iter().find(|t| t.name() == s)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Left,
     Center(GroupId, TabId),
-    Right(RightTab),
+    /// The side panel's tab of this name.
+    Right(String),
     Bottom,
 }
 
@@ -361,15 +331,16 @@ pub struct Center {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Right {
-    pub tab: RightTab,
+    /// The shown panel's name (declared with [`crate::decl::Decl::Panel`]; empty until one is declared).
+    pub tab: String,
     pub visible: bool,
     pub width: u32,
-    pub detail_pin: Option<Selection>,
-    pub agents_conversation: Option<String>,
-    pub inbox_item: Option<String>,
-    pub pull_request: Option<String>,
-    /// Right tabs with a "changed" dot.
-    pub changed: Vec<RightTab>,
+    /// The selection that the inspector panel shows in place of the window's own (none: it follows the selection).
+    pub pin: Option<Selection>,
+    /// What each panel shows, by panel name (a conversation, an item, a request): the caller's key.
+    pub keys: BTreeMap<String, String>,
+    /// Panels with a "changed" dot.
+    pub changed: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -465,36 +436,11 @@ pub struct SavedLayout {
     pub layout: LayoutSnapshot,
 }
 
-/// The first tab each strip showed at the last chrome build: what the chrome drew, not the model's state, so never
-/// part of a comparison.
-#[derive(Debug, Default)]
-pub struct StripShown(pub(crate) std::sync::Mutex<BTreeMap<GroupId, usize>>);
-
-impl StripShown {
-    pub(crate) fn get(&self, g: GroupId) -> usize {
-        saman::lock(&self.0).get(&g).copied().unwrap_or(0)
-    }
-
-    pub(crate) fn set(&self, g: GroupId, first: usize) {
-        saman::lock(&self.0).insert(g, first);
-    }
-}
-
-impl Clone for StripShown {
-    fn clone(&self) -> Self {
-        StripShown(std::sync::Mutex::new(saman::lock(&self.0).clone()))
-    }
-}
-
-impl PartialEq for StripShown {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-/// The whole model, process-wide.
+/// One call's working copy of the workbench's data. The data's one store is the app's `tafl` models: the app reads a
+/// `Draft` from them, runs an intent on it ([`crate::transact`]) and writes the [`crate::Change`]s the intent made back.
+/// A `Draft` is never kept between calls; `smidja` keeps no state of its own.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Workbench {
+pub struct Draft {
     pub(crate) windows: Vec<OsWindow>,
     pub(crate) attention: Attention,
     pub(crate) kinds: KindTable,
@@ -508,15 +454,9 @@ pub struct Workbench {
     pub(crate) restore: Restore,
     pub(crate) notices: Vec<String>,
     pub(crate) next_id: u64,
-    /// Tab strips the user scrolled: the first tab shown and the active tab then (`drag.rs`).
-    pub(crate) strip_scroll: BTreeMap<GroupId, (usize, Option<TabId>)>,
-    /// The first tab each strip showed when the chrome was last built.
-    pub(crate) strip_shown: StripShown,
-    /// The chrome's own changes that are not the model's (a strip scrolled).
-    pub(crate) chrome_gen: u64,
 }
 
-impl Workbench {
+impl Draft {
     pub fn new() -> Self {
         Self::default()
     }

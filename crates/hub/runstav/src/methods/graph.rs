@@ -446,7 +446,6 @@ pub struct ExciseAnswer {
     pub versions: u64,
     pub txs_blanked: u64,
     pub blanked: u64,
-    pub vacuumed: bool,
     pub wal_truncated: bool,
     /// `readers` or `writer`: what kept the WAL from being truncated (close drgnx editors, then `graph scrub`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -678,27 +677,12 @@ pub struct BackupAnswer {
     pub ms: f64,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub removed: Vec<String>,
-    /// The copy of each project's edit history (`history.db`) made beside `work.db`: one per project, replaced each
-    /// night.  A failed one never fails the `work.db` copy.
-    #[serde(default, deserialize_with = "null_as_empty")]
-    pub history: Vec<HistoryCopy>,
 }
 
-/// One project's `history.db` copy.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HistoryCopy {
-    pub project: String,
-    pub path: String,
-    pub ok: bool,
-    pub bytes: u64,
-}
-
-/// What a scrub did (`graph/scrub`; the excise's own report carries the same three fields).
+/// What a scrub did (`graph/scrub`; the excise's own report carries the same two fields).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScrubAnswer {
-    pub vacuumed: bool,
     pub wal_truncated: bool,
     /// `readers` or `writer`: what kept the WAL from being truncated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -942,7 +926,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "graph/excise", GraphExcise(ExciseParams) -> ExciseAnswer,
             classes: [User], writes: true,
-            doc: "an entity's (or a tx's) text blanked in every version, its search rows and copies in the coordination tables, then VACUUM and a WAL checkpoint; the backups and transcripts still holding it, removed or redacted on request",
+            doc: "an entity's (or a tx's) text blanked in every version, its search rows and copies in the coordination tables, then a WAL checkpoint; the backups and transcripts still holding it, removed or redacted on request",
             check: check_excise,
         ),
         method!(
@@ -987,7 +971,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "graph/scrub", GraphScrub(Empty) -> ScrubAnswer,
             classes: [User], writes: true,
-            doc: "VACUUM and a WAL checkpoint (TRUNCATE) of work.db as a writer request, saying when readers keep the WAL from being truncated",
+            doc: "a WAL checkpoint (TRUNCATE) of work.db as a writer request, saying when readers keep the WAL from being truncated",
         ),
         method!(
             "graph/settings", GraphSettings(SettingsParams) -> Settings,

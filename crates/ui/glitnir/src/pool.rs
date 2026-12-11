@@ -211,6 +211,13 @@ impl Pool {
     pub fn live(&self) -> usize {
         self.slots.len()
     }
+
+    /// Whether slot `id` is the pool's and free: neither begun nor held by the compositor.
+    pub fn is_free(&self, id: usize) -> bool {
+        self.slots
+            .iter()
+            .any(|s| s.id == id && s.state == State::Free)
+    }
 }
 
 /// The tallest ring buffer, in rows (a GPU texture limit some compositors hit past it).

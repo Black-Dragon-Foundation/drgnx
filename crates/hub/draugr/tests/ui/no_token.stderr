@@ -1,0 +1,15 @@
+error[E0061]: this function takes 3 arguments but 2 arguments were supplied
+  --> tests/ui/no_token.rs:13:26
+   |
+13 |     std::hint::black_box(draugr::run(spec, std::time::Duration::from_secs(1)));
+   |                          ^^^^^^^^^^^ ---- argument #1 of type `&saman::token::Blocking` is missing
+   |
+note: function defined here
+  --> src/run.rs
+   |
+   | pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Output> {
+   |        ^^^
+help: provide the argument
+   |
+13 |     std::hint::black_box(draugr::run(/* &Blocking */, spec, std::time::Duration::from_secs(1)));
+   |                                      ++++++++++++++++

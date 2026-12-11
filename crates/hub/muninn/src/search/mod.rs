@@ -20,6 +20,8 @@ pub mod engine_setup;
 pub mod history;
 pub mod host;
 pub mod install;
+pub mod kept;
+pub mod key;
 pub mod manage;
 pub mod packs;
 pub mod power;
@@ -143,38 +145,89 @@ struct HeldEngine {
 /// The hub's Hrafn state that is not one project's: the built-in model's worker and the local engine, each shared by
 /// every project and by the entity embedder.
 pub struct Search {
+    owners: saman::tree::Tree,
     /// `<cache>/models`.
     models: PathBuf,
     exe: PathBuf,
     /// The models' installs: whether a model may be used is its row's.
     installs: Arc<install::Installs>,
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
-    /// The engine as last resolved, under the one lock every resolve holds.
-    engine: tokio::sync::Mutex<Option<HeldEngine>>,
+    /// The engine as last resolved: in its slot between the resolves, which take it out and put it back. Every resolve is
+    /// a job of `resolving`, so one runs at a time.
+    engine: Arc<Mutex<Option<HeldEngine>>>,
+    resolving: saman::ordered::Ordered,
     /// The devices every engine of the hub shares.
     devices: Arc<engine_hold::Devices>,
-    machine: std::sync::OnceLock<engine_pick::Machine>,
+    machine: tokio::sync::OnceCell<engine_pick::Machine>,
     /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
     extra: Mutex<Vec<engine_pick::EngineDevice>>,
     offer: engine_notice::Offer,
     /// The parser set every project, history and view of the hub parses with: the one owner of it.
     parsers: Arc<hrafn::chunk::Parsers>,
+    /// [`Search::stop`] ran: no engine and no worker is made again.
+    stopped: std::sync::atomic::AtomicBool,
 }
 
 impl Search {
     /// Hrafn's hub state for ENV, its installs' rows in RUNTIME, parsing with PARSERS.
-    pub fn new(env: &Env, runtime: urdr::Handle, parsers: Arc<hrafn::chunk::Parsers>) -> Search {
+    pub fn new(
+        env: &Env,
+        runtime: urdr::Handle,
+        parsers: Arc<hrafn::chunk::Parsers>,
+        owners: saman::tree::Tree,
+    ) -> Search {
         Search {
+            owners,
             parsers,
             models: models_root(env),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
-            engine: tokio::sync::Mutex::new(None),
+            engine: Arc::new(Mutex::new(None)),
+            resolving: saman::ordered::Ordered::new("search-engine-resolve"),
             devices: Arc::default(),
-            machine: std::sync::OnceLock::new(),
+            machine: tokio::sync::OnceCell::new(),
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// The owner of the search's engine resolve, started in its stop tree, on the
+    /// runtime the caller runs in: the hub's configuration of the search does it, before any request.
+    pub fn start(&self) {
+        self.resolving.start(&self.owners);
+    }
+
+    /// The stop tree the search's owners (the worker's and the reranker's turns, a project's tier 1) are started in.
+    pub fn owners(&self) -> &saman::tree::Tree {
+        &self.owners
+    }
+
+    /// Every process of the hub's search ends for good (the hub's stop): the engine's members and the reranking lane
+    /// (each process, then its owner), and the built-in model's worker (its process and its reader thread). No request
+    /// after it starts one again. A second stop finds nothing to do.
+    pub async fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // after the resolve that runs now: it puts its pool in the slot, and the stop takes it from there
+        let slot = self.engine.clone();
+        let taken = slot.clone();
+        let held = match self
+            .resolving
+            .run(async move { saman::lock(&taken).take() })
+            .await
+        {
+            Ok(held) => held,
+            // the owner has ended: no resolve runs, and the slot is taken here
+            Err(_) => saman::lock(&slot).take(),
+        };
+        if let Some(HeldEngine { got: Ok(pool), .. }) = held {
+            pool.stop().await;
+        }
+        let worker = saman::lock(&self.builtin).take();
+        if let Some(w) = worker {
+            w.stop().await;
         }
     }
 
@@ -223,9 +276,20 @@ impl Search {
         &self.offer
     }
 
-    /// This machine's GPUs and drivers, read once.
-    pub fn machine(&self) -> engine_pick::Machine {
-        self.machine.get_or_init(engine_pick::Machine::read).clone()
+    /// This machine's GPUs and drivers, read once, on a blocking thread (a read that did not finish is tried again by the
+    /// next caller; this one gets an empty machine).
+    pub async fn machine(&self) -> engine_pick::Machine {
+        match self
+            .machine
+            .get_or_try_init(|| crate::clock::blocking(engine_pick::Machine::read))
+            .await
+        {
+            Ok(m) => m.clone(),
+            Err(e) => {
+                tracing::warn!("search: this machine's GPUs were not read: {e}");
+                engine_pick::Machine::default()
+            }
+        }
     }
 
     /// The local engine pool, once CONSENTED (the user consented to the download) and its install row says the GGUF and
@@ -234,7 +298,7 @@ impl Search {
     /// at a time), and keeps the pool, or why there is none, until then; a resolve that picks the same devices keeps the
     /// pool.
     pub async fn engine(
-        &self,
+        self: &Arc<Self>,
         consented: bool,
         settings: &engine_setup::EngineSettings,
         on_battery: bool,
@@ -243,16 +307,42 @@ impl Search {
         if !consented {
             return Err(not_installed());
         }
-        let gguf = hrafn_embed::default_gguf();
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EmbedError("the engine has ended with the hub".into()));
+        }
         let cache = self
             .models
             .parent()
             .ok_or_else(not_installed)?
             .to_path_buf();
         let ready = self.engine_ready().await.ok_or_else(not_installed)?;
-        // one resolve at a time, under the lock to the end: concurrent first requests share one resolve (each lists every
-        // installed asset's devices, a process with a GPU context) and one pool
-        let mut held = self.engine.lock().await;
+        // one resolve at a time, a job of `resolving` to the end: concurrent first requests share one resolve (each lists
+        // every installed asset's devices, a process with a GPU context) and one pool
+        let (me, settings) = (self.clone(), settings.clone());
+        self.resolving
+            .run(async move {
+                let mut held = saman::lock(&me.engine).take();
+                let out = me
+                    .resolve(&mut held, &settings, on_battery, cache, ready)
+                    .await;
+                *saman::lock(&me.engine) = held;
+                out
+            })
+            .await
+            .map_err(|e| EmbedError(e.to_string()))?
+    }
+
+    /// One resolve of [`Search::engine`], on the engine HELD (taken out of its slot for it).
+    async fn resolve(
+        &self,
+        held: &mut Option<HeldEngine>,
+        settings: &engine_setup::EngineSettings,
+        on_battery: bool,
+        cache: PathBuf,
+        ready: install::Ready,
+    ) -> Result<Arc<engine_pool::EnginePool>, EmbedError> {
+        let not_installed = || EmbedError("the engine is not installed".into());
+        let gguf = hrafn_embed::default_gguf();
         // what the choice depends on: the settings, the power state and the install row (its version)
         let key = format!("{}|{on_battery}|{}", settings.key(), ready.version);
         if let Some(h) = held.as_ref()
@@ -260,10 +350,11 @@ impl Search {
         {
             return h.got.clone().map_err(EmbedError);
         }
-        let machine = self.machine();
+        let machine = self.machine().await;
         let (c, st, assets) = (cache.clone(), settings.clone(), ready.assets.clone());
-        let resolved = crate::clock::blocking(move || {
+        let resolved = crate::clock::blocking(move |b| {
             engine_setup::resolve(
+                b,
                 &c,
                 &machine,
                 &engine_pick::Visible::from_env(),
@@ -330,7 +421,7 @@ impl Search {
             });
             return Ok(pool);
         }
-        let ncpu_systemd = engine_systemd();
+        let ncpu_systemd = engine_systemd().await;
         let pin = Arc::new(Mutex::new((
             resolved.pin.clone(),
             resolved.pin_path.clone(),
@@ -350,7 +441,7 @@ impl Search {
                 let rr = hrafn_embed::RERANK_MODEL;
                 let path = self.models.join(rr.id).join(rr.file);
                 let at = path.clone();
-                let whole = crate::clock::blocking(move || std::fs::metadata(at))
+                let whole = crate::clock::blocking(move |b| eitri::fs::metadata(b, at))
                     .await
                     .is_ok_and(|m| m.is_ok_and(|m| m.len() == rr.bytes));
                 if whole {
@@ -360,6 +451,7 @@ impl Search {
                         device: Some(device.clone()),
                         limits: settings.limits,
                         systemd: ncpu_systemd.clone(),
+                        owners: self.owners.clone(),
                     })));
                 }
             }
@@ -385,7 +477,9 @@ impl Search {
                 systemd: ncpu_systemd.clone(),
                 hold: Some({
                     let probe = Arc::new(engine_hold::Probe::new());
-                    Arc::new(move |d: &str, own: &[i32]| probe.foreign(d, own))
+                    Arc::new(move |b: &saman::Blocking, d: &str, own: &[i32]| {
+                        probe.foreign(b, d, own)
+                    })
                 }),
                 free: Some(Arc::new(engine_hold::free_native)),
                 devices: self.devices.clone(),
@@ -396,14 +490,17 @@ impl Search {
             lanes.push((device, engine, rate));
         }
         let identity = identity.ok_or_else(not_installed)?;
+        // the rates are written in the order they were measured, on the blocking pool (never on the task that measured)
+        let saves = eykt::disk::Ordered::reporting("search:engine-rates", |_, e| {
+            tracing::warn!("search: the engine's rates were not saved: {e}");
+        });
         let on_rate: engine_pool::OnRate = Box::new(move |id, rate| {
             let mut p = saman::lock(&pin);
             let old = p.0.rates.insert(id.to_owned(), rate);
             // kept when it moved by a fifth, not at every batch
-            if old.is_none_or(|o| (o - rate).abs() > o * 0.2)
-                && let Err(e) = p.0.save(&p.1)
-            {
-                tracing::warn!("search: the engine's rates were not saved: {e}");
+            if old.is_none_or(|o| (o - rate).abs() > o * 0.2) {
+                let (now, path) = (p.0.clone(), p.1.clone());
+                saves.push("the engine's rates", move |b| now.save(b, &path));
             }
         });
         let pool = Arc::new(
@@ -417,12 +514,22 @@ impl Search {
         Ok(pool)
     }
 
+    /// Why the built-in worker, when there is one, runs on the CPU path after a lost GPU; none while it runs on the device
+    /// it chose (or is not started). Read from the worker's own facts when asked.
+    pub fn cpu_fallback(&self) -> Option<String> {
+        let worker = saman::lock(&self.builtin).clone()?;
+        worker.facts().fallback_reason()
+    }
+
     /// The built-in model's worker, once its install row says it is installed (and its files are there); never a
     /// download. None while it is not.
     pub async fn builtin(&self) -> Option<Arc<worker::WorkerEmbedder>> {
         let spec = default_model();
         let dir = model_dir(&self.models, spec);
         self.builtin_ready().await?;
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let mut held = saman::lock(&self.builtin);
         Some(
             held.get_or_insert_with(|| {
@@ -435,15 +542,13 @@ impl Search {
                     idle_ms: None,
                     power_root: power::root(),
                     test_args: Vec::new(),
+                    owners: self.owners.clone(),
                 }))
             })
             .clone(),
         )
     }
 }
-
-/// The `kv` key of the consent, in `runtime.db`.
-const KV_CONSENT: &str = "search.consent";
 
 const HOST: &str = "https://huggingface.co";
 
@@ -466,31 +571,28 @@ pub fn model_base(mirror: Option<&str>) -> villa::Result<Uri> {
     }
 }
 
-/// The consent the user gave, if any.
+/// The consent the user gave, if any (DB is `search.db`'s handle, [`kept`]).
 pub async fn stored_consent(db: &urdr::Handle) -> Option<Consent> {
-    let text = crate::gateway::kv_get(db, KV_CONSENT).await?;
+    let text = kept::consent(db, "model").await?;
     serde_json::from_str(&text).ok()
 }
 
 pub async fn store_consent(db: &urdr::Handle, consent: &Consent) {
     match serde_json::to_string(consent) {
-        Ok(text) => crate::gateway::kv_set(db, KV_CONSENT, &text).await,
+        Ok(text) => kept::put_consent(db, "model", &text).await,
         Err(e) => tracing::warn!("the consent does not encode: {e}"),
     }
 }
 
-/// The `kv` key of the local engine's consent (its GGUF and this machine's asset), in `runtime.db`.
-const KV_ENGINE_CONSENT: &str = "search.consent.engine";
-
-/// The consent the user gave to the engine's download, if any.
+/// The consent the user gave to the engine's download (its GGUF and this machine's asset), if any.
 pub async fn stored_engine_consent(db: &urdr::Handle) -> Option<Consent> {
-    let text = crate::gateway::kv_get(db, KV_ENGINE_CONSENT).await?;
+    let text = kept::consent(db, "engine").await?;
     serde_json::from_str(&text).ok()
 }
 
 pub async fn store_engine_consent(db: &urdr::Handle, consent: &Consent) {
     match serde_json::to_string(consent) {
-        Ok(text) => crate::gateway::kv_set(db, KV_ENGINE_CONSENT, &text).await,
+        Ok(text) => kept::put_consent(db, "engine", &text).await,
         Err(e) => tracing::warn!("the engine's consent does not encode: {e}"),
     }
 }
@@ -572,14 +674,19 @@ pub static TEST_TINY: ModelSpec = ModelSpec {
 };
 
 /// `systemd-run`, when the user's systemd manager is there to hold the engine's CPU and memory limits.
-fn engine_systemd() -> Option<PathBuf> {
+async fn engine_systemd() -> Option<PathBuf> {
     let runtime = stig::system_runtime_dir()?;
-    runtime.join("systemd").is_dir().then_some(())?;
-    std::env::var_os("PATH")?
-        .to_string_lossy()
-        .split(':')
-        .map(|d| PathBuf::from(d).join("systemd-run"))
-        .find(|p| p.is_file())
+    eitri::fs::is_dir_async(runtime.join("systemd"))
+        .await
+        .then_some(())?;
+    let path = std::env::var_os("PATH")?;
+    for d in path.to_string_lossy().split(':') {
+        let program = PathBuf::from(d).join("systemd-run");
+        if eitri::fs::is_file_async(&program).await {
+            return Some(program);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -590,12 +697,15 @@ mod tests {
 
     #[test]
     fn test_tiny_is_what_its_row_says() {
-        let fixtures =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
-        assert_eq!(state(&TEST_TINY, &fixtures), ModelState::Ready);
-        assert_eq!(model("test-tiny").unwrap().id, "test-tiny");
-        assert_eq!(model(MODELS[0].id).unwrap().id, MODELS[0].id);
-        assert!(model("no-such-model").is_none());
+        saman::entry(|b| {
+            let fixtures =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
+            assert_eq!(state(b, &TEST_TINY, &fixtures), ModelState::Ready);
+            assert_eq!(model("test-tiny").unwrap().id, "test-tiny");
+            assert_eq!(model(MODELS[0].id).unwrap().id, MODELS[0].id);
+            assert!(model("no-such-model").is_none());
+        })
+        .unwrap();
     }
 
     #[test]
@@ -627,11 +737,14 @@ mod tests {
                 at: 1.5,
             };
             {
-                let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+                let (store, db) = kept::open_test(dir.path()).await;
                 assert!(stored_consent(&db).await.is_none());
                 store_consent(&db, &consent).await;
+                // the first store ends, thread joined, before the file is opened again: a dropped store only
+                // queues its stop, so its thread could still hold the file when the next open reads it
+                kept::end_test(store).await;
             }
-            let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, db) = kept::open_test(dir.path()).await;
             assert_eq!(stored_consent(&db).await, Some(consent));
         })
     }

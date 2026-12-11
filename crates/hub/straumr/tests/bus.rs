@@ -20,8 +20,29 @@ fn job(version: u64, id: &str) -> Change {
         "i1".into(),
         version,
         None,
-        Delta::Jobs { ids: ids(&[id]) },
+        Delta::Jobs {
+            ids: ids(&[id]),
+            checks: ids(&[]),
+        },
     )
+}
+
+fn job_delta(jobs: &[&str], checks: &[&str]) -> Delta {
+    Delta::Jobs {
+        ids: ids(jobs),
+        checks: ids(checks),
+    }
+}
+
+// [D] pure (D8): two job deltas join into one that names both sets of jobs and both sets of checks, and the checks are
+// entities of it too
+#[test]
+fn joins_checks_of_two_job_deltas() {
+    let mut a = job_delta(&["j1"], &["c1"]);
+    let b = job_delta(&["j2"], &["c2"]);
+    assert!(a.join(&b));
+    assert_eq!(a, job_delta(&["j1", "j2"], &["c1", "c2"]));
+    assert_eq!(a.entities().count(), 4, "jobs and checks are named");
 }
 
 fn at(s: &str, instance: &str, version: u64) -> Cursor {
@@ -104,11 +125,11 @@ fn a_cursor_behind_the_ring_gets_a_behind_resync_and_the_owner_is_never_blocked(
     let mut sub = bus.subscribe([at("jobs", "i1", 0)]);
     // changes of other kinds cannot be joined, so the ring has to drop
     let kinds = [
-        Delta::Jobs { ids: ids(&["a"]) },
+        job_delta(&["a"], &[]),
         Delta::Sessions { ids: ids(&["b"]) },
-        Delta::Jobs { ids: ids(&["c"]) },
+        job_delta(&["c"], &[]),
         Delta::Sessions { ids: ids(&["d"]) },
-        Delta::Jobs { ids: ids(&["e"]) },
+        job_delta(&["e"], &[]),
     ];
     for (i, delta) in kinds.into_iter().enumerate() {
         let pushed = bus.publish(Change::new(
@@ -234,6 +255,54 @@ fn a_change_waits_for_its_cause_and_a_subscriber_that_does_not_follow_the_cause_
         "the cause first"
     );
     assert!(both.waiting().is_empty());
+}
+
+// [D] pure (the property test's case: records 2 waits for history 1, history 2 for records 2; history's ring goes over
+// its bound and joins its oldest two)
+#[test]
+fn a_join_never_gives_an_older_change_a_cause_it_did_not_have() {
+    let bus = Bus::new(Limits {
+        max_changes: 3,
+        ..Limits::default()
+    });
+    bus.register(store("records"), "r1", 0);
+    bus.register(store("history"), "h1", 0);
+    let mut sub = bus.subscribe([at("records", "r1", 0), at("history", "h1", 0)]);
+    let cause = |s: &str, version| {
+        Some(Cause {
+            store: store(s),
+            version,
+        })
+    };
+    let rec = |v: u64, cause| {
+        let delta = Delta::Records {
+            ids: ids(&[&format!("t{v}")]),
+        };
+        Change::new(store("records"), "r1".into(), v, cause, delta)
+    };
+    let hist = |v: u64, cause| {
+        let delta = Delta::Presence {
+            keys: ids(&[&format!("d{v}")]),
+        };
+        Change::new(store("history"), "h1".into(), v, cause, delta)
+    };
+    bus.publish(hist(1, None));
+    bus.publish(rec(1, None));
+    bus.publish(rec(2, cause("history", 1)));
+    bus.publish(hist(2, cause("records", 2)));
+    bus.publish(hist(3, None));
+    bus.publish(hist(4, None));
+    drain(&mut sub);
+    assert!(
+        sub.waiting().is_empty(),
+        "nothing waits: {:?}",
+        sub.waiting()
+    );
+    assert!(
+        sub.lag().iter().all(|(_, a)| *a == 0),
+        "caught up: {:?}",
+        sub.lag()
+    );
 }
 
 // [D] pure
@@ -381,6 +450,113 @@ fn next_waits_for_the_bus_and_wakes_on_a_publish() {
         };
         assert_eq!(c.version, 1);
     });
+}
+
+// [D] pure
+#[test]
+fn streams_deltas_join_by_stream() {
+    let mut a = Delta::Streams {
+        streams: ids(&["1"]),
+        docs: ids(&["d1"]),
+    };
+    let b = Delta::Streams {
+        streams: ids(&["2"]),
+        docs: ids(&["d2"]),
+    };
+    assert!(a.same_kind(&b));
+    assert!(a.join(&b), "two stream deltas join");
+    assert_eq!(
+        a,
+        Delta::Streams {
+            streams: ids(&["1", "2"]),
+            docs: ids(&["d1", "d2"]),
+        },
+        "the union of both sets"
+    );
+    assert_eq!(a.entities().count(), 4, "streams and documents are named");
+    let mut jobs = job_delta(&["j"], &[]);
+    assert!(!jobs.join(&b), "another kind never joins");
+    assert!(!a.join(&Delta::Snapshot));
+}
+
+// [D] pure
+#[test]
+fn docs_deltas_join_and_a_full_ring_of_them_never_waits() {
+    let mut a = Delta::Docs { ids: ids(&["1"]) };
+    assert!(a.join(&Delta::Docs { ids: ids(&["2"]) }));
+    assert_eq!(
+        a,
+        Delta::Docs {
+            ids: ids(&["1", "2"])
+        },
+        "the union"
+    );
+    assert_eq!(a.entities().count(), 2, "the documents are named");
+    assert!(!a.join(&job_delta(&["1"], &[])));
+    // the editor's document store: a ring of 2 and 10 edits, published with no reader
+    let bus = Bus::new(Limits {
+        max_changes: 2,
+        ..Limits::default()
+    });
+    let owner = straumr::Volatile::new(&bus, "docs", "i1".into());
+    let mut slow = bus.subscribe([owner.cursor()]);
+    for n in 0..10 {
+        owner.transition(Delta::Docs {
+            ids: ids(&[&n.to_string()]),
+        });
+    }
+    let got = drain(&mut slow);
+    let last = got.last().map(|d| match d {
+        Delivery::Change(c) => c.version,
+        Delivery::Resync(r) => r.head.version,
+    });
+    assert_eq!(
+        last,
+        Some(10),
+        "the slow subscriber ends at the owner's version"
+    );
+}
+
+fn pressure(store: &str, state: &str, at_ms: u64) -> Delta {
+    Delta::Pressure {
+        store: store.into(),
+        state: state.into(),
+        why: (state != "normal").then(|| "commits take 400 ms".to_owned()),
+        at_ms,
+    }
+}
+
+// [D] pure
+/// A store's pressure is a fact on the bus: two of them join into the newer, and a reader takes each ring's newest change
+/// from the bus (`last`, `lasts_of`), asking no owner.
+#[test]
+fn a_pressure_fact_joins_to_the_newer_and_the_bus_gives_each_stores_last() {
+    let mut old = pressure("code/a.db", "elevated", 10);
+    assert!(old.join(&pressure("code/a.db", "saturated", 20)));
+    assert_eq!(old, pressure("code/a.db", "saturated", 20), "the newer one");
+    assert_eq!(old.entities().count(), 0, "it names no entity");
+    assert!(!old.join(&job_delta(&["1"], &[])));
+
+    let bus = Bus::new(Limits::default());
+    assert!(bus.last(&"store-pressure/code/a.db".into()).is_none());
+    let a = straumr::Volatile::new(&bus, "store-pressure/code/a.db", "i1".into());
+    let v = straumr::Volatile::new(&bus, "store-pressure/vectors/v.db", "i2".into());
+    let other = straumr::Volatile::new(&bus, "docs", "i3".into());
+    assert!(
+        bus.last(&"store-pressure/code/a.db".into()).is_none(),
+        "registered, nothing published: no fact"
+    );
+    a.transition(pressure("code/a.db", "elevated", 10));
+    a.transition(pressure("code/a.db", "normal", 30));
+    v.transition(pressure("vectors/v.db", "saturated", 25));
+    other.transition(Delta::Docs { ids: ids(&["1"]) });
+    let last = bus.last(&"store-pressure/code/a.db".into()).unwrap();
+    assert_eq!(last.version, 2);
+    assert_eq!(last.delta, pressure("code/a.db", "normal", 30));
+    let facts = bus.lasts_of("store-pressure/");
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    assert_eq!(facts[0].delta, pressure("code/a.db", "normal", 30));
+    assert_eq!(facts[1].delta, pressure("vectors/v.db", "saturated", 25));
 }
 
 /// Polls F once without a waker that does anything: Some when it is ready.

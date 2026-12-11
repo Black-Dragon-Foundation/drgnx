@@ -1121,59 +1121,62 @@ mod tests {
 
     #[test]
     fn every_case_in_the_shared_table() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../test/fixtures/huginn/cases.json"
-        );
-        let table =
-            eitri::read_string(std::path::Path::new(path), 1 << 24).expect("the shared case table");
-        let rows: Vec<Value> = serde_json::from_str(&table).expect("cases.json is JSON");
-        let mut ids = HashSet::new();
-        let mut failures = Vec::new();
-        for row in &rows {
-            let id = row["id"].as_str().expect("every row has an id");
-            assert!(ids.insert(id), "duplicate id {id}");
-            let text = row["text"].as_str().expect("every row has a text");
-            // An id starting `bytes-` is one byte per character (README.md).
-            let bytes: Vec<u8> = if id.starts_with("bytes-") {
-                text.chars()
-                    .map(|c| u8::try_from(u32::from(c)).expect("a bytes- row is below U+0100"))
-                    .collect()
-            } else {
-                text.as_bytes().to_vec()
-            };
-            match (row["expect"].as_str(), read_all(&bytes, Limits::default())) {
-                (Some("accept"), Ok(nodes)) => {
-                    let actual = dump_all(&nodes);
-                    if !same(&row["dump"], &actual) {
-                        failures.push(format!("{id}: expected {}, read {actual}", row["dump"]));
+        saman::entry(|b| {
+            let path = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../test/fixtures/huginn/cases.json"
+            );
+            let table = eitri::read_string(b, std::path::Path::new(path), 1 << 24)
+                .expect("the shared case table");
+            let rows: Vec<Value> = serde_json::from_str(&table).expect("cases.json is JSON");
+            let mut ids = HashSet::new();
+            let mut failures = Vec::new();
+            for row in &rows {
+                let id = row["id"].as_str().expect("every row has an id");
+                assert!(ids.insert(id), "duplicate id {id}");
+                let text = row["text"].as_str().expect("every row has a text");
+                // An id starting `bytes-` is one byte per character (README.md).
+                let bytes: Vec<u8> = if id.starts_with("bytes-") {
+                    text.chars()
+                        .map(|c| u8::try_from(u32::from(c)).expect("a bytes- row is below U+0100"))
+                        .collect()
+                } else {
+                    text.as_bytes().to_vec()
+                };
+                match (row["expect"].as_str(), read_all(&bytes, Limits::default())) {
+                    (Some("accept"), Ok(nodes)) => {
+                        let actual = dump_all(&nodes);
+                        if !same(&row["dump"], &actual) {
+                            failures.push(format!("{id}: expected {}, read {actual}", row["dump"]));
+                        }
                     }
-                }
-                (Some("accept"), Err(r)) => failures.push(format!("{id}: refused: {r}")),
-                (Some("refuse" | "refuse-rust-only"), Err(r)) => {
-                    let kind = format!("{:?}", r.kind);
-                    if row["kind"].as_str() != Some(kind.as_str())
-                        || row["at"].as_u64() != Some(r.span.start as u64)
-                    {
-                        failures.push(format!(
-                            "{id}: expected {} at {}, got {kind} at {}: {}",
-                            row["kind"], row["at"], r.span.start, r.message
-                        ));
+                    (Some("accept"), Err(r)) => failures.push(format!("{id}: refused: {r}")),
+                    (Some("refuse" | "refuse-rust-only"), Err(r)) => {
+                        let kind = format!("{:?}", r.kind);
+                        if row["kind"].as_str() != Some(kind.as_str())
+                            || row["at"].as_u64() != Some(r.span.start as u64)
+                        {
+                            failures.push(format!(
+                                "{id}: expected {} at {}, got {kind} at {}: {}",
+                                row["kind"], row["at"], r.span.start, r.message
+                            ));
+                        }
                     }
+                    (Some("refuse" | "refuse-rust-only"), Ok(nodes)) => {
+                        failures.push(format!("{id}: read {}", dump_all(&nodes)));
+                    }
+                    (other, _) => failures.push(format!("{id}: unknown expect {other:?}")),
                 }
-                (Some("refuse" | "refuse-rust-only"), Ok(nodes)) => {
-                    failures.push(format!("{id}: read {}", dump_all(&nodes)));
-                }
-                (other, _) => failures.push(format!("{id}: unknown expect {other:?}")),
             }
-        }
-        assert!(
-            failures.is_empty(),
-            "{} of {} rows:\n{}",
-            failures.len(),
-            rows.len(),
-            failures.join("\n")
-        );
+            assert!(
+                failures.is_empty(),
+                "{} of {} rows:\n{}",
+                failures.len(),
+                rows.len(),
+                failures.join("\n")
+            );
+        })
+        .unwrap();
     }
 
     #[test]

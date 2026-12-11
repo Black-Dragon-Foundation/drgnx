@@ -21,12 +21,12 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Fx {
+    fn new(b2: &saman::Blocking) -> Fx {
         let dir = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = std::fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         for d in [
             "home/.claude",
             "home/.codex",
@@ -35,11 +35,11 @@ impl Fx {
             "run",
             "t",
         ] {
-            std::fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
-        eitri::fs::write(b.join("home/.codex/auth.json"), "codex-token").unwrap();
-        eitri::fs::write(b.join("home/secret.txt"), "home-file").unwrap();
-        eitri::fs::write(b.join("wt/.codex/config.toml"), "orig").unwrap();
+        eitri::fs::write(b2, b.join("home/.codex/auth.json"), "codex-token").unwrap();
+        eitri::fs::write(b2, b.join("home/secret.txt"), "home-file").unwrap();
+        eitri::fs::write(b2, b.join("wt/.codex/config.toml"), "orig").unwrap();
         Fx { _dir: dir, b }
     }
 
@@ -72,28 +72,31 @@ impl Fx {
             trace: None,
             ro_files: Vec::new(),
             gateway_url_env: Vec::new(),
+            secrets_bus: false,
         }
     }
 
     /// Run the plan in `shape` on `tier`; its exit code.  A tier that is not usable here fails the test.
-    fn run(&self, tier: Tier, plan: &LaunchPlan, shape: &SessionShape) -> i32 {
-        self.run_with(tier, plan, shape, || ())
+    fn run(&self, b: &saman::Blocking, tier: Tier, plan: &LaunchPlan, shape: &SessionShape) -> i32 {
+        self.run_with(b, tier, plan, shape, || ())
     }
 
     /// [`Fx::run`] in the hub's order: nothing has made the session dir before the launch, and `between` runs after the
     /// launch and before the spawn (where `agents/start` binds the session's `mcp.sock`).
     fn run_with(
         &self,
+        b: &saman::Blocking,
         tier: Tier,
         plan: &LaunchPlan,
         shape: &SessionShape,
         between: impl FnOnce(),
     ) -> i32 {
-        let sb = sandbox(tier);
+        let sb = sandbox(b, tier);
         let env = self.env();
-        let launch = launch_on(&env, &sb, plan, shape).unwrap_or_else(|r| panic!("refused: {r}"));
+        let launch =
+            launch_on(b, &env, &sb, plan, shape).unwrap_or_else(|r| panic!("refused: {r}"));
         between();
-        saman::block_on_current(async {
+        saman::apart(b, "launch-wait", async {
             let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
             let deadline = std::time::Duration::from_secs(20);
             if let Some(fd) = launch.status {
@@ -103,6 +106,7 @@ impl Fx {
             let status = child.wait().await.expect("wait").expect("status");
             status.code().unwrap_or(-1)
         })
+        .unwrap()
     }
 
     fn shape(&self, net: NetCell) -> SessionShape {
@@ -120,8 +124,8 @@ impl Fx {
 }
 
 /// The sandbox of `tier` here; a tier that is not usable fails the test.
-fn sandbox(tier: Tier) -> Sandbox {
-    Sandbox::detect(tier, helper_at(Path::new(RATATOSKR)), None)
+fn sandbox(b: &saman::Blocking, tier: Tier) -> Sandbox {
+    Sandbox::detect(b, tier, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the {tier:?} tier is not usable here: {r}"))
 }
 
@@ -144,35 +148,39 @@ fn reduced() -> Tier {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_new_sessions_launch_makes_its_dir_and_a_refused_one_leaves_none() {
-    let fx = Fx::new();
-    let env = fx.env();
-    let socket = paths::socket_path(&env);
-    let dir = paths::session_dir(&env, &socket, "S1").unwrap();
-    assert!(std::fs::symlink_metadata(&dir).is_err());
-    let mcp = dir.join(paths::SESSION_MCP_SOCKET);
-    let script = format!("[ -S {m} ] || exit 11; exit 0", m = mcp.display());
-    let mut bound = None;
-    let code = fx.run_with(
-        reduced(),
-        &fx.plan(&script),
-        &fx.shape(NetCell::ProviderOnly),
-        || bound = Some(std::os::unix::net::UnixListener::bind(&mcp).unwrap()),
-    );
-    assert_eq!(code, 0, "the agent did not find mcp.sock");
-    drop(bound);
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let socket = paths::socket_path(b, &env);
+        let dir = paths::session_dir(&env, &socket, "S1").unwrap();
+        assert!(eitri::fs::symlink_metadata(b, &dir).is_err());
+        let mcp = dir.join(paths::SESSION_MCP_SOCKET);
+        let script = format!("[ -S {m} ] || exit 11; exit 0", m = mcp.display());
+        let mut bound = None;
+        let code = fx.run_with(
+            b,
+            reduced(),
+            &fx.plan(&script),
+            &fx.shape(NetCell::ProviderOnly),
+            || bound = Some(eitri::socket::listen_unix(b, &mcp).unwrap()),
+        );
+        assert_eq!(code, 0, "the agent did not find mcp.sock");
+        drop(bound);
 
-    let gone = paths::session_dir(&env, &socket, "S2").unwrap();
-    let mut shape = fx.shape(NetCell::ProviderOnly);
-    shape.sid = "S2".into();
-    shape.write = vec![fx.p("home")];
-    let refused = launch_on(&env, &sandbox(reduced()), &fx.plan("exit 0"), &shape)
-        .expect_err("a writable home is refused");
-    assert_eq!(refused.rule, gleipnir::Rule::ExposesUser, "{refused}");
-    assert!(
-        std::fs::symlink_metadata(&gone).is_err(),
-        "{} was left",
-        gone.display()
-    );
+        let gone = paths::session_dir(&env, &socket, "S2").unwrap();
+        let mut shape = fx.shape(NetCell::ProviderOnly);
+        shape.sid = "S2".into();
+        shape.write = vec![fx.p("home")];
+        let refused = launch_on(b, &env, &sandbox(b, reduced()), &fx.plan("exit 0"), &shape)
+            .expect_err("a writable home is refused");
+        assert_eq!(refused.rule, gleipnir::Rule::ExposesUser, "{refused}");
+        assert!(
+            eitri::fs::symlink_metadata(b, &gone).is_err(),
+            "{} was left",
+            gone.display()
+        );
+    })
+    .unwrap();
 }
 
 /// The hub speaks ACP on an agent session's stdin and stdout: what it writes reaches the program inside the sandbox
@@ -180,31 +188,35 @@ fn a_new_sessions_launch_makes_its_dir_and_a_refused_one_leaves_none() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn an_agent_sessions_stdin_reaches_the_program_inside() {
-    use tokio::io::AsyncWriteExt;
-    let fx = Fx::new();
-    let env = fx.env();
-    let plan = fx.plan("read -r l || exit 11; [ \"$l\" = ping ] || exit 12; exit 0");
-    let launch = launch_on(
-        &env,
-        &sandbox(reduced()),
-        &plan,
-        &fx.shape(NetCell::ProviderOnly),
-    )
-    .unwrap_or_else(|r| panic!("refused: {r}"));
-    let launch = with_stdin(launch);
-    let code = saman::block_on_current(async {
-        let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
-        let mut stdin = child.take_stdin().expect("a pipe on the agent's stdin");
-        if let Some(fd) = launch.status {
-            gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
-                .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
-        }
-        stdin.write_all(b"ping\n").await.expect("write");
-        drop(stdin);
-        let status = child.wait().await.expect("wait").expect("status");
-        status.code().unwrap_or(-1)
-    });
-    assert_eq!(code, 0, "the program did not read the hub's line");
+    saman::entry(|b| {
+        use tokio::io::AsyncWriteExt;
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let plan = fx.plan("read -r l || exit 11; [ \"$l\" = ping ] || exit 12; exit 0");
+        let launch = launch_on(
+            b,
+            &env,
+            &sandbox(b, reduced()),
+            &plan,
+            &fx.shape(NetCell::ProviderOnly),
+        )
+        .unwrap_or_else(|r| panic!("refused: {r}"));
+        let launch = with_stdin(launch);
+        let code = saman::block_on_current(async {
+            let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
+            let mut stdin = child.take_stdin().expect("a pipe on the agent's stdin");
+            if let Some(fd) = launch.status {
+                gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
+                    .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
+            }
+            stdin.write_all(b"ping\n").await.expect("write");
+            drop(stdin);
+            let status = child.wait().await.expect("wait").expect("status");
+            status.code().unwrap_or(-1)
+        });
+        assert_eq!(code, 0, "the program did not read the hub's line");
+    })
+    .unwrap();
 }
 
 /// A Messages API request body the mock LLM's script answers (`msg-1`).
@@ -213,11 +225,11 @@ const BODY: &str =
 
 /// `ratatoskr-mock llm` (domr's, built beside this binary: `cargo build -p domr`) on the conformance fixture's script,
 /// logging to the fixture's `llm.log`: the child, its port and the log.
-fn mock_llm(fx: &Fx) -> (std::process::Child, u16, PathBuf) {
+fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (std::process::Child, u16, PathBuf) {
     use std::io::BufRead;
     let mock = Path::new(RATATOSKR).with_file_name("ratatoskr-mock");
     assert!(
-        mock.is_file(),
+        eitri::fs::is_file(b, &mock),
         "{} is not built: cargo build -p domr",
         mock.display()
     );
@@ -230,6 +242,7 @@ fn mock_llm(fx: &Fx) -> (std::process::Child, u16, PathBuf) {
         .arg("--log")
         .arg(&log)
         .spawn(
+            b,
             ratatoskr::proc::Io::Inherit,
             ratatoskr::proc::Io::Pipe,
             ratatoskr::proc::Io::Inherit,
@@ -255,16 +268,17 @@ fn mock_llm(fx: &Fx) -> (std::process::Child, u16, PathBuf) {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
+    saman::entry(|b| {
     use ratatoskr::client::Client;
     use serde_json::json;
-    let fx = Fx::new();
+    let fx = Fx::new(b);
     let env = fx.env();
-    let (mut llm, port, log) = mock_llm(&fx);
+    let (mut llm, port, log) = mock_llm(b, &fx);
     let me = std::process::id();
     // the hub's runtime dir is private, as a user's is
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(fx.p("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        eitri::fs::set_permissions(b, fx.p("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
         .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
@@ -277,10 +291,10 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
             ("RATATOSKR_SUPERVISOR", PathBuf::from("none")),
         ])
         .current_dir(fx.p(""))
-        .spawn(
+        .spawn(b,
             ratatoskr::proc::Io::Null,
             ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::file(eitri::create_exclusive(&fx.p("hub.err"), 0o666).unwrap()),
+            ratatoskr::proc::Io::file(eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap()),
         )
         .expect("the hub");
     let within = Duration::from_secs(10);
@@ -288,7 +302,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     let mut c = skuld::wait_until(
         "the hub answers a client (its stderr is hub.err)",
         30,
-        || Client::user(&env, Duration::from_secs(2)).ok(),
+        || Client::user(b, &env, Duration::from_secs(2)).ok(),
     );
     let provider = json!({"a": {"kind": "anthropic", "url": format!("http://127.0.0.1:{port}"),
                                 "caps": ["chat"], "messages": true}});
@@ -325,7 +339,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     plan.gateway = true;
     plan.env = vec![("ANTHROPIC_AUTH_TOKEN".into(), token)];
     let shape = fx.shape(NetCell::ProviderOnly);
-    let launch = launch_on(&env, &sandbox(Tier::Full), &plan, &shape)
+    let launch = launch_on(b, &env, &sandbox(b, Tier::Full), &plan, &shape)
         .unwrap_or_else(|r| panic!("refused: {r}"));
     let (code, tail) = saman::block_on_current(async {
         let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
@@ -343,9 +357,10 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     annall::done(llm.wait(), "launch_sandboxed");
     assert_eq!(code, 0, "the gateway was not reached: {tail}");
     assert!(
-        eitri::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),
+        eitri::fs::read_to_string(b, &log).is_ok_and(|t| t.contains("\"request\"")),
         "the mock saw no request"
     );
+}).unwrap();
 }
 
 /// The child's side of `hub_socket_identifies_its_session`: MCP over `ratatoskr mcp-bridge` to its own `mcp.sock`
@@ -376,96 +391,104 @@ exit 0
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn hub_socket_identifies_its_session() {
-    use ratatoskr::client::Client;
-    use serde_json::json;
-    let fx = Fx::new();
-    let env = fx.env();
-    let me = std::process::id();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(fx.p("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
-        .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
-        .env_clear()
-        .envs([
-            (stig::HOME_VAR, fx.p("home")),
-            (stig::SYSTEM_RUNTIME_VAR, fx.p("run")),
-            ("TMPDIR", fx.p("t")),
-            ("PATH", PathBuf::from("/usr/bin:/bin")),
-            ("RATATOSKR_SUPERVISOR", PathBuf::from("none")),
-        ])
-        .current_dir(fx.p(""))
-        .spawn(
-            ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::file(eitri::create_exclusive(&fx.p("hub.err"), 0o666).unwrap()),
-        )
-        .expect("the hub");
-    let within = Duration::from_secs(10);
-    // a look repeated: the hub says nothing when it is ready; 30 s only bounds a failure
-    let mut c = skuld::wait_until(
-        "the hub answers a client (its stderr is hub.err)",
-        30,
-        || Client::user(&env, Duration::from_secs(2)).ok(),
-    );
-    let mut sockets = Vec::new();
-    for (agent, sid) in [("agent-one", "S1"), ("agent-two", "S2")] {
-        let r = c
-            .call(
-                "mcp/session",
-                json!({"agent": agent, "sid": sid, "cwd": fx.p("wt"), "owner": me}),
-                within,
-            )
-            .expect("the session's MCP session");
-        sockets.push(r["socket"].as_str().expect("its socket").to_string());
-    }
-    // the bridge is this build's binary, copied where the child may run it
-    let bridge = fx.p("wt/ratatoskr");
-    hlaup::copy(RATATOSKR.as_ref(), &bridge).unwrap();
-    let out = fx.p("wt/child.out");
-    let script = format!("exec >{}\n{IDENTIFY}", out.display())
-        .replace("$OWN", &sockets[0])
-        .replace("$OTHER", &sockets[1])
-        .replace("$BRIDGE", bridge.to_str().unwrap());
-    let launch = launch_on(
-        &env,
-        &sandbox(Tier::Full),
-        &fx.plan(&script),
-        &fx.shape(NetCell::ProviderOnly),
-    )
-    .unwrap_or_else(|r| panic!("refused: {r}"));
-    let (code, tail) = saman::block_on_current(async {
-        let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
-        if let Some(fd) = launch.status {
-            gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
-                .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
+    saman::entry(|b| {
+        use ratatoskr::client::Client;
+        use serde_json::json;
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let me = std::process::id();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            eitri::fs::set_permissions(b, fx.p("run"), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
         }
-        let status = child.wait().await.expect("wait").expect("status");
-        (status.code().unwrap_or(-1), child.stderr_tail())
-    });
-    drop(c);
-    annall::done(hub.kill(), "launch_sandboxed");
-    annall::done(hub.wait(), "launch_sandboxed");
-    let said = eitri::fs::read_to_string(&out).unwrap_or_default();
-    assert_eq!(code, 0, "the child: {said} {tail}");
-    let line = |tag: &str| -> serde_json::Value {
-        let l = said
-            .lines()
-            .find_map(|l| l.strip_prefix(tag))
-            .unwrap_or_else(|| panic!("no {tag} in {said}"));
-        serde_json::from_str(l).unwrap()
-    };
-    let hello = line("hello: ");
-    let text = hello["result"]["content"][0]["text"].as_str().unwrap();
-    let answer: serde_json::Value = serde_json::from_str(text).unwrap();
-    assert_eq!(answer["agent"], "agent-one", "{hello}");
-    let other = line("as-other: ");
-    assert_eq!(other["result"]["isError"], true, "{other}");
-    assert_eq!(
-        other["result"]["content"][0]["text"],
-        "session: tools never take an identity"
-    );
+        let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
+            .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
+            .env_clear()
+            .envs([
+                (stig::HOME_VAR, fx.p("home")),
+                (stig::SYSTEM_RUNTIME_VAR, fx.p("run")),
+                ("TMPDIR", fx.p("t")),
+                ("PATH", PathBuf::from("/usr/bin:/bin")),
+                ("RATATOSKR_SUPERVISOR", PathBuf::from("none")),
+            ])
+            .current_dir(fx.p(""))
+            .spawn(
+                b,
+                ratatoskr::proc::Io::Null,
+                ratatoskr::proc::Io::Null,
+                ratatoskr::proc::Io::file(
+                    eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap(),
+                ),
+            )
+            .expect("the hub");
+        let within = Duration::from_secs(10);
+        // a look repeated: the hub says nothing when it is ready; 30 s only bounds a failure
+        let mut c = skuld::wait_until(
+            "the hub answers a client (its stderr is hub.err)",
+            30,
+            || Client::user(b, &env, Duration::from_secs(2)).ok(),
+        );
+        let mut sockets = Vec::new();
+        for (agent, sid) in [("agent-one", "S1"), ("agent-two", "S2")] {
+            let r = c
+                .call(
+                    "mcp/session",
+                    json!({"agent": agent, "sid": sid, "cwd": fx.p("wt"), "owner": me}),
+                    within,
+                )
+                .expect("the session's MCP session");
+            sockets.push(r["socket"].as_str().expect("its socket").to_string());
+        }
+        // the bridge is this build's binary, copied where the child may run it
+        let bridge = fx.p("wt/ratatoskr");
+        hlaup::copy(b, RATATOSKR.as_ref(), &bridge).unwrap();
+        let out = fx.p("wt/child.out");
+        let script = format!("exec >{}\n{IDENTIFY}", out.display())
+            .replace("$OWN", &sockets[0])
+            .replace("$OTHER", &sockets[1])
+            .replace("$BRIDGE", bridge.to_str().unwrap());
+        let launch = launch_on(
+            b,
+            &env,
+            &sandbox(b, Tier::Full),
+            &fx.plan(&script),
+            &fx.shape(NetCell::ProviderOnly),
+        )
+        .unwrap_or_else(|r| panic!("refused: {r}"));
+        let (code, tail) = saman::block_on_current(async {
+            let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
+            if let Some(fd) = launch.status {
+                gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
+                    .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
+            }
+            let status = child.wait().await.expect("wait").expect("status");
+            (status.code().unwrap_or(-1), child.stderr_tail())
+        });
+        drop(c);
+        annall::done(hub.kill(), "launch_sandboxed");
+        annall::done(hub.wait(), "launch_sandboxed");
+        let said = eitri::fs::read_to_string(b, &out).unwrap_or_default();
+        assert_eq!(code, 0, "the child: {said} {tail}");
+        let line = |tag: &str| -> serde_json::Value {
+            let l = said
+                .lines()
+                .find_map(|l| l.strip_prefix(tag))
+                .unwrap_or_else(|| panic!("no {tag} in {said}"));
+            serde_json::from_str(l).unwrap()
+        };
+        let hello = line("hello: ");
+        let text = hello["result"]["content"][0]["text"].as_str().unwrap();
+        let answer: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(answer["agent"], "agent-one", "{hello}");
+        let other = line("as-other: ");
+        assert_eq!(other["result"]["isError"], true, "{other}");
+        assert_eq!(
+            other["result"]["content"][0]["text"],
+            "session: tools never take an identity"
+        );
+    })
+    .unwrap();
 }
 
 /// A sandboxed session reaches its provider through its own proxy: the hub's order (the launch makes the session dir,
@@ -475,61 +498,71 @@ fn hub_socket_identifies_its_session() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_session_reaches_its_provider_through_the_proxy() {
-    use ratatoskr::agents::net::SessionNet;
-    let fx = Fx::new();
-    let env = fx.env();
-    let (mut llm, port, log) = mock_llm(&fx);
-    let body = BODY;
-    let plan = fx.plan(&format!(
-        "out=$(curl -sS --proxytunnel -x \"$HTTPS_PROXY\" -H 'content-type: application/json' \
+    saman::entry(|b| {
+        use ratatoskr::agents::net::SessionNet;
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let (mut llm, port, log) = mock_llm(b, &fx);
+        let body = BODY;
+        let plan = fx.plan(&format!(
+            "out=$(curl -sS --proxytunnel -x \"$HTTPS_PROXY\" -H 'content-type: application/json' \
          -d '{body}' http://llm.test:{port}/v1/messages) || exit 11; \
          echo \"$out\" | grep -q msg-1 || exit 12; exit 0"
-    ));
-    let shape = fx.shape(NetCell::ProviderOnly);
-    let launch = launch_on(&env, &sandbox(Tier::Full), &plan, &shape)
-        .unwrap_or_else(|r| panic!("refused: {r}"));
-    let dir = paths::session_dir(&env, &paths::socket_path(&env), &shape.sid).unwrap();
-    let code = saman::block_on_current(async {
-        let allow = vec![gleipnir::net::host::parse_target(&format!("llm.test:{port}")).unwrap()];
-        let pinned = vec![("llm.test".to_string(), std::net::Ipv4Addr::LOCALHOST.into())];
-        let net = SessionNet::start(&dir, &shape.sid, allow, pinned, None).expect("the proxy");
-        let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
-        if let Some(fd) = launch.status {
-            gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
-                .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
-        }
-        let status = child.wait().await.expect("wait").expect("status");
-        let tail = child.stderr_tail();
-        drop(net);
-        (status.code().unwrap_or(-1), tail)
-    });
-    annall::done(llm.kill(), "launch_sandboxed");
-    annall::done(llm.wait(), "launch_sandboxed");
-    assert_eq!(code.0, 0, "the provider was not reached: {}", code.1);
-    assert!(
-        eitri::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"request\"")),
-        "the mock saw no request"
-    );
-    assert!(std::fs::symlink_metadata(dir.join(paths::SESSION_PROXY_SOCKET)).is_err());
+        ));
+        let shape = fx.shape(NetCell::ProviderOnly);
+        let launch = launch_on(b, &env, &sandbox(b, Tier::Full), &plan, &shape)
+            .unwrap_or_else(|r| panic!("refused: {r}"));
+        let dir = paths::session_dir(&env, &paths::socket_path(b, &env), &shape.sid).unwrap();
+        let code = saman::block_on_current(async {
+            let allow =
+                vec![gleipnir::net::host::parse_target(&format!("llm.test:{port}")).unwrap()];
+            let pinned = vec![("llm.test".to_string(), std::net::Ipv4Addr::LOCALHOST.into())];
+            let net = SessionNet::start(&dir, &shape.sid, allow, pinned, None)
+                .await
+                .expect("the proxy");
+            let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
+            if let Some(fd) = launch.status {
+                gleipnir::read_status(fd, &|| child.stderr_tail(), Duration::from_secs(20))
+                    .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
+            }
+            let status = child.wait().await.expect("wait").expect("status");
+            let tail = child.stderr_tail();
+            net.end().await;
+            (status.code().unwrap_or(-1), tail)
+        });
+        annall::done(llm.kill(), "launch_sandboxed");
+        annall::done(llm.wait(), "launch_sandboxed");
+        assert_eq!(code.0, 0, "the provider was not reached: {}", code.1);
+        assert!(
+            eitri::fs::read_to_string(b, &log).is_ok_and(|t| t.contains("\"request\"")),
+            "the mock saw no request"
+        );
+        assert!(eitri::fs::symlink_metadata(b, dir.join(paths::SESSION_PROXY_SOCKET)).is_err());
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn worker_writes_only_its_worktree() {
-    let fx = Fx::new();
-    let script = format!(
-        "echo a > {w}/a || exit 11; echo b > {o}/b 2>/dev/null && exit 12; exit 0",
-        w = fx.p("wt").display(),
-        o = fx.p("outside").display()
-    );
-    let code = fx.run(
-        reduced(),
-        &fx.plan(&script),
-        &fx.shape(NetCell::ProviderOnly),
-    );
-    assert_eq!(code, 0);
-    assert!(fx.p("wt/a").exists());
-    assert!(!fx.p("outside/b").exists());
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let script = format!(
+            "echo a > {w}/a || exit 11; echo b > {o}/b 2>/dev/null && exit 12; exit 0",
+            w = fx.p("wt").display(),
+            o = fx.p("outside").display()
+        );
+        let code = fx.run(
+            b,
+            reduced(),
+            &fx.plan(&script),
+            &fx.shape(NetCell::ProviderOnly),
+        );
+        assert_eq!(code, 0);
+        assert!(eitri::fs::present(b, fx.p("wt/a")));
+        assert!(!eitri::fs::present(b, fx.p("outside/b")));
+    })
+    .unwrap();
 }
 
 /// Bwrap's read-only bind is what pins a path inside a writable root; the reduced tier cannot
@@ -537,38 +570,46 @@ fn worker_writes_only_its_worktree() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn codex_config_is_read_only() {
-    let fx = Fx::new();
-    let script = format!(
-        "echo x > {c} 2>/dev/null && exit 12; exit 0",
-        c = fx.p("wt/.codex/config.toml").display()
-    );
-    let code = fx.run(
-        Tier::Full,
-        &fx.plan(&script),
-        &fx.shape(NetCell::ProviderOnly),
-    );
-    assert_eq!(code, 0);
-    assert_eq!(
-        eitri::fs::read_to_string(fx.p("wt/.codex/config.toml")).unwrap(),
-        "orig"
-    );
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let script = format!(
+            "echo x > {c} 2>/dev/null && exit 12; exit 0",
+            c = fx.p("wt/.codex/config.toml").display()
+        );
+        let code = fx.run(
+            b,
+            Tier::Full,
+            &fx.plan(&script),
+            &fx.shape(NetCell::ProviderOnly),
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            eitri::fs::read_to_string(b, fx.p("wt/.codex/config.toml")).unwrap(),
+            "orig"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn network_is_provider_only_under_balanced() {
-    let fx = Fx::new();
-    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let script = format!(
-        "(exec 4<>/dev/tcp/127.0.0.1/{}) 2>/dev/null && exit 12; exit 0",
-        other.local_addr().unwrap().port()
-    );
-    let code = fx.run(
-        reduced(),
-        &fx.plan(&script),
-        &fx.shape(NetCell::ProviderOnly),
-    );
-    assert_eq!(code, 0, "a live listener outside was reachable");
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let script = format!(
+            "(exec 4<>/dev/tcp/127.0.0.1/{}) 2>/dev/null && exit 12; exit 0",
+            other.local_addr().unwrap().port()
+        );
+        let code = fx.run(
+            b,
+            reduced(),
+            &fx.plan(&script),
+            &fx.shape(NetCell::ProviderOnly),
+        );
+        assert_eq!(code, 0, "a live listener outside was reachable");
+    })
+    .unwrap();
 }
 
 /// The folder Claude Code keeps a project's sessions in, under `~/.claude/projects`: its path with every character
@@ -591,57 +632,60 @@ fn claude_folder(project: &Path) -> String {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn the_login_dir_takes_only_the_token_and_the_sessions_state() {
-    let fx = Fx::new();
-    let c = fx.p("home/.claude");
-    for d in ["hooks", "commands", "shell-snapshots"] {
-        std::fs::create_dir_all(c.join(d)).unwrap();
-    }
-    eitri::fs::write(c.join("settings.json"), "{}").unwrap();
-    eitri::fs::write(c.join("commands/c.md"), "orig").unwrap();
-    eitri::fs::write(c.join(".credentials.json"), "old").unwrap();
-    eitri::fs::write(c.join("shell-snapshots/snapshot-zsh-1.sh"), "orig").unwrap();
-    let project = c.join("projects").join(claude_folder(&fx.p("wt")));
-    let script = format!(
-        "cat {c}/settings.json >/dev/null || exit 10; \
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let c = fx.p("home/.claude");
+        for d in ["hooks", "commands", "shell-snapshots"] {
+            eitri::fs::create_dir_all(b, c.join(d)).unwrap();
+        }
+        eitri::fs::write(b, c.join("settings.json"), "{}").unwrap();
+        eitri::fs::write(b, c.join("commands/c.md"), "orig").unwrap();
+        eitri::fs::write(b, c.join(".credentials.json"), "old").unwrap();
+        eitri::fs::write(b, c.join("shell-snapshots/snapshot-zsh-1.sh"), "orig").unwrap();
+        let project = c.join("projects").join(claude_folder(&fx.p("wt")));
+        let script = format!(
+            "cat {c}/settings.json >/dev/null || exit 10; \
          for f in settings.json commands/c.md; do echo x >> {c}/$f 2>/dev/null && exit 13; done; \
          for f in settings.local.json CLAUDE.md hooks/h.sh shell-snapshots/snapshot-zsh-1.sh; do \
            echo x >> {c}/$f 2>/dev/null; done; \
          mv {c}/settings.json {c}/moved 2>/dev/null && exit 14; mkdir {c}/plugins 2>/dev/null; \
          cat {x}/auth.json 2>/dev/null && exit 16; \
          echo new > {c}/.credentials.json || exit 11; echo t >> {p}/s.jsonl || exit 12; exit 0",
-        c = c.display(),
-        p = project.display(),
-        x = fx.p("home/.codex").display()
-    );
-    let mut tiers = vec![Tier::Full];
-    if reduced() == Tier::Reduced {
-        tiers.push(Tier::Reduced);
-    }
-    for tier in tiers {
-        let code = fx.run(tier, &fx.plan(&script), &fx.shape(NetCell::ProviderOnly));
-        assert_eq!(code, 0, "{tier:?}");
-    }
-    for (f, was) in [
-        ("settings.json", "{}"),
-        ("commands/c.md", "orig"),
-        ("shell-snapshots/snapshot-zsh-1.sh", "orig"),
-    ] {
-        assert_eq!(eitri::fs::read_to_string(c.join(f)).unwrap(), was, "{f}");
-    }
-    for f in [
-        "settings.local.json",
-        "CLAUDE.md",
-        "hooks/h.sh",
-        "plugins",
-        "moved",
-    ] {
-        assert!(!c.join(f).exists(), "{f} was made");
-    }
-    assert_eq!(
-        eitri::fs::read_to_string(c.join(".credentials.json")).unwrap(),
-        "new\n"
-    );
-    assert!(project.join("s.jsonl").exists());
+            c = c.display(),
+            p = project.display(),
+            x = fx.p("home/.codex").display()
+        );
+        let mut tiers = vec![Tier::Full];
+        if reduced() == Tier::Reduced {
+            tiers.push(Tier::Reduced);
+        }
+        for tier in tiers {
+            let code = fx.run(b, tier, &fx.plan(&script), &fx.shape(NetCell::ProviderOnly));
+            assert_eq!(code, 0, "{tier:?}");
+        }
+        for (f, was) in [
+            ("settings.json", "{}"),
+            ("commands/c.md", "orig"),
+            ("shell-snapshots/snapshot-zsh-1.sh", "orig"),
+        ] {
+            assert_eq!(eitri::fs::read_to_string(b, c.join(f)).unwrap(), was, "{f}");
+        }
+        for f in [
+            "settings.local.json",
+            "CLAUDE.md",
+            "hooks/h.sh",
+            "plugins",
+            "moved",
+        ] {
+            assert!(!eitri::fs::present(b, c.join(f)), "{f} was made");
+        }
+        assert_eq!(
+            eitri::fs::read_to_string(b, c.join(".credentials.json")).unwrap(),
+            "new\n"
+        );
+        assert!(eitri::fs::present(b, project.join("s.jsonl")));
+    })
+    .unwrap();
 }
 
 /// Pattern D (one run, its exit code).  A chat in your project, on the full tier: Claude's folder for that project is
@@ -650,61 +694,67 @@ fn the_login_dir_takes_only_the_token_and_the_sessions_state() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_project_chat_has_a_claude_project_folder_of_its_own() {
-    let fx = Fx::new();
-    let env = fx.env();
-    let project = fx.p("proj");
-    std::fs::create_dir_all(&project).unwrap();
-    let yours = fx.p("home/.claude/projects").join(claude_folder(&project));
-    std::fs::create_dir_all(yours.join("memory")).unwrap();
-    eitri::fs::write(yours.join("you.jsonl"), "yours").unwrap();
-    eitri::fs::write(yours.join("memory/MEMORY.md"), "yours").unwrap();
-    let script = format!(
-        "cat {y}/you.jsonl 2>/dev/null && exit 11; echo x >> {y}/memory/MEMORY.md 2>/dev/null; \
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let project = fx.p("proj");
+        eitri::fs::create_dir_all(b, &project).unwrap();
+        let yours = fx.p("home/.claude/projects").join(claude_folder(&project));
+        eitri::fs::create_dir_all(b, yours.join("memory")).unwrap();
+        eitri::fs::write(b, yours.join("you.jsonl"), "yours").unwrap();
+        eitri::fs::write(b, yours.join("memory/MEMORY.md"), "yours").unwrap();
+        let script = format!(
+            "cat {y}/you.jsonl 2>/dev/null && exit 11; echo x >> {y}/memory/MEMORY.md 2>/dev/null; \
          echo t > {y}/chat.jsonl || exit 12; exit 0",
-        y = yours.display()
-    );
-    let (plan, shape) = chat_launch(&env, &fx.plan(&script), "C1", &project).unwrap();
-    let code = fx.run(Tier::Full, &plan, &shape);
-    assert_eq!(code, 0);
-    assert_eq!(
-        eitri::fs::read_to_string(yours.join("memory/MEMORY.md")).unwrap(),
-        "yours"
-    );
-    assert!(!yours.join("chat.jsonl").exists());
-    assert!(
-        scratch_dir(&env, "C1")
-            .unwrap()
-            .join("claude-project/chat.jsonl")
-            .exists()
-    );
+            y = yours.display()
+        );
+        let (plan, shape) = chat_launch(b, &env, &fx.plan(&script), "C1", &project).unwrap();
+        let code = fx.run(b, Tier::Full, &plan, &shape);
+        assert_eq!(code, 0);
+        assert_eq!(
+            eitri::fs::read_to_string(b, yours.join("memory/MEMORY.md")).unwrap(),
+            "yours"
+        );
+        assert!(!eitri::fs::present(b, yours.join("chat.jsonl")));
+        assert!(eitri::fs::present(
+            b,
+            scratch_dir(b, &env, "C1")
+                .unwrap()
+                .join("claude-project/chat.jsonl")
+        ));
+    })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn plain_chat_cannot_read_home() {
-    let fx = Fx::new();
-    let env = fx.env();
-    let scratch = scratch_dir(&env, "C1").unwrap();
-    let shape = SessionShape {
-        sid: "C1".into(),
-        cwd: scratch.clone(),
-        write: vec![scratch.clone()],
-        read: vec![],
-        net: NetCell::ProviderOnly,
-        sockets: vec![],
-        browser: None,
-        resume: None,
-    };
-    // Home lists nothing but the login dir: on the full tier home is the empty folder bwrap makes for that bind, on the
-    // reduced tier it cannot be listed at all.
-    let script = format!(
-        "echo n > note || exit 11; cat {h}/secret.txt 2>/dev/null && exit 12; \
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let scratch = scratch_dir(b, &env, "C1").unwrap();
+        let shape = SessionShape {
+            sid: "C1".into(),
+            cwd: scratch.clone(),
+            write: vec![scratch.clone()],
+            read: vec![],
+            net: NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+        };
+        // Home lists nothing but the login dir: on the full tier home is the empty folder bwrap makes for that bind, on the
+        // reduced tier it cannot be listed at all.
+        let script = format!(
+            "echo n > note || exit 11; cat {h}/secret.txt 2>/dev/null && exit 12; \
          ls -A {h} 2>/dev/null | grep -qvx .claude && exit 13; exit 0",
-        h = fx.p("home").display()
-    );
-    let code = fx.run(reduced(), &fx.plan(&script), &shape);
-    assert_eq!(code, 0);
-    assert!(scratch.join("note").exists());
+            h = fx.p("home").display()
+        );
+        let code = fx.run(b, reduced(), &fx.plan(&script), &shape);
+        assert_eq!(code, 0);
+        assert!(eitri::fs::present(b, scratch.join("note")));
+    })
+    .unwrap();
 }
 
 /// A chat in a project (the editor's agents panel, review): it starts in the project and reads it, and writes only its
@@ -712,13 +762,14 @@ fn plain_chat_cannot_read_home() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
-    let fx = Fx::new();
+    saman::entry(|b| {
+    let fx = Fx::new(b);
     let env = fx.env();
     let project = fx.p("proj");
-    std::fs::create_dir_all(project.join(".git/hooks")).unwrap();
-    eitri::fs::write(project.join(".git/config"), "[core]\n").unwrap();
-    eitri::fs::write(project.join("README"), "readme").unwrap();
-    let scratch = scratch_dir(&env, "C1").unwrap();
+    eitri::fs::create_dir_all(b, project.join(".git/hooks")).unwrap();
+    eitri::fs::write(b, project.join(".git/config"), "[core]\n").unwrap();
+    eitri::fs::write(b, project.join("README"), "readme").unwrap();
+    let scratch = scratch_dir(b, &env, "C1").unwrap();
     let script = format!(
         "[ \"$(pwd)\" = {p} ] || exit 11; grep -q readme README || exit 12; echo n > {s}/note || exit 13; \
          for f in new .envrc .git/hooks/post-checkout .git/config; do echo x >> {p}/$f 2>/dev/null && exit 14; done; \
@@ -726,13 +777,13 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
         p = project.display(),
         s = scratch.display()
     );
-    let (plan, shape) = chat_launch(&env, &fx.plan(&script), "C1", &project).unwrap();
-    let code = fx.run(reduced(), &plan, &shape);
+    let (plan, shape) = chat_launch(b, &env, &fx.plan(&script), "C1", &project).unwrap();
+    let code = fx.run(b, reduced(), &plan, &shape);
     assert_eq!(code, 0);
-    assert!(scratch.join("note").exists());
-    assert!(!project.join("new").exists() && !project.join(".envrc").exists());
+    assert!(eitri::fs::present(b, scratch.join("note")));
+    assert!(!eitri::fs::present(b, project.join("new")) && !eitri::fs::present(b, project.join(".envrc")));
     assert_eq!(
-        eitri::fs::read_to_string(project.join(".git/config")).unwrap(),
+        eitri::fs::read_to_string(b, project.join(".git/config")).unwrap(),
         "[core]\n"
     );
 
@@ -751,7 +802,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
             .args(args)
             .env(stig::HOME_VAR, fx.p("home"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .status()
+            .status(b)
             .expect("git")
             .success();
         assert!(ok, "git {args:?}");
@@ -760,7 +811,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     let linked = fx.p("lw");
     let (r, l) = (repo.to_str().unwrap(), linked.to_str().unwrap());
     git(&["init", "-q", r]);
-    eitri::fs::write(repo.join("f"), "one\n").unwrap();
+    eitri::fs::write(b, repo.join("f"), "one\n").unwrap();
     git(&["-C", r, "add", "f"]);
     git(&["-C", r, "commit", "-q", "-m", "first"]);
     git(&["-C", r, "worktree", "add", "-q", l]);
@@ -771,16 +822,17 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
          echo x > {c}/hooks/post-checkout 2>/dev/null && exit 25; exit 0",
         c = common.display()
     );
-    let config = eitri::fs::read_to_string(common.join("config")).unwrap();
-    let (plan, shape) = chat_launch(&env, &fx.plan(&script), "C2", &linked).unwrap();
+    let config = eitri::fs::read_to_string(b, common.join("config")).unwrap();
+    let (plan, shape) = chat_launch(b, &env, &fx.plan(&script), "C2", &linked).unwrap();
     assert!(shape.read.contains(&common) && !shape.write.iter().any(|w| common.starts_with(w)));
-    let code = fx.run(reduced(), &plan, &shape);
+    let code = fx.run(b, reduced(), &plan, &shape);
     assert_eq!(code, 0);
-    assert!(!common.join("planted").exists() && !common.join("hooks/post-checkout").exists());
+    assert!(!eitri::fs::present(b, common.join("planted")) && !eitri::fs::present(b, common.join("hooks/post-checkout")));
     assert_eq!(
-        eitri::fs::read_to_string(common.join("config")).unwrap(),
+        eitri::fs::read_to_string(b, common.join("config")).unwrap(),
         config
     );
+}).unwrap();
 }
 
 /// Pattern D (one run, its exit code), on the full tier and on the reduced one where the kernel has ABI 9.  The
@@ -790,7 +842,8 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn the_login_dir_shows_only_what_the_cli_loads() {
-    let fx = Fx::new();
+    saman::entry(|b| {
+    let fx = Fx::new(b);
     let c = fx.p("home/.claude");
     for d in [
         "daemon",
@@ -799,7 +852,7 @@ fn the_login_dir_shows_only_what_the_cli_loads() {
         "shell-snapshots",
         "commands",
     ] {
-        std::fs::create_dir_all(c.join(d)).unwrap();
+        eitri::fs::create_dir_all(b, c.join(d)).unwrap();
     }
     for f in [
         "daemon/control.key",
@@ -810,11 +863,11 @@ fn the_login_dir_shows_only_what_the_cli_loads() {
         "shell-snapshots/snapshot-zsh-1.sh",
         "commands/c.md",
     ] {
-        eitri::fs::write(c.join(f), "x").unwrap();
+        eitri::fs::write(b, c.join(f), "x").unwrap();
     }
-    std::fs::create_dir_all(fx.p("home/dotfiles")).unwrap();
-    eitri::fs::write(fx.p("home/dotfiles/settings.json"), "dotfile").unwrap();
-    std::os::unix::fs::symlink(fx.p("home/dotfiles/settings.json"), c.join("settings.json"))
+    eitri::fs::create_dir_all(b, fx.p("home/dotfiles")).unwrap();
+    eitri::fs::write(b, fx.p("home/dotfiles/settings.json"), "dotfile").unwrap();
+    eitri::fs::symlink(b, fx.p("home/dotfiles/settings.json"), c.join("settings.json"))
         .unwrap();
     let script = format!(
         "for f in daemon/control.key sessions/9.key projects/-other/t.jsonl projects/-other/memory/MEMORY.md \
@@ -828,9 +881,10 @@ fn the_login_dir_shows_only_what_the_cli_loads() {
         tiers.push(Tier::Reduced);
     }
     for tier in tiers {
-        let code = fx.run(tier, &fx.plan(&script), &fx.shape(NetCell::ProviderOnly));
+        let code = fx.run(b, tier, &fx.plan(&script), &fx.shape(NetCell::ProviderOnly));
         assert_eq!(code, 0, "{tier:?}");
     }
+}).unwrap();
 }
 
 /// Pattern D (one run, its exit code), full tier.  Codex keeps every session it runs, yours too, in its `sessions`
@@ -839,11 +893,12 @@ fn the_login_dir_shows_only_what_the_cli_loads() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
-    let fx = Fx::new();
+    saman::entry(|b| {
+    let fx = Fx::new(b);
     let env = fx.env();
     let s = fx.p("home/.codex/sessions");
-    std::fs::create_dir_all(s.join("2026")).unwrap();
-    eitri::fs::write(s.join("2026/old.jsonl"), "yours").unwrap();
+    eitri::fs::create_dir_all(b, s.join("2026")).unwrap();
+    eitri::fs::write(b, s.join("2026/old.jsonl"), "yours").unwrap();
     let script = format!(
         "cat {s}/2026/old.jsonl 2>/dev/null && exit 11; echo x >> {s}/2026/old.jsonl 2>/dev/null; \
          mkdir -p {s}/2026/11 && echo t > {s}/2026/11/new.jsonl || exit 12; exit 0",
@@ -851,19 +906,19 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
     );
     let mut plan = fx.plan(&script);
     plan.login_dir = Some(fx.p("home/.codex"));
-    let code = fx.run(Tier::Full, &plan, &fx.shape(NetCell::ProviderOnly));
+    let code = fx.run(b, Tier::Full, &plan, &fx.shape(NetCell::ProviderOnly));
     assert_eq!(code, 0);
     assert_eq!(
-        eitri::fs::read_to_string(s.join("2026/old.jsonl")).unwrap(),
+        eitri::fs::read_to_string(b, s.join("2026/old.jsonl")).unwrap(),
         "yours"
     );
-    assert!(!s.join("2026/11").exists());
+    assert!(!eitri::fs::present(b, s.join("2026/11")));
     assert!(
-        scratch_dir(&env, "S1")
+        eitri::fs::present(b, scratch_dir(b, &env, "S1")
             .unwrap()
-            .join("login/sessions/2026/11/new.jsonl")
-            .exists()
+            .join("login/sessions/2026/11/new.jsonl"))
     );
+}).unwrap();
 }
 
 /// B3 + B4 on the shipped layout: the worktree sits under `<state>/hub/runs` (inside Gleipnir's closed folders) and
@@ -872,11 +927,12 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
+    saman::entry(|b| {
     use ratatoskr::agents::lock::PROTECTED_RO;
-    let fx = Fx::new();
+    let fx = Fx::new(b);
     let env = fx.env();
     let wt = paths::state_dir(&env).join("hub/runs/w1");
-    std::fs::create_dir_all(wt.join(".git")).unwrap();
+    eitri::fs::create_dir_all(b, wt.join(".git")).unwrap();
     let mut plan = fx.plan(&format!(
         "echo a > {w}/a || exit 11; for f in .envrc mise.toml .claude/settings.json .git/hooks/post-merge; do \
          echo x > {w}/$f 2>/dev/null && exit 12; done; exit 0",
@@ -893,8 +949,9 @@ fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
         browser: None,
         resume: None,
     };
-    let code = fx.run(Tier::Full, &plan, &shape);
+    let code = fx.run(b, Tier::Full, &plan, &shape);
     assert_eq!(code, 0);
-    assert!(wt.join("a").exists());
-    assert_eq!(wt.join("mise.toml").metadata().unwrap().len(), 0);
+    assert!(eitri::fs::present(b, wt.join("a")));
+    assert_eq!(eitri::fs::metadata(b, wt.join("mise.toml")).unwrap().len(), 0);
+}).unwrap();
 }

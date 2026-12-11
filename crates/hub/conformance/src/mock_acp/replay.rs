@@ -21,7 +21,8 @@
 //! - **A miss** never improvises: the unmatched request is answered with JSON-RPC error -32099 (`replay miss: …;
 //!   re-record`), the expected and received lines and their first differing path go to the misses file, and the
 //!   process exits 3.  With `--strict`, recorded lines left unused when stdin closes are a miss too.  A SIGTERM (the
-//!   hub ending the session's process group) ends the replay as stdin's close does.
+//!   hub ending the session's process group) ends the replay as stdin's close does, except that a hub notification
+//!   left unread is not a miss then: the hub queues one (`session/cancel`) and signals at once, so they race.
 
 use runstav::recording::{self as rec, Normalizer, Roots, Scrub};
 use serde_json::{Map, Value, json};
@@ -88,14 +89,14 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     super::flag(args, name)
 }
 
-pub fn run(args: &[String]) -> ! {
+pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     let Some(dir) = flag(args, "--replay").map(PathBuf::from) else {
         crate::die(
             "usage: ratatoskr-mock acp --replay DIR --as KIND [--speed N] [--misses FILE] [--roots JSON] [--strict]",
         )
     };
-    let manifest = rec::read_manifest(&dir).unwrap_or_else(|e| crate::die(&e.to_string()));
-    let conns = load(&dir, &manifest).unwrap_or_else(|e| crate::die(&e));
+    let manifest = rec::read_manifest(b, &dir).unwrap_or_else(|e| crate::die(&e.to_string()));
+    let conns = load(b, &dir, &manifest).unwrap_or_else(|e| crate::die(&e));
     if conns.is_empty() {
         crate::die(&format!(
             "the recording {} has no agent connection",
@@ -143,31 +144,39 @@ pub fn run(args: &[String]) -> ! {
     let term = block_sigterm();
     let (tx, rx) = std::sync::mpsc::channel();
     let on_term = tx.clone();
-    crate::go(move || {
+    crate::go(move |_b| {
         let mut sig = 0;
         // SAFETY: TERM is an initialised signal set, SIG a valid out-pointer
         if unsafe { libc::sigwait(&term, &mut sig) } == 0 {
-            annall::done(on_term.send(None), "the end by SIGTERM");
+            annall::done(on_term.send(Input::Term), "the end by SIGTERM");
         }
     });
-    crate::go(move || {
+    crate::go(move |_b| {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&line)
-                && tx.send(Some(v)).is_err()
+                && tx.send(Input::Line(v)).is_err()
             {
                 return;
             }
         }
-        annall::done(tx.send(None), "the end of stdin");
+        annall::done(tx.send(Input::Eof), "the end of stdin");
     });
     loop {
-        r.act();
-        match rx.recv() {
-            Ok(Some(m)) => r.receive(&m),
-            Ok(None) | Err(_) => r.finish(),
+        r.act(b);
+        match saman::recv(b, &rx) {
+            Ok(Input::Line(m)) => r.receive(b, &m),
+            Ok(Input::Term) => r.finish(b, true),
+            Ok(Input::Eof) | Err(_) => r.finish(b, false),
         }
     }
+}
+
+/// What the main loop is told: a line from stdin, stdin's close, or the hub's SIGTERM.
+enum Input {
+    Line(Value),
+    Eof,
+    Term,
 }
 
 /// Blocks SIGTERM in this thread (and so in the threads it spawns after): the set, for `sigwait`.
@@ -182,8 +191,8 @@ fn block_sigterm() -> libc::sigset_t {
     }
 }
 
-fn read_jsonl(path: &Path) -> Vec<Value> {
-    eitri::fs::read_to_string(path)
+fn read_jsonl(b: &saman::Blocking, path: &Path) -> Vec<Value> {
+    eitri::fs::read_to_string(b, path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -191,10 +200,10 @@ fn read_jsonl(path: &Path) -> Vec<Value> {
 }
 
 /// The recorded connections of DIR, in their number's order, each with its session's model calls joined.
-fn load(dir: &Path, manifest: &Value) -> Result<Vec<Conn>, String> {
-    let llm = read_jsonl(&dir.join("llm.jsonl"));
+fn load(b: &saman::Blocking, dir: &Path, manifest: &Value) -> Result<Vec<Conn>, String> {
+    let llm = read_jsonl(b, &dir.join("llm.jsonl"));
     let mut conns = Vec::new();
-    let entries = std::fs::read_dir(dir.join("acp"))
+    let entries = eitri::fs::read_dir(b, dir.join("acp"))
         .map_err(|e| format!("no agent connections in {}: {e}", dir.display()))?;
     for e in entries.flatten() {
         let path = e.path();
@@ -206,7 +215,7 @@ fn load(dir: &Path, manifest: &Value) -> Result<Vec<Conn>, String> {
         else {
             continue;
         };
-        let mut lines: Vec<Line> = read_jsonl(&path)
+        let mut lines: Vec<Line> = read_jsonl(b, &path)
             .into_iter()
             .filter_map(|v| {
                 Some(Line {
@@ -355,7 +364,7 @@ impl Replay {
 
     /// A message from the hub: matched against every connection this process may still be; a session request
     /// claims the lowest that matched.
-    fn receive(&mut self, m: &Value) {
+    fn receive(&mut self, b: &saman::Blocking, m: &Value) {
         let method = m["method"].as_str().map(str::to_owned);
         let opener = method.as_deref().is_some_and(|x| OPENERS.contains(&x));
         if opener {
@@ -367,7 +376,7 @@ impl Replay {
         if !self.claimed {
             let claims = self.claims.clone();
             self.conns
-                .retain(|c| !claims.join(c.n.to_string()).exists());
+                .retain(|c| !eitri::fs::present(b, claims.join(c.n.to_string())));
         }
         let mut kept = Vec::new();
         let mut nearest: Option<(u64, Option<Value>, String)> = None;
@@ -384,6 +393,7 @@ impl Replay {
             let what = method.as_deref().unwrap_or("an answer");
             match nearest {
                 Some((n, Some(expected), path)) => self.miss(
+                    b,
                     m,
                     Some(n),
                     Some(&expected),
@@ -391,6 +401,7 @@ impl Replay {
                     &format!("{what} differs from the recorded line at {path}"),
                 ),
                 Some((n, None, _)) => self.miss(
+                    b,
                     m,
                     Some(n),
                     None,
@@ -398,6 +409,7 @@ impl Replay {
                     &format!("{what} was never sent live (nothing more is expected)"),
                 ),
                 None => self.miss(
+                    b,
                     m,
                     None,
                     None,
@@ -418,20 +430,20 @@ impl Replay {
         }
         self.conns = kept.into_iter().map(|(c, _)| c).collect();
         if opener && !self.claimed {
-            self.claim(m);
+            self.claim(b, m);
         }
     }
 
     /// Take the lowest connection still possible whose claim file this process can make.
-    fn claim(&mut self, m: &Value) {
+    fn claim(&mut self, b: &saman::Blocking, m: &Value) {
         annall::done(
-            std::fs::create_dir_all(&self.claims),
+            eitri::fs::create_dir_all(b, &self.claims),
             "make the claims folder",
         );
         let pick = self.conns.iter().position(|c| {
             std::path::absolute(self.claims.join(c.n.to_string()))
                 .ok()
-                .and_then(|p| eitri::create_new(&p, 0o644).ok())
+                .and_then(|p| eitri::create_new(b, &p, 0o644).ok())
                 .unwrap_or(false)
         });
         match pick {
@@ -441,6 +453,7 @@ impl Replay {
                 self.claimed = true;
             }
             None => self.miss(
+                b,
                 m,
                 None,
                 None,
@@ -452,7 +465,7 @@ impl Replay {
 
     /// Every action whose expectations have all arrived, in order (before a claim, the first candidate's; the
     /// others keep step).
-    fn act(&mut self) {
+    fn act(&mut self, b: &saman::Blocking) {
         while let Some(j) = next_action(&self.conns[0]) {
             let line = self.conns[0].lines[j].clone();
             let gap = line.t_ms.saturating_sub(self.conns[0].last_t);
@@ -465,7 +478,7 @@ impl Replay {
                     c.last_t = c.lines[k].t_ms;
                 }
             }
-            self.perform(&line);
+            self.perform(b, &line);
         }
     }
 
@@ -504,7 +517,7 @@ impl Replay {
         walk(v, &pairs)
     }
 
-    fn perform(&mut self, line: &Line) {
+    fn perform(&mut self, b: &saman::Blocking, line: &Line) {
         match line.dir.as_str() {
             "out" => {
                 let mut m = self.to_live(&line.msg);
@@ -519,10 +532,10 @@ impl Replay {
                 let tool = line.msg["tool"].as_str().unwrap_or_default();
                 let args = self.to_live(&line.msg["args"]).to_string();
                 // the recorded call's text is not compared: only that the server was called
-                drop(super::mcp_call(self.mcp.as_ref(), tool, &args));
+                drop(super::mcp_call(b, self.mcp.as_ref(), tool, &args));
             }
-            "effect" => self.effect(line),
-            "llm" => self.resend(line),
+            "effect" => self.effect(b, line),
+            "llm" => self.resend(b, line),
             "exit" => {
                 if let Some(s) = line.msg["stderr"].as_str() {
                     annall::err_line(s.trim_end_matches('\n'));
@@ -537,7 +550,7 @@ impl Replay {
     }
 
     /// The recorded worktree changes of LINE, into the session's cwd: files, deletions, then the commits and the head.
-    fn effect(&self, line: &Line) {
+    fn effect(&self, b2: &saman::Blocking, line: &Line) {
         let Some(wt) = self.live_wt.as_deref().map(PathBuf::from) else {
             return;
         };
@@ -545,16 +558,16 @@ impl Replay {
         let files = from.join("files");
         let mut dirs = vec![files.clone()];
         while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            for e in eitri::fs::read_dir(b2, &d).into_iter().flatten().flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if eitri::fs::is_dir(b2, &p) {
                     dirs.push(p);
                 } else if let Ok(rel) = p.strip_prefix(&files) {
                     let to = wt.join(rel);
                     if let Some(parent) = to.parent() {
-                        annall::done(std::fs::create_dir_all(parent), "make a folder");
+                        annall::done(eitri::fs::create_dir_all(b2, parent), "make a folder");
                     }
-                    if let Err(e) = std::fs::copy(&p, &to) {
+                    if let Err(e) = eitri::fs::copy(b2, &p, &to) {
                         annall::err_line(&format!(
                             "ratatoskr-mock: cannot write {}: {e}",
                             to.display()
@@ -563,14 +576,14 @@ impl Replay {
                 }
             }
         }
-        for gone in eitri::fs::read_to_string(from.join("deleted.txt"))
+        for gone in eitri::fs::read_to_string(b2, from.join("deleted.txt"))
             .unwrap_or_default()
             .lines()
             .filter(|l| !l.is_empty())
         {
             // already gone is as deleted
             annall::done(
-                std::fs::remove_file(wt.join(gone)),
+                eitri::fs::remove_file(b2, wt.join(gone)),
                 "delete a recorded file",
             );
         }
@@ -583,13 +596,14 @@ impl Replay {
                 .arg("-C")
                 .arg(&wt)
                 .args(args)
-                .status()
+                .status(b2)
                 .is_ok_and(|s| s.success())
         };
         let b = bundle.to_string_lossy().into_owned();
-        let unbundled = !bundle.exists() || git(&["bundle", "unbundle", b.as_str()]);
+        let unbundled =
+            !eitri::fs::present(b2, &bundle) || git(&["bundle", "unbundle", b.as_str()]);
         if !(unbundled && git(&["update-ref", "HEAD", head]) && git(&["read-tree", "HEAD"])) {
-            self.miss(
+            self.miss(b2,
                 &json!({}),
                 Some(self.conns[0].n),
                 Some(&line.msg),
@@ -603,9 +617,10 @@ impl Replay {
     }
 
     /// The agent's recorded model call, re-sent to its own gateway (which forwards it to the LLM replayer).
-    fn resend(&self, line: &Line) {
+    fn resend(&self, b: &saman::Blocking, line: &Line) {
         let Ok(base) = std::env::var("ANTHROPIC_BASE_URL") else {
             self.miss(
+                b,
                 &json!({}),
                 Some(self.conns[0].n),
                 Some(&line.msg),
@@ -639,7 +654,7 @@ impl Replay {
             }
         }
         head.push_str("\r\n");
-        let Ok(mut s) = std::net::TcpStream::connect(hostport) else {
+        let Ok(mut s) = eitri::socket::connect_tcp(b, hostport) else {
             annall::err_line(&format!(
                 "ratatoskr-mock: cannot reach the gateway at {hostport}"
             ));
@@ -663,6 +678,7 @@ impl Replay {
     /// A line in the misses file, the request (if M is one) answered -32099, and the end (exit 3).
     fn miss(
         &self,
+        b: &saman::Blocking,
         m: &Value,
         n: Option<u64>,
         expected: Option<&Value>,
@@ -672,9 +688,12 @@ impl Replay {
         let line = json!({"connection": n, "code": MISS, "why": why, "path": path,
             "expected": expected, "received": Scrub::default().value(m)});
         if let Some(parent) = self.misses.parent() {
-            annall::done(std::fs::create_dir_all(parent), "make the misses folder");
+            annall::done(
+                eitri::fs::create_dir_all(b, parent),
+                "make the misses folder",
+            );
         }
-        match crate::append_to(&self.misses.to_string_lossy()) {
+        match crate::append_to(b, &self.misses.to_string_lossy()) {
             Ok(mut f) => {
                 annall::done(f.write_all(format!("{line}\n").as_bytes()), "a miss line");
             }
@@ -692,18 +711,22 @@ impl Replay {
         std::process::exit(3)
     }
 
-    /// Stdin closed: with `--strict`, recorded lines never used are a miss; else the recorded clean exit.
-    fn finish(&mut self) -> ! {
+    /// Stdin closed, or the hub's SIGTERM (BY_TERM): with `--strict`, recorded lines never used are a miss; else the
+    /// recorded clean exit. At a SIGTERM a hub notification left unread is not one: the hub queues a notification
+    /// (`agents/kill`'s `session/cancel`) and signals the group at once, so it may arrive after the signal. At stdin's
+    /// close every line the hub sent has arrived.
+    fn finish(&mut self, b: &saman::Blocking, by_term: bool) -> ! {
         if self.strict && self.claimed {
             let c = &self.conns[0];
+            let raced = |l: &Line| by_term && l.dir == "in" && l.msg.get("id").is_none();
             let left: Vec<u64> = c
                 .lines
                 .iter()
-                .filter(|l| !l.done && l.dir != "exit")
+                .filter(|l| !l.done && l.dir != "exit" && !raced(l))
                 .map(|l| l.seq)
                 .collect();
             if let Some(first) = left.first() {
-                self.miss(
+                self.miss(b,
                     &json!({}),
                     Some(c.n),
                     None,

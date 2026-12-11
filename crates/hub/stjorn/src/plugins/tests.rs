@@ -13,8 +13,11 @@ struct Rig {
     dir: tempfile::TempDir,
     db: urdr::Handle,
     _store: urdr::Store,
+    _decisions: urdr::Store,
     settings: Arc<Settings>,
     plugins: Plugins,
+    /// The tree of the settings' owner of turns, which runs on the test's runtime.
+    _owners: saman::tree::Tree,
 }
 
 impl Rig {
@@ -22,11 +25,15 @@ impl Rig {
         self.dir.path().join("data").join("plugins")
     }
 
-    fn put(&self, name: &str, manifest: &str, wasm: &[u8]) {
+    async fn put(&self, name: &str, manifest: &str, wasm: &[u8]) {
         let d = self.root().join(name);
-        std::fs::create_dir_all(&d).unwrap();
-        eitri::fs::write(d.join("plugin.json"), manifest).unwrap();
-        eitri::fs::write(d.join("plugin.wasm"), wasm).unwrap();
+        eitri::fs::create_dir_all_async(&d).await.unwrap();
+        eitri::fs::write_async(d.join("plugin.json"), manifest.to_owned())
+            .await
+            .unwrap();
+        eitri::fs::write_async(d.join("plugin.wasm"), wasm.to_vec())
+            .await
+            .unwrap();
     }
 
     async fn global(&self, name: &str, value: Value) {
@@ -47,21 +54,38 @@ impl Rig {
     }
 }
 
+/// `runtime.db` and `decisions.db` in DIR, opened on a blocking thread: each store and its handle.
+async fn open_dbs(dir: &Path) -> (urdr::Store, urdr::Handle, urdr::Store, urdr::Handle) {
+    let at = dir.to_path_buf();
+    crate::clock::blocking(move |b| {
+        let (store, db) = crate::runtime_db::open(b, &at).unwrap();
+        let (decisions, kept) = vitni::decisions_db::open(b, &at).unwrap();
+        (store, db, decisions, kept)
+    })
+    .await
+    .unwrap()
+}
+
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let (store, db, decisions, kept) = open_dbs(dir.path()).await;
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
+    let owners = saman::tree::Tree::strict("plugins-test", saman::tree::Mode::Together);
+    settings.start_turns(&owners);
     settings.refresh().await;
     let plugins = Plugins::default();
     let r = Rig {
         dir,
         db: db.clone(),
         _store: store,
+        _decisions: decisions,
         settings: settings.clone(),
         plugins,
+        _owners: owners,
     };
-    r.plugins.open(r.root(), db, settings);
+    r.plugins.open(r.root(), db, kept, settings);
     r
 }
 
@@ -94,7 +118,7 @@ fn install_then_list_unapproved() {
     saman::block_on_current(async move {
         let r = rig().await;
         let m = manifest("alpha", ECHO);
-        r.put("alpha", &m, b"\0asm-one");
+        r.put("alpha", &m, b"\0asm-one").await;
         let s = r.plugins.sync().await.unwrap();
         assert_eq!(s.rows.len(), 1);
         let row = &s.rows[0];
@@ -119,12 +143,142 @@ fn install_then_list_unapproved() {
     })
 }
 
+/// The hub's start of the stores and the plugins over them, in DIR (the plugins' folder is `DIR/plugins`).
+async fn start(dir: &Path) -> (urdr::Store, urdr::Store, urdr::Handle, Plugins) {
+    let (runtime_store, db, kept_store, kept) = open_dbs(dir).await;
+    let settings = Arc::new(Settings::new());
+    settings.open(dir.to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
+    settings.refresh().await;
+    let plugins = Plugins::default();
+    plugins.open(dir.join("plugins"), db.clone(), kept, settings);
+    (runtime_store, kept_store, db, plugins)
+}
+
+async fn install_alpha(dir: &Path) {
+    let d = dir.join("plugins").join("alpha");
+    eitri::fs::create_dir_all_async(&d).await.unwrap();
+    eitri::fs::write_async(d.join("plugin.json"), manifest("alpha", ECHO))
+        .await
+        .unwrap();
+    eitri::fs::write_async(d.join("plugin.wasm"), b"one")
+        .await
+        .unwrap();
+}
+
+// [D] pure: the approval is the user's decision, kept in decisions.db: an update that makes runtime.db again (it holds
+// the hashes of the files on disk and the plugins' stores, and no decision) leaves a plugin approved, or disabled
+#[test]
+fn an_approval_and_a_disable_survive_a_rebuild_of_runtime_db() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        install_alpha(dir.path()).await;
+        {
+            let (runtime_store, kept_store, _, plugins) = start(dir.path()).await;
+            let rows = plugins.sync().await.unwrap().rows;
+            let (row, _) = plugins
+                .approve("alpha", &hash_of(&rows, "alpha"))
+                .await
+                .unwrap();
+            assert_eq!(row.state, PluginState::Approved);
+            drop(plugins);
+            vitni::decisions_db::end(runtime_store).await;
+            vitni::decisions_db::end(kept_store).await;
+        }
+        let rebuild = || {
+            let c = urdr::Connection::open(dir.path().join("runtime.db")).unwrap();
+            c.execute("update meta set value = '6' where key = 'schema'", [])
+                .unwrap();
+        };
+        rebuild();
+        {
+            let (runtime_store, kept_store, _, plugins) = start(dir.path()).await;
+            let rows = plugins.sync().await.unwrap().rows;
+            assert_eq!(state(&rows, "alpha"), PluginState::Approved, "approved");
+            let (row, _) = plugins.disable("alpha").await.unwrap();
+            assert_eq!(row.state, PluginState::Disabled);
+            drop(plugins);
+            vitni::decisions_db::end(runtime_store).await;
+            vitni::decisions_db::end(kept_store).await;
+        }
+        rebuild();
+        let (_runtime_store, _kept_store, _, plugins) = start(dir.path()).await;
+        let rows = plugins.sync().await.unwrap().rows;
+        assert_eq!(state(&rows, "alpha"), PluginState::Disabled, "disabled");
+    })
+}
+
+// [D] pure: the first start of a hub with decisions.db takes over the approvals runtime.db's `plugin` table kept: they
+// move in one write and the table's columns are cleared. A later start takes nothing: the file has approvals by then.
+#[test]
+fn the_carry_over_moves_the_old_approvals_once() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        install_alpha(dir.path()).await;
+        let (runtime_store, db, kept_store, kept) = open_dbs(dir.path()).await;
+        let hash = hex(&brokkr::plugin_hash(
+            manifest("alpha", ECHO).as_bytes(),
+            b"one",
+        ));
+        let old = hash.clone();
+        db.write(move |c| {
+            c.execute(
+                "insert into plugin(name, hash, approved_hash, approved_at, enabled, approved_reach) \
+                 values ('alpha', ?1, ?1, 5.0, 1, '{\"abilities\":[\"echo\"],\"hooks\":[],\"hosts\":[]}')",
+                [&old],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let settings = Arc::new(Settings::new());
+        settings.open(dir.path().to_path_buf(), db.clone());
+        settings.refresh().await;
+        let plugins = Plugins::default();
+        plugins.open(
+            dir.path().join("plugins"),
+            db.clone(),
+            kept.clone(),
+            settings.clone(),
+        );
+        let rows = plugins.sync().await.unwrap().rows;
+        assert_eq!(state(&rows, "alpha"), PluginState::Approved, "taken over");
+        let left: i64 = db
+            .read(|c| {
+                Ok(c.query_row(
+                    "select count(*) from plugin where approved_hash is not null",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "moved, not copied");
+        // the table's columns set again are not taken a second time
+        let again = Plugins::default();
+        again.open(dir.path().join("plugins"), db.clone(), kept, settings);
+        db.write(move |c| {
+            c.execute(
+                "update plugin set approved_hash = 'bogus', enabled = 0 where name = 'alpha'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let rows = again.sync().await.unwrap().rows;
+        assert_eq!(state(&rows, "alpha"), PluginState::Approved, "not again");
+        vitni::decisions_db::end(runtime_store).await;
+        vitni::decisions_db::end(kept_store).await;
+    })
+}
+
 // [D] pure: plugins/approve-enables, and disable until approved again
 #[test]
 fn approve_enables_and_disable_switches_off() {
     saman::block_on_current(async move {
         let r = rig().await;
-        r.put("alpha", &manifest("alpha", ECHO), b"one");
+        r.put("alpha", &manifest("alpha", ECHO), b"one").await;
         r.global(SETTING_PLUGINS, json!(["alpha"])).await;
         let rows = r.plugins.sync().await.unwrap().rows;
         let (row, changes) = r
@@ -158,7 +312,7 @@ fn approve_enables_and_disable_switches_off() {
 fn a_changed_plugin_stops_and_lists_its_approved_reach() {
     saman::block_on_current(async move {
         let r = rig().await;
-        r.put("alpha", &manifest("alpha", ECHO), b"one");
+        r.put("alpha", &manifest("alpha", ECHO), b"one").await;
         r.global(SETTING_PLUGINS, json!(["alpha"])).await;
         let rows = r.plugins.sync().await.unwrap().rows;
         r.plugins
@@ -169,7 +323,7 @@ fn a_changed_plugin_stops_and_lists_its_approved_reach() {
 
         // the component is swapped, and the manifest asks for more
         let wider = r#","abilities":[{"name":"echo","description":"d","input_schema":{"type":"object"}},{"name":"more","description":"d","input_schema":{"type":"object"}}],"hosts":["api.example.com","evil.example.org"]"#;
-        r.put("alpha", &manifest("alpha", wider), b"two");
+        r.put("alpha", &manifest("alpha", wider), b"two").await;
         let s = r.plugins.sync().await.unwrap();
         let row = s.rows.iter().find(|x| x.name == "alpha").unwrap();
         assert_eq!(row.state, PluginState::Changed);
@@ -209,9 +363,9 @@ fn a_changed_plugin_stops_and_lists_its_approved_reach() {
 fn approve_with_a_stale_hash_is_refused() {
     saman::block_on_current(async move {
         let r = rig().await;
-        r.put("alpha", &manifest("alpha", ""), b"one");
+        r.put("alpha", &manifest("alpha", ""), b"one").await;
         let shown = hash_of(&r.plugins.sync().await.unwrap().rows, "alpha");
-        r.put("alpha", &manifest("alpha", ""), b"two");
+        r.put("alpha", &manifest("alpha", ""), b"two").await;
         let e = r.plugins.approve("alpha", &shown).await.unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidParams);
         assert_eq!(e.path.as_deref(), Some("hash"));
@@ -229,8 +383,8 @@ fn approve_with_a_stale_hash_is_refused() {
 fn broken_and_removed_plugins() {
     saman::block_on_current(async move {
         let r = rig().await;
-        r.put("good", &manifest("good", ""), b"x");
-        r.put("bad", "{not json", b"x");
+        r.put("good", &manifest("good", ""), b"x").await;
+        r.put("bad", "{not json", b"x").await;
         let s = r.plugins.sync().await.unwrap();
         assert_eq!(state(&s.rows, "bad"), PluginState::Broken);
         assert!(
@@ -246,14 +400,16 @@ fn broken_and_removed_plugins() {
 
         let h = hash_of(&s.rows, "good");
         r.plugins.approve("good", &h).await.unwrap();
-        std::fs::remove_dir_all(r.root().join("good")).unwrap();
+        eitri::fs::remove_dir_all_async(r.root().join("good"))
+            .await
+            .unwrap();
         let s = r.plugins.sync().await.unwrap();
         assert!(s.changes.contains(&Change {
             name: "good".into(),
             state: None
         }));
         // its approval went with it: the same files back are unapproved again
-        r.put("good", &manifest("good", ""), b"x");
+        r.put("good", &manifest("good", ""), b"x").await;
         assert_eq!(
             state(&r.plugins.sync().await.unwrap().rows, "good"),
             PluginState::Unapproved
@@ -267,7 +423,7 @@ fn a_project_list_replaces_the_global_one() {
     saman::block_on_current(async move {
         let r = rig().await;
         for n in ["alpha", "beta"] {
-            r.put(n, &manifest(n, ""), n.as_bytes());
+            r.put(n, &manifest(n, ""), n.as_bytes()).await;
         }
         let rows = r.plugins.sync().await.unwrap().rows;
         for n in ["alpha", "beta"] {
@@ -581,12 +737,20 @@ fn http_with_no_session_and_no_job_is_refused() {
     assert!(judge_http("api.example.com:443", &p, &public).is_ok());
 }
 
-fn source(dir: &Path, manifest: &str, wasm: &[u8]) -> PathBuf {
+fn source(b: &saman::Blocking, dir: &Path, manifest: &str, wasm: &[u8]) -> PathBuf {
     let s = dir.join("src");
-    std::fs::create_dir_all(&s).unwrap();
-    eitri::fs::write(s.join("plugin.json"), manifest).unwrap();
-    eitri::fs::write(s.join("plugin.wasm"), wasm).unwrap();
+    eitri::fs::create_dir_all(b, &s).unwrap();
+    eitri::fs::write(b, s.join("plugin.json"), manifest).unwrap();
+    eitri::fs::write(b, s.join("plugin.wasm"), wasm).unwrap();
     s
+}
+
+/// [`install`] from an async test, on a blocking thread.
+async fn installed(root: &Path, src: &Path, replace: bool) -> villa::Result<Installation> {
+    let (root, src) = (root.to_owned(), src.to_owned());
+    crate::clock::blocking(move |b| install(b, &root, &src, replace))
+        .await
+        .unwrap()
 }
 
 // [D] pure: install copies, refuses a name that is there, and replaces with the flag; an approved plugin turns changed
@@ -596,19 +760,37 @@ fn install_copies_refuses_an_existing_name_and_replaces_with_a_flag() {
         use std::os::unix::fs::PermissionsExt;
         let r = rig().await;
         let m = manifest("alpha", ECHO);
-        let src = source(r.dir.path(), &m, b"one");
-        let got = install(&r.root(), &src, false).unwrap();
+        let (at, text) = (r.dir.path().to_owned(), m.clone());
+        let src = crate::clock::blocking(move |b| source(b, &at, &text, b"one"))
+            .await
+            .unwrap();
+        let got = installed(&r.root(), &src, false).await.unwrap();
         assert_eq!(got.name, "alpha");
         assert_eq!(got.version, "1.0.0");
         assert_eq!(got.hash, hex(&brokkr::plugin_hash(m.as_bytes(), b"one")));
         let dest = r.root().join("alpha");
-        assert_eq!(std::fs::read(dest.join("plugin.wasm")).unwrap(), b"one");
         assert_eq!(
-            std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            eitri::fs::read_async(dest.join("plugin.wasm"))
+                .await
+                .unwrap(),
+            b"one"
+        );
+        assert_eq!(
+            eitri::fs::metadata_async(&dest)
+                .await
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
         assert_eq!(
-            std::fs::metadata(r.root()).unwrap().permissions().mode() & 0o777,
+            eitri::fs::metadata_async(r.root())
+                .await
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
 
@@ -616,23 +798,33 @@ fn install_copies_refuses_an_existing_name_and_replaces_with_a_flag() {
         assert_eq!(hash_of(&rows, "alpha"), got.hash);
         r.plugins.approve("alpha", &got.hash).await.unwrap();
 
-        eitri::fs::write(src.join("plugin.wasm"), b"two").unwrap();
-        let e = install(&r.root(), &src, false).unwrap_err();
+        eitri::fs::write_async(src.join("plugin.wasm"), b"two")
+            .await
+            .unwrap();
+        let e = installed(&r.root(), &src, false).await.unwrap_err();
         assert!(e.message().contains("--replace"), "{e}");
         assert_eq!(
-            std::fs::read(dest.join("plugin.wasm")).unwrap(),
+            eitri::fs::read_async(dest.join("plugin.wasm"))
+                .await
+                .unwrap(),
             b"one",
             "nothing changed"
         );
-        let again = install(&r.root(), &src, true).unwrap();
+        let again = installed(&r.root(), &src, true).await.unwrap();
         assert_ne!(again.hash, got.hash);
-        assert_eq!(std::fs::read(dest.join("plugin.wasm")).unwrap(), b"two");
+        assert_eq!(
+            eitri::fs::read_async(dest.join("plugin.wasm"))
+                .await
+                .unwrap(),
+            b"two"
+        );
         assert_eq!(
             state(&r.plugins.sync().await.unwrap().rows, "alpha"),
             PluginState::Changed
         );
         // no staging folder is left beside the plugins
-        let left: Vec<_> = std::fs::read_dir(r.dir.path().join("data"))
+        let left: Vec<_> = eitri::fs::read_dir_async(r.dir.path().join("data"))
+            .await
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -643,42 +835,48 @@ fn install_copies_refuses_an_existing_name_and_replaces_with_a_flag() {
 // [D] pure: a manifest that does not read, a missing component and a link copy nothing
 #[test]
 fn install_refuses_what_does_not_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("data").join("plugins");
-    let src = source(dir.path(), "{not json", b"x");
-    assert!(
-        install(&root, &src, false)
-            .unwrap_err()
-            .message()
-            .contains("plugin.json")
-    );
-    eitri::fs::write(src.join("plugin.json"), manifest("alpha", "")).unwrap();
-    std::fs::remove_file(src.join("plugin.wasm")).unwrap();
-    assert!(
-        install(&root, &src, false)
-            .unwrap_err()
-            .message()
-            .contains("plugin.wasm")
-    );
-    eitri::fs::write(dir.path().join("elsewhere"), b"x").unwrap();
-    std::os::unix::fs::symlink(dir.path().join("elsewhere"), src.join("plugin.wasm")).unwrap();
-    assert!(
-        install(&root, &src, false).is_err(),
-        "a link is never followed"
-    );
-    assert!(!root.join("alpha").exists());
-    assert!(install(&root, &dir.path().join("none"), false).is_err());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data").join("plugins");
+        let src = source(b, dir.path(), "{not json", b"x");
+        assert!(
+            install(b, &root, &src, false)
+                .unwrap_err()
+                .message()
+                .contains("plugin.json")
+        );
+        eitri::fs::write(b, src.join("plugin.json"), manifest("alpha", "")).unwrap();
+        eitri::fs::remove_file(b, src.join("plugin.wasm")).unwrap();
+        assert!(
+            install(b, &root, &src, false)
+                .unwrap_err()
+                .message()
+                .contains("plugin.wasm")
+        );
+        eitri::fs::write(b, dir.path().join("elsewhere"), b"x").unwrap();
+        eitri::fs::symlink(b, dir.path().join("elsewhere"), src.join("plugin.wasm")).unwrap();
+        assert!(
+            install(b, &root, &src, false).is_err(),
+            "a link is never followed"
+        );
+        assert!(!eitri::fs::present(b, root.join("alpha")));
+        assert!(install(b, &root, &dir.path().join("none"), false).is_err());
+    })
+    .unwrap();
 }
 
 // [D] pure: remove deletes the folder; a name that is no plugin's is refused
 #[test]
 fn remove_deletes_the_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("plugins");
-    let src = source(dir.path(), &manifest("alpha", ""), b"x");
-    install(&root, &src, false).unwrap();
-    assert!(remove(&root, "../alpha").is_err());
-    assert!(remove(&root, "beta").is_err());
-    remove(&root, "alpha").unwrap();
-    assert!(!root.join("alpha").exists());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins");
+        let src = source(b, dir.path(), &manifest("alpha", ""), b"x");
+        install(b, &root, &src, false).unwrap();
+        assert!(remove(b, &root, "../alpha").is_err());
+        assert!(remove(b, &root, "beta").is_err());
+        remove(b, &root, "alpha").unwrap();
+        assert!(!eitri::fs::present(b, root.join("alpha")));
+    })
+    .unwrap();
 }

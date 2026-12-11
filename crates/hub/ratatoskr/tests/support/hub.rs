@@ -1,0 +1,272 @@
+//! A hub of the real binary in its own temporary root (`$TMPDIR`, short names so the socket path stays under 103
+//! bytes) with a clean environment, so nothing reaches `~` or the user's runtime dir: the part of `support` that every
+//! test binary which starts a hub uses whole. The `it` binary has it as `support::hub` (its other parts are
+//! `support`'s); a binary that needs only a hub (`fleet`) has this file alone as its `support`. Its items name nothing
+//! outside this file.
+
+use ratatoskr::proc::{Command, Io};
+use runstav::paths::{self, Env};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::Duration;
+
+pub const BIN: &str = env!("CARGO_BIN_EXE_ratatoskr");
+
+/// How long a wait for the hub may take before it is called failed. Never what makes anything pass.
+pub const FAILED_AFTER: Duration = Duration::from_secs(30);
+
+pub struct Root {
+    pub dir: tempfile::TempDir,
+    /// More variables for the hub and the CLI (a test-hooks override a row needs).
+    pub extra: Vec<(String, String)>,
+}
+
+impl Root {
+    pub fn new(b: &saman::Blocking) -> Root {
+        let dir = tempfile::Builder::new().prefix("r").tempdir().unwrap();
+        for sub in ["h", "r", "s", "d", "t"] {
+            eitri::fs::create_dir(b, dir.path().join(sub)).unwrap();
+        }
+        eitri::fs::set_permissions(
+            b,
+            dir.path().join("r"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        // the stand-in machine the hub reads for the battery, the load and the disk floor (`search::power::root`): on AC,
+        // quiet, and a disk with room, whatever the build machine's own state (a full desktop disk paused tier 2)
+        let q = dir.path().join("q");
+        eitri::fs::create_dir_all(b, q.join("devices/system/cpu")).unwrap();
+        eitri::fs::write(b, q.join("devices/system/cpu/online"), "0-3\n").unwrap();
+        eitri::fs::write(b, q.join("loadavg"), "0.00 0.00 0.00 1/100 1\n").unwrap();
+        eitri::fs::write(b, q.join("statvfs"), "1099511627776 2199023255552\n").unwrap();
+        Root { dir, extra: vec![] }
+    }
+
+    pub fn vars(&self) -> Vec<(String, String)> {
+        let p = |s: &str| self.dir.path().join(s).to_string_lossy().into_owned();
+        let mut v = vec![
+            (stig::HOME_VAR.to_string(), p("h")),
+            (stig::SYSTEM_RUNTIME_VAR.into(), p("r")),
+            (stig::Xdg::State.var().into(), p("s")),
+            (stig::Xdg::Data.var().into(), p("h/xd")),
+            (stig::Xdg::Config.var().into(), p("h/xc")),
+            (stig::Xdg::Cache.var().into(), p("h/xk")),
+            ("DRGNX_DATA_DIR".into(), p("d")),
+            ("DRGNX_CONFIG_DIR".into(), p("h/c")),
+            ("TMPDIR".into(), p("t")),
+            ("RATATOSKR_SUPERVISOR".into(), "none".into()),
+            ("DRGNX_TEST_POWER_ROOT".into(), p("q")),
+            // the hub's stall detector says here when it found a task that held a runtime thread (`Hub`'s end reads it)
+            ("DRGNX_RATATOSKR_STALL_FILE".into(), p("stalls")),
+        ];
+        if let Ok(path) = std::env::var("PATH") {
+            v.push(("PATH".into(), path));
+        }
+        // the pack-built grammars the run was pointed at (test/packs/hub-grammars.sh): a hub parses code with them
+        for k in ["DRGNX_PACK_LOCK", "DRGNX_PACK_GRAMMARS"] {
+            if let Ok(x) = std::env::var(k) {
+                v.push((k.into(), x));
+            }
+        }
+        v.extend(self.extra.iter().cloned());
+        v
+    }
+
+    pub fn socket(&self, b: &saman::Blocking) -> PathBuf {
+        let vars = self.vars();
+        let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        paths::socket_path(b, &Env::new(&pairs, unsafe { libc::geteuid() }))
+    }
+
+    /// Where the hub's stall detector writes (`DRGNX_RATATOSKR_STALL_FILE`).
+    pub fn stall_file(&self) -> PathBuf {
+        self.dir.path().join("stalls")
+    }
+}
+
+/// The first line of the stall file FILE that says a stall (it holds `stalled:`; the others are details).
+pub fn stalled_in(b: &saman::Blocking, file: &Path) -> Option<String> {
+    eitri::fs::read_to_string(b, file)
+        .ok()?
+        .lines()
+        .find(|l| l.contains("stalled:"))
+        .map(str::to_owned)
+}
+
+pub struct Hub {
+    pid: u32,
+    /// The hub's exit status, sent by a thread that waits for the process (the one place that reaps it).
+    pub(super) ended: std::sync::mpsc::Receiver<ExitStatus>,
+    stderr: PathBuf,
+    pub(super) status: Option<ExitStatus>,
+    /// The root's stall file: the hub's end fails the test when it holds a stall.
+    stalls: PathBuf,
+    pub(super) stalls_expected: bool,
+    /// [`Hub::end`] ran: the drop has nothing left to do.
+    done: bool,
+}
+
+impl Hub {
+    /// The hub run from the binary at BIN (a copy the test may replace: an update), its stderr in `hub-N.err`.
+    pub fn start_from(
+        b2: &saman::Blocking,
+        bin: &Path,
+        root: &Root,
+        n: usize,
+        extra: &[&str],
+    ) -> Hub {
+        let stderr = root.dir.path().join(format!("hub-{n}.err"));
+        let mut child = Command::new(bin)
+            .args([
+                "serve",
+                "--foreground",
+                "--parent-pid",
+                &std::process::id().to_string(),
+            ])
+            .args(extra)
+            .env_clear()
+            .envs(root.vars())
+            .current_dir(root.dir.path())
+            .spawn(
+                b2,
+                Io::Null,
+                Io::Null,
+                Io::file(eitri::open_append(b2, &stderr, Some(0o666)).unwrap()),
+            )
+            .unwrap();
+        let pid = child.id();
+        let (tx, ended) = std::sync::mpsc::channel();
+        saman::spawn_thread("hub-wait", move |_b| {
+            annall::done(tx.send(child.wait().unwrap()), "tx send");
+        })
+        .unwrap();
+        Hub {
+            pid,
+            ended,
+            stderr,
+            status: None,
+            stalls: root.stall_file(),
+            stalls_expected: false,
+            done: false,
+        }
+    }
+
+    /// The hub's end, which every test that starts a hub calls: SIGTERM, its exit waited for (SIGKILL when it ignores
+    /// the signal: a failure of its own, and no process is left behind), and the stall check: a task that held a thread
+    /// of the hub's runtime fails the test (unless the test expects it).
+    pub fn end(mut self, b: &saman::Blocking) {
+        self.done = true;
+        self.term();
+        if self.status.is_none() {
+            match saman::recv_timeout(b, &self.ended, FAILED_AFTER) {
+                Ok(_) => {}
+                // we stopped waiting for the hub to end: it is killed, and waited for once more
+                Err(_) => {
+                    unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
+                    annall::done(saman::recv_timeout(b, &self.ended, FAILED_AFTER), "hub");
+                }
+            }
+        }
+        if let Some(said) = stalled_in(b, &self.stalls)
+            && !self.stalls_expected
+        {
+            // all that names the first stalled beat: the whole stall file, and the hub's stderr, which holds every
+            // warning and error of its log (annall's stderr layer) and its panics
+            let file = eitri::fs::read_to_string(b, &self.stalls).unwrap_or_default();
+            panic!(
+                "the hub stalled: {said}\nthe stall file:\n{file}\nthe hub's stderr (its log's warnings and errors):\n{}",
+                self.stderr_text(b)
+            );
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn exited(&mut self) -> Option<ExitStatus> {
+        if self.status.is_none() {
+            self.status = self.ended.try_recv().ok();
+        }
+        self.status
+    }
+
+    /// Returns when the hub answers a ping. This one is a look repeated (the hub says nothing when it is ready); it
+    /// ends at once, with the hub's stderr, when the hub ended, and `FAILED_AFTER` only bounds a failure.
+    pub fn wait_ready(&mut self, b: &saman::Blocking, socket: &Path) {
+        skuld::wait_until(
+            "the hub answers a ping (its stderr is in the hub's log)",
+            FAILED_AFTER.as_secs(),
+            || {
+                if ping(b, socket) {
+                    return Some(());
+                }
+                if let Some(s) = self.exited() {
+                    panic!("the hub ended with {s}: {}", self.stderr_text(b));
+                }
+                None
+            },
+        );
+    }
+
+    pub fn stderr_text(&self, b: &saman::Blocking) -> String {
+        eitri::fs::read_to_string(b, &self.stderr).unwrap_or_default()
+    }
+
+    pub fn term(&mut self) {
+        if self.exited().is_none() {
+            unsafe { libc::kill(self.pid() as i32, libc::SIGTERM) };
+        }
+    }
+}
+
+impl Drop for Hub {
+    /// A hub not ended ([`Hub::end`]): no process is left behind, and a test that did not fail already fails for it.
+    /// No wait and no read here: the end does those.
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if self.exited().is_none() {
+            unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
+        }
+        if !std::thread::panicking() {
+            panic!("a test hub was dropped without `Hub::end`");
+        }
+    }
+}
+
+/// Whether the hub at SOCKET answers `ping` with its pid (the challenge line comes first).
+pub fn ping(b: &saman::Blocking, socket: &Path) -> bool {
+    let Ok(mut stream) = eitri::socket::connect_unix(b, socket) else {
+        return false;
+    };
+    annall::done(
+        stream.set_read_timeout(Some(Duration::from_millis(500))),
+        "hub",
+    );
+    let Ok(read) = stream.try_clone() else {
+        return false;
+    };
+    let mut reader = BufReader::new(read);
+    if writeln!(stream, "{}", json!({"id": 0, "method": "ping"})).is_err() {
+        return false;
+    }
+    for _ in 0..3 {
+        let mut s = String::new();
+        match reader.read_line(&mut s) {
+            Ok(0) | Err(_) => return false,
+            Ok(_) => {
+                let v: Value = serde_json::from_str(&s).unwrap();
+                if v["id"] == 0 {
+                    return v["result"]["pid"].is_number();
+                }
+            }
+        }
+    }
+    false
+}

@@ -1,0 +1,28 @@
+[package]
+name = "bru"
+description = "Bru, the bridge: a stream out as git commits and the stream/<task> mirror, and files and commits in as events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+skra = { path = "../../core/skra", version = "0.1.0" }
+spor = { path = "../spor", version = "0.1.0" }
+draugr.workspace = true  # the push and the repo's leak check run through it
+eitri.workspace = true  # files are read and written through it
+saman.workspace = true  # the blocking token for the file calls and the push
+stund.workspace = true  # clocks
+stig.workspace = true  # the name of the home variable a push's ssh needs
+gix.workspace = true
+similar = { workspace = true }  # the line diff of an ingest
+
+[dev-dependencies]
+hulda.workspace = true
+straumr = { path = "../straumr", version = "0.1.0" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

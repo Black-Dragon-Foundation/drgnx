@@ -28,22 +28,34 @@ One Cargo workspace:
 
 | Path | What it holds |
 |---|---|
-| `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the settings data reader (`huginn`) |
-| `crates/ui` | drawing and the native shell: the compositor library (`glitnir`), the Wayland and macOS shell (`skel`), the view model (`sja`), the reactive engine (`tafl`, [develop/engine.md](develop/engine.md)), the workbench model (`smidja`), a recording test compositor (`recorder`) |
+| `crates/core` | text and models: the row and patch format (`rodd`), the line model (`hlidskjalf`), the settings data reader (`huginn`), the editor's text (`vefr`, [develop/text.md](develop/text.md)), the event record and the editor's journal (`skra`, [develop/streams.md](develop/streams.md)) |
+| `crates/ui` | drawing and the native shell: the compositor library (`glitnir`; its per-frame choice of compositor, CPU or GPU: [develop/render-plan.md](develop/render-plan.md)), the transient GPU path (`logi`), the Wayland and macOS shell (`skel`), the view model (`sja`), the reactive engine (`tafl`, [develop/engine.md](develop/engine.md)), the workbench model (`smidja`), documents and views (`skjal`, [develop/documents.md](develop/documents.md)), the UI's documents over models (`mynd`, [develop/ui.md](develop/ui.md)), the accessibility tree (`greidi`), a recording test compositor (`recorder`) |
 | `crates/hub` | the hub (`ratatoskr`) and its services: the sandbox (`gleipnir`), code search (`hrafn`), the model gateway (`bifrost`), the MCP server (`mimir`), the ACP client (`hermod`), the runners (`sleipnir`), storage (`urdr`), and the rest |
 | `crates/ext` | the extension API (WIT) and its hosts (to come) |
 | `crates/std` | the standards: errors (`villa`), logging (`annall`), paths (`stig`), the test sandbox (`raun`), concurrency (`saman`), secrets (`hulda`), resource budgets (`vag`); the table and the rules are in [`develop/standards/`](develop/standards/README.md) |
 | `app/` | the editor binary |
 | `xtask/` | repository tasks |
 
-Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
+The kit's components: [the dock](kit/dock.md) (`smidja`). The workbench's one store: [develop/workbench.md](develop/workbench.md).
+
+How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
 
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
-to a role); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
+to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
+codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
+[writing style](guide/writing-style.md) (`ai.writing-style`: one style of prose for every agent, and your own style files);
+[memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);
+[store files](guide/stores.md) (updates, backups, a refused file, `ratatoskr store reset` and `restore`);
+[installing and updating](guide/update.md) (`ratatoskr update`, `update --back`, `store plan`, what is kept);
+[when the hub stops answering](guide/hub-stops-answering.md) (`ratatoskr debug stacks`);
 [runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
-(`.drgnx/jobs.toml`: a project's builds and tests as data).
+(`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
+[folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
+[projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list);
+[customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));
+[drgnx's folders](guide/folders.md) (config, state, cache, data and runtime, the profile, and the GPU driver's cache).
 
 ## Licences
 
@@ -61,8 +73,8 @@ comment on their first pull request. `CONTRIBUTING.md` covers building, the rule
 
 ## Sponsoring
 
-Sponsorship pays for the time to build drgnx and the machines its tests run on: GitHub Sponsors
-(`Black-Dragon-Foundation`), Open Collective (`black-dragon-foundation`) and Polar (`black-dragon-foundation`).
+Sponsorship pays for the time to build drgnx and the machines its tests run on:
+[Buy Me a Coffee](https://buymeacoffee.com/upmanyu).
 Grant programmes can read `funding.json` (FLOSS/fund format).
 
 ## drgnx classic

@@ -277,24 +277,23 @@ worktree the hub makes branched from: its repository, the branch, the commit, an
 
 ### Edited files, counts and hunks
 
-`work::edits` answers three user methods from the edit history (`history::views`): the worktree's branch `wt/<id>` in
-the project's `history.db`, its documents against the branch's base commit (`History::hunks` from record 0, each
-document as first stored). The agent's folder is never asked.
+`work::edits` answers three user methods from the streams (`streams::work`): the files of the branch's trunk and its
+open forks against the branch's base commit's text. The agent's folder is never asked.
 
 - `work/files {session} -> {files: [{path, plus, minus, untracked, read_at?}]}`: per changed file the lines added and
-  removed (`Hub::edits_against_base`); `untracked` is a file the base commit lacks. A session in a tree it shares with
-  you (`Hub::shared_with`: the branch holds an edit, write or disk change by anyone else, e.g. your checkout with your
-  uncommitted and untracked files) counts only its own records instead (`Hub::session_edits`: the text now against the
-  text with its hunks taken back), so your changes are never its edits. No branch yet: an empty list.
+  removed (`streams::work::branch_edits`); `untracked` is a file the base commit lacks. A session in a tree it shares
+  with you (`streams::work::shared`: the streams hold text that is not its own, e.g. your checkout with your
+  uncommitted and untracked files) counts only its own takes instead (`streams::work::own_edits`: the text now against
+  the text with its takes taken back), so your changes are never its edits. No branch yet: an empty list.
   `read_at` is not filled yet. Text files only: binary, large, generated and lock files are whole-file versions the
   document store does not hold, so they are not listed.
-- `work/hunks {session, path} -> {diff}`: the unified diff of one path, base text to current (`Hub::diff_against_base`),
-  empty when it changed nothing. In a shared tree, the diff of its own hunks (`Hub::session_diff`): your lines
+- `work/hunks {session, path} -> {diff}`: the unified diff of one path, base text to current (`streams::work::branch_edits`'s text),
+  empty when it changed nothing. In a shared tree, the diff of its own takes (`streams::work::own_diff`): your lines
   are context only. Proved by the conformance row `edit-history/agent-edits-never-list-your-changes` and, on the real
   panel, the GUI row `test/ui/agent-panel-edits-gui-test.el` (your line plus an untracked file, then the agent's edit:
   the ledger lists only its hunk, and Reject keeps your line).
 - `work/file-at {session, path, seq} -> {bytes, seq}`: the file's bytes (base64) after the session's newest record at or
-  before step `seq` (`Hub::file_at_step`, which reads the records' cause); a file the session never touched is the base
+  before step `seq` (`streams::work::file_at`, which reads the takes' cause); a file the session never touched is the base
   commit's. `seq` is that record's step, 0 before the session's first. A missing path or a path leaving the worktree is
   `invalid-params`.
 
@@ -337,8 +336,15 @@ channel, session, message_id?}`) and `asked` links from it to specs, plans, task
 - A session's tool call answers only after its writes are linked: every tool on a session's socket is wrapped
   (`sessions::AfterTool`) to call `norn::tools::Hub::after_tool`, which waits for the shell to read the log. A live
   spec (`work::specs`) goes in as the scan, so its write is sent to the shell directly.
-- Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart** (`relaunch` tells the
-  shell `Restoring`, then `Restore` before the session can write; what it writes meanwhile waits, in the core's `held`).
+- Current asks are kept in memory and **rebuilt when a session is resumed after a hub restart**. `load_cell` tells the
+  shell `Restoring` before the session's cell is listed (its socket already serves), and the launch (`attempt`) tells
+  `Restore`; what the session writes meanwhile waits in the core's `held`, and its tool call's flush waits too, so it
+  answers once its writes are linked to the restored ask. Every launch tells `Restoring` too, before its first attempt
+  (`run_launch`), whatever door started it: a send or a wake to an exited session, a retry. A launch that fails tells
+  `NoRestore`: the held writes stay unlinked and the flushes answer
+  (`work/a-write-while-its-session-resumes-waits-for-its-ask`, `work/a-write-while-a-fresh-started-session-resumes-waits-for-its-ask`,
+  `work/a-write-while-a-send-resumes-an-exited-session-waits-for-its-ask`). The hub's log (debug) names the event that
+  ended a restore without its ask, and a restore it ignored.
   A session with a user message in its transcript takes the last one without an `origin` as its ask; the shell adopts the
   `ask` entity an earlier hub made for exactly that message (the same `message_id`, else the same text, of the session's
   newest ask), so a restart, a second restart or a crash in the middle never makes a second ask. A session with none

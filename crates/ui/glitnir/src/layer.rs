@@ -1,0 +1,93 @@
+//! A window's frame as layers: what the UI thread commits for one window at once, and the raster thread composes.
+//!
+//! A [`Frame`] is one atomic commit of a window's layer tree: each [`LayerCommit`] carries the layer's committed scene
+//! (when it changed), the damage in the layer's pixels and the layer's properties. A frame stamped with a scale
+//! generation older than the window's is stale and is dropped, never drawn. The viewer has one `Root` layer per
+//! window; the other kinds come with the Living Document UI.
+
+use crate::committed::Committed;
+use crate::geom::Rect;
+use kvardi::Px;
+use std::sync::Arc;
+
+/// A layer of a window, unique within it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct LayerId(pub u32);
+
+/// What a layer is for: the window's own surface, a document's content, an overlay above it, a floating card, or a
+/// cap (a sticky header or footer).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LayerKind {
+    Root,
+    Content,
+    Overlay,
+    Floating,
+    Cap,
+}
+
+/// Where a layer sits in its parent (device pixels), the part of its buffer it shows scaled to a size, and its
+/// opacity.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LayerProps {
+    pub pos: (Px, Px),
+    pub crop: Option<(Rect, (Px, Px))>,
+    pub opacity: f32,
+}
+
+impl Default for LayerProps {
+    fn default() -> LayerProps {
+        LayerProps {
+            pos: (Px(0), Px(0)),
+            crop: None,
+            opacity: 1.0,
+        }
+    }
+}
+
+/// One layer's part of a frame: its scene when it changed (`None`: keep the last one), the damage in its pixels, and
+/// its properties.
+#[derive(Clone, Debug)]
+pub struct LayerCommit {
+    pub id: LayerId,
+    pub kind: LayerKind,
+    pub scene: Option<Arc<Committed>>,
+    pub damage: Vec<Rect>,
+    pub props: LayerProps,
+}
+
+/// One commit of a window's layers, atomic for the window, stamped with the scale generation it was laid out at.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub window: u64,
+    pub scale_gen: u64,
+    pub layers: Vec<LayerCommit>,
+}
+
+impl Frame {
+    /// Whether the frame was laid out at an older scale than `current`: drawing it would show the wrong scale.
+    pub fn is_stale(&self, current: u64) -> bool {
+        self.scale_gen < current
+    }
+}
+
+// A frame crosses to the raster thread.
+const _: fn() = || {
+    fn sendable<T: Send>() {}
+    sendable::<Frame>();
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_scale_generation_is_stale() {
+        let f = Frame {
+            window: 1,
+            scale_gen: 3,
+            layers: Vec::new(),
+        };
+        assert!(f.is_stale(4));
+        assert!(!f.is_stale(3));
+    }
+}

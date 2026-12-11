@@ -1,0 +1,121 @@
+# The render plan
+
+Per window, per frame and per layer, the render plan (`glitnir::plan`) decides which unit brings a change to the
+screen: the compositor (`Unit::Compose`), the CPU raster (`Unit::Cpu`) or the GPU (`Unit::Gpu`, the `logi` crate).
+The design is in the Living Document UI spec, section 14.
+
+## The rule
+
+- A change of a layer's properties only (a move, a crop, an opacity) is composed: by the OS compositor when it can
+  move the layer (subsurfaces and a viewport, `skel::layer`), else by the GPU when it is awake, else by a shift of the
+  CPU buffer. Nothing is rastered.
+- Any other change has two costs, in nanoseconds, from the `CostModel`:
+  - `cpu = a·damaged_px + b·glyphs + c·path_px`;
+  - `gpu = (asleep ? wake_cost : 0) + u·upload_bytes + d·prims` (the upload is the damage's pixels, 4 bytes each).
+- The GPU takes the change when:
+  - an effect needs it (a blur wider than `BLUR_GPU_RADIUS`, 8 px, over more than 10 % of the layer); or
+  - the layer is promoted; or
+  - `gpu < cpu` and `cpu` is over half the frame budget.
+- `render.gpu = never` keeps every change off the GPU and never asks for the device; `always` sends every rastered
+  change to it once it is ready.
+- Only an effect, a promotion or `always` wakes a sleeping device: the plan asks for a wake once (`Plan::wakes`) and the
+  CPU does the work until the device is ready. The cost rule (the third case) takes a device that is awake, and never
+  wakes one: a costly change that comes once (the first frame) is the CPU's, and the editor stays at zero wakeups
+  when idle. The first frame never waits for the device.
+- An effect that cannot hold the frame rate on the unit at hand is not run: the change lands at once, without it
+  (`Plan::effects_dropped`). On the CPU a blur costs about 12 pixel writes per damaged pixel (the backdrop blur's
+  passes).
+
+## Layers on the compositor
+
+`skel::layer` puts a window's layers on the OS compositor (`skel::shell::Native`, `wayland/oslayer.rs`):
+
+- Each layer is a sync subsurface of the window with a `wp_viewport`; positions, crops and opacity go out with the
+  window's next root commit, so they apply at once with it.
+- `layer::tiles`: a column of opaque bands about 256 device px tall. A scroll moves and crops them (Wayland does not
+  clip subsurfaces) and recycles the bands that leave; only the rows a scroll exposes are rastered. A buffer the
+  compositor still holds is never written: it is copied first.
+- `layer::caps`: four corner-cap layers above the tiles keep a card's rounded corners while text scrolls under them.
+- `layer::shadow`: a floating layer's shadow is a nine-slice (`glitnir::shadow::NineSlice`), drawn once and stretched.
+- `layer::pace`: each window paces on its own frame callbacks and `wp_presentation`, so two windows on 60 Hz and 120 Hz
+  outputs each run at their own rate.
+- At most `MAX_OS_LAYERS` (24) OS layers a window; past it, the layer that moves least is drawn into its parent.
+  Without subcompositor or viewporter there is one surface, and the viewer shifts and draws bands.
+
+There is no scene tree and no publish path: the host's frame is `glitnir::layer` commits, and the shell presents them
+inline on the host's thread. A reconnect makes the windows again, and when the host takes `RECONNECTED`,
+`shell::Native` makes each window's OS layers again (`Layers::remake`): new subsurfaces under the new surface, in id
+order so a parent comes before its children; new `wl_buffer`s from the layers' own memfds, every one free; and their
+position, opacity, crop and shown buffer sent again. They show with the window's next commit. A layer whose objects
+cannot be made on the new connection is drawn into its parent from then on.
+
+Wayland has no child windows (`child_new` with the child kind is `Unsupported`): a window's subsurfaces are its OS
+layers only.
+
+## Promotion and demotion
+
+`plan::hysteresis`: a layer that animates for 3 frames in a row is promoted, and its changes go to the GPU; a promoted
+layer that is still for 500 ms is demoted. `Plan::next_due` says when the next demotion is due, so a timer runs only
+while a layer is promoted. On battery the wake cost counts 4 times.
+
+Every GPU raster is read back into the layer's own buffer, so the CPU's buffer is always current: a demotion rasters
+only the damage (`Plan::redraw_px` is 0).
+
+## The cost model
+
+- At the first start the editor calibrates the CPU terms (`a`, `b`, `c`) on the work pool within 5 ms
+  (`plan::calibrate`: three timed probes, the fastest repeat of each counts). The GPU terms keep their defaults.
+- The model is kept in the state folder as `render-model.txt`, one `key = value` a line, and read at every later start
+  (`app/src/render.rs`). A file with a value missing or not positive is calibrated again.
+- `Plan::observe` moves the terms of the unit that ran toward what it measured (an EWMA, weight 0.1, each sample
+  clamped to 0.25 to 4 times the estimate).
+
+## The GPU
+
+The `logi` crate is the GPU unit. Its one state is `logi::State`: `Asleep`, `Waking`, `Ready` or `Off { why }`; the
+device exists only while `Ready`.
+
+- No device is made until the plan asks for one (`Gpu::wake`). It is made on the work pool (a blocking task), the
+  integrated GPU first (low power), then a discrete one, then any other (lavapipe in the check image). `wake` never
+  blocks, and until the device is ready `raster` and `blur` answer `unavailable`: the CPU draws.
+- The device goes `IDLE_DROP` (2 s) after its last work (`Gpu::tick`); the next need wakes it again.
+- A device or driver failure (a lost device, an uncaptured error, a timeout, a panic out of wgpu) turns the GPU off for
+  the session with one `tidindi` notice (key `logi.gpu-off`, life `session`).
+- What it draws: quads with a radius (the same signed-distance coverage as `glitnir::prim`), and the backdrop blur,
+  pass for pass as `glitnir::blur::Backdrop` runs it on the CPU (the 4×4 average, three boxes each way at ¼
+  resolution with the same integer arithmetic, the bilinear lookup), so a layer looks the same whichever unit drew it.
+  A list with any other primitive is `refused`, and the CPU draws it. `glitnir::blur::geometry` gives both units the
+  same area and radii. Every result is read back into the layer's buffer.
+- The kernels are WGSL compute shaders in `crates/ui/logi/src/kernels.wgsl`; each draw is one submit, waited for.
+- The measured gates are `logi`'s benches (`cargo bench -p logi`, each a `vag` report): `plan_oracle` draws each
+  frame of a mixed script on both units and holds the plan's choice wrong in ≤ 10 % of the frames; `ui_gpu_effect`
+  runs the palette's 300 ms blur-in and holds that it ran on the GPU, that the layer is demoted after it, and that the
+  device is gone 2 s after the last GPU work.
+- The tests that drive lavapipe (`logi`'s `gpu` tests) run one at a time (`.config/nextest.toml`, test group
+  `lavapipe`): each device starts a thread per core, so several at once wait for a core past the 10 s bound of a run.
+
+### In the editor
+
+The editor's raster thread (`app/src/raster.rs`) holds the plan and the GPU (`raster::Units`, made in `app/src/run.rs`
+with the stored cost model). For each frame with damage it builds the change (the damaged pixels, the glyphs and the
+primitives of the window's layers) and asks `Plan::decide`:
+
+- `Unit::Gpu`: each layer's list goes to `Gpu::raster` per damaged rectangle; a list the GPU refuses, or a failure, is
+  drawn on the CPU (`Backing::compose_layers`). The time goes to `Plan::observe` for the unit that drew.
+- A wake the plan asks for starts the device on the work pool; the CPU draws until it is ready.
+- The device's drop timer exists only while the device does: the raster thread's wait is bounded by
+  `Gpu::drop_due` while it is `Ready`, and calls `Gpu::tick` when that time comes. Without a device it waits for frames
+  only.
+
+## Seeing the decisions
+
+`render.flash-damage` tints each damaged rectangle by its unit: CPU `mot::Token::Info`, compositor `Token::Ok`, GPU
+`Token::Attention` (`plan::flash::prims`, ids from `FLASH_IDS`).
+
+## Motion on the presented clock
+
+`glitnir::motion::Layers` holds a window's floating layers' show and hide legs. A layer's state at a presented time is
+a function of that time and the commits, never of how many frames were drawn, so two windows at different rates agree.
+A hidden layer stays until its hide leg ends; `Layers::reap` then drops it and its OS layer may go.
+`motion::CrossFade` turns a layout change into a transition: an item in both layouts moves, a new one fades in, a gone
+one fades out at its old place. With `ui.motion = reduced` it lands at once.

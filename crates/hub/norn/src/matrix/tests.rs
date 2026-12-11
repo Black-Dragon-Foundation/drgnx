@@ -665,9 +665,10 @@ fn debug_rows_per_preset() {
     }
 }
 
-/// The rows an outside agent's cells take from the matrix (the others are [`OUTSIDE_NEVER`]): a new action fails
-/// [`every_action_is_classified_for_outside_agents`] until it is placed in one list or the other.
-const OUTSIDE_BY_MATRIX: [Action; 18] = [
+/// The rows an outside agent's cells take from the matrix as they are (the others are [`OUTSIDE_NEVER`] or
+/// [`OUTSIDE_ASK_AT_MOST`]): a new action fails [`every_action_is_classified_for_outside_agents`] until it is placed
+/// in one list or the other.
+const OUTSIDE_BY_MATRIX: [Action; 14] = [
     Action::GraphChange,
     Action::CodeRead,
     Action::CodeEdit,
@@ -682,14 +683,17 @@ const OUTSIDE_BY_MATRIX: [Action; 18] = [
     Action::ChatProjectEdit,
     Action::Huddles,
     Action::DebugRead,
-    Action::DebugProbe,
-    Action::DebugFork,
-    Action::DebugLiveEval,
-    Action::DebugDrive,
 ];
 
-/// What an outside agent never gets (MP-2), written out here as the design lists it.
-const MUST_NEVER: [Action; 17] = [
+/// What an outside agent never gets, written out here as the design lists it: the rows no agent gets.
+const MUST_NEVER: [Action; 3] = [
+    Action::Unsandboxed,
+    Action::UserPrivate,
+    Action::AcceptLevelChange,
+];
+
+/// What an outside agent gets at most as an Ask (a card), written out here as the design lists it.
+const MUST_ASK: [Action; 18] = [
     Action::TaskDone,
     Action::PushCi,
     Action::PushMain,
@@ -703,10 +707,11 @@ const MUST_NEVER: [Action; 17] = [
     Action::JobKeys,
     Action::Machines,
     Action::SettingsChange,
-    Action::Unsandboxed,
-    Action::UserPrivate,
     Action::StreamAccept,
-    Action::AcceptLevelChange,
+    Action::DebugProbe,
+    Action::DebugFork,
+    Action::DebugLiveEval,
+    Action::DebugDrive,
 ];
 
 /// Every column a layer can name for an agent: the three roles, a named agent's and a provider's.
@@ -823,10 +828,14 @@ fn an_allow_layer_cannot_open_an_outside_cap() {
         let e = eff(&layers, &outside_who());
         for own in [true, false] {
             let o = outside_effective(&e, own);
-            // the design's rows by name, not only the list the code keeps (a row dropped from it is caught here)
+            // the design's rows by name, not only the lists the code keeps (a row dropped from one is caught here)
             for a in MUST_NEVER.iter().chain(OUTSIDE_NEVER.iter()).copied() {
                 assert_eq!(o.cell(a).verdict, Verdict::Never, "{} own={own}", a.id());
                 assert_eq!(decide(&o, a, None), Verdict::Never, "{}", a.id());
+            }
+            for a in MUST_ASK.iter().chain(OUTSIDE_ASK_AT_MOST.iter()).copied() {
+                assert_eq!(o.cell(a).verdict, Verdict::Ask, "{} own={own}", a.id());
+                assert_eq!(decide(&o, a, None), Verdict::Ask, "{}", a.id());
             }
         }
     }
@@ -871,6 +880,7 @@ fn graph_change_on_anothers_record_is_ask_at_most() {
 fn every_action_is_classified_for_outside_agents() {
     let mut placed: Vec<Action> = OUTSIDE_NEVER
         .iter()
+        .chain(OUTSIDE_ASK_AT_MOST.iter())
         .chain(OUTSIDE_BY_MATRIX.iter())
         .copied()
         .collect();

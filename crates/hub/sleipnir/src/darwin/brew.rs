@@ -67,7 +67,7 @@ const REFUSED: &[&str] = &[
 const SHIM: &str = "sleipnir's brew shim (a Mac job runs Homebrew read-only and offline)";
 
 /// The shim's answer to `brew ARGS` under PREFIX.
-pub fn answer(args: &[String], prefix: &Path) -> Answer {
+pub fn answer(b: &saman::Blocking, args: &[String], prefix: &Path) -> Answer {
     let Some(first) = args.first() else {
         return Answer::Brew;
     };
@@ -106,7 +106,7 @@ pub fn answer(args: &[String], prefix: &Path) -> Answer {
     let mut out = Vec::new();
     for n in names {
         let p = prefix.join(folder).join(n);
-        if installed && !p.exists() {
+        if installed && !eitri::fs::present(b, &p) {
             return Answer::Fail(format!(
                 "{SHIM}: {n} is not installed ({} is missing)",
                 p.display()
@@ -119,9 +119,9 @@ pub fn answer(args: &[String], prefix: &Path) -> Answer {
 
 /// Runs the shim for `brew ARGS` (the process was started as `brew`): prints its answer, or runs the real brew under
 /// [`PREFIX`] and names the shim if that fails. The exit code.
-pub fn run(args: &[String]) -> i32 {
+pub fn run(b: &saman::Blocking, args: &[String]) -> i32 {
     let prefix = Path::new(PREFIX);
-    match answer(args, prefix) {
+    match answer(b, args, prefix) {
         Answer::Say(lines) => {
             for l in lines {
                 annall::oline!("{l}");
@@ -153,7 +153,7 @@ pub fn run(args: &[String]) -> i32 {
                         stderr: draugr::Redirect::Inherit,
                         ..draugr::Opts::default()
                     };
-                    draugr::spawn_std(&spec, &opts)
+                    draugr::spawn_std(b, &spec, &opts)
                 })
                 .and_then(|mut c| c.wait());
             match ran {
@@ -178,17 +178,18 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Makes `<root>/bin/brew-shim/brew` a link to EXE (the runner's `sleipnir`), replacing a stale one atomically. The
 /// shim's folder.
-pub fn ensure_shim(root: &Path, exe: &Path) -> villa::Result<PathBuf> {
+pub fn ensure_shim(b: &saman::Blocking, root: &Path, exe: &Path) -> villa::Result<PathBuf> {
     let dir = shim_dir(root);
     let link = dir.join("brew");
-    if std::fs::read_link(&link).ok().as_deref() == Some(exe) {
+    if eitri::fs::read_link(b, &link).ok().as_deref() == Some(exe) {
         return Ok(dir);
     }
-    std::fs::create_dir_all(&dir)
+    eitri::fs::create_dir_all(b, &dir)
         .map_err(|e| villa::Error::from(e).with_detail(format!("creating {}", dir.display())))?;
     // a link made beside the old one and renamed over it, so a job that runs `brew` meanwhile finds one or the other
-    let pinned = eitri::open_path(&dir, eitri::Kind::Dir)?;
+    let pinned = eitri::open_path(b, &dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(
+        b,
         std::os::fd::AsFd::as_fd(&pinned.fd),
         Path::new("brew"),
         std::os::unix::ffi::OsStrExt::as_bytes(exe.as_os_str()),
@@ -204,9 +205,9 @@ mod tests {
         s.split_whitespace().map(String::from).collect()
     }
 
-    fn prefix() -> tempfile::TempDir {
+    fn prefix(b: &saman::Blocking) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("opt/libgccjit")).unwrap();
+        eitri::fs::create_dir_all(b, d.path().join("opt/libgccjit")).unwrap();
         d
     }
 
@@ -214,101 +215,118 @@ mod tests {
     /// or not, as brew), `--cellar`; with `--installed`, a formula that isn't is a loud failure naming the shim.
     #[test]
     fn prefix_queries_are_answered_offline() {
-        let d = prefix();
-        let p = d.path();
-        let s = |x: &Path| x.display().to_string();
-        assert_eq!(answer(&args("--prefix"), p), Answer::Say(vec![s(p)]));
-        assert_eq!(
-            answer(&args("--prefix --installed libgccjit"), p),
-            Answer::Say(vec![s(&p.join("opt/libgccjit"))])
-        );
-        assert_eq!(
-            answer(&args("--prefix libgccjit gmp"), p),
-            Answer::Say(vec![s(&p.join("opt/libgccjit")), s(&p.join("opt/gmp"))])
-        );
-        assert_eq!(
-            answer(&args("--prefix homebrew/core/libgccjit --installed"), p),
-            Answer::Say(vec![s(&p.join("opt/libgccjit"))])
-        );
-        match answer(&args("--prefix --installed gmp"), p) {
-            Answer::Fail(m) => assert!(m.contains("brew shim") && m.contains("gmp"), "{m}"),
-            a => panic!("{a:?}"),
-        }
-        assert_eq!(
-            answer(&args("--cellar"), p),
-            Answer::Say(vec![s(&p.join("Cellar"))])
-        );
-        assert_eq!(
-            answer(&args("--cellar gmp"), p),
-            Answer::Say(vec![s(&p.join("Cellar/gmp"))])
-        );
+        saman::entry(|b| {
+            let d = prefix(b);
+            let p = d.path();
+            let s = |x: &Path| x.display().to_string();
+            assert_eq!(answer(b, &args("--prefix"), p), Answer::Say(vec![s(p)]));
+            assert_eq!(
+                answer(b, &args("--prefix --installed libgccjit"), p),
+                Answer::Say(vec![s(&p.join("opt/libgccjit"))])
+            );
+            assert_eq!(
+                answer(b, &args("--prefix libgccjit gmp"), p),
+                Answer::Say(vec![s(&p.join("opt/libgccjit")), s(&p.join("opt/gmp"))])
+            );
+            assert_eq!(
+                answer(b, &args("--prefix homebrew/core/libgccjit --installed"), p),
+                Answer::Say(vec![s(&p.join("opt/libgccjit"))])
+            );
+            match answer(b, &args("--prefix --installed gmp"), p) {
+                Answer::Fail(m) => assert!(m.contains("brew shim") && m.contains("gmp"), "{m}"),
+                a => panic!("{a:?}"),
+            }
+            assert_eq!(
+                answer(b, &args("--cellar"), p),
+                Answer::Say(vec![s(&p.join("Cellar"))])
+            );
+            assert_eq!(
+                answer(b, &args("--cellar gmp"), p),
+                Answer::Say(vec![s(&p.join("Cellar/gmp"))])
+            );
+        })
+        .unwrap();
     }
 
     /// [D] What needs the network or writes Homebrew fails loudly, naming the shim and the command; never silently.
     #[test]
     fn writes_and_network_are_refused_by_name() {
-        let d = prefix();
-        for c in [
-            "install gmp",
-            "update",
-            "upgrade",
-            "tap a/b",
-            "uninstall gmp",
-            "fetch gmp",
-            "link gmp",
-            "cleanup",
-            // brew's aliases, and options before the command
-            "up",
-            "instal gmp",
-            "uninstal gmp",
-            "post_install gmp",
-            "-v install gmp",
-            "--debug upgrade",
-        ] {
-            match answer(&args(c), d.path()) {
-                Answer::Fail(m) => {
-                    let cmd = c.split_whitespace().find(|w| !w.starts_with('-')).unwrap();
-                    assert!(
-                        m.contains("brew shim") && m.contains(&format!("brew {cmd}")),
-                        "{m}"
-                    );
+        saman::entry(|b| {
+            let d = prefix(b);
+            for c in [
+                "install gmp",
+                "update",
+                "upgrade",
+                "tap a/b",
+                "uninstall gmp",
+                "fetch gmp",
+                "link gmp",
+                "cleanup",
+                // brew's aliases, and options before the command
+                "up",
+                "instal gmp",
+                "uninstal gmp",
+                "post_install gmp",
+                "-v install gmp",
+                "--debug upgrade",
+            ] {
+                match answer(b, &args(c), d.path()) {
+                    Answer::Fail(m) => {
+                        let cmd = c.split_whitespace().find(|w| !w.starts_with('-')).unwrap();
+                        assert!(
+                            m.contains("brew shim") && m.contains(&format!("brew {cmd}")),
+                            "{m}"
+                        );
+                    }
+                    a => panic!("{c}: {a:?}"),
                 }
-                a => panic!("{c}: {a:?}"),
             }
-        }
+        })
+        .unwrap();
     }
 
     /// [D] The shim is a link to the runner's sleipnir, made once and replaced when the runner's binary moves.
     #[test]
     fn the_shim_links_to_the_runner() {
-        let d = tempfile::tempdir().unwrap();
-        let (a, b) = (
-            d.path().join("bin/v1/sleipnir"),
-            d.path().join("bin/v2/sleipnir"),
-        );
-        let dir = ensure_shim(d.path(), &a).unwrap();
-        assert_eq!(dir, d.path().join("bin/brew-shim"));
-        assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), a);
-        ensure_shim(d.path(), &a).unwrap();
-        ensure_shim(d.path(), &b).unwrap();
-        assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), b);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        saman::entry(|b2| {
+            let d = tempfile::tempdir().unwrap();
+            let (a, b) = (
+                d.path().join("bin/v1/sleipnir"),
+                d.path().join("bin/v2/sleipnir"),
+            );
+            let shim = |exe: &std::path::Path| {
+                saman::entry(|t| ensure_shim(t, d.path(), exe))
+                    .unwrap()
+                    .unwrap()
+            };
+            let dir = shim(&a);
+            assert_eq!(dir, d.path().join("bin/brew-shim"));
+            assert_eq!(eitri::fs::read_link(b2, dir.join("brew")).unwrap(), a);
+            shim(&a);
+            shim(&b);
+            assert_eq!(eitri::fs::read_link(b2, dir.join("brew")).unwrap(), b);
+            assert_eq!(eitri::fs::read_dir(b2, &dir).unwrap().count(), 1);
+        })
+        .unwrap();
     }
 
     /// [D] Everything else goes to the real brew: reading the Cellar, its version, a query with options the shim
     /// doesn't know.
     #[test]
     fn the_rest_goes_to_brew() {
-        let d = prefix();
-        for c in [
-            "ls -v libgccjit",
-            "list",
-            "--version",
-            "--prefix --unbrewed",
-            "config",
-            "",
-        ] {
-            assert_eq!(answer(&args(c), d.path()), Answer::Brew, "{c}");
-        }
+        saman::entry(|b| {
+            let d = prefix(b);
+            for c in [
+                "ls -v libgccjit",
+                "list",
+                "--version",
+                "--prefix --unbrewed",
+                "config",
+                "",
+            ] {
+                assert_eq!(answer(b, &args(c), d.path()), Answer::Brew, "{c}");
+            }
+        })
+        .unwrap();
     }
 }

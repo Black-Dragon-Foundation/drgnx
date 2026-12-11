@@ -217,6 +217,20 @@ impl TaskOp {
         }
     }
 
+    /// The task the op may close (a `complete`, or an `update` to `done`): the one whose project's close rule the op
+    /// takes ([`CloseRule`]); `None` for every other op, which takes none.
+    pub fn closing(&self) -> Option<&str> {
+        match self {
+            TaskOp::Complete { id, .. } => Some(id),
+            TaskOp::Update {
+                id,
+                status: Some(s),
+                ..
+            } if s == "done" => Some(id),
+            _ => None,
+        }
+    }
+
     /// The existing entity the op is about (a link's source); `None` for `Create`.
     fn subject(&self) -> Option<&str> {
         match self {
@@ -589,58 +603,46 @@ pub(crate) fn creator(tx: &Tx<'_>, e: &Ent) -> Result<Option<String>, WriteError
     ))?)
 }
 
-type OnlyUserCloses = std::sync::Arc<dyn Fn(Option<&std::path::Path>) -> bool + Send + Sync>;
+/// Where the hub's `work.only-user-closes` setting is asked: by a project's folder (none: the user's own value), and
+/// never inside a write: the answer reads a file and the project table, so it comes before the write
+/// ([`crate::tools::Coord::closes_for_task`]).
+pub type CloseSource = std::sync::Arc<
+    dyn Fn(Option<std::path::PathBuf>) -> mimir::BoxFuture<'static, bool> + Send + Sync,
+>;
 
-/// Whether only the user closes the tasks of a project: the hub's `work.only-user-closes` setting, asked by the
-/// project's folder (none: the user's own value).  The tools' state ([`crate::tools::Coord`]) owns it, set once by the
-/// hub at start; the tracker's functions take it.  Unset (the default), the answer is yes: an unknown setting fails
-/// closed, so an agent's done is a proposal to the user, never a close.
-#[derive(Clone, Default)]
-pub struct CloseRule(Option<OnlyUserCloses>);
+/// Whether only the user closes the tasks of one project: the answer of the hub's `work.only-user-closes` setting,
+/// read before the write that takes it (the writer thread waits for nothing inside its transaction).  Unset (the
+/// default), the answer is yes: an unknown setting fails closed, so an agent's done is a proposal to the user, never a
+/// close.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CloseRule(Option<bool>);
 
 impl CloseRule {
-    /// The rule asking SOURCE (the hub's settings).
-    pub fn from_settings(
-        source: impl Fn(Option<&std::path::Path>) -> bool + Send + Sync + 'static,
-    ) -> CloseRule {
-        CloseRule(Some(std::sync::Arc::new(source)))
-    }
-
-    /// A rule with one answer for every project (tests).
+    /// A rule with the answer ON.
     pub fn fixed(on: bool) -> CloseRule {
-        CloseRule::from_settings(move |_| on)
+        CloseRule(Some(on))
     }
 
-    /// Whether "only I close my tasks" is on for PROJECT (an entity `n`; none: the user's own value).
-    pub(crate) fn only_user_closes(
-        &self,
-        conn: &Connection,
-        project: Option<i64>,
-    ) -> Result<bool, urdr::SqliteError> {
-        let Some(source) = &self.0 else {
-            return Ok(true);
-        };
-        let folder = match project {
-            Some(n) => entity::by_n(conn, n)?.and_then(|p| {
-                p.data
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .map(std::path::PathBuf::from)
-            }),
-            None => None,
-        };
-        Ok(source(folder.as_deref()))
+    /// Whether "only I close my tasks" is on.
+    pub(crate) fn only_user_closes(&self) -> bool {
+        self.0.unwrap_or(true)
     }
 }
 
-impl std::fmt::Debug for CloseRule {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() {
-            "CloseRule(settings)"
-        } else {
-            "CloseRule(unset)"
-        })
-    }
+/// The folder of PROJECT (an entity `n`), where the project-local setting is: none for none, or a project with no path.
+pub fn project_folder(
+    conn: &Connection,
+    project: Option<i64>,
+) -> Result<Option<std::path::PathBuf>, urdr::SqliteError> {
+    let Some(n) = project else {
+        return Ok(None);
+    };
+    Ok(entity::by_n(conn, n)?.and_then(|p| {
+        p.data
+            .get("path")
+            .and_then(Value::as_str)
+            .map(std::path::PathBuf::from)
+    }))
 }
 
 /// Whether E's lease is held and not run out at NOW.

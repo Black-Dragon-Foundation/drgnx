@@ -1,0 +1,5 @@
+{"scenario": "jobs/tests-unknown-job", "requires": ["v1"], "doc": "jobs/tests of a job the queue does not run answers no progress, not an error."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/tests", "params": {"id": "nope"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"progress": null}}, "within_ms": 5000}

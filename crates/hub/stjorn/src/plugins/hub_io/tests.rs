@@ -23,14 +23,28 @@ struct Rig {
     db: urdr::Handle,
     settings: Arc<Settings>,
     writer: Writer,
+    /// The tree of the settings' owner of turns, which runs on the test's runtime.
+    _owners: saman::tree::Tree,
 }
 
 /// A `runtime.db`, the settings with the `plugin` tier TIER of `agents.net-hosts`, and a work.db for events.
 async fn rig(tier: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let at = dir.path().to_path_buf();
+    let (store, db, work) = crate::clock::blocking(move |b| {
+        let (store, db) = crate::runtime_db::open(b, &at).unwrap();
+        (
+            store,
+            db,
+            norn::store::CoordDb::spawn(b, at.join("work.db")),
+        )
+    })
+    .await
+    .unwrap();
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    let owners = saman::tree::Tree::strict("hub-io-test", saman::tree::Mode::Together);
+    settings.start_turns(&owners);
     settings.refresh().await;
     settings
         .set_overrides(
@@ -44,7 +58,7 @@ async fn rig(tier: &[&str]) -> Rig {
         .await
         .unwrap();
     let writer = Writer {
-        db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+        db: work,
         signals: Arc::new(crate::coord::Signals::default()),
     };
     Rig {
@@ -53,6 +67,7 @@ async fn rig(tier: &[&str]) -> Rig {
         db,
         settings,
         writer,
+        _owners: owners,
     }
 }
 
@@ -118,32 +133,49 @@ fn session(sid: &str, cell: NetCell) -> Option<(IoCtx, NetCell)> {
 }
 
 /// The fixture `http-ability`, or a copy of it under the rig's folder whose manifest adds EXTRA (`"kv_bytes": 16`).
-fn plugin(host: &Host, r: &Rig, extra: Option<&str>) -> Plugin {
-    let from = fixture("http-ability");
+async fn plugin(host: &Arc<Host>, r: &Rig, extra: Option<&str>) -> Plugin {
+    let (host, dir, extra) = (
+        host.clone(),
+        r.dir.path().to_owned(),
+        extra.map(str::to_owned),
+    );
+    crate::clock::blocking(move |b| plugin_in(b, &host, &dir, extra.as_deref()))
+        .await
+        .unwrap()
+}
+
+/// [`plugin`] on a blocking thread: the copy's file steps, the scan and the load.
+fn plugin_in(
+    b: &saman::Blocking,
+    host: &Host,
+    dir: &std::path::Path,
+    extra: Option<&str>,
+) -> Plugin {
+    let from = fixture(b, "http-ability");
     let root = match extra {
         None => from.parent().unwrap().to_path_buf(),
         Some(extra) => {
-            let root = r.dir.path().join("plugins");
+            let root = dir.join("plugins");
             let dir = root.join("http-ability");
-            std::fs::create_dir_all(&dir).unwrap();
-            let manifest = eitri::fs::read_to_string(from.join("plugin.json"))
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let manifest = eitri::fs::read_to_string(b, from.join("plugin.json"))
                 .unwrap()
                 .replace(
                     r#""hosts": ["api.example.com"]"#,
                     &format!(r#""hosts": ["api.example.com"], {extra}"#),
                 );
             assert!(manifest.contains(extra), "the fixture's manifest moved");
-            eitri::fs::write(dir.join("plugin.json"), manifest).unwrap();
-            std::fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
+            eitri::fs::write(b, dir.join("plugin.json"), manifest).unwrap();
+            eitri::fs::copy(b, from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
             root
         }
     };
-    let i = scan(&root)
+    let i = scan(b, &root)
         .into_iter()
         .filter_map(Result::ok)
         .find(|i| i.manifest.name.as_str() == "http-ability")
         .unwrap();
-    host.load(&i, i.hash).unwrap()
+    host.load(b, &i, i.hash).unwrap()
 }
 
 async fn call(
@@ -184,13 +216,51 @@ fn refused(r: Result<Value, CallError>, why: &str) {
     }
 }
 
+static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn left() {
+    LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+// [C] handshake: a plugin's store call is made on a worker of the guest runtime, and waits for the hub's answer without
+// blocking in place: the guest's worker is never told to hand its core to another thread
+#[test]
+fn a_plugins_store_call_never_blocks_in_place() {
+    saman::wait::set_leave(left);
+    let hub = saman::Executor::new(2).unwrap();
+    let guest = saman::Executor::new(2).unwrap();
+    let kv = hub.block_on(async {
+        let r = rig(&[]).await;
+        let kv = PluginKv {
+            db: r.db.clone(),
+            plugin: "kv-plugin".into(),
+            quota: 1024,
+            hub: tokio::runtime::Handle::current(),
+        };
+        (r, kv)
+    });
+    let (_rig, kv) = kv;
+    let ran = guest.spawn("test:guest-kv", async move {
+        kv.put("k", b"v").await.unwrap();
+        (kv.get("k").await, kv.get("missing").await)
+    });
+    let (got, missing) = guest.block_on(ran).unwrap();
+    assert_eq!(got.as_deref(), Some(&b"v"[..]));
+    assert_eq!(missing, None);
+    assert_eq!(
+        LEFT.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the store call blocked a worker in place"
+    );
+}
+
 // [C] handshake: hub_io_an_undeclared_host_is_denied_with_the_event
 #[test]
 fn an_undeclared_host_is_denied_with_the_event_and_nothing_leaves() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let r = rig(&["other.example.com:443"]).await;
-    let host = Host::new(Limits::default()).unwrap();
-    let p = plugin(&host, &r, None);
+    let host = Arc::new(Host::new(Limits::default()).unwrap());
+    let p = plugin(&host, &r, None).await;
     let (net, asked) = net("127.0.0.1", None, Vec::new());
     let io = Arc::new(HubIo::new(
         session("s1", NetCell::ProviderOnly),
@@ -344,8 +414,8 @@ async fn server(
 fn a_declared_host_is_fetched_at_the_address_the_hub_judged() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let r = rig(&["api.example.com:443"]).await;
-    let host = Host::new(Limits::default()).unwrap();
-    let p = plugin(&host, &r, None);
+    let host = Arc::new(Host::new(Limits::default()).unwrap());
+    let p = plugin(&host, &r, None).await;
     let (root, chain, key) = certificates();
     let (port, head) = server(chain, key).await;
     let (net, asked) = net("93.184.216.34", Some(port), vec![root]);
@@ -382,8 +452,8 @@ fn a_declared_host_is_fetched_at_the_address_the_hub_judged() {
 fn the_kv_quota_holds_across_calls() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let r = rig(&[]).await;
-        let host = Host::new(Limits::default()).unwrap();
-        let p = plugin(&host, &r, Some(r#""kv_bytes": 16"#));
+        let host = Arc::new(Host::new(Limits::default()).unwrap());
+        let p = plugin(&host, &r, Some(r#""kv_bytes": 16"#)).await;
         let (net, _) = net("127.0.0.1", None, Vec::new());
         let io_for = |sid: &str| {
             Arc::new(HubIo::new(

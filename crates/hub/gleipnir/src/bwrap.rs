@@ -373,12 +373,11 @@ fn malformed(message: String) -> Refusal {
 mod tests {
     use super::*;
     use crate::spec::{Bind, Layers, RelayPort, Target};
-    use std::fs::File;
 
     const CANARY: &str = "glp-canary-5d1e0b7a";
 
-    fn devnull() -> OwnedFd {
-        File::open("/dev/null").unwrap().into()
+    fn devnull(b: &saman::Blocking) -> OwnedFd {
+        eitri::fs::open(b, "/dev/null").unwrap().into()
     }
 
     fn isolated() -> Net {
@@ -434,14 +433,14 @@ mod tests {
     }
 
     /// What `open_sources` would give for `spec`, with `/dev/null` for every fd. Hides ending in `creds` are dirs.
-    fn opened_for(spec: &Spec, host: HostLayout) -> Opened {
+    fn opened_for(b: &saman::Blocking, spec: &Spec, host: HostLayout) -> Opened {
         let mount = |source: &Path, dest: &Path, mode| Mount {
             source: source.into(),
             dest: dest.into(),
             mode,
             dev: 0,
             ino: 0,
-            fd: devnull(),
+            fd: devnull(b),
         };
         Opened {
             mounts: planned(spec)
@@ -462,7 +461,7 @@ mod tests {
                 Mode::Ro,
             ),
             inner_args: vec!["sandbox-inner".into()],
-            resolver: host.resolver.as_ref().map(|_| devnull()),
+            resolver: host.resolver.as_ref().map(|_| devnull(b)),
             host,
         }
     }
@@ -476,8 +475,13 @@ mod tests {
     }
 
     /// The argv of `spec` under `host`, as strings, and the fd numbers passed.
-    fn run(spec: Spec, host: HostLayout, command: &[&str]) -> (Vec<String>, Vec<i32>) {
-        let opened = opened_for(&spec, host);
+    fn run(
+        b: &saman::Blocking,
+        spec: Spec,
+        host: HostLayout,
+        command: &[&str],
+    ) -> (Vec<String>, Vec<i32>) {
+        let opened = opened_for(b, &spec, host);
         let valid = ValidSpec::assume_valid(spec, Target::LinuxBwrap);
         let command: Vec<String> = command.iter().map(|s| s.to_string()).collect();
         let (argv, fds) = argv(&valid, opened, &command);
@@ -510,6 +514,7 @@ mod tests {
     /// place of the read-only bind of the whole directory; every other system root is as it was.
     #[test]
     fn a_private_system_root_is_a_tmpfs_of_its_entries() {
+        saman::entry(|b| {
         let host = HostLayout {
             private_roots: vec![PrivateRoot {
                 root: "/etc".into(),
@@ -523,7 +528,7 @@ mod tests {
             }],
             ..merged()
         };
-        let (argv, _) = run(spec(Net::Shared), host, &["/bin/true"]);
+        let (argv, _) = run(b, spec(Net::Shared), host, &["/bin/true"]);
         let o = options(&argv).join(" ");
         assert!(
             o.contains(
@@ -534,47 +539,57 @@ mod tests {
         );
         assert!(!o.contains("--ro-bind-try /etc /etc"), "{o}");
         // and a spec without such a bind keeps the plain read-only bind, whatever else the host has
-        let (argv, _) = run(spec(Net::Shared), merged(), &["/bin/true"]);
+        let (argv, _) = run(b, spec(Net::Shared), merged(), &["/bin/true"]);
         let o = options(&argv).join(" ");
         assert!(
             o.contains("--ro-bind-try /etc /etc") && !o.contains("--tmpfs /etc"),
             "{o}"
         );
+    }).unwrap();
     }
 
     /// The resolver's file is bound by the fd that was checked, never by its path (a path swapped after the check would
     /// be followed): `--ro-bind-fd N <path>`, N one of the fds passed, and no path bind of it; no fd, no bind.
     #[test]
     fn the_resolver_is_bound_by_fd_and_never_by_path() {
-        let dest = "/run/systemd/resolve/stub-resolv.conf";
-        let (argv, fds) = run(spec(Net::Shared), merged(), &["/bin/true"]);
-        let o = options(&argv);
-        let at = o
-            .iter()
-            .position(|a| a == dest)
-            .expect("the resolver is bound");
-        assert_eq!(o[at - 2], "--ro-bind-fd", "{o:?}");
-        let n: i32 = o[at - 1].parse().unwrap();
-        assert!(fds.contains(&n), "{n} is among the fds passed {fds:?}");
-        assert_eq!(
-            o.iter().filter(|a| *a == dest).count(),
-            1,
-            "bound once: {o:?}"
-        );
-        assert!(!o.join(" ").contains(&format!("{dest} {dest}")), "{o:?}");
+        saman::entry(|b| {
+            let dest = "/run/systemd/resolve/stub-resolv.conf";
+            let (argv, fds) = run(b, spec(Net::Shared), merged(), &["/bin/true"]);
+            let o = options(&argv);
+            let at = o
+                .iter()
+                .position(|a| a == dest)
+                .expect("the resolver is bound");
+            assert_eq!(o[at - 2], "--ro-bind-fd", "{o:?}");
+            let n: i32 = o[at - 1].parse().unwrap();
+            assert!(fds.contains(&n), "{n} is among the fds passed {fds:?}");
+            assert_eq!(
+                o.iter().filter(|a| *a == dest).count(),
+                1,
+                "bound once: {o:?}"
+            );
+            assert!(!o.join(" ").contains(&format!("{dest} {dest}")), "{o:?}");
+        })
+        .unwrap();
     }
 
     #[test]
     fn argv_golden_shared() {
-        let host = HostLayout::default();
-        let (argv, fds) = run(spec(Net::Shared), host, &["/usr/bin/agent", "--x"]);
-        insta::assert_snapshot!(render(&argv, &fds));
+        saman::entry(|b| {
+            let host = HostLayout::default();
+            let (argv, fds) = run(b, spec(Net::Shared), host, &["/usr/bin/agent", "--x"]);
+            insta::assert_snapshot!(render(&argv, &fds));
+        })
+        .unwrap();
     }
 
     #[test]
     fn argv_golden_isolated() {
-        let (argv, fds) = run(spec(isolated()), merged(), &["/usr/bin/agent", "--x"]);
-        insta::assert_snapshot!(render(&argv, &fds));
+        saman::entry(|b| {
+            let (argv, fds) = run(b, spec(isolated()), merged(), &["/usr/bin/agent", "--x"]);
+            insta::assert_snapshot!(render(&argv, &fds));
+        })
+        .unwrap();
     }
 
     const MANDATORY: &[&str] = &[
@@ -590,51 +605,57 @@ mod tests {
     /// network.
     #[test]
     fn mandatory_flags_always() {
-        let mut bare = spec(Net::Shared);
-        bare.read.clear();
-        bare.write.clear();
-        bare.hide.clear();
-        bare.binds.clear();
-        bare.home = None;
-        bare.run = None;
-        for (s, shared) in [
-            (spec(Net::Shared), true),
-            (spec(isolated()), false),
-            (spec(Net::None), false),
-            (bare, true),
-        ] {
-            let (argv, _) = run(s, merged(), &["/bin/true"]);
-            let opts = options(&argv);
-            let lead: Vec<&str> = opts[..MANDATORY.len() + usize::from(shared)]
-                .iter()
-                .map(String::as_str)
-                .filter(|a| *a != "--share-net")
-                .collect();
-            assert_eq!(lead, MANDATORY, "{argv:?}");
-            for flag in MANDATORY {
-                assert_eq!(opts.iter().filter(|a| a == flag).count(), 1, "{flag}");
+        saman::entry(|b| {
+            let mut bare = spec(Net::Shared);
+            bare.read.clear();
+            bare.write.clear();
+            bare.hide.clear();
+            bare.binds.clear();
+            bare.home = None;
+            bare.run = None;
+            for (s, shared) in [
+                (spec(Net::Shared), true),
+                (spec(isolated()), false),
+                (spec(Net::None), false),
+                (bare, true),
+            ] {
+                let (argv, _) = run(b, s, merged(), &["/bin/true"]);
+                let opts = options(&argv);
+                let lead: Vec<&str> = opts[..MANDATORY.len() + usize::from(shared)]
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|a| *a != "--share-net")
+                    .collect();
+                assert_eq!(lead, MANDATORY, "{argv:?}");
+                for flag in MANDATORY {
+                    assert_eq!(opts.iter().filter(|a| a == flag).count(), 1, "{flag}");
+                }
+                let share = opts.iter().filter(|a| *a == "--share-net").count();
+                assert_eq!(share, usize::from(shared), "{argv:?}");
+                assert!(!opts.iter().any(|a| a == "--unshare-user-try"));
             }
-            let share = opts.iter().filter(|a| *a == "--share-net").count();
-            assert_eq!(share, usize::from(shared), "{argv:?}");
-            assert!(!opts.iter().any(|a| a == "--unshare-user-try"));
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_setenv_and_no_env_value_in_argv() {
-        for net in [Net::Shared, isolated()] {
-            let s = spec(net);
-            assert!(
-                s.env.iter().any(|(_, v)| v == CANARY),
-                "the fixture has the canary"
-            );
-            let (argv, _) = run(s, merged(), &["/usr/bin/agent"]);
-            assert!(!argv.iter().any(|a| a.contains(CANARY)), "{argv:?}");
-            assert!(!argv.iter().any(|a| a.contains("API_KEY")), "{argv:?}");
-            for flag in ["--setenv", "--unsetenv", "--env"] {
-                assert!(!argv.iter().any(|a| a == flag), "{flag} in {argv:?}");
+        saman::entry(|b| {
+            for net in [Net::Shared, isolated()] {
+                let s = spec(net);
+                assert!(
+                    s.env.iter().any(|(_, v)| v == CANARY),
+                    "the fixture has the canary"
+                );
+                let (argv, _) = run(b, s, merged(), &["/usr/bin/agent"]);
+                assert!(!argv.iter().any(|a| a.contains(CANARY)), "{argv:?}");
+                assert!(!argv.iter().any(|a| a.contains("API_KEY")), "{argv:?}");
+                for flag in ["--setenv", "--unsetenv", "--env"] {
+                    assert!(!argv.iter().any(|a| a == flag), "{flag} in {argv:?}");
+                }
             }
-        }
+        })
+        .unwrap();
     }
 
     /// The flags that make a mount, a link or a node in bwrap's new root.
@@ -665,138 +686,156 @@ mod tests {
     /// option.
     #[test]
     fn helper_bind_is_last() {
-        for net in [Net::Shared, isolated()] {
-            let (argv, fds) = run(
-                spec(net),
-                merged(),
-                &["/usr/bin/agent", "--bind", "/", "/x"],
-            );
-            let opts = options(&argv);
-            let at = opts
-                .iter()
-                .rposition(|a| a == HELPER_INSIDE)
-                .expect("the helper is bound");
-            assert_eq!(opts[at - 2], "--ro-bind-fd");
-            assert_eq!(opts[at - 1], fds.last().unwrap().to_string());
-            assert!(
-                !opts[at + 1..]
+        saman::entry(|b| {
+            for net in [Net::Shared, isolated()] {
+                let (argv, fds) = run(
+                    b,
+                    spec(net),
+                    merged(),
+                    &["/usr/bin/agent", "--bind", "/", "/x"],
+                );
+                let opts = options(&argv);
+                let at = opts
                     .iter()
-                    .any(|a| MOUNTING.contains(&a.as_str())),
-                "{:?}",
-                &opts[at + 1..]
-            );
-            let rest = &argv[opts.len()..];
-            let mut tail = vec!["--", HELPER_INSIDE, "sandbox-inner", "--spec-fd", "3", "--"];
-            tail.extend(["/usr/bin/agent", "--bind", "/", "/x"]);
-            assert_eq!(rest, tail, "{argv:?}");
-            assert_eq!(&opts[opts.len() - 2..], ["--chdir", "/work/task"]);
-        }
+                    .rposition(|a| a == HELPER_INSIDE)
+                    .expect("the helper is bound");
+                assert_eq!(opts[at - 2], "--ro-bind-fd");
+                assert_eq!(opts[at - 1], fds.last().unwrap().to_string());
+                assert!(
+                    !opts[at + 1..]
+                        .iter()
+                        .any(|a| MOUNTING.contains(&a.as_str())),
+                    "{:?}",
+                    &opts[at + 1..]
+                );
+                let rest = &argv[opts.len()..];
+                let mut tail = vec!["--", HELPER_INSIDE, "sandbox-inner", "--spec-fd", "3", "--"];
+                tail.extend(["/usr/bin/agent", "--bind", "/", "/x"]);
+                assert_eq!(rest, tail, "{argv:?}");
+                assert_eq!(&opts[opts.len() - 2..], ["--chdir", "/work/task"]);
+            }
+        })
+        .unwrap();
     }
 
     /// Per-step tracing puts the wrapper beside the helper, as a link to it, after the helper's bind; nothing is
     /// linked without it.
     #[test]
     fn per_step_tracing_links_the_wrapper_to_the_helper() {
-        let (plain, _) = run(spec(Net::Shared), merged(), &["/usr/bin/agent"]);
-        assert!(!plain.iter().any(|a| a == TRACE_INSIDE), "{plain:?}");
-        let traced = Spec {
-            trace: Trace::PerStep {
-                socket: "/rt/s/S1/proxy.sock".into(),
-            },
-            ..spec(Net::Shared)
-        };
-        let (argv, _) = run(traced, merged(), &["/usr/bin/agent"]);
-        let opts = options(&argv);
-        let helper = opts.iter().rposition(|a| a == HELPER_INSIDE).unwrap();
-        let link = opts.iter().position(|a| a == TRACE_INSIDE).unwrap();
-        assert_eq!(
-            &opts[link - 2..=link],
-            ["--symlink", "helper", TRACE_INSIDE]
-        );
-        assert!(link > helper, "{opts:?}");
+        saman::entry(|b| {
+            let (plain, _) = run(b, spec(Net::Shared), merged(), &["/usr/bin/agent"]);
+            assert!(!plain.iter().any(|a| a == TRACE_INSIDE), "{plain:?}");
+            let traced = Spec {
+                trace: Trace::PerStep {
+                    socket: "/rt/s/S1/proxy.sock".into(),
+                },
+                ..spec(Net::Shared)
+            };
+            let (argv, _) = run(b, traced, merged(), &["/usr/bin/agent"]);
+            let opts = options(&argv);
+            let helper = opts.iter().rposition(|a| a == HELPER_INSIDE).unwrap();
+            let link = opts.iter().position(|a| a == TRACE_INSIDE).unwrap();
+            assert_eq!(
+                &opts[link - 2..=link],
+                ["--symlink", "helper", TRACE_INSIDE]
+            );
+            assert!(link > helper, "{opts:?}");
+        })
+        .unwrap();
     }
 
     /// Each bind keeps its mode, and nothing is widened: a home asked `ro` is bound read-only, and `run` is read-only
     /// even when a spec that skipped validation says `rw` (Task 0's note).
     #[test]
     fn modes_are_honoured() {
-        let flag_for = |argv: &[String], dest: &str| {
-            let i = argv.iter().position(|a| a == dest).expect(dest);
-            argv[i - 2].clone()
-        };
-        let mut s = spec(Net::Shared);
-        s.home.as_mut().unwrap().mode = Mode::Ro;
-        s.run.as_mut().unwrap().mode = Mode::Rw;
-        let (argv, _) = run(s, merged(), &["/bin/true"]);
-        assert_eq!(flag_for(&argv, "/agent"), "--ro-bind-fd");
-        assert_eq!(flag_for(&argv, "/run/drgnx"), "--ro-bind-fd");
-        assert_eq!(flag_for(&argv, "/work/docs"), "--ro-bind-fd");
-        assert_eq!(flag_for(&argv, "/tools/node"), "--ro-bind-fd");
-        assert_eq!(flag_for(&argv, "/mnt/out"), "--bind-fd");
-        let (argv, _) = run(spec(Net::Shared), merged(), &["/bin/true"]);
-        assert_eq!(flag_for(&argv, "/agent"), "--bind-fd");
-        let opts = options(&argv);
-        // Every bind whose dest is `dest` (`--chdir` is not one).
-        let binds_at = |dest: &str| -> Vec<String> {
-            opts.windows(3)
-                .filter(|w| w[2] == dest && w[0].contains("bind"))
-                .map(|w| w[0].clone())
-                .collect()
-        };
-        assert_eq!(binds_at("/work/task"), ["--bind-fd"], "the write");
-        assert_eq!(
-            binds_at("/work/task/.git"),
-            ["--ro-bind-fd"],
-            "the pin over the write"
-        );
+        saman::entry(|b| {
+            let flag_for = |argv: &[String], dest: &str| {
+                let i = argv.iter().position(|a| a == dest).expect(dest);
+                argv[i - 2].clone()
+            };
+            let mut s = spec(Net::Shared);
+            s.home.as_mut().unwrap().mode = Mode::Ro;
+            s.run.as_mut().unwrap().mode = Mode::Rw;
+            let (argv, _) = run(b, s, merged(), &["/bin/true"]);
+            assert_eq!(flag_for(&argv, "/agent"), "--ro-bind-fd");
+            assert_eq!(flag_for(&argv, "/run/drgnx"), "--ro-bind-fd");
+            assert_eq!(flag_for(&argv, "/work/docs"), "--ro-bind-fd");
+            assert_eq!(flag_for(&argv, "/tools/node"), "--ro-bind-fd");
+            assert_eq!(flag_for(&argv, "/mnt/out"), "--bind-fd");
+            let (argv, _) = run(b, spec(Net::Shared), merged(), &["/bin/true"]);
+            assert_eq!(flag_for(&argv, "/agent"), "--bind-fd");
+            let opts = options(&argv);
+            // Every bind whose dest is `dest` (`--chdir` is not one).
+            let binds_at = |dest: &str| -> Vec<String> {
+                opts.windows(3)
+                    .filter(|w| w[2] == dest && w[0].contains("bind"))
+                    .map(|w| w[0].clone())
+                    .collect()
+            };
+            assert_eq!(binds_at("/work/task"), ["--bind-fd"], "the write");
+            assert_eq!(
+                binds_at("/work/task/.git"),
+                ["--ro-bind-fd"],
+                "the pin over the write"
+            );
+        })
+        .unwrap();
     }
 
     /// The fds are numbered from 6 in argv order, each passed once, the helper's last; 3, 4 and the browser's 5 are
     /// the caller's.
     #[test]
     fn fds_follow_the_argv_from_6() {
-        assert_eq!(
-            (SPEC_FD, STATUS_FD, BROWSER_FD, FIRST_BIND_FD),
-            (3, 4, 5, 6)
-        );
-        let s = spec(isolated());
-        // the spec's sources, the helper, and the resolver's file (`merged()` has one) first of all
-        let want = planned(&s).len() + 2;
-        let (argv, fds) = run(s, merged(), &["/bin/true"]);
-        let opts = options(&argv);
-        let in_argv: Vec<i32> = opts
-            .windows(2)
-            .filter(|w| w[0] == "--bind-fd" || w[0] == "--ro-bind-fd")
-            .map(|w| w[1].parse().unwrap())
-            .collect();
-        let expected: Vec<i32> = (FIRST_BIND_FD..FIRST_BIND_FD + want as i32).collect();
-        assert_eq!(in_argv, expected);
-        assert_eq!(fds, expected);
-        assert!(!fds.contains(&SPEC_FD) && !fds.contains(&STATUS_FD) && !fds.contains(&BROWSER_FD));
+        saman::entry(|b| {
+            assert_eq!(
+                (SPEC_FD, STATUS_FD, BROWSER_FD, FIRST_BIND_FD),
+                (3, 4, 5, 6)
+            );
+            let s = spec(isolated());
+            // the spec's sources, the helper, and the resolver's file (`merged()` has one) first of all
+            let want = planned(&s).len() + 2;
+            let (argv, fds) = run(b, s, merged(), &["/bin/true"]);
+            let opts = options(&argv);
+            let in_argv: Vec<i32> = opts
+                .windows(2)
+                .filter(|w| w[0] == "--bind-fd" || w[0] == "--ro-bind-fd")
+                .map(|w| w[1].parse().unwrap())
+                .collect();
+            let expected: Vec<i32> = (FIRST_BIND_FD..FIRST_BIND_FD + want as i32).collect();
+            assert_eq!(in_argv, expected);
+            assert_eq!(fds, expected);
+            assert!(
+                !fds.contains(&SPEC_FD) && !fds.contains(&STATUS_FD) && !fds.contains(&BROWSER_FD)
+            );
+        })
+        .unwrap();
     }
 
     /// A hide covers the place it is seen at: its own path, and inside a bind whose dest differs from its source
     /// (the home here) the matching path under the dest. A directory gets a tmpfs, a file `/dev/null`.
     #[test]
     fn hides_follow_a_bind_to_its_dest() {
-        let (argv, _) = run(spec(Net::Shared), merged(), &["/bin/true"]);
-        let opts = options(&argv).join(" ");
-        assert!(
-            opts.contains("--ro-bind /dev/null /work/task/.env"),
-            "{opts}"
-        );
-        assert!(
-            opts.contains("--tmpfs /state/home-1/.cache/creds"),
-            "{opts}"
-        );
-        assert!(opts.contains("--tmpfs /agent/.cache/creds"), "{opts}");
-        assert_eq!(opts.matches("/work/task/.env").count(), 1, "{opts}");
-        let mut whole = spec(Net::Shared);
-        whole.hide = vec!["/state/out-1".into()];
-        let (argv, _) = run(whole, merged(), &["/bin/true"]);
-        let opts = options(&argv).join(" ");
-        assert!(opts.contains("--ro-bind /dev/null /mnt/out "), "{opts}");
-        assert!(!opts.contains("/mnt/out/"), "{opts}");
+        saman::entry(|b| {
+            let (argv, _) = run(b, spec(Net::Shared), merged(), &["/bin/true"]);
+            let opts = options(&argv).join(" ");
+            assert!(
+                opts.contains("--ro-bind /dev/null /work/task/.env"),
+                "{opts}"
+            );
+            assert!(
+                opts.contains("--tmpfs /state/home-1/.cache/creds"),
+                "{opts}"
+            );
+            assert!(opts.contains("--tmpfs /agent/.cache/creds"), "{opts}");
+            assert_eq!(opts.matches("/work/task/.env").count(), 1, "{opts}");
+            let mut whole = spec(Net::Shared);
+            whole.hide = vec!["/state/out-1".into()];
+            let (argv, _) = run(b, whole, merged(), &["/bin/true"]);
+            let opts = options(&argv).join(" ");
+            assert!(opts.contains("--ro-bind /dev/null /mnt/out "), "{opts}");
+            assert!(!opts.contains("/mnt/out/"), "{opts}");
+        })
+        .unwrap();
     }
 
     #[test]

@@ -1,0 +1,40 @@
+[package]
+name = "logi"
+description = "logi (*logi*, flame): the editor's transient GPU path, a wgpu device made only while an effect needs it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+saman.workspace = true
+stund.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+glitnir = { path = "../glitnir", version = "0.1.0" }
+tidindi = { path = "../../std/tidindi", version = "0.1.0" }  # the one notice that the GPU is off for the session
+
+[dev-dependencies]
+mot = { path = "../../std/mot", version = "0.1.0" }
+kvardi = { path = "../../std/kvardi", version = "0.1.0" }
+stund = { workspace = true, features = ["test-hooks"] }
+saman = { workspace = true, features = ["test-util"] }  # `recv_held`: the test's pool worker waits for the test with no token
+# the gate benches' report (tafl's benches/common: a vag::Report, said through annall)
+vag = { path = "../../std/vag", version = "0.1.0" }
+annall.workspace = true
+eitri.workspace = true  # the same benches' report files
+
+# The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
+[[bench]]
+name = "plan_oracle"
+harness = false
+
+[[bench]]
+name = "ui_gpu_effect"
+harness = false
+
+[lints]
+workspace = true

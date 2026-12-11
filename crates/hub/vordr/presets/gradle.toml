@@ -29,3 +29,15 @@ name = "the module"
 parser = "junit"
 report = "build/test-results"
 unit = "module"
+
+# The dependencies a stage resolves, offline (`deps = true`): a `dependencies` run fills a Gradle user home; the stage
+# mounts it `cow` and works offline. Gradle checks the files against `gradle/verification-metadata.xml`.
+[fetch]
+shape = "cache"
+pins = ["**/*.gradle", "**/*.gradle.kts", "**/gradle.lockfile", "gradle/verification-metadata.xml", "gradle/libs.versions.toml"]
+config = ["gradle.properties", "gradle/wrapper/gradle-wrapper.properties"]
+hosts = ["plugins.gradle.org:443", "repo.maven.apache.org:443"]
+steps = [["gradle", "--no-daemon", "--gradle-user-home", "{out}", "dependencies"]]
+use = { mode = "cow" }
+use-env = { GRADLE_USER_HOME = "{art}", GRADLE_OPTS = "-Dorg.gradle.offline=true" }
+pinned = "gradle"

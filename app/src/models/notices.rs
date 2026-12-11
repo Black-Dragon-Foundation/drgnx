@@ -1,0 +1,151 @@
+//! The notices as the chrome shows them. The one store is `tidindi::Notices` (dedup, a ring of 200, a cap of 100 per
+//! source, and a `version` that every change raises). The chrome's lists are a window of it, rebuilt when the version
+//! moved: a window of an older version is a miss, never a stale list ([[fresh-over-cached]]). [`NoticeRow`] is that
+//! window's row, a view of one notice that nothing edits: [`Rows::sync`] is its only writer, and it never invents a
+//! notice. (A `Notice` model would be a second store, so none exists: `notices_have_one_store`.)
+
+use std::sync::Arc;
+
+use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, Rd, Stage, State};
+use tidindi::{Entry, Notices};
+
+/// How many notices the list shows.
+pub const SHOWN: usize = 50;
+
+/// How many toasts show at most, newest first.
+pub const TOASTS: usize = 3;
+
+tafl::model! {
+    /// One notice of the window, as a document reads it.
+    pub struct NoticeRow {
+        pub id: u64,
+        pub level: String,
+        pub source: String,
+        pub title: String,
+        pub text: String,
+        pub count: u32,
+        /// `level: title (×N): text`: what search, copy and a screen reader read.
+        pub line: String,
+        /// The command that acts on the notice, when it has one.
+        pub command: Option<String>,
+    }
+}
+
+fn row_of(e: &Entry) -> NoticeRow {
+    NoticeRow {
+        id: e.id.0,
+        level: e.notice.level.name().to_owned(),
+        source: e.notice.source.clone(),
+        title: e.notice.title.clone(),
+        text: e.notice.text.clone(),
+        count: e.count,
+        line: e.line(),
+        command: e.notice.command.clone(),
+    }
+}
+
+/// The two lists (the notice list and the toasts) and the version they are of.
+#[derive(Clone, Copy)]
+pub struct Rows {
+    /// The newest [`SHOWN`] notices, newest first.
+    pub list: List<NoticeRow>,
+    /// The newest [`TOASTS`], newest first.
+    pub toasts: List<NoticeRow>,
+    /// The `tidindi` version the lists are of.
+    pub version: State<u64>,
+    /// The list's rows by id, for the writer.
+    held: Formula<Vec<(u64, Obj<NoticeRow>)>>,
+    held_toasts: Formula<Vec<(u64, Obj<NoticeRow>)>>,
+    shown: Formula<Vec<NoticeRow>>,
+    shown_toasts: Formula<Vec<NoticeRow>>,
+}
+
+impl Rows {
+    pub fn new(e: &mut Engine) -> Rows {
+        let slab = e.slab(InstanceKey {
+            doc: "notices".into(),
+            path: Arc::from(&[][..]),
+        });
+        let (list, toasts) = (e.list::<NoticeRow>(), e.list::<NoticeRow>());
+        let held = |l: List<NoticeRow>| {
+            move |r: &Rd| -> Vec<(u64, Obj<NoticeRow>)> {
+                let n = l.len(r);
+                l.window(r, 0..n)
+                    .iter()
+                    .map(|o| (o.id(r), o))
+                    .collect::<Vec<_>>()
+            }
+        };
+        let held_list = e.formula(slab, Stage::Formula, held(list));
+        let held_toasts = e.formula(slab, Stage::Formula, held(toasts));
+        let shown_of = |l: List<NoticeRow>| {
+            move |r: &Rd| -> Vec<NoticeRow> {
+                let n = l.len(r);
+                l.window(r, 0..n).iter().map(|o| o.get(r)).collect()
+            }
+        };
+        let shown = e.formula(slab, Stage::Formula, shown_of(list));
+        let shown_toasts = e.formula(slab, Stage::Formula, shown_of(toasts));
+        Rows {
+            list,
+            toasts,
+            version: e.durable(slab, 0),
+            held: held_list,
+            held_toasts,
+            shown,
+            shown_toasts,
+        }
+    }
+
+    /// The notice list's rows now, newest first.
+    pub fn rows(&self, e: &mut Engine) -> Vec<NoticeRow> {
+        e.pull(self.shown)
+    }
+
+    /// The toasts' rows now, newest first.
+    pub fn toast_rows(&self, e: &mut Engine) -> Vec<NoticeRow> {
+        e.pull(self.shown_toasts)
+    }
+
+    /// The one writer: bring the lists to the list NOTICES now holds, when its version moved. True when they changed.
+    pub fn sync(&self, e: &mut Engine, notices: &Notices) -> bool {
+        if e.peek(self.version) == notices.version() {
+            return false;
+        }
+        let w = notices.window(0, SHOWN);
+        self.reconcile(e, self.list, self.held, &w.entries);
+        let toasts: Vec<Entry> = w.entries.iter().take(TOASTS).cloned().collect();
+        self.reconcile(e, self.toasts, self.held_toasts, &toasts);
+        e.write(Origin::Model, |wr| self.version.set(wr, w.version));
+        true
+    }
+
+    /// LIST holds the rows of WANT, in order: a row of a notice that is gone is removed, a new one inserted, a changed
+    /// one patched in place, and one out of place moved.
+    fn reconcile(
+        &self,
+        e: &mut Engine,
+        list: List<NoticeRow>,
+        held: Formula<Vec<(u64, Obj<NoticeRow>)>>,
+        want: &[Entry],
+    ) {
+        let have = e.pull(held);
+        e.write(Origin::Model, |w| {
+            // a notice that is on the list already keeps its object (its row is patched); a new one gets one
+            let objs: Vec<(u64, Obj<NoticeRow>)> = want
+                .iter()
+                .map(|entry| {
+                    let row = row_of(entry);
+                    match have.iter().find(|(id, _)| *id == entry.id.0) {
+                        Some((id, o)) => {
+                            o.update(w, |m| *m = row);
+                            (*id, *o)
+                        }
+                        None => (entry.id.0, w.insert(row)),
+                    }
+                })
+                .collect();
+            crate::models::order(w, list, &have, &objs);
+        });
+    }
+}

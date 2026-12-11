@@ -119,42 +119,46 @@ fn the_buffers_cells_make_the_notebooks_cells_removed_moved_added_and_edited() {
 
 #[test]
 fn saving_writes_the_runs_outputs_and_leaves_stale_ones_as_the_file_had_them() {
-    let d = tempfile::tempdir().unwrap();
-    let path = d.path().join("n.ipynb");
-    eitri::fs::write(&path, NB).unwrap();
-    let mut b = Book::open(&path, NB.to_string()).unwrap();
-    let minted = b.cells()[2].id.clone();
-    b.sync(&[
-        sync("md1", Kind::Markdown, "# Title"),
-        sync("c1", Kind::Code, "print('old')"),
-        sync(&minted, Kind::Code, "1 + 1"),
-    ]);
-    let result = Output::Result {
-        count: Some(5),
-        bundle: Bundle::from_message(&json!({"data": {"text/plain": "2"}})),
-    };
-    b.show(&minted, &run(vec![result], Some(5)));
-    b.save().unwrap();
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let cells = saved["cells"].as_array().unwrap();
-    assert_eq!(
-        cells[1]["outputs"][0]["text"],
-        json!(["old\n"]),
-        "a stale cell is as the file had it"
-    );
-    assert_eq!(cells[2]["outputs"][0]["output_type"], "execute_result");
-    assert_eq!(cells[2]["outputs"][0]["data"]["text/plain"], json!(["2"]));
-    assert_eq!(cells[2]["execution_count"], 5);
-    assert_eq!(cells[2]["source"], json!(["1 + 1"]));
-    assert_eq!(cells[2]["id"], minted.as_str(), "the minted id is written");
-    assert_eq!(saved["nbformat_minor"], 5);
-    // a second save of an unchanged book writes the same bytes
-    let first = std::fs::read(&path).unwrap();
-    b.save().unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), first);
-    // and the saved file opens again with the run's output (stale, from the file)
-    let again = Book::open(&path, String::from_utf8(first).unwrap()).unwrap();
-    assert_eq!(again.tail(&minted).unwrap().0.text, "2");
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("n.ipynb");
+        eitri::fs::write(b2, &path, NB).unwrap();
+        let mut b = Book::open(&path, NB.to_string()).unwrap();
+        let minted = b.cells()[2].id.clone();
+        b.sync(&[
+            sync("md1", Kind::Markdown, "# Title"),
+            sync("c1", Kind::Code, "print('old')"),
+            sync(&minted, Kind::Code, "1 + 1"),
+        ]);
+        let result = Output::Result {
+            count: Some(5),
+            bundle: Bundle::from_message(&json!({"data": {"text/plain": "2"}})),
+        };
+        b.show(&minted, &run(vec![result], Some(5)));
+        b.save(b2).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&eitri::fs::read(b2, &path).unwrap()).unwrap();
+        let cells = saved["cells"].as_array().unwrap();
+        assert_eq!(
+            cells[1]["outputs"][0]["text"],
+            json!(["old\n"]),
+            "a stale cell is as the file had it"
+        );
+        assert_eq!(cells[2]["outputs"][0]["output_type"], "execute_result");
+        assert_eq!(cells[2]["outputs"][0]["data"]["text/plain"], json!(["2"]));
+        assert_eq!(cells[2]["execution_count"], 5);
+        assert_eq!(cells[2]["source"], json!(["1 + 1"]));
+        assert_eq!(cells[2]["id"], minted.as_str(), "the minted id is written");
+        assert_eq!(saved["nbformat_minor"], 5);
+        // a second save of an unchanged book writes the same bytes
+        let first = eitri::fs::read(b2, &path).unwrap();
+        b.save(b2).unwrap();
+        assert_eq!(eitri::fs::read(b2, &path).unwrap(), first);
+        // and the saved file opens again with the run's output (stale, from the file)
+        let again = Book::open(&path, String::from_utf8(first).unwrap()).unwrap();
+        assert_eq!(again.tail(&minted).unwrap().0.text, "2");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -245,7 +249,7 @@ fn a_notebook_of_ten_thousand_cells_is_opened_synced_and_given_tails_by_index() 
     // on a thread waited for with a deadline: quadratic work here would fail the test, not hang it
     let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let s2 = slot.clone();
-    saman::spawn_thread("ratatoskr:tests", move || {
+    saman::spawn_thread("ratatoskr:tests", move |_b| {
         let mut b = Book::open(Path::new("/x/big.ipynb"), text).unwrap();
         let tails = (0..MAX_CELLS)
             .filter_map(|i| b.tail(&format!("c{i}")))

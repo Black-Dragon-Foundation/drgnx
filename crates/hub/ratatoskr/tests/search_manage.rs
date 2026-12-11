@@ -138,25 +138,26 @@ impl Source for Gated {
     }
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
 
 /// A repo of N one-chunk Lisp files (and SHARED, the same in every repo), committed, under HOME/src/NAME.
-fn repo(home: &Path, name: &str, n: usize, shared: bool) -> PathBuf {
+fn repo(b: &saman::Blocking, home: &Path, name: &str, n: usize, shared: bool) -> PathBuf {
     let root = home.join("src").join(name);
-    std::fs::create_dir_all(root.join("core")).unwrap();
-    git(&root, &["init", "-q"]);
+    eitri::fs::create_dir_all(b, root.join("core")).unwrap();
+    git(b, &root, &["init", "-q"]);
     for i in 0..n {
         eitri::fs::write(
+            b,
             root.join(format!("core/{name}{i}.el")),
             format!(";;; {name}{i}.el\n(defun {name}{i}-run () \"Run {name} number {i}.\" {i})\n"),
         )
@@ -164,19 +165,21 @@ fn repo(home: &Path, name: &str, n: usize, shared: bool) -> PathBuf {
     }
     if shared {
         eitri::fs::write(
+            b,
             root.join("core/shared.el"),
             ";;; shared.el\n(defun shared-run () \"The same in every repo.\" 0)\n",
         )
         .unwrap();
     }
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "one"]);
+    git(b, &root, &["add", "-A"]);
+    git(b, &root, &["commit", "-q", "-m", "one"]);
     root
 }
 
 /// ROOT's project in STATE, tier 1 done, with SOURCES, POWER the sysfs root, tier 2 taking one of PERMITS per pass
 /// (not started).
 async fn open(
+    b: &saman::Blocking,
     home: &Path,
     state: &Path,
     root: &Path,
@@ -185,18 +188,20 @@ async fn open(
     permits: &Arc<Semaphore>,
 ) -> Project {
     let p = Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(state),
+        door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),
         caches: Caches::shared(state),
         state: state.to_path_buf(),
         home: home.to_path_buf(),
         config_dir: home.join(".config/drgnx"),
-        parsers: ratatoskr::parse_worker::test_parsers(),
+        parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
         base: None,
         test_permits: Some(permits.clone()),
+        // these tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
+        test_pressure: Some(urdr::pressure::Limits::never_moved()),
     })
     .await
     .unwrap();
@@ -239,213 +244,307 @@ fn no_power() -> PathBuf {
 /// other request goes.
 #[test]
 fn pause_finishes_the_batch_then_holds() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path(), "a", 20, false);
-        let id = ident("main");
-        let hold = Arc::new(Semaphore::new(0));
-        let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
-        let permits = Arc::new(Semaphore::new(100));
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![e.clone()],
-            &no_power(),
-            &permits,
-        )
-        .await;
-        let before = missing(&p, &id).await;
-        p.start_tier2();
-        until_calls(&e, 1).await;
-        p.pause().await.unwrap();
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
-        // tier 2's state says the pause at once (it is the user's); the loop finishes its batch, then holds
-        assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::User));
-        hold.add_permits(1000);
-        skuld::wait_until_async("the batch in flight was written", 30, || async {
-            (missing(&p, &id).await == before - 8).then_some(())
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 20, false);
+            let id = ident("main");
+            let hold = Arc::new(Semaphore::new(0));
+            let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
+            let permits = Arc::new(Semaphore::new(100));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![e.clone()],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            let before = missing(&p, &id).await;
+            p.start_tier2();
+            until_calls(&e, 1).await;
+            p.pause().await.unwrap();
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+            // tier 2's state says the pause at once (it is the user's); the loop finishes its batch, then holds
+            assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::User));
+            hold.add_permits(1000);
+            skuld::wait_until_async("the batch in flight was written", 30, || async {
+                (missing(&p, &id).await == before - 8).then_some(())
+            })
+            .await;
+            assert_eq!(e.calls(), 1, "no request after the pause");
+            assert_eq!(e.texts().len(), 8, "the batch in flight finished");
         })
-        .await;
-        assert_eq!(e.calls(), 1, "no request after the pause");
-        assert_eq!(e.texts().len(), 8, "the batch in flight finished");
     })
+    .unwrap()
 }
 
 /// Pattern C. The pause is kept in the store: a new hub (the project opened again) starts paused, and a change to the
 /// files does not lift it.
 #[test]
 fn pause_survives_a_hub_restart() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path(), "a", 5, false);
-        let id = ident("main");
-        let permits = Arc::new(Semaphore::new(100));
-        {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("main");
+            let permits = Arc::new(Semaphore::new(100));
+            {
+                let p = open(
+                    b,
+                    home.path(),
+                    state.path(),
+                    &root,
+                    Vec::new(),
+                    &no_power(),
+                    &permits,
+                )
+                .await;
+                p.pause().await.unwrap();
+                // the hub's stop: the project ends, then the vector caches
+                p.close().await;
+                Caches::shared(state.path()).close().await;
+            }
+            let e = Gated::new(SourceKind::Embed, &id, None);
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
-                Vec::new(),
+                vec![e.clone()],
                 &no_power(),
                 &permits,
             )
             .await;
-            p.pause().await.unwrap();
-        }
-        let e = Gated::new(SourceKind::Embed, &id, None);
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![e.clone()],
-            &no_power(),
-            &permits,
-        )
-        .await;
-        assert_eq!(
-            p.state(),
-            RootState::Paused(PauseWhy::User),
-            "kept across the restart"
-        );
-        p.start_tier2();
-        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
-        eitri::fs::write(
-            root.join("core/new.el"),
-            ";;; new.el\n(defun new-run () 1)\n",
-        )
-        .unwrap();
-        let r = p.refresh_now().await.unwrap();
-        assert!(r.files_changed > 0);
-        until(&p, "held after the change", |t| {
-            *t == Tier2::Waiting(Wait::User)
+            assert_eq!(
+                p.state(),
+                RootState::Paused(PauseWhy::User),
+                "kept across the restart"
+            );
+            p.start_tier2();
+            until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
+            eitri::fs::write_async(
+                root.join("core/new.el"),
+                ";;; new.el\n(defun new-run () 1)\n",
+            )
+            .await
+            .unwrap();
+            let r = p.refresh_now().await.unwrap();
+            assert!(r.files_changed > 0);
+            until(&p, "held after the change", |t| {
+                *t == Tier2::Waiting(Wait::User)
+            })
+            .await;
+            assert_eq!(
+                p.state(),
+                RootState::Paused(PauseWhy::User),
+                "a change does not lift it"
+            );
+            assert!(
+                e.texts().is_empty(),
+                "embedded while paused: {:?}",
+                e.texts()
+            );
         })
-        .await;
-        assert_eq!(
-            p.state(),
-            RootState::Paused(PauseWhy::User),
-            "a change does not lift it"
-        );
-        assert!(
-            e.texts().is_empty(),
-            "embedded while paused: {:?}",
-            e.texts()
-        );
     })
+    .unwrap()
+}
+
+/// The files of DIR this process holds open (a connection of a store, its WAL or its shared-memory file).
+#[cfg(target_os = "linux")]
+fn open_files_under(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
+    let dir = eitri::fs::canonicalize(b, dir).unwrap();
+    let mut held: Vec<PathBuf> = eitri::fs::read_dir(b, "/proc/self/fd")
+        .unwrap()
+        .filter_map(|e| eitri::fs::read_link(b, e.ok()?.path()).ok())
+        .filter(|p| p.starts_with(&dir))
+        .collect();
+    held.sort();
+    held
+}
+
+/// Pattern C. When `Project::close` returns, no connection of the project is open: its read pool is closed with its store
+/// thread, so the next hub (a project opened on the file) never waits for a file an old connection still holds. A read
+/// that begins after the close is refused (`Closed`), and opens none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_closed_project_holds_no_connection_on_its_file() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("main");
+            let e = Gated::new(SourceKind::Embed, &id, None);
+            let permits = Arc::new(Semaphore::new(100));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![e.clone()],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert_eq!(missing(&p, &id).await, 0);
+            assert!(
+                !open_files_under(b, &state.path().join("code")).is_empty(),
+                "a project in use holds its store's connections"
+            );
+            p.close().await;
+            assert_eq!(
+                open_files_under(b, &state.path().join("code")),
+                Vec::<PathBuf>::new(),
+                "a closed project holds a connection on its file"
+            );
+            // the project is still held by this test: a read after the close is refused and opens no connection
+            assert!(
+                p.store()
+                    .snapshot_planned(hrafn::View::Base, hrafn::ngram::Need::Any)
+                    .await
+                    .is_err(),
+                "a read after the close was answered"
+            );
+            assert_eq!(
+                open_files_under(b, &state.path().join("code")),
+                Vec::<PathBuf>::new(),
+                "a read after the close opened a connection"
+            );
+        })
+    })
+    .unwrap()
 }
 
 /// Pattern C. After a pause, resume sends exactly the keys still missing: nothing done is sent again.
 #[test]
 fn resume_redoes_nothing() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path(), "a", 20, false);
-        let id = ident("main");
-        let e = Gated::new(SourceKind::Embed, &id, None);
-        // two passes, then tier 2 waits for a permit
-        let permits = Arc::new(Semaphore::new(2));
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![e.clone()],
-            &no_power(),
-            &permits,
-        )
-        .await;
-        p.start_tier2();
-        until_calls(&e, 2).await;
-        p.pause().await.unwrap();
-        permits.add_permits(1000);
-        until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
-        let done = e.texts().len();
-        let left = missing(&p, &id).await;
-        assert!(done > 0 && left > 0, "{done} done, {left} left");
-        p.resume().await.unwrap();
-        until(&p, "done", |t| *t == Tier2::Idle).await;
-        assert_eq!(missing(&p, &id).await, 0);
-        assert_eq!(
-            e.texts().len() - done,
-            left,
-            "resume sent only the keys left"
-        );
-        let mut all = e.texts();
-        all.sort();
-        all.dedup();
-        assert_eq!(all.len(), e.texts().len(), "no text was sent twice");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 20, false);
+            let id = ident("main");
+            let e = Gated::new(SourceKind::Embed, &id, None);
+            // two passes, then tier 2 waits for a permit
+            let permits = Arc::new(Semaphore::new(2));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![e.clone()],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until_calls(&e, 2).await;
+            p.pause().await.unwrap();
+            permits.add_permits(1000);
+            until(&p, "held", |t| *t == Tier2::Waiting(Wait::User)).await;
+            // the status says the pause at once; count only when the loop itself holds, its batch in flight written
+            skuld::wait_until_async("the loop holds", 30, || async {
+                (p.tier2_loop() == Tier2::Waiting(Wait::User)).then_some(())
+            })
+            .await;
+            let done = e.texts().len();
+            let left = missing(&p, &id).await;
+            assert!(done > 0 && left > 0, "{done} done, {left} left");
+            p.resume().await.unwrap();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert_eq!(missing(&p, &id).await, 0);
+            assert_eq!(
+                e.texts().len() - done,
+                left,
+                "resume sent only the keys left"
+            );
+            let mut all = e.texts();
+            all.sort();
+            all.dedup();
+            assert_eq!(all.len(), e.texts().len(), "no text was sent twice");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. Stop cancels the request in flight at once and keeps what was written before it; the watcher's next
 /// change (a refresh) goes on from there.
 #[test]
 fn stop_keeps_the_done_part_and_the_watcher() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path(), "a", 20, false);
-        let id = ident("main");
-        // the first request answers, the second waits
-        let hold = Arc::new(Semaphore::new(1));
-        let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
-        let permits = Arc::new(Semaphore::new(100));
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![e.clone()],
-            &no_power(),
-            &permits,
-        )
-        .await;
-        let before = missing(&p, &id).await;
-        p.start_tier2();
-        until_calls(&e, 2).await;
-        p.stop().await.unwrap();
-        assert_eq!(p.state(), RootState::Stopped);
-        until(&p, "stopped", |t| *t == Tier2::Waiting(Wait::User)).await;
-        hold.add_permits(1000);
-        tokio::task::yield_now().await;
-        assert_eq!(e.texts().len(), 8, "the request in flight was cancelled");
-        assert_eq!(
-            missing(&p, &id).await,
-            before - 8,
-            "the first batch is kept"
-        );
-        // a change: tier 2 goes on from the keys left
-        eitri::fs::write(
-            root.join("core/new.el"),
-            ";;; new.el\n(defun new-run () 1)\n",
-        )
-        .unwrap();
-        p.refresh_now().await.unwrap();
-        assert_ne!(p.state(), RootState::Stopped);
-        until(&p, "done", |t| *t == Tier2::Idle).await;
-        assert_eq!(missing(&p, &id).await, 0);
-        let mut all = e.texts();
-        all.sort();
-        all.dedup();
-        assert_eq!(
-            all.len(),
-            e.texts().len(),
-            "the kept part was not sent again"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 20, false);
+            let id = ident("main");
+            // the first request answers, the second waits
+            let hold = Arc::new(Semaphore::new(1));
+            let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
+            let permits = Arc::new(Semaphore::new(100));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![e.clone()],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            let before = missing(&p, &id).await;
+            p.start_tier2();
+            until_calls(&e, 2).await;
+            p.stop().await.unwrap();
+            assert_eq!(p.state(), RootState::Stopped);
+            until(&p, "stopped", |t| *t == Tier2::Waiting(Wait::User)).await;
+            hold.add_permits(1000);
+            tokio::task::yield_now().await;
+            assert_eq!(e.texts().len(), 8, "the request in flight was cancelled");
+            assert_eq!(
+                missing(&p, &id).await,
+                before - 8,
+                "the first batch is kept"
+            );
+            // a change: tier 2 goes on from the keys left
+            eitri::fs::write_async(
+                root.join("core/new.el"),
+                ";;; new.el\n(defun new-run () 1)\n",
+            )
+            .await
+            .unwrap();
+            p.refresh_now().await.unwrap();
+            assert_ne!(p.state(), RootState::Stopped);
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert_eq!(missing(&p, &id).await, 0);
+            let mut all = e.texts();
+            all.sort();
+            all.dedup();
+            assert_eq!(
+                all.len(),
+                e.texts().len(),
+                "the kept part was not sent again"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. Deleting a root removes its store, its packs and the vectors only it held; a vector another root's store
 /// holds stays, as does the other root's own.
 #[test]
 fn delete_frees_the_root_and_keeps_shared_vectors() {
-    saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
         let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let (ra, rb) = (
-            repo(home.path(), "a", 3, true),
-            repo(home.path(), "b", 3, true),
+            repo(b, home.path(), "a", 3, true),
+            repo(b, home.path(), "b", 3, true),
         );
         let id = ident("main");
         let permits = Arc::new(Semaphore::new(1000));
         let e = Gated::new(SourceKind::Embed, &id, None);
-        let a = open(
+        let a = open(b,
             home.path(),
             state.path(),
             &ra,
@@ -454,7 +553,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             &permits,
         )
         .await;
-        let b = open(
+        let b = open(b,
             home.path(),
             state.path(),
             &rb,
@@ -497,8 +596,8 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             "the same text, the same key"
         );
         let packs = ra.join(".drgnx/packs");
-        std::fs::create_dir_all(&packs).unwrap();
-        eitri::fs::write(packs.join("0123456789abcdef.vpack"), b"pack").unwrap();
+        eitri::fs::create_dir_all_async(&packs).await.unwrap();
+        eitri::fs::write_async(packs.join("0123456789abcdef.vpack"), b"pack").await.unwrap();
         let a_id = a.id().to_owned();
         drop(a);
         let caches = Caches::shared(state.path());
@@ -506,10 +605,10 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             .await
             .unwrap();
         assert!(
-            !hrafn::CodeStore::path_of(state.path(), &a_id).exists(),
+            !eitri::fs::present_async(&hrafn::CodeStore::path_of(state.path(), &a_id)).await,
             "the store is gone"
         );
-        assert!(!packs.exists(), "the packs are gone");
+        assert!(!eitri::fs::present_async(&packs).await, "the packs are gone");
         assert_eq!(gone.packs, 1);
         assert!(gone.bytes > 0);
         assert_eq!(
@@ -531,16 +630,22 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
         // a's three files: three chunks and three paths, none shared
         assert_eq!(gone.vectors, 6, "{gone:?}");
         assert_eq!(missing(&b, &id).await, 0, "b lost nothing");
-        assert!(!Caches::shared(state.path()).stores().contains(&a_id));
-    })
+        assert!(
+            !Caches::shared(state.path())
+                .stores_async()
+                .await
+                .unwrap()
+                .contains(&a_id)
+        );
+    })).unwrap()
 }
 
 /// A stand-in sysfs: one mains supply, ONLINE or not.
-fn power(dir: &Path, online: bool) -> PathBuf {
+fn power(b: &saman::Blocking, dir: &Path, online: bool) -> PathBuf {
     let ac = dir.join("class/power_supply/AC");
-    std::fs::create_dir_all(&ac).unwrap();
-    eitri::fs::write(ac.join("type"), "Mains\n").unwrap();
-    eitri::fs::write(ac.join("online"), if online { "1\n" } else { "0\n" }).unwrap();
+    eitri::fs::create_dir_all(b, &ac).unwrap();
+    eitri::fs::write(b, ac.join("type"), "Mains\n").unwrap();
+    eitri::fs::write(b, ac.join("online"), if online { "1\n" } else { "0\n" }).unwrap();
     dir.to_path_buf()
 }
 
@@ -548,118 +653,127 @@ fn power(dir: &Path, online: bool) -> PathBuf {
 /// hands its reason over), says that reason, not "no embedder answers"; with the reason gone it says the latter.
 #[test]
 fn a_waiting_engine_is_the_pause_reason() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state, sys) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let root = repo(home.path(), "a", 2, false);
-        let permits = Arc::new(Semaphore::new(1000));
-        let sysfs = power(sys.path(), false);
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            Vec::new(),
-            &sysfs,
-            &permits,
-        )
-        .await;
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
-        let why = "on battery: bulk indexing waits for AC".to_string();
-        p.set_sources(Vec::new(), Some(why.clone()));
-        let st = p.state();
-        assert_eq!(st, RootState::Paused(PauseWhy::Engine(why.clone())));
-        let w = st.why().unwrap();
-        assert_eq!(w.name(), "engine");
-        assert_eq!(w.text(), format!("waits for the engine: {why}"));
-        p.set_sources(Vec::new(), None);
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 2, false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let sysfs = power(b, sys.path(), false);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                Vec::new(),
+                &sysfs,
+                &permits,
+            )
+            .await;
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+            let why = "on battery: bulk indexing waits for AC".to_string();
+            p.set_sources(Vec::new(), Some(why.clone()));
+            let st = p.state();
+            assert_eq!(st, RootState::Paused(PauseWhy::Engine(why.clone())));
+            let w = st.why().unwrap();
+            assert_eq!(w.name(), "engine");
+            assert_eq!(w.text(), format!("waits for the engine: {why}"));
+            p.set_sources(Vec::new(), None);
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+        })
     })
+    .unwrap()
 }
 
-/// Pattern D. The query's "vectors: not used" notice names the engine's wait when the chain names the engine, and
-/// no unnamed server; without the engine it says the built-in model's state, and the servers that did not answer.
+/// Pattern D. The query's "vectors: not used" notice names the engine's wait when the chain names the engine; without
+/// the engine it says the built-in model's state. The servers that did not answer are notices of their own, each with
+/// the reason of its probe.
 #[test]
 fn the_no_vectors_notice_names_the_engine_wait() {
     use ratatoskr::search::methods::no_vectors_reason;
     let why = "on battery: bulk indexing waits for AC";
-    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into(), &[]);
+    let said = no_vectors_reason(Some(why), || "built-in model not downloaded".into());
     assert_eq!(said, format!("the engine waits: {why}"));
     assert!(!said.contains("built-in"), "{said}");
-    assert!(!said.contains("did not answer"), "{said}");
-    let none = no_vectors_reason(
-        None,
-        || "built-in model not downloaded".into(),
-        &["tei".to_string()],
-    );
-    assert_eq!(
-        none,
-        "built-in model not downloaded; servers that did not answer: tei"
-    );
+    let none = no_vectors_reason(None, || "built-in model not downloaded".into());
+    assert_eq!(none, "built-in model not downloaded");
 }
 
 /// Pattern C. The battery pauses by itself, and the user's pause comes first; when the battery's reason clears, the
 /// user's pause still holds and nothing is embedded until resume.
 #[test]
 fn an_auto_pause_never_clears_a_user_pause() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state, sys) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let root = repo(home.path(), "a", 5, false);
-        let id = ident("builtin");
-        let local = Gated::new(SourceKind::Builtin, &id, None);
-        let permits = Arc::new(Semaphore::new(1000));
-        let sysfs = power(sys.path(), false);
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![local.clone()],
-            &sysfs,
-            &permits,
-        )
-        .await;
-        p.start_tier2();
-        until(&p, "on battery", |t| *t == Tier2::Waiting(Wait::Battery)).await;
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::Battery));
-        p.pause().await.unwrap();
-        assert_eq!(
-            p.state(),
-            RootState::Paused(PauseWhy::User),
-            "the user's reason first"
-        );
-        // the battery's reason clears: AC, and the setting that lets local sources run on battery (it wakes tier 2)
-        power(sys.path(), true);
-        p.set_battery_engine(true);
-        until(&p, "held by the user", |t| *t == Tier2::Waiting(Wait::User)).await;
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
-        assert!(
-            local.texts().is_empty(),
-            "the auto pause's end lifted the user's"
-        );
-        p.resume().await.unwrap();
-        until(&p, "done", |t| *t == Tier2::Idle).await;
-        assert!(!local.texts().is_empty());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let sysfs = power(b, sys.path(), false);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &sysfs,
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "on battery", |t| *t == Tier2::Waiting(Wait::Battery)).await;
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::Battery));
+            p.pause().await.unwrap();
+            assert_eq!(
+                p.state(),
+                RootState::Paused(PauseWhy::User),
+                "the user's reason first"
+            );
+            // the battery's reason clears: AC, and the setting that lets local sources run on battery (it wakes tier 2)
+            power(b, sys.path(), true);
+            p.set_battery_engine(true);
+            until(&p, "held by the user", |t| *t == Tier2::Waiting(Wait::User)).await;
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+            assert!(
+                local.texts().is_empty(),
+                "the auto pause's end lifted the user's"
+            );
+            p.resume().await.unwrap();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
     })
+    .unwrap()
 }
 
 /// The stand-in machine beside a stand-in sysfs (`search::host`): a load average of LOAD over CPUS online, and AVAIL
 /// free of TOTAL bytes under the state directory.
-fn machine(dir: &Path, load: f64, cpus: u32, avail: u64, total: u64) -> PathBuf {
+fn machine(
+    b: &saman::Blocking,
+    dir: &Path,
+    load: f64,
+    cpus: u32,
+    avail: u64,
+    total: u64,
+) -> PathBuf {
     let cpu = dir.join("devices/system/cpu");
-    std::fs::create_dir_all(&cpu).unwrap();
-    eitri::fs::write(cpu.join("online"), format!("0-{}\n", cpus - 1)).unwrap();
+    eitri::fs::create_dir_all(b, &cpu).unwrap();
+    eitri::fs::write(b, cpu.join("online"), format!("0-{}\n", cpus - 1)).unwrap();
     eitri::fs::write(
+        b,
         dir.join("loadavg"),
         format!("{load:.2} 1.00 1.00 2/300 42\n"),
     )
     .unwrap();
-    eitri::fs::write(dir.join("statvfs"), format!("{avail} {total}\n")).unwrap();
+    eitri::fs::write(b, dir.join("statvfs"), format!("{avail} {total}\n")).unwrap();
     dir.to_path_buf()
 }
 
@@ -670,151 +784,375 @@ const GB: u64 = 1 << 30;
 /// the next change; here `resume`, which changes nothing else for a root the user never paused).
 #[test]
 fn load_pauses_until_the_machine_is_quiet() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state, sys) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let root = repo(home.path(), "a", 5, false);
-        let id = ident("builtin");
-        let local = Gated::new(SourceKind::Builtin, &id, None);
-        let permits = Arc::new(Semaphore::new(1000));
-        let host = machine(sys.path(), 9.0, 4, 500 * GB, 1000 * GB);
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![local.clone()],
-            &host,
-            &permits,
-        )
-        .await;
-        p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::Load));
-        assert!(local.texts().is_empty(), "a busy machine embedded");
-        machine(sys.path(), 7.9, 4, 500 * GB, 1000 * GB);
-        p.resume().await.unwrap();
-        until(&p, "done", |t| *t == Tier2::Idle).await;
-        assert!(!local.texts().is_empty());
-        until(&p, "idle", |t| *t == Tier2::Idle).await;
-        assert_eq!(p.state(), RootState::Idle);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 9.0, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::Load));
+            assert!(local.texts().is_empty(), "a busy machine embedded");
+            machine(b, sys.path(), 7.9, 4, 500 * GB, 1000 * GB);
+            p.resume().await.unwrap();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(p.state(), RootState::Idle);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. `index now` overrides the load: a busy machine embeds when asked to now.
 #[test]
 fn index_now_goes_through_the_load() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state, sys) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let root = repo(home.path(), "a", 5, false);
-        let id = ident("builtin");
-        let local = Gated::new(SourceKind::Builtin, &id, None);
-        let permits = Arc::new(Semaphore::new(1000));
-        let host = machine(sys.path(), 9.0, 4, 500 * GB, 1000 * GB);
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![local.clone()],
-            &host,
-            &permits,
-        )
-        .await;
-        p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
-        p.index_now().await.unwrap();
-        until(&p, "done", |t| *t == Tier2::Idle).await;
-        assert!(!local.texts().is_empty());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 9.0, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
+            p.index_now().await.unwrap();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. Below the disk floor (1 GB free of 10: under the 2 GB floor) tier 2 waits, even for `index now`, since it
 /// writes vectors; with space again it goes on.
 #[test]
 fn the_disk_floor_pauses_even_index_now() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state, sys) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let root = repo(home.path(), "a", 5, false);
-        let id = ident("builtin");
-        let local = Gated::new(SourceKind::Builtin, &id, None);
-        let permits = Arc::new(Semaphore::new(1000));
-        let host = machine(sys.path(), 0.5, 4, GB, 10 * GB);
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![local.clone()],
-            &host,
-            &permits,
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, GB, 10 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            // asked to go now before tier 2 starts: its first gates already see the override, and the floor still holds
+            p.index_now().await.unwrap();
+            p.start_tier2();
+            until(&p, "held by the disk floor", |t| {
+                *t == Tier2::Waiting(Wait::DiskFloor)
+            })
+            .await;
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::DiskFloor));
+            assert!(
+                local.texts().is_empty(),
+                "below the floor, index now embedded"
+            );
+            machine(b, sys.path(), 0.5, 4, 3 * GB, 10 * GB);
+            p.resume().await.unwrap();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
+/// Puts the project's code store under the pressure of EVENT (its thread takes it as a measurement of its own).
+async fn press(p: &Project, event: urdr::pressure::Event) {
+    p.store().observe_pressure(event).await.unwrap();
+}
+
+/// The store judges by its own limits again (`open` took the disk's speed out of the judgement): for a test that puts
+/// the store under pressure by the events of [`press`].
+async fn senses_the_store(p: &Project) {
+    press(
+        p,
+        urdr::pressure::Event::JudgeBy(urdr::pressure::Limits::DEFAULT),
+    )
+    .await;
+}
+
+/// Fast commits as the store thread measures them: enough of them end any pressure.
+async fn calm(p: &Project) {
+    for _ in 0..80 {
+        press(
+            p,
+            urdr::pressure::Event::Commit(std::time::Duration::from_millis(1)),
         )
         .await;
-        // asked to go now before tier 2 starts: its first gates already see the override, and the floor still holds
-        p.index_now().await.unwrap();
-        p.start_tier2();
-        until(&p, "held by the disk floor", |t| {
-            *t == Tier2::Waiting(Wait::DiskFloor)
-        })
-        .await;
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::DiskFloor));
-        assert!(
-            local.texts().is_empty(),
-            "below the floor, index now embedded"
-        );
-        machine(sys.path(), 0.5, 4, 3 * GB, 10 * GB);
-        p.resume().await.unwrap();
-        until(&p, "done", |t| *t == Tier2::Idle).await;
-        assert!(!local.texts().is_empty());
+    }
+}
+
+/// Until the code store's thread says its pressure is not `normal`.
+async fn pressed(p: &Project) {
+    let mut h = p.store().pressure_watch();
+    stund::real::timeout(LIMIT, async {
+        loop {
+            if h.borrow_and_update().pressure != urdr::pressure::Pressure::Normal {
+                return;
+            }
+            if h.changed().await.is_err() {
+                return;
+            }
+        }
     })
+    .await
+    .expect("the store thread took the measurement");
+}
+
+/// Pattern C. A store whose disk is slow holds tier 2 with the reason the thread gave; nothing is asked of the source;
+/// when the thread's pressure clears, tier 2 goes on by itself (no resume, no poll).
+#[test]
+fn a_slow_store_holds_tier_2_until_its_pressure_clears() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            senses_the_store(&p).await;
+            press(
+                &p,
+                urdr::pressure::Event::QueueAge(std::time::Duration::from_secs(5)),
+            )
+            .await;
+            pressed(&p).await;
+            p.start_tier2();
+            until(&p, "held by the store", |t| {
+                matches!(
+                    t,
+                    Tier2::Waiting(Wait::StoreSlow(urdr::pressure::PressureWhy::QueueAge {
+                        ms: 5000
+                    }))
+                )
+            })
+            .await;
+            assert!(matches!(
+                p.state(),
+                RootState::Paused(PauseWhy::StoreSlow(_))
+            ));
+            assert!(local.texts().is_empty(), "a slow store embedded");
+            let stores = p.store_pressures().await;
+            let code = stores
+                .iter()
+                .find(|s| s.store.starts_with("code/"))
+                .unwrap();
+            assert_eq!(code.state, "elevated");
+            assert!(code.why.as_deref().is_some_and(|w| w.contains("5000 ms")));
+            assert!(
+                code.seen_ago_s.is_some(),
+                "the status says how old the reading is"
+            );
+            calm(&p).await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C. `index now` goes through an `elevated` store, as it goes through the load.
+#[test]
+fn index_now_goes_through_an_elevated_store() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            senses_the_store(&p).await;
+            press(
+                &p,
+                urdr::pressure::Event::QueueAge(std::time::Duration::from_secs(5)),
+            )
+            .await;
+            pressed(&p).await;
+            p.index_now().await.unwrap();
+            p.start_tier2();
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(
+                !local.texts().is_empty(),
+                "index now waited for an elevated store"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern C. `index now` stops at a `saturated` store, as it stops at the disk floor: the disk cannot take more. When the
+/// thread's pressure clears it goes on.
+#[test]
+fn index_now_stops_at_a_saturated_store() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("builtin");
+            let local = Gated::new(SourceKind::Builtin, &id, None);
+            let permits = Arc::new(Semaphore::new(1000));
+            let host = machine(b, sys.path(), 0.5, 4, 500 * GB, 1000 * GB);
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![local.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            // saturated: `index now` waits too
+            senses_the_store(&p).await;
+            press(&p, urdr::pressure::Event::Wal(80 << 20)).await;
+            pressed(&p).await;
+            p.index_now().await.unwrap();
+            p.start_tier2();
+            until(&p, "held by the saturated store", |t| {
+                matches!(
+                    t,
+                    Tier2::Waiting(Wait::StoreSlow(
+                        urdr::pressure::PressureWhy::CheckpointBehind { .. }
+                    ))
+                )
+            })
+            .await;
+            assert!(
+                local.texts().is_empty(),
+                "index now embedded on a saturated store"
+            );
+            // the commits are fast again: the pressure clears, and tier 2 goes on by itself
+            calm(&p).await;
+            until(&p, "done", |t| *t == Tier2::Idle).await;
+            assert!(!local.texts().is_empty());
+        })
+    })
+    .unwrap()
 }
 
 /// Pattern D and C. Each reason has its words, and a root says which one holds: no embedder at all, an embedder that
 /// is down, the battery (above), the user.
 #[test]
 fn status_names_why_it_waits() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        for (why, words) in [
-            (PauseWhy::User, "paused by the user"),
-            (PauseWhy::Battery, "on battery"),
-            (PauseWhy::Load, "busy"),
-            (PauseWhy::DiskFloor, "disk"),
-            (PauseWhy::NoEmbedder, "no embedder"),
-        ] {
-            assert!(why.text().contains(words), "{why:?}: {}", why.text());
-        }
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path(), "a", 3, false);
-        let permits = Arc::new(Semaphore::new(1000));
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            Vec::new(),
-            &no_power(),
-            &permits,
-        )
-        .await;
-        p.start_tier2();
-        until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
-        assert_eq!(
-            p.state(),
-            RootState::Paused(PauseWhy::NoEmbedder),
-            "keys missing, nothing to fill them"
-        );
-        p.pause().await.unwrap();
-        assert_eq!(p.state().why(), Some(PauseWhy::User));
-        p.resume().await.unwrap();
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            for (why, words) in [
+                (PauseWhy::User, "paused by the user"),
+                (PauseWhy::Battery, "on battery"),
+                (PauseWhy::Load, "busy"),
+                (PauseWhy::DiskFloor, "disk"),
+                (PauseWhy::NoEmbedder, "no embedder"),
+            ] {
+                assert!(why.text().contains(words), "{why:?}: {}", why.text());
+            }
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 3, false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                Vec::new(),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
+            assert_eq!(
+                p.state(),
+                RootState::Paused(PauseWhy::NoEmbedder),
+                "keys missing, nothing to fill them"
+            );
+            p.pause().await.unwrap();
+            assert_eq!(p.state().why(), Some(PauseWhy::User));
+            p.resume().await.unwrap();
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+        })
     })
+    .unwrap()
 }
 
 /// What happens to a root's tier 2 in the proptest.
@@ -857,7 +1195,8 @@ fn t2_ev() -> impl proptest::strategy::Strategy<Value = T2Ev> {
 }
 
 /// Tier 2 has settled: the user's pause or stop holds it (it waits on the user), or it is idle, or it waits with its
-/// reason and a bound (a failure with its retry, no source answering until the next probe).
+/// reason and a bound (a failure with its retry, no source answering until the next probe, a store whose disk is slow:
+/// the wait ends when the reading of that disk goes stale, so a slow commit on a loaded machine is a settled state too).
 fn settled(p: &Project) -> bool {
     let t = p.status().borrow().tier2.clone();
     match p.state() {
@@ -869,7 +1208,7 @@ fn settled(p: &Project) -> bool {
                     retry_at: Some(_),
                     ..
                 }
-                | Tier2::Waiting(Wait::NoSource(_))
+                | Tier2::Waiting(Wait::NoSource(_) | Wait::StoreSlow(_))
         ),
     }
 }
@@ -905,9 +1244,9 @@ proptest::proptest! {
     /// restart is idempotent (opened twice, the same state and the same keys missing).
     #[test]
     fn tier2_ends_or_waits_and_stop_and_restart_hold(evs in proptest::collection::vec(t2_ev(), 1..12)) {
-        saman::Executor::new(2).unwrap().block_on(async move {
+        saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            let root = repo(home.path(), "a", 12, false);
+            let root = repo(b, home.path(), "a", 12, false);
             let id = ident("main");
             let hold = Arc::new(Semaphore::new(1 << 20));
             let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
@@ -916,7 +1255,7 @@ proptest::proptest! {
             let mut sources: Vec<Arc<dyn Source>> = vec![e.clone()];
             let reopen = |sources: Vec<Arc<dyn Source>>| {
                 let (home, state, root, permits) = (home.path(), state.path(), root.clone(), permits.clone());
-                async move { open(home, state, &root, sources, &no_power(), &permits).await }
+                async move { open(b, home, state, &root, sources, &no_power(), &permits).await }
             };
             let mut p = reopen(sources.clone()).await;
             p.start_tier2();
@@ -925,7 +1264,7 @@ proptest::proptest! {
                 match ev {
                     T2Ev::Edit => {
                         edits += 1;
-                        eitri::fs::write(
+                        eitri::fs::write(b,
                             root.join(format!("core/e{edits}.el")),
                             format!(";;; e{edits}.el\n(defun e{edits}-run () {edits})\n"),
                         )
@@ -955,6 +1294,10 @@ proptest::proptest! {
                         assert_eq!(p.state(), RootState::Stopped, "stop works from every state");
                     }
                     T2Ev::Restart => {
+                        // the hub's stop: the project ends (its tasks awaited), then the vector caches, so the next
+                        // hub's caches are its own and find the writer lock free
+                        p.close().await;
+                        Caches::shared(state.path()).close().await;
                         drop(p);
                         p = reopen(sources.clone()).await;
                         p.start_tier2();
@@ -996,7 +1339,7 @@ proptest::proptest! {
             }
             assert_eq!(e.calls(), calls, "a request after the stop");
             until(&twice, "held by the stop", |t| *t == Tier2::Waiting(Wait::User)).await;
-        });
+        })).unwrap();
     }
 }
 
@@ -1015,7 +1358,7 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
         })
         .unwrap()
     })
-    .block_on(f)
+    .drive(f)
 }
 
 /// Pattern C (the first real run, Wave 10). An index that waits because no source answers its probe goes on when one
@@ -1024,35 +1367,94 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
 /// `advance`: before `PROBE_POLL` the index still waits, after it the vectors are written.
 #[test]
 fn no_embedder_waits_then_resumes_when_one_answers() {
-    on_hub_runtime(async {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path(), "a", 5, false);
-        let id = ident("main");
-        let e = Gated::new(SourceKind::Embed, &id, None);
-        e.set_up(false);
-        let permits = Arc::new(Semaphore::new(1000));
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![e.clone()],
-            &no_power(),
-            &permits,
-        )
-        .await;
-        p.start_tier2();
-        until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
-        assert!(missing(&p, &id).await > 0);
-        e.set_up(true);
-        clock::advance(Duration::from_secs(1)).await;
-        assert!(
-            missing(&p, &id).await > 0,
-            "it went on before the probe was due"
-        );
-        clock::advance(PROBE_POLL).await;
-        until(&p, "idle", |t| *t == Tier2::Idle).await;
-        assert_eq!(missing(&p, &id).await, 0);
-        assert_eq!(p.state(), RootState::Idle);
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("main");
+            let e = Gated::new(SourceKind::Embed, &id, None);
+            e.set_up(false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                vec![e.clone()],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+            assert!(missing(&p, &id).await > 0);
+            e.set_up(true);
+            clock::advance(Duration::from_secs(1)).await;
+            assert!(
+                missing(&p, &id).await > 0,
+                "it went on before the probe was due"
+            );
+            clock::advance(PROBE_POLL).await;
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(missing(&p, &id).await, 0);
+            assert_eq!(p.state(), RootState::Idle);
+        })
     })
+    .unwrap()
+}
+
+/// Pattern C (viewer Task 25). The root's state is a store on the bus, `hrafn-state/<id>`: a pause is one change of it
+/// (the delta names the root), and a resume is a later one. A new subscriber hears one resync first, and the pause
+/// makes no other change: the state moved once.
+#[test]
+fn a_pause_publishes_one_change_and_a_resume_another() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 3, false);
+            let permits = Arc::new(Semaphore::new(100));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                Vec::new(),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            p.publish_to(bus.clone()).await.unwrap();
+            let store = straumr::StoreId::from(format!("hrafn-state/{}", p.id()).as_str());
+            let mut sub = bus.subscribe([straumr::Cursor::start(store.clone())]);
+            assert!(
+                matches!(sub.next().await, straumr::Delivery::Resync(_)),
+                "a new subscriber is sent to the head first"
+            );
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+            p.pause().await.unwrap();
+            let straumr::Delivery::Change(paused) = sub.next().await else {
+                panic!("the pause is a change");
+            };
+            assert_eq!(paused.store, store);
+            assert_eq!(
+                paused.delta,
+                straumr::Delta::State {
+                    roots: std::iter::once(p.id().to_owned()).collect()
+                }
+            );
+            assert!(sub.try_next().is_none(), "the pause moved the state once");
+            p.resume().await.unwrap();
+            let straumr::Delivery::Change(resumed) = sub.next().await else {
+                panic!("the resume is a change");
+            };
+            assert!(
+                resumed.version > paused.version,
+                "{resumed:?} after {paused:?}"
+            );
+            assert_eq!(resumed.instance_id, paused.instance_id);
+        })
+    })
+    .unwrap()
 }

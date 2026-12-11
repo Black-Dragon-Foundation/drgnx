@@ -46,10 +46,13 @@ pub struct GlyphId {
 pub enum AtlasKind {
     A8,
     Bgra,
+    /// Coverage per subpixel (LCD text, `stafr::lcd`).
+    Lcd,
 }
 
 /// A rasterised mask as the host hands it over: `w` × `h`, its top-left `bearing_x` right of the pen and `bearing_y`
-/// above the baseline. A8: one coverage byte per texel; BGRA: one premultiplied ARGB word (Cairo order) per texel.
+/// above the baseline. A8: one coverage byte per texel; BGRA: one premultiplied ARGB word (Cairo order) per texel; LCD:
+/// one coverage byte per channel of the pixel (`0x00RRGGBB`), in the order of the screen's pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mask {
     pub w: u32,
@@ -63,6 +66,7 @@ pub struct Mask {
 pub enum MaskData {
     A8(Vec<u8>),
     Bgra(Vec<u32>),
+    Lcd(Vec<Lcd>),
 }
 
 impl Mask {
@@ -70,6 +74,7 @@ impl Mask {
         match self.data {
             MaskData::A8(_) => AtlasKind::A8,
             MaskData::Bgra(_) => AtlasKind::Bgra,
+            MaskData::Lcd(_) => AtlasKind::Lcd,
         }
     }
 }
@@ -98,12 +103,23 @@ pub type A8 = u8;
 /// The colour atlas's texel: premultiplied ARGB, Cairo's order.
 pub type Bgra = u32;
 
+/// The LCD atlas's texel: the coverage of the pixel's red, green and blue subpixels (`0x00RRGGBB`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lcd(pub u32);
+
+impl Lcd {
+    /// The coverage of the red, green and blue subpixels.
+    pub fn rgb(self) -> (u32, u32, u32) {
+        (self.0 >> 16 & 0xff, self.0 >> 8 & 0xff, self.0 & 0xff)
+    }
+}
+
 impl Texel for A8 {
     const KIND: AtlasKind = AtlasKind::A8;
     fn of(d: &MaskData) -> Option<&[Self]> {
         match d {
             MaskData::A8(v) => Some(v.as_slice()),
-            MaskData::Bgra(_) => None,
+            _ => None,
         }
     }
 }
@@ -113,7 +129,17 @@ impl Texel for Bgra {
     fn of(d: &MaskData) -> Option<&[Self]> {
         match d {
             MaskData::Bgra(v) => Some(v.as_slice()),
-            MaskData::A8(_) => None,
+            _ => None,
+        }
+    }
+}
+
+impl Texel for Lcd {
+    const KIND: AtlasKind = AtlasKind::Lcd;
+    fn of(d: &MaskData) -> Option<&[Self]> {
+        match d {
+            MaskData::Lcd(v) => Some(v.as_slice()),
+            _ => None,
         }
     }
 }
@@ -295,11 +321,12 @@ impl<T: Texel> Atlas<T> {
     }
 }
 
-/// Both atlases.
+/// The three atlases.
 #[derive(Default)]
 pub struct Atlases {
     pub a8: Atlas<A8>,
     pub bgra: Atlas<Bgra>,
+    pub lcd: Atlas<Lcd>,
 }
 
 impl Atlases {
@@ -313,6 +340,7 @@ impl Atlases {
         match kind {
             AtlasKind::A8 => self.a8.get_or_insert(key, mask),
             AtlasKind::Bgra => self.bgra.get_or_insert(key, mask),
+            AtlasKind::Lcd => self.lcd.get_or_insert(key, mask),
         }
     }
 }

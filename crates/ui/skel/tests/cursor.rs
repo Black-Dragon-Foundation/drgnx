@@ -9,7 +9,6 @@ use skel::wayland::WaylandShell;
 use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
@@ -18,20 +17,23 @@ use stund::Instant;
 struct Recorder {
     child: raun::proc::TestChild,
     dir: PathBuf,
+    /// The scratch folder: removed when the recorder goes (after its drop has killed the child).
+    _scratch: tempfile::TempDir,
 }
 
 impl Recorder {
-    fn start(profile: &str) -> Recorder {
+    fn start(_b: &saman::Blocking, profile: &str) -> Recorder {
         // `NH_RECORDER`, else the workspace's own debug build (target/debug/nh-recorder)
         let bin = std::env::var_os("NH_RECORDER")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/debug/nh-recorder")
             });
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("nhshell-cursor-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("nhshell-cursor-")
+            .tempdir()
+            .unwrap();
+        let dir = scratch.path().to_path_buf();
         let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ritari/profiles")
             .join(format!("{profile}.json"));
@@ -50,16 +52,20 @@ impl Recorder {
         )
         .expect("spawn nh-recorder");
         assert_eq!(child.read_line().unwrap(), "READY\n");
-        Recorder { child, dir }
+        Recorder {
+            child,
+            dir,
+            _scratch: scratch,
+        }
     }
 
-    fn open(&self) -> WaylandShell {
+    fn open(&self, b: &saman::Blocking) -> WaylandShell {
         let display = CString::new(self.dir.join("wl").as_os_str().as_bytes()).unwrap();
-        WaylandShell::open(Some(&display)).expect("open the shell on the recorder")
+        WaylandShell::open(b, Some(&display)).expect("open the shell on the recorder")
     }
 
-    fn control(&self, req: &str) -> String {
-        let mut s = UnixStream::connect(self.dir.join("control")).unwrap();
+    fn control(&self, b: &saman::Blocking, req: &str) -> String {
+        let mut s = eitri::socket::connect_unix(b, self.dir.join("control")).unwrap();
         writeln!(s, "{req}").unwrap();
         let mut line = String::new();
         BufReader::new(s).read_line(&mut line).unwrap();
@@ -70,7 +76,6 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.child.kill();
-        let _scratch_dir_may_be_gone = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -109,10 +114,10 @@ fn wait_event(shell: &mut WaylandShell, kind: Kind) -> Record {
 }
 
 /// A shell on a fresh recorder with one window that has its first configure, the keyboard focus and the pointer.
-fn setup(profile: &str) -> (Recorder, WaylandShell, u64) {
-    theme_dir();
-    let rec = Recorder::start(profile);
-    let mut shell = rec.open();
+fn setup(b: &saman::Blocking, profile: &str) -> (Recorder, WaylandShell, u64) {
+    theme_dir(b);
+    let rec = Recorder::start(b, profile);
+    let mut shell = rec.open(b);
     let id = shell
         .window_new(&WindowDesc {
             w: 200,
@@ -124,10 +129,10 @@ fn setup(profile: &str) -> (Recorder, WaylandShell, u64) {
         .unwrap();
     wait_event(&mut shell, Kind::Configure);
     assert!(
-        rec.control(r#"{"cmd":"focus","surface":"toplevel"}"#)
+        rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#)
             .contains("\"ok\":true")
     );
-    rec.control(r#"{"cmd":"pointer","pos":[10,10]}"#);
+    rec.control(b, r#"{"cmd":"pointer","pos":[10,10]}"#);
     wait_event(&mut shell, Kind::PointerEnter);
     (rec, shell, id)
 }
@@ -144,13 +149,13 @@ fn xcursor_image(size: u32) -> Vec<u8> {
 
 /// A theme `nhtest` with `left_ptr` and `xterm` at 24 and 48 pixels, and `XCURSOR_PATH` pointing at it.  Set once,
 /// before any test starts a thread of its own.
-fn theme_dir() {
+fn theme_dir(b: &saman::Blocking) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let root =
             std::env::temp_dir().join(format!("nhshell-cursor-theme-{}", std::process::id()));
         let cursors = root.join("nhtest/cursors");
-        std::fs::create_dir_all(&cursors).unwrap();
+        eitri::fs::create_dir_all(b, &cursors).unwrap();
         let images = [xcursor_image(24), xcursor_image(48)];
         let mut file = b"Xcur".to_vec();
         for v in [16u32, 0x10000, 2] {
@@ -171,7 +176,7 @@ fn theme_dir() {
             file.extend(chunk);
         }
         for name in ["left_ptr", "xterm"] {
-            eitri::replace_file(&cursors.join(name), &file).unwrap();
+            eitri::replace_file(b, &cursors.join(name), &file).unwrap();
         }
         // SAFETY: `Once` runs this before any test touches the environment or starts a thread.
         unsafe { std::env::set_var("XCURSOR_PATH", &root) };
@@ -179,8 +184,8 @@ fn theme_dir() {
 }
 
 /// The (buffer height, buffer scale) of every commit on a cursor surface, oldest first.
-fn cursor_commits(rec: &Recorder) -> Vec<(u64, u64)> {
-    let log = rec.control(r#"{"cmd":"log","since":1}"#);
+fn cursor_commits(b: &saman::Blocking, rec: &Recorder) -> Vec<(u64, u64)> {
+    let log = rec.control(b, r#"{"cmd":"log","since":1}"#);
     log.split("{\"ack_serial\":")
         .skip(1)
         .filter(|c| c.contains("\"role\":\"cursor\"") && c.contains("\"buffer\":{"))
@@ -195,10 +200,15 @@ fn cursor_commits(rec: &Recorder) -> Vec<(u64, u64)> {
 }
 
 /// Poll `want` on the recorder's replies for 3 s; the last reply when it never holds.
-fn wait_reply(rec: &Recorder, req: &str, want: impl Fn(&str) -> bool) -> String {
+fn wait_reply(
+    b: &saman::Blocking,
+    rec: &Recorder,
+    req: &str,
+    want: impl Fn(&str) -> bool,
+) -> String {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let r = rec.control(req);
+        let r = rec.control(b, req);
         if want(&r) || Instant::now() > deadline {
             return r;
         }
@@ -212,51 +222,57 @@ mod cursor {
 
     #[test]
     fn theme_fallback_without_cursor_shape() {
-        let (rec, mut shell, id) = setup("no-cursor-shape");
-        assert_eq!(shell.caps().cursor_shape, 0);
-        shell.set_cursor_theme("nhtest", 24).unwrap();
-        shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
-        wait_reply(&rec, r#"{"cmd":"log","since":1}"#, |_| {
-            !cursor_commits(&rec).is_empty()
-        });
-        // the theme size times the scale (1): a 24 px buffer at scale 1
-        assert_eq!(
-            cursor_commits(&rec),
-            [(24, 1)],
-            "{}",
-            rec.control(r#"{"cmd":"log","since":1}"#)
-        );
-        let log = rec.control(r#"{"cmd":"input_log","since":1}"#);
-        assert!(
-            log.contains(r#""req":"set_cursor""#) && !log.contains(r#""surface":null"#),
-            "no cursor surface in {log}"
-        );
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b, "no-cursor-shape");
+            assert_eq!(shell.caps().cursor_shape, 0);
+            shell.set_cursor_theme("nhtest", 24).unwrap();
+            shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
+            wait_reply(b, &rec, r#"{"cmd":"log","since":1}"#, |_| {
+                !cursor_commits(b, &rec).is_empty()
+            });
+            // the theme size times the scale (1): a 24 px buffer at scale 1
+            assert_eq!(
+                cursor_commits(b, &rec),
+                [(24, 1)],
+                "{}",
+                rec.control(b, r#"{"cmd":"log","since":1}"#)
+            );
+            let log = rec.control(b, r#"{"cmd":"input_log","since":1}"#);
+            assert!(
+                log.contains(r#""req":"set_cursor""#) && !log.contains(r#""surface":null"#),
+                "no cursor surface in {log}"
+            );
 
-        // a scale change loads the theme again at the new size
-        rec.control(r#"{"cmd":"scale","value120":240}"#);
-        wait_event(&mut shell, Kind::Scale);
-        shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
-        wait_reply(&rec, r#"{"cmd":"log","since":1}"#, |_| {
-            cursor_commits(&rec).len() > 1
-        });
-        assert_eq!(cursor_commits(&rec), [(24, 1), (48, 2)]);
+            // a scale change loads the theme again at the new size
+            rec.control(b, r#"{"cmd":"scale","value120":240}"#);
+            wait_event(&mut shell, Kind::Scale);
+            shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
+            wait_reply(b, &rec, r#"{"cmd":"log","since":1}"#, |_| {
+                cursor_commits(b, &rec).len() > 1
+            });
+            assert_eq!(cursor_commits(b, &rec), [(24, 1), (48, 2)]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn hidden_pointer_has_no_cursor_surface() {
-        let (rec, mut shell, id) = setup("mutter");
-        shell.set_cursor(id, NHSHELL_CURSOR_HIDDEN).unwrap();
-        let log = wait_reply(&rec, r#"{"cmd":"input_log","since":1}"#, |l| {
-            l.contains(r#""surface":null"#)
-        });
-        assert!(
-            log.contains(r#""req":"set_cursor""#) && log.contains(r#""surface":null"#),
-            "no hidden cursor in {log}"
-        );
-        shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
-        let log = wait_reply(&rec, r#"{"cmd":"input_log","since":1}"#, |l| {
-            l.contains(r#""shape":"text""#)
-        });
-        assert!(log.contains(r#""shape":"text""#), "no shape in {log}");
+        saman::entry(|b| {
+            let (rec, mut shell, id) = setup(b, "mutter");
+            shell.set_cursor(id, NHSHELL_CURSOR_HIDDEN).unwrap();
+            let log = wait_reply(b, &rec, r#"{"cmd":"input_log","since":1}"#, |l| {
+                l.contains(r#""surface":null"#)
+            });
+            assert!(
+                log.contains(r#""req":"set_cursor""#) && log.contains(r#""surface":null"#),
+                "no hidden cursor in {log}"
+            );
+            shell.set_cursor(id, NHSHELL_CURSOR_TEXT).unwrap();
+            let log = wait_reply(b, &rec, r#"{"cmd":"input_log","since":1}"#, |l| {
+                l.contains(r#""shape":"text""#)
+            });
+            assert!(log.contains(r#""shape":"text""#), "no shape in {log}");
+        })
+        .unwrap();
     }
 }

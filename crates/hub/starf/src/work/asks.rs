@@ -131,13 +131,13 @@ impl AskCore {
                 message_id,
                 at,
             } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "a user message");
                 self.channel.insert(session.clone(), channel.clone());
                 self.open(session, text, channel, message_id, at);
                 Vec::new()
             }
             AskEv::SteerDelivered { session, text, at } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "a steer");
                 let channel = self
                     .channel
                     .get(&session)
@@ -173,7 +173,12 @@ impl AskCore {
                 out
             }
             AskEv::Restoring { session } => {
-                if !self.current.contains_key(&session) {
+                if self.current.contains_key(&session) {
+                    tracing::debug!(
+                        session,
+                        "a session's ask restore not begun: it has a current ask"
+                    );
+                } else {
                     self.restoring.insert(session);
                 }
                 Vec::new()
@@ -188,6 +193,11 @@ impl AskCore {
             } => {
                 // a message that came first, or an earlier restore, is the current ask: this changes nothing
                 if !self.restoring.remove(&session) || self.current.contains_key(&session) {
+                    tracing::debug!(
+                        session,
+                        held = self.held.get(&session).map_or(0, Vec::len),
+                        "a session's ask restore ignored: it was not restoring, or has a current ask"
+                    );
                     self.held.remove(&session);
                     return Vec::new();
                 }
@@ -209,11 +219,11 @@ impl AskCore {
                 out
             }
             AskEv::NoRestore { session } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "no restore");
                 Vec::new()
             }
             AskEv::SessionGone { session } => {
-                self.settle_restore(&session);
+                self.settle_restore(&session, "the session's process is gone");
                 self.channel.remove(&session);
                 if let Some(old) = self.current.remove(&session) {
                     self.forget_unused(old);
@@ -225,8 +235,16 @@ impl AskCore {
 
     /// SESSION is no longer being restored: what it wrote meanwhile is dropped (a message came first, or there was none
     /// to restore from, or it is gone): never linked to a guess.
-    fn settle_restore(&mut self, session: &str) {
-        self.restoring.remove(session);
+    fn settle_restore(&mut self, session: &str, why: &'static str) {
+        if self.restoring.remove(session) {
+            // in the hub's log: which event ended a restore, and how many held writes it dropped unlinked
+            tracing::debug!(
+                session,
+                why,
+                dropped = self.held.get(session).map_or(0, Vec::len),
+                "a session's ask restore ended without its ask"
+            );
+        }
         self.held.remove(session);
     }
 
@@ -288,6 +306,11 @@ impl AskCore {
         }
     }
 
+    /// SESSION is being restored: what it writes is held until its ask is restored.
+    pub fn is_restoring(&self, session: &str) -> bool {
+        self.restoring.contains(session)
+    }
+
     /// The asks some session still links to (the shell keeps their entity ids only while they are here).
     pub fn live(&self) -> impl Iterator<Item = u64> + '_ {
         self.asks.keys().copied()
@@ -329,8 +352,12 @@ enum Input {
         parent: Option<String>,
         job: Option<String>,
     },
-    /// Read the sessions' writes so far, link them, then answer.
-    Flush(tokio::sync::oneshot::Sender<()>),
+    /// Read the sessions' writes so far, link them, then answer; for SESSION while it is being restored, once its ask
+    /// is restored (or it is not restored after all), so its held writes are linked first.
+    Flush {
+        session: Option<String>,
+        tx: tokio::sync::oneshot::Sender<()>,
+    },
     /// SESSION is being resumed after a restart.
     Restoring {
         session: String,
@@ -403,13 +430,15 @@ impl AskTx {
     }
 
     /// Wait until the sessions' graph writes committed so far are linked: a session's tool call answers after its own
-    /// writes are. At once when the shell does not run (a front without a server).
-    pub async fn flush(&self) {
+    /// writes are. For SESSION while it is being restored after a restart, until its ask is restored and what it wrote
+    /// meanwhile is linked. At once when the shell does not run (a front without a server).
+    pub async fn flush(&self, session: Option<&str>) {
         if !self.running.load(Ordering::SeqCst) {
             return;
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if self.tx.send(Input::Flush(tx)).is_ok() {
+        let session = session.map(str::to_string);
+        if self.tx.send(Input::Flush { session, tx }).is_ok() {
             annall::done(rx.await, "asks");
         }
     }
@@ -556,11 +585,13 @@ fn starter_of_job(c: &Tx, job: &str) -> Result<Option<String>, CoordError> {
     }
 }
 
-/// The task's state: the core, the entity ids of the asks it made, the `tx` row read up to.
+/// The task's state: the core, the entity ids of the asks it made, the `tx` row read up to, and the flushes of
+/// sessions being restored, answered once each is not.
 struct Shell {
     core: AskCore,
     ids: BTreeMap<u64, String>,
     seen: Option<i64>,
+    waiting: Vec<(String, tokio::sync::oneshot::Sender<()>)>,
 }
 
 impl Shell {
@@ -663,7 +694,7 @@ impl Shell {
                 };
                 evs.push(AskEv::AgentStart { starter, new });
             }
-            Input::Flush(tx) => reply = Some(tx),
+            Input::Flush { session, tx } => reply = Some((session, tx)),
         }
         for e in evs {
             for o in self.core.step(e) {
@@ -672,7 +703,19 @@ impl Shell {
         }
         let live: BTreeSet<u64> = self.core.live().collect();
         self.ids.retain(|k, _| live.contains(k));
-        if let Some(tx) = reply {
+        match reply {
+            // a session being restored: its writes are held, so its flush waits for the restore that links them
+            Some((Some(s), tx)) if self.core.is_restoring(&s) => self.waiting.push((s, tx)),
+            Some((_, tx)) => {
+                annall::done(tx.send(()), "tx send");
+            }
+            None => {}
+        }
+        let (done, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(s, _)| !self.core.is_restoring(s));
+        self.waiting = still;
+        for (_, tx) in done {
             annall::done(tx.send(()), "tx send");
         }
     }
@@ -821,6 +864,7 @@ pub async fn start(front: &dyn Host) -> Option<Started> {
         core: AskCore::new(),
         ids: BTreeMap::new(),
         seen: None,
+        waiting: Vec::new(),
     };
     // `RATATOSKR_TEST_ASKS_MARK_DELAY_MS` (test-hooks): the shell's first look at the log comes that late, as on a
     // loaded machine

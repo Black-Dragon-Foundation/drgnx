@@ -10,14 +10,15 @@
 //! `kall::Outbox`; this file is the shell that does the I/O and feeds the core every event.
 //!
 //! After `mcp/attach` is answered (an outside agent's bridge), the connection is MCP's: the answer and any call in
-//! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`].
+//! flight are written, and the bytes after the attach line go to [`crate::sessions::Sessions::serve_outside`]. After
+//! `mcp/search-attach` they go to [`crate::sessions::Sessions::serve_search`].
 
 #[cfg(test)]
 mod tests;
 
 use crate::clock;
 use crate::front::Front;
-use crate::hello::{Session, Socket};
+use crate::hello::{Handoff, Session, Socket};
 use bytes::BytesMut;
 use runstav::line;
 use runstav::proof;
@@ -195,17 +196,22 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || owner_gone::serve(&front, &out, &l).await
                 || advance::serve(&out, &l).await
                 || matrix_ask::serve(&front, &out, &l).await
-                || browser_endpoint::serve(&out, &l)
+                || browser_endpoint::serve(&out, &l).await
                 || real_wait::serve(&out, &l)
+                || block_workers::serve(&out, &l)
+                || dump_hold::serve(&out, &l)
+                || test_group::serve(&out, &l).await
+                || nofile::serve(&out, &l).await
                 || buffer_views::serve(&front, &out, &l)
+                || projects_ended::serve(&front, &out, &l)
                 || barrier_refused(&out, &l)
             {
                 continue;
             }
             front.line(&mut session, &out, &l).await;
-            if let Some(who) = session.attach.take() {
+            if let Some(handoff) = session.take_handoff() {
                 // what follows the line in the reader's buffer is the first MCP bytes, never a hub line
-                attached = Some(who);
+                attached = Some(handoff);
                 break;
             }
         }
@@ -221,10 +227,15 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
         return;
     };
     let rest = std::io::Cursor::new(reader.buf.to_vec());
-    front
-        .mcp
-        .serve_outside(a.who, a.guard, rest.chain(r), w)
-        .await;
+    match a {
+        Handoff::Agent(a) => {
+            front
+                .mcp
+                .serve_outside(a.who, a.guard, a.tier, rest.chain(r), w)
+                .await;
+        }
+        Handoff::Search(root) => front.mcp.serve_search(root, rest.chain(r), w).await,
+    }
 }
 
 /// The read loop under the sequencer (test-hooks): the socket is read when the sequencer asks (each readable socket
@@ -238,7 +249,7 @@ async fn sequenced(
     front: &Front,
     out: &Arc<Outbox>,
     session: &mut Session,
-) -> Option<crate::outside::Attached> {
+) -> Option<Handoff> {
     use crate::sequencer::{End, Msg};
     // asked to be read and not read since; read EOF; an `mcp/attach` handed over and not served
     let (mut kicked, mut ended, mut attaching) = (false, false, false);
@@ -264,7 +275,7 @@ async fn sequenced(
                             || owner_gone::serve(front, out, &l).await
                             || advance::serve(out, &l).await
                             || matrix_ask::serve(front, out, &l).await
-                            || browser_endpoint::serve(out, &l)
+                            || browser_endpoint::serve(out, &l).await
                             || real_wait::serve(out, &l)
                             || buffer_views::serve(front, out, &l))
                     {
@@ -273,10 +284,10 @@ async fn sequenced(
                     if crate::sequencer::Line::read(l).attach {
                         attaching = false;
                     }
-                    let who = session.attach.take();
+                    let handoff = session.take_handoff();
                     annall::done(done.send(()), "done send");
-                    if who.is_some() {
-                        return who;
+                    if handoff.is_some() {
+                        return handoff;
                     }
                 }
                 Some(Msg::Finish) => {
@@ -411,6 +422,36 @@ mod buffer_views {
             let a = serde_json::to_string(&Answer {
                 id,
                 result: json!({"views": views, "built": built}),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_projects_ended` (test-hooks): how many open projects the hub ended (store closed and awaited) so far, answered
+/// `{ended}`.
+#[cfg(feature = "test-hooks")]
+mod projects_ended {
+    use super::Outbox;
+    use crate::front::Front;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_projects_ended` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_projects_ended" {
+            return false;
+        }
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result: json!({"ended": front.search.projects_ended()}),
                 ignored: vec![],
             })
             .expect("an answer serializes");
@@ -573,17 +614,22 @@ mod browser_endpoint {
     use serde_json::json;
 
     /// Serve LINE when it is a `__test_browser_endpoint` request (true), else leave it to the dispatcher.
-    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+    pub(super) async fn serve(out: &Outbox, line: &str) -> bool {
         let Ok(req) = serde_json::from_str::<Request>(line) else {
             return false;
         };
         if req.method != "__test_browser_endpoint" {
             return false;
         }
-        let socket = req.params["socket"].as_str().unwrap_or("");
-        let result = match crate::browser::broker::test_endpoint(std::path::Path::new(socket)) {
-            Ok(secret) => json!({"secret": secret}),
-            Err(e) => json!({"error": e.message()}),
+        let socket = std::path::PathBuf::from(req.params["socket"].as_str().unwrap_or(""));
+        let result = match crate::clock::blocking(move |b| {
+            crate::browser::broker::test_endpoint(b, &socket).map_err(|e| e.message().to_string())
+        })
+        .await
+        {
+            Ok(Ok(secret)) => json!({"secret": secret}),
+            Ok(Err(message)) => json!({"error": message}),
+            Err(e) => json!({"error": e.to_string()}),
         };
         if let Some(id) = req.id {
             let a = serde_json::to_string(&Answer {
@@ -622,7 +668,7 @@ mod real_wait {
             match ms {
                 Some(ms) => {
                     annall::done(
-                        clock::blocking(move || {
+                        clock::blocking(move |_b| {
                             stund::real::sleep_blocking(Duration::from_millis(ms))
                         })
                         .await,
@@ -636,6 +682,191 @@ mod real_wait {
             let a = serde_json::to_string(&Answer {
                 id,
                 result: json!(true),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_block_workers {ms}` (test-hooks): both of the runtime's workers held in sync work (a blocking sleep) for MS of
+/// real time, from 100 ms after the answer (`true`) is written: the hub's main socket stops answering, and its control
+/// socket must not.
+#[cfg(feature = "test-hooks")]
+mod block_workers {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+    use std::time::Duration;
+
+    /// The workers the hub's runtime has.
+    const WORKERS: usize = 2;
+
+    /// Serve LINE when it is a `__test_block_workers` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_block_workers" {
+            return false;
+        }
+        let ms = req.params["ms"].as_u64().unwrap_or(1000);
+        for _ in 0..WORKERS {
+            // a named task: the stall check and the dump name the task that holds the worker
+            eykt::stall::spawn("test:block", async move {
+                // the answer first, then the block
+                stund::real::sleep(Duration::from_millis(100)).await;
+                stund::real::sleep_blocking(Duration::from_millis(ms));
+            });
+        }
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result: json!(true),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_dump_hold {ms}` (test-hooks): the next task dump holds one of the runtime's workers in sync work for MS of real
+/// time, as a dump that pauses the workers does; answered `true` at once.
+#[cfg(feature = "test-hooks")]
+mod dump_hold {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_dump_hold` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_dump_hold" {
+            return false;
+        }
+        crate::stacks::hold_next_task_dump(req.params["ms"].as_u64().unwrap_or(1000));
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result: json!(true),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_nofile {spare}` (test-hooks): the soft limit of open files lowered to what the hub has open now plus SPARE;
+/// answered with the new limit. `{exhaust: true}`: every descriptor left is opened and kept, so no `accept` can succeed.
+#[cfg(feature = "test-hooks")]
+mod nofile {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_nofile` request (true), else leave it to the dispatcher.
+    pub(super) async fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_nofile" {
+            return false;
+        }
+        let params = req.params.clone();
+        let result = crate::clock::blocking(move |b| limit(b, &params))
+            .await
+            .unwrap_or_else(|e| json!({"error": e.to_string()}));
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result,
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+
+    /// The limit lowered, or every descriptor taken, as PARAMS say (on a blocking thread: the files are process-wide).
+    fn limit(b: &saman::Blocking, params: &serde_json::Value) -> serde_json::Value {
+        if params["exhaust"].as_bool() == Some(true) {
+            // every descriptor the limit allows is opened and kept: the hub has none left for a new client
+            let mut taken = 0u64;
+            while let Ok(f) = eitri::fs::open(b, "/dev/null") {
+                std::mem::forget(f);
+                taken += 1;
+            }
+            json!({"exhausted": taken})
+        } else {
+            let spare = params["spare"].as_u64().unwrap_or(8);
+            let open = eitri::fs::read_dir(b, "/proc/self/fd").map_or(0, |d| d.count()) as u64;
+            let now = getrlimit(Resource::Nofile);
+            let limit = open + spare;
+            match setrlimit(
+                Resource::Nofile,
+                Rlimit {
+                    current: Some(limit),
+                    maximum: now.maximum,
+                },
+            ) {
+                Ok(()) => json!({"limit": limit}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        }
+    }
+}
+
+/// `__test_group` (test-hooks): `sleep 600` started as a process group of its own through `draugr` (so the hub's forced
+/// end finds it in the registry), answered with its pid; the child is waited for by a task, as a job's is.
+#[cfg(feature = "test-hooks")]
+mod test_group {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_group` request (true), else leave it to the dispatcher.
+    pub(super) async fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_group" {
+            return false;
+        }
+        let spec = draugr::Spec {
+            program: "sleep".into(),
+            args: vec!["600".into()],
+            env: std::env::var_os("PATH")
+                .map(|p| vec![("PATH".into(), p)])
+                .unwrap_or_default(),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: vec![],
+            new_session: false,
+        };
+        let result = match draugr::spawn(spec).await {
+            Ok(mut child) => {
+                let pid = child.id();
+                crate::clock::spawn_untracked(module_path!(), async move {
+                    annall::done(child.wait().await, "test group");
+                });
+                json!({"pid": pid})
+            }
+            Err(e) => json!({"error": e.to_string()}),
+        };
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result,
                 ignored: vec![],
             })
             .expect("an answer serializes");

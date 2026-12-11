@@ -40,3 +40,16 @@ name = "the workspace name"
 parser = "junit"
 report = "junit.xml"
 unit = "workspace"
+
+# The packages a stage installs, offline (`deps = true`): `pnpm fetch` fills the store from the lock file alone.
+[fetch]
+shape = "cache"
+pins = ["pnpm-lock.yaml", "pnpm-workspace.yaml", "**/package.json"]
+config = [".npmrc"]
+hosts = ["registry.npmjs.org:443"]
+steps = [["pnpm", "fetch"]]
+fetch-env = { npm_config_store_dir = "{out}" }
+use = { mode = "cow" }
+use-env = { npm_config_store_dir = "{art}", npm_config_offline = "true" }
+prepare = [["pnpm", "install", "--offline", "--frozen-lockfile", "--ignore-scripts"]]
+pinned = "integrity"

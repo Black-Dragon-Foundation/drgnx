@@ -20,17 +20,21 @@ fn pascal(name: &str) -> String {
 }
 
 fn main() -> villa::Result<()> {
+    saman::entry(generate)?
+}
+
+fn generate(b: &saman::Blocking) -> villa::Result<()> {
     annall::cli_out("cargo::rerun-if-changed=themes/tokens.eld")?;
     let root = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| {
         villa::Error::internal("The build has no CARGO_MANIFEST_DIR.").with_source(e)
     })?;
     let themes = Path::new(&root).join("themes");
     let path = themes.join("tokens.eld");
-    let dir = eitri::open_path(&themes, eitri::Kind::Dir).map_err(|e| {
+    let dir = eitri::open_path(b, &themes, eitri::Kind::Dir).map_err(|e| {
         villa::Error::io("The themes folder could not be opened.").with_detail(format!("{e:?}"))
     })?;
     let bytes =
-        eitri::read_regular(dir.fd.as_fd(), Path::new("tokens.eld"), 1 << 20).map_err(|e| {
+        eitri::read_regular(b, dir.fd.as_fd(), Path::new("tokens.eld"), 1 << 20).map_err(|e| {
             villa::Error::io(format!("{} could not be read.", path.display()))
                 .with_detail(format!("{e:?}"))
         })?;
@@ -81,7 +85,7 @@ fn main() -> villa::Result<()> {
     );
     let dir = std::env::var("OUT_DIR")
         .map_err(|e| villa::Error::internal("The build has no OUT_DIR.").with_source(e))?;
-    eitri::replace_file(&Path::new(&dir).join("tokens.rs"), out.as_bytes()).map_err(|e| {
+    eitri::replace_file(b, &Path::new(&dir).join("tokens.rs"), out.as_bytes()).map_err(|e| {
         villa::Error::io("The token table could not be written.").with_detail(format!("{e:?}"))
     })?;
     Ok(())

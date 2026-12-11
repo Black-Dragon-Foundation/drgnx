@@ -15,7 +15,7 @@ use vordr::evidence::Evidence;
 use vordr::facts::Facts;
 use vordr::pack::{Check, Pack, Rule};
 
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -27,34 +27,42 @@ fn git(dir: &Path, args: &[&str]) -> String {
         ])
         .args(args)
         .current_dir(dir)
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
 /// A repository with one commit on `main` and a branch `task/a` from it: its path.
-fn repo(dir: &Path) -> PathBuf {
+fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let r = dir.join("repo");
-    std::fs::create_dir_all(&r).unwrap();
-    git(&r, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(r.join("README"), "r").unwrap();
-    git(&r, &["add", "."]);
-    git(&r, &["commit", "-q", "-m", "first"]);
-    git(&r, &["branch", "task/a"]);
-    std::fs::canonicalize(r).unwrap()
+    eitri::fs::create_dir_all(b, &r).unwrap();
+    git(b, &r, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, r.join("README"), "r").unwrap();
+    git(b, &r, &["add", "."]);
+    git(b, &r, &["commit", "-q", "-m", "first"]);
+    git(b, &r, &["branch", "task/a"]);
+    eitri::fs::canonicalize(b, r).unwrap()
+}
+
+/// [`on_branch_in`] from async code: one blocking hop.
+async fn on_branch(r: &Path, file: &str) -> String {
+    let (r, file) = (r.to_owned(), file.to_owned());
+    crate::clock::blocking(move |b| on_branch_in(b, &r, &file))
+        .await
+        .unwrap()
 }
 
 /// A commit on `task/a` that changes FILE: its sha (`main` stays checked out).
-fn on_branch(r: &Path, file: &str) -> String {
-    git(r, &["switch", "-q", "task/a"]);
+fn on_branch_in(b: &saman::Blocking, r: &Path, file: &str) -> String {
+    git(b, r, &["switch", "-q", "task/a"]);
     let p = r.join(file);
-    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(&p, "changed").unwrap();
-    git(r, &["add", "."]);
-    git(r, &["commit", "-q", "-m", "a change"]);
-    let sha = git(r, &["rev-parse", "HEAD"]);
-    git(r, &["switch", "-q", "main"]);
+    eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+    eitri::fs::write(b, &p, "changed").unwrap();
+    git(b, r, &["add", "."]);
+    git(b, r, &["commit", "-q", "-m", "a change"]);
+    let sha = git(b, r, &["rev-parse", "HEAD"]);
+    git(b, r, &["switch", "-q", "main"]);
     sha
 }
 
@@ -65,16 +73,23 @@ struct World {
     repo: PathBuf,
 }
 
-fn world() -> World {
+/// [`world_in`] from async code: one blocking hop.
+async fn world() -> World {
+    let w = crate::clock::blocking(world_in).await.unwrap();
+    w.f.start_owners();
+    w
+}
+
+fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
-    std::fs::create_dir_all(&hub).unwrap();
-    let f = Arc::new(front_in(&hub));
+    eitri::fs::create_dir_all(b, &hub).unwrap();
+    let f = Arc::new(front_in(b, &hub));
     let config = dir.path().join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+    eitri::fs::create_dir_all(b, &config).unwrap();
+    let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
-    let repo = repo(dir.path());
+    let repo = repo(b, dir.path());
     World {
         _dir: dir,
         _runtime: store,
@@ -143,10 +158,13 @@ impl World {
     }
 }
 
-fn facts(tree: &str, selector: &str) -> Facts {
+/// The facts of a run on TREE with SELECTOR here (the environment's stamp is read in one blocking hop).
+async fn facts(tree: &str, selector: &str) -> Facts {
     Facts {
         tree_key: tree.into(),
-        env_stamp: leidangr::exec::env_stamp().into(),
+        env_stamp: crate::clock::blocking(leidangr::exec::env_stamp)
+            .await
+            .unwrap(),
         platform: leidangr::exec::local_platform(),
         selector: selector.into(),
     }
@@ -172,13 +190,13 @@ fn evidence(task: &str, job: &str, facts: Facts, rows: &str, at: f64) -> Evidenc
 #[test]
 fn a_recorded_runs_untouched_failure_opens_a_flake() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        on_branch(&w.repo, "crates/hub/hrafn/src/lib.rs");
+        let w = world().await;
+        on_branch(&w.repo, "crates/hub/hrafn/src/lib.rs").await;
         w.lane_on("task:/p#1").await;
         let e = evidence(
             "task:/p#1",
             "j1",
-            facts("t1", "s"),
+            facts("t1", "s").await,
             "test norn::x::y ... FAILED\ntest hrafn::w::z ... FAILED\n",
             10.0,
         );
@@ -187,6 +205,7 @@ fn a_recorded_runs_untouched_failure_opens_a_flake() {
             w.flakes().await,
             [("norn::x::y".to_owned(), "j1".to_owned())]
         );
+        w.f.end_now().await;
     })
 }
 
@@ -195,7 +214,7 @@ fn a_recorded_runs_untouched_failure_opens_a_flake() {
 #[test]
 fn records_edited_links_the_lane_and_notes_it() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
         w.lane_on("task:/p#1").await;
         let file = w.repo.join("src/a.rs").to_string_lossy().into_owned();
         let p = serde_json::from_value(json!({"paths": [file], "tool": "script", "agent": "claude:s1",
@@ -233,6 +252,7 @@ fn records_edited_links_the_lane_and_notes_it() {
             .await
             .unwrap();
         assert_eq!(got, (1, 1, 1));
+        w.f.end_now().await;
     })
 }
 
@@ -242,15 +262,18 @@ fn records_edited_links_the_lane_and_notes_it() {
 #[test]
 fn the_followers_pass_renders_a_status_change_and_the_decisions() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
+        let w = world().await;
         let org = w._dir.path().join("org");
-        std::fs::create_dir_all(org.join("docs/plans/drgnx")).unwrap();
-        let org = std::fs::canonicalize(org).unwrap();
+        eitri::fs::create_dir_all_async(org.join("docs/plans/drgnx"))
+            .await
+            .unwrap();
+        let org = eitri::fs::canonicalize_async(org).await.unwrap();
         let plan = org.join("docs/plans/drgnx/w.md");
-        eitri::fs::write(
+        eitri::fs::write_async(
             &plan,
             "# W\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n",
         )
+        .await
         .unwrap();
         let db = &w.f.writer.db;
         let lane = w.f.core.records.lane();
@@ -298,10 +321,15 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         .await
         .unwrap();
         stjorn::records::pass(&*w.f).await;
-        let text = eitri::fs::read_to_string(&plan).unwrap();
+        let text = eitri::fs::read_to_string_async(&plan).await.unwrap();
         assert!(text.contains("**Status:** blocked"), "{text}");
         let decision = org.join("docs/decisions/org/0001-warm-targets.md");
-        assert!(decision.is_file(), "{}", decision.display());
+        assert!(
+            eitri::fs::is_file_async(&decision).await,
+            "{}",
+            decision.display()
+        );
+        w.f.end_now().await;
     })
 }
 
@@ -310,18 +338,19 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
 #[test]
 fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world();
-        let tip = on_branch(&w.repo, "src/a.rs");
+        let w = world().await;
+        let tip = on_branch(&w.repo, "src/a.rs").await;
         let batch = vec![vordr::batch::Ready {
             task: "task:/p#1".into(),
             tip,
             at: 1.0,
         }];
-        let (r, b) = (w.repo.clone(), batch.clone());
-        let (_, _, tree) = crate::clock::blocking(move || stjorn::orch::groups::combined(&r, &b))
-            .await
-            .unwrap()
-            .unwrap();
+        let (r, ready) = (w.repo.clone(), batch.clone());
+        let (_, _, tree) =
+            crate::clock::blocking(move |b| stjorn::orch::groups::combined(b, &r, &ready))
+                .await
+                .unwrap()
+                .unwrap();
         let group = Check {
             name: "unit".into(),
             dir: String::new(),
@@ -329,7 +358,7 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
         };
         w.f.groups().seed(&tree, vec![group.clone()]);
         let key = format!("batch:j1@{tree}");
-        let f = facts(&tree, &vordr::gates::selector_of(&group));
+        let f = facts(&tree, &vordr::gates::selector_of(&group)).await;
         let runs = [
             evidence(&key, "g1", f.clone(), "test norn::x::y ... FAILED\n", 20.0),
             evidence(&key, "g2", f, "test norn::x::y ... ok\n", 21.0),
@@ -364,5 +393,6 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
             "{g:?}"
         );
         assert_eq!(w.flakes().await, [("norn::x::y".to_owned(), key)]);
+        w.f.end_now().await;
     })
 }

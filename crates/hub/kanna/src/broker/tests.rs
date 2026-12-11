@@ -44,8 +44,8 @@ impl Fx {
             headless_shell: false,
             stop_grace: STOP_GRACE,
         };
-        saman::spawn_thread("ratatoskr:tests", move || {
-            host::serve(&cfg, end.into(), ready_w.into())
+        saman::spawn_thread("ratatoskr:tests", move |b| {
+            host::serve(b, &cfg, end.into(), ready_w.into())
         })
         .unwrap();
         let mut line = String::new();
@@ -101,9 +101,15 @@ impl Fx {
         format!("{PATH_PREFIX}{}", hex(&self.secret))
     }
 
-    fn calls(&self) -> Vec<String> {
-        eitri::fs::read_to_string(self.dir.path().join("browser/calls"))
-            .unwrap_or_default()
+    /// The stand-in browser's calls, one a line, read on the blocking `FS` class.
+    async fn calls_on_fs(&self) -> Vec<String> {
+        let file = self.dir.path().join("browser/calls");
+        saman::blocking::FS
+            .run("kanna-test-calls", move |b| {
+                eitri::fs::read_to_string(b, file).unwrap_or_default()
+            })
+            .await
+            .unwrap()
             .lines()
             .map(str::to_owned)
             .collect()
@@ -298,7 +304,7 @@ fn ask_is_403_with_the_card() {
             status_of(&fx.sock, &fx.path(), true).await,
             (403, "waiting for the user's yes: card 7".into())
         );
-        assert!(fx.calls().is_empty(), "no browser was started");
+        assert!(fx.calls_on_fs().await.is_empty(), "no browser was started");
     })
 }
 
@@ -327,7 +333,12 @@ fn allow_upgrades_and_relays_both_ways() {
         // a refused method never reaches the browser
         c.send(r#"{"id":3,"method":"Browser.close"}"#).await;
         assert_eq!(c.reply(3).await["error"]["code"], -32601);
-        assert!(!fx.calls().iter().any(|l| l.starts_with("Browser.close")));
+        assert!(
+            !fx.calls_on_fs()
+                .await
+                .iter()
+                .any(|l| l.starts_with("Browser.close"))
+        );
     })
 }
 
@@ -424,7 +435,7 @@ fn reconnect_during_detach_resumes_paused_targets() {
         b.send(r#"{"id":1,"method":"Browser.getVersion"}"#).await;
         let r = b.reply(1).await;
         assert_eq!(r["result"]["echo"]["sessionId"], "browser-2", "{r}");
-        let calls = fx.calls();
+        let calls = fx.calls_on_fs().await;
         let at = |what: &str| {
             calls
                 .iter()

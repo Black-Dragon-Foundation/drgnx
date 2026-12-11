@@ -10,7 +10,7 @@ use hrafn::{Class, CodeStore, KeyKind, Lang, Listed, VectorCache, lag, missing, 
 use sha2::Digest;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -49,10 +49,16 @@ struct Tree {
 }
 
 impl Tree {
-    fn new() -> Tree {
-        Tree {
+    fn new() -> Arc<Tree> {
+        Arc::new(Tree {
             files: Mutex::new(HashMap::new()),
-        }
+        })
+    }
+
+    /// The pass's reader of this tree.
+    fn reader(self: &Arc<Self>) -> hrafn::ReadFile {
+        let tree = Arc::clone(self);
+        hrafn::read_with(move |_, p| tree.read(p))
     }
 
     /// PATH at version N; its listed row (the blob names the version).
@@ -78,10 +84,18 @@ struct Fx {
 
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
-    let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
-    let c2 = VectorCache::open_writer(&dir.path().join("vectors"), FP2, "{}").unwrap();
+    eitri::fs::create_dir_all_async(dir.path().join("code"))
+        .await
+        .unwrap();
+    let s = crate::open_store_on(&dir.path().join("code/a.db"))
+        .await
+        .unwrap();
+    let c = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+        .await
+        .unwrap();
+    let c2 = crate::open_writer_on(&dir.path().join("vectors"), FP2, "{}")
+        .await
+        .unwrap();
     Fx {
         _dir: dir,
         s,
@@ -99,11 +113,11 @@ fn pass(cause: Cause, at: i64) -> Pass {
     }
 }
 
-async fn apply(fx: &Fx, tree: &Tree, listed: &[Listed], p: &Pass) -> hrafn::Refresh {
+async fn apply(fx: &Fx, tree: &Arc<Tree>, listed: &[Listed], p: &Pass) -> hrafn::Refresh {
     state::apply(
         &fx.s,
         Ok(listed.to_vec()),
-        &|path: &str| tree.read(path),
+        &tree.reader(),
         &[&fx.c, &fx.c2],
         p,
     )
@@ -147,7 +161,7 @@ fn f1a_a_failed_pass_leaves_its_files_dirty() {
         let failed = state::apply(
             &fx.s,
             Err(io::Error::other("git is not there")),
-            &|p: &str| tree.read(p),
+            &tree.reader(),
             &[&fx.c],
             &pass(Cause::Edit, T0 + 200),
         )
@@ -391,7 +405,7 @@ fn f2_a_pass_cut_midway_leaves_whole_rows_and_resumes() {
             let fx = store().await;
             apply(&fx, &tree1, &v1, &pass(Cause::Startup, T0)).await;
             let before = snapshot(&fx.s).await;
-            let read = |p: &str| tree.read(p);
+            let read = tree.reader();
             let caches = [&fx.c];
             let p2 = pass(Cause::Edit, T0 + 10);
             // the pass is dropped at the block's end, as a kill ends it
@@ -615,16 +629,18 @@ proptest::proptest! {
     fn tier1_property(events in proptest::collection::vec(ev(), 1..24)) {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(dir.path().join("code")).unwrap();
+            eitri::fs::create_dir_all_async(dir.path().join("code"))
+                .await
+                .unwrap();
             let db = dir.path().join("code/a.db");
-            let mut s = crate::open_store(&db).unwrap();
+            let mut s = crate::open_store_on(&db).await.unwrap();
             let tree = Tree::new();
             let mut version = [1u32; 4];
             let mut now = T0;
             let listing = |version: &[u32; 4]| -> Vec<Listed> {
                 (0..4).map(|i| tree.put(&format!("f{i}.el"), version[i])).collect()
             };
-            let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+            let cache = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}").await.unwrap();
             for e in events {
                 now += 1000;
                 match e {
@@ -641,7 +657,7 @@ proptest::proptest! {
                         } else {
                             Err(io::Error::other("no listing"))
                         };
-                        let done = state::apply(&s, l, &|p: &str| tree.read(p), &[&cache], &pass(Cause::Edit, now)).await;
+                        let done = state::apply(&s, l, &tree.reader(), &[&cache], &pass(Cause::Edit, now)).await;
                         assert_eq!(done.is_ok(), lists, "a pass fails exactly when its listing does");
                     }
                     Ev::Restart => {
@@ -649,8 +665,11 @@ proptest::proptest! {
                             state::dirty(&s).await.unwrap(),
                             state::index_state(&s).await.unwrap(),
                         );
-                        drop(s);
-                        s = crate::open_store(&db).unwrap();
+                        // on a runtime thread a drop cannot wait for the store thread: the open below would meet its close
+                        saman::spawn_blocking("hrafn-test", move |_b| s.shutdown())
+                            .await
+                            .unwrap();
+                        s = crate::open_store_on(&db).await.unwrap();
                         assert_eq!(state::dirty(&s).await.unwrap(), rows, "a restart keeps the dirty rows");
                         assert_eq!(state::index_state(&s).await.unwrap(), st, "a restart keeps the state");
                     }
@@ -661,7 +680,7 @@ proptest::proptest! {
                 }
             }
             now += 1000;
-            state::apply(&s, Ok(listing(&version)), &|p: &str| tree.read(p), &[&cache], &pass(Cause::Edit, now))
+            state::apply(&s, Ok(listing(&version)), &tree.reader(), &[&cache], &pass(Cause::Edit, now))
                 .await
                 .unwrap();
             assert!(state::dirty(&s).await.unwrap().is_empty(), "the last pass serves every dirty row");

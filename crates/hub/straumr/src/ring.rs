@@ -1,5 +1,5 @@
 //! One store's ring (data-flow design §8.6): the recent changes, bounded by count and by bytes. Over a bound, the two
-//! oldest entries of one kind are joined (coalesced per entity), so a large import is one entry and no cursor is
+//! oldest entries of one kind and one cause are joined (coalesced per entity), so a large import is one entry and no cursor is
 //! flushed; only when they cannot be joined is the oldest dropped, and a cursor behind it gets a [`crate::Reason::Behind`]
 //! resync.
 //!
@@ -78,6 +78,11 @@ impl Ring {
         }
     }
 
+    /// The newest entry.
+    pub(crate) fn newest(&self) -> Option<&Change> {
+        self.entries.back()
+    }
+
     /// The first entry after version V.
     pub(crate) fn after(&self, v: u64) -> Option<&Change> {
         let i = self.entries.partition_point(|c| c.version <= v);
@@ -126,14 +131,16 @@ impl Ring {
         self.floor = version.saturating_sub(1);
     }
 
-    /// Joins the two oldest entries when they are of one kind and the older has no cause the newer lacks.
+    /// Joins the two oldest entries when they are of one kind and have the same cause. The joined entry waits for its
+    /// cause, so an older entry with another cause (or none) must not join: it would wait for a cause it did not have,
+    /// and a change of another store that waits for it would wait for ever.
     fn join_oldest(&mut self) -> bool {
         if self.entries.len() < 2 {
             return false;
         }
         let joinable = {
             let (a, b) = (&self.entries[0], &self.entries[1]);
-            a.delta.same_kind(&b.delta) && (a.cause.is_none() || a.cause == b.cause)
+            a.delta.same_kind(&b.delta) && a.cause == b.cause
         };
         if !joinable {
             return false;

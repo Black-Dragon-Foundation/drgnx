@@ -1,0 +1,35 @@
+[package]
+name = "spor"
+description = "Spor, the trail: the hub's streams of events (the text list's merge engine, the stores of streams, conflicts, undo, compaction)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+vefr = { path = "../../core/vefr", version = "0.1.0" }
+skra = { path = "../../core/skra", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }
+skipan = { path = "../../std/skipan", version = "0.1.0" }
+saman.workspace = true
+stund.workspace = true
+eitri.workspace = true
+hulda.workspace = true
+ring.workspace = true
+sha2.workspace = true
+rusqlite.workspace = true
+inventory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar = { workspace = true }
+
+[dev-dependencies]
+proptest.workspace = true
+flate2.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

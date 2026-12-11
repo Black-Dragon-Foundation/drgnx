@@ -1,0 +1,401 @@
+//! The sessions' edit-history port (`einherjar::history`) on the streams service: a session is one writer
+//! (`agent_writer`, the same across its process epochs), its writes are takes of the stream of its task (or the branch's
+//! trunk) with the step's cause, and a session that has ended writes nothing.
+//!
+//! A record of the port is a place in a stream's list: the number of events the list has after a take. `newest_caused`
+//! gives the place after the newest take of a session; `boundary` the length of the branch's trunk now.
+
+use std::os::fd::AsFd;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use einherjar::history::{EditHistory, Flight, TreeHistory};
+use skra::TaskId;
+use spor::{Cause, TakeFrom};
+
+use super::Service;
+use super::edit::{Agent, agent_writer, whole_text_events};
+use crate::git_actions::run::{As, LOCAL, git};
+
+/// The outside writer of the text the disk held before a session's first write to a file: the base, which blame leaves out
+/// (no record wrote it).
+pub(super) const DISK_BASE: &str = "disk";
+
+/// Whether writer `spec` is the disk's outside writer (the registry names an outside tool `outside:<tool>`).
+pub(super) fn is_disk_base(spec: &spor::WriterSpec) -> bool {
+    matches!(spec.kind, spor::WriterKind::Outside)
+        && (spec.name == DISK_BASE || spec.name.strip_prefix("outside:") == Some(DISK_BASE))
+}
+
+/// Whether session `sid` has ended (its `Life` is `Ended`): read from the session's row, never written here.
+pub type Ended = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The streams as the sessions reach them.
+pub struct Sessions {
+    svc: Arc<Service>,
+    ended: Ended,
+}
+
+impl Sessions {
+    pub fn new(svc: Arc<Service>, ended: Ended) -> Sessions {
+        Sessions { svc, ended }
+    }
+}
+
+impl EditHistory for Sessions {
+    fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>> {
+        let branch = self
+            .svc
+            .opened_branch(root)
+            .or_else(|| head_branch(b, root))?;
+        Some(Arc::new(InTree {
+            svc: self.svc.clone(),
+            ended: self.ended.clone(),
+            root: root.to_path_buf(),
+            branch,
+            born: crate::clock::wall_secs(),
+        }))
+    }
+}
+
+/// The text of the `HEAD` file of the checkout `root`: its `.git/HEAD`, or, in a linked worktree (its `.git` is a file that
+/// names the git folder, one of the repository's `worktrees/` folders), that folder's `HEAD`.
+fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
+    use std::os::fd::AsFd;
+    let dir = eitri::fs::open(b, root).ok()?;
+    if let Ok(head) = eitri::read_regular(b, dir.as_fd(), Path::new(".git/HEAD"), 4096) {
+        return Some(head);
+    }
+    let link = eitri::read_regular(b, dir.as_fd(), Path::new(".git"), 4096).ok()?;
+    let link = String::from_utf8(link).ok()?;
+    let target = Path::new(link.trim().strip_prefix("gitdir: ")?);
+    let target = root.join(target);
+    // only a linked worktree's folder of a repository: `<repo>/.git/worktrees/<name>`
+    let in_worktrees = target.parent().and_then(|p| p.file_name()) == Some("worktrees".as_ref());
+    if !in_worktrees {
+        return None;
+    }
+    let git = eitri::fs::open(b, &target).ok()?;
+    eitri::read_regular(b, git.as_fd(), Path::new("HEAD"), 4096).ok()
+}
+
+/// The branch the folder's `HEAD` names (read through `eitri`: no link followed, no git run there); none for a detached
+/// head or a name that is not a plain branch name.
+pub(crate) fn head_branch(b: &saman::Blocking, root: &Path) -> Option<String> {
+    let head = head_file(b, root)?;
+    let name = String::from_utf8(head)
+        .ok()?
+        .trim_end()
+        .strip_prefix("ref: refs/heads/")?
+        .to_owned();
+    let plain = !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != ".." && !p.starts_with('.'))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+'));
+    plain.then_some(name)
+}
+
+/// The task a cause names, when it is a number: the stream of that task is where the write goes (any other cause goes to
+/// the branch's trunk).
+fn task_of(cause: &Cause) -> Option<TaskId> {
+    cause
+        .task
+        .as_deref()
+        .and_then(|t| t.parse::<u64>().ok())
+        .map(TaskId)
+}
+
+/// The paths git says differ from the head in the checkout `root`, as it would write `status`: changed, added, removed,
+/// renamed (both names) and untracked.
+fn differing_from_head(b2: &saman::Blocking, root: &Path) -> villa::Result<Vec<PathBuf>> {
+    let out = git(
+        b2,
+        root,
+        As::Reader,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        None,
+        Some(LOCAL),
+        None,
+    )?;
+    let mut paths = Vec::new();
+    let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
+    while let Some(f) = fields.next() {
+        let Some(path) = f.get(3..).and_then(|p| std::str::from_utf8(p).ok()) else {
+            continue;
+        };
+        paths.push(PathBuf::from(path));
+        // a rename or a copy: the next field is the old name
+        if (matches!(f.first(), Some(b'R' | b'C')) || matches!(f.get(1), Some(b'R' | b'C')))
+            && let Some(old) = fields.next().and_then(|p| std::str::from_utf8(p).ok())
+        {
+            paths.push(PathBuf::from(old));
+        }
+    }
+    Ok(paths)
+}
+
+/// One checkout's stream: where its sessions write.
+struct InTree {
+    svc: Arc<Service>,
+    ended: Ended,
+    root: PathBuf,
+    branch: String,
+    /// The hub's time this checkout's port was made: a session's step loop makes it once, when the session starts, so a file
+    /// older than this was not made by the session.
+    born: f64,
+}
+
+impl InTree {
+    /// Whether the file `rel` was last changed before the session started (an unreadable file: no).
+    fn older_than_session(&self, b: &saman::Blocking, rel: &Path) -> bool {
+        eitri::fs::symlink_metadata(b, self.root.join(rel))
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|d| d.as_secs_f64() < self.born)
+    }
+
+    /// `rel`'s text in the head commit, when git is asked at all (the tree is plain git) and the head holds it.
+    fn head_text(&self, b: &saman::Blocking, rel: &Path) -> Option<String> {
+        let out = git(
+            b,
+            &self.root,
+            As::Reader,
+            &["show", &format!("HEAD:{}", rel.display())],
+            None,
+            Some(LOCAL),
+            None,
+        )
+        .ok()?;
+        String::from_utf8(out).ok()
+    }
+
+    fn live(&self, sid: &str) -> villa::Result<()> {
+        if (self.ended)(sid) {
+            return Err(villa::Error::refused(format!(
+                "session {sid} has ended: it writes nothing"
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl TreeHistory for InTree {
+    fn attach_agent(&self, _flight: Arc<Flight>) -> Box<dyn Send + Sync> {
+        // nothing watches the checkout for a session: its edits are taken at its claims and writes only
+        Box::new(())
+    }
+
+    fn claim(
+        &self,
+        b2: &saman::Blocking,
+        named: &[String],
+        plain_git: bool,
+        sid: &str,
+        cause: Cause,
+        _end: f64,
+    ) -> villa::Result<()> {
+        self.live(sid)?;
+        let mut paths: Vec<PathBuf> = named.iter().map(PathBuf::from).collect();
+        if plain_git {
+            paths.extend(differing_from_head(b2, &self.root)?);
+        }
+        paths.retain(|p| {
+            !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
+        });
+        paths.sort();
+        paths.dedup();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        // a file the stream lacks has a text the agent's change is measured from: the disk's own when it is older than the
+        // session (the user's, never the agent's), else the head's (git) when the tree is plain git
+        let bases: Vec<(PathBuf, Option<String>, bool)> = paths
+            .iter()
+            .map(|p| {
+                let before = self.older_than_session(b2, p);
+                let head = (plain_git && !before)
+                    .then(|| self.head_text(b2, p))
+                    .flatten();
+                (p.clone(), head, before)
+            })
+            .collect();
+        let (branch, root, who) = (
+            self.branch.clone(),
+            self.root.clone(),
+            Agent {
+                sid: sid.to_owned(),
+            },
+        );
+        let task = task_of(&cause);
+        self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
+            let s = st.stream_for(b, task, &branch)?;
+            let w = agent_writer(st, &who)?;
+            let mut rest = Vec::new();
+            for (p, head, before) in bases {
+                if !st.paths(b, s)?.contains_key(&p) {
+                    let base = if before {
+                        eitri::fs::open(b, &root).ok().and_then(|dir| {
+                            eitri::read_regular(b, dir.as_fd(), &p, 64 << 20)
+                                .ok()
+                                .and_then(|b| String::from_utf8(b).ok())
+                        })
+                    } else {
+                        head
+                    };
+                    if let Some(base) = base.filter(|b| !b.is_empty()) {
+                        let disk = bru::outside_writer(st, DISK_BASE)?;
+                        let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base))?;
+                        if !evs.is_empty() {
+                            st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                        }
+                    }
+                    if before {
+                        continue;
+                    }
+                }
+                rest.push(p);
+            }
+            let seen = st.stream_version(b, s)?;
+            let by = bru::By {
+                writer: w,
+                seen: &seen,
+                cause: &cause,
+            };
+            bru::ingest_dir(b, st, s, &root, &rest, by)?;
+            Ok(())
+        })?
+    }
+
+    fn newest_caused(
+        &self,
+        b2: &saman::Blocking,
+        sid: &str,
+        _end: f64,
+        step: Option<i64>,
+    ) -> Option<i64> {
+        let (sid, step) = (sid.to_owned(), step.map(|n| n.to_string()));
+        self.svc
+            .call_sync(b2, move |b, st| -> villa::Result<Option<i64>> {
+                let mut newest: Option<(u64, usize)> = None;
+                for stream in st.streams()? {
+                    for t in st.takes(b, stream.id)? {
+                        let mine = t.cause.session.as_deref() == Some(sid.as_str())
+                            && t.cause.step.as_deref() != Some("undo")
+                            && step
+                                .as_ref()
+                                .is_none_or(|n| t.cause.step.as_deref() == Some(n.as_str()));
+                        if mine && newest.is_none_or(|(s, at)| (stream.id.0, t.index) >= (s, at)) {
+                            newest = Some((stream.id.0, t.index + t.count));
+                        }
+                    }
+                }
+                Ok(newest.and_then(|(_, at)| i64::try_from(at).ok()))
+            })
+            .ok()?
+            .ok()?
+    }
+
+    fn boundary(&self, b2: &saman::Blocking, _now: f64) -> villa::Result<i64> {
+        let branch = self.branch.clone();
+        let len = self
+            .svc
+            .call_sync(b2, move |b, st| -> villa::Result<usize> {
+                let s = st.trunk(&branch)?;
+                st.list_len(b, s)
+            })??;
+        i64::try_from(len).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
+    }
+
+    fn changes_since(
+        &self,
+        b2: &saman::Blocking,
+        since: i64,
+    ) -> villa::Result<(String, Vec<String>)> {
+        let (branch, len) = (self.branch.clone(), usize::try_from(since).unwrap_or(0));
+        self.svc.call_sync(b2, move |b, st| -> villa::Result<_> {
+            let s = st.trunk(&branch)?;
+            let (then, now) = (st.version_at(b, s, len)?, st.stream_version(b, s)?);
+            let (mut diff, mut tracked) = (String::new(), Vec::new());
+            for (path, doc) in st.paths(b, s)? {
+                let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
+                let after: String = st.doc_at(b, s, doc, &now)?.text.into_iter().collect();
+                if before == after {
+                    continue;
+                }
+                let rel = path.to_string_lossy().into_owned();
+                let (a, b) = (format!("a/{rel}"), format!("b/{rel}"));
+                diff.push_str(&format!("diff --git {a} {b}\n"));
+                diff.push_str(
+                    &similar::TextDiff::from_lines(&before, &after)
+                        .unified_diff()
+                        .header(&a, &b)
+                        .to_string(),
+                );
+                tracked.push(rel);
+            }
+            Ok((diff, tracked))
+        })?
+    }
+
+    fn note_cause(&self, cause: Cause) {
+        self.svc.note_cause(&self.root, cause);
+    }
+
+    fn on_agent_write(
+        &self,
+        b2: &saman::Blocking,
+        rel: &str,
+        bytes: &[u8],
+        sid: &str,
+        cause: Cause,
+        _now: f64,
+    ) -> villa::Result<()> {
+        self.live(sid)?;
+        // a file that is not text is taken at the step's claim, as bytes
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Ok(());
+        };
+        let (branch, rel, text) = (self.branch.clone(), PathBuf::from(rel), text.to_owned());
+        let who = Agent {
+            sid: sid.to_owned(),
+        };
+        let task = task_of(&cause);
+        let root = self.root.clone();
+        let done = self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
+            let s = st.stream_for(b, task, &branch)?;
+            // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
+            // the unchanged lines are no one's and the change is a change
+            if !st.paths(b, s)?.contains_key(&rel) {
+                let base = eitri::fs::open(b, &root).ok().and_then(|dir| {
+                    eitri::read_regular(b, dir.as_fd(), &rel, 64 << 20)
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                });
+                if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
+                    let disk = bru::outside_writer(st, DISK_BASE)?;
+                    let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base))?;
+                    st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                }
+            }
+            let w = agent_writer(st, &who)?;
+            let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text))?;
+            if !evs.is_empty() {
+                st.take(b, s, &evs, &cause, TakeFrom::Tool)?;
+            }
+            Ok(())
+        })?;
+        match done {
+            // a file held as bytes: the claim takes it
+            Err(e) if e.kind() == villa::Kind::Refused => Ok(()),
+            other => other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

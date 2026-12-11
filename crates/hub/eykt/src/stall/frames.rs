@@ -1,0 +1,220 @@
+//! The top frames of one running thread, for a stall's line.
+//!
+//! The hub is non-dumpable (`server::harden`: no `ptrace`, no `/proc/PID/mem`), and the kernel's own stack of a thread
+//! (`/proc/self/task/TID/stack`) needs a privilege. So the watchdog asks the thread itself: a signal sent to that thread
+//! alone (`tgkill`) runs a handler on it, and the handler writes the raw return addresses of its stack into a static
+//! array. The watchdog thread waits for the handler at most [`WAIT`], then turns the addresses into names. The stall
+//! verdict never waits longer: a thread that does not answer gives the text [`SILENT`].
+//!
+//! **What the handler does, and why it is safe.** It makes no allocation, takes no lock and formats nothing: it walks the
+//! stack with the unwinder (`_Unwind_Backtrace`) and stores each address in an atomic of a static array made before any
+//! signal. The unwinder finds the unwind table of an address through `_dl_find_object` on glibc 2.35 and later (gcc 12 and
+//! later use it): the glibc documents it as async-signal-safe and it takes no loader lock, so a thread that holds the
+//! loader's lock (inside `dlopen`) cannot hold the handler's walk. The registered-frames lock of libgcc is not taken
+//! either, since this binary registers none (its tables come from `PT_GNU_EH_FRAME`). The one-time set-up of the unwinder
+//! runs in [`install`], on the watchdog's thread, not in a handler. On a libc older than 2.35 the walk is not made and
+//! the text says so ([`UNSAFE_LIBC`]).
+//!
+//! This runs only when `DRGNX_RATATOSKR_STALL_FILE` is set (a test, a conformance row, a perf run), never in the user's
+//! hub: a thread in a syscall that a signal ends early (a `poll`) is woken by it once. A thread in uninterruptible disk
+//! sleep takes the signal when its call returns, and shows the frames that called it. Linux only.
+
+use std::time::Duration;
+
+/// How many frames a stall's line names, from the innermost.
+pub const TOP: usize = 8;
+
+/// How long the watchdog waits for the thread to run the handler (on the real clock).
+const WAIT: Duration = Duration::from_millis(200);
+
+/// The most raw addresses the handler keeps: the handler's own frames come first and are dropped.
+const RAW: usize = 32;
+
+/// What the line says when the thread did not run the handler within [`WAIT`] (it blocks the signal, or is not scheduled).
+pub const SILENT: &str = "no frames (the thread did not answer the signal)";
+
+/// What the line says on a libc whose unwinder may take a lock.
+const UNSAFE_LIBC: &str = "no frames (this libc's unwinder is not async-signal-safe)";
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::{RAW, SILENT, TOP, UNSAFE_LIBC, WAIT};
+    use std::ffi::{CStr, c_void};
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    /// Nothing asked, a capture asked, the handler done.
+    const IDLE: usize = 0;
+    const ASKED: usize = 1;
+    const DONE: usize = 2;
+
+    /// The signal: no other part of the Linux hub uses it.
+    const SIGNAL: libc::c_int = libc::SIGPROF;
+
+    // written by the handler (on the asked thread) and read by the asking one after `STATE` says DONE
+    static STATE: AtomicUsize = AtomicUsize::new(IDLE);
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+    static IPS: [AtomicUsize; RAW] = [const { AtomicUsize::new(0) }; RAW];
+
+    extern "C" fn on_signal(_sig: libc::c_int) {
+        if STATE.load(Ordering::Acquire) != ASKED {
+            return;
+        }
+        // the unwinder may set errno
+        // SAFETY: __errno_location is this thread's errno, always valid.
+        let errno = unsafe { *libc::__errno_location() };
+        let mut n = 0;
+        // SAFETY: the walk is the unwinder's own (see the module: no lock, no allocation); the closure stores into static
+        // atomics.
+        unsafe {
+            backtrace::trace_unsynchronized(|frame| {
+                if n < RAW {
+                    IPS[n].store(frame.ip() as usize, Ordering::Relaxed);
+                    n += 1;
+                }
+                n < RAW
+            });
+        }
+        LEN.store(n, Ordering::Relaxed);
+        // SAFETY: as above.
+        unsafe { *libc::__errno_location() = errno };
+        STATE.store(DONE, Ordering::Release);
+    }
+
+    /// Whether the libc's unwinder lookup takes no lock: glibc 2.35 and later.
+    fn libc_is_safe() -> bool {
+        // SAFETY: gnu_get_libc_version returns a static NUL-ended string.
+        let text = unsafe { CStr::from_ptr(libc::gnu_get_libc_version()) }.to_string_lossy();
+        let mut parts = text.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        (major, minor) >= (2, 35)
+    }
+
+    /// The handler installed and the unwinder warmed, once: `Err` with the reason a capture cannot be made.
+    fn install() -> Result<(), String> {
+        static INSTALLED: OnceLock<Option<String>> = OnceLock::new();
+        let failed = INSTALLED.get_or_init(|| {
+            if !libc_is_safe() {
+                Some(UNSAFE_LIBC.to_owned())
+            } else {
+                // SAFETY: a zeroed sigaction is a valid starting value; the handler is as safe as the module says.
+                let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+                action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+                action.sa_flags = libc::SA_RESTART;
+                // SAFETY: the mask is the action's own; the call installs the handler for one signal.
+                let rc = unsafe {
+                    libc::sigemptyset(&mut action.sa_mask);
+                    libc::sigaction(SIGNAL, &action, std::ptr::null_mut())
+                };
+                // the unwinder's one-time set-up runs here, outside any handler
+                backtrace::trace(|_| false);
+                (rc != 0).then(|| {
+                    format!(
+                        "no frames (the signal handler was not installed: {})",
+                        std::io::Error::last_os_error()
+                    )
+                })
+            }
+        });
+        match failed {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// The function that holds the thread's user-space instruction pointer, from the kernel's own line (`/proc/self/task/TID/
+    /// syscall`: the last field, kept for a thread that sleeps in a call or on a page fault): the one frame that a
+    /// thread in uninterruptible disk sleep gives while it cannot run a handler.
+    fn innermost(b: &saman::Blocking, tid: i64) -> Option<String> {
+        let line = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/syscall")).ok()?;
+        let pc =
+            usize::from_str_radix(line.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()?;
+        let mut name = None;
+        backtrace::resolve(pc as *mut c_void, |sym| {
+            if name.is_none() {
+                name = sym.name().map(|n| format!("{n:#}"));
+            }
+        });
+        Some(name.unwrap_or_else(|| format!("{pc:#x}")))
+    }
+
+    /// The names of the addresses the handler kept, the handler's own frames dropped.
+    fn names(len: usize) -> Vec<String> {
+        let all: Vec<String> = (0..len)
+            .map(|i| {
+                let ip = IPS[i].load(Ordering::Relaxed);
+                let mut name = None;
+                // the return address points after the call: one byte back is inside it
+                backtrace::resolve((ip.saturating_sub(1)) as *mut c_void, |sym| {
+                    if name.is_none() {
+                        name = sym.name().map(|n| format!("{n:#}"));
+                    }
+                });
+                name.unwrap_or_else(|| format!("{ip:#x}"))
+            })
+            .collect();
+        let own = |n: &str| {
+            n.contains("on_signal")
+                || n.contains("restore_rt")
+                || n.contains("trace_unsynchronized")
+        };
+        let skip = all.iter().take_while(|n| own(n)).count();
+        all.into_iter().skip(skip).take(TOP).collect()
+    }
+
+    pub fn top(b: &saman::Blocking, tid: i64) -> String {
+        if let Err(why) = install() {
+            return why;
+        }
+        if STATE
+            .compare_exchange(IDLE, ASKED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return "no frames (another capture runs)".into();
+        }
+        // SAFETY: tgkill(2) of this process's own thread with a signal this module handles.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_tgkill,
+                libc::c_long::from(std::process::id()),
+                libc::c_long::try_from(tid).unwrap_or(-1),
+                libc::c_long::from(SIGNAL),
+            )
+        };
+        if sent != 0 {
+            STATE.store(IDLE, Ordering::Release);
+            return format!("no frames (tgkill: {})", std::io::Error::last_os_error());
+        }
+        let started = stund::real::instant();
+        let step = Duration::from_millis(1);
+        while STATE.load(Ordering::Acquire) != DONE && started.elapsed() < WAIT {
+            stund::real::sleep_blocking(step);
+        }
+        if STATE.load(Ordering::Acquire) != DONE {
+            // a late handler finds the state idle and does nothing
+            STATE.store(IDLE, Ordering::Release);
+            return match innermost(b, tid) {
+                Some(at) => format!("{SILENT}; its instruction pointer is in {at}"),
+                None => SILENT.into(),
+            };
+        }
+        let names = names(LEN.load(Ordering::Relaxed));
+        STATE.store(IDLE, Ordering::Release);
+        names.join(" <- ")
+    }
+}
+
+/// The text of the top frames of thread TID (a kernel thread id of this process), innermost first, joined with ` <- `;
+/// or the reason there are none.
+pub fn top(b: &saman::Blocking, tid: i64) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        linux::top(b, tid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _unused = tid;
+        "no frames (off Linux)".into()
+    }
+}

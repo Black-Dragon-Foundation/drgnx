@@ -515,6 +515,7 @@ pub fn register(guard: &mut Guard) {
     crate::write::work::register(guard);
     crate::write::runners::register(guard);
     crate::write::huddles::register(guard);
+    crate::write::streams::register(guard);
     crate::write::always::register(guard);
     crate::write::evidence::register(guard);
     crate::bindings::register(guard);
@@ -1100,7 +1101,7 @@ pub fn may_write_task(
     if t.kind != "task" || t.retired_tx.is_some() {
         return Ok(false);
     }
-    let inert = ops.contains(&"status.done") && closes.only_user_closes(conn, t.project)?;
+    let inert = ops.contains(&"status.done") && closes.only_user_closes();
     if inert {
         return Ok(false);
     }
@@ -1545,6 +1546,7 @@ mod tests {
     /// passes. Task 14 adds `task_write` and `note_add` with `kind: "grant"`; Task 15a the `put-parsed` row form.
     #[test]
     fn every_agent_reachable_write_is_refused() {
+        saman::entry(|b2| {
         let (_d, _p, mut conn) = db();
         let (a, b) = (project(&mut conn, "a"), project(&mut conn, "b"));
         let existing = write(&mut conn, user(), |tx| {
@@ -2145,8 +2147,8 @@ mod tests {
         )
         .unwrap();
         let home = _d.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let deny = crate::deny::DenyList::load(&home, &_d.path().join("config"));
+        eitri::fs::create_dir_all(b2, &home).unwrap();
+        let deny = crate::deny::DenyList::load(b2, &home, &_d.path().join("config"));
         let file = "/w/a/.drgnx/settings.toml";
         let opt = |id: String| json!({"id": id, "kind": "option", "data": {"value": "80", "file": file, "line": 1}});
         let shared = format!("option:shared/{pa}:fill-column");
@@ -2166,7 +2168,7 @@ mod tests {
             Some(crate::scope::testkit::project_ref("a")),
         );
         let answer = write(&mut conn, scan(), |tx| {
-            crate::parsed::put_with(tx, &deny, &mut projects, req)
+            crate::parsed::put_with(b2, tx, &deny, &mut projects, req)
         })
         .unwrap();
         assert_eq!((answer.changed, answer.refused.len()), (1, 3));
@@ -2199,6 +2201,7 @@ mod tests {
             ],
             "the user's two and the repository's one"
         );
+    }).unwrap();
     }
 
     /// The guard's target for a write to the stored option ID in PROJECT.

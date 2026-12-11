@@ -1,4 +1,4 @@
-{"scenario": "clash/sessions-outside-a-run-get-clashes", "requires": ["v1", "test-hooks"], "doc": "Gated (B). Two plain sessions (no plan run) in two worktrees of one repository: B's tree has an uncommitted line at the end of src/a.rs, A's edit appends one there. The clash rules run over a small run state of the two: a clash card with no job, rule conflict, its sides the two sessions, its file src/a.rs, announced as a card event. Pattern B: work/files naming src/a.rs gates A's edit, __test_barrier settles the prediction job."}
+{"scenario": "clash/sessions-outside-a-run-get-clashes", "requires": ["v1", "test-hooks"], "doc": "Gated (B). Two plain sessions (no plan run) in two worktrees of one repository: B's tree has an uncommitted line at the end of src/a.rs, A's edit appends one there. The clash rules run over a small run state of the two: a clash card with no job, rule conflict, its sides the two sessions, its file src/a.rs, announced as a card event. Pattern B: work/files naming src/a.rs and then the edit's step in timeline/get gate A's edit (the file changes before the hub writes the step that starts the prediction job), __test_barrier settles the prediction job."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/src && cd $ROOT/work && git init -q -b main && echo one > src/a.rs && git add src && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b $ROOT/wt-b && echo from-b >> $ROOT/wt-b/src/a.rs"], "expect_code": 0}
@@ -17,6 +17,7 @@
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$a", "text": "tool:edit src/a.rs\nsay done"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 101, "method": "work/files", "params": {"session": "$a"}}, "expect": {"id": 101, "result": {"files": {"$contains": [{"path": "src/a.rs"}]}}}, "within_ms": 30000, "every_ms": 50}
+{"do": "poll", "conn": "c", "json": {"id": 111, "method": "timeline/get", "params": {"scope": "session", "id": "$a"}}, "expect": {"id": 111, "result": {"steps": {"$contains": [{"tool_kind": "edit"}]}}}, "within_ms": 30000, "every_ms": 50}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "__test_barrier", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"marker": "$number"}}, "within_ms": 15000}
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$number", "kind": "clash", "job": null}}, "within_ms": 5000}

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 80d046fc5d54a13523a33b62a3c249820cfc5a3ff6297bb28c8d58ef3c09de72 # shrinks to steps = [Type(0, "c"), Save, Restart, Type(14887856631490237470, "epmd")]
+cc 9747e180d301e83f20416a9d70dfb499ff2aa032e5d6f6579bfa5223d953eb9b # shrinks to steps = [Type(177, "le"), Restart, Save, Restart]

@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ae3cee615646a128f9d0d781e312f7b828983f4018dcf352e5f6fbf29e623290 # shrinks to evs = [Pause, Hold, Restart, Edit, Install, Resume, Edit, Edit]
+cc 77da923cff622b799ae9e413481ff1636b3d5440c56b526abc05ad9b01d8e2b3 # shrinks to evs = [Up]
+cc 144ca7be0417f891bbe7180a7531257fb423d615e17f9df50b1e08c64be6d2ba # shrinks to evs = [Stop, Stop, Release, Edit, Pause, Hold, Edit, Release, IndexNow]
+cc 4edeb37d056f58821195a160a53faf1b8cb8d9775c5c22982c8b9412b1c049b1 # shrinks to evs = [Stop, Edit, Hold, Resume, Up, Resume, Install, Restart, IndexNow]
+cc 80f12a06a931001b0b2777dff78c2dd4397ec71e304d4ee3e6ac081be40321cf # shrinks to evs = [Restart, Down, Release, Stop, Pause, Up, Stop, Down, Down, Restart, Resume]

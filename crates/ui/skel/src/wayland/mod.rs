@@ -23,13 +23,11 @@ pub mod foreign;
 pub mod gesture;
 pub mod idle;
 pub mod keyboard;
-pub mod layers;
+pub mod oslayer;
 pub mod output;
 pub mod pointer;
 pub mod popup;
 pub mod present;
-pub mod presenter;
-pub mod publish;
 pub mod reader;
 pub mod reconnect;
 pub mod registry;
@@ -42,17 +40,18 @@ pub mod text_input;
 pub mod timer;
 pub mod toplevel;
 pub mod touch;
+pub mod wire;
 
 use crate::api::*;
 use conn::Shared;
 use reader::ReaderState;
 use registry::Globals;
+use saman::owner::ThreadEnd;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Wake, Waker};
-use std::thread::JoinHandle;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -85,9 +84,8 @@ pub struct MainState {
     presents: HashMap<u64, Arc<std::sync::Mutex<present::Present>>>,
     reader_qh: Option<QueueHandle<ReaderState>>,
     windows: HashMap<u64, toplevel::Window>,
-    children: HashMap<u64, child::Child>,
     popups: HashMap<u64, popup::Popup>,
-    /// The popups made so far (and made again), for the order the compositor stacks them in (`child::painted`).
+    /// The popups made so far (and made again), for the order the compositor stacks them in.
     popups_made: u64,
     /// The popups that sent a grab, bottom to top, dismissed or not, until they are destroyed (`popup.rs`).
     grabs: Vec<u64>,
@@ -99,10 +97,6 @@ pub struct MainState {
     ssd: bool,
     /// The Xcursor theme fallback and the latest shape request.
     cursor: cursor_theme::ThemeCursor,
-    /// Published packets on their way to the presenter.
-    mailbox: Arc<publish::Mailbox>,
-    /// The presenter's link (set at open), which each window's presenter state holds.
-    link: Option<Arc<presenter::Link>>,
     bell: bell::Bell,
     idle: idle::Idle,
     foreign: foreign::Foreign,
@@ -113,9 +107,6 @@ pub struct MainState {
     /// Popups that went with their parent, or closed at a reconnect (`popups_closed`), while the host still names them:
     /// no new window takes such an id until the host destroys the popup in turn (`window_destroy_local`).
     orphans: HashSet<u64>,
-    /// Each parent's child windows bottom to top, the parent itself among them, for making the stacking again after
-    /// a reconnect (`child.rs`).
-    stacking: HashMap<u64, Vec<u64>>,
 }
 
 /// The main queue's waker: an event routed into the main queue (by the reader's read) marks it pending and wakes the
@@ -138,15 +129,12 @@ pub struct WaylandShell {
     main_queue: EventQueue<MainState>,
     main: MainState,
     main_waker: Waker,
-    reader: Option<JoinHandle<()>>,
+    /// The reader thread: [`WaylandShell::close`] ends it; a drop only reports and asks.
+    reader: Option<ThreadEnd>,
     /// text-input-v3's state, shared with the reader's handlers.
     text_input: Arc<text_input::TextInput>,
-    /// Publishing, and the presenter's fronts while it runs inline.
-    presenting: publish::Presenting,
-    /// Who committed the registered trees (a test hook's count).
-    tree_commits: present::TreeCommits,
-    /// The presenter thread's wake, mode and roots (`presenter.rs`).
-    link: Arc<presenter::Link>,
+    /// What commits are sent with on the connection of the moment (`None` while it is gone).
+    wire: Option<Arc<wire::Wire>>,
     /// The socket the shell connected to, for reconnecting (`None`: an inherited socket).
     socket_path: Option<std::path::PathBuf>,
     /// A duplicate of the connection's socket, made to refer to each new connection's: the descriptor `abandon`
@@ -161,11 +149,9 @@ pub struct WaylandShell {
 }
 
 impl MainState {
-    /// Whether `id` is a window of any kind (top-level, child or popup).
+    /// Whether `id` is a window of any kind (top-level or popup).
     fn is_window(&self, id: u64) -> bool {
-        self.windows.contains_key(&id)
-            || self.children.contains_key(&id)
-            || self.popups.contains_key(&id)
+        self.windows.contains_key(&id) || self.popups.contains_key(&id)
     }
 
     /// Bind what the registry announced at `min(advertised, supported)`: the main queue's globals here, the seat,
@@ -212,22 +198,12 @@ impl MainState {
         Ok(())
     }
 
-    /// What presenting sends with on `conn`.
-    fn wire(
-        &self,
-        conn: &Connection,
-        shared: &Arc<Shared>,
-        mqh: &QueueHandle<MainState>,
-        rqh: &QueueHandle<ReaderState>,
-    ) -> presenter::Wire {
-        presenter::Wire {
-            conn: conn.clone(),
-            shared: shared.clone(),
+    /// What commits send with on the connection whose queues are `mqh` and `rqh`.
+    fn wire(&self, mqh: &QueueHandle<MainState>, rqh: &QueueHandle<ReaderState>) -> wire::Wire {
+        wire::Wire {
             compositor: self.compositor.clone(),
             presentation: self.presentation.clone(),
             shm: self.shm.clone(),
-            subcompositor: self.subcompositor.clone(),
-            viewporter: self.viewporter.clone(),
             mqh: mqh.clone(),
             rqh: rqh.clone(),
         }
@@ -237,11 +213,11 @@ impl MainState {
 impl WaylandShell {
     /// Connect, round-trip the registry, bind what exists at `min(advertised, supported)`, fill the capabilities and
     /// start the reader.  `NHSHELL_E_UNSUPPORTED` when no compositor answers or a required global is missing.
-    pub fn open(display: Option<&CStr>) -> ShellResult<WaylandShell> {
+    pub fn open(b: &saman::Blocking, display: Option<&CStr>) -> ShellResult<WaylandShell> {
         fn lost<E>(_: E) -> ShellError {
             ShellError::Unsupported
         }
-        let conn = conn::connect(display)?;
+        let conn = conn::connect(b, display)?;
         let socket_path = conn::socket_path(display);
         let socket_dup = rustix::io::fcntl_dupfd_cloexec(conn.backend().poll_fd(), 0).ok();
         let shared = Arc::new(Shared::new()?);
@@ -270,9 +246,7 @@ impl WaylandShell {
         }
         let text_input = rstate.text_input.clone();
         let main_waker = Waker::from(Arc::new(MainWaker(Arc::downgrade(&shared))));
-        let link = Arc::new(presenter::Link::new()?);
-        link.set_wire(main.wire(&conn, &shared, &mqh, &rqh));
-        main.link = Some(link.clone());
+        let wire = Arc::new(main.wire(&mqh, &rqh));
         let reader =
             reader::spawn(conn.clone(), reader_queue, rstate).map_err(|_| ShellError::NoMem)?;
         let mut shell = WaylandShell {
@@ -283,9 +257,7 @@ impl WaylandShell {
             main_waker,
             reader: Some(reader),
             text_input,
-            presenting: publish::Presenting::new(link.counters.clone()),
-            tree_commits: present::TreeCommits::default(),
-            link,
+            wire: Some(wire),
             socket_path,
             socket_dup,
             reconnect: None,
@@ -438,8 +410,7 @@ impl WaylandShell {
     }
 
     /// `ShellBackend::abandon`: the connection's socket and the shell's threads, each as a `BackendThread` (stop it,
-    /// wait for it with a deadline).  The glue asks once, at open, so a thread started later must be listed here
-    /// from the start (the presenter thread: a handle whose `stop` and `wait_done` cover it once it runs).
+    /// wait for it with a deadline).  The glue asks once, at open: the reader is the one thread.
     pub(super) fn abandon_impl(&self) -> Abandon {
         use std::os::fd::AsRawFd;
         Abandon {
@@ -449,8 +420,7 @@ impl WaylandShell {
                 |d| d.as_raw_fd(),
             ),
             threads: vec![
-                Arc::new(reader::ReaderThread(self.shared.clone())) as Arc<dyn BackendThread>,
-                self.link.clone(),
+                Arc::new(reader::ReaderThread(self.shared.clone())) as Arc<dyn BackendThread>
             ],
         }
     }
@@ -460,19 +430,39 @@ impl WaylandShell {
 /// buffers hold their `wl_buffer`s, whose user data holds the window's presenter, and a queued event that no dispatch
 /// will take holds its object's data; so each presenter drops its buffers (unmapped) and its links to the shared state
 /// and its root.  The descriptors (the connection, the eventfds) close with the last owner of each.
-impl Drop for WaylandShell {
-    fn drop(&mut self) {
-        // the presenter first: it sends on the connection and holds the presenters (at most one compose)
-        self.presenter_stop();
-        self.shared.stop.store(true, Ordering::Release);
-        self.shared.reader_wake.signal();
-        if let Some(reader) = self.reader.take() {
-            let _thread_panic_seen_elsewhere = reader.join();
+impl WaylandShell {
+    /// The shell closes: the reader and the timer's threads end (each is waited for, bounded) before what the object graph
+    /// would keep in a cycle is freed. A shell dropped without it reports it and asks the threads to end, with nothing
+    /// waited for; the cycle is freed the same way.
+    pub fn close(&mut self) {
+        let mut ended = Vec::new();
+        if let Some(reader) = self.reader.as_mut() {
+            ended.push(reader.end(saman::tree::WITHIN));
         }
+        ended.push(self.timer.end());
+        for end in ended.iter().filter(|e| !e.is_clean()) {
+            annall::cli_err(&format!(
+                "a thread of the wayland shell did not end cleanly: {end:?}"
+            ))
+            .unwrap_or_default();
+        }
+        self.reader = None;
+        self.free();
+    }
+
+    /// What the object graph would keep in a cycle is freed by hand (see the module's closing note).
+    fn free(&mut self) {
         for p in self.main.presents.values() {
             present::lock(p).release();
         }
-        self.link.release();
+        self.wire = None;
+    }
+}
+
+impl Drop for WaylandShell {
+    fn drop(&mut self) {
+        // the reader's own drop reports and asks it (stop flag and wake); the timer's drop does the same for its thread
+        self.free();
     }
 }
 

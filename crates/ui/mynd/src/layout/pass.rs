@@ -1,0 +1,744 @@
+//! The layout pass: sizes in logical px, two passes per axis (a parent gives each child a width or lets it take its
+//! content's; heights come up from the content unless the parent gives one), cached per block.
+//!
+//! Each block keeps its last layout keyed by what it was laid out for (its width and height from the parent): an entry
+//! for another input is a miss, never a stale answer. Before a pass, every built block is compared with its entry (its
+//! text, its children, a list's anchor and length); a block that differs is laid out again with the blocks above it,
+//! up to the first one whose size is fixed on both axes (a relayout boundary: its size cannot change, so nothing outside
+//! it moves). The blocks above a boundary only pass the pass down to it.
+
+use std::collections::{HashMap, HashSet};
+
+use kvardi::{Lp, Scale};
+use stafr::{Fonts, LineCache, Role as TextRole};
+use tafl::Engine;
+
+use super::{Anchor, Heights, Layout, LpRect};
+use crate::block::{Axis, BlockId, Kind, Size, Style, Tree};
+
+/// A row's or a field's padding, and an icon's size (logical px).
+pub(crate) const PAD: f32 = 8.0;
+pub(crate) const ICON: f32 = 16.0;
+/// A field's width when its track gives it none.
+const FIELD_W: f32 = 160.0;
+/// The passes a frame runs at most while its lists move their windows.
+pub(crate) const MAX_PASSES: usize = 4;
+
+/// What a block is laid out for: the width and the height its parent gives it (`None`: its content's).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Cons {
+    pub w: Option<f32>,
+    pub h: Option<f32>,
+}
+
+/// A block's last layout: what it was laid out for, its size, its children with their offsets in it (`None`: hidden by
+/// the drop order), the text it showed, its baseline, and for a list the anchor and length it was laid out at.
+pub(crate) struct Entry {
+    pub cons: Cons,
+    pub size: (f32, f32),
+    pub kids: Vec<(BlockId, Option<(f32, f32)>)>,
+    pub content: Option<String>,
+    pub baseline: Option<f32>,
+    pub list: Option<(Option<Anchor>, usize)>,
+}
+
+/// What laying a block out gives, before it is kept.
+struct Out {
+    size: (f32, f32),
+    kids: Vec<(BlockId, Option<(f32, f32)>)>,
+    baseline: Option<f32>,
+    list: Option<(Option<Anchor>, usize)>,
+}
+
+impl Out {
+    fn leaf(size: (f32, f32)) -> Out {
+        Out {
+            size,
+            kids: Vec::new(),
+            baseline: None,
+            list: None,
+        }
+    }
+}
+
+/// An instance's root and its rectangle.
+pub(crate) struct Root {
+    pub block: BlockId,
+    pub rect: LpRect,
+}
+
+/// The sizing modifiers of a child, as its track reads them.
+#[derive(Clone, Copy)]
+struct Sizing {
+    width: Option<Size>,
+    height: Option<Size>,
+    drop: Option<u32>,
+    spacer: bool,
+}
+
+/// The text role and colour of a text in STYLE (HEADING: a heading's text).
+pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) {
+    if heading {
+        return (TextRole::Heading, mot::Token::Fg);
+    }
+    match style {
+        Style::Normal => (TextRole::Ui, mot::Token::Fg),
+        Style::Strong => (TextRole::UiStrong, mot::Token::Fg),
+        Style::Muted => (TextRole::Ui, mot::Token::Muted),
+        Style::Subtle => (TextRole::Caption, mot::Token::Subtle),
+        Style::Code => (TextRole::Code, mot::Token::Fg),
+        Style::Heading => (TextRole::Heading, mot::Token::Fg),
+        Style::Italic => (TextRole::UiItalic, mot::Token::Fg),
+    }
+}
+
+/// The padding of block B's node, or none: left, top, right, bottom (logical px).
+fn pad_of(tree: &Tree, b: BlockId) -> crate::block::Pad {
+    tree.get(b).and_then(|n| n.mods.pad).unwrap_or_default()
+}
+
+/// C inside the padding P: what a track gives its blocks.
+fn inner(c: Cons, p: crate::block::Pad) -> Cons {
+    Cons {
+        w: c.w.map(|w| (w - p.left - p.right).max(0.0)),
+        h: c.h.map(|h| (h - p.top - p.bottom).max(0.0)),
+    }
+}
+
+/// The text block B shows now: a text's value, an icon's name, a button's label, a field's value.
+fn content_of(e: &mut Engine, kind: &Kind) -> Option<String> {
+    match kind {
+        Kind::Text { v, .. } => Some(v.pull(e)),
+        Kind::Icon(v) => Some(v.pull(e).0.to_string()),
+        Kind::Button { label, .. } => Some(label.clone()),
+        Kind::Input { state } => Some(e.peek(*state)),
+        _ => None,
+    }
+}
+
+/// One layout pass over the roots of a window.
+pub(crate) struct Pass<'a> {
+    pub tree: &'a Tree,
+    pub lay: &'a mut Layout,
+    pub e: &'a mut Engine,
+    pub fonts: &'a Fonts,
+    pub cache: &'a mut LineCache,
+    pub scale: &'a Scale,
+    relayout: HashSet<BlockId>,
+    descend: HashSet<BlockId>,
+    content: HashMap<BlockId, String>,
+    /// The lists whose rows in view moved: (the list, its first row, how many).
+    pub windows: Vec<(BlockId, usize, usize)>,
+}
+
+impl<'a> Pass<'a> {
+    pub fn new(
+        tree: &'a Tree,
+        lay: &'a mut Layout,
+        e: &'a mut Engine,
+        fonts: &'a Fonts,
+        cache: &'a mut LineCache,
+        scale: &'a Scale,
+    ) -> Pass<'a> {
+        Pass {
+            tree,
+            lay,
+            e,
+            fonts,
+            cache,
+            scale,
+            relayout: HashSet::new(),
+            descend: HashSet::new(),
+            content: HashMap::new(),
+            windows: Vec::new(),
+        }
+    }
+
+    /// Lay ROOTS out: what changed since the last pass, and the blocks above it up to a boundary.
+    pub fn run(&mut self, b: &saman::Blocking, roots: &[Root]) {
+        self.scan(roots);
+        for r in roots {
+            self.lay(
+                b,
+                r.block,
+                Cons {
+                    w: Some(r.rect.w.0),
+                    h: Some(r.rect.h.0),
+                },
+            );
+        }
+    }
+
+    /// Compare every built block with its entry and mark the changed ones.
+    fn scan(&mut self, roots: &[Root]) {
+        let tree = self.tree;
+        let mut dirty = Vec::new();
+        for r in roots {
+            for b in tree.subtree(r.block) {
+                let Some(n) = tree.get(b) else { continue };
+                let content = content_of(self.e, &n.kind);
+                let list = match &n.kind {
+                    Kind::Each {
+                        list,
+                        windowed: true,
+                        ..
+                    } => Some((self.lay.anchors.get(&b).copied(), list.len_now(self.e))),
+                    _ => None,
+                };
+                let changed = match self.lay.cache.get(&b) {
+                    None => true,
+                    Some(en) => {
+                        en.content != content
+                            || en.list != list
+                            || en.kids.len() != n.children.len()
+                            || en.kids.iter().zip(&n.children).any(|(a, c)| a.0 != *c)
+                    }
+                };
+                if let Some(c) = content {
+                    self.content.insert(b, c);
+                }
+                if changed {
+                    dirty.push(b);
+                }
+            }
+        }
+        for d in dirty {
+            self.mark(d);
+        }
+    }
+
+    /// D changed: it and the blocks above it are laid out again up to a boundary; the blocks above that pass down.
+    fn mark(&mut self, d: BlockId) {
+        let mut at = Some(d);
+        let mut inside = true;
+        while let Some(b) = at {
+            if inside {
+                self.relayout.insert(b);
+                inside = !self.boundary(b);
+            } else if !self.descend.insert(b) {
+                break;
+            }
+            at = self.tree.get(b).and_then(|n| n.parent);
+        }
+    }
+
+    /// Whether B's size is fixed whatever its content: a root, or a fixed width and a fixed height.
+    fn boundary(&self, b: BlockId) -> bool {
+        self.tree.get(b).is_some_and(|n| {
+            matches!(n.kind, Kind::Root)
+                || matches!(
+                    (n.mods.width, n.mods.height),
+                    (Some(Size::Fixed(_)), Some(Size::Fixed(_)))
+                )
+        })
+    }
+
+    fn sizing(&self, b: BlockId) -> Sizing {
+        let n = self.tree.get(b);
+        let own = Sizing {
+            width: n.and_then(|n| n.mods.width),
+            height: n.and_then(|n| n.mods.height),
+            drop: n.and_then(|n| n.mods.drop_order),
+            spacer: n.is_some_and(|n| matches!(n.kind, Kind::Spacer)),
+        };
+        // a branch (a `when`, a `switch`) with one block takes that block's sizes: a fill inside it fills the parent's room
+        if n.is_some_and(|n| matches!(n.kind, Kind::Branch { .. }))
+            && own.width.is_none()
+            && own.height.is_none()
+            && let [only] = self.tree.children(b).as_slice()
+        {
+            let inner = self.sizing(*only);
+            return Sizing {
+                drop: own.drop,
+                spacer: false,
+                ..inner
+            };
+        }
+        own
+    }
+
+    /// The line height of ROLE, logical px.
+    fn line(&self, b: &saman::Blocking, role: TextRole) -> f32 {
+        self.fonts.metrics(b, role, self.scale).line_height.0 as f32 / self.scale.effective()
+    }
+
+    /// TEXT's width in ROLE, logical px (shaped through the one line cache: a new text or scale is a measure).
+    fn measure(&mut self, b: &saman::Blocking, role: TextRole, text: &str) -> f32 {
+        self.cache
+            .get(b, self.fonts, role, text, None, self.scale)
+            .width() as f32
+            / self.scale.effective()
+    }
+
+    /// Block B's size for C: its entry when C is what it was laid out for and nothing in it changed.
+    pub fn lay(&mut self, b2: &saman::Blocking, b: BlockId, c: Cons) -> (f32, f32) {
+        if !self.relayout.contains(&b)
+            && let Some(en) = self.lay.cache.get(&b)
+            && en.cons == c
+        {
+            let size = en.size;
+            if self.descend.contains(&b) {
+                let kids: Vec<(BlockId, Cons)> = en
+                    .kids
+                    .iter()
+                    .filter_map(|k| self.lay.cache.get(&k.0).map(|x| (k.0, x.cons)))
+                    .collect();
+                for (k, kc) in kids {
+                    self.lay(b2, k, kc);
+                }
+            }
+            return size;
+        }
+        *self.lay.runs.entry(b).or_default() += 1;
+        self.lay.counters.layouts += 1;
+        let tree = self.tree;
+        let Some(n) = tree.get(b) else {
+            return (0.0, 0.0);
+        };
+        let out = match &n.kind {
+            Kind::Text { .. }
+            | Kind::Icon(_)
+            | Kind::Button { .. }
+            | Kind::Input { .. }
+            | Kind::Canvas { .. }
+            | Kind::View(_)
+            | Kind::Minimap { .. }
+            | Kind::Spacer => self.leaf(b2, b, c),
+            Kind::Track(Axis::Row) => self.row(b2, b, c),
+            Kind::Split { .. } => self.split(b2, b, c),
+            Kind::Stack => self.stack(b2, b, c),
+            Kind::Each { windowed: true, .. } => self.list(b2, b, c),
+            _ => self.column(b2, b, c),
+        };
+        let size = out.size;
+        self.relayout.remove(&b);
+        self.lay.cache.insert(
+            b,
+            Entry {
+                cons: c,
+                size,
+                kids: out.kids,
+                content: self.content.get(&b).cloned(),
+                baseline: out.baseline,
+                list: out.list,
+            },
+        );
+        size
+    }
+
+    /// A text, an icon, a button, a field or a spacer.
+    fn leaf(&mut self, b2: &saman::Blocking, b: BlockId, c: Cons) -> Out {
+        let tree = self.tree;
+        let Some(n) = tree.get(b) else {
+            return Out::leaf((0.0, 0.0));
+        };
+        let text = self.content.get(&b).cloned().unwrap_or_default();
+        match &n.kind {
+            Kind::Text { heading, .. } => {
+                let (role, _) = text_style(n.mods.style, *heading);
+                let w = self.measure(b2, role, &text);
+                let m = self.fonts.metrics(b2, role, self.scale);
+                let eff = self.scale.effective();
+                let h = c.h.unwrap_or(m.line_height.0 as f32 / eff);
+                Out {
+                    size: (c.w.unwrap_or(w), h),
+                    kids: Vec::new(),
+                    baseline: Some((h + (m.ascent.0 - m.descent.0) as f32 / eff) / 2.0),
+                    list: None,
+                }
+            }
+            Kind::Icon(_) => Out::leaf((c.w.unwrap_or(ICON), c.h.unwrap_or(ICON))),
+            Kind::Button { icon: Some(_), .. } => {
+                Out::leaf((c.w.unwrap_or(ICON + PAD), c.h.unwrap_or(ICON + PAD)))
+            }
+            Kind::Button { .. } => {
+                let w = self.measure(b2, TextRole::Ui, &text) + 2.0 * PAD;
+                let h = self.line(b2, TextRole::Ui) + PAD;
+                Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
+            }
+            Kind::Input { .. } => {
+                let h = self.line(b2, TextRole::Ui) + PAD;
+                Out::leaf((c.w.unwrap_or(FIELD_W), c.h.unwrap_or(h)))
+            }
+            _ => Out::leaf((c.w.unwrap_or(0.0), c.h.unwrap_or(0.0))),
+        }
+    }
+
+    /// A row: fixed and content widths first, then the drop order hides blocks (lowest first) until the rest fits,
+    /// then the fills share what is left. Its height is its tallest block's.
+    fn row(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
+        let tree = self.tree;
+        let p = pad_of(tree, b);
+        let c = inner(outer, p);
+        let centre = tree.get(b).is_some_and(|n| n.mods.centre);
+        let kids = tree.children(b);
+        let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
+        let n = kids.len();
+        let mut size = vec![(0.0f32, 0.0f32); n];
+        let mut fill: Vec<Option<f32>> = vec![None; n];
+        let sizings: Vec<Sizing> = kids.iter().map(|k| self.sizing(*k)).collect();
+        let cross = |s: &Sizing| match s.height {
+            Some(Size::Fixed(l)) => Some(l.0),
+            Some(Size::Fill(_)) => c.h,
+            Some(Size::Percent(p)) => c.h.map(|h| h * p / 100.0),
+            _ => None,
+        };
+        for (i, k) in kids.iter().enumerate() {
+            let s = sizings[i];
+            fill[i] = match s.width {
+                Some(Size::Fill(f)) => Some(f),
+                None if s.spacer => Some(1.0),
+                _ => None,
+            };
+            if fill[i].is_some() {
+                continue;
+            }
+            let w = match s.width {
+                Some(Size::Fixed(l)) => Some(l.0),
+                Some(Size::Percent(p)) => c.w.map(|w| w * p / 100.0),
+                _ => None,
+            };
+            size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
+        }
+        // a block that is empty (a `when` with its condition false, a `switch` with nothing to show) takes no gap
+        let mut hidden: Vec<bool> = (0..n)
+            .map(|i| fill[i].is_none() && size[i] == (0.0, 0.0))
+            .collect();
+        let used = |hidden: &[bool], size: &[(f32, f32)]| {
+            let shown: Vec<usize> = (0..n).filter(|i| !hidden[*i]).collect();
+            shown.iter().map(|i| size[*i].0).sum::<f32>()
+                + gap * shown.len().saturating_sub(1) as f32
+        };
+        if let Some(room) = c.w {
+            let mut ranks: Vec<u32> = sizings.iter().filter_map(|s| s.drop).collect();
+            ranks.sort_unstable();
+            ranks.dedup();
+            for r in ranks {
+                if used(&hidden, &size) <= room {
+                    break;
+                }
+                for i in 0..n {
+                    if sizings[i].drop == Some(r) {
+                        hidden[i] = true;
+                    }
+                }
+            }
+        }
+        let free = c.w.map(|room| (room - used(&hidden, &size)).max(0.0));
+        let weights: f32 = (0..n).filter(|i| !hidden[*i]).filter_map(|i| fill[i]).sum();
+        for (i, k) in kids.iter().enumerate() {
+            let Some(f) = fill[i].filter(|_| !hidden[i]) else {
+                continue;
+            };
+            let w = free.map(|free| {
+                if weights > 0.0 {
+                    free * f / weights
+                } else {
+                    0.0
+                }
+            });
+            size[i] = self.lay(
+                b2,
+                *k,
+                Cons {
+                    w,
+                    h: cross(&sizings[i]),
+                },
+            );
+        }
+        let tall = (0..n)
+            .filter(|i| !hidden[*i])
+            .map(|i| size[i].1)
+            .fold(0.0f32, f32::max);
+        let room = c.h.unwrap_or(tall);
+        let mut x = 0.0f32;
+        let mut out = Vec::with_capacity(n);
+        let mut shown = 0;
+        for (i, k) in kids.iter().enumerate() {
+            if hidden[i] {
+                out.push((*k, None));
+                continue;
+            }
+            if shown > 0 {
+                x += gap;
+            }
+            shown += 1;
+            let dy = if centre {
+                ((room - size[i].1) / 2.0).max(0.0)
+            } else {
+                0.0
+            };
+            out.push((*k, Some((p.left + x, p.top + dy))));
+            x += size[i].0;
+        }
+        Out {
+            size: (
+                outer.w.unwrap_or(x + p.left + p.right),
+                outer.h.unwrap_or(tall + p.top + p.bottom),
+            ),
+            kids: out,
+            baseline: None,
+            list: None,
+        }
+    }
+
+    /// A split: its two sides share its width half and half and take its height (each scrolls inside it).
+    fn split(&mut self, b2: &saman::Blocking, b: BlockId, c: Cons) -> Out {
+        let kids = self.tree.children(b);
+        let half = c.w.map(|w| w / 2.0);
+        let mut out = Vec::with_capacity(kids.len());
+        let mut tall = 0.0f32;
+        for (i, k) in kids.iter().enumerate() {
+            if i > 1 {
+                out.push((*k, None));
+                continue;
+            }
+            let s = self.lay(b2, *k, Cons { w: half, h: c.h });
+            out.push((*k, Some((half.unwrap_or(s.0) * i as f32, 0.0))));
+            tall = tall.max(s.1);
+        }
+        Out {
+            size: (c.w.unwrap_or(0.0), c.h.unwrap_or(tall)),
+            kids: out,
+            baseline: None,
+            list: None,
+        }
+    }
+
+    /// A stack: its blocks over each other at its top left, in z order; a `place`d one takes its content's size (its
+    /// position is the frame's, never the layout's: a move lays nothing out), the others its width.
+    fn stack(&mut self, b2: &saman::Blocking, b: BlockId, c: Cons) -> Out {
+        let kids = self.tree.children(b);
+        let (mut wide, mut tall) = (0.0f32, 0.0f32);
+        let mut out = Vec::with_capacity(kids.len());
+        let fixed = |s: Option<Size>, room: Option<f32>| match s {
+            Some(Size::Fixed(l)) => Some(l.0),
+            Some(Size::Percent(p)) => room.map(|r| r * p / 100.0),
+            _ => room,
+        };
+        // a minimap takes the stack's height, or its tallest block's: it is laid out after the others
+        let (maps, rest): (Vec<BlockId>, Vec<BlockId>) = kids.iter().partition(|k| {
+            matches!(
+                self.tree.get(**k).map(|n| &n.kind),
+                Some(Kind::Minimap { .. })
+            )
+        });
+        for k in rest.into_iter().chain(maps.iter().copied()) {
+            let kind = self.tree.get(k).map(|n| &n.kind);
+            let placed = matches!(kind, Some(Kind::Place { .. }));
+            let s = if placed {
+                self.lay(b2, k, Cons { w: None, h: None })
+            } else if maps.contains(&k) {
+                let h = c.h.unwrap_or(tall);
+                self.lay(b2, k, Cons { w: c.w, h: Some(h) })
+            } else {
+                let sz = self.sizing(k);
+                let w = fixed(sz.width, c.w);
+                let h = match sz.height {
+                    None => None,
+                    some => fixed(some, c.h),
+                };
+                self.lay(b2, k, Cons { w, h })
+            };
+            wide = wide.max(s.0);
+            tall = tall.max(s.1);
+            out.push((k, Some((0.0, 0.0))));
+        }
+        // in z order again
+        out.sort_by_key(|(k, _)| kids.iter().position(|x| x == k));
+        Out {
+            size: (c.w.unwrap_or(wide), c.h.unwrap_or(tall)),
+            kids: out,
+            baseline: None,
+            list: None,
+        }
+    }
+
+    /// A column (and a card, a branch, an item, a presentation, a root): its blocks stretch to its width unless they
+    /// say otherwise; content heights first, then the fills share what is left of a height it was given.
+    fn column(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
+        let tree = self.tree;
+        let p = pad_of(tree, b);
+        let c = inner(outer, p);
+        let kids = tree.children(b);
+        let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
+        let n = kids.len();
+        let mut size = vec![(0.0f32, 0.0f32); n];
+        let sizings: Vec<Sizing> = kids.iter().map(|k| self.sizing(*k)).collect();
+        let width = |s: &Sizing| match s.width {
+            Some(Size::Fixed(l)) => Some(l.0),
+            Some(Size::Percent(p)) => c.w.map(|w| w * p / 100.0),
+            Some(Size::Fit) => None,
+            _ => c.w,
+        };
+        let fill: Vec<Option<f32>> = sizings
+            .iter()
+            .map(|s| match s.height {
+                Some(Size::Fill(f)) => Some(f),
+                None if s.spacer => Some(1.0),
+                _ => None,
+            })
+            .collect();
+        for (i, k) in kids.iter().enumerate() {
+            if fill[i].is_some() {
+                continue;
+            }
+            let s = sizings[i];
+            let h = match s.height {
+                Some(Size::Fixed(l)) => Some(l.0),
+                Some(Size::Percent(p)) => c.h.map(|h| h * p / 100.0),
+                _ => None,
+            };
+            size[i] = self.lay(b2, *k, Cons { w: width(&s), h });
+        }
+        // a block that is empty (a `when` with its condition false, a `switch` with nothing to show) takes no gap
+        let empty: Vec<bool> = (0..n)
+            .map(|i| fill[i].is_none() && size[i] == (0.0, 0.0))
+            .collect();
+        let gaps = gap * (empty.iter().filter(|e| !**e).count()).saturating_sub(1) as f32;
+        let used: f32 = size.iter().map(|s| s.1).sum::<f32>() + gaps;
+        let free = c.h.map(|h| (h - used).max(0.0));
+        let weights: f32 = fill.iter().flatten().sum();
+        for (i, k) in kids.iter().enumerate() {
+            let Some(f) = fill[i] else { continue };
+            let h = free.map(|free| {
+                if weights > 0.0 {
+                    free * f / weights
+                } else {
+                    0.0
+                }
+            });
+            size[i] = self.lay(
+                b2,
+                *k,
+                Cons {
+                    w: width(&sizings[i]),
+                    h,
+                },
+            );
+        }
+        let mut y = 0.0f32;
+        let mut wide = 0.0f32;
+        let mut out = Vec::with_capacity(n);
+        let mut shown = 0;
+        for (i, k) in kids.iter().enumerate() {
+            if !empty[i] {
+                if shown > 0 {
+                    y += gap;
+                }
+                shown += 1;
+            }
+            out.push((*k, Some((p.left, p.top + y))));
+            y += size[i].1;
+            wide = wide.max(size[i].0);
+        }
+        Out {
+            size: (
+                outer.w.unwrap_or(wide + p.left + p.right),
+                outer.h.unwrap_or(y + p.top + p.bottom),
+            ),
+            kids: out,
+            baseline: None,
+            list: None,
+        }
+    }
+
+    /// A windowed list: its built rows are measured, then placed from its anchor (the anchor's row at its offset, the
+    /// rows below it down, the rows above it up), the rows not built at the estimate. When the rows in view are not
+    /// the ones built, the list asks for its new window, and the frame builds it and lays out again.
+    fn list(&mut self, b2: &saman::Blocking, b: BlockId, c: Cons) -> Out {
+        let tree = self.tree;
+        let Some(n) = tree.get(b) else {
+            return Out::leaf((0.0, 0.0));
+        };
+        let Kind::Each {
+            list, view, items, ..
+        } = &n.kind
+        else {
+            return Out::leaf((0.0, 0.0));
+        };
+        let len = list.len_now(self.e);
+        let line = self.line(b2, TextRole::Ui);
+        let mut heights = self
+            .lay
+            .heights
+            .remove(&b)
+            .unwrap_or_else(|| Heights::new(Lp(line)));
+        let mut hs = Vec::with_capacity(items.len());
+        let mut wide = 0.0f32;
+        for (k, id) in items {
+            let s = self.lay(b2, *id, Cons { w: c.w, h: None });
+            heights.set(*k, Lp(s.1));
+            hs.push(s.1);
+            wide = wide.max(s.0);
+        }
+        let built: HashSet<tafl::Key> = items.iter().map(|(k, _)| *k).collect();
+        heights.retain(|k| built.contains(&k));
+        let est = heights.estimate().0;
+        let height = c.h.unwrap_or_else(|| match n.mods.max_rows {
+            Some(m) => est * m.min(len) as f32,
+            None => heights.total(len).0,
+        });
+        self.lay.heights.insert(b, heights);
+        let anchor = self.lay.anchors.get(&b).copied();
+        let (a, off) = anchor
+            .and_then(|x| list.index_now(self.e, x.key).map(|i| (i, x.offset.0)))
+            .unwrap_or((0, 0.0));
+        // the rows built are the view's rows and one screen of overscan above (`Ui::list`'s formula)
+        let (first, count) = self.e.peek(*view);
+        let start = first.saturating_sub(count);
+        let h_of = |i: usize| {
+            if i >= start && i < start + hs.len() {
+                hs[i - start]
+            } else {
+                est
+            }
+        };
+        let sum = |lo: usize, hi: usize| {
+            let (blo, bhi) = (lo.max(start), hi.min(start + hs.len()));
+            let inside: f32 = if blo < bhi {
+                hs[blo - start..bhi - start].iter().sum()
+            } else {
+                0.0
+            };
+            inside + est * (hi - lo - bhi.saturating_sub(blo).min(hi - lo)) as f32
+        };
+        let want = if len == 0 {
+            (0, 0)
+        } else {
+            let (mut top, mut y) = (a, off);
+            while top > 0 && y > 0.0 {
+                top -= 1;
+                y -= h_of(top).max(1.0);
+            }
+            let (mut end, mut y) = (a, off);
+            while end < len && y < height {
+                y += h_of(end).max(1.0);
+                end += 1;
+            }
+            (top, end - top)
+        };
+        if want != (first, count) {
+            self.windows.push((b, want.0, want.1));
+        }
+        let kids = items
+            .iter()
+            .enumerate()
+            .map(|(j, (_, id))| {
+                let i = start + j;
+                let y = if i >= a {
+                    off + sum(a, i)
+                } else {
+                    off - sum(i, a)
+                };
+                (*id, Some((0.0, y)))
+            })
+            .collect();
+        Out {
+            size: (c.w.unwrap_or(wide), height),
+            kids,
+            baseline: None,
+            list: Some((anchor, len)),
+        }
+    }
+}

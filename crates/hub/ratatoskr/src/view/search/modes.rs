@@ -333,6 +333,9 @@ mod tests {
             worktree: None,
             differing_files: 0,
             state: "base".into(),
+            at: None,
+            base: None,
+            lags: Vec::new(),
         }
     }
 

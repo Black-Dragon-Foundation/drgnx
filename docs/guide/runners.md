@@ -18,6 +18,11 @@ project file and gets a private copy whose changes come back.
 
 ## Upgrades
 
+`ratatoskr update` ([installing and updating](update.md)) upgrades the runners one at a time at its end, or leaves them
+to their next link with `--runners later`. A runner that cannot be upgraded is named, and takes no jobs until
+`drgnx runner upgrade NAME` works. A runner on another runner protocol than the hub stays linked, takes no job, and its
+row says `old protocol N (hub M): drgnx runner upgrade NAME`.
+
 A runner runs the hub's own build of its program (the bundle). After you upgrade the hub, the hub copies its bundle to
 each runner the next time it links it, checks every file, and starts the runner's service from it. The runner's
 trust, profile, features, island and IO limit stay as they were, and nothing needs adding again. If the copy fails
@@ -61,12 +66,21 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   quota_gb = 200
   ```
 
-  Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under.
+  Over the quota drgnx removes whatever isn't in use or pinned, oldest first, until it is under. What a queued job
+  needs and what you pinned stay, even over the quota. An image that a job built as an artifact stays as long as
+  that artifact stays, and goes with it. Each runner decides what to remove from its own disk; the hub only tells it
+  what to keep, and the runner tells the hub which artifacts it is about to remove first.
 - **Build output.** The folders a toolchain writes (cargo's `target`, a `node_modules`, a CMake build folder) are a
   small pool of reused folders per project, so a second worktree rebuilds only what differs. A job borrows one folder at
-  a time and waits when all are in use. `[outputs] outputs_max = N` (6 without) is how many folders one output may
-  have, and `output_cap_gb = N` (80) how big each may grow: the disk guard trims a folder (old files first, then the
-  parts its toolchain can rebuild most cheaply), and never removes one. `drgnx runner disk` lists them.
+  a time and waits when all are in use. The disk policy sets how many folders one output may have (`max-folders`, 6)
+  and how big each may grow (`folder-cap`): a folder over the cap is trimmed when its job ends (old files first, then
+  the parts its toolchain can rebuild most cheaply). Like everything drgnx keeps, a folder that saves little build time
+  goes first when the disk needs room; one a job uses never goes. `runner.conf` `[outputs]` is no longer read.
+  `drgnx runner disk` lists them.
+- **Compiler caches.** sccache and ccache keep themselves at their cache's share of the disk: the runner sets
+  `SCCACHE_CACHE_SIZE` or `CCACHE_MAXSIZE` for the job, and the tool removes its own oldest entries. A cache that is
+  still over twice its share goes whole between jobs. A job's private caches (every cache of a job with a network) go
+  when the job ends.
 - **Slots and IO.** Several worktrees of one project each get their own checkout on a runner, as many
   as the free disk holds (at most 16; `[slots] max_slots = N` lowers it). To tell drgnx what your disk moves, so it
   doesn't start jobs that would saturate it, put `[io] device_mbps = N` (MiB/s) in `runner.conf`. No job starts while
@@ -83,8 +97,9 @@ See and steer it from a terminal:
 
 | Command | What it does |
 |---|---|
-| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the use per kind (and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned` |
+| `drgnx runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
 | `drgnx runner reclaim NAME [--dry-run]` | removes now what is past its age and not pinned or in use; `--dry-run` only lists it |
+| `drgnx runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
 | `drgnx runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again |
 
 A folder in the runner's folder that drgnx didn't make or record is listed and kept. On a btrfs disk `runner disk`
@@ -125,7 +140,6 @@ To change the rates, put this in the runner's `runner.conf`; it applies within a
 [telemetry]
 store_ms = 1000      # the width of a stored point
 live_min_ms = 5      # the fastest a viewer may ask
-keep_days = 14
 disk_every_s = 60
 gpu = true           # off: the GPU is not read
 ```
@@ -133,6 +147,17 @@ gpu = true           # off: the GPU is not read
 On an NVIDIA machine drgnx reads the card through the driver's own library (nothing to install), on an AMD card
 through the kernel's files: utilisation, memory used and total, temperature and power, for all the cards together. A
 runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says nothing is wrong.
+
+## The link to a runner
+
+`drgnx runner list` adds a line for a runner the hub has heard and read the clock of:
+`ping 24 ms · skew -0.35 s (±12 ms) · heard 5 s ago`. The ping is the round trip of the last check, the skew is the
+runner's clock minus the hub's (and how sure that is), and heard is when any message of the runner last came (in minutes
+after two minutes). A runner the hub has not heard since it started has no such line. When the runner's last report of
+its free memory and CPU was read more than 2 s ago (a busy machine answers late), a second line says how old it is:
+`ready 7 s old`. When one of the runner's own calls (an admission, a start, a sync, a read of the machine) has run for
+60 s or more, a line names it: `serve's `start` (j1.1) runs for 75 s`. The hub's log gets one warning for each such
+call.
 
 ## Memory peaks
 
@@ -166,15 +191,32 @@ history, even under the same name. `ratatoskr jobs project remove ID` forgets on
 projects; an agent's connection is refused.
 
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
-`mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
+`mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
-id. Budgets, caches and fairness do too. This machine is the runner `local`: `ratatoskr runner feature local build-net
-on --project P` lets it build P's images from the tree (a stage's toolchain image), with the network; without it, and
-without podman, an image build waits saying so, or goes to a runner. A stage then runs where its image was made. A job's
+id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). 
+
+**Building images with the network: one consent per project.** An image built from the tree (a stage's toolchain
+image) reaches the network while it builds. `ratatoskr jobs allow P build-net mine` lets every `mine` machine (this one
+and your own runners) build P's images so; `mine` is the class's one value. A `my-cloud` or `shared` runner needs its
+own grant, `ratatoskr runner feature NAME build-net on --project P` (`runner feature local …` is this machine's own).
+A machine's owner may keep its builds off the network whatever you allow: `build-net = "off"` under `[features]` of its
+`runner.conf`. Without a way to build, an image build waits saying which command allows it.
+
+**Base images are artifacts too.** A Containerfile line `FROM REPO@sha256:DIGEST` makes that base an input of the
+image's build: it is copied from a machine that has it, or pulled where its digest is on P's `image` list (else the row
+names `ratatoskr jobs allow P image sha256:DIGEST`). No base is pulled by hand. A `FROM` by tag is no input. When the
+base is there, the build starts from it (`podman build --from`), so only the first `FROM` by digest is the base.
+
+**Artifacts go where the job runs.** drgnx first picks the machine for the job that uses an artifact (a stage and its
+toolchain image, a build and its fetched packages), then makes the artifact present there: it is already there, or it
+is copied from a machine that has it (the hub relays the bytes; a lost link resumes where it stopped), or it is built
+there, whichever is faster by what drgnx has learned of each link and build. While that happens the job's row says
+`inputs: …` with each way and its time left. When no machine may make an artifact, the row says why and the command
+that allows it (for example the `build-net` feature above). A gate uses only a gate's build of an image or a command;
+an author's job uses either; fetched packages are shared by both. A job's
 project comes
 only from this registry, never from its folder's name or from what its job pack says (a pack whose `project` is not the
 registered name is refused). A job whose tree is in no registered project still runs on this machine as before; it never
 goes to a runner, and while it waits its row says so, with the command that registers it (or, for a shallow clone or a
-clone that matches two projects, what to do). Such a job that this machine can't take either (an image build with no
-podman here or no `build-net` for it, or a stage whose artifact is on a runner) never waits: it ends at once as infra,
-saying both, and the stages that use its artifact end naming it.
+clone that matches two projects, what to do). Such a job whose artifact this machine can't make (no podman here, or no
+`build-net` for it) says so on its row, with the command that allows it.

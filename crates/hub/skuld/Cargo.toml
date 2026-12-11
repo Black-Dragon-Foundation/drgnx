@@ -14,11 +14,11 @@ villa.workspace = true
 stig.workspace = true
 saman.workspace = true
 draugr.workspace = true
+eitri.workspace = true  # `workspace_bin_built` asks whether the binary is there
 stund.workspace = true
 tokio = { workspace = true, features = ["time"] }   # wait_until_async's pause between looks
 
 [dev-dependencies]
-eitri.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync"] }
 
 [lints]

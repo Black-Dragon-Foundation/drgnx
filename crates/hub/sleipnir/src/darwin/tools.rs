@@ -57,8 +57,8 @@ pub fn features(files: &[String]) -> Vec<String> {
 }
 
 /// The record files under ROOT, by name (none when there is no folder).
-pub fn installed(root: &Path) -> Vec<String> {
-    std::fs::read_dir(env_dir(root))
+pub fn installed(b: &saman::Blocking, root: &Path) -> Vec<String> {
+    eitri::fs::read_dir(b, env_dir(root))
         .map(|d| {
             d.filter_map(|e| e.ok())
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -117,13 +117,17 @@ pub fn job_env(mut base: Vec<(String, String)>, records: &[Record]) -> Vec<(Stri
 }
 
 /// The records of FEATURES' `tool:` pins under ROOT; a pin without one is named in the error.
-pub fn records_for(root: &Path, features: &[String]) -> villa::Result<Vec<Record>> {
+pub fn records_for(
+    b2: &saman::Blocking,
+    root: &Path,
+    features: &[String],
+) -> villa::Result<Vec<Record>> {
     features
         .iter()
         .filter_map(|f| f.strip_prefix("tool:"))
         .map(|pin| {
             let file = env_dir(root).join(format!("{pin}.json"));
-            eitri::read_file(std::path::Path::new(&file), eitri::SMALL_FILE)
+            eitri::read_file(b2, std::path::Path::new(&file), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .ok_or_else(|| {
@@ -136,11 +140,11 @@ pub fn records_for(root: &Path, features: &[String]) -> villa::Result<Vec<Record
 }
 
 /// The user's `mise`, from Homebrew.
-pub fn find_mise() -> Option<PathBuf> {
+pub fn find_mise(b: &saman::Blocking) -> Option<PathBuf> {
     ["/opt/homebrew/bin/mise", "/usr/local/bin/mise"]
         .into_iter()
         .map(PathBuf::from)
-        .find(|p| p.is_file())
+        .find(|p| eitri::fs::is_file(b, p))
 }
 
 /// One pin's outcome.
@@ -158,7 +162,13 @@ const MISE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// `PATH`. mise's data, cache, state and config are under ROOT, and so is the HOME mise runs with (`tools/home`): a
 /// tool that keeps its own home in `$HOME` (`~/.name`) keeps it there, for any language, and nothing lands in the
 /// account's own home. What a tool exports comes back through `mise env`.
-pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Vec<Outcome> {
+pub fn install(
+    b: &saman::Blocking,
+    mise: &Path,
+    root: &Path,
+    base_path: &str,
+    pins: &[String],
+) -> Vec<Outcome> {
     let tools = root.join("tools");
     let vars: Vec<(String, String)> = [
         ("MISE_DATA_DIR", tools.join("mise")),
@@ -194,7 +204,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
             pass_fds: vec![],
             new_session: false,
         };
-        let out = draugr::run(spec, MISE_LIMIT).map_err(|e| format!("mise: {e}"))?;
+        let out = draugr::run(b, spec, MISE_LIMIT).map_err(|e| format!("mise: {e}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -218,7 +228,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
             let failed = (|| -> Result<(), String> {
                 parse_pin(pin).ok_or_else(|| format!("{pin:?} is not NAME@VERSION"))?;
                 for d in [&dir, &tools.join("home")] {
-                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+                    eitri::fs::create_dir_all(b, d).map_err(|e| format!("{}: {e}", d.display()))?;
                 }
                 run(&["install", pin])?;
                 let out = run(&["env", "--json", pin])?;
@@ -227,6 +237,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
                 let rec = record(&env, base_path);
                 let file = dir.join(format!("{pin}.json"));
                 eitri::replace_file(
+                    b,
                     std::path::Path::new(&file),
                     AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).expect("record")),
                 )
@@ -353,22 +364,26 @@ mod tests {
     /// [D] A job's records: each pin's file; a pin with none is named.
     #[test]
     fn records_by_feature() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(env_dir(root.path())).unwrap();
-        let rec = Record {
-            path: vec!["/x/bin".into()],
-            env: vec![],
-        };
-        eitri::replace_file(
-            std::path::Path::new(&env_dir(root.path()).join("rust@1.95.json")),
-            AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
-        )
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_all(b, env_dir(root.path())).unwrap();
+            let rec = Record {
+                path: vec!["/x/bin".into()],
+                env: vec![],
+            };
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&env_dir(root.path()).join("rust@1.95.json")),
+                AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
+            )
+            .unwrap();
+            let f = ["xcode-clt", "tool:rust@1.95"].map(String::from);
+            assert_eq!(records_for(b, root.path(), &f).unwrap(), [rec]);
+            let why = records_for(b, root.path(), &["tool:node@22".into()]).unwrap_err();
+            assert!(why.message().contains("no node@22"), "{why}");
+            assert_eq!(installed(b, root.path()), ["rust@1.95.json"]);
+        })
         .unwrap();
-        let f = ["xcode-clt", "tool:rust@1.95"].map(String::from);
-        assert_eq!(records_for(root.path(), &f).unwrap(), [rec]);
-        let why = records_for(root.path(), &["tool:node@22".into()]).unwrap_err();
-        assert!(why.message().contains("no node@22"), "{why}");
-        assert_eq!(installed(root.path()), ["rust@1.95.json"]);
     }
 
     /// [C] macOS CI (`--ignored`, after `brew install mise`): a pinned Rust (`SLEIPNIR_TOOLS_PIN`, default
@@ -381,6 +396,12 @@ mod tests {
     #[test]
     #[ignore = "macos-tools"]
     fn a_pinned_rust_runs_in_a_job() {
+        saman::entry(pinned_rust_in_a_job).unwrap();
+    }
+
+    /// [`a_pinned_rust_runs_in_a_job`]'s body, with the test thread's token.
+    #[cfg(all(target_os = "macos", feature = "runner"))]
+    fn pinned_rust_in_a_job(b: &saman::Blocking) {
         use crate::darwin::sandbox;
         use std::path::PathBuf;
         let pin = std::env::var("SLEIPNIR_TOOLS_PIN").unwrap_or_else(|_| "rust@1.95".into());
@@ -388,22 +409,22 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
         let mise = find_mise().expect("mise: brew install mise");
-        let out = install(&mise, &root, sandbox::PATH, std::slice::from_ref(&pin));
+        let out = install(b, &mise, &root, sandbox::PATH, std::slice::from_ref(&pin));
         assert_eq!(out[0].failed, None, "{out:?}");
         let records = records_for(&root, &[format!("tool:{pin}")]).unwrap();
         let (dir, src) = (root.join("jobs/j1.1"), root.join("slots/s1"));
         let (home, tmp) = sandbox::home_tmp(&dir);
         for d in [&src, &home, &tmp] {
-            std::fs::create_dir_all(d).unwrap();
+            eitri::fs::create_dir_all(b, d).unwrap();
         }
         let tools_dir = root.join("tools");
         // the brew shim links to the runner's sleipnir, inside the root's bin (the bundle, as staging puts it)
         let exe =
             PathBuf::from(std::env::var("SLEIPNIR_BIN").expect("SLEIPNIR_BIN: a built sleipnir"));
         let staged = root.join("bin/b1/sleipnir");
-        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, staged.parent().unwrap()).unwrap();
         hlaup::copy(&exe, &staged).unwrap();
-        let shim = crate::darwin::brew::ensure_shim(&root, &staged).unwrap();
+        let shim = crate::darwin::brew::ensure_shim(b, &root, &staged).unwrap();
         let spec = sandbox::spec(&sandbox::Job {
             dir: &dir,
             src: &src,
@@ -438,6 +459,7 @@ mod tests {
         let valid = gleipnir::validate(spec, &ctx, gleipnir::spec::Target::Macos).unwrap();
         let tool = |program: &str, args: &[&str]| {
             crate::linux::run::limited(
+                b,
                 Path::new(program),
                 args,
                 &[],
@@ -458,6 +480,7 @@ mod tests {
             let mut a: Vec<std::ffi::OsString> = vec!["-f".into(), sb.clone().into()];
             a.extend(args.iter().map(std::ffi::OsString::from));
             draugr::run(
+                b,
                 draugr::Spec {
                     program: "/usr/bin/sandbox-exec".into(),
                     args: a,
@@ -552,9 +575,10 @@ mod tests {
             assert!(!Path::new(&path).exists(), "{path}");
         }
         // the folder may never have been made (the job could not): nothing to clean up then
-        drop(std::fs::remove_dir(format!(
-            "/private/tmp/sh-thd-dir-{tag}"
-        )));
+        drop(eitri::fs::remove_dir(
+            b,
+            format!("/private/tmp/sh-thd-dir-{tag}"),
+        ));
     }
 
     /// [D] The install: mise runs in the root with its folders and its HOME there, and each pin is recorded; a
@@ -562,12 +586,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn install_records_each_pin() {
+        saman::entry(|b2| {
         let dir = tempfile::tempdir().unwrap();
         // by its true name: macOS's temporary folder is under /var, a link to /private/var, and mise sees $PWD resolved
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         let bin = tempfile::tempdir().unwrap();
         let mise = bin.path().join("mise");
-        hlaup::write(
+        hlaup::write(b2,
             &mise,
             "#!/bin/sh\n\
              echo \"$PWD|$MISE_DATA_DIR|$HOME|${CARGO_HOME-unset}${RUSTUP_HOME-unset}${MISE_CARGO_HOME-unset}|$*\" >> \"$MISE_DATA_DIR.log\"\n\
@@ -577,13 +602,17 @@ mod tests {
              esac\n",
         )
         .unwrap();
-        std::fs::create_dir_all(root.as_path().join("tools")).unwrap();
-        let out = install(
-            &mise,
-            root.as_path(),
-            "/usr/bin:/bin",
-            &["rust@1.95".into(), "bad@1".into(), "x".into()],
-        );
+        eitri::fs::create_dir_all(b2, root.as_path().join("tools")).unwrap();
+        let out = saman::entry(|b| {
+            install(
+                b,
+                &mise,
+                root.as_path(),
+                "/usr/bin:/bin",
+                &["rust@1.95".into(), "bad@1".into(), "x".into()],
+            )
+        })
+        .unwrap();
         assert_eq!(
             out[0],
             Outcome {
@@ -603,8 +632,8 @@ mod tests {
             out[2].failed.as_deref().unwrap().contains("NAME@VERSION"),
             "{out:?}"
         );
-        assert_eq!(features(&installed(root.as_path())), ["tool:rust@1.95"]);
-        let rec = records_for(root.as_path(), &["tool:rust@1.95".into()])
+        assert_eq!(features(&installed(b2, root.as_path())), ["tool:rust@1.95"]);
+        let rec = records_for(b2, root.as_path(), &["tool:rust@1.95".into()])
             .unwrap()
             .remove(0);
         let tools = root.as_path().join("tools");
@@ -614,7 +643,7 @@ mod tests {
         );
         assert_eq!(rec.env, [("X_HOME".to_string(), "1".to_string())]);
         // mise's own folders and its HOME are under the root, and no language's variable is set by name
-        let log = eitri::read_string(
+        let log = eitri::read_string(b2,
             std::path::Path::new(&tools.join("mise.log")),
             eitri::SMALL_FILE,
         )
@@ -629,5 +658,6 @@ mod tests {
                 tools.join("home").display(),
             )
         );
+    }).unwrap();
     }
 }

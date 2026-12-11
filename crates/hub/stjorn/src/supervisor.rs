@@ -280,13 +280,13 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
     let mut facts = Facts::default();
     if o.status == SessionStatus::Waiting {
         for j in &o.jobs {
-            let gone = match f.exec().get(j) {
+            let gone = match f.exec().get(j).await {
                 Some(r) => {
                     !matches!(
                         r.status,
                         runstav::methods::exec::ExecStatus::Running
                             | runstav::methods::exec::ExecStatus::Queued
-                    ) || f.exec().process_gone(j)
+                    ) || f.exec().process_gone(j).await
                 }
                 None => true,
             };
@@ -299,7 +299,8 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
         facts.lines = changed_lines(&o.cwd).await;
     }
     if let Some(task) = o.task.clone() {
-        facts.gate_wait = f.orch().waiting(&task, |id| f.exec().done(id).is_some());
+        let done = crate::orch::gates::ended_ids(f).await;
+        facts.gate_wait = f.orch().waiting(&task, |id| done.contains(id));
         let (sid, task_id) = (o.sid.clone(), task.clone());
         let read = f
             .writer()
@@ -340,11 +341,11 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
 /// Added plus deleted lines of the tree against HEAD (none when it is no repository).
 async fn changed_lines(cwd: &std::path::Path) -> Option<u64> {
     let cwd = cwd.to_path_buf();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         let out = crate::proc::Command::new("git")
             .args(["diff", "--numstat", "HEAD"])
             .current_dir(cwd)
-            .output()
+            .output(b)
             .ok()
             .filter(|o| o.status.success())?;
         Some(

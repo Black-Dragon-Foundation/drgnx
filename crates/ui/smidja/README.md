@@ -11,7 +11,7 @@ intents that change them. It knows nothing of drawing or of Emacs: the realiser 
   navigate, focus, side and bottom, overlays, splits and the other layout intents, presets, temporary layouts, OS
   windows and monitors. Each takes an origin: a program's intent never changes what shows (it marks), a user's does.
   A refused intent returns its reason and changes nothing.
-- **Folding** (`fold.rs`): the right folds to a strip when the center would drop under 900 px (80 columns), then the
+- **Folding** (`fold.rs`): the right folds to a strip when the center would drop under 760 px (80 columns), then the
   left under 800 px (60 columns); a folded side asked for opens as an overlay.
 - **Layout undo**: every layout change pushes a snapshot of the window's center (50 kept); restoring one makes its
   tabs again from their refs and skips what is gone.
@@ -26,7 +26,8 @@ intents that change them. It knows nothing of drawing or of Emacs: the realiser 
 
 - Standard library only; no I/O, no threads, no rendering knowledge.
 - Every change bumps the version; the realiser's edges for an older version are ignored.
-- Builds on Rust 1.93 (the glue's floor). A path dependency of the glue, so libnhglue.a holds it.
+- A Rust library only: no C entry point. Hit targets and finished drags name their command and its arguments as
+  `val::Val` trees.
 
 ## Checks
 

@@ -83,7 +83,10 @@ enum Slot {
 struct Open {
     id: String,
     conn: u64,
-    book: tokio::sync::Mutex<Book>,
+    /// Taken for a step with no await inside and no wait on the disk; a save takes it for the render only.
+    book: Mutex<Book>,
+    /// A save's step, the render and the write: one at a time, so two saves keep their order.
+    saves: saman::Serial,
     kernel: Mutex<Slot>,
     starts: AtomicU64,
     /// Cells that are queued or running (the others are idle): what their heads show.
@@ -200,10 +203,11 @@ fn new_id() -> String {
 
 /// The notebook file at PATH as text: a regular file (opened without waiting, so a FIFO is refused, and looked at after it is open), read
 /// at most [`MAX_NOTEBOOK_BYTES`].
-pub(crate) fn read_notebook(path: &Path) -> villa::Result<String> {
+pub(crate) fn read_notebook(b: &saman::Blocking, path: &Path) -> villa::Result<String> {
     use std::io::Read;
     let shown = path.display();
-    let f = eitri::open_following(path).map_err(|e| villa::Error::io(format!("{shown}: {e}")))?;
+    let f =
+        eitri::open_following(b, path).map_err(|e| villa::Error::io(format!("{shown}: {e}")))?;
     let meta = f
         .metadata()
         .map_err(|e| villa::Error::invalid(format!("{shown}: {e}")))?;
@@ -297,17 +301,22 @@ impl Notebooks {
     }
 
     /// The installed kernelspecs.
-    pub fn kernels(&self) -> Vec<Kernelspec> {
-        discover(&self.kernel_dirs)
+    /// The folders are read on a blocking thread.
+    pub async fn kernels(&self) -> villa::Result<Vec<Kernelspec>> {
+        let dirs = self.kernel_dirs.clone();
+        crate::clock::blocking(move |b| discover(b, &dirs)).await
     }
 
-    /// The installed kernelspecs and the ones that were found and not used, with why (logged too).
-    pub fn kernels_with_skips(&self) -> (Vec<Kernelspec>, Vec<Skipped>) {
-        let (specs, skipped) = discover_with_skips(&self.kernel_dirs);
+    /// The installed kernelspecs and the ones that were found and not used, with why (logged too). The folders are read on
+    /// a blocking thread.
+    pub async fn kernels_with_skips(&self) -> villa::Result<(Vec<Kernelspec>, Vec<Skipped>)> {
+        let dirs = self.kernel_dirs.clone();
+        let (specs, skipped) =
+            crate::clock::blocking(move |b| discover_with_skips(b, &dirs)).await?;
         for k in &skipped {
             tracing::info!(target: "drgnx::notebook", "kernelspec {} not used: {}", k.name, k.why);
         }
-        (specs, skipped)
+        Ok((specs, skipped))
     }
 
     /// Open the notebook at PATH (a `.ipynb` file) for the editor on CONN; TEXT is the buffer's text when it has one, else the file is read.
@@ -344,7 +353,7 @@ impl Notebooks {
             Some(t) => t,
             None => {
                 let p = path.to_path_buf();
-                crate::clock::blocking(move || read_notebook(&p))
+                crate::clock::blocking(move |b| read_notebook(b, &p))
                     .await
                     .map_err(|e| villa::Error::invalid(e.to_string()))?
                     .map_err(|e| villa::Error::invalid(e.to_string()))?
@@ -363,7 +372,8 @@ impl Notebooks {
         let open = Arc::new(Open {
             id: id.clone(),
             conn,
-            book: tokio::sync::Mutex::new(book),
+            book: Mutex::new(book),
+            saves: saman::Serial::new(),
             kernel: Mutex::new(Slot::Empty),
             starts: AtomicU64::new(1),
             states: Mutex::new(HashMap::new()),
@@ -374,7 +384,7 @@ impl Notebooks {
             resync: Mutex::new(HashSet::new()),
         });
         let (tails, more_tails) = {
-            let book = open.book.lock().await;
+            let book = saman::lock(&open.book);
             let (mut tails, mut more, mut bytes) = (Vec::new(), 0, 0);
             for c in cells
                 .iter()
@@ -414,12 +424,13 @@ impl Notebooks {
 
     /// The editor's cells (their text and types) are the notebook's.
     pub async fn sync(&self, conn: u64, id: &str, cells: &[CellSync]) -> villa::Result<()> {
-        self.get(conn, id)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-            .book
-            .lock()
-            .await
-            .sync(cells);
+        saman::lock(
+            &self
+                .get(conn, id)
+                .map_err(|e| villa::Error::invalid(e.to_string()))?
+                .book,
+        )
+        .sync(cells);
         Ok(())
     }
 
@@ -428,11 +439,23 @@ impl Notebooks {
         let open = self
             .get(conn, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let mut book = open.book.lock().await;
-        if let Some(c) = cells {
-            book.sync(c);
-        }
-        book.save()
+        // rendered and written on the FS class's thread, one save at a time: two saves keep their order. The book's lock
+        // is held for the render only, never for the write, and no lock is held across an await
+        let cells: Option<Vec<CellSync>> = cells.map(<[CellSync]>::to_vec);
+        saman::blocking::FS
+            .run("bok-save", move |b| {
+                let _turn = open.saves.enter(b);
+                let (path, text) = {
+                    let mut book = saman::lock(&open.book);
+                    if let Some(c) = &cells {
+                        book.sync(c);
+                    }
+                    book.rendered()
+                };
+                crate::book::write_text(b, &path, &text)
+            })
+            .await??;
+        Ok(())
     }
 
     /// The tail of one cell, from what the hub holds.
@@ -440,7 +463,7 @@ impl Notebooks {
         let open = self
             .get(conn, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let book = open.book.lock().await;
+        let book = saman::lock(&open.book);
         open.tail_now(&book, cell)
             .ok_or_else(|| villa::Error::invalid(format!("no cell {cell}")))
     }
@@ -450,7 +473,7 @@ impl Notebooks {
         let open = self
             .get(conn, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let mut book = open.book.lock().await;
+        let mut book = saman::lock(&open.book);
         let targets: Vec<String> = match cell {
             Some(c) => vec![c.to_string()],
             None => book
@@ -478,13 +501,11 @@ impl Notebooks {
 
     /// The full output of one cell as nbformat objects.
     pub async fn output(&self, conn: u64, id: &str, cell: &str) -> villa::Result<Vec<Value>> {
-        Ok(self
+        let open = self
             .get(conn, id)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-            .book
-            .lock()
-            .await
-            .outputs_of(cell))
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let outputs = saman::lock(&open.book).outputs_of(cell);
+        Ok(outputs)
     }
 
     /// Start a kernel for notebook ID: KERNEL by name, else the notebook's own, else its language's; a sealed session (PLAN enforced)
@@ -514,9 +535,9 @@ impl Notebooks {
             *slot = Slot::Starting;
         }
         let _reserved = Reserved(&open, true);
-        let specs = self.kernels();
+        let specs = self.kernels().await?;
         let (name, lang, cwd) = {
-            let b = open.book.lock().await;
+            let b = saman::lock(&open.book);
             (
                 kernel.map(String::from).or_else(|| b.kernelspec_name()),
                 b.language(),
@@ -593,7 +614,7 @@ impl Notebooks {
             .get(conn, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let ids: Vec<String> = {
-            let mut book = open.book.lock().await;
+            let mut book = saman::lock(&open.book);
             book.update(cells);
             // only code cells the notebook has: any other id is nothing to run
             cells
@@ -718,7 +739,7 @@ impl Notebooks {
         let open = self
             .get(conn, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let book = open.book.lock().await;
+        let book = saman::lock(&open.book);
         book.run_of(cell)
             .ok_or_else(|| villa::Error::invalid(format!("no cell {cell}")))
     }
@@ -914,7 +935,7 @@ impl Pump {
         self.dirty.remove(cell);
         let now = crate::clock::now();
         self.last.insert(cell.to_string(), Stamp::sent_at(now));
-        let mut book = self.open.book.lock().await;
+        let mut book = saman::lock(&self.open.book);
         let version = book.next_version(cell);
         let event = match self.latest.get(cell).and_then(|m| self.router.run(m)) {
             Some(run) => {
@@ -977,7 +998,7 @@ impl Pump {
                 break;
             };
             let code = {
-                let book = self.open.book.lock().await;
+                let book = saman::lock(&self.open.book);
                 book.cell_info(&cell).map(|c| c.source)
             };
             let Some(code) = code else { continue };
@@ -1023,7 +1044,7 @@ impl Pump {
             self.dirty.remove(&cell);
             self.open.set_state(&cell, None);
             saman::lock(&self.open.live).remove(&cell);
-            let mut book = self.open.book.lock().await;
+            let mut book = saman::lock(&self.open.book);
             book.mark(&cell, why);
             if let Some(v) = self.open.tail_event(&book, &cell) {
                 drop(book);

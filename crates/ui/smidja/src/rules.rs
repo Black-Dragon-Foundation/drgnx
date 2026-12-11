@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::{Origin, Ref, TabId, Workbench};
+use crate::model::{Draft, Origin, Ref, TabId};
 use crate::sim::Step;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,7 +47,7 @@ fn broken(rule: Rule, detail: String) -> Result<(), RuleBroken> {
 }
 
 /// Every rule that a state alone shows (W1, W3, W4, W5, W7, W8, W9, and W10's "every tab has a place").
-pub fn check_rules(wb: &Workbench) -> Result<(), RuleBroken> {
+pub fn check_rules(wb: &Draft) -> Result<(), RuleBroken> {
     for r in [
         Rule::W1,
         Rule::W3,
@@ -64,7 +64,7 @@ pub fn check_rules(wb: &Workbench) -> Result<(), RuleBroken> {
 }
 
 /// Every rule over one step.
-pub fn check_step(before: &Workbench, after: &Workbench, step: &Step) -> Result<(), RuleBroken> {
+pub fn check_step(before: &Draft, after: &Draft, step: &Step) -> Result<(), RuleBroken> {
     for r in Rule::ALL {
         check_rule(r, before, after, step)?;
     }
@@ -74,8 +74,8 @@ pub fn check_step(before: &Workbench, after: &Workbench, step: &Step) -> Result<
 /// One rule over one step: its state part on `after`, its step part on the change.
 pub fn check_rule(
     rule: Rule,
-    before: &Workbench,
-    after: &Workbench,
+    before: &Draft,
+    after: &Draft,
     step: &Step,
 ) -> Result<(), RuleBroken> {
     check_state(rule, after)?;
@@ -100,11 +100,11 @@ pub fn check_rule(
     }
 }
 
-fn live(wb: &Workbench) -> impl Iterator<Item = &crate::model::OsWindow> {
+fn live(wb: &Draft) -> impl Iterator<Item = &crate::model::OsWindow> {
     wb.windows.iter().filter(|w| w.parked.is_none())
 }
 
-fn check_state(rule: Rule, wb: &Workbench) -> Result<(), RuleBroken> {
+fn check_state(rule: Rule, wb: &Draft) -> Result<(), RuleBroken> {
     match rule {
         Rule::W1 => {
             // every tab sits in exactly one place: a center group or a bottom panel; the bottom holds only bottom
@@ -233,11 +233,11 @@ fn check_state(rule: Rule, wb: &Workbench) -> Result<(), RuleBroken> {
                 {
                     return broken(rule, format!("window {}: two selections", w.id.0));
                 }
-                if wb.detail(w.id) != w.right.detail_pin.as_ref().or(w.selection.as_ref()) {
+                if wb.inspected(w.id) != w.right.pin.as_ref().or(w.selection.as_ref()) {
                     return broken(
                         rule,
                         format!(
-                            "window {}: Detail shows neither its pin nor the selection",
+                            "window {}: the inspector shows neither its pin nor the selection",
                             w.id.0
                         ),
                     );
@@ -284,7 +284,7 @@ fn check_state(rule: Rule, wb: &Workbench) -> Result<(), RuleBroken> {
     }
 }
 
-fn w2(before: &Workbench, after: &Workbench, step: &Step) -> Result<(), RuleBroken> {
+fn w2(before: &Draft, after: &Draft, step: &Step) -> Result<(), RuleBroken> {
     let user_layout = step.origin == Some(Origin::User) && step.kind.is_layout();
     for w in live(after) {
         let Some(b) = live(before).find(|x| x.id == w.id) else {
@@ -301,7 +301,7 @@ fn w2(before: &Workbench, after: &Workbench, step: &Step) -> Result<(), RuleBrok
     Ok(())
 }
 
-fn w6(before: &Workbench, after: &Workbench, step: &Step) -> Result<(), RuleBroken> {
+fn w6(before: &Draft, after: &Draft, step: &Step) -> Result<(), RuleBroken> {
     if step.origin != Some(Origin::Program) {
         return Ok(());
     }
@@ -337,7 +337,7 @@ fn w6(before: &Workbench, after: &Workbench, step: &Step) -> Result<(), RuleBrok
     Ok(())
 }
 
-fn w10(before: &Workbench, after: &Workbench, step: &Step) -> Result<(), RuleBroken> {
+fn w10(before: &Draft, after: &Draft, step: &Step) -> Result<(), RuleBroken> {
     // closing a group is closing its tabs (they go to Reopen Closed Tab); every other layout step keeps them all
     if !step.kind.is_layout() || step.kind == crate::sim::Kind::CloseGroup {
         return Ok(());

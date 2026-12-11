@@ -7,7 +7,7 @@ use super::fork_hub::{Ask, Forks, Made, TraceTree};
 use super::fork_seal::{DirTrees, Sealed, forks_root, slots_root};
 use super::launch::{self, Os};
 use super::record::RunInfo;
-use super::wire::{config_of, need_json, table, tools_dir, vars};
+use super::wire::{config_of, need_json, read_disk, table, tools_dir, vars};
 use crate::front::Front;
 use runstav::methods::Params;
 use runstav::methods::debug::{DebugAnswer, DebugStart};
@@ -29,9 +29,18 @@ fn err(message: impl ToString) -> Error {
     }
 }
 
-/// The hub's forks, made on first use.
-pub(super) fn forks(front: &Front) -> &Forks {
-    front.debug.forks.get_or_init(|| {
+/// The hub's forks, made on first use (refused before the debugger is bound: forks are of its recorded runs).
+pub(super) fn forks(front: &Front) -> villa::Result<&Forks> {
+    if let Some(f) = front.debug.forks.get() {
+        return Ok(f);
+    }
+    // the hub records every session (`Debug::record_into` when the debugger is made): forks are of those runs
+    let runs = front
+        .debug
+        .debug(front)?
+        .records()
+        .ok_or_else(|| villa::Error::internal("the debugger records no sessions"))?;
+    Ok(front.debug.forks.get_or_init(|| {
         let env = front.shell_env.paths_env();
         let path = front
             .shell_env
@@ -40,12 +49,6 @@ pub(super) fn forks(front: &Front) -> &Forks {
             .find(|(k, _)| k == "PATH")
             .map(|(_, v)| std::env::split_paths(v).collect())
             .unwrap_or_default();
-        // the hub records every session (`Debug::record_into` when the debugger starts): forks are of those runs
-        let runs = front
-            .debug
-            .debug(front)
-            .records()
-            .expect("the debugger records its sessions");
         Forks::new(
             front.editors.clone(),
             runs,
@@ -58,7 +61,7 @@ pub(super) fn forks(front: &Front) -> &Forks {
             }),
             super::fork::SEALS_HERE,
         )
-    })
+    }))
 }
 
 fn at_of(p: &DebugFork) -> At {
@@ -95,7 +98,7 @@ fn until_of(p: &DebugFork) -> Until {
 }
 
 /// RUN's configuration resolved now, with ANSWERS; or what must be asked first.
-fn resolve(
+async fn resolve(
     front: &Front,
     run: &RunInfo,
     given: &[DebugAnswer],
@@ -113,7 +116,8 @@ fn resolve(
         }));
     }
     let table = table(&start.adapters)?;
-    let (config, inputs) = config_of(&start, &table)?;
+    let disk = read_disk(&start.root).await?;
+    let (config, inputs) = config_of(&start, &table, disk.launch)?;
     let config = launch::for_platform(&config, Os::this());
     let answers: HashMap<String, String> = start
         .inputs
@@ -129,30 +133,36 @@ fn resolve(
         }));
     }
     launch::check_answers(&config, &inputs, &answers).map_err(err)?;
-    launch::substitute(&config, &vars(front, &start), &answers)
-        .map(Ok)
-        .map_err(err)
+    super::wire::substituted(
+        &config,
+        &vars(front, &start, disk.tasks.as_deref()),
+        &answers,
+    )
+    .await
+    .map(Ok)
+    .map_err(err)
 }
 
 async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
-    let f = forks(front);
-    let run = f
-        .recorded(&p.run)
-        .ok_or_else(|| err(format!("no recorded run {}", p.run)))?;
-    let resolved = match resolve(front, &run, &p.inputs)? {
+    let f = forks(front).map_err(err)?;
+    let run = f.recorded_on(&p.run).await.map_err(err)?;
+    let resolved = match resolve(front, &run, &p.inputs).await? {
         Ok(v) => v,
         Err(first) => return Ok(first),
     };
-    let made = f
-        .fork(Ask {
-            run: p.run.clone(),
-            at: at_of(&p),
-            change: change_of(&p),
-            until: until_of(&p),
-            confirm: p.confirm,
-            anyway: p.anyway,
-            resolved,
-        })
+    let ask = Ask {
+        run: p.run.clone(),
+        at: at_of(&p),
+        change: change_of(&p),
+        until: until_of(&p),
+        confirm: p.confirm,
+        anyway: p.anyway,
+        resolved,
+    };
+    let f2 = f.clone();
+    let made = crate::clock::blocking(move |b| f2.fork(b, ask))
+        .await
+        .map_err(err)?
         .map_err(err)?;
     Ok(match made {
         Made::Fork(id) => DebugForked {
@@ -169,8 +179,9 @@ async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
 }
 
 /// RUN's configuration resolved now as `debug/fork` resolves it, for a use without the user (no inputs asked).
-pub(super) fn resolved_for(front: &Front, run: &RunInfo) -> villa::Result<Value> {
+pub(super) async fn resolved_for(front: &Front, run: &RunInfo) -> villa::Result<Value> {
     match resolve(front, run, &[])
+        .await
         .map_err(|e| e.message)
         .map_err(|e| villa::Error::invalid(e.to_string()))?
     {
@@ -215,11 +226,12 @@ pub async fn trace<F>(
 where
     F: FnOnce(&Path) -> Vec<(String, String)> + Send + 'static,
 {
-    let f = forks(&front);
+    let f = forks(&front)?;
     let info = f
-        .recorded(&run)
-        .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = resolved_for(&front, &info)?;
+        .recorded_on(&run)
+        .await
+        .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
+    let resolved = resolved_for(&front, &info).await?;
     f.trace(&run, stop, resolved, env, files, probes).await
 }
 
@@ -232,26 +244,30 @@ pub async fn run_in(
     watch: Watch,
     limit: Duration,
 ) -> villa::Result<RunEnd> {
-    let tree = in_slots(&slots_root(&front.shell_env.paths_env()), &tree)
+    let slots = slots_root(&front.shell_env.paths_env());
+    let tree = crate::clock::blocking(move |b| in_slots(b, &slots, &tree))
+        .await
+        .and_then(|r| r)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let f = forks(&front);
+    let f = forks(&front)?;
     let info = f
-        .recorded(&run)
-        .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = resolved_for(&front, &info)?;
+        .recorded_on(&run)
+        .await
+        .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
+    let resolved = resolved_for(&front, &info).await?;
     f.run_in(&run, resolved, tree, watch, limit).await
 }
 
 /// TREE, links resolved, when it is strictly under SLOTS (also resolved).
-pub(super) fn in_slots(slots: &Path, tree: &Path) -> villa::Result<PathBuf> {
+pub(super) fn in_slots(b: &saman::Blocking, slots: &Path, tree: &Path) -> villa::Result<PathBuf> {
     let refuse = || {
         villa::Error::refused(format!(
             "{} is not a bisect slot of the hub's",
             tree.display()
         ))
     };
-    let slots = std::fs::canonicalize(slots).map_err(|_| refuse())?;
-    let t = std::fs::canonicalize(tree).map_err(|_| refuse())?;
+    let slots = eitri::fs::canonicalize(b, slots).map_err(|_| refuse())?;
+    let t = eitri::fs::canonicalize(b, tree).map_err(|_| refuse())?;
     if t != slots && t.starts_with(&slots) {
         Ok(t)
     } else {
@@ -266,23 +282,28 @@ fn answer<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
 /// The fork methods' answers (the front hands only these here).
 pub async fn serve(front: &Front, params: Params) -> Result<Value, Error> {
     // a fork is of the run as recorded so far
-    if let Some(r) = front.debug.debug(front).records() {
+    if let Some(r) = front.debug.debug(front).map_err(err)?.records() {
         r.written().await;
     }
     match params {
         Params::DebugFork(p) => answer(fork(front, p).await),
-        Params::DebugForkRun(DebugForkId { fork }) => {
-            answer(forks(front).resume(&fork).map(|()| true).map_err(err))
-        }
+        Params::DebugForkRun(DebugForkId { fork }) => answer(
+            forks(front)
+                .map_err(err)?
+                .resume(&fork)
+                .map(|()| true)
+                .map_err(err),
+        ),
         Params::DebugForkDrop(DebugForkId { fork }) => answer(
             forks(front)
+                .map_err(err)?
                 .drop_fork(&fork)
                 .await
                 .map(|()| true)
                 .map_err(err),
         ),
         Params::DebugCompare(DebugCompare { run, fork }) => {
-            answer(forks(front).compare(&run, &fork).map_err(err))
+            answer(forks(front).map_err(err)?.compare(&run, &fork).map_err(err))
         }
         _ => Err(err("not a fork method")),
     }

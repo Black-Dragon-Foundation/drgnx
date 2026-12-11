@@ -58,7 +58,16 @@ pub struct ExactQuery {
     pub caller: Caller,
     /// At most this many hits; a query cut here is not complete.
     pub limit: usize,
+    /// Only the files these globs (and file set) keep; none: every file the caller may see.
+    pub paths: Option<std::sync::Arc<crate::files::PathGlobs>>,
+    /// At most this many files that changed since the snapshot are searched in their newer bytes; the rest are `moved`
+    /// (not searched, and named). The bytes are read already: the bound is on what a hit's blob and an edit set vouch for
+    /// (the cost of the door's question for each), never on a silent skip.
+    pub newer_max: usize,
 }
+
+/// The files that changed since the snapshot and are searched in their newer bytes, at most, by default.
+pub const NEWER_MAX: usize = 64;
 
 impl Default for ExactQuery {
     fn default() -> Self {
@@ -71,6 +80,8 @@ impl Default for ExactQuery {
             include_ignored: false,
             caller: Caller::default(),
             limit: 10_000,
+            paths: None,
+            newer_max: NEWER_MAX,
         }
     }
 }
@@ -109,8 +120,11 @@ pub struct ExactAnswer {
     pub hits: Vec<ExactHit>,
     /// Every visible file was searched to its end and the limit did not cut the hits.
     pub complete: bool,
-    /// The files whose bytes now are not the snapshot's: not searched.
+    /// The files whose bytes now are not the snapshot's, past [`ExactQuery::newer_max`]: not searched.
     pub moved: Vec<String>,
+    /// The files whose bytes now are not the snapshot's, searched in those newer bytes: each hit carries the blob of the
+    /// bytes it was found in, so [`check`] still finds a conflict when the file moves again.
+    pub newer: Vec<String>,
     pub skipped: Vec<(String, Skip)>,
     /// What the scan did to give it (not part of the answer: two answers are equal whatever they cost).
     pub cost: Cost,
@@ -190,13 +204,14 @@ pub(crate) fn blob_id(bytes: &[u8]) -> String {
 /// and, when Q includes ignored files, for the files git ignores that the one admission lets in (ALLOW is the hub's
 /// deny-list, as the listing takes it). The hits are in path order, each file's in file order.
 pub fn scan(
+    b: &saman::Blocking,
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &crate::rules::Allow<'_>,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
-    scan_with(snap, root, door, allow, q, None)
+    scan_with(b, snap, root, door, allow, q, None)
 }
 
 /// What a file must hold to be a match of Q: the input of [`crate::CodeStore::snapshot_narrowed`]. Smart case reads as
@@ -209,15 +224,17 @@ pub fn need(q: &ExactQuery) -> crate::ngram::Need {
 /// [`scan`] reading only the files NARROW admits (the index's candidates for [`need`]`(q)`; none: every file). The
 /// answer is the one a scan of every file gives: the index only decides which files are not worth reading.
 pub fn scan_with(
+    b: &saman::Blocking,
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    allow: &crate::rules::Allow<'_>,
     q: &ExactQuery,
     narrow: Option<&Candidates>,
 ) -> Result<ExactAnswer, ExactError> {
     let m = matcher(q)?;
     over(
+        b,
         &Reads {
             snap,
             root,
@@ -251,54 +268,40 @@ pub fn scan_with(
     )
 }
 
-/// The structural PATTERN's matches (`hrafn::structural`) over SNAP's files of its language, read as [`scan`] reads
-/// them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's one capture is
-/// the whole match.
+/// The structural PATTERN's matches (`hrafn::structural`) over the files of its language that READS names, read as
+/// [`scan`] reads them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's
+/// one capture is the whole match.
 pub fn scan_pattern(
-    snap: &Snapshot,
-    root: &Path,
-    door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    b: &saman::Blocking,
+    reads: &Reads<'_>,
     pattern: &crate::structural::Pattern,
     q: &ExactQuery,
-    narrow: Option<&Candidates>,
 ) -> Result<ExactAnswer, ExactError> {
     let lang = pattern.lang();
     let of_lang = |path: &str, e: Option<&crate::snapshot::Entry>| match e {
         Some(e) => e.lang == lang.as_str(),
         None => crate::files::classify(path, b"").0 == lang,
     };
-    over(
-        &Reads {
-            snap,
-            root,
-            door,
-            allow,
-            narrow,
-        },
-        q,
-        &of_lang,
-        &|path, blob, bytes, room| {
-            let found = match pattern.find(bytes) {
-                Ok(f) => f,
-                Err(_) => return Ok(Err(Skip::NotParsed)),
-            };
-            Ok(Ok(found
-                .into_iter()
-                .take(room)
-                .map(|m| ExactHit {
-                    path: path.to_string(),
-                    blob: blob.to_string(),
-                    line: m.line,
-                    text: first_line(bytes, m.start),
-                    captures: vec![Some(
-                        String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
-                    )],
-                    range: m.start..m.end,
-                })
-                .collect()))
-        },
-    )
+    over(b, reads, q, &of_lang, &|path, blob, bytes, room| {
+        let found = match pattern.find(bytes) {
+            Ok(f) => f,
+            Err(_) => return Ok(Err(Skip::NotParsed)),
+        };
+        Ok(Ok(found
+            .into_iter()
+            .take(room)
+            .map(|m| ExactHit {
+                path: path.to_string(),
+                blob: blob.to_string(),
+                line: m.line,
+                text: first_line(bytes, m.start),
+                captures: vec![Some(
+                    String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
+                )],
+                range: m.start..m.end,
+            })
+            .collect()))
+    })
 }
 
 /// The text of the line of BYTES holding byte AT, without its line end (lossy where it is not UTF-8).
@@ -324,12 +327,12 @@ type SearchFile<'a> = dyn Fn(&str, &str, &[u8], usize) -> FileHits + Sync + 'a;
 /// What a scan reads: the snapshot, the checkout its files are read under, the door for the blobs of files that differ,
 /// the hub's deny-list and the index's candidates (none: every file).
 #[derive(Clone, Copy)]
-struct Reads<'a> {
-    snap: &'a Snapshot,
-    root: &'a Path,
-    door: &'a dyn TreeGit,
-    allow: &'a dyn Fn(&str) -> bool,
-    narrow: Option<&'a Candidates>,
+pub struct Reads<'a> {
+    pub snap: &'a Snapshot,
+    pub root: &'a Path,
+    pub door: &'a dyn TreeGit,
+    pub allow: &'a crate::rules::Allow<'a>,
+    pub narrow: Option<&'a Candidates>,
 }
 
 /// The scan's core: the files of SNAP that Q lets its caller see and WANT keeps (by path, and the snapshot's entry;
@@ -339,6 +342,7 @@ struct Reads<'a> {
 /// bytes differ waits, holding its bytes, for one question to DOOR at the end; the others are not held. The scan stops
 /// once more than Q's limit is found, and the answer is the first `limit` hits in path order.
 fn over(
+    b: &saman::Blocking,
     reads: &Reads<'_>,
     q: &ExactQuery,
     want: &dyn Fn(&str, Option<&crate::snapshot::Entry>) -> bool,
@@ -351,13 +355,16 @@ fn over(
         allow,
         narrow,
     } = *reads;
-    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
         .map_err(|e| ExactError::Io(std::io::Error::other(format!("search root: {e}"))))?;
+    let kept = |p: &str| q.paths.as_ref().is_none_or(|g| g.allows(p));
     let mut items: Vec<Item<'_>> = snap
         .targets(narrow)
         .into_iter()
         .filter(|t| {
-            visible_flags(t.flags, q.include_ignored, q.caller) && want(t.path, Some(t.entry))
+            visible_flags(t.flags, q.include_ignored, q.caller)
+                && kept(t.path)
+                && want(t.path, Some(t.entry))
         })
         .map(|t| Item {
             path: t.path,
@@ -366,10 +373,12 @@ fn over(
         })
         .collect();
     let ignored: Vec<String> = if q.include_ignored {
-        crate::files::ignored_admitted(root, door.as_git(), allow)
+        crate::files::ignored_admitted(b, root, door.as_git(), allow)
             .map_err(ExactError::Io)?
             .into_iter()
-            .filter(|p| visible_name(p, true, q.caller) && snap.get(p).is_none() && want(p, None))
+            .filter(|p| {
+                visible_name(p, true, q.caller) && snap.get(p).is_none() && kept(p) && want(p, None)
+            })
             .collect()
     } else {
         Vec::new()
@@ -390,7 +399,7 @@ fn over(
     );
     // each worker takes runs of RUN consecutive files from one cursor, and finishes the run it took: the runs taken are a
     // prefix of the files, so once more than the limit of hits is found the first `limit` of them are the answer's
-    let work = || -> Vec<(usize, Filed)> {
+    let work = |b: &saman::Blocking| -> Vec<(usize, Filed)> {
         let mut mine = Vec::new();
         loop {
             let from = next.fetch_add(RUN, Ordering::SeqCst);
@@ -398,7 +407,7 @@ fn over(
                 break;
             }
             for (i, item) in items.iter().enumerate().skip(from).take(RUN) {
-                let f = read_one(&root_fd, item, search, room);
+                let f = read_one(b, &root_fd, item, search, room);
                 if let Done::Searched(Ok(h)) = &f.done
                     && found.fetch_add(h.len(), Ordering::SeqCst) + h.len() > q.limit
                 {
@@ -415,15 +424,19 @@ fn over(
         .min(items.len().div_ceil(RUN))
         .max(1);
     let mut done: Vec<(usize, Filed)> = if workers == 1 {
-        work()
+        work(b)
     } else {
         let shared = &work;
         std::thread::scope(|s| {
-            let handles: Vec<_> = (0..workers).map(|_| s.spawn(shared)).collect();
+            // each scoped thread is a plain thread that no runtime owns: it takes its own token
+            let handles: Vec<_> = (0..workers)
+                .map(|_| s.spawn(move || saman::entry(shared)))
+                .collect();
             handles
                 .into_iter()
                 .flat_map(|h| match h.join() {
-                    Ok(v) => v,
+                    Ok(Ok(v)) => v,
+                    Ok(Err(e)) => panic!("a scan thread got no blocking token: {e}"),
                     Err(p) => std::panic::resume_unwind(p),
                 })
                 .collect()
@@ -472,22 +485,22 @@ fn over(
             .iter()
             .map(|(i, _)| items[*i].path.to_string())
             .collect();
-        let now = door.blobs(root, &paths).map_err(ExactError::Io)?;
-        for ((i, bytes), b) in differ.into_iter().zip(now) {
+        let now = door.blobs(b, root, &paths).map_err(ExactError::Io)?;
+        for (n, ((i, bytes), blob)) in differ.into_iter().zip(now).enumerate() {
             let path = items[i].path;
-            // the door's blob applies git's conversions: the same blob is the snapshot's text, converted
-            match items[i].blob {
-                Some(want) if b.id == want => {
-                    let f = search_bytes(search, path, want, &bytes, room);
-                    let mut again = Vec::new();
-                    if let Some(hits) = settle(path, f, &mut out, &mut again, i)? {
-                        by_file.insert(path, hits);
-                    }
-                }
-                _ => {
-                    out.moved.push(path.to_string());
-                    out.complete = false;
-                }
+            if n >= q.newer_max {
+                // past the read budget: named, not searched, and the answer is not complete
+                out.moved.push(path.to_string());
+                out.complete = false;
+                continue;
+            }
+            // a file that changed after the snapshot is searched in the bytes read now, and its hits carry the blob of
+            // those bytes (the door's blob applies git's conversions): a later check finds the file moved again
+            out.newer.push(path.to_string());
+            let f = search_bytes(search, path, &blob.id, &bytes, room);
+            let mut again = Vec::new();
+            if let Some(hits) = settle(path, f, &mut out, &mut again, i)? {
+                by_file.insert(path, hits);
             }
         }
     }
@@ -497,6 +510,7 @@ fn over(
         out.complete = false;
     }
     out.moved.sort();
+    out.newer.sort();
     out.skipped.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
@@ -550,13 +564,14 @@ fn search_bytes(
 /// (before and after the read) is the status its row was written with (git's racy-clean rule: the row's status is kept
 /// only when the file's time was clear of the write's); else they are hashed.
 fn read_one(
+    b2: &saman::Blocking,
     root_fd: &eitri::Pinned,
     item: &Item<'_>,
     search: &SearchFile<'_>,
     room: usize,
 ) -> Filed {
     let Ok((bytes, before, after)) =
-        eitri::read_regular_meta(root_fd.fd.as_fd(), Path::new(item.path), u64::MAX)
+        eitri::read_regular_meta(b2, root_fd.fd.as_fd(), Path::new(item.path), u64::MAX)
     else {
         return Filed {
             done: Done::Unreadable,

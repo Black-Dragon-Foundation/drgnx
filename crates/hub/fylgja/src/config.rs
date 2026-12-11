@@ -16,6 +16,7 @@ pub fn provider_name(p: Provider) -> &'static str {
         Provider::Gemini => "gemini",
         Provider::Kimi => "kimi",
         Provider::DeepSeek => "deepseek",
+        Provider::Agy => "agy",
     }
 }
 
@@ -35,13 +36,17 @@ pub fn why_outside(p: Provider) -> &'static str {
             "its lock holds only in `default`; plan mode writes its plan file without asking the hooks"
         }
         Provider::DeepSeek => "it has no modes, and its lock is not proven yet",
+        Provider::Agy => {
+            "its lock is not proven, and its other modes (`accept-edits`, `plan`, `auto`) may run tools without the hub's answer"
+        }
     }
 }
 
 /// Whether the user may set OPTION to VALUE on a session locked as PROVIDER; the refusal says why.
 pub fn check(provider: Option<Provider>, option: &str, value: &str) -> villa::Result<()> {
     match option {
-        "model" => Ok(()),
+        // free within the profile, as a model is: the agent refuses a value it does not have
+        "model" | "thought_level" => Ok(()),
         "mode" => {
             let Some(p) = provider else {
                 return Err(villa::Error::invalid(
@@ -64,7 +69,7 @@ pub fn check(provider: Option<Provider>, option: &str, value: &str) -> villa::Re
             )))
         }
         other => Err(villa::Error::invalid(format!(
-            "`{other}` is not a switchable option (mode, model)"
+            "`{other}` is not a switchable option (mode, model, thought_level)"
         ))),
     }
 }
@@ -80,7 +85,13 @@ pub async fn apply(
     match conn.set_config_option(sid, option, value).await {
         Err(hermod::Error::Rpc { code: -32601, .. }) => match option {
             "mode" => conn.set_mode(sid, value).await,
-            _ => conn.set_model(sid, value).await,
+            "model" => conn.set_model(sid, value).await,
+            // no older method sets it: the agent's refusal stands
+            _ => Err(hermod::Error::Rpc {
+                code: -32601,
+                message: format!("the agent has no method to set `{option}`"),
+                data: None,
+            }),
         },
         r => r,
     }
@@ -97,6 +108,16 @@ mod tests {
         assert_eq!(allowed_modes(Provider::Kimi), ["default"]);
         assert!(allowed_modes(Provider::Codex).is_empty());
         assert!(allowed_modes(Provider::DeepSeek).is_empty());
+        assert_eq!(allowed_modes(Provider::Agy), ["default"]);
+        assert_eq!(provider_name(Provider::Agy), "agy");
+        let e = check(Some(Provider::Agy), "mode", "auto").unwrap_err();
+        assert!(
+            e.message().contains("agy")
+                && e.message().contains("allowed: default")
+                && e.message().contains("not proven"),
+            "{e}"
+        );
+        assert!(check(Some(Provider::Agy), "mode", "default").is_ok());
         // the switch obeys the list
         assert!(check(Some(Provider::Claude), "mode", "plan").is_ok());
         let e = check(Some(Provider::Claude), "mode", "bypassPermissions").unwrap_err();
@@ -125,6 +146,7 @@ mod tests {
         );
         // models are free within the profile, other options are not switchable
         assert!(check(Some(Provider::Codex), "model", "gpt-x").is_ok());
-        assert!(check(Some(Provider::Claude), "thought_level", "high").is_err());
+        assert!(check(Some(Provider::Claude), "thought_level", "high").is_ok());
+        assert!(check(Some(Provider::Claude), "temperature", "1").is_err());
     }
 }

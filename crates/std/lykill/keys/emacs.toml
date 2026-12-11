@@ -1,0 +1,27 @@
+# The rows the editor ships for the Emacs profile: the zoom keys. The `C-x C-=` family zooms the focused pane, and
+# `C-x M-=` the window.
+schema = 1
+
+[[bind]]
+command = "zoom.pane-in"
+keys = "C-x C-="
+
+[[bind]]
+command = "zoom.pane-out"
+keys = "C-x C--"
+
+[[bind]]
+command = "zoom.pane-reset"
+keys = "C-x C-0"
+
+[[bind]]
+command = "zoom.window-in"
+keys = "C-x M-="
+
+[[bind]]
+command = "zoom.window-out"
+keys = "C-x M--"
+
+[[bind]]
+command = "zoom.window-reset"
+keys = "C-x M-0"

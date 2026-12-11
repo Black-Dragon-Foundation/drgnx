@@ -1,0 +1,107 @@
+//! The syncer: one thread per process that writes and `fdatasync`s what the segments queue. It writes when `BATCH`
+//! records are waiting, or `BATCH_WAIT` after the first one, whichever is first; when nothing is queued it blocks on
+//! its queue (0 idle wakeups). An appender never waits on it: a send on an unbounded queue. A crash loses at most the
+//! records of the last batch.
+
+use std::io::Write;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use crate::segment::Inner;
+
+/// Records written together.
+pub const BATCH: usize = 256;
+/// The longest the first record of a batch waits for company.
+pub const BATCH_WAIT: Duration = Duration::from_millis(4);
+
+pub(crate) enum Job {
+    /// `bytes`, whole frames, to the end of the segment's file.
+    Write { seg: Arc<Inner>, bytes: Vec<u8> },
+    /// Everything queued before this is on disk: answer.
+    Flush { reply: Sender<()> },
+}
+
+static SYNCER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
+
+/// The queue of the process's syncer thread, which starts on first use.
+pub(crate) fn queue() -> villa::Result<&'static Sender<Job>> {
+    let q = SYNCER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        saman::spawn_thread("skra-syncer", move |b| run(b, rx))
+            .ok()
+            .map(|_| tx)
+    });
+    q.as_ref()
+        .ok_or_else(|| villa::Error::unavailable("the log's writer thread could not start"))
+}
+
+fn is_flush(j: &Job) -> bool {
+    matches!(j, Job::Flush { .. })
+}
+
+fn run(b: &saman::Blocking, rx: Receiver<Job>) {
+    while let Ok(first) = saman::recv(b, &rx) {
+        let started = stund::real::Instant::now();
+        let mut flush = is_flush(&first);
+        let mut writes = usize::from(!flush);
+        let mut batch = vec![first];
+        while writes < BATCH && !flush {
+            let left = BATCH_WAIT.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            match saman::recv_timeout(b, &rx, left) {
+                Ok(j) => {
+                    flush = is_flush(&j);
+                    writes += usize::from(!flush);
+                    batch.push(j);
+                }
+                Err(_) => break,
+            }
+        }
+        process(batch);
+    }
+}
+
+/// Writes the batch's records, each segment's in order, and answers each flush after the records before it.
+fn process(batch: Vec<Job>) {
+    let mut pending: Vec<(Arc<Inner>, Vec<u8>)> = Vec::new();
+    for job in batch {
+        match job {
+            Job::Write { seg, bytes } => {
+                match pending.iter_mut().find(|(s, _)| Arc::ptr_eq(s, &seg)) {
+                    Some((_, b)) => b.extend_from_slice(&bytes),
+                    None => pending.push((seg, bytes)),
+                }
+            }
+            Job::Flush { reply } => {
+                commit(&mut pending);
+                saman::delivered(reply.send(()), "a log flush's waiter");
+            }
+        }
+    }
+    commit(&mut pending);
+}
+
+fn commit(pending: &mut Vec<(Arc<Inner>, Vec<u8>)>) {
+    for (seg, bytes) in pending.drain(..) {
+        seg.write_out(&bytes);
+    }
+}
+
+impl Inner {
+    /// Writes `bytes` to the end of the file and makes them durable; on a failure the segment is failed for good
+    /// (its appenders and `sync` say so) and nothing more is written to it.
+    fn write_out(&self, bytes: &[u8]) {
+        if self.is_failed() {
+            return;
+        }
+        let mut f = &self.file;
+        let done = f.write_all(bytes).and_then(|()| f.sync_data());
+        match done {
+            Ok(()) => self.advance_flushed(bytes.len() as u64),
+            Err(e) => self.fail(&e.to_string()),
+        }
+    }
+}

@@ -86,6 +86,11 @@ impl Runs {
         saman::lock(&self.jobs).remove(id)
     }
 
+    /// The ids of the runs in flight (claims too), for [`ended_ids`].
+    pub fn ids(&self) -> Vec<String> {
+        saman::lock(&self.jobs).keys().cloned().collect()
+    }
+
     /// The runs whose jobs ENDED (never a claim), taken out: what a watcher that lagged behind the job events missed.
     pub fn take_ended(&self, ended: impl Fn(&str) -> bool) -> Vec<(String, Run)> {
         let mut jobs = saman::lock(&self.jobs);
@@ -98,6 +103,18 @@ impl Runs {
             .filter_map(|id| jobs.remove(&id).map(|r| (id, r)))
             .collect()
     }
+}
+
+/// Which of the gates' runs in flight have ended, as the runner says (read before the claim: the claim's check is
+/// sync, under the runs' lock; a run added after the read counts as in flight).
+pub async fn ended_ids(front: &dyn Host) -> std::collections::HashSet<String> {
+    let mut ended = std::collections::HashSet::new();
+    for id in front.orch().ids() {
+        if front.exec().done(&id).await.is_some() {
+            ended.insert(id);
+        }
+    }
+    ended
 }
 
 /// A command to run again: from the task's job JOB, in REL (relative to the tree's top).
@@ -143,12 +160,12 @@ pub fn rerun_of(
         .or_else(|| evidence.iter().rev().find_map(of))
 }
 
-pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> villa::Result<String> {
     let out = crate::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::invalid(format!("git {}: {e}", args.join(" "))))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -162,8 +179,14 @@ pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
 }
 
 /// The attribution trailers of the commits BASE..TIP in DIR, as `SHORT: line`.
-fn trailers_in(dir: &Path, base: &str, tip: &str) -> villa::Result<Vec<String>> {
+fn trailers_in(
+    b: &saman::Blocking,
+    dir: &Path,
+    base: &str,
+    tip: &str,
+) -> villa::Result<Vec<String>> {
     let log = git(
+        b,
         dir,
         &["log", "--format=%h%x00%B%x1e", &format!("{base}..{tip}")],
     )?;
@@ -206,13 +229,25 @@ pub async fn start(
     key: &str,
     rerun: &Rerun,
 ) -> villa::Result<Option<String>> {
-    let ended = |id: &str| front.exec().done(id).is_some();
+    let done = ended_ids(front).await;
+    let ended = |id: &str| done.contains(id);
     let Some(claim) = front.orch().claim(task, key, &rerun.selector, ended) else {
         return Ok(None);
     };
     let r = start_claimed(front, task, top, commit, key, rerun, &claim).await;
     front.orch().release(&claim);
     r
+}
+
+/// The first 3 lines of job ID's log, joined with ` / ` (the log is read on a blocking thread).
+pub(super) async fn log_head(exec: &leidangr::exec::Runner, id: &str) -> String {
+    exec.log_bytes_async(id, 0, 4096)
+        .await
+        .text
+        .lines()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 /// [`start`] once CLAIM holds the run's place.
@@ -234,11 +269,14 @@ async fn start_claimed(
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     if let Some((class, job)) = vordr::evidence::no_rerun(&evidence, key, &rerun.selector) {
         // a gate's own words on the run (its tree moved) before what the job said
-        let said = evidence
+        let said = match evidence
             .iter()
             .find(|e| e.job == job)
             .and_then(|e| e.note.clone())
-            .unwrap_or_else(|| front.exec().log_slice(&job, 0, 3).join(" / "));
+        {
+            Some(note) => note,
+            None => log_head(front.exec(), &job).await,
+        };
         let cmd = rerun.argv.join(" ");
         return Ok(Some(match class {
             vordr::rows::Class::Error => {
@@ -251,7 +289,7 @@ async fn start_claimed(
         }));
     }
     let (from, c, sel) = (top.to_owned(), commit.to_owned(), rerun.selector.clone());
-    let dir = crate::clock::blocking(move || detached(&from, &c, &sel))
+    let dir = crate::clock::blocking(move |b| detached(b, &from, &c, &sel))
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))??;
     let worktree = Some((top.to_owned(), dir.clone()));
@@ -295,7 +333,7 @@ async fn start_claimed(
                 worktree,
             };
             annall::done(
-                crate::clock::blocking(move || cleanup(&run)).await,
+                crate::clock::blocking(move |b| cleanup(b, &run)).await,
                 "crate::clock::blocking",
             );
             return Err(villa::Error::unavailable(e.message));
@@ -319,7 +357,7 @@ async fn start_claimed(
         },
     );
     // a job that ended before it was added here was missed by the watcher: settled here
-    if front.exec().done(&id).is_some()
+    if front.exec().done(&id).await.is_some()
         && let Some(run) = front.orch().take(&id)
     {
         crate::orch::evidence::settle(front, &id, run).await;
@@ -344,7 +382,12 @@ pub fn gate_sid(task: &str, dir: &Path) -> String {
 
 /// A detached worktree of the tree TOP at COMMIT, beside it, for the run with SELECTOR (one per run: each goes when
 /// its job ends).
-fn detached(top: &Path, commit: &str, selector: &str) -> villa::Result<PathBuf> {
+fn detached(
+    b2: &saman::Blocking,
+    top: &Path,
+    commit: &str,
+    selector: &str,
+) -> villa::Result<PathBuf> {
     let name = top
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -358,8 +401,9 @@ fn detached(top: &Path, commit: &str, selector: &str) -> villa::Result<PathBuf> 
         "{name}.gate-{}-{h:08x}",
         &commit[..commit.len().min(12)]
     ));
-    if !at.exists() {
+    if !eitri::fs::present(b2, &at) {
         git(
+            b2,
             top,
             &["worktree", "add", "--detach", &at.to_string_lossy(), commit],
         )?;
@@ -368,9 +412,10 @@ fn detached(top: &Path, commit: &str, selector: &str) -> villa::Result<PathBuf> 
 }
 
 /// Remove a gate run's detached worktree once its job ended (blocking: git).
-pub fn cleanup(run: &Run) {
+pub fn cleanup(b: &saman::Blocking, run: &Run) {
     if let Some((top, dir)) = &run.worktree
         && let Err(e) = git(
+            b,
             top,
             &["worktree", "remove", "--force", &dir.to_string_lossy()],
         )
@@ -424,20 +469,20 @@ pub async fn before_merge(
     let (top, base) = (tree.path.clone(), tree.base.clone());
     let body = crate::orch::red_first::body_of(data, n);
     let p = pack.clone();
-    let (tip_commit, found, unnoted, inputs, commits) = crate::clock::blocking(move || {
-        let tip_commit = git(&top, &["rev-parse", &tip])?.trim().to_owned();
+    let (tip_commit, found, unnoted, inputs, commits) = crate::clock::blocking(move |b| {
+        let tip_commit = git(b, &top, &["rev-parse", &tip])?.trim().to_owned();
         let found = if p.on("trailers") {
-            trailers_in(&top, &base, &tip)?
+            trailers_in(b, &top, &base, &tip)?
         } else {
             Vec::new()
         };
         let unnoted = if p.on("merge-notes") {
-            crate::orch::notes::check(&top, &base, &tip, &p.shared_paths)?
+            crate::orch::notes::check(b, &top, &base, &tip, &p.shared_paths)?
         } else {
             Vec::new()
         };
-        let inputs = crate::orch::red_first::inputs(&top, &base, &tip, &p, &body)?;
-        let commits = crate::orch::red_first::commits(&top, &base, &tip, &p)?;
+        let inputs = crate::orch::red_first::inputs(b, &top, &base, &tip, &p, &body)?;
+        let commits = crate::orch::red_first::commits(b, &top, &base, &tip, &p)?;
         Ok::<_, villa::Error>((tip_commit, found, unnoted, inputs, commits))
     })
     .await
@@ -477,7 +522,14 @@ pub async fn before_merge(
             "a run in the task's tree has no result yet".into(),
         ));
     }
-    let meta = |id: &str| front.exec().meta(id);
+    // what each job of the evidence ran, read before the (sync) search for the command to repeat
+    let mut metas = HashMap::new();
+    for e in &evidence {
+        if let Some(m) = front.exec().meta(&e.job).await {
+            metas.insert(e.job.clone(), m);
+        }
+    }
+    let meta = |id: &str| metas.get(id).cloned();
     match redfirst::decide(&pack, &inputs, &evidence) {
         Decision::Pass(_) => {}
         Decision::Hold(why) => return Ok(Decision::Hold(why)),
@@ -507,10 +559,11 @@ pub async fn before_merge(
             )));
         }
     }
-    // an author check counts a run made with this machine's toolchain, here (an old green after a bump is no run)
+    // an author check counts a run made with this machine's toolchain, here (an old green after a bump is no run); the
+    // stamp's first read runs the tools, off the worker
     let here = vordr::gates::current(
         &evidence,
-        crate::exec::env_stamp(),
+        &crate::exec::env_stamp_ready().await,
         &crate::exec::local_platform(),
     );
     for c in checks(&pack) {

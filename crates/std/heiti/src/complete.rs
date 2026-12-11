@@ -1,0 +1,643 @@
+//! Completion scripts for zsh, bash and fish, from the table.
+//!
+//! Each script walks the words before the cursor (the command path, the options that take a value, the number of
+//! arguments given), then offers: the options, the subcommands, the fixed choices, the paths, or the hub's values.
+//! The hub's values come from `PROGRAM complete KIND PREFIX -- WORDS`, which prints `value<TAB>description` lines (a
+//! backslash, a tab and a newline in a value are `\\`, `\t` and `\n`); no hub, or a slow hub, prints nothing. A kind
+//! that holds a key is never asked for (`Kind::hub_name` has no name for it), so no script can complete it.
+
+use std::collections::BTreeSet;
+
+use crate::{Cmd, Kind, Table};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    Zsh,
+    Bash,
+    Fish,
+}
+
+/// Where the values of a kind come from.
+enum Src {
+    Words(&'static [&'static str]),
+    Files,
+    Dirs,
+    Hub(&'static str),
+    Nothing,
+}
+
+fn src(kind: Kind) -> Src {
+    match kind {
+        Kind::Choice(words) => Src::Words(words),
+        Kind::Path | Kind::File => Src::Files,
+        Kind::Dir => Src::Dirs,
+        other => other.hub_name().map_or(Src::Nothing, Src::Hub),
+    }
+}
+
+/// A word in a command path: the commands under it, and the command if the path is one.
+struct Node {
+    path: String,
+    subs: Vec<(&'static str, String)>,
+    cmd: Option<&'static Cmd>,
+}
+
+/// Every path that a listed command starts with, the empty path first. A hidden command has no node.
+fn model(t: &Table) -> Vec<Node> {
+    let mut paths: BTreeSet<Vec<&'static str>> = BTreeSet::new();
+    paths.insert(Vec::new());
+    for c in t.visible() {
+        for n in 1..=c.path.len() {
+            paths.insert(c.path[..n].to_vec());
+        }
+    }
+    paths
+        .into_iter()
+        .map(|p| {
+            let subs: Vec<(&'static str, String)> = t
+                .visible()
+                .filter(|c| c.path.len() > p.len() && c.path.starts_with(&p))
+                .map(|c| c.path[p.len()])
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|word| {
+                    let mut child = p.clone();
+                    child.push(word);
+                    let summary = t
+                        .find(&child)
+                        .map(|(c, _)| c.summary.to_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| format!("{word} commands"));
+                    (word, summary)
+                })
+                .collect();
+            Node {
+                path: p.join(" "),
+                cmd: t.find(&p).map(|(c, _)| c),
+                subs,
+            }
+        })
+        .collect()
+}
+
+/// The program's name as a shell function name: `prog-x` is `prog_x`.
+fn ident(program: &str) -> String {
+    program
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// A POSIX single-quoted word (zsh and bash).
+fn sq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A fish single-quoted word: only the backslash and the quote are special.
+fn fq(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The case patterns of NAMES, joined with `|` (POSIX) or a space (fish).
+fn patterns(items: &[String], quote: fn(&str) -> String, sep: &str) -> String {
+    items.iter().map(|s| quote(s)).collect::<Vec<_>>().join(sep)
+}
+
+/// Every command path except the root, as the walk sees it.
+fn node_paths(nodes: &[Node]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter(|n| !n.path.is_empty())
+        .map(|n| n.path.clone())
+        .collect()
+}
+
+/// `path:--long` and `path:-s` for each option that takes a value.
+fn value_opts(nodes: &[Node]) -> Vec<(String, &'static crate::Opt)> {
+    let mut out = Vec::new();
+    for n in nodes {
+        let Some(cmd) = n.cmd else { continue };
+        for o in cmd.opts.iter().filter(|o| o.value.is_some()) {
+            out.push((format!("{}:--{}", n.path, o.long), o));
+            if let Some(s) = o.short {
+                out.push((format!("{}:-{s}", n.path), o));
+            }
+        }
+    }
+    out
+}
+
+/// The option words of a command: `--long` and `-s`, each with its doc.
+fn opt_words(cmd: &Cmd) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    for o in cmd.opts {
+        out.push((format!("--{}", o.long), o.doc));
+        if let Some(s) = o.short {
+            out.push((format!("-{s}"), o.doc));
+        }
+    }
+    out
+}
+
+/// The arguments of a command that have values to offer: the index (None for one that takes all that are left from
+/// there) and the source.
+fn positionals(cmd: &Cmd) -> Vec<(usize, bool, Src)> {
+    cmd.args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (i, a.repeat, src(a.kind)))
+        .filter(|(_, _, s)| !matches!(s, Src::Nothing))
+        .collect()
+}
+
+const BASH: &str = r#"# bash completion for @PROG@, generated by heiti: do not edit
+__@ID@_hub() {
+  local kind=$1 prefix=$2 line v
+  shift 2
+  while IFS= read -r line; do
+    v=${line%%$'\t'*}
+    v=$(printf '%bx' "$v"); v=${v%x}
+    COMPREPLY+=("$(printf '%q' "$v")")
+  done < <("${COMP_WORDS[0]}" complete "$kind" "$prefix" -- "$@" 2>/dev/null)
+}
+
+_@ID@() {
+  local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
+  local i w next cpath="" npos=0 skip=0
+  COMPREPLY=()
+  for ((i = 1; i < COMP_CWORD; i++)); do
+    w=${COMP_WORDS[i]}
+    if ((skip)); then skip=0; continue; fi
+    next=${cpath:+$cpath }$w
+    if [[ $w != -* && $w != *' '* ]]; then
+      case "$next" in
+@NODES@
+      esac
+    fi
+    case "$cpath:$w" in
+@VALOPTS@
+    esac
+    [[ $w == -* ]] || ((npos++))
+  done
+  if ((skip)); then
+    case "$cpath:$prev" in
+@VALUES@
+    esac
+    return
+  fi
+  if [[ $cur == -* ]]; then
+    case "$cpath" in
+@OPTS@
+    esac
+    return
+  fi
+  case "$cpath" in
+@SUBS@
+  esac
+  case "$cpath" in
+@POS@
+  esac
+}
+complete -F _@ID@ @PROG@
+"#;
+
+fn bash_src(s: &Src, id: &str) -> String {
+    match s {
+        Src::Words(ws) => format!(
+            "COMPREPLY=($(compgen -W {} -- \"$cur\"))",
+            sq(&ws.join(" "))
+        ),
+        Src::Files => {
+            "mapfile -t COMPREPLY < <(compgen -f -- \"$cur\"); compopt -o filenames 2>/dev/null"
+                .into()
+        }
+        Src::Dirs => {
+            "mapfile -t COMPREPLY < <(compgen -d -- \"$cur\"); compopt -o filenames 2>/dev/null"
+                .into()
+        }
+        Src::Hub(k) => format!("__{id}_hub {k} \"$cur\" \"${{COMP_WORDS[@]:1:COMP_CWORD-1}}\""),
+        Src::Nothing => ":".into(),
+    }
+}
+
+fn bash(t: &Table) -> String {
+    let id = ident(t.program());
+    let nodes = model(t);
+    let node_pats = patterns(&node_paths(&nodes), sq, "|");
+    let nodes_text = if node_pats.is_empty() {
+        String::new()
+    } else {
+        format!("        {node_pats}) cpath=$next; continue ;;")
+    };
+    let vo = value_opts(&nodes);
+    let valopts = if vo.is_empty() {
+        String::new()
+    } else {
+        let pats: Vec<String> = vo.iter().map(|(k, _)| k.clone()).collect();
+        format!("      {}) skip=1; continue ;;", patterns(&pats, sq, "|"))
+    };
+    let mut values = String::new();
+    for (key, o) in &vo {
+        if let Some(kind) = o.value
+            && !matches!(src(kind), Src::Nothing)
+        {
+            values.push_str(&format!(
+                "      {}) {} ;;\n",
+                sq(key),
+                bash_src(&src(kind), &id)
+            ));
+        }
+    }
+    let mut opts = String::new();
+    let mut subs = String::new();
+    let mut pos = String::new();
+    for n in &nodes {
+        if let Some(cmd) = n.cmd {
+            let words: Vec<String> = opt_words(cmd).into_iter().map(|(w, _)| w).collect();
+            if !words.is_empty() {
+                opts.push_str(&format!(
+                    "      {}) COMPREPLY=($(compgen -W {} -- \"$cur\")) ;;\n",
+                    sq(&n.path),
+                    sq(&words.join(" "))
+                ));
+            }
+            let ps = positionals(cmd);
+            if !ps.is_empty() {
+                let mut body = String::new();
+                for (i, repeat, s) in &ps {
+                    body.push_str(&format!(
+                        "if ((npos {} {i})); then {}; fi; ",
+                        if *repeat { ">=" } else { "==" },
+                        bash_src(s, &id)
+                    ));
+                }
+                pos.push_str(&format!("    {}) {body};;\n", sq(&n.path)));
+            }
+        }
+        if !n.subs.is_empty() {
+            let words: Vec<&str> = n.subs.iter().map(|(w, _)| *w).collect();
+            subs.push_str(&format!(
+                "    {}) COMPREPLY=($(compgen -W {} -- \"$cur\")) ;;\n",
+                sq(&n.path),
+                sq(&words.join(" "))
+            ));
+        }
+    }
+    BASH.replace("@NODES@", &nodes_text)
+        .replace("@VALOPTS@", &valopts)
+        .replace("@VALUES@", values.trim_end())
+        .replace("@OPTS@", opts.trim_end())
+        .replace("@SUBS@", subs.trim_end())
+        .replace("@POS@", pos.trim_end())
+        .replace("@ID@", &id)
+        .replace("@PROG@", t.program())
+}
+
+const ZSH: &str = r#"#compdef @PROG@
+# zsh completion for @PROG@, generated by heiti: do not edit
+__@ID@_offer() {
+  local cur=$words[CURRENT] i
+  local -a v d
+  for (( i = 1; i <= $#vals; i++ )); do
+    [[ $vals[i] == "$cur"* ]] && { v+=("$vals[i]"); d+=("$disp[i]"); }
+  done
+  (( $#v )) && compadd -d d -- "${v[@]}"
+}
+
+__@ID@_hub() {
+  local line val desc
+  vals=() disp=()
+  while IFS= read -r line; do
+    val=${line%%$'\t'*}
+    if [[ $line == *$'\t'* ]]; then desc=${line#*$'\t'}; else desc=''; fi
+    val=$(printf '%bx' "$val"); val=${val%x}
+    vals+=("$val"); disp+=("${val}${desc:+  -- $desc}")
+  done < <(command "$words[1]" complete "$1" "$words[CURRENT]" -- "${(@)words[2,CURRENT-1]}" 2>/dev/null)
+  (( $#vals )) && compadd -d disp -- "${vals[@]}"
+}
+
+_@ID@() {
+  local cur=$words[CURRENT] prev=$words[CURRENT-1]
+  local i w next cpath="" npos=0 skip=0
+  local -a vals disp
+  for (( i = 2; i < CURRENT; i++ )); do
+    w=$words[i]
+    if (( skip )); then skip=0; continue; fi
+    next=${cpath:+$cpath }$w
+    if [[ $w != -* && $w != *' '* ]]; then
+      case "$next" in
+@NODES@
+      esac
+    fi
+    case "$cpath:$w" in
+@VALOPTS@
+    esac
+    [[ $w == -* ]] || (( npos++ ))
+  done
+  if (( skip )); then
+    case "$cpath:$prev" in
+@VALUES@
+    esac
+    return
+  fi
+  if [[ $cur == -* ]]; then
+    case "$cpath" in
+@OPTS@
+    esac
+    return
+  fi
+  case "$cpath" in
+@SUBS@
+  esac
+  case "$cpath" in
+@POS@
+  esac
+}
+
+if [[ $funcstack[1] == _@ID@ ]]; then _@ID@ "$@"; else compdef _@ID@ @PROG@; fi
+"#;
+
+fn zsh_src(s: &Src, id: &str) -> String {
+    match s {
+        Src::Words(ws) => {
+            let list: Vec<String> = ws.iter().map(|w| sq(w)).collect();
+            format!(
+                "vals=({}); disp=(\"${{vals[@]}}\"); __{id}_offer",
+                list.join(" ")
+            )
+        }
+        Src::Files => "_files".into(),
+        Src::Dirs => "_files -/".into(),
+        Src::Hub(k) => format!("__{id}_hub {k}"),
+        Src::Nothing => ":".into(),
+    }
+}
+
+/// A zsh `vals=(...); disp=(...); offer` line for words with their descriptions.
+fn zsh_described(items: &[(String, String)], id: &str) -> String {
+    let vals: Vec<String> = items.iter().map(|(w, _)| sq(w)).collect();
+    let disp: Vec<String> = items
+        .iter()
+        .map(|(w, d)| sq(&format!("{w}  -- {d}")))
+        .collect();
+    format!(
+        "vals=({}); disp=({}); __{id}_offer",
+        vals.join(" "),
+        disp.join(" ")
+    )
+}
+
+fn zsh(t: &Table) -> String {
+    let id = ident(t.program());
+    let nodes = model(t);
+    let node_pats = patterns(&node_paths(&nodes), sq, "|");
+    let nodes_text = if node_pats.is_empty() {
+        String::new()
+    } else {
+        format!("        {node_pats}) cpath=$next; continue ;;")
+    };
+    let vo = value_opts(&nodes);
+    let valopts = if vo.is_empty() {
+        String::new()
+    } else {
+        let pats: Vec<String> = vo.iter().map(|(k, _)| k.clone()).collect();
+        format!("      {}) skip=1; continue ;;", patterns(&pats, sq, "|"))
+    };
+    let mut values = String::new();
+    for (key, o) in &vo {
+        if let Some(kind) = o.value
+            && !matches!(src(kind), Src::Nothing)
+        {
+            values.push_str(&format!(
+                "      {}) {} ;;\n",
+                sq(key),
+                zsh_src(&src(kind), &id)
+            ));
+        }
+    }
+    let mut opts = String::new();
+    let mut subs = String::new();
+    let mut pos = String::new();
+    for n in &nodes {
+        if let Some(cmd) = n.cmd {
+            let words: Vec<(String, String)> = opt_words(cmd)
+                .into_iter()
+                .map(|(w, d)| (w, d.to_owned()))
+                .collect();
+            if !words.is_empty() {
+                opts.push_str(&format!(
+                    "      {}) {} ;;\n",
+                    sq(&n.path),
+                    zsh_described(&words, &id)
+                ));
+            }
+            let ps = positionals(cmd);
+            if !ps.is_empty() {
+                let mut body = String::new();
+                for (i, repeat, s) in &ps {
+                    body.push_str(&format!(
+                        "if (( npos {} {i} )); then {}; fi; ",
+                        if *repeat { ">=" } else { "==" },
+                        zsh_src(s, &id)
+                    ));
+                }
+                pos.push_str(&format!("    {}) {body};;\n", sq(&n.path)));
+            }
+        }
+        if !n.subs.is_empty() {
+            let items: Vec<(String, String)> = n
+                .subs
+                .iter()
+                .map(|(w, s)| ((*w).to_owned(), s.clone()))
+                .collect();
+            subs.push_str(&format!(
+                "    {}) {} ;;\n",
+                sq(&n.path),
+                zsh_described(&items, &id)
+            ));
+        }
+    }
+    ZSH.replace("@NODES@", &nodes_text)
+        .replace("@VALOPTS@", &valopts)
+        .replace("@VALUES@", values.trim_end())
+        .replace("@OPTS@", opts.trim_end())
+        .replace("@SUBS@", subs.trim_end())
+        .replace("@POS@", pos.trim_end())
+        .replace("@ID@", &id)
+        .replace("@PROG@", t.program())
+}
+
+const FISH: &str = r#"# fish completion for @PROG@, generated by heiti: do not edit
+function __@ID@_hub
+    set -l kind $argv[1]
+    set -l cur (commandline -ct)
+    for line in (command $__@ID@_cmd complete $kind "$cur" -- $__@ID@_words 2>/dev/null)
+        set -l parts (string split -m1 \t -- $line)
+        printf '%s\t%s\n' (printf '%b' $parts[1]) "$parts[2]"
+    end
+end
+
+function __@ID@_complete
+    set -l words (commandline -opc)
+    set -l cur (commandline -ct)
+    set -g __@ID@_cmd $words[1]
+    set -e words[1]
+    set -g __@ID@_words $words
+    set -l cpath ''
+    set -l npos 0
+    set -l await ''
+    for w in $words
+        if test -n "$await"
+            set await ''
+            continue
+        end
+        set -l next $w
+        if test -n "$cpath"
+            set next "$cpath $w"
+        end
+        if not string match -q -- '-*' $w; and not string match -q -- '* *' $w
+            switch "$next"
+@NODES@
+            end
+        end
+        switch "$cpath:$w"
+@VALOPTS@
+        end
+        if not string match -q -- '-*' $w
+            set npos (math $npos + 1)
+        end
+    end
+    if test -n "$await"
+        switch "$cpath:$await"
+@VALUES@
+        end
+        return
+    end
+    if string match -q -- '-*' $cur
+        switch "$cpath"
+@OPTS@
+        end
+        return
+    end
+    switch "$cpath"
+@SUBS@
+    end
+    switch "$cpath"
+@POS@
+    end
+end
+complete -c @PROG@ -f -a '(__@ID@_complete)'
+"#;
+
+fn fish_src(s: &Src, id: &str) -> String {
+    match s {
+        Src::Words(ws) => {
+            let list: Vec<String> = ws.iter().map(|w| fq(w)).collect();
+            format!("printf '%s\\n' {}", list.join(" "))
+        }
+        Src::Files => "__fish_complete_path \"$cur\"".into(),
+        Src::Dirs => "__fish_complete_directories \"$cur\"".into(),
+        Src::Hub(k) => format!("__{id}_hub {k}"),
+        Src::Nothing => ":".into(),
+    }
+}
+
+/// A fish `printf` of words with their descriptions.
+fn fish_described(items: &[(String, String)]) -> String {
+    let args: Vec<String> = items.iter().flat_map(|(w, d)| [fq(w), fq(d)]).collect();
+    format!("printf '%s\\t%s\\n' {}", args.join(" "))
+}
+
+fn fish(t: &Table) -> String {
+    let id = ident(t.program());
+    let nodes = model(t);
+    let node_pats = patterns(&node_paths(&nodes), fq, " ");
+    let nodes_text = if node_pats.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "                case {node_pats}\n                    set cpath $next\n                    continue"
+        )
+    };
+    let vo = value_opts(&nodes);
+    let valopts = if vo.is_empty() {
+        String::new()
+    } else {
+        let pats: Vec<String> = vo.iter().map(|(k, _)| k.clone()).collect();
+        format!(
+            "            case {}\n                set await $w\n                continue",
+            patterns(&pats, fq, " ")
+        )
+    };
+    let mut values = String::new();
+    for (key, o) in &vo {
+        if let Some(kind) = o.value
+            && !matches!(src(kind), Src::Nothing)
+        {
+            values.push_str(&format!(
+                "            case {}\n                {}\n",
+                fq(key),
+                fish_src(&src(kind), &id)
+            ));
+        }
+    }
+    let mut opts = String::new();
+    let mut subs = String::new();
+    let mut pos = String::new();
+    for n in &nodes {
+        if let Some(cmd) = n.cmd {
+            let words: Vec<(String, String)> = opt_words(cmd)
+                .into_iter()
+                .map(|(w, d)| (w, d.to_owned()))
+                .collect();
+            if !words.is_empty() {
+                opts.push_str(&format!(
+                    "            case {}\n                {}\n",
+                    fq(&n.path),
+                    fish_described(&words)
+                ));
+            }
+            let ps = positionals(cmd);
+            if !ps.is_empty() {
+                let mut body = String::new();
+                for (i, repeat, s) in &ps {
+                    body.push_str(&format!(
+                        "                if test $npos {} {i}\n                    {}\n                end\n",
+                        if *repeat { "-ge" } else { "-eq" },
+                        fish_src(s, &id)
+                    ));
+                }
+                pos.push_str(&format!("        case {}\n{body}", fq(&n.path)));
+            }
+        }
+        if !n.subs.is_empty() {
+            let items: Vec<(String, String)> = n
+                .subs
+                .iter()
+                .map(|(w, s)| ((*w).to_owned(), s.clone()))
+                .collect();
+            subs.push_str(&format!(
+                "        case {}\n            {}\n",
+                fq(&n.path),
+                fish_described(&items)
+            ));
+        }
+    }
+    FISH.replace("@NODES@", &nodes_text)
+        .replace("@VALOPTS@", &valopts)
+        .replace("@VALUES@", values.trim_end())
+        .replace("@OPTS@", opts.trim_end())
+        .replace("@SUBS@", subs.trim_end())
+        .replace("@POS@", pos.trim_end())
+        .replace("@ID@", &id)
+        .replace("@PROG@", t.program())
+}
+
+/// The completion script of T for SHELL.
+pub fn script(t: &Table, shell: Shell) -> String {
+    match shell {
+        Shell::Zsh => zsh(t),
+        Shell::Bash => bash(t),
+        Shell::Fish => fish(t),
+    }
+}

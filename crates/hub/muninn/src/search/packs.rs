@@ -111,7 +111,7 @@ pub async fn export_with(
         }
     }
     let mut best: Option<(Identity, Vec<(KeyKind, QuantRow)>)> = None;
-    for id in caches.stored() {
+    for id in joined(caches.stored_async().await)? {
         let cache = caches.get(&id).await?;
         let mut rows = Vec::new();
         for kind in [KeyKind::Chunk, KeyKind::Path] {
@@ -149,8 +149,8 @@ pub async fn export_with(
         .collect();
     let path = out.to_path_buf();
     let sha = joined(
-        crate::clock::blocking(move || {
-            write_pack_with_history(&path, &header, rows.into_iter(), &history_rows)
+        crate::clock::blocking(move |b| {
+            write_pack_with_history(b, &path, &header, rows.into_iter(), &history_rows)
         })
         .await,
     )??;
@@ -222,7 +222,7 @@ fn row_fits(r: &QuantRow, dims: usize) -> bool {
 /// fingerprints this machine's sources and engines can make query vectors for; a pack of another one is refused unless
 /// KEEP_ALL. NOW_MS stamps the holders' refresh.
 pub async fn import(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     file: &Path,
     open: &[HeldStore<'_>],
     known: &[Fingerprint],
@@ -236,7 +236,7 @@ pub async fn import(
 /// of them has is kept, and its history holds the vector; a row of a commit none has is dropped, and a vector only such
 /// rows use stays out, even with KEEP_ALL.
 pub async fn import_with(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     file: &Path,
     open: &[HeldStore<'_>],
     histories: &[&super::history::History],
@@ -245,7 +245,7 @@ pub async fn import_with(
     now_ms: i64,
 ) -> Result<Imported, PackError> {
     let f = file.to_path_buf();
-    let (header, reader) = joined(crate::clock::blocking(move || read_pack(&f)).await)??;
+    let (header, reader) = joined(crate::clock::blocking(move |b| read_pack(b, &f)).await)??;
     let reader: Arc<PackReader> = Arc::new(reader);
     let record = FingerprintRecord::from_json(&header.record)
         .map_err(|e| refused(format!("the pack's fingerprint record: {e}")))?;
@@ -263,7 +263,7 @@ pub async fn import_with(
     let by_kind = {
         let r = reader.clone();
         joined(
-            crate::clock::blocking(move || -> Result<_, StoreError> {
+            crate::clock::blocking(move |_b| -> Result<_, StoreError> {
                 Ok([
                     (KeyKind::Chunk, r.keys(KeyKind::Chunk)?),
                     (KeyKind::Path, r.keys(KeyKind::Path)?),
@@ -283,7 +283,7 @@ pub async fn import_with(
     }
     let rows_of_history = {
         let r = reader.clone();
-        joined(crate::clock::blocking(move || r.history_rows()).await)??
+        joined(crate::clock::blocking(move |_b| r.history_rows()).await)??
     };
     let (mut history_kept, mut history_dropped) = (0u64, 0u64);
     let mut keep_keys: std::collections::HashSet<(KeyKind, [u8; 32])> = Default::default();
@@ -340,7 +340,7 @@ pub async fn import_with(
                 continue;
             }
             let (r, kind2) = (reader.clone(), *kind);
-            let rows = joined(crate::clock::blocking(move || r.rows(kind2, &put)).await)??;
+            let rows = joined(crate::clock::blocking(move |_b| r.rows(kind2, &put)).await)??;
             if let Some(bad) = rows.iter().find(|r| !row_fits(r, dims)) {
                 return Err(refused(format!(
                     "the pack's vector for key {} is not {dims} dimensions of int8: not written",
@@ -367,7 +367,7 @@ pub async fn import_with(
 /// (files under `<state>/code/`) opened for it and closed again, held with no checkout (as the first open of a cache
 /// registers them: never released as gone).
 async fn hold_all(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     cache: &hrafn::VectorCache,
     open: &[HeldStore<'_>],
     now_ms: i64,
@@ -376,21 +376,108 @@ async fn hold_all(
         hrafn::hold(h.store, cache, h.root, now_ms).await?;
     }
     let open_ids: Vec<String> = open.iter().map(|h| h.store.holder_id()).collect();
-    for id in caches.stores() {
+    for id in joined(caches.stores_async().await)? {
         if open_ids.contains(&id) {
             continue;
         }
-        // opened only to report its keys: nothing here chunks, so no parsers
-        let state = caches.state().to_path_buf();
+        // opened only to report its keys: nothing here chunks, so no parsers. It opens through the caches' registry:
+        // a store that is open already is that one handle, never a second thread on its file
+        let opener = caches.clone();
         let store = joined(
-            crate::clock::blocking(move || {
-                CodeStore::open_project(&state, &id, Arc::new(hrafn::chunk::Parsers::text_only()))
+            crate::clock::blocking(move |b| {
+                opener.open_store(b, &id, Arc::new(hrafn::chunk::Parsers::text_only()))
             })
             .await,
         )??;
         let held = hrafn::hold(&store, cache, Path::new(""), now_ms).await;
-        joined(crate::clock::blocking(move || store.shutdown()).await)?;
+        end_if_sole(store).await?;
         held?;
     }
     Ok(())
+}
+
+/// The sweep ends the store it opened; one another holds (a project opened meanwhile) stays open. True when it ended it.
+async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
+    match Arc::try_unwrap(store) {
+        Ok(only) => {
+            joined(crate::clock::blocking(move |_b| only.shutdown()).await)?;
+            Ok(true)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (files in a temp dir).
+    use super::*;
+
+    /// Project ID's store of CACHES (text parsers), opened on a blocking thread.
+    async fn opened(caches: &Arc<Caches>, id: &str) -> Arc<CodeStore> {
+        let (c, id) = (caches.clone(), id.to_owned());
+        let parsers = Arc::new(hrafn::chunk::Parsers::text_only());
+        crate::clock::blocking(move |b| c.open_store(b, &id, parsers))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// A store the registry holds open, and the caller's `open` list does not name, is reported through that one open
+    /// handle. No second opener runs on its file: that would delete the `building` segment of a merge in flight.
+    #[test]
+    fn the_sweep_reuses_the_open_store_and_opens_no_second() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let caches = Caches::new(dir.path());
+            let store = opened(&caches, "proj").await;
+            let path = CodeStore::path_of(dir.path(), "proj");
+            let building = |c: &rusqlite::Connection| -> i64 {
+                c.query_row(
+                    "select count(*) from ngram_seg where state = 'building'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            // a merge in flight: its `building` segment is in the file
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute("insert into ngram_seg(state) values ('building')", [])
+                .unwrap();
+            assert_eq!(building(&c), 1);
+            let at = dir.path().to_owned();
+            let cache = crate::clock::blocking(move |b| {
+                hrafn::VectorCache::open_writer(
+                    b,
+                    &at,
+                    &"a".repeat(64),
+                    r#"{"model_id":"test-model","dims":4}"#,
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            hold_all(&caches, &cache, &[], 1).await.unwrap();
+            assert_eq!(building(&c), 1, "the sweep did not open the file again");
+            assert!(!store.is_closed(), "the open store is still the open one");
+        });
+    }
+
+    /// The sweep ends a store only when it is the store's sole holder.
+    #[test]
+    fn the_sweep_ends_only_a_store_it_alone_holds() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let caches = Caches::new(dir.path());
+            let kept = opened(&caches, "kept").await;
+            assert!(
+                !end_if_sole(opened(&caches, "kept").await).await.unwrap(),
+                "another holds it"
+            );
+            assert!(!kept.is_closed(), "a store another holds stays open");
+            assert!(
+                end_if_sole(opened(&caches, "lone").await).await.unwrap(),
+                "no other holder"
+            );
+        });
+    }
 }

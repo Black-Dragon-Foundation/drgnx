@@ -187,10 +187,11 @@ async fn run_checked<T: RichTool>(
 ) -> Result<Answer, String> {
     who.check()?;
     refuse_identity_args(&args, who)?;
+    let who = super::guard::role_checked(coord, who, T::NAME).await?;
     let args = typed::<T::Args>()
         .decode(&args)
         .map_err(|e| e.to_string())?;
-    tool.run(coord, who, args).await
+    tool.run(coord, &who, args).await
 }
 
 /// The actor a caller's notices and writes are under (`agent:SID`, `ext:KIND:PID-HASH`).
@@ -269,11 +270,12 @@ pub(super) async fn caller_of(
                     let dir = home.clone();
                     // git that cannot answer is an error here, never "no project" (nothing is kept: the next call
                     // asks again)
-                    let p =
-                        saman::spawn_blocking("project-resolve", move || project::resolve(&dir))
-                            .await
-                            .map_err(|e| format!("the project of {}: {e}", home.display()))?
-                            .map_err(|e| format!("the project of {}: {e}", home.display()))?;
+                    let p = saman::spawn_blocking("project-resolve", move |b| {
+                        project::resolve(b, &dir)
+                    })
+                    .await
+                    .map_err(|e| format!("the project of {}: {e}", home.display()))?
+                    .map_err(|e| format!("the project of {}: {e}", home.display()))?;
                     saman::lock(coord.projects()).insert(home.clone(), p.clone());
                     p
                 }
@@ -1241,7 +1243,12 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
     meta.req = req;
     let writer = coord.db().graph_writer().ok_or("work.db is not open yet")?;
     let c2 = caller.clone();
-    let closes = coord.closes().clone();
+    // the close setting is asked here, before the writer's transaction: a file and the project table are no wait for the
+    // one writer of work.db. Only a `done` (an update to it, or a complete) takes the rule.
+    let closes = match op.closing() {
+        Some(id) => coord.closes_for_task(id).await.map_err(err)?,
+        None => tracker::CloseRule::default(),
+    };
     // a conflict or a lost lease rolls the request back (no empty tx row) and answers from here
     let kept = Arc::new(Mutex::new(None));
     let k2 = kept.clone();
@@ -1309,8 +1316,8 @@ impl RichTool for NoteAdd {
 /// answers.
 async fn head_of(home: Option<&Path>) -> Option<String> {
     let dir = home?.to_path_buf();
-    saman::spawn_blocking("note-head", move || {
-        match project::git(&dir, &["rev-parse", "HEAD"]) {
+    saman::spawn_blocking("note-head", move |b| {
+        match project::git(b, &dir, &["rev-parse", "HEAD"]) {
             Ok(head) => head.map(|s| s.trim().to_owned()),
             // a note goes on without its commit, and the log says why
             Err(e) => {

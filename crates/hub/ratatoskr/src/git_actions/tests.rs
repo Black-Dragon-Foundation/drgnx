@@ -1,7 +1,7 @@
 use super::*;
 
 /// Run the shell SCRIPT in DIR (a fresh repository's git config names its author), panicking on failure.
-fn sh(dir: &Path, script: &str) {
+fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     let out = crate::proc::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
@@ -9,7 +9,7 @@ fn sh(dir: &Path, script: &str) {
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_WORK_TREE")
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -19,10 +19,11 @@ fn sh(dir: &Path, script: &str) {
 }
 
 /// A repository in a new folder of TMP called NAME with one commit of a.txt and b.txt.
-fn repo(tmp: &Path, name: &str) -> PathBuf {
+fn repo(b: &saman::Blocking, tmp: &Path, name: &str) -> PathBuf {
     let d = tmp.join(name);
-    std::fs::create_dir_all(&d).unwrap();
+    eitri::fs::create_dir_all(b, &d).unwrap();
     sh(
+        b,
         &d,
         "git init -q -b main && git config user.name t && git config user.email t@example.com \
          && git config commit.gpgsign false && printf 'one\\n' > a.txt && printf 'two\\n' > b.txt \
@@ -35,9 +36,10 @@ fn repo(tmp: &Path, name: &str) -> PathBuf {
 /// repository's own pre-commit hook runs (the user's commit, unlike draugr's reads, keeps the hooks).
 #[test]
 fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
+    saman::entry(|b| {
     let tmp = tempfile::tempdir().unwrap();
-    let r = repo(tmp.path(), "app");
-    let none = run::git(
+    let r = repo(b, tmp.path(), "app");
+    let none = run::git(b,
         &r,
         As::User,
         &["commit", "-q", "-F", "-"],
@@ -46,12 +48,12 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
         None,
     );
     assert!(none.is_err());
-    sh(
+    sh(b,
         &r,
         "printf '#!/bin/sh\\necho ran > .git/hook-ran\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit \
          && printf 'x\\n' >> a.txt && git add a.txt",
     );
-    run::git(
+    run::git(b,
         &r,
         As::User,
         &["commit", "-q", "-F", "-"],
@@ -60,8 +62,8 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
         None,
     )
     .unwrap();
-    assert!(r.join(".git/hook-ran").exists(), "the pre-commit hook ran");
-    let log = run::git(
+    assert!(eitri::fs::present(b, r.join(".git/hook-ran")), "the pre-commit hook ran");
+    let log = run::git(b,
         &r,
         As::Reader,
         &["log", "-1", "--format=%B"],
@@ -71,27 +73,39 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     )
     .unwrap();
     assert_eq!(String::from_utf8_lossy(&log).trim(), "subject\n\nbody");
+}).unwrap();
 }
 
 /// [D] A git that outlives its deadline is stopped with its group and says so; a cancelled one says `stopped`.
 #[test]
 fn deadline_and_cancel_stop_a_hung_git() {
-    let tmp = tempfile::tempdir().unwrap();
-    let mut c = crate::proc::Command::new("/bin/sh");
-    c.args(["-c", "sleep 30"]);
-    // the deadline stopped it: the command would run 30 s, and the error says it was cut at the deadline
-    let e = run::run(c, tmp.path(), None, Some(Duration::from_millis(200)), None).unwrap_err();
-    assert!(e.message().contains("longer than"), "{e}");
-    // a cancel already set: the run stops at its first look instead of running the 30 s
-    let cancel = Arc::new(AtomicBool::new(true));
-    let mut c = crate::proc::Command::new("/bin/sh");
-    c.args(["-c", "sleep 30"]);
-    assert_eq!(
-        run::run(c, tmp.path(), None, None, Some(&cancel))
-            .unwrap_err()
-            .kind(),
-        villa::Kind::Cancelled
-    );
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = crate::proc::Command::new("/bin/sh");
+        c.args(["-c", "sleep 30"]);
+        // the deadline stopped it: the command would run 30 s, and the error says it was cut at the deadline
+        let e = run::run(
+            b,
+            c,
+            tmp.path(),
+            None,
+            Some(Duration::from_millis(200)),
+            None,
+        )
+        .unwrap_err();
+        assert!(e.message().contains("longer than"), "{e}");
+        // a cancel already set: the run stops at its first look instead of running the 30 s
+        let cancel = Arc::new(AtomicBool::new(true));
+        let mut c = crate::proc::Command::new("/bin/sh");
+        c.args(["-c", "sleep 30"]);
+        assert_eq!(
+            run::run(b, c, tmp.path(), None, None, Some(&cancel))
+                .unwrap_err()
+                .kind(),
+            villa::Kind::Cancelled
+        );
+    })
+    .unwrap();
 }
 
 /// [D] The branch picker's list: local branches first (the current one marked), then remote ones without
@@ -120,21 +134,33 @@ fn branches_local_then_remote() {
 fn commit_answers_the_sha_of_the_commit_it_made() {
     saman::block_on_current(async move {
         let tmp = tempfile::tempdir().unwrap();
-        let r = repo(tmp.path(), "app");
-        sh(&r, "printf 'edited\\n' > a.txt");
+        let at = tmp.path().to_owned();
+        let r = crate::clock::blocking(move |b| {
+            let r = repo(b, &at, "app");
+            sh(b, &r, "printf 'edited\\n' > a.txt");
+            r
+        })
+        .await
+        .unwrap();
         let p: Commit = serde_json::from_value(serde_json::json!({
             "root": r.to_string_lossy(), "message": "edit a", "all": true
         }))
         .unwrap();
         let done = commit_quiet(&r, &p).await.unwrap();
-        let head = run::git(
-            &r,
-            As::Reader,
-            &["rev-parse", "HEAD"],
-            None,
-            Some(LOCAL),
-            None,
-        )
+        let at = r.clone();
+        let head = crate::clock::blocking(move |b| {
+            run::git(
+                b,
+                &at,
+                As::Reader,
+                &["rev-parse", "HEAD"],
+                None,
+                Some(LOCAL),
+                None,
+            )
+        })
+        .await
+        .unwrap()
         .unwrap();
         assert_eq!(done.sha, String::from_utf8_lossy(&head).trim());
     })

@@ -1,0 +1,8 @@
+pub fn live() {
+    let renamed = 1;
+}
+
+#[cfg(target_os = "macos")]
+pub fn mac() {
+    let foo = 2;
+}

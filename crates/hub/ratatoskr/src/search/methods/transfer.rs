@@ -43,7 +43,7 @@ impl Hub {
             None => {
                 let dir = project.base_root().join(".drgnx/packs");
                 let d = dir.clone();
-                clock::blocking(move || std::fs::create_dir_all(d))
+                clock::blocking(move |b| eitri::fs::create_dir_all(b, d))
                     .await
                     .map_err(internal)?
                     .map_err(internal)?;
@@ -72,7 +72,7 @@ impl Hub {
         if given.is_none() {
             let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));
             let (from, dest) = (write_to.clone(), to.clone());
-            clock::blocking(move || eitri::fs::rename(from, dest))
+            clock::blocking(move |b| eitri::fs::rename(b, from, dest))
                 .await
                 .map_err(internal)?
                 .map_err(internal)?;
@@ -89,7 +89,7 @@ impl Hub {
 
     /// `search/import`: FILE's vectors merged into the caches, for the keys a repo store of this machine references.
     pub(super) async fn import(
-        &self,
+        self: &Arc<Self>,
         front: &Front,
         p: w::ImportParams,
     ) -> Result<w::ImportAnswer, Error> {
@@ -113,13 +113,19 @@ impl Hub {
         if let Some((_, engine)) = self.engine(front).await {
             known.push(engine.identity().fp);
         }
-        let projects: Vec<Arc<Project>> = self
-            .projects
-            .lock()
-            .await
-            .values()
-            .map(|o| o.project.clone())
-            .collect();
+        let mut projects: Vec<Arc<Project>> = Vec::new();
+        for slot in self.projects.all() {
+            // after the open that runs now
+            let read = slot
+                .turn(|held| async move {
+                    let project = held.as_ref().map(|o| o.project.clone());
+                    (held, project)
+                })
+                .await;
+            if let Ok(project) = read {
+                projects.extend(project);
+            }
+        }
         let open: Vec<s::packs::HeldStore<'_>> = projects
             .iter()
             .map(|p| s::packs::HeldStore {

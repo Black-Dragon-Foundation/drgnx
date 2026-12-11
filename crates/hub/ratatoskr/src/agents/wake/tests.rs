@@ -44,18 +44,26 @@ fn the_wake_key_and_the_clock() {
     assert!((now() - t).abs() < 60.0);
 }
 
+/// [`front_in`] from async code: one blocking hop.
+async fn front(dir: &std::path::Path, db: bool) -> (Front, Option<urdr::Store>) {
+    let dir = dir.to_owned();
+    crate::clock::blocking(move |b| front_in(b, &dir, db))
+        .await
+        .unwrap()
+}
+
 /// A front whose `runtime.db` (the wake rows) is open, and no jobs.
-fn front(dir: &std::path::Path, db: bool) -> (Front, Option<urdr::Store>) {
+fn front_in(b: &saman::Blocking, dir: &std::path::Path, db: bool) -> (Front, Option<urdr::Store>) {
     let f = Front::new(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
         crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        norn::store::CoordDb::spawn(dir.join("work.db")),
+        norn::store::CoordDb::spawn(b, dir.join("work.db")),
     );
     if !db {
         return (f, None);
     }
-    let (store, handle) = crate::runtime_db::open(dir).unwrap();
+    let (store, handle) = crate::runtime_db::open(b, dir).unwrap();
     f.core.agents.open_store(handle);
     (f, Some(store))
 }
@@ -75,12 +83,12 @@ async fn rows(f: &Front) -> Vec<String> {
 fn a_wake_is_kept_once_and_only_with_a_store() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let (none, _) = front(d.path(), false);
+        let (none, _) = front(d.path(), false).await;
         assert!(write(&none, |_| Ok(1)).await.is_none());
         record(&none, &done(ExecStatus::Done, Some(0), &[])).await;
 
         let d = tempfile::tempdir().unwrap();
-        let (f, _store) = front(d.path(), true);
+        let (f, _store) = front(d.path(), true).await;
         assert_eq!(write(&f, |_| Ok(7)).await, Some(7));
         // a job that no session started has no wake
         let mut other = done(ExecStatus::Done, Some(0), &[]);
@@ -91,6 +99,8 @@ fn a_wake_is_kept_once_and_only_with_a_store() {
         record(&f, &d1).await;
         record(&f, &d1).await;
         assert_eq!(rows(&f).await, ["x1"]);
+        f.end_now().await;
+        none.end_now().await;
     })
 }
 
@@ -98,11 +108,12 @@ fn a_wake_is_kept_once_and_only_with_a_store() {
 fn a_wake_with_no_session_yet_stays_on_file() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let (f, _store) = front(d.path(), true);
+        let (f, _store) = front(d.path(), true).await;
         let d1 = done(ExecStatus::Done, Some(0), &[]);
         record(&f, &d1).await;
         deliver(&f, &d1).await;
         assert_eq!(rows(&f).await, ["x1"]);
+        f.end_now().await;
     })
 }
 
@@ -110,10 +121,11 @@ fn a_wake_with_no_session_yet_stays_on_file() {
 fn recovery_drops_the_wakes_of_jobs_that_are_gone() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let (f, _store) = front(d.path(), true);
+        let (f, _store) = front(d.path(), true).await;
         record(&f, &done(ExecStatus::Done, Some(0), &[])).await;
         assert_eq!(rows(&f).await.len(), 1);
         recover(&f).await;
         assert!(rows(&f).await.is_empty());
+        f.end_now().await;
     })
 }

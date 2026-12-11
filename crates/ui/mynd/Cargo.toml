@@ -1,0 +1,72 @@
+[package]
+name = "mynd"
+description = "The UI's documents: the Ui builder, presentations of model types, typed commands, layout, text, display items and exact damage, input and focus, typed drag and drop, and the meaning (accessibility) cells"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+serde.workspace = true
+tracing.workspace = true
+bod.workspace = true
+lykill = { path = "../../std/lykill", version = "0.1.0" }
+kvardi.workspace = true
+tafl = { path = "../tafl", version = "0.1.0" }
+mot = { path = "../../std/mot", version = "0.1.0" }
+glitnir = { path = "../glitnir", version = "0.1.0" }
+stafr = { path = "../stafr", version = "0.1.0" }
+unicode-segmentation.workspace = true
+greidi = { path = "../greidi", version = "0.1.0" }
+# mynd::lua: the Luau binding of the UI API, hand-written once as tables with locked metatables (never UserData);
+# eitri reads a module's file, notify says when it changed (no polling), stund's real clock bounds a formula's run
+mlua.workspace = true
+notify.workspace = true
+eitri.workspace = true
+stund.workspace = true
+# the view block: the documents (skjal) over the text (vefr), their writers (skra), and the display rows (skuggsja)
+skjal = { path = "../skjal", version = "0.1.0" }
+skuggsja = { path = "../skuggsja", version = "0.1.0" }
+vefr = { path = "../../core/vefr", version = "0.1.0" }
+skra = { path = "../../core/skra", version = "0.1.0" }
+# file.save: a refused save is a notice (tidindi); the command's value is JSON (bod)
+tidindi = { path = "../../std/tidindi", version = "0.1.0" }
+serde_json.workspace = true
+# the document store: one lock (saman) over the documents, each edit one version on a change bus (straumr)
+saman.workspace = true
+straumr = { path = "../../hub/straumr", version = "0.1.0" }
+
+[dev-dependencies]
+raun.workspace = true
+proptest.workspace = true
+stund = { workspace = true, features = ["test-hooks"] }
+# a canvas without its label does not compile (tests/compile)
+trybuild.workspace = true
+vag = { path = "../../std/vag", version = "0.1.0" }
+annall.workspace = true
+
+# The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
+[[bench]]
+name = "ui_keystroke_100k"
+harness = false
+
+[[bench]]
+name = "ui_resize_10k"
+harness = false
+
+[[bench]]
+name = "ui_cursors_100"
+harness = false
+
+[[bench]]
+name = "ui_hot_reload"
+harness = false
+
+[[bench]]
+name = "mynd_lua_cells"
+harness = false
+
+[lints]
+workspace = true

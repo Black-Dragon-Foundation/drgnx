@@ -1,7 +1,7 @@
 //! The hub's sessions ([`Debug`]) with mock adapters: the events, which editor opens a stop's file, children, restarts,
 //! `runInTerminal` in a terminal, and the hub's end.
 use super::session::{Op, Proc, Request, Sig, Start};
-use super::{BoxFut, Connected, Debug, Launcher, Opened, Sink, Terminals};
+use super::{BoxFut, Connected, Debug, Launcher, Loading, Opened, Sink, Terminals, root_key};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -710,20 +710,39 @@ fn run_to_cursor_goes_at_the_next_stop() {
     })
 }
 
+/// A tree for a test's `Debug`: strict, so an owner still live at its end fails the test.
+fn test_tree() -> saman::tree::Tree {
+    saman::tree::Tree::strict("test-debug", saman::tree::Mode::InOrder)
+}
+
+/// TREE ended: every owner ended clean, and none is left.
+async fn end_clean(tree: &saman::tree::Tree) {
+    // the load's thread is real work: the stop's bound runs on real time, not on a clock that jumps while the runtime
+    // is idle (a tree owner that is a thread of its own is no pending blocking task of the runtime)
+    tokio::time::resume();
+    let ends = tree.stop(&saman::Cancel::new()).await;
+    assert!(ends.iter().all(|(_, e)| e.is_clean()), "{ends:?}");
+    assert!(tree.names().is_empty(), "{:?}", tree.names());
+}
+
 #[test]
 fn the_store_is_kept_per_project_in_the_state_directory() {
     saman::block_on_paused(async move {
         let dir = tempfile::tempdir().unwrap();
         let ev = Arc::new(Events::default());
         let terms = Arc::new(NoTerms(Mutex::default()));
-        let d = Debug::with_store(ev.clone(), terms.clone(), Some(dir.path().to_owned()));
+        let tree = test_tree();
+        let d = Debug::with_store(ev.clone(), terms.clone(), dir.path().to_owned(), &tree);
         d.breakpoints("/p", Some(add_bp("/p/a.js", 3, None)), None)
             .await;
         d.breakpoints("/q", Some(add_bp("/q/b.js", 8, None)), None)
             .await;
         d.written().await;
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-        let again = Debug::with_store(ev, terms, Some(dir.path().to_owned()));
+        assert_eq!(
+            eitri::fs::read_dir_async(dir.path()).await.unwrap().count(),
+            2
+        );
+        let again = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
         assert_eq!(
             again.breakpoints("/p", None, Some("/p/a.js")).await["breakpoints"][0]["line"],
             3
@@ -732,6 +751,128 @@ fn the_store_is_kept_per_project_in_the_state_directory() {
             again.breakpoints("/p", None, Some("/q/b.js")).await["breakpoints"],
             json!([])
         );
+        end_clean(&tree).await;
+    })
+}
+
+/// [D] The start reads every store of the folder once; a root it did not find gets an empty store and its file is
+/// never read: a file for that root that appears after the load (which only this `Debug` could have written) is not
+/// seen.
+#[test]
+fn the_start_loads_every_store_and_a_new_root_reads_nothing() {
+    saman::block_on_paused(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let tree = test_tree();
+        let first = Debug::with_store(ev.clone(), terms.clone(), dir.path().to_owned(), &tree);
+        first
+            .breakpoints("/p", Some(add_bp("/p/a.js", 3, None)), None)
+            .await;
+        first.written().await;
+        let d = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
+        d.loaded().await;
+        assert_eq!(
+            saman::lock(&d.inner.stores).len(),
+            1,
+            "the load read the one file"
+        );
+        assert_eq!(
+            d.breakpoints("/p", None, Some("/p/a.js")).await["breakpoints"][0]["line"],
+            3
+        );
+        // a file for /r after the load: a store that read it would show its breakpoint at line 8
+        first
+            .breakpoints("/r", Some(add_bp("/r/b.js", 8, None)), None)
+            .await;
+        first.written().await;
+        assert!(
+            eitri::fs::present_async(&dir.path().join(format!("{:016x}.json", root_key("/r"))))
+                .await
+        );
+        assert_eq!(
+            d.breakpoints("/r", None, Some("/r/b.js")).await["breakpoints"],
+            json!([])
+        );
+        end_clean(&tree).await;
+    })
+}
+
+/// [D] A sync call before the start's load ended is refused with [`Loading`], never waited for; once the load ended it
+/// answers.
+#[test]
+fn a_sync_call_before_the_load_ends_is_refused() {
+    saman::block_on_paused(async move {
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let (done, loaded) = tokio::sync::watch::channel(false);
+        let d = Debug::make(ev, terms, None, loaded);
+        assert_eq!(d.watches("/p"), Err(Loading));
+        assert_eq!(d.set_watches("/p", vec!["x".into()]), Err(Loading));
+        done.send(true).unwrap();
+        assert_eq!(d.watches("/p"), Ok(vec![]));
+        drop(done);
+    })
+}
+
+/// [D] A breakpoint lookup started before the start's load ended waits for the load and answers the breakpoint the
+/// load read, never "none" (a session that starts early must not run past the user's breakpoints).
+#[test]
+fn a_lookup_during_the_load_answers_the_stored_breakpoint() {
+    saman::block_on_paused(async move {
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let (done, loaded) = tokio::sync::watch::channel(false);
+        let d = Debug::make(ev, terms, None, loaded);
+        // the load: the store it read goes in, then it says it ended (after the lookups began)
+        let load = async {
+            let mut s = super::breakpoints::Store::empty(None);
+            s.apply(add_bp("/p/a.js", 3, None));
+            let id = s.at("/p/a.js", 3, None).expect("the stored breakpoint");
+            saman::lock(&d.inner.stores).insert(root_key("/p"), s);
+            done.send(true).unwrap();
+            id
+        };
+        let (at, id) = tokio::join!(d.breakpoint_at("/p", "/p/a.js", 3, None), load);
+        assert_eq!(at, Some(id), "the lookup waited for the load");
+        assert_eq!(
+            d.breakpoint_path("/p", id).await.as_deref(),
+            Some("/p/a.js")
+        );
+    })
+}
+
+/// [D] Two saves of one root keep their order: the file holds the second.
+#[test]
+fn two_saves_of_one_root_land_in_order() {
+    saman::block_on_paused(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let tree = test_tree();
+        let d = Debug::with_store(ev.clone(), terms.clone(), dir.path().to_owned(), &tree);
+        d.loaded().await;
+        d.set_watches("/p", vec!["first".into()]).unwrap();
+        d.set_watches("/p", vec!["second".into()]).unwrap();
+        d.written().await;
+        let again = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
+        again.loaded().await;
+        assert_eq!(again.watches("/p"), Ok(vec!["second".to_string()]));
+        end_clean(&tree).await;
+    })
+}
+
+/// [D] A hub that ends while the load runs ends it: the strict tree has no live owner at its end.
+#[test]
+fn a_tree_that_ends_during_the_load_has_no_live_owner() {
+    saman::block_on_paused(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let tree = test_tree();
+        let _d = Debug::with_store(ev, terms, dir.path().to_owned(), &tree);
+        assert_eq!(tree.names(), ["debug-breakpoints-load"]);
+        end_clean(&tree).await;
     })
 }
 
@@ -846,11 +987,14 @@ fn a_source_reference_is_fetched_from_the_adapter() {
 /// with values, changed against the session's previous stop; the session's end forgets them.
 #[test]
 fn a_stop_publishes_its_inline_values() {
+    saman::entry(|b| {
     saman::block_on_paused(async move {
         let dir = std::env::temp_dir().join(format!("drgnx-inline-hub-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::create_dir_all_async(&dir).await.unwrap();
         let path = dir.join("app.py");
-        eitri::fs::write(&path, "def f(n):\n    total = n * 2\n    return total\n").unwrap();
+        eitri::fs::write_async(&path, "def f(n):\n    total = n * 2\n    return total\n")
+            .await
+            .unwrap();
         let stopped = |total: i64| {
             vec![
                 json!({"event": "stopped", "body": {"reason": "step", "threadId": 1}}),
@@ -870,7 +1014,7 @@ fn a_stop_publishes_its_inline_values() {
         s.extend(end());
         let (d, ev, m, _) = setup(vec![s]);
         // the hub gives its parser set; without it every file reads as text and has no values
-        d.on_parsers(crate::test_parsers());
+        d.on_parsers(crate::test_parsers(b));
         let id = d.start(7, "/p", start(), m.clone()).await.unwrap();
         until(|| ev.named("debug-inline").len() == 1).await;
         let (_, _, first) = &ev.named("debug-inline")[0];
@@ -897,6 +1041,7 @@ fn a_stop_publishes_its_inline_values() {
         .unwrap();
         assert!(m.finish().await.into_iter().all(|r| r.is_ok()));
     })
+}).unwrap();
 }
 
 /// debugpy's child (`startDebugging`: an attach whose `connect` names the parent adapter's own client listener)

@@ -77,8 +77,10 @@ pub struct Core {
     pub predict: std::sync::Arc<crate::runner::predict::Live>,
     /// The huddles: two agents' positions on a clash, for the user ([`crate::runner::huddle`]).
     pub huddles: std::sync::Arc<crate::runner::huddle::Huddles>,
-    /// The edit history of each open project ([`crate::history`]).
-    pub history: std::sync::Arc<crate::history::wire::Hubs>,
+    /// The worktrees a revert, a redo or a take runs in, one at a time each ([`crate::undo`]).
+    pub reverts: crate::undo::revert::Reverts,
+    /// The watchers of the trees sessions work in, served once each ([`crate::streams::tap`]).
+    pub taps: crate::streams::tap::Taps,
     /// The planning sessions of Say it and the channel to their shell ([`crate::say`]).
     pub say: crate::say::Say,
     /// The terminals' workers and where their patches go ([`crate::term`]).
@@ -98,14 +100,29 @@ pub(crate) type Served<'a> =
 /// gone before the arm is awaited.  Built in [`serve`]'s own frame, a debug build gives every arm's future a stack
 /// slot of its own (the slots do not overlap), 700 KB for the match: a hub with a request on a 2 MB worker stack
 /// (every request under `--test-sequencer`, which serves it inside the connection's own task) overflowed it.
+///
+/// An arm's future is at most [`ARM_MAX`]; a larger one does not build, and the error names the arm (the closure's
+/// file and line in "while instantiating `boxed::<{closure@…}>`").
 #[inline(never)]
 pub(crate) fn boxed<'a, F, Fut>(mk: F) -> Served<'a>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Value, Error>> + Send + 'a,
 {
+    const {
+        assert!(
+            std::mem::size_of::<Fut>() <= ARM_MAX,
+            "an arm's future is over ARM_MAX: box the large step inside it"
+        )
+    };
     Box::pin(mk())
 }
+
+/// The largest future an arm may have.  A debug build makes about three copies of it on the stack while [`boxed`] moves it
+/// to the heap, on top of the dispatchers above it (about 170 KiB in all): three copies of 48 KiB keep the deepest
+/// request under the 512 KiB stack that `front::tests::every_method_is_served_within_a_small_stack` serves it on, with
+/// room to spare.
+pub(crate) const ARM_MAX: usize = 48 * 1024;
 
 /// An arm that awaits: its future is made in [`boxed`], not in [`serve`]'s frame.
 macro_rules! arm {
@@ -188,6 +205,8 @@ pub async fn serve(
         Params::ExecList(p) => arm!(answer(exec::list(f, c, p).await)),
         Params::ExecStop(p) => arm!(answer(exec::stop(f, c, p).await)),
         Params::ExecLog(p) => arm!(answer(exec::log(f, c, p).await)),
+        Params::ExecLogSubscribe(p) => arm!(answer(exec::log_subscribe(f, c, p).await)),
+        Params::ExecLogUnsubscribe(p) => arm!(answer(exec::log_unsubscribe(f, c, p).await)),
         Params::ExecBump(p) => arm!(answer(exec::bump(f, c, p).await)),
         Params::JobPropose(p) => arm!(answer(runner::propose(f, c, p).await)),
         Params::JobStartTask(p) => arm!(answer(runner::start_task(f, c, p).await)),
@@ -251,6 +270,9 @@ pub async fn serve(
         Params::LanesBrief(p) => arm!(answer(starf::work::brief::wire(f, c, p).await)),
         Params::FlakesList(p) => arm!(answer(stjorn::flakes::list(f, c, p).await)),
         Params::FlakesWrite(p) => arm!(answer(stjorn::flakes::write(f, c, p).await)),
+        Params::RecordsMirrorKind(p) => arm!(answer(stjorn::memory::mirror_kind(f, c, p).await)),
+        Params::MemoryWriteOp(p) => arm!(answer(stjorn::memory::write(f, c, p).await)),
+        Params::MemoryReadOp(p) => arm!(answer(stjorn::memory::read(f, c, p).await)),
         Params::OutsideBind(p) => arm!(answer(crate::outside::bind(f, c, p).await)),
         Params::OutsideUnbind(p) => arm!(answer(crate::outside::unbind(f, c, p).await)),
         Params::OutsideBindings(p) => arm!(answer(crate::outside::list(f, c, p).await)),
@@ -268,45 +290,39 @@ pub async fn serve(
         Params::RunnersBench(p) => arm!(answer(runners::methods::bench(f, c, p).await)),
         Params::RunnersUpgrade(p) => arm!(answer(runners::methods::upgrade(f, c, p).await)),
         Params::RunnersSet(p) => arm!(answer(runners::methods::set(f, c, p).await)),
-        Params::HistoryRegister(p) => arm!(answer(crate::history::wire::register(f, c, p).await)),
-        Params::HistoryBatch(p) => arm!(answer(crate::history::wire::batch(f, c, p).await)),
-        Params::HistoryResync(p) => arm!(answer(crate::history::wire::resync(f, c, p).await)),
-        Params::HistoryUnregister(p) => {
-            arm!(answer(crate::history::wire::unregister(f, c, p).await))
-        }
         Params::HistoryRevertPreview(p) => {
-            arm!(answer(crate::history::revert::preview(f, c, p).await))
+            arm!(answer(crate::undo::revert::preview(f, c, p).await))
         }
         Params::HistoryRevertApply(p) => {
-            arm!(answer(crate::history::revert::apply(f, c, p).await))
+            arm!(answer(crate::undo::revert::apply(f, c, p).await))
         }
-        Params::HistoryFork(p) => arm!(answer(crate::history::branches::fork(f, c, p).await)),
+        Params::HistoryFork(p) => arm!(answer(crate::undo::branches::fork(f, c, p).await)),
         Params::HistoryForkDrop(p) => {
-            arm!(answer(crate::history::branches::drop_fork(f, c, p).await))
+            arm!(answer(crate::undo::branches::drop_fork(f, c, p).await))
         }
-        Params::HistoryCompare(p) => arm!(answer(crate::history::branches::compare(f, c, p).await)),
-        Params::HistoryBlame(p) => arm!(answer(crate::history::views::blame(f, c, p).await)),
-        Params::HistoryHunks(p) => arm!(answer(crate::history::views::hunks(f, c, p).await)),
-        Params::GitBlame(p) => arm!(answer(crate::history::views::git_blame(f, c, p).await)),
+        Params::HistoryCompare(p) => arm!(answer(crate::undo::branches::compare(f, c, p).await)),
+        Params::HistoryBlame(p) => arm!(answer(crate::streams::views::blame(f, c, p).await)),
+        Params::HistoryHunks(p) => arm!(answer(crate::streams::views::hunks(f, c, p).await)),
+        Params::GitBlame(p) => arm!(answer(crate::streams::views::git_blame(f, c, p).await)),
         Params::GitBlameLine(p) => {
-            arm!(answer(crate::history::views::git_blame_line(f, c, p).await))
+            arm!(answer(crate::streams::views::git_blame_line(f, c, p).await))
         }
-        Params::HistoryEolFit(p) => arm!(answer(crate::history::views::eol_fit(f, c, p).await)),
+        Params::HistoryEolFit(p) => arm!(answer(crate::streams::views::eol_fit(f, c, p).await)),
         Params::HistoryLinePositions(p) => {
-            arm!(answer(crate::history::views::line_positions(f, c, p).await))
+            arm!(answer(crate::streams::views::line_positions(f, c, p).await))
         }
-        Params::GitStageHunk(p) => arm!(answer(crate::history::views::stage_hunk(f, c, p).await)),
+        Params::GitStageHunk(p) => arm!(answer(crate::streams::views::stage_hunk(f, c, p).await)),
         Params::HistoryHunksHead(p) => {
-            arm!(answer(crate::history::views::hunks_head(f, c, p).await))
+            arm!(answer(crate::streams::views::hunks_head(f, c, p).await))
         }
-        Params::HistoryTake(p) => arm!(answer(crate::history::branches::take(f, c, p).await)),
-        Params::HistoryRedo(p) => arm!(answer(crate::history::branches::redo(f, c, p).await)),
-        Params::HistoryOpHunks(p) => arm!(answer(crate::history::hunk::op_hunks(f, c, p).await)),
+        Params::HistoryTake(p) => arm!(answer(crate::undo::branches::take(f, c, p).await)),
+        Params::HistoryRedo(p) => arm!(answer(crate::undo::branches::redo(f, c, p).await)),
+        Params::HistoryOpHunks(p) => arm!(answer(crate::streams::views::op_hunks(f, c, p).await)),
         Params::HistoryProvenance(p) => {
-            arm!(answer(crate::history::hunk::provenance(f, c, p).await))
+            arm!(answer(crate::streams::views::provenance(f, c, p).await))
         }
         Params::HistoryRevertHunk(p) => {
-            arm!(answer(crate::history::hunk::revert_hunk(f, c, p).await))
+            arm!(answer(crate::streams::views::revert_hunk(f, c, p).await))
         }
         Params::RunnersUnbench(p) => arm!(answer(runners::methods::unbench(f, c, p).await)),
         Params::RunnersFeature(p) => arm!(answer(runners::methods::feature(f, c, p).await)),
@@ -324,12 +340,21 @@ pub async fn serve(
         Params::RunnersKeysHeld(p) => arm!(answer(runners::methods::keys_held(f, c, p).await)),
         Params::RunnersAudit(p) => arm!(answer(runners::methods::audit(f, c, p).await)),
         Params::RunnersDisk(p) => arm!(answer(runners::methods::disk(f, c, p).await)),
+        Params::RunnersDiskWhy(p) => arm!(answer(runners::methods::disk_why(f, c, p).await)),
         Params::RunnersReclaim(p) => arm!(answer(runners::methods::reclaim(f, c, p).await)),
         Params::RunnersPin(p) => arm!(answer(runners::methods::pin(f, c, p).await)),
         Params::JobsCheck(p) => arm!(answer(runners::jobs::check(f, c, p).await)),
         Params::JobsCheckState(p) => arm!(answer(runners::jobs::check_state(f, c, p).await)),
+        Params::JobsChecks(p) => arm!(answer(runners::jobs::checks(f, c, p).await)),
         Params::JobsStatus(p) => arm!(answer(runners::jobs::status(f, c, p).await)),
         Params::JobsWhy(p) => arm!(answer(runners::jobs::why(f, c, p).await)),
+        Params::JobsTests(p) => arm!(answer(runners::jobs::tests(f, c, p).await)),
+        Params::JobsTestsSubscribe(p) => {
+            arm!(answer(runners::jobs::tests_subscribe(f, c, p).await))
+        }
+        Params::JobsTestsUnsubscribe(p) => {
+            arm!(answer(runners::jobs::tests_unsubscribe(f, c, p).await))
+        }
         Params::JobsHistory(p) => arm!(answer(runners::jobs::history(f, c, p).await)),
         Params::JobsPeaks(p) => arm!(answer(runners::jobs::peaks(f, c, p).await)),
         Params::JobsPin(p) => arm!(answer(runners::jobs::pin(f, c, p).await)),
@@ -359,6 +384,27 @@ pub async fn serve(
         Params::WorkFiles(p) => arm!(answer(work::edits::files(f, c, p).await)),
         Params::WorkHunks(p) => arm!(answer(work::edits::hunks(f, c, p).await)),
         Params::WorkFileAt(p) => arm!(answer(work::edits::file_at(f, c, p).await)),
+        Params::StreamsOpen(p) => arm!(answer(crate::streams::methods::open(f, c, p).await)),
+        Params::StreamsFork(p) => arm!(answer(crate::streams::methods::fork(f, c, p).await)),
+        Params::StreamsMerge(p) => arm!(answer(crate::streams::methods::merge(f, c, p).await)),
+        Params::StreamsList(p) => arm!(answer(crate::streams::methods::list(f, c, p).await)),
+        Params::StreamsStatus(p) => arm!(answer(crate::streams::methods::status(f, c, p).await)),
+        Params::StreamsEvents(p) => arm!(answer(crate::streams::methods::events(f, c, p).await)),
+        Params::StreamsText(p) => arm!(answer(crate::streams::methods::text(f, c, p).await)),
+        Params::StreamsUndo(p) => arm!(answer(crate::streams::methods::undo(f, c, p).await)),
+        Params::StreamsResolve(p) => {
+            arm!(answer(crate::streams::methods::resolve(f, c, p).await))
+        }
+        Params::StreamsJournal(p) => {
+            arm!(answer(crate::streams::methods::journal(f, c, p).await))
+        }
+        Params::StreamsSettingsSet(p) => {
+            arm!(answer(crate::streams::methods::setting_set(f, c, p).await))
+        }
+        Params::StreamsSettings(p) => {
+            arm!(answer(crate::streams::methods::settings(f, c, p).await))
+        }
+        Params::StreamsEdit(p) => arm!(answer(crate::streams::methods::edit(f, c, p).await)),
         other => return Err(Box::new(other)),
     })
 }

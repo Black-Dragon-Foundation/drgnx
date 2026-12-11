@@ -8,26 +8,32 @@ use std::time::Duration;
 
 #[test]
 fn sandbox_home_is_not_real_home() {
-    let sb = raun::Sandbox::new();
-    // a test writes where the paths say: inside the sandbox (were the sandbox's paths skipped, this would land in the
-    // sentinel HOME of `cargo xtask test-sandbox`)
-    std::fs::create_dir_all(stig::state()).unwrap();
-    eitri::replace_file(&stig::state().join("probe"), b"x").unwrap();
-    assert_eq!(std::fs::read(stig::state().join("probe")).unwrap(), b"x");
-    assert_eq!(stig::profile(), stig::Profile::Test);
-    for d in [
-        stig::config(),
-        stig::state(),
-        stig::cache(),
-        stig::data(),
-        stig::runtime(),
-    ] {
-        assert!(
-            d.starts_with(sb.home()),
-            "{d:?} is outside the sandbox {:?}",
-            sb.home()
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        // a test writes where the paths say: inside the sandbox (were the sandbox's paths skipped, this would land in the
+        // sentinel HOME of `cargo xtask test-sandbox`)
+        eitri::fs::create_dir_all(b, stig::state()).unwrap();
+        eitri::replace_file(b, &stig::state().join("probe"), b"x").unwrap();
+        assert_eq!(
+            eitri::fs::read(b, stig::state().join("probe")).unwrap(),
+            b"x"
         );
-    }
+        assert_eq!(stig::profile(), stig::Profile::Test);
+        for d in [
+            stig::config(),
+            stig::state(),
+            stig::cache(),
+            stig::data(),
+            stig::runtime(),
+        ] {
+            assert!(
+                d.starts_with(sb.home()),
+                "{d:?} is outside the sandbox {:?}",
+                sb.home()
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
@@ -48,14 +54,20 @@ fn virtual_clock_advances_timers() {
 
 #[test]
 fn a_dropped_sandbox_leaves_nothing_installed() {
-    let home = {
+    saman::entry(|b| {
+        let home = {
+            let sb = raun::Sandbox::new();
+            sb.home().to_path_buf()
+        };
+        assert!(
+            !eitri::fs::present(b, &home),
+            "the temp HOME is removed with the sandbox"
+        );
+        // the clock is tokio's again: no virtual clock answers
         let sb = raun::Sandbox::new();
-        sb.home().to_path_buf()
-    };
-    assert!(!home.exists(), "the temp HOME is removed with the sandbox");
-    // the clock is tokio's again: no virtual clock answers
-    let sb = raun::Sandbox::new();
-    assert_eq!(sb.clock().elapsed(), Duration::ZERO);
+        assert_eq!(sb.clock().elapsed(), Duration::ZERO);
+    })
+    .unwrap();
 }
 
 #[test]

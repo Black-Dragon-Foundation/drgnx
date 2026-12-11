@@ -62,11 +62,15 @@ impl ReadMode {
 
 impl Exchange {
     /// `to` is `tcp:HOST:PORT` or `unix:PATH`.
-    pub(crate) fn connect(to: &str) -> R<Exchange> {
+    pub(crate) fn connect(b: &saman::Blocking, to: &str) -> R<Exchange> {
         let stream = if let Some(addr) = to.strip_prefix("tcp:") {
-            Stream::Tcp(TcpStream::connect(addr).map_err(|e| format!("connect {to}: {e}"))?)
+            Stream::Tcp(
+                eitri::socket::connect_tcp(b, addr).map_err(|e| format!("connect {to}: {e}"))?,
+            )
         } else if let Some(path) = to.strip_prefix("unix:") {
-            Stream::Unix(UnixStream::connect(path).map_err(|e| format!("connect {to}: {e}"))?)
+            Stream::Unix(
+                eitri::socket::connect_unix(b, path).map_err(|e| format!("connect {to}: {e}"))?,
+            )
         } else {
             return Err(format!("\"to\" is tcp:HOST:PORT or unix:PATH, not {to:?}"));
         };
@@ -295,10 +299,10 @@ pub(crate) fn expect(ex: &mut Exchange, want: &Want, caps: &mut Captures, within
 
 // ------------------------------------------------------------------------------------------ file_grep
 
-fn walk(base: &Path, comps: &[&str], out: &mut Vec<PathBuf>) {
-    let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+fn walk(b: &saman::Blocking, base: &Path, comps: &[&str], out: &mut Vec<PathBuf>) {
+    let is_file = |p: &Path| eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_file());
     let children = |p: &Path| {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(p)
+        let mut v: Vec<PathBuf> = eitri::fs::read_dir(b, p)
             .into_iter()
             .flatten()
             .flatten()
@@ -315,11 +319,11 @@ fn walk(base: &Path, comps: &[&str], out: &mut Vec<PathBuf>) {
     };
     if *first == "**" {
         if !rest.is_empty() {
-            walk(base, rest, out);
+            walk(b, base, rest, out);
         }
         for c in children(base) {
-            if std::fs::symlink_metadata(&c).is_ok_and(|m| m.is_dir()) {
-                walk(&c, comps, out);
+            if eitri::fs::symlink_metadata(b, &c).is_ok_and(|m| m.is_dir()) {
+                walk(b, &c, comps, out);
             } else if rest.is_empty() && is_file(&c) {
                 out.push(c);
             }
@@ -330,32 +334,32 @@ fn walk(base: &Path, comps: &[&str], out: &mut Vec<PathBuf>) {
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| crate::scenario::glob(first, n))
             {
-                walk(&c, rest, out);
+                walk(b, &c, rest, out);
             }
         }
     } else {
-        walk(&base.join(first), rest, out);
+        walk(b, &base.join(first), rest, out);
     }
 }
 
 /// The regular files an absolute glob names: `*` and `?` within a component, `**` for any depth.
-pub fn expand(pattern: &str) -> Vec<PathBuf> {
+pub fn expand(b: &saman::Blocking, pattern: &str) -> Vec<PathBuf> {
     let comps: Vec<&str> = pattern.split('/').filter(|c| !c.is_empty()).collect();
     let mut out = vec![];
-    walk(Path::new("/"), &comps, &mut out);
+    walk(b, Path::new("/"), &comps, &mut out);
     out
 }
 
 /// No file of PATTERNS contains TEXT (bytes, binary files too); at least one file must exist.
-pub(crate) fn file_grep_absent(patterns: &[String], text: &[u8]) -> R {
+pub(crate) fn file_grep_absent(b2: &saman::Blocking, patterns: &[String], text: &[u8]) -> R {
     if text.is_empty() {
         return Err("\"absent\" is not empty".into());
     }
     let mut seen = 0;
     for pattern in patterns {
-        for f in expand(pattern) {
+        for f in expand(b2, pattern) {
             seen += 1;
-            let bytes = match std::fs::read(&f) {
+            let bytes = match eitri::fs::read(b2, &f) {
                 Ok(b) => b,
                 // the hub's own file that went between the walk and the read (an atomic write's temp file, a finished
                 // job's folder): it holds nothing now
@@ -428,6 +432,7 @@ pub(crate) fn capture_line(pattern: &str, line: &str) -> R<Option<String>> {
 
 /// The first match of PATTERN on a line of the child's stdout within `within`; the rest is drained.
 pub(crate) fn wait_capture(
+    b2: &saman::Blocking,
     out: std::process::ChildStdout,
     pattern: &str,
     within: Duration,
@@ -436,7 +441,7 @@ pub(crate) fn wait_capture(
     capture_line(pattern, "")?; // a bad pattern is an error now
     let (tx, rx) = std::sync::mpsc::channel();
     // detached: it ends with the child's stdout
-    saman::spawn_thread("domr-capture", move || {
+    saman::spawn_thread("domr-capture", move |_b| {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             // once nobody listens the send fails; the loop keeps draining so the child never blocks on a full pipe
             saman::delivered(tx.send(line), "a captured stdout line");
@@ -447,7 +452,7 @@ pub(crate) fn wait_capture(
     let mut seen = vec![];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
+        match saman::recv_timeout(b2, &rx, left) {
             Ok(line) => {
                 if let Some(m) = capture_line(pattern, &line)? {
                     return Ok(m);
@@ -491,24 +496,27 @@ mod tests {
 
     #[test]
     fn globs_and_grep_find_bytes() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("a/b")).unwrap();
-        eitri::fs::write(d.path().join("a/x.log"), b"hello secret!").unwrap();
-        eitri::fs::write(d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
-        let root = d.path().display();
-        assert_eq!(expand(&format!("{root}/a/*.log")).len(), 1);
-        assert_eq!(expand(&format!("{root}/**")).len(), 2);
-        assert_eq!(expand(&format!("{root}/**/y.db")).len(), 1);
-        let all = [format!("{root}/**")];
-        assert!(file_grep_absent(&all, b"nothing").is_ok());
-        assert!(
-            file_grep_absent(&all, b"token")
-                .unwrap_err()
-                .contains("y.db")
-        );
-        assert!(
-            file_grep_absent(&[format!("{root}/none/*")], b"x").is_err(),
-            "a glob that names no file is a mistake"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_all(b, d.path().join("a/b")).unwrap();
+            eitri::fs::write(b, d.path().join("a/x.log"), b"hello secret!").unwrap();
+            eitri::fs::write(b, d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
+            let root = d.path().display();
+            assert_eq!(expand(b, &format!("{root}/a/*.log")).len(), 1);
+            assert_eq!(expand(b, &format!("{root}/**")).len(), 2);
+            assert_eq!(expand(b, &format!("{root}/**/y.db")).len(), 1);
+            let all = [format!("{root}/**")];
+            assert!(file_grep_absent(b, &all, b"nothing").is_ok());
+            assert!(
+                file_grep_absent(b, &all, b"token")
+                    .unwrap_err()
+                    .contains("y.db")
+            );
+            assert!(
+                file_grep_absent(b, &[format!("{root}/none/*")], b"x").is_err(),
+                "a glob that names no file is a mistake"
+            );
+        })
+        .unwrap();
     }
 }

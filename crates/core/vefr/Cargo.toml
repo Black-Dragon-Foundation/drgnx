@@ -1,0 +1,33 @@
+[package]
+name = "vefr"
+description = "Vefr, the editor's text: a rope on a vendored sum tree, char and line dimensions, mapped huge files, idle compaction, edit stamps, emit and apply, and anchors that resolve across versions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+eitri.workspace = true
+saman.workspace = true  # the blocking token that the original file's reads take
+stund.workspace = true
+heapless.workspace = true
+rayon.workspace = true
+memchr.workspace = true
+memmap2.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+raun.workspace = true
+proptest.workspace = true
+annall.workspace = true
+vag = { path = "../../std/vag", version = "0.1.0" }
+
+# The measured scene: open a 1 GiB file, make 10,000 edits; PSS and time go into a vag::Report (recorded, not a bar)
+[[bench]]
+name = "vefr_huge"
+harness = false
+
+[lints]
+workspace = true

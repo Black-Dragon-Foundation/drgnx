@@ -1,0 +1,11 @@
+{"scenario": "lifecycle/a-runtime-db-migrates", "requires": ["v1"], "doc": "A runtime.db of an older schema than this hub makes is a live store: the hub backs it up under backup/pre-COMMIT/, makes it again at the new number and serves. The old file is kept in the backup."}
+{"do": "start", "hub": "h"}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0}
+{"do": "sqlite", "path": "$STATE/hub/runtime.db", "sql": ["update meta set value = '1' where key = 'schema'"]}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "file", "path": "$DATA/backup", "exists": true}
+{"do": "file", "path": "$STATE/hub/runtime.db", "exists": true, "mode": "0600"}
+{"do": "connect", "conn": "c", "hub": "h2"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "ping"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"pid": "$PID(h2)"}}}

@@ -1,0 +1,480 @@
+//! What `serve`'s calls work with off the loop (serve frame loop design, item 2): a [`Ctx`] holds the parts of a `serve`
+//! that never change while it runs (its config, the machine, its limits at the call, its scheduler and bundle), and a
+//! call takes a copy with the owned inputs it needs. The machine and file work of an attempt is here: its checkout, its
+//! output folders, its reservation, its result, its kill and what it gives back.
+
+use super::attempts::{self, LOG, Meta};
+use super::calls::AttemptKey;
+use super::platform::{self, Platform};
+use super::{
+    BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, admit, note, now_ms, now_s,
+};
+use crate::linux::jobexec;
+use crate::linux::reserve::Reservation;
+use crate::linux::result::ResultJson;
+use crate::proto::{JobRef, Sha256};
+use crate::sync::blobs::Store;
+use crate::sync::mirror::Mirror;
+use crate::sync::outputs;
+use crate::sync::slot::{self, Overlay, SlotFamily};
+use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+/// A copy of what a call of `serve` reads of it: its config, the machine, the limits at the call, its scheduler and
+/// the bundle it runs from. None of it is state an attempt changes.
+#[derive(Clone)]
+pub(super) struct Ctx {
+    pub cfg: Arc<Config>,
+    pub platform: Arc<dyn Platform>,
+    pub limits: Limits,
+    pub scheduler: String,
+    pub bundle: String,
+}
+
+/// Our running attempts METAS (each started) as `forseti` counts them, with CURRENT their memory in use.
+pub(super) fn running_of(metas: &[Meta], current: impl Fn(&str) -> Option<u64>) -> Vec<RunningJob> {
+    metas
+        .iter()
+        .filter_map(|m| {
+            let started = m.started?;
+            Some(RunningJob {
+                id: JobId(m.r.job.clone()),
+                priority: m.priority,
+                started,
+                reserve_mib: m.grant.reserve_mib,
+                current_mib: current(&m.r.job).unwrap_or(0),
+                cores: m.grant.cores,
+                expected: m.expected.unwrap_or_else(|| admit::unknown(&m.spec)),
+                restartable: m.spec.restartable,
+                evicted_once: false,
+                // the ladder pauses builds and evicts the rest
+                long_build: m.spec.kind == Kind::Build,
+            })
+        })
+        .collect()
+}
+
+/// What a job that wrote its private copy gives back ([`Ctx::give_back`]): one part (`patch` or `outputs`), written
+/// beside the attempt; KEPT when it is over its limit (then only named).
+pub(super) struct Returned {
+    pub what: &'static str,
+    pub bytes: Vec<u8>,
+    pub left: Vec<(String, String)>,
+    pub kept: bool,
+}
+
+/// What a hello's probe found: the runner contract's missing items, this hub's attempts in the folder, the boot and
+/// whether attempts outlive the link.
+pub(super) struct Hello {
+    pub missing: Vec<crate::proto::Missing>,
+    pub found: Vec<attempts::Found>,
+    pub boot_id: String,
+    pub linger: bool,
+}
+
+/// What a `ready` read of the machine (the values are this read's: the hub ages them by SAMPLED_MS).
+pub(super) struct Sample {
+    pub m: Result<forseti::MachineState, String>,
+    /// Our running attempts with their memory in use now.
+    pub running: Vec<RunningJob>,
+    pub sampled_ms: u64,
+    pub slots: Vec<String>,
+    /// The kernel's own memory-pressure level, on a platform that has one.
+    pub pressure: Option<forseti::safety::Level>,
+    /// The running jobs near their cap that may grow.
+    pub candidates: Vec<(AttemptKey, crate::linux::resize::Sized)>,
+    /// What each running job's weights are set on, by job.
+    pub units: BTreeMap<String, String>,
+}
+
+impl Ctx {
+    /// The machine as a `ready` reads it, with STARTED our started attempts' records and NEAR those that may grow
+    /// (attempt, job, cap and most, MiB).
+    pub(super) fn sample(
+        &self,
+        b: &saman::Blocking,
+        started: &[Meta],
+        near: Vec<(AttemptKey, String, u64, u64)>,
+    ) -> Sample {
+        let sampled_ms = now_ms();
+        let m = self
+            .platform
+            .machine(b, now_s(), &self.limits)
+            .map_err(|e| e.to_string());
+        let running = running_of(started, |id| self.platform.current_mib(b, id));
+        let candidates = near
+            .into_iter()
+            .filter_map(|(k, id, cap, max)| {
+                Some((k, self.platform.grow_candidate(b, &id, cap, max)?))
+            })
+            .collect();
+        let units = running
+            .iter()
+            .filter_map(|r| Some((r.id.0.clone(), self.platform.weight_unit(b, &r.id.0)?)))
+            .collect();
+        Sample {
+            m,
+            running,
+            sampled_ms,
+            slots: slot::present(b, &self.cfg.root),
+            pressure: self.platform.pressure(),
+            candidates,
+            units,
+        }
+    }
+
+    /// This hub's attempts in the folder; one this `serve` admitted and holds (HELD) is running, launched or not.
+    pub(super) fn ours(
+        &self,
+        b: &saman::Blocking,
+        held: &BTreeSet<AttemptKey>,
+    ) -> Vec<attempts::Found> {
+        let held = |r: &JobRef| held.contains(&(r.job.clone(), r.attempt));
+        attempts::scan_held(b, &self.cfg.root, &|u| self.platform.active(b, u), &held)
+            .into_iter()
+            .filter(|f| f.meta.hub_id == self.cfg.hub_id)
+            .collect()
+    }
+
+    pub(super) fn unreserve(&self, b: &saman::Blocking, r: &JobRef) {
+        note(
+            "reservation",
+            self.platform.reservations(b).remove(
+                b,
+                &self.scheduler,
+                &admit::reservation_job(&r.job, r.attempt),
+            ),
+        );
+    }
+
+    /// Writes REASON in DIR, then kills job ID's command: job-exec sees it end and writes the verdict the reason
+    /// names.
+    pub(super) fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str, reason: &str) {
+        if let Err(e) = jobexec::kill_reason(b, dir, reason) {
+            annall::eline!("sleipnir serve: the kill reason of {id}: {e}");
+        }
+        if let Err(e) = self.platform.kill(b, id) {
+            annall::eline!("sleipnir serve: {e}");
+        }
+    }
+
+    /// Leases an instance of the attempt's slot family at its synced inputs S (`slot::lease`: the same tree's, the
+    /// worktree's own, a new one under the limit, else a free one; never one a job of any `serve` reads at others):
+    /// the source it runs on (the slot itself, read-only, or a private copy of it in DIR for a job that writes the
+    /// tree), the instance's id, for a job that reads the slot its read lock, which this `serve` keeps until the
+    /// attempt ends (its job-exec takes its own: `slot::hold_for_job`, named in DIR), and the read-only git dir of a
+    /// `git = "ro"` job.
+    pub(super) fn checkout(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        s: &SyncIn,
+    ) -> Result<CheckedOut, String> {
+        let root = &self.cfg.root;
+        let key = SlotFamily::of(&meta.spec);
+        let sync_err = |e: crate::sync::SyncError| format!("the checkout: {e}");
+        let m = Mirror::ensure(b, root, &s.repo).map_err(sync_err)?;
+        crate::sync::mirror::used(b, root, &s.repo);
+        let store = Store::open(b, root).map_err(|e| format!("the blob store: {e}"))?;
+        let overlay = Overlay {
+            entries: &s.manifest,
+            extras: &[],
+            blobs: &store,
+        };
+        let worktree = Some(meta.spec.tree.as_path()).filter(|t| !t.as_os_str().is_empty());
+        let lease = slot::lease(
+            b,
+            root,
+            &key,
+            &meta.input_key,
+            worktree,
+            self.slot_limit(b),
+            |p| slot::update(b, p, &m.git_dir, &s.commit, &overlay),
+        )
+        .map_err(sync_err)?
+        .ok_or("the checkout: every slot of its family is in use by jobs at other inputs")?;
+        let (p, held, id) = (lease.paths, lease.held, key.instance_id(lease.n));
+        // the files the job reads, for the output pool's manifests
+        let tree = if outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+            slot::tree_blobs(b, &p).map_err(sync_err)?
+        } else {
+            vec![]
+        };
+        let git_ro = if meta.spec.derived.git_ro {
+            let git = dir.join("git");
+            slot::git_ro(b, &git, &p, &m.git_dir, &s.commit).map_err(sync_err)?;
+            Some(git)
+        } else {
+            None
+        };
+        if meta.spec.writes_tree {
+            let copy = dir.join("tree");
+            slot::private_copy(b, &p, &copy).map_err(sync_err)?;
+            // what the job's changes are read against at its end: the slot as it is now, which another attempt may
+            // move meanwhile (a reflink where the file system has them)
+            if !meta.spec.writes.is_empty() {
+                slot::private_copy(b, &p, &dir.join(BASE)).map_err(sync_err)?;
+            }
+            // it reads its own copies from here on: the slot may move
+            return Ok(CheckedOut {
+                src: copy,
+                slot: id,
+                held: None,
+                git_ro,
+                tree,
+            });
+        }
+        slot::write_job_hold(b, dir, &p, &meta.input_key)
+            .map_err(|e| format!("the checkout: {}: {e}", slot::JOB_HOLD))?;
+        Ok(CheckedOut {
+            src: p.slot,
+            slot: id,
+            held: Some(held),
+            git_ro,
+            tree,
+        })
+    }
+
+    /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `folder-cap`).
+    pub(super) fn pool(&self, b: &saman::Blocking) -> Option<outputs::Pool> {
+        let (max, cap) = platform::pool_limits(&self.disk_policy(b));
+        match outputs::Pool::open(b, &self.cfg.root, max, cap) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                annall::eline!("sleipnir serve: the output pool: {e}");
+                None
+            }
+        }
+    }
+
+    /// The attempt's output folders: a mountpoint in SRC for each output the tool reaches through a mount, and, for
+    /// pooled outputs, a folder borrowed from the pool for each (all or none), named in DIR for its job-exec to hold.
+    /// None when nothing is pooled, or when every folder of one is held: the job then builds in folders of its own
+    /// (the hub's wait for a busy pool is the offer's, [`Ctx::outputs_busy`]).
+    pub(super) fn lend(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        src: &Path,
+        tree: Vec<(String, String)>,
+    ) -> Option<PoolLent> {
+        // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
+        // copy, mounted as it is, needs them in the source
+        for d in &meta.spec.derived.outputs {
+            if d.point == forseti::Point::Mount && meta.spec.writes_tree {
+                note(
+                    "an output's mountpoint",
+                    eitri::fs::create_dir_all(b, src.join(&d.path)),
+                );
+            }
+        }
+        if !outputs::pooled(&meta.spec.derived, meta.spec.trust) {
+            return None;
+        }
+        let mut pool = self.pool(b)?;
+        let wants: Vec<_> = meta
+            .spec
+            .derived
+            .outputs
+            .iter()
+            .map(|d| (outputs::key_of(&meta.spec, d, &tree), d.clone()))
+            .collect();
+        let worktree = meta.spec.tree.display().to_string();
+        match pool.borrow_all(b, &wants, src, &worktree, &tree) {
+            Ok(leases) => {
+                note("the pool's hold file", outputs::write_hold(b, dir, &leases));
+                Some(PoolLent {
+                    leases,
+                    worktree,
+                    tree,
+                })
+            }
+            Err(e) => {
+                annall::eline!(
+                    "sleipnir serve: {}: no pool folder ({e:?}): its outputs are folders of its own",
+                    meta.r.job
+                );
+                None
+            }
+        }
+    }
+
+    /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
+    /// unknown (the next borrow touches them whole).
+    pub(super) fn release_pool(
+        &self,
+        b: &saman::Blocking,
+        p: PoolLent,
+        result: &serde_json::Value,
+    ) {
+        if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
+            return;
+        }
+        let Some(mut pool) = self.pool(b) else { return };
+        let cost = super::disk::job_cost(result);
+        for l in p.leases {
+            note(
+                "the output pool",
+                pool.release_with(b, l, &p.worktree, &p.tree, cost),
+            );
+        }
+    }
+
+    /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
+    /// made. Outputs tied to lock files are not asked here (the lock files are not read yet): a job that finds them
+    /// busy at its start builds in folders of its own.
+    pub(super) fn outputs_busy(
+        &self,
+        b: &saman::Blocking,
+        spec: &forseti::JobSpec,
+    ) -> Option<String> {
+        if !outputs::pooled(&spec.derived, spec.trust) {
+            return None;
+        }
+        let pool = self.pool(b)?;
+        spec.derived
+            .outputs
+            .iter()
+            .filter(|d| d.reuse == forseti::Reuse::Always)
+            .find(|d| pool.busy(b, &outputs::key_of(spec, d, &[])))
+            .map(|d| d.name.clone())
+    }
+
+    /// The attempt's reservation passes to its job-exec (PID), which outlives this `serve`.
+    pub(super) fn hand_reservation(&self, b: &saman::Blocking, meta: &Meta, pid: u32) {
+        let Ok(start_time) = self.platform.start_time(b, pid) else {
+            annall::eline!(
+                "sleipnir serve: {}'s job-exec pid {pid}: its reservation stays with this serve",
+                meta.r.job
+            );
+            return;
+        };
+        let r = Reservation {
+            scheduler: self.scheduler.clone(),
+            pid,
+            boot_id: self.platform.boot_id(b),
+            start_time,
+            job: admit::reservation_job(&meta.r.job, meta.r.attempt),
+            reserve_mib: meta.grant.reserve_mib,
+            current_mib: 0,
+            expires: now_s() + meta.spec.timeout_s + admit::RESERVATION_SLACK_S,
+        };
+        if let Err(e) = self.platform.reservations(b).put(b, &r) {
+            annall::eline!("sleipnir serve: the reservation of {}: {e}", meta.r.job);
+        }
+    }
+
+    /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.
+    pub(super) fn setup_failed(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        why: &str,
+        reason: &str,
+    ) {
+        annall::eline!("sleipnir serve: {}: {why}", meta.r.job);
+        note(
+            "attempt log",
+            eitri::open_append(b, std::path::Path::new(&dir.join(LOG)), Some(0o644))
+                .map_err(io::Error::from)
+                .and_then(|mut f| writeln!(f, "sleipnir serve: the attempt can't start: {why}")),
+        );
+        self.write_result(b, dir, meta, Verdict::Infra(reason.into()));
+    }
+
+    pub(super) fn write_result(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        verdict: Verdict,
+    ) {
+        let infra = match &verdict {
+            Verdict::Infra(why) => Some(format!("infra: {why}")),
+            _ => None,
+        };
+        let r = ResultJson {
+            verdict,
+            step: None,
+            infra,
+            counts: Default::default(),
+            rows: vec![],
+            failing: vec![],
+            machine: self.cfg.name.clone(),
+            grant: meta.grant,
+            wall_s: 0.0,
+            cpu_s: 0.0,
+            mem_peak_mib: 0,
+            io_mib: 0,
+            mem_overshoot_mib: None,
+            peaks: vec![],
+            cache: None,
+            disturbed: false,
+            log: dir.join(LOG).display().to_string(),
+        };
+        if let Err(e) = r.write(b, dir) {
+            annall::eline!("sleipnir serve: {}'s result: {e}", meta.r.job);
+        }
+    }
+
+    /// What the attempt in DIR of a job (SPEC) that wrote its private copy gives back, before its `finished`: its
+    /// changes to SPEC's `writes` as a patch, and its `outputs` and `reports/` as an archive (`sync::returned`), each
+    /// written beside the attempt (`returned.patch`, `returned.tar`, for a `fetch`); one over its limit is only named
+    /// (`kept`). Nothing for a job that writes nothing.
+    pub(super) fn give_back(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        spec: &forseti::JobSpec,
+    ) -> Vec<Returned> {
+        use crate::sync::returned;
+        if !spec.writes_tree {
+            return vec![];
+        }
+        let copy = dir.join("tree");
+        let unread = |e: io::Error| {
+            (
+                Vec::new(),
+                vec![(String::new(), format!("could not be read: {e}"))],
+            )
+        };
+        let mut parts = Vec::new();
+        if !spec.writes.is_empty() {
+            let c = returned::changes(b, &dir.join(BASE), &copy, &spec.writes)
+                .map_or_else(unread, |c| (c.patch, c.left));
+            parts.push(("patch", "returned.patch", PATCH_MAX, c));
+        }
+        let o = returned::outputs(b, &copy, &spec.outputs).map_or_else(unread, |o| (o.tar, o.left));
+        parts.push(("outputs", "returned.tar", OUTPUTS_MAX, o));
+        parts
+            .into_iter()
+            .map(|(what, file, max, (bytes, left))| {
+                if let Err(e) = eitri::replace_file(
+                    b,
+                    std::path::Path::new(&dir.join(file)),
+                    AsRef::<[u8]>::as_ref(&bytes),
+                ) {
+                    annall::eline!("sleipnir serve: {}: {e}", dir.join(file).display());
+                }
+                let kept = bytes.len() as u64 > max;
+                Returned {
+                    what,
+                    bytes,
+                    left,
+                    kept,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The sha256 of a returned part, as its frames name it.
+pub(super) fn sha_of(bytes: &[u8]) -> Sha256 {
+    Sha256(crate::sync::sha256(bytes))
+}

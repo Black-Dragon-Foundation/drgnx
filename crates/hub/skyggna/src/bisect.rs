@@ -194,7 +194,7 @@ pub enum Ending {
 
 /// Runs the predicate in a folder.
 pub trait Prober: Send + Sync {
-    fn run(&self, dir: &Path) -> BoxFut<'static, Outcome>;
+    fn run(&self, b: &saman::Blocking, dir: &Path) -> BoxFut<'static, Outcome>;
     /// Stop every run (a cancel).
     fn cancel(&self);
 }
@@ -214,6 +214,7 @@ pub struct Hunk {
 
 /// The trees and the slots' folders: ROOT the checkpoints folder, SOURCE the staging folder whose shadow repository
 /// holds the states' trees, WORK the bisect's own folder (`slot-N` in it).
+#[derive(Clone)]
 pub struct Stage {
     pub root: PathBuf,
     pub source: PathBuf,
@@ -231,41 +232,43 @@ impl Stage {
 
     /// Slot SLOT's folder holding TREE: made the first time, then changed by delta (only what differs is written).
     /// Blocking.
-    pub fn restore(&self, slot: usize, tree: &str) -> villa::Result<PathBuf> {
+    pub fn restore(&self, b: &saman::Blocking, slot: usize, tree: &str) -> villa::Result<PathBuf> {
         let dir = match slot {
             NARROW => self.work.join("narrow"),
             s => self.work.join(format!("slot-{s}")),
         };
-        std::fs::create_dir_all(&dir)
+        eitri::fs::create_dir_all(b, &dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-        crate::timeline::snapshot::restore_into(
-            &self.root,
-            &self.source,
-            &dir,
-            tree,
-            None,
-            &[],
-            &|p| las::restorable(p, &[]),
-        )?;
+        let what = crate::timeline::snapshot::Restore {
+            to: tree,
+            only: None,
+            extra: &[],
+            restorable: &|p| las::restorable(p, &[]),
+        };
+        crate::timeline::snapshot::restore_into(b, &self.root, &self.source, &dir, &what)?;
         Ok(dir)
     }
 
     /// The slots' folders removed (the trees stay, for narrowing).  Blocking.
-    pub fn drop_slots(&self) {
-        let Ok(rd) = std::fs::read_dir(&self.work) else {
+    pub fn drop_slots(&self, b: &saman::Blocking) {
+        let Ok(rd) = eitri::fs::read_dir(b, &self.work) else {
             return;
         };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with("slot-") || name == "narrow" {
-                annall::done(std::fs::remove_dir_all(e.path()), "std::fs::remove_dir_all");
+                annall::done(
+                    eitri::fs::remove_dir_all(b, e.path()),
+                    "std::fs::remove_dir_all",
+                );
             }
         }
     }
 
     /// The diff from tree GOOD to tree BAD, cut at [`DIFF_MAX`] bytes.  Blocking.
-    pub fn diff(&self, good: &str, bad: &str) -> villa::Result<String> {
+    pub fn diff(&self, b: &saman::Blocking, good: &str, bad: &str) -> villa::Result<String> {
         let mut d = crate::timeline::snapshot::run_git(
+            b,
             &self.repo(),
             None,
             None,
@@ -282,8 +285,9 @@ impl Stage {
     }
 
     /// The hunks from tree GOOD to tree BAD. Blocking.
-    pub fn hunks(&self, good: &str, bad: &str) -> villa::Result<Vec<Hunk>> {
+    pub fn hunks(&self, b: &saman::Blocking, good: &str, bad: &str) -> villa::Result<Vec<Hunk>> {
         let diff = crate::timeline::snapshot::run_git(
+            b,
             &self.repo(),
             None,
             None,
@@ -301,13 +305,18 @@ impl Stage {
     }
 
     /// Tree GOOD with the hunks HUNKS (a subset of [`Stage::hunks`]) applied: the new tree.  Blocking.
-    pub fn with_hunks(&self, good: &str, hunks: &[&Hunk]) -> villa::Result<String> {
+    pub fn with_hunks(
+        &self,
+        b: &saman::Blocking,
+        good: &str,
+        hunks: &[&Hunk],
+    ) -> villa::Result<String> {
         let repo = self.repo();
         let tmp = self.work.join("narrow-index");
-        std::fs::create_dir_all(&tmp)
+        eitri::fs::create_dir_all(b, &tmp)
             .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
         let (index, patch) = (tmp.join("index"), tmp.join("patch"));
-        annall::done(std::fs::remove_file(&index), "std::fs::remove_file");
+        annall::done(eitri::fs::remove_file(b, &index), "std::fs::remove_file");
         let mut text = String::new();
         let mut last: Option<&str> = None;
         for h in hunks {
@@ -317,9 +326,9 @@ impl Stage {
             }
             text.push_str(&h.body);
         }
-        eitri::fs::write(&patch, text).map_err(|e| villa::Error::io(e.to_string()))?;
+        eitri::fs::write(b, &patch, text).map_err(|e| villa::Error::io(e.to_string()))?;
         let git =
-            |args: &[&str]| crate::timeline::snapshot::run_git(&repo, None, Some(&index), args);
+            |args: &[&str]| crate::timeline::snapshot::run_git(b, &repo, None, Some(&index), args);
         git(&["read-tree", good])?;
         let p = patch.to_string_lossy().into_owned();
         git(&[
@@ -330,7 +339,10 @@ impl Stage {
             &p,
         ])?;
         let tree = git(&["write-tree"]);
-        annall::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
+        annall::done(
+            eitri::fs::remove_dir_all(b, &tmp),
+            "std::fs::remove_dir_all",
+        );
         tree
     }
 }
@@ -442,9 +454,16 @@ pub async fn narrow(
         let Some(set) = need else {
             return got;
         };
-        let picked: Vec<&Hunk> = set.iter().map(|i| &hunks[*i]).collect();
-        let tree = stage.with_hunks(good, &picked);
-        let o = match tree.and_then(|t| stage.restore(NARROW, &t)) {
+        // the narrowed tree is made and restored on a blocking thread (git)
+        let (st, g) = (stage.clone(), good.to_owned());
+        let picked: Vec<Hunk> = set.iter().map(|i| hunks[*i].clone()).collect();
+        let made = crate::clock::blocking(move |b| {
+            let refs: Vec<&Hunk> = picked.iter().collect();
+            st.with_hunks(b, &g, &refs)
+                .and_then(|t| st.restore(b, NARROW, &t))
+        })
+        .await;
+        let o = match made.and_then(|r| r) {
             Ok(dir) => run(dir).await,
             Err(e) => Outcome::Skip(e.message().to_owned()),
         };
@@ -545,9 +564,12 @@ impl Bisect {
             self.states[i].tree.clone(),
         );
         Box::pin(async move {
-            let dir = crate::clock::blocking(move || stage.restore(slot, &tree)).await;
-            let o = match dir {
-                Ok(Ok(d)) => prober.run(&d).await,
+            let started = crate::clock::blocking(move |b| {
+                stage.restore(b, slot, &tree).map(|d| prober.run(b, &d))
+            })
+            .await;
+            let o = match started {
+                Ok(Ok(run)) => run.await,
                 Ok(Err(e)) => Outcome::Skip(format!("could not set it up: {e}")),
                 Err(e) => Outcome::Skip(format!("could not set it up: {e}")),
             };
@@ -629,12 +651,12 @@ impl Bisect {
                 flaky.push(self.states[i].id.clone());
             }
         }
-        let (st, g, b) = (
+        let (st, g, bt) = (
             self.stage.clone(),
             self.states[last_good].tree.clone(),
             self.states[bad].tree.clone(),
         );
-        let diff = crate::clock::blocking(move || st.diff(&g, &b))
+        let diff = crate::clock::blocking(move |b| st.diff(b, &g, &bt))
             .await
             .ok()
             .and_then(Result::ok)

@@ -329,29 +329,31 @@ fn an_extension_sets_scoped_settings_only_through_either_host() {
 // 8. an extension is told the level of a value, not the file it came from
 #[test]
 fn provenance_gives_an_extension_the_level_and_never_a_path() {
-    let sb = raun::Sandbox::new();
-    let (api, _ex) = editor();
-    let path = sb.home().join("user.toml");
-    eitri::replace_file(&path, b"editor.theme = \"dark\"\n").expect("written");
-    {
-        let ed = saman::lock(&api);
-        ed.settings
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (api, _ex) = editor();
+        let path = sb.home().join("user.toml");
+        eitri::replace_file(b, &path, b"editor.theme = \"dark\"\n").expect("written");
+        // the editor's lock is not held over the reload's reads of the files
+        let settings = saman::lock(&api).settings.clone();
+        settings
             .attach(skipan::Level::User, &path)
             .expect("attaches");
-        ed.settings.reload().expect("reloads");
-    }
-    let h = luau(&api, "peek");
-    run(
-        &h,
-        "assert(drgnx.settings.provenance('editor.theme') == 'user')",
-    )
-    .expect("the level, nothing else");
-    let mut w = wasm_api(&api, "peek-wasm", user());
-    let got = SettingsHost::provenance(&mut w, "editor.theme".into())
-        .expect("no trap")
-        .expect("known");
-    assert_eq!(got, "user");
-    assert!(!got.contains(path.to_string_lossy().as_ref()));
+        settings.reload(b).expect("reloads");
+        let h = luau(&api, "peek");
+        run(
+            &h,
+            "assert(drgnx.settings.provenance('editor.theme') == 'user')",
+        )
+        .expect("the level, nothing else");
+        let mut w = wasm_api(&api, "peek-wasm", user());
+        let got = SettingsHost::provenance(&mut w, "editor.theme".into())
+            .expect("no trap")
+            .expect("known");
+        assert_eq!(got, "user");
+        assert!(!got.contains(path.to_string_lossy().as_ref()));
+    })
+    .unwrap();
 }
 
 // 3. ask.choose never waits
@@ -1102,9 +1104,11 @@ fn a_profile_layered_later_drops_an_extension_binding_that_would_shadow_it_and_s
          assert(drgnx.keys.resolve('C-y', '') == 'ext/vimm/yank')",
     )
     .expect("the binding is allowed when it is made");
-    let (profile, problems) =
-        lykill::Profile::parse("mine", b"(drgnx-keys :version 1\n (paste \"C-y C-z\"))\n")
-            .expect("parses");
+    let (profile, problems) = lykill::Profile::parse(
+        "mine",
+        b"schema = 1\n[[bind]]\ncommand = \"paste\"\nkeys = \"C-y C-z\"\n",
+    )
+    .expect("parses");
     assert!(problems.is_empty());
     saman::lock(&api).layer_profile(&profile);
     run(
@@ -1114,12 +1118,14 @@ fn a_profile_layered_later_drops_an_extension_binding_that_would_shadow_it_and_s
     )
     .expect("the profile won");
     let ed = saman::lock(&api);
-    let rows = ed.notices.rows();
+    let rows = ed.notices.window(0, tidindi::RING).entries;
     assert_eq!(rows.len(), 1, "the user was told");
+    let notice = &rows[0].notice;
     assert!(
-        rows[0].text.contains("dropped") && rows[0].text.contains("vimm"),
-        "{}",
-        rows[0].text
+        notice.title.contains("dropped") && notice.text.contains("vimm"),
+        "{}: {}",
+        notice.title,
+        notice.text
     );
 }
 
@@ -1133,6 +1139,7 @@ impl sattr::editor::ChordPrompt for Types {
 
 #[test]
 fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
+    saman::entry(|b2| {
     let (api, _ex) = editor();
     let a = luau(&api, "aa");
     let b = luau(&api, "bb");
@@ -1155,8 +1162,7 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
         (id, n.actions[0].label.clone())
     };
     assert_eq!(label, "Bind to another key…");
-    saman::lock(&api)
-        .run_notice_action(id, sattr::editor::REBIND_ACTION, &Types("C-c z"))
+    Editor::run_notice_action(&api, b2, id, sattr::editor::REBIND_ACTION, &Types("C-c z"))
         .expect("the user rebinds");
     run(
         &b,
@@ -1182,4 +1188,5 @@ fn a_refused_binding_is_rebound_by_the_user_without_changing_the_extension() {
             .all(|b| !matches!(&b.by, Some(Origin::Extension(e)) if e == "bb")),
         "nothing of the extension's own is in force: the choice is the user's"
     );
+}).unwrap();
 }

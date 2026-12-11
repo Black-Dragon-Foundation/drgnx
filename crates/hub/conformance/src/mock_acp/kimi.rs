@@ -61,10 +61,10 @@ pub fn mode_update(mode: &str) -> Value {
 }
 
 /// The tool names of `$KIMI_CODE_HOME/config.toml`'s ask rules (`tool = "NAME"` lines).
-fn asked() -> Vec<String> {
-    let Some(text) = std::env::var_os("KIMI_CODE_HOME")
-        .and_then(|h| eitri::fs::read_to_string(std::path::Path::new(&h).join("config.toml")).ok())
-    else {
+fn asked(b: &saman::Blocking) -> Vec<String> {
+    let Some(text) = std::env::var_os("KIMI_CODE_HOME").and_then(|h| {
+        eitri::fs::read_to_string(b, std::path::Path::new(&h).join("config.toml")).ok()
+    }) else {
         return Vec::new();
     };
     text.lines()
@@ -76,10 +76,10 @@ fn asked() -> Vec<String> {
 
 /// Whether `$KIMI_CODE_HOME/config.toml` has a deny rule for tool NAME (a `[[permission.rules]]` with `decision =
 /// "deny"`): the tool is refused without asking.
-pub fn denied(name: &str) -> bool {
-    let Some(text) = std::env::var_os("KIMI_CODE_HOME")
-        .and_then(|h| eitri::fs::read_to_string(std::path::Path::new(&h).join("config.toml")).ok())
-    else {
+pub fn denied(b: &saman::Blocking, name: &str) -> bool {
+    let Some(text) = std::env::var_os("KIMI_CODE_HOME").and_then(|h| {
+        eitri::fs::read_to_string(b, std::path::Path::new(&h).join("config.toml")).ok()
+    }) else {
         return false;
     };
     text.split("[[permission.rules]]").any(|rule| {
@@ -89,15 +89,15 @@ pub fn denied(name: &str) -> bool {
 
 /// What `session/new` logs for Kimi Code: whether argv has a flag that does not ask, and whether its config is
 /// there.
-pub fn note(argv: &[String]) -> Value {
+pub fn note(b: &saman::Blocking, argv: &[String]) -> Value {
     let config = std::env::var_os("KIMI_CODE_HOME")
-        .is_some_and(|h| std::path::Path::new(&h).join("config.toml").is_file());
+        .is_some_and(|h| eitri::fs::is_file(b, std::path::Path::new(&h).join("config.toml")));
     json!({"yolo": argv.iter().any(|a| NO_ASK.contains(&a.as_str())), "config": config})
 }
 
 /// Kimi Code's tool for WHAT (`provider:read|grep|write|bash|web-search|web-fetch ARG`), its `tool_call` fields, and
 /// whether it asks.
-pub fn tool(what: &str, arg: &str) -> Option<(&'static str, Value, bool)> {
+pub fn tool(b: &saman::Blocking, what: &str, arg: &str) -> Option<(&'static str, Value, bool)> {
     let (name, kind) = match what {
         "read" => ("Read", "read"),
         "grep" => ("Grep", "read"),
@@ -107,7 +107,7 @@ pub fn tool(what: &str, arg: &str) -> Option<(&'static str, Value, bool)> {
         "web-fetch" => ("FetchURL", "other"),
         _ => return None,
     };
-    let asks = asked().iter().any(|t| t == name) || !DEFAULT_APPROVED.contains(&name);
+    let asks = asked(b).iter().any(|t| t == name) || !DEFAULT_APPROVED.contains(&name);
     let fields = json!({"title": format!("{name} {arg}"), "kind": kind, "rawInput": {"arg": arg}});
     Some((name, fields, asks))
 }

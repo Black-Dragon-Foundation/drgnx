@@ -10,21 +10,21 @@ use annall::out_text;
 use stig::Xdg;
 use stofn::proc::Command;
 
-pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let selection = if args.is_empty() {
-        clean_selection(&root)?
+        clean_selection(b, &root)?
     } else {
         args
     };
     let sentinel = root
         .join("target")
         .join(format!("sentinel-home-{}", std::process::id()));
-    std::fs::create_dir_all(&sentinel).map_err(|e| path_err(&sentinel, e))?;
-    set_mode(&sentinel, 0o555)?;
+    eitri::fs::create_dir_all(b, &sentinel).map_err(|e| path_err(&sentinel, e))?;
+    set_mode(b, &sentinel, 0o555)?;
 
     // cargo and rustup keep finding their own homes: only the tests' HOME changes
     let home = std::env::var_os(stig::HOME_VAR)
@@ -53,16 +53,16 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         cmd.env_remove(var);
     }
     let run = cmd
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::io(format!("cargo nextest: {e}")))?;
     // the run's own words, after it (the child's streams are kept, not shared)
     out_text(&String::from_utf8_lossy(&run.stdout));
     annall::err_line(String::from_utf8_lossy(&run.stderr).trim_end());
     let status = run.status;
 
-    set_mode(&sentinel, 0o755)?;
+    set_mode(b, &sentinel, 0o755)?;
     let mut made = Vec::new();
-    list(&sentinel, &mut made);
+    list(b, &sentinel, &mut made);
     let mut report = String::new();
     for p in &made {
         report.push_str(&format!(
@@ -72,7 +72,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
     }
     let clean = made.is_empty();
     if clean {
-        std::fs::remove_dir(&sentinel).map_err(|e| path_err(&sentinel, e))?;
+        eitri::fs::remove_dir(b, &sentinel).map_err(|e| path_err(&sentinel, e))?;
     }
     report.push_str(&format!(
         "test-sandbox: tests {}, sentinel HOME {}\n",
@@ -88,8 +88,8 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
 }
 
 /// `-E 'package(a) | package(b) …'` over the crates standards.toml marks clean.
-fn clean_selection(root: &Path) -> villa::Result<Vec<String>> {
-    let text = eitri::fs::read_to_string(root.join("standards.toml"))?;
+fn clean_selection(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<String>> {
+    let text = eitri::fs::read_to_string(b, root.join("standards.toml"))?;
     let t: toml::Table = text
         .parse()
         .map_err(|e| villa::Error::invalid(format!("standards.toml: {e}")))?;
@@ -113,20 +113,21 @@ fn path_err(p: &Path, e: std::io::Error) -> villa::Error {
     villa::Error::from(e).with_detail(p.display().to_string())
 }
 
-fn set_mode(p: &Path, mode: u32) -> villa::Result<()> {
+fn set_mode(b: &saman::Blocking, p: &Path, mode: u32) -> villa::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).map_err(|e| path_err(p, e))
+    eitri::fs::set_permissions(b, p, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| path_err(p, e))
 }
 
-fn list(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn list(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in entries.flatten() {
         let p = e.path();
         out.push(p.clone());
-        if p.is_dir() {
-            list(&p, out);
+        if eitri::fs::is_dir(b, &p) {
+            list(b, &p, out);
         }
     }
 }

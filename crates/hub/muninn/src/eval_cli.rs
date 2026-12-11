@@ -423,7 +423,7 @@ fn map_yields(
 ) -> villa::Result<MapYields> {
     use hrafn::map::{MapAsk, repo_map};
     let map_of = |focus: Vec<String>, budget: usize| {
-        rt.block_on(repo_map(
+        rt.drive(repo_map(
             store,
             hrafn::View::Base,
             &MapAsk {
@@ -523,8 +523,8 @@ fn yield_table(y: &MapYields) -> String {
     s
 }
 
-fn project_name(root: &Path) -> String {
-    root.canonicalize()
+fn project_name(b: &saman::Blocking, root: &Path) -> String {
+    eitri::fs::canonicalize(b, root)
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "project".into())
@@ -540,13 +540,17 @@ async fn index(
     root: &Path,
     models: &[&VectorCache],
 ) -> villa::Result<Vec<hrafn::Listed>> {
-    let listed = hrafn::list(root, &GitCli, &Config::default(), &|_| true)
-        .map_err(|e| villa::Error::invalid(format!("listing {}: {e}", root.display())))?;
+    let at = root.to_path_buf();
+    let listed = crate::clock::blocking(move |b| {
+        hrafn::list(b, &at, &GitCli, &Config::default(), &|_, _| true)
+    })
+    .await?
+    .map_err(|e| villa::Error::invalid(format!("listing {}: {e}", root.display())))?;
     let base = root.to_path_buf();
     hrafn::refresh(
         store,
         &listed,
-        &move |p| std::fs::read(base.join(p)),
+        &hrafn::read_with(move |b, p| eitri::fs::read(b, base.join(p))),
         models,
     )
     .await
@@ -573,8 +577,9 @@ fn eval_fingerprint(model_id: &str, dims: usize) -> (String, String) {
 }
 
 /// The parser set an evaluation chunks with: the machine's lock and grammars, as the hub's start would load them.
-fn eval_parsers() -> std::sync::Arc<hrafn::chunk::Parsers> {
+fn eval_parsers(b: &saman::Blocking) -> std::sync::Arc<hrafn::chunk::Parsers> {
     std::sync::Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(
+        b,
         &runstav::paths::Env::process(),
     )))
 }
@@ -584,24 +589,27 @@ fn scratch(what: &str) -> PathBuf {
     std::env::temp_dir().join(format!("hrafn-eval-{what}-{}", std::process::id()))
 }
 
-fn gen_sets(root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
+fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
     let rt = runtime()?;
     let state = scratch("gen");
-    std::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(&state, eval_parsers())
+    eitri::fs::create_dir_all(b, &state).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_scratch(b, &state, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
-    let rows = rt.block_on(async {
+    let rows = rt.drive(async {
         index(&store, root, &[]).await?;
-        eval::generate(root, &GitCli, &store)
+        eval::generate(root, std::sync::Arc::new(GitCli), &store)
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))
     });
     store.shutdown();
-    annall::done(std::fs::remove_dir_all(&state), "std::fs::remove_dir_all");
+    annall::done(
+        eitri::fs::remove_dir_all(b, &state),
+        "std::fs::remove_dir_all",
+    );
     let rows = rows?;
     let dir =
-        out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(root)));
-    eval::write_sets(&dir, &rows).map_err(|e| villa::Error::io(e.to_string()))?;
+        out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(b, root)));
+    eval::write_sets(b, &dir, &rows).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut per: std::collections::BTreeMap<&str, usize> = Default::default();
     for r in &rows {
         *per.entry(r.stratum.as_str()).or_default() += 1;
@@ -686,7 +694,7 @@ impl DocSource for ServerSource<'_> {
 
     fn embed_docs(&mut self, texts: &[String]) -> villa::Result<Vec<Vec<f32>>> {
         self.rt
-            .block_on(self.direct.embed(texts))
+            .drive(self.direct.embed(texts))
             .map_err(|e| villa::Error::unavailable(e.0))
     }
 
@@ -694,7 +702,7 @@ impl DocSource for ServerSource<'_> {
         let text = format!("Instruct: {}\nQuery:{}", q.scope.instruction(), q.text);
         let mut v = self
             .rt
-            .block_on(self.direct.embed(&[text]))
+            .drive(self.direct.embed(&[text]))
             .map_err(|e| e.0)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         v.pop()
@@ -704,6 +712,7 @@ impl DocSource for ServerSource<'_> {
 
 /// The source ARG names. A built-in model loads from MODELS on DEVICE; a server needs nothing loaded.
 fn open_source<'a>(
+    b: &saman::Blocking,
     arg: &SourceArg,
     spec: &'static ModelSpec,
     models: &Path,
@@ -723,7 +732,7 @@ fn open_source<'a>(
     };
     match arg {
         SourceArg::Builtin => {
-            let embedder = LocalEmbedder::load(spec, &models.join(spec.id), device)
+            let embedder = LocalEmbedder::load(b, spec, &models.join(spec.id), device)
                 .map_err(|e| villa::Error::invalid(format!("loading {}: {e:?}", spec.id)))?;
             Ok(Box::new(LocalSource { spec, embedder }))
         }
@@ -812,6 +821,7 @@ fn unique_code_names(all: Vec<(String, String, String, String)>) -> Vec<(String,
 /// texts, evenly spread over the project, to FILE as `{"texts": [...]}`. The texts are what tier 2 embeds (documents
 /// plain). No model is opened: the cache is keyed by a fingerprint of its own.
 fn dump_chunks(
+    b: &saman::Blocking,
     root: &Path,
     n: usize,
     state: Option<PathBuf>,
@@ -820,15 +830,15 @@ fn dump_chunks(
     let out = out.ok_or_else(|| villa::Error::invalid("--dump-chunks needs --out FILE"))?;
     let rt = runtime()?;
     let state_dir = state.unwrap_or_else(|| scratch("dump"));
-    std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(&state_dir, eval_parsers())
+    eitri::fs::create_dir_all(b, &state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
-    let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
+    let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    rt.block_on(index(&store, root, &[&cache]))?;
+    rt.drive(index(&store, root, &[&cache]))?;
     let texts: Vec<String> = rt
-        .block_on(hrafn::missing_with(&store, &cache, u32::MAX, false))
+        .drive(hrafn::missing_with(&store, &cache, u32::MAX, false))
         .map_err(|e| villa::Error::invalid(e.to_string()))?
         .into_iter()
         .filter(|(kind, _, _)| *kind == hrafn::KeyKind::Chunk)
@@ -837,7 +847,7 @@ fn dump_chunks(
     let all = texts.len();
     let texts = spread(texts, n);
     let json = serde_json::json!({ "texts": texts }).to_string();
-    eitri::fs::write(&out, json)
+    eitri::fs::write(b, &out, json)
         .map_err(|e| villa::Error::io(format!("{}: {e}", out.display())))?;
     Ok(format!(
         "{} of {all} chunk texts written to {}",
@@ -875,6 +885,7 @@ impl Policy {
 
 #[allow(clippy::too_many_arguments)]
 fn run_set(
+    b: &saman::Blocking,
     root: &Path,
     model: Option<String>,
     set: &str,
@@ -891,10 +902,10 @@ fn run_set(
     let spec = spec_of(model.as_deref())?;
     let rows_path = rows.unwrap_or_else(|| {
         PathBuf::from("crates/hub/hrafn/eval")
-            .join(project_name(root))
+            .join(project_name(b, root))
             .join(format!("{set}.jsonl"))
     });
-    let questions: Vec<EvalRow> = eval::read_set(&rows_path)
+    let questions: Vec<EvalRow> = eval::read_set(b, &rows_path)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", rows_path.display())))?;
     if questions.is_empty() {
         return Err(villa::Error::invalid(format!(
@@ -911,10 +922,10 @@ fn run_set(
         },
     };
     let rt = runtime()?;
-    let mut docs = open_source(&source, spec, &models, &dev, &rt)?;
+    let mut docs = open_source(b, &source, spec, &models, &dev, &rt)?;
     let mut queries = query_source
         .as_ref()
-        .map(|a| open_source(a, spec, &models, &dev, &rt))
+        .map(|a| open_source(b, a, spec, &models, &dev, &rt))
         .transpose()?;
     let model_id = docs.id();
     let dims = docs.dims()?;
@@ -927,14 +938,14 @@ fn run_set(
         )));
     }
     let state_dir = state.clone().unwrap_or_else(|| scratch("run"));
-    std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(&state_dir, eval_parsers())
+    eitri::fs::create_dir_all(b, &state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
+    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)
     let (fp, record) = eval_fingerprint(&model_id, dims);
-    let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
+    let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    rt.block_on(cache.set_centring(policy.centre))
+    rt.drive(cache.set_centring(policy.centre))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     annall::err_line(&format!(
         "indexing {} into {}",
@@ -942,7 +953,7 @@ fn run_set(
         state_dir.display()
     ));
     let began = clock::real_now();
-    let listed = rt.block_on(index(&store, root, &[&cache]))?;
+    let listed = rt.drive(index(&store, root, &[&cache]))?;
     annall::err_line(&format!(
         "indexed {} files in {:.0}s",
         listed.len(),
@@ -955,7 +966,7 @@ fn run_set(
     let mut embedded = 0u64;
     loop {
         let todo = rt
-            .block_on(hrafn::missing_with(&store, &cache, 256, dir_weight > 0.0))
+            .drive(hrafn::missing_with(&store, &cache, 256, dir_weight > 0.0))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         if todo.is_empty() {
             break;
@@ -973,7 +984,7 @@ fn run_set(
         ] {
             let put: Vec<_> = rows.into_iter().map(|((_, k, _), v)| (*k, v)).collect();
             if !put.is_empty() {
-                rt.block_on(cache.put(kind, dims, &put))
+                rt.drive(cache.put(kind, dims, &put))
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
         }
@@ -989,7 +1000,7 @@ fn run_set(
     annall::err_line(&format!(
         "embedded {embedded} chunks in {embed_seconds:.0}s; sampling names"
     ));
-    let names = rt.block_on(sample_names(&store, 300))?;
+    let names = rt.drive(sample_names(&store, 300))?;
     let docs = RefCell::new(docs);
     let queries = queries.map(RefCell::new);
     let base = root.to_path_buf();
@@ -1000,7 +1011,7 @@ fn run_set(
         .rerank_port
         .map(crate::search::rerank::LlamaRerank::new);
     if let Some(r) = &reranker {
-        rt.block_on(hrafn::rerank::check_installable(r))
+        rt.drive(hrafn::rerank::check_installable(r))
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
     let ask = |q: &Query| -> Answer {
@@ -1013,7 +1024,7 @@ fn run_set(
             hits: Vec::new(),
             lag: Lag::default(),
             model: None,
-            notice: None,
+            notices: Vec::new(),
         };
         let asked = match &queries {
             Some(src) => src.borrow_mut().embed_query(q),
@@ -1022,8 +1033,10 @@ fn run_set(
         let Ok(v) = asked else {
             return none();
         };
-        let now = |p: &str| eitri::fs::read_to_string(base.join(p)).ok();
-        rt.block_on(hrafn::rerank::search_reranked(
+        // the search reads the re-anchored files on saman's `FS` class, which gives this reader its token
+        let at = base.clone();
+        let now = hrafn::now_with(move |b, p| eitri::fs::read_to_string(b, at.join(p)).ok());
+        rt.drive(hrafn::rerank::search_reranked(
             &store,
             q,
             hrafn::View::Base,
@@ -1052,7 +1065,7 @@ fn run_set(
     report.exact_symbol_r1 = Some(floor);
     annall::err_line("coverage check");
     let per_file: HashMap<String, u32> = rt
-        .block_on(store.handle().read(|c| {
+        .drive(store.handle().read(|c| {
             let mut q = c.prepare(
                 "select f.path, count(*) from file f
                  join chunk c on c.parse = f.parse where f.tree = 0 group by f.path",
@@ -1097,7 +1110,7 @@ fn run_set(
     let map_yield = match map {
         Some(budget) => {
             annall::err_line(&format!("map yield at {budget} tokens"));
-            let file = |p: &str| eitri::fs::read_to_string(base.join(p)).ok();
+            let file = |p: &str| eitri::fs::read_to_string(b, base.join(p)).ok();
             let y = map_yields(&rt, &store, &questions, budget, &ask, &file)?;
             text.push_str(&yield_table(&y));
             Some(y)
@@ -1123,7 +1136,7 @@ fn run_set(
     if let Some(out) = out {
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        eitri::fs::write(&out, json)
+        eitri::fs::write(b, &out, json)
             .map_err(|e| villa::Error::io(format!("{}: {e}", out.display())))?;
     }
     Ok(text)
@@ -1162,9 +1175,14 @@ fn summary(model: &str, set: &str, r: &Report, chunks: u64, secs: f64) -> String
     s
 }
 
-fn compare_files(a: &Path, b: &Path, by: eval::Gate) -> villa::Result<(String, bool)> {
+fn compare_files(
+    b2: &saman::Blocking,
+    a: &Path,
+    b: &Path,
+    by: eval::Gate,
+) -> villa::Result<(String, bool)> {
     let load = |p: &Path| -> villa::Result<RunFile> {
-        let text = eitri::fs::read_to_string(p)
+        let text = eitri::fs::read_to_string(b2, p)
             .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))?;
         serde_json::from_str(&text).map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))
     };
@@ -1192,7 +1210,7 @@ fn compare_files(a: &Path, b: &Path, by: eval::Gate) -> villa::Result<(String, b
     Ok((s, v.pass))
 }
 
-pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
+pub fn run(b2: &saman::Blocking, env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
     let done = |r: villa::Result<String>| match r {
         Ok(text) => {
             annall::out_text(&text);
@@ -1207,14 +1225,14 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
         }
     };
     match cmd {
-        EvalCommand::Gen { root, out } => done(gen_sets(&root, out)),
+        EvalCommand::Gen { root, out } => done(gen_sets(b2, &root, out)),
         EvalCommand::Run {
             root,
             state,
             out,
             dump_chunks: Some(n),
             ..
-        } => done(dump_chunks(&root, n, state, out)),
+        } => done(dump_chunks(b2, &root, n, state, out)),
         EvalCommand::Run {
             root,
             model,
@@ -1233,6 +1251,7 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
         } => {
             let models = models.unwrap_or_else(|| crate::search::models_root(env));
             done(run_set(
+                b2,
                 &root,
                 model,
                 &set,
@@ -1250,7 +1269,7 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
                 },
             ))
         }
-        EvalCommand::Compare { a, b, by } => match compare_files(&a, &b, by) {
+        EvalCommand::Compare { a, b, by } => match compare_files(b2, &a, &b, by) {
             Ok((text, pass)) => {
                 annall::out_text(&text);
                 i32::from(!pass)

@@ -10,7 +10,7 @@ publish = false
 [features]
 # The test-only surfaces: `die_at`, the mock agent outside a sandbox, the delays the timing rows set, the web door's
 # redirect and pinned resolver
-test-hooks = []
+test-hooks = ["mimir/test-hooks"]
 # The hub's unit tests: the unsandboxed test launch, as einherjar's own tests have it
 test-support = []
 # The fuzz crate's entry into the session reducer (`session::fuzz_apply`, `fuzz_context`); off everywhere else
@@ -41,10 +41,10 @@ eitri = { path = "../eitri", version = "0.1.0" }
 mimir = { path = "../mimir", version = "0.1.0" }  # the provider proxy's keys
 norn = { path = "../norn", version = "0.1.0" }
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every session
-verdandi = { path = "../verdandi", version = "0.1.0" }  # an edit's cause in the history
-similar = "2.7"
+spor = { path = "../spor", version = "0.1.0" }  # an edit's cause in the stream
+similar = { workspace = true }
 sha2.workspace = true  # a pair write's content hash (pair::disk)
-rustix.workspace = true
+rustix = { workspace = true, features = ["pipe"] }  # the keychain bus's ready pipe (net::SecretsBus)
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

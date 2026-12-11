@@ -165,8 +165,9 @@ pub struct SelfCheck {
 }
 
 /// Looks at a device (a llama.cpp device id) for another program using it, given our own engines' pids: the reason it is
-/// held, or none ([`super::engine_hold::Probe::foreign`] on this machine, a test's stand-in in the tests).
-pub type HoldFn = Arc<dyn Fn(&str, &[i32]) -> Option<String> + Send + Sync>;
+/// held, or none ([`super::engine_hold::Probe::foreign`] on this machine, a test's stand-in in the tests). It runs on a
+/// blocking thread, whose token it gets.
+pub type HoldFn = Arc<dyn Fn(&saman::Blocking, &str, &[i32]) -> Option<String> + Send + Sync>;
 
 /// What the engine runs.
 pub struct EngineSpec {
@@ -276,6 +277,8 @@ struct Seen {
     state: EngineState,
     /// Why the engine waits now (a program uses the GPU, or its video memory is short); none while it works.
     held: Option<String>,
+    /// The engine's place under the supervisor ([`LocalEngine::child_state`]).
+    child: saman::supervise::ChildState,
 }
 
 /// What the engine's handle and its owner share: the owner writes both.
@@ -302,6 +305,10 @@ enum Cmd {
         reply: oneshot::Sender<Result<usize, EmbedError>>,
     },
     Close {
+        reply: oneshot::Sender<()>,
+    },
+    /// The hub's stop: a close, then the owner ends.
+    Stop {
         reply: oneshot::Sender<()>,
     },
 }
@@ -390,6 +397,8 @@ pub struct LocalEngine {
     identity: Identity,
     /// The owner's queue; the owner starts with the first request.
     cmds: OnceLock<mpsc::UnboundedSender<Cmd>>,
+    /// The owner's task, joined by [`LocalEngine::stop`].
+    task: Mutex<Option<crate::clock::Spawned<()>>>,
 }
 
 /// How a request failed.
@@ -474,9 +483,11 @@ pub(super) async fn http(
         s.read_to_end(&mut raw).await.map_err(|e| e.to_string())?;
         crate::embed::split_response(&raw)
     };
-    crate::clock::timeout(REQUEST_WAIT, crate::clock::real(asked))
-        .await
-        .unwrap_or_else(|_| Err("the engine did not answer in time".into()))
+    match crate::clock::timeout(REQUEST_WAIT, crate::clock::real(asked)).await {
+        Ok(answer) => answer,
+        // we stopped waiting; whether the engine died is read from its exit (`died` of the step), not from this
+        Err(stund::Elapsed) => Err("gave up waiting for the engine to answer".into()),
+    }
 }
 
 /// The vectors of TEXTS from the engine on PORT, in one request, normalised.
@@ -547,8 +558,14 @@ async fn count(port: u16, text: String) -> Result<usize, EmbedError> {
 }
 
 /// The model's size in bytes (0 when the file is not there: a test's engine).
-fn gguf_bytes(spec: &EngineSpec) -> u64 {
-    std::fs::metadata(&spec.gguf).map_or(0, |m| m.len())
+async fn gguf_bytes(spec: &EngineSpec) -> u64 {
+    let gguf = spec.gguf.clone();
+    saman::blocking::FS
+        .run("muninn-gguf-size", move |b| {
+            eitri::fs::metadata(b, &gguf).map_or(0, |m| m.len())
+        })
+        .await
+        .unwrap_or(0)
 }
 
 /// DEVICE's free memory in MiB: the spec's own read, else as the engine lists it (`--list-devices`); none when neither
@@ -556,13 +573,13 @@ fn gguf_bytes(spec: &EngineSpec) -> u64 {
 async fn device_free(spec: &EngineSpec, device: &str) -> Option<u64> {
     let (exe, native, d) = (spec.exe.clone(), spec.free.clone(), device.to_owned());
     spec.devices
-        .reading(device, move || {
+        .reading(device, move |b| {
             if let Some(read) = native
-                && let Some(free) = read(&d)
+                && let Some(free) = read(b, &d)
             {
                 return Some(free);
             }
-            let text = super::engine_doctor::list_devices(&exe);
+            let text = super::engine_doctor::list_devices(b, &exe);
             super::engine_pick::parse_devices(&text)
                 .into_iter()
                 .find(|x| x.id == d)
@@ -588,7 +605,7 @@ async fn look(
     if let Some(look) = spec.hold.clone() {
         let own: Vec<i32> = running.map(|(p, _)| p).into_iter().collect();
         let d = device.clone();
-        if let Ok(Some(why)) = crate::clock::blocking(move || look(&d, &own)).await {
+        if let Ok(Some(why)) = crate::clock::blocking(move |b| look(b, &d, &own)).await {
             return Some(why);
         }
     }
@@ -596,7 +613,7 @@ async fn look(
     // memory another program takes while it runs
     let (_, baseline) = running?;
     let free = free_of_ours(&spec, &device, device_free(&spec, &device).await);
-    let need = engine_limits::vram_need_mib(gguf_bytes(&spec), ctx);
+    let need = engine_limits::vram_need_mib(gguf_bytes(&spec).await, ctx);
     engine_hold::vram_taken(baseline, free, need)
 }
 
@@ -634,8 +651,9 @@ async fn start(
         None => None,
     };
     let full = s.ctx.max(need);
+    let size = gguf_bytes(&s).await;
     let fits = |ctx: u32| {
-        let mib = engine_limits::vram_need_mib(gguf_bytes(&s), ctx);
+        let mib = engine_limits::vram_need_mib(size, ctx);
         engine_limits::vram_check(mib, before, s.limits.vram_mib)
     };
     let ctx = if gpu.is_none() || fits(full).is_ok() {
@@ -685,18 +703,12 @@ async fn start(
         tracing::warn!("search: {n}");
     }
     let folder = s.exe.parent().map(PathBuf::from).unwrap_or_default();
+    let libs = super::engine_doctor::lib_path_async(&s.exe).await;
     let spawn = draugr::Spec {
         program,
         args,
         // the release's libraries sit beside its server, and its runtime archive's in a folder next to its own
-        env: draugr::env::build(
-            ENV,
-            ENV_PREFIXES,
-            &[(
-                "LD_LIBRARY_PATH",
-                super::engine_doctor::lib_path(&s.exe).as_os_str(),
-            )],
-        ),
+        env: draugr::env::build(ENV, ENV_PREFIXES, &[("LD_LIBRARY_PATH", libs.as_os_str())]),
         cwd: Some(folder),
         stdin_null: true,
         pass_fds: Vec::new(),
@@ -780,7 +792,7 @@ async fn start(
         // ours counted back in, so neither this engine nor a restart of it reads as another program
         let own = match (before, after) {
             (Some(b), Some(a)) => b.saturating_sub(a),
-            _ => engine_limits::vram_need_mib(gguf_bytes(&s), ctx),
+            _ => engine_limits::vram_need_mib(size, ctx),
         };
         r._ours = Some(s.devices.claim(d, own));
         r.baseline = free_of_ours(&s, d, after);
@@ -907,9 +919,29 @@ struct Owner {
     /// The starts begun: the number of the one in flight.
     starts: u64,
     last_use: stund::Instant,
+    /// The process under the supervisor (transient: an idle stop is no crash). It counts the crashes; the engine's own
+    /// retries (a request sent again once, a refusal's wait) stay as they are, each restart counting once.
+    sup: saman::supervise::Supervised,
 }
 
 impl Owner {
+    /// A start was begun: the process is the supervised child's now.
+    fn child_started(&mut self) {
+        self.sup.started();
+        self.publish_child();
+    }
+
+    /// The process ended: NORMAL when on purpose (an idle stop, a close, a refusal), else a crash.
+    fn child_ended(&mut self, normal: bool) {
+        self.sup.ended(normal);
+        self.publish_child();
+    }
+
+    fn publish_child(&self) {
+        let now = self.sup.state();
+        self.publish(|s| s.child = now);
+    }
+
     fn publish(&self, f: impl FnOnce(&mut Seen)) {
         self.shared.seen.send_if_modified(|s| {
             let was = s.clone();
@@ -991,6 +1023,15 @@ impl Owner {
                     self.close(&mut w).await;
                     annall::done(reply.send(()), "close reply");
                 }
+                // the hub's stop: the same end as a close, and the owner ends too
+                Woke::Cmd(Some(Cmd::Stop { reply })) => {
+                    while let Ok(p) = prx.try_recv() {
+                        self.progressed(p, &w);
+                    }
+                    self.close(&mut w).await;
+                    annall::done(reply.send(()), "stop reply");
+                    return;
+                }
                 Woke::Started(s) => {
                     w.start = None;
                     self.started(s, &mut w);
@@ -1022,6 +1063,8 @@ impl Owner {
                             self.spec.idle.as_secs()
                         );
                         self.transition(EngineState::Draining);
+                        // an end on purpose, told before the process goes: no crash
+                        self.child_ended(true);
                         end(r).await;
                         self.transition(EngineState::Absent);
                     }
@@ -1086,6 +1129,8 @@ impl Owner {
             self.transition(EngineState::Draining);
             end(r).await;
         }
+        // whatever ran (a start dropped midway, a process) ended on purpose
+        self.child_ended(true);
         self.settle_state();
     }
 
@@ -1116,6 +1161,8 @@ impl Owner {
             }
             Err(f) => {
                 tracing::warn!("search: {}", f.why);
+                // a refusal (the self-check) is the engine's answer, not a crash; any other failed start is one
+                self.child_ended(f.refusal.is_some());
                 if let Some(reason) = f.refusal {
                     self.refused = Some(Refused {
                         reason,
@@ -1233,6 +1280,11 @@ impl Owner {
     /// A start with a context of at least CTX; a process that is dead or too small is ended first.
     fn begin_start(&mut self, w: &mut Slots, ctx: u32, ptx: &mpsc::UnboundedSender<Progress>) {
         let old = self.running.take();
+        if let Some(o) = &old {
+            // a process that died by itself is a crash; one ended for a larger context is not
+            self.child_ended(!o.dead.load(Ordering::SeqCst));
+        }
+        self.child_started();
         self.transition(match old {
             Some(_) => EngineState::Draining,
             None => EngineState::Starting { pid: None },
@@ -1255,6 +1307,10 @@ impl Owner {
             }
             self.refused = None;
             self.transition(EngineState::Absent);
+        }
+        // down for its crashes: no start until the hub restarts, and the request has the reason
+        if let Some(why) = self.sup.refusal() {
+            return Next::Done(Err(EmbedError(why)));
         }
         let s = &self.spec;
         let max = s.record.max_tokens as usize;
@@ -1340,12 +1396,22 @@ impl Owner {
             let begun = crate::clock::real_now();
             let got = post_embeddings(port, &batch).await;
             let died = match (&got, reaped) {
-                (Err(Fail::Broke(_)), Some(mut reaped)) => crate::clock::timeout(
-                    REAP_WAIT,
-                    crate::clock::real(async move { reaped.wait_for(|d| *d).await.is_ok() }),
-                )
-                .await
-                .unwrap_or(false),
+                (Err(Fail::Broke(_)), Some(reaped)) => {
+                    // the process's exit says whether it died: wait a while for that signal, then read it; the wait's
+                    // end alone says nothing
+                    let mut waiting = reaped.clone();
+                    annall::done(
+                        crate::clock::timeout(
+                            REAP_WAIT,
+                            crate::clock::real(async move {
+                                waiting.wait_for(|d| *d).await.map(|_| ())
+                            }),
+                        )
+                        .await,
+                        "the engine's exit",
+                    );
+                    *reaped.borrow()
+                }
                 (Err(Fail::Broke(_)), None) => true,
                 _ => false,
             };
@@ -1410,6 +1476,8 @@ impl Owner {
                     drop(r);
                     self.transition(EngineState::Absent);
                 }
+                // it died in a request: a crash, counted
+                self.child_ended(false);
                 if job.restarted {
                     return self.finish(
                         job,
@@ -1461,11 +1529,13 @@ impl LocalEngine {
                 seen: watch::Sender::new(Seen {
                     state: EngineState::Absent,
                     held: None,
+                    child: saman::supervise::ChildState::Starting,
                 }),
                 docs: Mutex::new(VecDeque::new()),
             }),
             identity,
             cmds: OnceLock::new(),
+            task: Mutex::new(None),
         }
     }
 
@@ -1483,10 +1553,14 @@ impl LocalEngine {
                 starting: None,
                 starts: 0,
                 last_use: crate::clock::now(),
+                sup: saman::supervise::Supervised::new(
+                    "search-engine",
+                    saman::supervise::Policy::Transient,
+                ),
             };
             // untracked: its start waits on the process in real time, and an advance of the hub's clock must not wait
             // for it (each caller waits on its own answer)
-            drop(crate::clock::spawn_untracked(
+            *saman::lock(&self.task) = Some(crate::clock::spawn_untracked(
                 "search:engine",
                 owner.run(rx),
             ));
@@ -1521,6 +1595,11 @@ impl LocalEngine {
             },
             other => other,
         }
+    }
+
+    /// The engine's place under the supervisor (`saman::supervise`).
+    pub fn child_state(&self) -> saman::supervise::ChildState {
+        self.shared.seen.borrow().child
     }
 
     /// The running process's pid; none while none runs.
@@ -1611,6 +1690,27 @@ impl LocalEngine {
         self.answer(rx).await
     }
 
+    /// The engine ends for good (the hub's stop): its process ends (as [`LocalEngine::close`] does), then its owner's
+    /// task, and every request after it is answered "has ended". A second stop finds nothing to do.
+    pub async fn stop(&self) {
+        if let Some(tx) = self.cmds.get() {
+            let (reply, rx) = oneshot::channel();
+            if tx.send(Cmd::Stop { reply }).is_ok() {
+                annall::done(rx.await, "engine stop");
+            }
+        }
+        let task = saman::lock(&self.task).take();
+        if let Some(t) = task {
+            // the owner returned after its reply; an owner still in its last step is ended here
+            let r = t.stop().await;
+            if r.as_ref()
+                .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
+            {
+                annall::done(r, "engine stop");
+            }
+        }
+    }
+
     /// Ends the process, if one runs, also one that is starting (at once: F3c). A refusal stays: it ends at its
     /// `retry_at`.
     pub async fn close(&self) {
@@ -1676,6 +1776,10 @@ impl super::engine_pool::Lane for LocalEngine {
 
     fn holding(&self) -> Option<String> {
         LocalEngine::holding(self)
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(LocalEngine::stop(self))
     }
 
     fn embed<'a>(

@@ -50,6 +50,7 @@ print_stderr = "deny"
 dbg_macro = "deny"
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
 
 [lints]
 workspace = true

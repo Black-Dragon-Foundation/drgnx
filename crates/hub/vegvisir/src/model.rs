@@ -216,12 +216,30 @@ pub struct MachineFact {
     pub runner: Option<RunnerFact>,
 }
 
+/// The dot of a runner on the map, by what its state asks of the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunnerLook {
+    /// In rotation.
+    Ready,
+    /// Out of rotation (benched, unproven, old protocol, or no link yet).
+    Out,
+    /// Needs the user (a login, keys, a confirm).
+    Attention,
+    Error,
+    /// On its way in or out (draining, preempting, sleeping).
+    Subtle,
+}
+
 /// A runner's side of a machine: trust, state (its reason when it is out of rotation), jobs, icon and, for cloud, the
 /// cost text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerFact {
     pub trust: String,
+    /// The state in words, for a person to read; nothing reads it back ([`RunnerFact::look`] is the dot's input).
     pub state: String,
+    /// How the state looks on the map: the dot's face. The hub sets it from its typed state.
+    pub look: RunnerLook,
     pub jobs: u32,
     /// `monitor`, `laptop`, `server` or `cloud`.
     pub icon: String,

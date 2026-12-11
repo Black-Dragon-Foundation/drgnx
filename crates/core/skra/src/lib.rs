@@ -1,0 +1,32 @@
+//! skra (*skra*, a record, a roll): the event format, the framing, the append-only segment log, the editor's per-document
+//! journal, checkpoints and the open path.
+//!
+//! - `event`: the records (events, snapshots, seals) and their encoding, format 1; `frame`: the framing with a CRC.
+//! - `segment`: one file of framed records; `append` never waits on the disk (one syncer thread per process batches the
+//!   writes). `journal`: the editor's per-document journal, the editor its one writer; the hub only reads it.
+//! - `checkpoint` and `open`: a checkpoint every 128 events of a document, so an open replays at most 127.
+//!
+//! Depends on no SQLite and no hub crate, so the UI side may use it. Docs: `docs/develop/streams.md`.
+
+mod checkpoint;
+mod event;
+mod frame;
+mod journal;
+mod open;
+mod segment;
+mod syncer;
+
+pub use checkpoint::{
+    CHECKPOINT_EVERY, Checkpoint, DocIndex, IndexSource, file_stamp, write_checkpoint,
+};
+pub use event::{
+    DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, Op, REDACTED, Record, Seal, Snapshot,
+    StreamId, TaskId, Version, WriterId, content_hash, decode, encode, redact_payload, text_span,
+};
+pub use frame::{FRAME, frame, unframe};
+pub use journal::{
+    BadRecord, BadWhy, Intake, Journal, JournalPos, SEGMENT_BYTES, Unsaved, doc_id_of,
+};
+pub use open::{Opened, open_document};
+pub use segment::{Records, Segment};
+pub use syncer::{BATCH, BATCH_WAIT};

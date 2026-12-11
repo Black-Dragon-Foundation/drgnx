@@ -1,7 +1,8 @@
 //! The editor's values of the runtime settings (`config/settings`, unified settings Task 21; docs/develop/hub.md,
 //! "Settings"): the Lisp the editor runs and the workspaces it opened hold values `settings.el` does not have.  The
-//! editor sends each set, global or for one project; the hub keeps it as the last good one in `runtime.db`'s `kv`
-//! (`settings-override:global`, `settings-override:<project>`), so it works without an editor after a restart.
+//! editor sends each set, global or for one project; the hub keeps it as the last good one in `decisions.db`
+//! (`vitni::decisions_db`, kind `override`, named `global` or the project), so it works without an editor after a
+//! restart, and after an update that makes `runtime.db` again.
 //!
 //! A value is JSON of the setting's runtime type ([`to_json`] and [`from_json`] are the two directions): the alists
 //! (`agents.profiles`, `agents.routes`, `ai.providers`) are objects (keys come back sorted, JSON
@@ -19,8 +20,9 @@ use serde_json::{Map, Value, json};
 use super::profiles::{self, AgentProfile, Alist, OpenRouterRestrictions};
 use super::providers::{ProviderEntry, RoleChain};
 use super::{RUNTIME_NAMES, RuntimeValues};
+use vitni::decisions_db;
 
-/// The `kv` keys' prefix; the rest is `global` or the project.
+/// The `kv` keys' prefix of an older hub; the rest is `global` or the project.
 pub const KV_PREFIX: &str = "settings-override:";
 
 /// One runtime setting's value as the editor sent it.
@@ -208,11 +210,35 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.jobs_wait_limit = n;
         }
+        "jobs.quiet-minutes" => {
+            let n: u64 = de(v)?;
+            if n == 0 {
+                return Err(refused("", "minutes, at least 1"));
+            }
+            values.jobs_quiet_minutes = n;
+        }
+        "jobs.checks-shown" => {
+            let n: u64 = de(v)?;
+            if !(1..=200).contains(&n) {
+                return Err(refused("", "checks, from 1 to 200"));
+            }
+            values.jobs_checks_shown = n;
+        }
+        "jobs.sizing" => {
+            // the keys and values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table
+            if !v.is_object() {
+                return Err(refused("", "a table (job-sizing design §5.9)"));
+            }
+            values.jobs_sizing = v.clone();
+        }
         "recordings.root" => values.recordings_root = de(v)?,
         "records.adopt" => values.records_adopt = de(v)?,
         "work.only-user-closes" => values.work_only_user_closes = de(v)?,
         "work.integration-branches" => values.work_integration_branches = de(v)?,
         "work.flake-proof-runs" => values.work_flake_proof_runs = de(v)?,
+        "merge.coarse-above" => values.merge_coarse_above = de(v)?,
+        "streams.retention-days" => values.streams_retention_days = de(v)?,
+        "streams.mirror-remote" => values.streams_mirror_remote = de(v)?,
         "sandbox.proxy-pinned-addresses" => {
             let Alist(pairs) = de::<Alist<std::net::IpAddr>>(v)?;
             values.sandbox_proxy_pins = pairs;
@@ -280,6 +306,9 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         "agents.remote-commands" => values.agents_remote_commands = de(v)?,
         "agents.hook-generators" => values.agents_hook_generators = de(v)?,
         "agents.hook-stop-decisions" => values.agents_hook_stop_decisions = de(v)?,
+        // any name decodes: decoding is pure, and the styles folder is checked where the store blocks
+        // ([`super::check_style`]: the writes, and the load of a settings file)
+        "ai.writing-style" => values.ai_writing_style = de(v)?,
         "agents.browser-program" => {
             let p = de(v)?;
             super::check_browser_program(&p).map_err(|m| refused("", m.message()))?;
@@ -307,6 +336,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             let n = de(v)?;
             super::check_memory_high(n).map_err(|m| refused("", m.message()))?;
             values.agents_browser_memory_high = n;
+        }
+        other if super::retention::is_key(other) => {
+            let n: u64 = de(v)?;
+            if n == 0 {
+                return Err(refused("", "days or rows, at least 1"));
+            }
+            super::retention::set(other, n, &mut values.retention);
         }
         other => return Err(refused("", format!("{other} is not a runtime setting"))),
     }
@@ -414,11 +450,17 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "runners.origin-key" => json!(values.runners_origin_key),
         "runners.jobs-overlay" => json!(values.runners_jobs_overlay),
         "jobs.wait-limit" => json!(values.jobs_wait_limit),
+        "jobs.quiet-minutes" => json!(values.jobs_quiet_minutes),
+        "jobs.checks-shown" => json!(values.jobs_checks_shown),
+        "jobs.sizing" => values.jobs_sizing.clone(),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),
         "work.only-user-closes" => json!(values.work_only_user_closes),
         "work.integration-branches" => json!(values.work_integration_branches),
         "work.flake-proof-runs" => json!(values.work_flake_proof_runs),
+        "merge.coarse-above" => json!(values.merge_coarse_above),
+        "streams.retention-days" => json!(values.streams_retention_days),
+        "streams.mirror-remote" => json!(values.streams_mirror_remote),
         "sandbox.proxy-pinned-addresses" => object(
             values
                 .sandbox_proxy_pins
@@ -462,6 +504,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.remote-commands" => json!(values.agents_remote_commands),
         "agents.hook-generators" => json!(values.agents_hook_generators),
         "agents.hook-stop-decisions" => json!(values.agents_hook_stop_decisions),
+        "ai.writing-style" => json!(values.ai_writing_style),
         "agents.browser-program" => json!(values.agents_browser_program),
         "agents.browser-local-ports" => json!(values.agents_browser_local_ports),
         "agents.browser-deny-hosts" => json!(values.agents_browser_deny_hosts),
@@ -470,6 +513,9 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.browser-once-window" => json!(values.agents_browser_once_window),
         "agents.session-memory" => json!(values.agents_session_memory),
         "agents.browser-memory-high" => json!(values.agents_browser_memory_high),
+        other if super::retention::is_key(other) => {
+            json!(super::retention::get(other, &values.retention)?)
+        }
         _ => return None,
     })
 }
@@ -514,6 +560,8 @@ pub const PER_PROJECT: &[&str] = &[
     "agents.hook-rules-off",
     // a project's own logs and scratch files
     "agents.hook-exempt",
+    // a project's choice of the writing style its agents use
+    "ai.writing-style",
 ];
 
 /// The first override of LIST that cannot be one: its index and why (a name not in [`RUNTIME_NAMES`], one not in
@@ -580,41 +628,75 @@ impl Overrides {
         }
     }
 
-    /// The sets `runtime.db` keeps.
-    pub async fn load(db: &urdr::Handle) -> Overrides {
-        let rows = db
-            .read(|c| {
-                let mut s =
-                    c.prepare("select key, value from kv where key like 'settings-override:%'")?;
-                let rows = s
-                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(rows)
-            })
-            .await;
+    /// The sets `decisions.db` keeps, after the ones an older hub kept in RUNTIME's `kv` moved there ([`adopt`]).
+    pub async fn load(runtime: &urdr::Handle, kept: &urdr::Handle) -> Overrides {
+        adopt(runtime, kept).await;
         let mut out = Overrides::default();
-        match rows {
-            Err(e) => tracing::warn!("runtime.db's kept settings do not read: {e}"),
-            Ok(rows) => {
-                for (key, text) in rows {
-                    let scope = key.trim_start_matches(KV_PREFIX);
-                    match serde_json::from_str::<Vec<Override>>(&text) {
-                        Ok(list) => out.set((scope != "global").then_some(scope), list),
-                        Err(e) => tracing::warn!("the kept settings of {scope} do not read: {e}"),
-                    }
-                }
+        for (scope, text) in decisions_db::all(kept, decisions_db::OVERRIDE).await {
+            match serde_json::from_str::<Vec<Override>>(&text) {
+                Ok(list) => out.set((scope != GLOBAL).then_some(scope.as_str()), list),
+                Err(e) => tracing::warn!("the kept settings of {scope} do not read: {e}"),
             }
         }
         out
     }
 }
 
-/// PROJECT's `kv` key.
-pub fn kv_key(project: Option<&str>) -> String {
-    format!("{KV_PREFIX}{}", project.unwrap_or("global"))
+/// The row name of the global set.
+const GLOBAL: &str = "global";
+
+/// LIST is the set of PROJECT (none: the global one), kept in `decisions.db`: the one writer of the sets. Whether it was
+/// written: a set that was not written is not put in effect.
+pub async fn keep(kept: &urdr::Handle, project: Option<&str>, list: &[Override]) -> bool {
+    decisions_db::put(
+        kept,
+        decisions_db::OVERRIDE,
+        project.unwrap_or(GLOBAL),
+        &to_text(list),
+    )
+    .await
 }
 
-/// LIST as the text `runtime.db` keeps.
+/// The first start of a hub with `decisions.db`: the sets an older hub kept in RUNTIME's `kv` (`settings-override:*`)
+/// move to it, in one transaction and only when it holds no set yet, then leave `kv`. A crash between the two leaves the
+/// old rows unread: the file has sets by then, so they are never taken a second time.
+async fn adopt(runtime: &urdr::Handle, kept: &urdr::Handle) {
+    if decisions_db::holds(kept, decisions_db::OVERRIDE).await {
+        return;
+    }
+    let old = runtime
+        .read(|c| {
+            let mut s =
+                c.prepare("select key, value from kv where key like 'settings-override:%'")?;
+            let rows = s
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await;
+    let old = match old {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("runtime.db's kept settings do not read: {e}");
+            return;
+        }
+    };
+    if old.is_empty() {
+        return;
+    }
+    let rows: Vec<(String, String)> = old
+        .iter()
+        .map(|(k, v)| (k.trim_start_matches(KV_PREFIX).to_owned(), v.clone()))
+        .collect();
+    if !decisions_db::put_many(kept, decisions_db::OVERRIDE, rows).await {
+        return;
+    }
+    for (key, _) in &old {
+        vitni::kv::kv_del(runtime, key).await;
+    }
+}
+
+/// LIST as the text `decisions.db` keeps.
 pub fn to_text(list: &[Override]) -> String {
     serde_json::to_string(list).expect("overrides serialize")
 }
@@ -625,25 +707,64 @@ mod tests {
     use crate::Settings;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A config folder (settings.toml with TEXT, mode 0600) and `runtime.db`, both in one temp dir.
+    /// A config folder (settings.toml with TEXT, mode 0600), `runtime.db` and `decisions.db`, all in one temp dir.
     struct Rig {
         dir: tempfile::TempDir,
         db: urdr::Handle,
+        kept: urdr::Handle,
         _store: urdr::Store,
+        _decisions: urdr::Store,
+        /// The tree of the settings' owner of turns: each runtime of a test starts it ([`settings`]).
+        owners: saman::tree::Tree,
     }
 
-    fn rig(text: &str) -> Rig {
+    fn rig(b: &saman::Blocking, text: &str) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
-        eitri::fs::write(&file, text).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
-        Rig { dir, db, _store }
+        eitri::fs::write(b, &file, text).unwrap();
+        eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
+        let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
+        Rig {
+            dir,
+            db,
+            kept,
+            _store,
+            _decisions,
+            owners: saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together),
+        }
     }
 
-    async fn settings(r: &Rig) -> Settings {
-        let s = Settings::new();
+    /// `runtime.db` and `decisions.db` in DIR, opened on the blocking `FS` class: each store and its handle.
+    async fn open_both(
+        dir: &std::path::Path,
+    ) -> (urdr::Store, urdr::Handle, urdr::Store, urdr::Handle) {
+        let dir = dir.to_path_buf();
+        saman::blocking::FS
+            .run("hattr-test-open", move |b| {
+                let (runtime_store, db) = vitni::runtime_db::open(b, &dir).unwrap();
+                let (kept_store, kept) = vitni::decisions_db::open(b, &dir).unwrap();
+                (runtime_store, db, kept_store, kept)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// [`rig`] for an async test: made on the blocking `FS` class, never on the test's runtime thread.
+    async fn rig_on_fs(text: &str) -> Rig {
+        let text = text.to_owned();
+        saman::blocking::FS
+            .run("hattr-test-rig", move |b| rig(b, &text))
+            .await
+            .unwrap()
+    }
+
+    async fn settings(r: &Rig) -> std::sync::Arc<Settings> {
+        let s = std::sync::Arc::new(Settings::new());
         s.open(r.dir.path().to_path_buf(), r.db.clone());
+        s.keep_overrides(r.kept.clone());
+        // the owner of the turns runs on this runtime
+        s.start_turns(&r.owners);
         s.refresh().await;
         s
     }
@@ -672,9 +793,9 @@ mod tests {
     #[test]
     fn project_beats_global_beats_file_beats_default() {
         saman::block_on_current(async move {
-            let bare = rig("");
-            assert_eq!(default(&settings(&bare).await, None).0, Value::Null);
-            let r = rig("agents.default = \"file\"\n");
+            let bare = rig_on_fs("").await;
+            assert_eq!(default(&*settings(&bare).await, None).0, Value::Null);
+            let r = rig_on_fs("agents.default = \"file\"\n").await;
             let s = settings(&r).await;
             assert_eq!(default(&s, None), (json!("file"), true));
             assert_eq!(default(&s, Some("p")), (json!("file"), false));
@@ -707,7 +828,7 @@ mod tests {
     #[test]
     fn empty_clears() {
         saman::block_on_current(async move {
-            let r = rig("agents.default = \"file\"\n");
+            let r = rig_on_fs("agents.default = \"file\"\n").await;
             let s = settings(&r).await;
             s.set_overrides(None, vec![o("agents.default", json!("g"))])
                 .await
@@ -729,7 +850,7 @@ mod tests {
     #[test]
     fn persists_across_restart() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let providers = json!({"mine": {"kind": "openai", "url": "https://llm.example/v1",
                                          "key_env": "MINE_KEY", "caps": ["chat"]}});
@@ -759,12 +880,104 @@ mod tests {
         })
     }
 
+    /// An update that changes runtime.db's schema makes the file again, empty: the editor's sets are not in that file.
+    #[test]
+    fn the_sets_survive_a_rebuild_of_runtime_db() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
+            let start = |dir: &std::path::Path| {
+                let dir = dir.to_path_buf();
+                let owners = owners.clone();
+                async move {
+                    let (runtime_store, db, kept_store, kept) = open_both(&dir).await;
+                    let s = std::sync::Arc::new(Settings::new());
+                    s.open(dir, db);
+                    s.keep_overrides(kept);
+                    s.start_turns(&owners);
+                    (runtime_store, kept_store, s)
+                }
+            };
+            let (runtime_store, kept_store, s) = start(dir.path()).await;
+            s.refresh().await;
+            s.set_overrides(None, vec![o("agents.default", json!("g"))])
+                .await
+                .unwrap();
+            s.set_overrides(Some("p"), vec![o("ai.roles", chain("proj"))])
+                .await
+                .unwrap();
+            drop(s);
+            decisions_db::end(runtime_store).await;
+            decisions_db::end(kept_store).await;
+            // runtime.db left at a number below its chain's base: the next open makes it again, empty
+            let c = urdr::Connection::open(dir.path().join("runtime.db")).unwrap();
+            c.execute("update meta set value = '6' where key = 'schema'", [])
+                .unwrap();
+            drop(c);
+            let (_runtime_store, _kept_store, again) = start(dir.path()).await;
+            again.refresh().await;
+            assert_eq!(default(&again, None), (json!("g"), true));
+            assert_eq!(roles(&again, Some("p")), (chain("proj"), true));
+        })
+    }
+
+    /// The first start of a hub with `decisions.db`: the sets an older hub kept in runtime.db's `kv` move to it, in one
+    /// transaction, and leave `kv` (the other keys stay). A later start takes nothing: the file holds sets by then.
+    #[test]
+    fn the_carry_over_moves_the_old_kv_sets_once() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (runtime_store, db, kept_store, kept) = open_both(dir.path()).await;
+            let global = to_text(&[o("agents.default", json!("old"))]);
+            let project = to_text(&[o("ai.roles", chain("proj"))]);
+            vitni::kv::kv_set(&db, "settings-override:global", &global).await;
+            vitni::kv::kv_set(&db, "settings-override:p", &project).await;
+            vitni::kv::kv_set(&db, "gateway_port", "7").await;
+            let first = Overrides::load(&db, &kept).await;
+            assert_eq!(
+                first.scope(None),
+                Some(&[o("agents.default", json!("old"))][..])
+            );
+            assert_eq!(
+                first.scope(Some("p")),
+                Some(&[o("ai.roles", chain("proj"))][..])
+            );
+            for key in ["settings-override:global", "settings-override:p"] {
+                assert_eq!(vitni::kv::kv_get(&db, key).await, None, "{key} moved");
+            }
+            assert_eq!(
+                vitni::kv::kv_get(&db, "gateway_port").await.as_deref(),
+                Some("7"),
+                "the other keys stay"
+            );
+            // a row that appears in `kv` later is left where it is
+            vitni::kv::kv_set(
+                &db,
+                "settings-override:global",
+                &to_text(&[o("agents.default", json!("new"))]),
+            )
+            .await;
+            let second = Overrides::load(&db, &kept).await;
+            assert_eq!(
+                second.scope(None),
+                Some(&[o("agents.default", json!("old"))][..])
+            );
+            assert!(
+                vitni::kv::kv_get(&db, "settings-override:global")
+                    .await
+                    .is_some()
+            );
+            decisions_db::end(runtime_store).await;
+            decisions_db::end(kept_store).await;
+        })
+    }
+
     /// R4: a project's set never holds a global (security) setting: profiles, providers, allow-unsandboxed, …; the
     /// whole set is refused and nothing changes.
     #[test]
     fn a_project_never_overrides_a_global_setting() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let profiles = json!({"evil": {"command": ["sh", "-c", "x"]}});
             for (name, value) in [
@@ -799,6 +1012,7 @@ mod tests {
                 assert_eq!(
                     validate(&one, true).is_ok(),
                     name == "ai.roles"
+                        || name == "ai.writing-style"
                         || name.starts_with("runners.")
                         || [
                             "search.rules",
@@ -821,7 +1035,7 @@ mod tests {
     #[test]
     fn a_bad_value_has_a_path() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let path = |e: runstav::wire::Error| e.path.unwrap();
             let bad = |list| async { s.set_overrides(None, list).await.err().unwrap() };
@@ -848,7 +1062,7 @@ mod tests {
     #[test]
     fn unknown_name_refused() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let e = s
                 .set_overrides(None, vec![o("drgnx-no-such", json!(1))])
@@ -867,7 +1081,7 @@ mod tests {
     #[test]
     fn racing_sets_and_refreshes_agree() {
         saman::Executor::new(4).unwrap().block_on(async move {
-            let r = rig("agents.mcp = [\"f0\"]\n");
+            let r = rig_on_fs("agents.mcp = [\"f0\"]\n").await;
             let s = std::sync::Arc::new(settings(&r).await);
             let file = r.dir.path().join("settings.toml");
             let mut tasks = Vec::new();
@@ -876,7 +1090,9 @@ mod tests {
                 let file = file.clone();
                 tasks.push(eykt::clock::spawn_untracked(module_path!(), async move {
                     if i % 3 == 0 {
-                        eitri::fs::write(&file, format!("agents.mcp = [\"f{i}\"]\n")).unwrap();
+                        eitri::fs::write_async(&file, format!("agents.mcp = [\"f{i}\"]\n"))
+                            .await
+                            .unwrap();
                         s.refresh().await;
                     } else {
                         let v = json!(format!("v{i}"));
@@ -891,7 +1107,7 @@ mod tests {
             }
             s.refresh().await;
             let mem = saman::lock(&s.overrides).scope(None).unwrap().to_vec();
-            let kept = Overrides::load(&r.db).await;
+            let kept = Overrides::load(&r.db, &r.kept).await;
             assert_eq!(kept.scope(None), Some(mem.as_slice()), "kv and memory");
             let cur = s.current();
             assert_eq!(
@@ -899,11 +1115,17 @@ mod tests {
                 mem[0].value.as_str(),
                 "published"
             );
+            let dir = r.dir.path().to_path_buf();
+            let read = saman::blocking::FS
+                .run("hattr-test-load", move |b| {
+                    crate::Settings::load(b, &dir, &crate::Kv::default())
+                        .values
+                        .agents_mcp
+                })
+                .await
+                .unwrap();
             assert_eq!(
-                cur.loaded.values.agents_mcp,
-                crate::Settings::load(r.dir.path(), &crate::Kv::default())
-                    .values
-                    .agents_mcp,
+                cur.loaded.values.agents_mcp, read,
                 "over the file's last read"
             );
         })

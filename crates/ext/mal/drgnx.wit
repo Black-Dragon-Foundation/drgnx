@@ -135,11 +135,36 @@ interface notices {
   dismiss: func(id: u64) -> result<_, error>;
 }
 
-/// Declared empty until the editing model lands.
-interface buffers {}
+/// Documents (skjal). A document is named by the number the editor gave it when it opened it. Positions are chars.
+interface buffers {
+  use types.{error};
 
-/// Declared empty until the editing model lands.
-interface views {}
+  /// The text of the chars START to END (the end is clamped to the text). At most 1048576 chars at a time.
+  text: func(doc: u64, start: u64, end: u64) -> result<string, error>;
+  /// Replace DEL chars at AT with INS, as an edit by the caller's own writer (an extension is a writer of the document's
+  /// stream). The editor refuses it on a read-only document or past the end of the text.
+  edit: func(doc: u64, at: u64, del: u64, ins: string) -> result<_, error>;
+  /// The document's language (`rust`, `markdown`, `text`).
+  language: func(doc: u64) -> result<string, error>;
+  /// The names of the writers that edited the document in this session (`ext/<name>` for an extension).
+  writers: func(doc: u64) -> result<list<string>, error>;
+}
+
+/// Views (skjal): one pane's look at a document.
+interface views {
+  use types.{error};
+
+  /// One selection, in chars: where it started and where its cursor is.
+  record range {
+    anchor: u64,
+    head: u64,
+  }
+
+  /// The user's selections in the view, now.
+  cursors: func(view: u64) -> result<list<range>, error>;
+  /// The text of the rows START to END of the view's document (each row with its newline).
+  projection: func(view: u64, start: u32, end: u32) -> result<string, error>;
+}
 
 interface entry {
   use types.{error};

@@ -1,5 +1,6 @@
 //! Running one scenario: every verb of the format (docs/develop/runtime.md).
 
+use crate::evidence::{keep_evidence, kept_files};
 use crate::hub::{self, Conn, Hub, Root, StartSpec, client_proof, hub_proof, random_hex};
 use crate::matcher::{self, Captures};
 use crate::scenario::{Scenario, Step};
@@ -17,6 +18,8 @@ pub struct Config {
     pub hub_bin: PathBuf,
     /// The scenarios' directory, absolute (`$SCENARIOS`: fixtures beside the rows).
     pub scenarios: PathBuf,
+    /// Where a failed row keeps its evidence: `<evidence>/<row name, `/` as `-`>/`, whole files (see [`keep_evidence`]).
+    pub evidence: PathBuf,
 }
 
 pub struct Runner<'a> {
@@ -24,6 +27,8 @@ pub struct Runner<'a> {
     hubs: Vec<Hub>,
     conns: BTreeMap<String, Conn>,
     spawned: BTreeMap<String, Child>,
+    /// The runners this row plays (`runner_listen`): each one's socket, which the hub dials.
+    runner_links: BTreeMap<String, std::os::unix::net::UnixListener>,
     /// The connections of `http` steps.
     http: BTreeMap<String, crate::http::Exchange>,
     caps: Captures,
@@ -32,13 +37,26 @@ pub struct Runner<'a> {
     /// The root a `root` step made: later `run` and `start` steps with no hub use it, and what `ensure` starts there
     /// is stopped with the scenario.
     active_root: Option<Arc<Root>>,
+    /// What the `journal` steps have written as the editor.
+    editor: Editor,
     /// When the scenario's `bound_s` runs out: checked before each step and each `measure` repeat (a step itself
     /// stops at its own `within_ms`).
     deadline: Instant,
     bound_s: u64,
+    /// [`Runner::end`] ran: its hubs, helpers and containers are gone.
+    ended: bool,
 }
 
 type R<T = ()> = Result<T, String>;
+
+/// The editor the `journal` steps play: the one writer of its journals, so its numbers are its own.
+#[derive(Default)]
+struct Editor {
+    /// The number of the next event of the editor's writer.
+    seq: u64,
+    /// The last text event written for each document the hub has not given parents for yet.
+    last: BTreeMap<u64, skra::EventId>,
+}
 
 /// Longest first, so `$SOCKET_DIR` is not read as `$SOCKET` and `_DIR`.
 const VAR_NAMES: [&str; 15] = [
@@ -96,42 +114,67 @@ fn root_variable_in(obj: &Map<String, Value>) -> Option<&'static str> {
 /// Run `scenario`; the error says which step failed and why, and (a row not `pending`) when each step ran and how
 /// long it took, with the end of each hub's logs: what a red that will not come again needs, kept before every hub,
 /// helper and root is gone.
-pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, Vec<f64>)>) -> R {
+pub(crate) fn run_scenario(
+    b: &saman::Blocking,
+    cfg: &Config,
+    s: &Scenario,
+    perf: &mut Vec<(String, Vec<f64>)>,
+) -> R {
     let mut r = Runner {
         cfg,
         hubs: vec![],
         conns: BTreeMap::new(),
         spawned: BTreeMap::new(),
+        runner_links: BTreeMap::new(),
         http: BTreeMap::new(),
         caps: Captures::default(),
         perf,
         started: 0,
         active_root: None,
+        editor: Editor::default(),
         deadline: Instant::now() + Duration::from_secs(s.bound_s),
         bound_s: s.bound_s,
+        ended: false,
     };
-    let start = Instant::now();
-    let mut timing = Vec::new();
-    for (i, step) in s.steps.iter().enumerate() {
-        let at = start.elapsed();
-        let ran = r.within_bound("").and_then(|()| r.step(step));
-        timing.push(format!(
-            "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
-            i + 1,
-            step.verb,
-            at.as_millis(),
-            (start.elapsed() - at).as_millis()
-        ));
-        if let Err(e) = ran {
-            let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
-            if s.pending.is_none() {
-                why.push_str(&r.failure_notes(&timing));
-                why.push_str(&r.failure_answers(&s.on_failure));
+    let ran = r.scenario(b, s);
+    r.end(b);
+    ran
+}
+
+impl Runner<'_> {
+    /// The scenario's steps, then its hubs' stall check: [`run_scenario`]'s result, before [`Runner::end`].
+    fn scenario(&mut self, b: &saman::Blocking, s: &Scenario) -> R {
+        let r = self;
+        let start = Instant::now();
+        let mut timing = Vec::new();
+        for (i, step) in s.steps.iter().enumerate() {
+            let at = start.elapsed();
+            let ran = r.within_bound("").and_then(|()| r.step(b, step));
+            timing.push(format!(
+                "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
+                i + 1,
+                step.verb,
+                at.as_millis(),
+                (start.elapsed() - at).as_millis()
+            ));
+            if let Err(e) = ran {
+                let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
+                if s.pending.is_none() {
+                    why.push_str(&r.failure_notes(b, &s.name, &timing));
+                    why.push_str(&r.failure_answers(b, &s.on_failure));
+                }
+                return Err(why);
             }
-            return Err(why);
         }
+        // a hub that held a runtime thread with a task fails the scenario, even when every step passed
+        let roots = r.hubs.iter().map(|h| &h.root).chain(r.active_root.as_ref());
+        for root in roots {
+            if let Some(said) = hub::stalls(b, root) {
+                return Err(format!("a hub stalled: {said}"));
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// How many lines of each hub's logs a failure keeps.
@@ -140,18 +183,18 @@ const FAILURE_LOG_LINES: usize = 60;
 /// What the hub's threads are doing (state letter, kernel wait channel, name) and the machine's load, for a failure
 /// that names a silent hub: an expect that sees nothing within its real time is either a hub that waits on something
 /// or a machine too busy to run it, and these lines tell which.  Best effort: nothing where `/proc` is not there.
-fn proc_waits(pid: u32) -> String {
+fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
     let mut out = String::new();
-    if let Ok(load) = eitri::fs::read_sys_to_string("/proc", "/proc/loadavg") {
+    if let Ok(load) = eitri::fs::read_sys_to_string(b, "/proc", "/proc/loadavg") {
         out.push_str(&format!("load average: {}\n", load.trim()));
     }
     let read = |p: String| {
-        eitri::fs::read_sys_to_string("/proc", p)
+        eitri::fs::read_sys_to_string(b, "/proc", p)
             .unwrap_or_default()
             .trim()
             .to_owned()
     };
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+    let Ok(tasks) = eitri::fs::read_dir(b, format!("/proc/{pid}/task")) else {
         return out;
     };
     let mut rows: Vec<String> = tasks
@@ -189,7 +232,7 @@ impl Runner<'_> {
     }
 
     /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure.
-    fn failure_notes(&self, timing: &[String]) -> String {
+    fn failure_notes(&self, b: &saman::Blocking, name: &str, timing: &[String]) -> String {
         let mut notes = format!(
             "\nthe steps (from the scenario's start):\n{}",
             timing.join("\n")
@@ -199,21 +242,64 @@ impl Runner<'_> {
                 "\nhub {} (pid {}), its stderr's last lines:\n{}\nits log's last lines:\n{}\nwhat it waits on:\n{}",
                 h.name,
                 h.pid,
-                h.log_tail_n(FAILURE_LOG_LINES),
-                h.jsonl_tail_n(FAILURE_LOG_LINES),
-                proc_waits(h.pid)
+                h.log_tail_n(b, FAILURE_LOG_LINES),
+                h.jsonl_tail_n(b, FAILURE_LOG_LINES),
+                proc_waits(b, h.pid)
             ));
+            notes.push_str(&format!(
+                "\nhub {}: its last warnings and errors:\n{}",
+                h.name,
+                h.jsonl_problems_n(b, FAILURE_LOG_LINES)
+            ));
+        }
+        // the files the row's helpers kept (a mock agent's `--log`, the recording's replay misses): gone with the root
+        // once the row fails, so they are read here
+        if let Some(root) = self.current_root(None).ok().flatten() {
+            notes.push_str(&kept_files(b, root.path()));
+        }
+        // the processes the row spawned as connections (`spawn_conn`, a bridge): their stderr, which goes to the root,
+        // and what each waits on, so a child that never answered says where it stood
+        let root = self.current_root(None).ok().flatten();
+        for (name, conn) in &self.conns {
+            let Some(pid) = conn.child_pid() else {
+                continue;
+            };
+            let err = root
+                .as_ref()
+                .map(|r| r.path().join(format!("spawn-conn-{name}.err")))
+                .and_then(|p| eitri::fs::read_to_string(b, &p).ok())
+                .unwrap_or_default();
+            let lines: Vec<&str> = err.lines().collect();
+            let from = lines.len().saturating_sub(FAILURE_LOG_LINES);
+            notes.push_str(&format!(
+                "\nconnection {name} (pid {pid}), its stderr's last lines:\n{}\nwhat it waits on:\n{}",
+                lines[from..].join("\n"),
+                proc_waits(b, pid)
+            ));
+        }
+        // the whole logs of every hub the row started and the stderr of every process it spawned, as files that outlive
+        // the root
+        let mut roots: Vec<Arc<Root>> = self.hubs.iter().map(|h| Arc::clone(&h.root)).collect();
+        roots.extend(self.active_root.clone());
+        roots.dedup_by(|a, c| a.path() == c.path());
+        for (i, root) in roots.iter().enumerate() {
+            let row = if roots.len() > 1 {
+                format!("{name}-{}", i + 1)
+            } else {
+                name.to_owned()
+            };
+            notes.push_str(&keep_evidence(b, root.path(), &row, &self.cfg.evidence));
         }
         notes
     }
 
     /// The hub's answers to the row's `on_failure` ASKS, each sent on its connection (default `c`) and waited for
     /// [`FAILURE_ASK_MS`] by its id; an ask that cannot be sent or is not answered says so.
-    fn failure_answers(&mut self, asks: &[Map<String, Value>]) -> String {
+    fn failure_answers(&mut self, b: &saman::Blocking, asks: &[Map<String, Value>]) -> String {
         let mut out = String::new();
         for a in asks {
             let idx = self.hub_index(None).ok();
-            let json = self.subst(idx, &a["json"], true);
+            let json = self.subst(b, idx, &a["json"], true);
             let name = str_of(a, "conn").unwrap_or("c").to_string();
             let what = json
                 .get("method")
@@ -227,6 +313,7 @@ impl Runner<'_> {
                     Ok(()) => {
                         let mut caps = Captures::default();
                         match conn.expect(
+                            b,
                             &json!({"id": json["id"]}),
                             Duration::from_millis(FAILURE_ASK_MS),
                             &mut caps,
@@ -249,18 +336,21 @@ const FAILURE_ASK_MS: u64 = 3000;
 /// How much of each `on_failure` answer a failure keeps.
 const FAILURE_ANSWER_CHARS: usize = 6000;
 
-impl Drop for Runner<'_> {
-    fn drop(&mut self) {
+impl Runner<'_> {
+    /// The scenario's end: its connections closed, its hubs (and those `ensure` started detached in its roots) stopped,
+    /// its helpers killed and reaped, and the containers its runs and hubs left in its roots' podman stores removed.
+    /// [`run_scenario`] calls it on every path; the drop only reports a runner that was not ended.
+    fn end(&mut self, b: &saman::Blocking) {
         self.conns.clear();
         for h in &mut self.hubs {
             h.terminate();
         }
         // hubs `ensure` started detached, in the roots of this scenario
         for h in &self.hubs {
-            hub::stop_detached(&h.root);
+            hub::stop_detached(b, &h.root);
         }
         if let Some(r) = &self.active_root {
-            hub::stop_detached(r);
+            hub::stop_detached(b, r);
         }
         for c in self.spawned.values_mut() {
             // a helper that already exited is the usual case at the end of a scenario
@@ -272,8 +362,26 @@ impl Drop for Runner<'_> {
         roots.extend(&self.active_root);
         for (i, r) in roots.iter().enumerate() {
             if !roots[..i].iter().any(|o| Arc::ptr_eq(o, r)) {
-                hub::remove_containers(r);
+                hub::remove_containers(b, r);
             }
+        }
+        self.ended = true;
+    }
+}
+
+impl Drop for Runner<'_> {
+    /// No blocking work here: [`Runner::end`] does it. A runner dropped without its end left its hubs, helpers and
+    /// containers behind: that is reported, and in a debug build (the harness's own tests) it panics, unless the
+    /// thread already unwinds.
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        annall::err_line(
+            "domr: a scenario's runner was dropped without its end: its hubs, helpers and containers stay",
+        );
+        if cfg!(debug_assertions) && !std::thread::panicking() {
+            panic!("a scenario's runner was dropped without Runner::end");
         }
     }
 }
@@ -284,7 +392,7 @@ fn str_of<'a>(o: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
 
 /// PATH, or, when its last component has `*` or `?`, the first entry of its directory (in name order) that matches it;
 /// a pattern that matches nothing stays as it is (a file that does not exist).
-fn glob_file(path: &str) -> String {
+fn glob_file(b: &saman::Blocking, path: &str) -> String {
     let p = Path::new(path);
     let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
         return path.to_string();
@@ -292,7 +400,7 @@ fn glob_file(path: &str) -> String {
     if !name.contains(['*', '?']) {
         return path.to_string();
     }
-    let mut hits: Vec<String> = std::fs::read_dir(dir)
+    let mut hits: Vec<String> = eitri::fs::read_dir(b, dir)
         .into_iter()
         .flatten()
         .flatten()
@@ -348,14 +456,14 @@ fn signal_number(name: &str) -> R<i32> {
 }
 
 /// A process's start time as the system prints it (to tell a pid reused later from the process captured).
-pub fn start_time(pid: u32) -> Option<String> {
-    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+pub fn start_time(b: &saman::Blocking, pid: u32) -> Option<String> {
+    if let Ok(stat) = eitri::fs::read_sys_to_string(b, "/proc", format!("/proc/{pid}/stat")) {
         let after = stat.rsplit_once(')')?.1;
         return after.split_whitespace().nth(19).map(str::to_string);
     }
     let out = Command::new("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()
+        .output(b)
         .ok()?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!t.is_empty()).then_some(t)
@@ -400,7 +508,7 @@ fn query_rows(db: &urdr::Connection, sql: &str) -> urdr::Result<Value> {
 }
 
 /// PATH given to (UID, GID): root does it itself, anyone else through passwordless `$SUDO -n chown`.
-fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
+fn chown(b: &saman::Blocking, path: &str, (uid, gid): (u32, u32)) -> R {
     if unsafe { libc::geteuid() } == 0 {
         return std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {path}: {e}"));
@@ -408,7 +516,7 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
     let sudo = std::env::var("SUDO").unwrap_or_else(|_| "sudo".into());
     let ok = Command::new(&sudo)
         .args(["-n", "chown", &format!("{uid}:{gid}"), path])
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success());
     if ok {
         Ok(())
@@ -417,15 +525,15 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
     }
 }
 
-fn is_zombie(pid: u32) -> bool {
-    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+fn is_zombie(b: &saman::Blocking, pid: u32) -> bool {
+    if let Ok(stat) = eitri::fs::read_sys_to_string(b, "/proc", format!("/proc/{pid}/stat")) {
         return stat
             .rsplit_once(')')
             .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'));
     }
     Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
+        .output(b)
         .is_ok_and(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .trim_start()
@@ -436,12 +544,12 @@ fn is_zombie(pid: u32) -> bool {
 /// A process's argv (`environ` false) or the environment it started with, as the system shows them to the same
 /// user: `/proc/PID/cmdline` and `/proc/PID/environ` on Linux, `sysctl kern.procargs2` on macOS (no `/proc` there).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn proc_strings(pid: u32, environ: bool) -> R<Vec<String>> {
+fn proc_strings(b2: &saman::Blocking, pid: u32, environ: bool) -> R<Vec<String>> {
     let path = format!(
         "/proc/{pid}/{}",
         if environ { "environ" } else { "cmdline" }
     );
-    let bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = eitri::fs::read(b2, &path).map_err(|e| format!("{path}: {e}"))?;
     Ok(bytes
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
@@ -505,9 +613,9 @@ fn proc_strings(_pid: u32, _environ: bool) -> R<Vec<String>> {
 /// non-dumpable process looks like from outside (`PR_SET_DUMPABLE 0`).  Where the harness has the capability (root on
 /// a CI host), which sees through it, `cat` reads under `setpriv` without it, as `run`'s `drop_ptrace` does.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn environ_refused(pid: u32) -> R {
+fn environ_refused(b: &saman::Blocking, pid: u32) -> R {
     let path = format!("/proc/{pid}/environ");
-    let read = if crate::scenario::ptrace_effective() {
+    let read = if crate::scenario::ptrace_effective(b) {
         let out = Command::new("setpriv")
             .args([
                 "--inh-caps=-sys_ptrace",
@@ -516,7 +624,7 @@ fn environ_refused(pid: u32) -> R {
                 "cat",
                 &path,
             ])
-            .output()
+            .output(b)
             .map_err(|e| format!("cannot run setpriv: {e}"))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if out.status.success() {
@@ -527,7 +635,7 @@ fn environ_refused(pid: u32) -> R {
             Err(std::io::Error::other(stderr.trim().to_string()))
         }
     } else {
-        std::fs::read(&path).map(drop)
+        eitri::fs::read(b, &path).map(drop)
     };
     match read {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Ok(()),
@@ -589,10 +697,10 @@ impl Runner<'_> {
         }
     }
 
-    fn vars_of(&self, hub: Option<usize>) -> BTreeMap<String, String> {
-        let from_hub = hub.and_then(|i| self.hubs.get(i)).map(Hub::vars);
+    fn vars_of(&self, b: &saman::Blocking, hub: Option<usize>) -> BTreeMap<String, String> {
+        let from_hub = hub.and_then(|i| self.hubs.get(i)).map(|h| h.vars(b));
         let mut m: BTreeMap<String, String> = from_hub
-            .or_else(|| self.active_root.as_deref().map(hub::root_vars))
+            .or_else(|| self.active_root.as_deref().map(|r| hub::root_vars(b, r)))
             .map(|v| v.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
             .unwrap_or_default();
         m.insert("HARNESS_PID".into(), std::process::id().to_string());
@@ -602,8 +710,8 @@ impl Runner<'_> {
         );
         // the hub under test (its test-hooks build's `debug-mock` is the mock debug adapter)
         // absolute: a helper started in another directory runs it too
-        let hub_bin =
-            std::fs::canonicalize(&self.cfg.hub_bin).unwrap_or_else(|_| self.cfg.hub_bin.clone());
+        let hub_bin = eitri::fs::canonicalize(b, &self.cfg.hub_bin)
+            .unwrap_or_else(|_| self.cfg.hub_bin.clone());
         m.insert("HUB_BIN".into(), hub_bin.to_string_lossy().into_owned());
         // ratatoskr-mock is built beside domr
         if let Some(dir) = std::env::current_exe()
@@ -624,8 +732,8 @@ impl Runner<'_> {
 
     /// Replace `$ROOT $HOME $RUN...` and `$PID(hub)` (and, with `captures`, `$NAME`) in a string.  A string that is
     /// just a pid, or just a capture, keeps its JSON type.
-    fn subst_str(&self, hub: Option<usize>, s: &str, captures: bool) -> Value {
-        let vars = self.vars_of(hub);
+    fn subst_str(&self, b: &saman::Blocking, hub: Option<usize>, s: &str, captures: bool) -> Value {
+        let vars = self.vars_of(b, hub);
         let pid_of = |name: &str| {
             self.hubs
                 .iter()
@@ -684,33 +792,39 @@ impl Runner<'_> {
         Value::String(out)
     }
 
-    fn subst(&self, hub: Option<usize>, v: &Value, captures: bool) -> Value {
+    fn subst(&self, b: &saman::Blocking, hub: Option<usize>, v: &Value, captures: bool) -> Value {
         match v {
-            Value::String(s) => self.subst_str(hub, s, captures),
+            Value::String(s) => self.subst_str(b, hub, s, captures),
             Value::Array(a) => {
-                Value::Array(a.iter().map(|x| self.subst(hub, x, captures)).collect())
+                Value::Array(a.iter().map(|x| self.subst(b, hub, x, captures)).collect())
             }
             Value::Object(o) => Value::Object(
                 o.iter()
-                    .map(|(k, x)| (k.clone(), self.subst(hub, x, captures)))
+                    .map(|(k, x)| (k.clone(), self.subst(b, hub, x, captures)))
                     .collect(),
             ),
             other => other.clone(),
         }
     }
 
-    fn text(&self, hub: Option<usize>, step: &Step, key: &str) -> R<String> {
+    fn text(&self, b: &saman::Blocking, hub: Option<usize>, step: &Step, key: &str) -> R<String> {
         let v = step
             .obj
             .get(key)
             .ok_or_else(|| format!("the step needs \"{key}\""))?;
-        match self.subst(hub, v, true) {
+        match self.subst(b, hub, v, true) {
             Value::String(s) => Ok(s),
             other => Ok(other.to_string()),
         }
     }
 
-    fn strings(&self, hub: Option<usize>, step: &Step, key: &str) -> R<Vec<String>> {
+    fn strings(
+        &self,
+        b: &saman::Blocking,
+        hub: Option<usize>,
+        step: &Step,
+        key: &str,
+    ) -> R<Vec<String>> {
         let Some(v) = step.obj.get(key) else {
             return Ok(vec![]);
         };
@@ -718,17 +832,22 @@ impl Runner<'_> {
             .as_array()
             .ok_or_else(|| format!("\"{key}\" is an array of strings"))?;
         Ok(a.iter()
-            .map(|x| Self::capture_text(&self.subst(hub, x, true)))
+            .map(|x| Self::capture_text(&self.subst(b, hub, x, true)))
             .collect())
     }
 
-    fn env_pairs(&self, hub: Option<usize>, step: &Step) -> R<Vec<(String, String)>> {
+    fn env_pairs(
+        &self,
+        b: &saman::Blocking,
+        hub: Option<usize>,
+        step: &Step,
+    ) -> R<Vec<(String, String)>> {
         let Some(v) = step.obj.get("env") else {
             return Ok(vec![]);
         };
         let o = v.as_object().ok_or("\"env\" is an object")?;
         Ok(o.iter()
-            .map(|(k, x)| (k.clone(), Self::capture_text(&self.subst(hub, x, true))))
+            .map(|(k, x)| (k.clone(), Self::capture_text(&self.subst(b, hub, x, true))))
             .collect())
     }
 
@@ -762,32 +881,38 @@ impl Runner<'_> {
     }
 
     /// `$VAR`s and `$ROOT`-style paths of the current root, for the file steps.
-    fn path_of(&self, step: &Step, key: &str) -> R<PathBuf> {
+    fn path_of(&self, b: &saman::Blocking, step: &Step, key: &str) -> R<PathBuf> {
         let idx = self.hub_index(None).ok();
-        Ok(PathBuf::from(self.text(idx, step, key)?))
+        Ok(PathBuf::from(self.text(b, idx, step, key)?))
     }
 
-    fn rename(&mut self, step: &Step) -> R {
-        let (from, to) = (self.path_of(step, "from")?, self.path_of(step, "to")?);
-        eitri::fs::rename(&from, &to)
+    fn rename(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let (from, to) = (self.path_of(b, step, "from")?, self.path_of(b, step, "to")?);
+        eitri::fs::rename(b, &from, &to)
             .map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))
     }
 
-    fn remove(&mut self, step: &Step) -> R {
-        let path = self.path_of(step, "path")?;
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+    fn remove(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let path = self.path_of(b, step, "path")?;
+        eitri::fs::remove_file(b, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Copy the hub under test to `to` (mode 0755): a binary that a scenario can replace on disk.
-    fn install_bin(&mut self, step: &Step) -> R {
-        let to = self.path_of(step, "to")?;
+    fn install_bin(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let to = self.path_of(b, step, "to")?;
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            eitri::fs::create_dir_all(b, parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // run by the scenario: copied through hlaup, never held open for writing by another thread's fork
-        hlaup::copy(&self.cfg.hub_bin, &to).map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())
+        hlaup::copy(b, &self.cfg.hub_bin, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        eitri::fs::set_permissions(b, &to, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        // the copy on the disk in this step: hundreds of MB left to write back made the row's next timed step (a
+        // bridge's first fsync behind them) wait seconds under a full run's load
+        eitri::fs::open(b, &to)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("{}: {e}", to.display()))
     }
 
     fn pid_arg(&self, step: &Step) -> R<u32> {
@@ -810,28 +935,28 @@ impl Runner<'_> {
         }
     }
 
-    fn process_alive(&mut self, name: Option<&str>, pid: u32) -> bool {
+    fn process_alive(&mut self, b: &saman::Blocking, name: Option<&str>, pid: u32) -> bool {
         if let Some(h) = self.hubs.iter_mut().find(|h| h.pid == pid) {
             return h.exited().is_none();
         }
         if let Some(c) = name.and_then(|n| self.spawned.get_mut(n)) {
             return c.try_wait().ok().flatten().is_none();
         }
-        if unsafe { libc::kill(pid as i32, 0) } != 0 || is_zombie(pid) {
+        if unsafe { libc::kill(pid as i32, 0) } != 0 || is_zombie(b, pid) {
             return false;
         }
         match name
             .and_then(|n| self.caps.0.get(&format!("{n}_start")))
             .and_then(Value::as_str)
         {
-            Some(want) => start_time(pid).is_some_and(|t| t == want),
+            Some(want) => start_time(b, pid).is_some_and(|t| t == want),
             None => true,
         }
     }
 
     // ------------------------------------------------------------ steps
 
-    fn step(&mut self, step: &Step) -> R {
+    fn step(&mut self, b: &saman::Blocking, step: &Step) -> R {
         if self.hubs.is_empty()
             && self.active_root.is_none()
             && !matches!(step.verb.as_str(), "root" | "start")
@@ -842,26 +967,26 @@ impl Runner<'_> {
             ));
         }
         match step.verb.as_str() {
-            "start" => self.start(step),
+            "start" => self.start(b, step),
             "root" => {
-                self.active_root = Some(Root::new()?);
+                self.active_root = Some(Root::new(b)?);
                 Ok(())
             }
-            "rename" => self.rename(step),
-            "remove" => self.remove(step),
-            "install_bin" => self.install_bin(step),
-            "run" => self.run(step),
-            "spawn" => self.spawn(step),
-            "connect" => self.connect(step),
-            "hello" => self.hello(step),
-            "chmod" => self.chmod(step),
-            "send" => self.send(step),
+            "rename" => self.rename(b, step),
+            "remove" => self.remove(b, step),
+            "install_bin" => self.install_bin(b, step),
+            "run" => self.run(b, step),
+            "spawn" => self.spawn(b, step),
+            "connect" => self.connect(b, step),
+            "hello" => self.hello(b, step),
+            "chmod" => self.chmod(b, step),
+            "send" => self.send(b, step),
             "pause" => {
                 self.conn(step)?.pause();
                 Ok(())
             }
-            "expect" | "expect_next" => self.expect(step),
-            "poll" => self.poll(step),
+            "expect" | "expect_next" => self.expect(b, step),
+            "poll" => self.poll(b, step),
             "expect_closed" => {
                 let silent = step
                     .obj
@@ -869,35 +994,41 @@ impl Runner<'_> {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 self.conn(step)?
-                    .expect_closed(ms(&step.obj, "within_ms", 5000), silent)
+                    .expect_closed(b, ms(&step.obj, "within_ms", 5000), silent)
             }
-            "expect_silent" => self.conn(step)?.expect_silent(ms(&step.obj, "for_ms", 300)),
-            "count_events" => self.count_events(step),
-            "kill" => self.kill(step),
-            "expect_exit" => self.expect_exit(step),
-            "file" => self.file(step),
-            "proc" => self.proc(step),
-            "write_file" => self.write_file(step),
-            "sqlite" => self.sqlite(step),
-            "pid" => self.pid(step),
-            "class_matrix" => self.class_matrix(step),
-            "bad_params" => self.bad_params(step),
-            "measure" => self.measure(step),
-            "spawn_conn" => self.spawn_conn(step),
-            "sql_expect" => self.sql_expect(step),
-            "capture_file" => self.capture_file(step),
-            "db_digest" => self.db_digest(step),
-            "http" => self.http(step),
-            "expect_http" => self.expect_http(step),
-            "file_grep" => self.file_grep(step),
+            "expect_silent" => self
+                .conn(step)?
+                .expect_silent(b, ms(&step.obj, "for_ms", 300)),
+            "count_events" => self.count_events(b, step),
+            "kill" => self.kill(b, step),
+            "expect_exit" => self.expect_exit(b, step),
+            "file" => self.file(b, step),
+            "proc" => self.proc(b, step),
+            "write_file" => self.write_file(b, step),
+            "runner_listen" => self.runner_listen(b, step),
+            "runner_accept" => self.runner_accept(step),
+            "journal" => self.journal(b, step),
+            "sqlite" => self.sqlite(b, step),
+            "pid" => self.pid(b, step),
+            "class_matrix" => self.class_matrix(b, step),
+            "bad_params" => self.bad_params(b, step),
+            "measure" => self.measure(b, step),
+            "spawn_conn" => self.spawn_conn(b, step),
+            "sql_expect" => self.sql_expect(b, step),
+            "capture_file" => self.capture_file(b, step),
+            "db_digest" => self.db_digest(b, step),
+            "http" => self.http(b, step),
+            "expect_http" => self.expect_http(b, step),
+            "file_grep" => self.file_grep(b, step),
+            "control" => self.control(b, step),
             v => Err(format!("verb {v} has no executor")),
         }
     }
 
     /// `count_events`: the events the connection gets in `for_ms`, counted by name against `at_most` (name → N) and
     /// `none` (names that must not arrive); no line may hold the text `lacks`.
-    fn count_events(&mut self, step: &Step) -> R {
-        let lines = self.conn(step)?.drain_for(ms(&step.obj, "for_ms", 1000));
+    fn count_events(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let lines = self.conn(step)?.drain_for(b, ms(&step.obj, "for_ms", 1000));
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
         for l in &lines {
             if let Some(name) = serde_json::from_str::<Value>(l)
@@ -917,7 +1048,7 @@ impl Runner<'_> {
                 }
             }
         }
-        for name in self.strings(None, step, "none")? {
+        for name in self.strings(b, None, step, "none")? {
             if let Some(got) = counts.get(&name) {
                 let first = lines
                     .iter()
@@ -944,7 +1075,7 @@ impl Runner<'_> {
             .ok_or_else(|| format!("no connection named {name:?}"))
     }
 
-    fn start(&mut self, step: &Step) -> R {
+    fn start(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "hub").unwrap_or("hub").to_string();
         let same = str_of(&step.obj, "same_root_as")
             .map(|n| self.hub_index(Some(n)))
@@ -952,7 +1083,7 @@ impl Runner<'_> {
         let root = match (same, &self.active_root) {
             (Some(i), _) => Arc::clone(&self.hubs[i].root),
             (None, Some(r)) => Arc::clone(r),
-            (None, None) => Root::new()?,
+            (None, None) => Root::new(b)?,
         };
         let bin = self.bin(step, &root)?;
         // variables that exist before the hub does: the root's own directories
@@ -977,32 +1108,35 @@ impl Runner<'_> {
             out
         };
         let args: Vec<String> = self
-            .strings(None, step, "args")?
+            .strings(b, None, step, "args")?
             .into_iter()
             .map(pre_sub)
             .collect();
         let env: Vec<(String, String)> = self
-            .env_pairs(None, step)?
+            .env_pairs(b, None, step)?
             .into_iter()
             .map(|(k, v)| (k, pre_sub(v)))
             .collect();
         self.started += 1;
-        let mut hub = Hub::start(StartSpec {
-            name: &name,
-            root,
-            bin: &bin,
-            args,
-            env,
-            parent_pid: std::process::id(),
-            index: self.started,
-        })?;
+        let mut hub = Hub::start(
+            b,
+            StartSpec {
+                name: &name,
+                root,
+                bin: &bin,
+                args,
+                env,
+                parent_pid: std::process::id(),
+                index: self.started,
+            },
+        )?;
         let ready = if step
             .obj
             .get("wait")
             .and_then(Value::as_bool)
             .unwrap_or(true)
         {
-            hub.wait_ready(Duration::from_secs(10))
+            hub.wait_ready(b, Duration::from_secs(10))
         } else {
             Ok(())
         };
@@ -1010,9 +1144,53 @@ impl Runner<'_> {
         ready
     }
 
+    /// The hub of ROOT (found with ENV, as a `run` finds it) asked for its dump (`debug stacks`): the dump lands in the hub's
+    /// log folder, which the row's evidence keeps. What it said, for the failure; never longer than the command's own
+    /// wait and a margin.
+    fn ask_dump(&self, b: &saman::Blocking, env: &BTreeMap<String, String>, root: &Root) -> String {
+        let (out, err) = (
+            root.path().join("debug-stacks.log"),
+            root.path().join("debug-stacks.err"),
+        );
+        let log = |p: &Path| {
+            eitri::open_append(b, p, Some(0o644)).map(|f| Io::file(std::os::fd::OwnedFd::from(f)))
+        };
+        let (Ok(out_io), Ok(err_io)) = (log(&out), log(&err)) else {
+            return "the hub's dump was not asked for (no file for its answer)".into();
+        };
+        let child = Command::new(&self.cfg.hub_bin)
+            .args(["debug", "stacks"])
+            .env_clear()
+            .envs(env)
+            .current_dir(root.path())
+            .spawn(b, Io::Null, out_io, err_io);
+        let Ok(mut child) = child else {
+            return "the hub's dump was not asked for (the command did not start)".into();
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if Instant::now() > deadline => {
+                    annall::done(child.kill(), "end the dump's ask");
+                    annall::done(child.wait(), "reap the dump's ask");
+                    break;
+                }
+                Ok(None) => stund::sleep_blocking(Duration::from_millis(20)),
+            }
+        }
+        let said = |p: &Path| eitri::fs::read_to_string(b, p).unwrap_or_default();
+        format!(
+            "the hub's dump: {} {}",
+            said(&out).trim(),
+            said(&err).trim()
+        )
+    }
+
     /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (30 s): each one's exit code and output.
     fn run_copies(
         &mut self,
+        b: &saman::Blocking,
         bin: &Path,
         args: &[String],
         env: &BTreeMap<String, String>,
@@ -1027,7 +1205,7 @@ impl Runner<'_> {
                 root.path().join(format!("run-{}.err", self.started)),
             );
             let log = |p: &Path| -> R<Io> {
-                eitri::open_append(p, Some(0o644))
+                eitri::open_append(b, p, Some(0o644))
                     .map(|f| Io::file(std::os::fd::OwnedFd::from(f)))
                     .map_err(|e| format!("{}: {e}", p.display()))
             };
@@ -1036,7 +1214,7 @@ impl Runner<'_> {
                 .env_clear()
                 .envs(env)
                 .current_dir(root.path())
-                .spawn(Io::Null, log(&out_path)?, log(&err_path)?)
+                .spawn(b, Io::Null, log(&out_path)?, log(&err_path)?)
                 .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
             children.push((child, out_path, err_path));
         }
@@ -1048,11 +1226,13 @@ impl Runner<'_> {
                     break s;
                 }
                 if Instant::now() > deadline {
+                    // where the hub waits while the copy still runs: its dump, kept with the row's evidence
+                    let dumped = self.ask_dump(b, env, root);
                     // the child is ended; it may have exited in the meantime
                     annall::done(child.kill(), "end a copy that overran");
                     annall::done(child.wait(), "reap a copy that overran");
                     return Err(format!(
-                        "{} {} did not end within 30 s",
+                        "{} {} did not end within 30 s; {dumped}",
                         bin.display(),
                         args.join(" ")
                     ));
@@ -1061,8 +1241,8 @@ impl Runner<'_> {
             };
             done.push((
                 status.code(),
-                eitri::fs::read_to_string(&out_path).unwrap_or_default(),
-                eitri::fs::read_to_string(&err_path).unwrap_or_default(),
+                eitri::fs::read_to_string(b, &out_path).unwrap_or_default(),
+                eitri::fs::read_to_string(b, &err_path).unwrap_or_default(),
             ));
         }
         Ok(done)
@@ -1073,7 +1253,7 @@ impl Runner<'_> {
     /// `concurrent` N starts N copies at once; `retry_ms` tries again until `expect_code` and `expect_stdout` hold.
     /// `drop_ptrace` runs it without `CAP_SYS_PTRACE` when the harness has it (root on a CI host): under `setpriv`
     /// (a row with it is skipped where `setpriv` is missing, `scenario::gate`).
-    fn run(&mut self, step: &Step) -> R {
+    fn run(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let hub_name = str_of(&step.obj, "hub");
         let idx = match hub_name {
             Some(n) => Some(self.hub_index(Some(n))?),
@@ -1082,12 +1262,12 @@ impl Runner<'_> {
         };
         let root = match self.current_root(hub_name)? {
             Some(r) => r,
-            None => Root::new()?,
+            None => Root::new(b)?,
         };
         let mut bin = self.bin(step, &root)?;
-        let mut args = self.strings(idx, step, "args")?;
+        let mut args = self.strings(b, idx, step, "args")?;
         if step.obj.get("drop_ptrace").and_then(Value::as_bool) == Some(true)
-            && crate::scenario::ptrace_effective()
+            && crate::scenario::ptrace_effective(b)
         {
             let mut wrapped: Vec<String> =
                 ["--inh-caps=-sys_ptrace", "--bounding-set=-sys_ptrace", "--"]
@@ -1101,8 +1281,8 @@ impl Runner<'_> {
             "DRGNX_HUB_PARENT_PID".to_string(),
             std::process::id().to_string(),
         )];
-        extra.extend(self.env_pairs(idx, step)?);
-        let env = root.base_env(extra);
+        extra.extend(self.env_pairs(b, idx, step)?);
+        let env = root.base_env(b, extra);
         let copies = step
             .obj
             .get("concurrent")
@@ -1110,8 +1290,8 @@ impl Runner<'_> {
             .unwrap_or(1);
         let retry_until = Instant::now() + ms(&step.obj, "retry_ms", 0);
         loop {
-            let outs = self.run_copies(&bin, &args, &env, &root, copies)?;
-            match self.check_run(idx, step, &outs) {
+            let outs = self.run_copies(b, &bin, &args, &env, &root, copies)?;
+            match self.check_run(b, idx, step, &outs) {
                 Ok(()) => return Ok(()),
                 Err(_) if Instant::now() < retry_until => {
                     stund::sleep_blocking(Duration::from_millis(100))
@@ -1124,6 +1304,7 @@ impl Runner<'_> {
     /// The `run` step's captures and expectations against the outputs of its copies (each one must hold).
     fn check_run(
         &mut self,
+        b: &saman::Blocking,
         idx: Option<usize>,
         step: &Step,
         outs: &[(Option<i32>, String, String)],
@@ -1150,7 +1331,7 @@ impl Runner<'_> {
                 ));
             }
             if let Some(want) = step.obj.get("expect_stdout") {
-                let want = self.subst(idx, want, true);
+                let want = self.subst(b, idx, want, true);
                 match &want {
                     Value::String(s) if !stdout.contains(s.as_str()) => {
                         return Err(format!("stdout lacks {s:?}: {}", stdout.trim()));
@@ -1168,8 +1349,8 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn spawn(&mut self, step: &Step) -> R {
-        let argv = self.strings(None, step, "argv")?;
+    fn spawn(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let argv = self.strings(b, None, step, "argv")?;
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
         // capture_stdout {regex, name}: the first stdout line that matches, within 5 s, becomes the capture `name`
         let grab = match step.obj.get("capture_stdout") {
@@ -1185,15 +1366,25 @@ impl Runner<'_> {
             None => None,
         };
         let stdout = if grab.is_some() { Io::Pipe } else { Io::Null };
-        let mut child = Command::new(prog)
-            .args(rest)
-            .spawn(Io::Null, stdout, Io::Null)
-            .map_err(|e| format!("cannot start {prog}: {e}"))?;
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the pid")?
             .to_string();
+        // its stderr goes to `spawn-NAME.err` in the current root, where a failed row's evidence takes it from
+        let stderr = match self.current_root(None)? {
+            Some(root) => {
+                let err = root.path().join(format!("spawn-{name}.err"));
+                let file = eitri::open_append(b, &err, Some(0o644))
+                    .map_err(|e| format!("{}: {e}", err.display()))?;
+                Io::file(std::os::fd::OwnedFd::from(file))
+            }
+            None => Io::Null,
+        };
+        let mut child = Command::new(prog)
+            .args(rest)
+            .spawn(b, Io::Null, stdout, stderr)
+            .map_err(|e| format!("cannot start {prog}: {e}"))?;
         if let (Some((regex, cap)), Some(out)) = (grab, child.stdout.take()) {
-            match crate::http::wait_capture(out, &regex, Duration::from_secs(5)) {
+            match crate::http::wait_capture(b, out, &regex, Duration::from_secs(5)) {
                 Ok(v) => {
                     let value = v.parse::<u64>().map_or(Value::String(v), |n| json!(n));
                     self.caps.0.insert(cap, value);
@@ -1207,18 +1398,19 @@ impl Runner<'_> {
             }
         }
         self.caps.0.insert(name.clone(), json!(child.id()));
-        if let Some(t) = start_time(child.id()) {
+        if let Some(t) = start_time(b, child.id()) {
             self.caps.0.insert(format!("{name}_start"), json!(t));
         }
         self.spawned.insert(name, child);
         Ok(())
     }
 
-    fn connect(&mut self, step: &Step) -> R {
+    fn connect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub"))?;
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let hub = &self.hubs[idx];
         let socket = Self::capture_text(&self.subst(
+            b,
             Some(idx),
             &json!(str_of(&step.obj, "socket").unwrap_or("main")),
             true,
@@ -1235,12 +1427,12 @@ impl Runner<'_> {
         };
         let who = str_of(&step.obj, "as").unwrap_or("user");
         let mut conn = match who {
-            "user" | "service" | "raw" => Conn::open(&path, Duration::from_secs(2))?,
+            "user" | "service" | "raw" => Conn::open(b, &path, Duration::from_secs(2))?,
             "other-uid" => {
-                if !crate::scenario::sudo_available() {
+                if !crate::scenario::sudo_available(b) {
                     return Err("\"other-uid\" needs root or passwordless sudo".into());
                 }
-                Conn::open_as_other_uid(&path, hub.root.path())?
+                Conn::open_as_other_uid(b, &path, hub.root.path())?
             }
             other => {
                 return Err(format!(
@@ -1253,12 +1445,12 @@ impl Runner<'_> {
         if who == "user" {
             let cap = self.hubs[idx].cap();
             let conn = self.conns.get_mut(&name).expect("just inserted");
-            Self::do_hello(conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
+            Self::do_hello(b, conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
         }
         Ok(())
     }
 
-    fn hello(&mut self, step: &Step) -> R {
+    fn hello(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub")).ok();
         let proof = match str_of(&step.obj, "proof").unwrap_or("valid") {
             "valid" => Proof::Valid,
@@ -1279,7 +1471,7 @@ impl Runner<'_> {
             result: step
                 .obj
                 .get("expect_result")
-                .map(|p| self.subst(idx, p, false)),
+                .map(|p| self.subst(b, idx, p, false)),
         };
         let cap = idx.map(|i| self.hubs[i].cap()).unwrap_or_default();
         let capture = str_of(&step.obj, "capture").map(str::to_string);
@@ -1288,20 +1480,21 @@ impl Runner<'_> {
             .conns
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
-        Self::do_hello(conn, &cap, &spec, &mut self.caps, capture.as_deref())
+        Self::do_hello(b, conn, &cap, &spec, &mut self.caps, capture.as_deref())
     }
 
     /// The v1 hello macro: read the challenge, send `hello` with the proof, check the class and (for a valid proof) the hub's proof.
     fn do_hello(
+        b: &saman::Blocking,
         conn: &mut Conn,
         cap_file: &Path,
         spec: &HelloSpec,
         caps: &mut Captures,
         capture: Option<&str>,
     ) -> R {
-        let hub_nonce = conn.challenge(Duration::from_secs(5))?;
+        let hub_nonce = conn.challenge(b, Duration::from_secs(5))?;
         let client_nonce = random_hex(16);
-        let cap = eitri::fs::read_to_string(cap_file)
+        let cap = eitri::fs::read_to_string(b, cap_file)
             .map(|t| t.trim().to_string())
             .unwrap_or_default();
         let id = conn.next_id;
@@ -1332,6 +1525,7 @@ impl Runner<'_> {
             .ok()
             .map_or(json!(id), |v| v["id"].clone());
         let reply = conn.expect(
+            b,
             &json!({"id": reply_id}),
             Duration::from_secs(5),
             &mut Captures::default(),
@@ -1374,9 +1568,9 @@ impl Runner<'_> {
 
     /// `chmod`: `mode` (octal) and/or `owner`: `"other"` gives PATH to uid and gid 65534, `"self"` back to this
     /// process's (root does it itself; anyone else through passwordless `$SUDO chown`, so the row needs `sudo`).
-    fn chmod(&mut self, step: &Step) -> R {
+    fn chmod(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub")).ok();
-        let path = self.text(idx, step, "path")?;
+        let path = self.text(b, idx, step, "path")?;
         let owner = str_of(&step.obj, "owner");
         let ids = match owner {
             None => None,
@@ -1388,11 +1582,11 @@ impl Runner<'_> {
         if owner == Some("self")
             && let Some(ids) = ids
         {
-            chown(&path, ids)?;
+            chown(b, &path, ids)?;
         }
         if let Some(mode) = str_of(&step.obj, "mode") {
             let bits = u32::from_str_radix(mode, 8).map_err(|_| format!("bad mode {mode:?}"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits))
+            eitri::fs::set_permissions(b, &path, std::fs::Permissions::from_mode(bits))
                 .map_err(|e| format!("chmod {path}: {e}"))?;
         } else if owner.is_none() {
             return Err("chmod needs \"mode\" (an octal string) or \"owner\"".into());
@@ -1400,16 +1594,18 @@ impl Runner<'_> {
         if owner == Some("other")
             && let Some(ids) = ids
         {
-            chown(&path, ids)?;
+            chown(b, &path, ids)?;
         }
         Ok(())
     }
 
-    fn send(&mut self, step: &Step) -> R {
+    fn send(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let (data, newline): (Vec<u8>, bool) = if let Some(j) = step.obj.get("json") {
             (
-                repeat(&self.subst(idx, j, true))?.to_string().into_bytes(),
+                repeat(&self.subst(b, idx, j, true))?
+                    .to_string()
+                    .into_bytes(),
                 true,
             )
         } else if step.obj.contains_key("raw") {
@@ -1418,16 +1614,19 @@ impl Runner<'_> {
                 .get("no_newline")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            (self.text(idx, step, "raw")?.into_bytes(), nl)
-        } else if let Some(b) = step.obj.get("bytes").and_then(Value::as_object) {
-            let fill = str_of(b, "fill").unwrap_or("a");
-            let n = b
+            (self.text(b, idx, step, "raw")?.into_bytes(), nl)
+        } else if let Some(bytes) = step.obj.get("bytes").and_then(Value::as_object) {
+            let fill = str_of(bytes, "fill").unwrap_or("a");
+            let n = bytes
                 .get("n")
                 .and_then(Value::as_u64)
                 .ok_or("bytes needs \"n\"")? as usize;
             (
                 fill.repeat(n).into_bytes(),
-                b.get("newline").and_then(Value::as_bool).unwrap_or(true),
+                bytes
+                    .get("newline")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
             )
         } else {
             return Err("send needs one of json, raw, bytes".into());
@@ -1458,7 +1657,7 @@ impl Runner<'_> {
         let conn = self.conn(step)?;
         conn.send_bytes(&data)?;
         if let Some((id, requested)) = confirm {
-            conn.settle_pending(id, requested, within)?;
+            conn.settle_pending(b, id, requested, within)?;
         }
         if eof {
             conn.close_write()?;
@@ -1466,9 +1665,10 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn expect(&mut self, step: &Step) -> R {
+    fn expect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pattern = self.subst(
+            b,
             idx,
             step.obj.get("json").ok_or("expect needs \"json\"")?,
             false,
@@ -1480,19 +1680,21 @@ impl Runner<'_> {
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
         if step.verb == "expect" {
-            conn.expect(&pattern, within, &mut self.caps)
+            conn.expect(b, &pattern, within, &mut self.caps)
         } else {
-            conn.expect_next(&pattern, within, &mut self.caps)
+            conn.expect_next(b, &pattern, within, &mut self.caps)
         }
         .map(|_| ())
     }
 
     /// `poll`: send the request `json` on `conn` and take its reply (by id) until one matches `expect`, every
     /// `every_ms` within `within_ms`: state the hub reaches in the background (sessions resumed after a restart),
-    /// read back rather than waited for as an event that may have gone before the row subscribed.
-    fn poll(&mut self, step: &Step) -> R {
+    /// read back rather than waited for as an event that may have gone before the row subscribed.  `advance_ms`: the hub
+    /// runs on its test clock, and between tries the clock moves that much too (`__test_advance`, its answer awaited).
+    fn poll(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let request = self.subst(
+            b,
             idx,
             step.obj.get("json").ok_or("poll needs \"json\"")?,
             true,
@@ -1502,6 +1704,7 @@ impl Runner<'_> {
             .cloned()
             .ok_or("poll's request needs an \"id\"")?;
         let pattern = self.subst(
+            b,
             idx,
             step.obj.get("expect").ok_or("poll needs \"expect\"")?,
             false,
@@ -1521,7 +1724,7 @@ impl Runner<'_> {
             conn.send_bytes(line.as_bytes())?;
             let left = deadline.saturating_duration_since(Instant::now());
             // the reply is taken off the connection whether it matches or not, so none piles up for later steps
-            let reply = conn.expect(&json!({ "id": id }), left, &mut Captures::default())?;
+            let reply = conn.expect(b, &json!({ "id": id }), left, &mut Captures::default())?;
             let mut trial = self.caps.clone();
             match matcher::matches(&pattern, &reply, &mut trial) {
                 Ok(()) => {
@@ -1534,7 +1737,12 @@ impl Runner<'_> {
                         within.as_millis()
                     ));
                 }
-                Err(_) => stund::sleep_blocking(every),
+                Err(_) => {
+                    if let Some(ms) = step.obj.get("advance_ms").and_then(Value::as_u64) {
+                        conn.advance(b, ms, deadline.saturating_duration_since(Instant::now()))?;
+                    }
+                    stund::sleep_blocking(every)
+                }
             }
         }
     }
@@ -1544,9 +1752,9 @@ impl Runner<'_> {
     /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key.  `hello`, which
     /// a connection says once, and a method whose classes leave out `user`, go on a fresh connection (no hello: the
     /// service class) each time.
-    fn bad_params(&mut self, step: &Step) -> R {
-        let file = self.text(None, step, "registry")?;
-        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+    fn bad_params(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let file = self.text(b, None, step, "registry")?;
+        let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let reg: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let methods = reg
             .get("methods")
@@ -1588,16 +1796,16 @@ impl Runner<'_> {
                     .as_array()
                     .is_none_or(|c| c.iter().any(|x| x == "user"));
                 let answer = if name == "hello" || !user {
-                    let mut fresh = Conn::open(&socket, Duration::from_secs(2))?;
+                    let mut fresh = Conn::open(b, &socket, Duration::from_secs(2))?;
                     fresh.send_line(&line, true)?;
-                    fresh.expect(&pattern, within, &mut self.caps)
+                    fresh.expect(b, &pattern, within, &mut self.caps)
                 } else {
                     let conn = self
                         .conns
                         .get_mut(&conn_name)
                         .ok_or_else(|| format!("no connection named {conn_name:?}"))?;
                     conn.send_line(&line, true)?;
-                    conn.expect(&pattern, within, &mut self.caps)
+                    conn.expect(b, &pattern, within, &mut self.caps)
                 };
                 match answer {
                     Err(e) => failed.push(format!("{name} {p}: {e}")),
@@ -1631,14 +1839,14 @@ impl Runner<'_> {
     /// table lists must not get `not-allowed`; any other must.  The hubs are the step's own (started with `args` and
     /// `env`): one for the table, and for each method of `last` (default `restart`, `shutdown`: a user call runs them)
     /// a fresh one per class, so the matrix never ends a hub it still tests.
-    fn class_matrix(&mut self, step: &Step) -> R {
-        let file = self.text(None, step, "table")?;
-        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+    fn class_matrix(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let file = self.text(b, None, step, "table")?;
+        let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let table: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let agent = str_of(&step.obj, "agent").map(str::to_string);
         let last: Vec<String> = match step.obj.get("last") {
-            Some(_) => self.strings(None, step, "last")?,
+            Some(_) => self.strings(b, None, step, "last")?,
             None => vec!["restart".into(), "shutdown".into()],
         };
         let within = ms(&step.obj, "within_ms", 5000);
@@ -1662,7 +1870,7 @@ impl Runner<'_> {
                 let line = json!({"id": id, "method": method, "params": {}}).to_string();
                 let answer = conn
                     .send_line(&line, true)
-                    .and_then(|()| conn.expect(&json!({ "id": id }), within, &mut r.caps));
+                    .and_then(|()| conn.expect(b, &json!({ "id": id }), within, &mut r.caps));
                 let refused = |a: &Value| a["error"]["code"] == "not-allowed";
                 match answer {
                     Err(e) => failed.push(format!("{method} as {class}: {e}")),
@@ -1675,8 +1883,8 @@ impl Runner<'_> {
                     Ok(_) => {}
                 }
             };
-        let main = self.matrix_hub(&hub_step)?;
-        let mut conns = self.matrix_conns(main, &classes, agent.as_deref())?;
+        let main = self.matrix_hub(b, &hub_step)?;
+        let mut conns = self.matrix_conns(b, main, &classes, agent.as_deref())?;
         for method in table.keys().filter(|m| !last.contains(m)) {
             for &class in &classes {
                 call(self, &mut conns, method.as_str(), class);
@@ -1686,8 +1894,8 @@ impl Runner<'_> {
         self.hubs[main].terminate();
         for method in last.iter().filter(|m| table.contains_key(*m)) {
             for &class in &classes {
-                let fresh = self.matrix_hub(&hub_step)?;
-                let mut conns = self.matrix_conns(fresh, &[class], agent.as_deref())?;
+                let fresh = self.matrix_hub(b, &hub_step)?;
+                let mut conns = self.matrix_conns(b, fresh, &[class], agent.as_deref())?;
                 call(self, &mut conns, method.as_str(), class);
                 drop(conns);
                 self.hubs[fresh].terminate();
@@ -1704,20 +1912,24 @@ impl Runner<'_> {
     }
 
     /// A hub of the class matrix's own (its step's `args` and `env`): its index.
-    fn matrix_hub(&mut self, obj: &Map<String, Value>) -> R<usize> {
+    fn matrix_hub(&mut self, b: &saman::Blocking, obj: &Map<String, Value>) -> R<usize> {
         let mut obj = obj.clone();
         obj.insert("hub".into(), json!(format!("matrix-{}", self.started + 1)));
-        self.start(&Step {
-            line: 0,
-            verb: "start".into(),
-            obj,
-        })?;
+        self.start(
+            b,
+            &Step {
+                line: 0,
+                verb: "start".into(),
+                obj,
+            },
+        )?;
         self.hub_index(None)
     }
 
     /// One connection per class to hub HUB: `user` said a valid hello, `service` nothing, `agent` is AGENT's socket.
     fn matrix_conns<'c>(
         &mut self,
+        b: &saman::Blocking,
         hub: usize,
         classes: &[&'c str],
         agent: Option<&str>,
@@ -1727,22 +1939,30 @@ impl Runner<'_> {
             let h = &self.hubs[hub];
             let conn = match class {
                 "user" => {
-                    let mut c = Conn::open(&h.socket, Duration::from_secs(2))?;
-                    Self::do_hello(&mut c, &h.cap(), &HelloSpec::user(), &mut self.caps, None)?;
+                    let mut c = Conn::open(b, &h.socket, Duration::from_secs(2))?;
+                    Self::do_hello(
+                        b,
+                        &mut c,
+                        &h.cap(),
+                        &HelloSpec::user(),
+                        &mut self.caps,
+                        None,
+                    )?;
                     c
                 }
                 "agent" => Conn::open(
+                    b,
                     &agent_socket(h, agent.unwrap_or_default())?,
                     Duration::from_secs(2),
                 )?,
-                _ => Conn::open(&h.socket, Duration::from_secs(2))?,
+                _ => Conn::open(b, &h.socket, Duration::from_secs(2))?,
             };
             conns.insert(class, conn);
         }
         Ok(conns)
     }
 
-    fn kill(&mut self, step: &Step) -> R {
+    fn kill(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let pid = self.pid_arg(step)?;
         let sig = signal_number(str_of(&step.obj, "signal").unwrap_or("TERM"))?;
         if unsafe { libc::kill(pid as i32, sig) } != 0 {
@@ -1751,10 +1971,28 @@ impl Runner<'_> {
                 std::io::Error::last_os_error()
             ));
         }
+        // a KILLed hub cannot answer or delay: the step ends once it has exited. kill(2) returns before the kernel has
+        // ended every thread, and the hub's lock goes with the last one, so a start right after raced it ("another hub
+        // serves here"). A TERM is a request the row waits on itself (`expect_exit`).
+        if sig == libc::SIGKILL
+            && let Some(i) = self.hubs.iter().position(|h| h.pid == pid)
+        {
+            let within = Duration::from_secs(10);
+            let mut deadline = hub::Deadline::new(within, Some(pid));
+            while self.hubs[i].exited().is_none() {
+                if deadline.left(b).is_zero() {
+                    return Err(format!(
+                        "the hub {pid} is still running {} ms after a KILL",
+                        within.as_millis()
+                    ));
+                }
+                stund::sleep_blocking(Duration::from_millis(5));
+            }
+        }
         Ok(())
     }
 
-    fn expect_exit(&mut self, step: &Step) -> R {
+    fn expect_exit(&mut self, b: &saman::Blocking, step: &Step) -> R {
         use std::os::unix::process::ExitStatusExt;
         let within = ms(&step.obj, "within_ms", 10000);
         let deadline = Instant::now() + within;
@@ -1771,11 +2009,11 @@ impl Runner<'_> {
                 if let Some(s) = self.hubs[i].exited() {
                     break s;
                 }
-                if hub_deadline.left().is_zero() {
+                if hub_deadline.left(b).is_zero() {
                     return Err(format!(
                         "the hub is still running after {} ms; its log:\n{}",
                         within.as_millis(),
-                        self.hubs[i].jsonl_tail()
+                        self.hubs[i].jsonl_tail(b)
                     ));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));
@@ -1821,21 +2059,21 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn file(&mut self, step: &Step) -> R {
+    fn file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let pattern = self.text(idx, step, "path")?;
+        let pattern = self.text(b, idx, step, "path")?;
         let want = step
             .obj
             .get("exists")
             .and_then(Value::as_bool)
             .unwrap_or(true);
         if want && step.obj.contains_key("contains") {
-            let text = self.text(idx, step, "contains")?;
+            let text = self.text(b, idx, step, "contains")?;
             let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for it
-            while !eitri::fs::read_to_string(glob_file(&pattern))
+            while !eitri::fs::read_to_string(b, glob_file(b, &pattern))
                 .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
             {
                 if Instant::now() > deadline {
@@ -1845,7 +2083,7 @@ impl Runner<'_> {
             }
             // "at_most" N: and no more than N times (a line logged once)
             if let Some(most) = step.obj.get("at_most").and_then(Value::as_u64) {
-                let n = eitri::fs::read_to_string(glob_file(&pattern))
+                let n = eitri::fs::read_to_string(b, glob_file(b, &pattern))
                     .map_or(0, |t| t.matches(text.as_str()).count());
                 if n > most as usize {
                     return Err(format!(
@@ -1854,19 +2092,22 @@ impl Runner<'_> {
                 }
             }
         }
-        let path = glob_file(&pattern);
-        let meta = std::fs::metadata(&path);
+        let path = glob_file(b, &pattern);
+        let meta = eitri::fs::metadata(b, &path);
         if !want {
             return if meta.is_err() {
                 Ok(())
             } else {
-                Err(format!("{path} exists"))
+                // what it holds says why it is there (a file of misses, say)
+                let held = eitri::fs::read_to_string(b, &path).unwrap_or_default();
+                let held: String = held.chars().take(600).collect();
+                Err(format!("{path} exists, holding {held:?}"))
             };
         }
         let meta = meta.map_err(|e| format!("{path}: {e}"))?;
         if step.obj.contains_key("lacks") {
-            let text = self.text(idx, step, "lacks")?;
-            if eitri::fs::read_to_string(&path).is_ok_and(|t| t.contains(&text)) {
+            let text = self.text(b, idx, step, "lacks")?;
+            if eitri::fs::read_to_string(b, &path).is_ok_and(|t| t.contains(&text)) {
                 return Err(format!("{path} contains {text:?}"));
             }
         }
@@ -1894,8 +2135,8 @@ impl Runner<'_> {
             }
         }
         if let Some(pattern) = step.obj.get("json") {
-            let pattern = self.subst(idx, pattern, false);
-            let text = eitri::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let pattern = self.subst(b, idx, pattern, false);
+            let text = eitri::fs::read_to_string(b, &path).map_err(|e| format!("{path}: {e}"))?;
             let got: Value =
                 serde_json::from_str(&text).map_err(|e| format!("{path} is not JSON: {e}"))?;
             matcher::matches(&pattern, &got, &mut self.caps).map_err(|e| format!("{path}: {e}"))?;
@@ -1907,9 +2148,9 @@ impl Runner<'_> {
     /// `except_var` NAME exempts the entry `NAME=…` from `lacks`.  `launch_env` is the environment this harness gave
     /// the hub with that pid at exec (`Hub::start`: exactly those variables, nothing inherited).  `refused` (with
     /// `environ`): the read is refused to a process of the same user without `CAP_SYS_PTRACE` (`environ_refused`).
-    fn proc(&mut self, step: &Step) -> R {
+    fn proc(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let pid_text = self.text(idx, step, "pid")?;
+        let pid_text = self.text(b, idx, step, "pid")?;
         let pid: u32 = pid_text
             .parse()
             .map_err(|_| format!("\"pid\" is not a pid: {pid_text:?}"))?;
@@ -1918,11 +2159,11 @@ impl Runner<'_> {
             if part != Some("environ") {
                 return Err("\"refused\" goes with \"part\": \"environ\"".into());
             }
-            return environ_refused(pid);
+            return environ_refused(b, pid);
         }
         let (part, strings) = match part {
-            Some("argv") => ("argv", proc_strings(pid, false)?),
-            Some("environ") => ("environ", proc_strings(pid, true)?),
+            Some("argv") => ("argv", proc_strings(b, pid, false)?),
+            Some("environ") => ("environ", proc_strings(b, pid, true)?),
             Some("launch_env") => (
                 "launch_env",
                 self.hubs
@@ -1942,13 +2183,13 @@ impl Runner<'_> {
             return Err(format!("pid {pid} shows an empty {part}"));
         }
         if step.obj.contains_key("contains") {
-            let text = self.text(idx, step, "contains")?;
+            let text = self.text(b, idx, step, "contains")?;
             if !strings.iter().any(|s| s.contains(&text)) {
                 return Err(format!("the {part} of pid {pid} does not contain {text:?}"));
             }
         }
         if step.obj.contains_key("lacks") {
-            let text = self.text(idx, step, "lacks")?;
+            let text = self.text(b, idx, step, "lacks")?;
             let own = str_of(&step.obj, "except_var").map(|n| format!("{n}="));
             if strings
                 .iter()
@@ -1960,45 +2201,274 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn write_file(&mut self, step: &Step) -> R {
+    /// `runner_listen`: a runner the hub will link, played by this row (a test-hooks hub with `DRGNX_TEST_RUNNER_LINK`
+    /// set to `$ROOT/link`). Its socket `$ROOT/link/<runner>.sock` is bound now and its `record` (a registry record,
+    /// JSON) is written beside it: the hub seeds it at its start and dials the socket. Before the hub's `start`.
+    fn runner_listen(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        let name = str_of(&step.obj, "runner")
+            .ok_or("runner_listen needs \"runner\"")?
+            .to_string();
+        let root = self
+            .current_root(None)?
+            .ok_or("runner_listen needs a `root` step first")?;
+        let dir = root.path().join("link");
+        eitri::fs::create_dir_all(b, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let socket = dir.join(format!("{name}.sock"));
+        let listener = eitri::socket::listen_unix(b, &socket)
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("{}: {e}", socket.display()))?;
+        if let Some(record) = step.obj.get("record") {
+            let record = self.subst(b, None, record, true);
+            let path = dir.join(format!("{name}.record.json"));
+            eitri::fs::write(b, &path, record.to_string())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        self.runner_links.insert(name, listener);
+        Ok(())
+    }
+
+    /// `runner_accept`: the hub's dial to runner `runner` becomes connection `conn` (default: the runner's name), within
+    /// `within_ms`. Its lines are the hub's frames; what `send` writes on it is the runner's.
+    fn runner_accept(&mut self, step: &Step) -> R {
+        let name = str_of(&step.obj, "runner")
+            .ok_or("runner_accept needs \"runner\"")?
+            .to_string();
+        let conn = str_of(&step.obj, "conn").unwrap_or(&name).to_string();
+        let listener = self.runner_links.get(&name).ok_or_else(|| {
+            format!("no runner {name:?} listens: a `runner_listen` step comes first")
+        })?;
+        let deadline = Instant::now() + ms(&step.obj, "within_ms", 10_000);
+        let stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() > deadline {
+                        return Err(format!("the hub did not dial runner {name:?} in time"));
+                    }
+                    stund::sleep_blocking(Duration::from_millis(20));
+                }
+                Err(e) => return Err(format!("runner {name:?}: {e}")),
+            }
+        };
+        stream
+            .set_nonblocking(false)
+            .map_err(|e| format!("runner {name:?}: {e}"))?;
+        self.conns.insert(conn, Conn::from_stream(stream)?);
+        Ok(())
+    }
+
+    fn write_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let path = PathBuf::from(self.text(idx, step, "path")?);
+        let path = PathBuf::from(self.text(b, idx, step, "path")?);
         // "json" writes a JSON value (with `$repeat` expanded: a multi-megabyte answer without a multi-megabyte row)
         let text = match step.obj.get("json") {
-            Some(j) => repeat(&self.subst(idx, j, true))?.to_string(),
-            None => self.text(idx, step, "text")?,
+            Some(j) => repeat(&self.subst(b, idx, j, true))?.to_string(),
+            None => self.text(b, idx, step, "text")?,
         };
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            eitri::fs::create_dir_all(b, parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
         // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
-        let written = if path.exists() {
-            eitri::fs::write_in_place(&path, text)
+        let written = if eitri::fs::present(b, &path) {
+            eitri::fs::write_in_place(b, &path, text)
         } else {
-            eitri::fs::write(&path, text)
+            eitri::fs::write(b, &path, text)
         };
         written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
             let mode = u32::from_str_radix(mode, 8)
                 .map_err(|_| format!("\"mode\" is octal, not {mode:?}"))?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+            eitri::fs::set_permissions(b, &path, std::fs::Permissions::from_mode(mode))
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
     }
 
+    /// `journal`: the user types into `path` of the project `root` as the editor does. The step asks the hub (`streams/journal`
+    /// on `conn`, request id `id`) for the user's writer, the document of the file and its text events now, then appends
+    /// to the editor's journal the events of the change: `at` (a char position), `deleted` (the text removed there, default
+    /// none) and `inserted` (default none). A file the hub has no document of starts with a create and the file's text,
+    /// `base` (the text on disk the editor opened; default none). The hub takes the
+    /// journal by itself; a later row polls for what it made of it.
+    fn journal(&mut self, b2: &saman::Blocking, step: &Step) -> R {
+        let idx = self.hub_index(None).ok();
+        let root = self.text(b2, idx, step, "root")?;
+        let path = self.text(b2, idx, step, "path")?;
+        let id = step
+            .obj
+            .get("id")
+            .and_then(Value::as_i64)
+            .ok_or("journal needs a numeric \"id\"")?;
+        let at = step.obj.get("at").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let base = str_of(&step.obj, "base").unwrap_or_default().to_string();
+        let deleted = str_of(&step.obj, "deleted").unwrap_or_default().to_string();
+        let inserted = str_of(&step.obj, "inserted")
+            .unwrap_or_default()
+            .to_string();
+        let ask = json!({"id": id, "method": "streams/journal", "params": {"root": root, "paths": [path]}});
+        let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
+        let within = ms(&step.obj, "within_ms", 5000);
+        let conn = self
+            .conns
+            .get_mut(&name)
+            .ok_or_else(|| format!("no connection named {name:?}"))?;
+        conn.send_bytes(format!("{ask}\n").as_bytes())?;
+        let reply = conn.expect(b2, &json!({ "id": id }), within, &mut Captures::default())?;
+        let answer = reply
+            .get("result")
+            .ok_or_else(|| format!("streams/journal: {reply}"))?;
+        let bad = |what: &str| format!("streams/journal answered no {what}: {answer}");
+        let hex = answer
+            .get("writer")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("writer"))?;
+        let mut writer = [0u8; 16];
+        for (i, b) in writer.iter_mut().enumerate() {
+            *b = hex
+                .get(2 * i..2 * i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| bad("16-byte writer"))?;
+        }
+        let writer = skra::WriterId(writer);
+        let folder = answer
+            .get("folder")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("folder"))?;
+        let d = answer.pointer("/docs/0").ok_or_else(|| bad("document"))?;
+        let doc = skra::DocId(
+            d.get("doc")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| bad("doc"))?,
+        );
+        let from_hub: Option<Vec<skra::EventId>> = match d.get("parents").and_then(Value::as_array)
+        {
+            None => None,
+            Some(a) => Some(
+                a.iter()
+                    .map(|p| {
+                        let s = p.as_str().ok_or_else(|| bad("parent"))?;
+                        let (w, n) = s.split_once(':').ok_or_else(|| bad("parent"))?;
+                        let mut b = [0u8; 16];
+                        for (i, x) in b.iter_mut().enumerate() {
+                            *x = w
+                                .get(2 * i..2 * i + 2)
+                                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                                .ok_or_else(|| bad("parent"))?;
+                        }
+                        Ok(skra::EventId {
+                            writer: skra::WriterId(b),
+                            seq: n.parse().map_err(|_| bad("parent"))?,
+                        })
+                    })
+                    .collect::<R<Vec<_>>>()?,
+            ),
+        };
+        let own = self.editor.last.get(&doc.0).copied();
+        let rel = Path::new(&path)
+            .strip_prefix(&root)
+            .unwrap_or(Path::new(&path))
+            .to_path_buf();
+        let journal = skra::Journal::open(b2, Path::new(folder), doc).map_err(|e| e.to_string())?;
+        let now = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let push =
+            |ed: &mut Editor, parents: Vec<skra::EventId>, op: skra::Op| -> R<skra::EventId> {
+                let id = skra::EventId {
+                    writer,
+                    seq: ed.seq,
+                };
+                ed.seq += 1;
+                journal
+                    .append(
+                        b2,
+                        &skra::Event {
+                            id,
+                            parents: skra::Version::of(parents),
+                            task: None,
+                            time_ms: now,
+                            op,
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(id)
+            };
+        // the text events the next one follows: the hub's, else the editor's own, else none (a create)
+        let mut parents: Vec<skra::EventId> = match (&from_hub, own) {
+            (Some(p), _) => p.clone(),
+            (None, Some(o)) => vec![o],
+            (None, None) => {
+                push(
+                    &mut self.editor,
+                    Vec::new(),
+                    skra::Op::Create {
+                        doc,
+                        path: rel,
+                        bytes: false,
+                    },
+                )?;
+                // opening a file that is on disk: its text is the document's first insert
+                if base.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![push(
+                        &mut self.editor,
+                        Vec::new(),
+                        skra::Op::Insert {
+                            doc,
+                            pos: 0,
+                            text: base,
+                        },
+                    )?]
+                }
+            }
+        };
+        if !deleted.is_empty() {
+            let e = push(
+                &mut self.editor,
+                parents.clone(),
+                skra::Op::Delete {
+                    doc,
+                    pos: at,
+                    len: deleted.chars().count(),
+                    text: deleted,
+                },
+            )?;
+            parents = vec![e];
+        }
+        if !inserted.is_empty() {
+            let e = push(
+                &mut self.editor,
+                parents.clone(),
+                skra::Op::Insert {
+                    doc,
+                    pos: at,
+                    text: inserted,
+                },
+            )?;
+            parents = vec![e];
+        }
+        if let Some(last) = parents.first().copied().filter(|_| from_hub.is_none()) {
+            self.editor.last.insert(doc.0, last);
+        }
+        journal.sync(b2).map_err(|e| e.to_string())
+    }
+
     /// One HTTP/1.1 request on connection `conn` (opened to `to`; without `to` the open one is used again).
-    fn http(&mut self, step: &Step) -> R {
+    fn http(&mut self, b2: &saman::Blocking, step: &Step) -> R {
         use crate::http::{Exchange, ReadMode};
         let idx = self.hub_index(None).ok();
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let mut ex = if step.obj.contains_key("to") {
-            let to = self.text(idx, step, "to")?;
+            let to = self.text(b2, idx, step, "to")?;
             if let Some(old) = self.http.remove(&name) {
                 old.close();
             }
-            Exchange::connect(&to)?
+            Exchange::connect(b2, &to)?
         } else {
             let mut ex = self
                 .http
@@ -2008,7 +2478,7 @@ impl Runner<'_> {
             ex
         };
         let method = str_of(&step.obj, "method").unwrap_or("GET");
-        let path = self.text(idx, step, "path")?;
+        let path = self.text(b2, idx, step, "path")?;
         let mut head = format!("{method} {path} HTTP/1.1\r\n");
         let (mut has_host, mut has_len) = (false, false);
         if let Some(h) = step.obj.get("headers") {
@@ -2016,7 +2486,7 @@ impl Runner<'_> {
             for (k, v) in h {
                 has_host |= k.eq_ignore_ascii_case("host");
                 has_len |= k.eq_ignore_ascii_case("content-length");
-                let v = Self::capture_text(&self.subst(idx, v, true));
+                let v = Self::capture_text(&self.subst(b2, idx, v, true));
                 head.push_str(&format!("{k}: {v}\r\n"));
             }
         }
@@ -2031,7 +2501,7 @@ impl Runner<'_> {
                 .ok_or("body_bytes needs \"n\"")? as usize;
             Some(str_of(b, "fill").unwrap_or("a").repeat(n).into_bytes())
         } else if step.obj.contains_key("body") {
-            Some(self.text(idx, step, "body")?.into_bytes())
+            Some(self.text(b2, idx, step, "body")?.into_bytes())
         } else {
             None
         };
@@ -2065,18 +2535,24 @@ impl Runner<'_> {
     }
 
     /// The response read so far on `conn` must match; more is read up to `within_ms`.
-    fn expect_http(&mut self, step: &Step) -> R {
+    fn expect_http(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let want = crate::http::Want {
             status: step.obj.get("status").and_then(Value::as_u64),
-            headers: step.obj.get("headers").map(|h| self.subst(idx, h, false)),
+            headers: step
+                .obj
+                .get("headers")
+                .map(|h| self.subst(b, idx, h, false)),
             body_contains: if step.obj.contains_key("body_contains") {
-                Some(self.text(idx, step, "body_contains")?)
+                Some(self.text(b, idx, step, "body_contains")?)
             } else {
                 None
             },
-            body_json: step.obj.get("body_json").map(|j| self.subst(idx, j, false)),
+            body_json: step
+                .obj
+                .get("body_json")
+                .map(|j| self.subst(b, idx, j, false)),
         };
         let mut ex = self
             .http
@@ -2093,33 +2569,34 @@ impl Runner<'_> {
     }
 
     /// No file matching `paths` contains `absent`.
-    fn file_grep(&mut self, step: &Step) -> R {
+    fn file_grep(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let paths = self.strings(idx, step, "paths")?;
-        let absent = self.text(idx, step, "absent")?;
-        crate::http::file_grep_absent(&paths, absent.as_bytes())
+        let paths = self.strings(b, idx, step, "paths")?;
+        let absent = self.text(b, idx, step, "absent")?;
+        crate::http::file_grep_absent(b, &paths, absent.as_bytes())
     }
 
-    fn sqlite(&mut self, step: &Step) -> R {
+    fn sqlite(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let path = PathBuf::from(self.text(idx, step, "path")?);
+        let path = PathBuf::from(self.text(b, idx, step, "path")?);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            eitri::fs::create_dir_all(b, parent).map_err(|e| e.to_string())?;
         }
         let db = urdr::open_fixture(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
         if step.obj.contains_key("sql_file") {
-            let file = self.text(idx, step, "sql_file")?;
-            let sql = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+            let file = self.text(b, idx, step, "sql_file")?;
+            let sql = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
             urdr::run_script(&db, &sql).map_err(|e| format!("{file}: {e}"))?;
         }
-        for sql in self.strings(idx, step, "sql")? {
+        for sql in self.strings(b, idx, step, "sql")? {
             urdr::run_script(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
         }
         if step.obj.contains_key("query") {
-            let sql = self.text(idx, step, "query")?;
+            let sql = self.text(b, idx, step, "query")?;
             let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
             let pattern = self.subst(
+                b,
                 idx,
                 step.obj.get("expect").ok_or("\"query\" needs \"expect\"")?,
                 false,
@@ -2131,60 +2608,115 @@ impl Runner<'_> {
 
     /// `spawn_conn`: a child whose stdin and stdout are connection `conn`.  `env` is its whole environment (`{}` is
     /// empty, never the harness's); its stderr goes to `spawn-conn-CONN.err` in the current root (the report reads it).
-    fn spawn_conn(&mut self, step: &Step) -> R {
+    fn spawn_conn(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let argv = self.strings(idx, step, "argv")?;
+        let argv = self.strings(b, idx, step, "argv")?;
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let mut cmd = Command::new(prog);
-        cmd.args(rest).env_clear().envs(self.env_pairs(idx, step)?);
+        cmd.args(rest)
+            .env_clear()
+            .envs(self.env_pairs(b, idx, step)?);
         if step.obj.contains_key("cwd") {
-            cmd.current_dir(self.text(idx, step, "cwd")?);
+            cmd.current_dir(self.text(b, idx, step, "cwd")?);
         }
         let stderr = match self.current_root(None)? {
             Some(root) => {
                 let err = root.path().join(format!("spawn-conn-{name}.err"));
-                let file = eitri::open_append(&err, Some(0o644))
+                let file = eitri::open_append(b, &err, Some(0o644))
                     .map_err(|e| format!("{}: {e}", err.display()))?;
                 Io::file(std::os::fd::OwnedFd::from(file))
             }
             None => Io::Null,
         };
         let child = cmd
-            .spawn(Io::Pipe, Io::Pipe, stderr)
+            .spawn(b, Io::Pipe, Io::Pipe, stderr)
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
         self.conns.insert(name, Conn::from_child(child)?);
         Ok(())
     }
 
+    /// `control`: one request (`method`) on the hub's control socket, a line each way (the socket's own protocol, no
+    /// hello); its whole answer must match the pattern `expect` (default: any object with a `result`).
+    fn control(&mut self, b: &saman::Blocking, step: &Step) -> R {
+        use std::io::{BufRead, Write};
+        let idx = self.hub_index(step.obj.get("hub").and_then(Value::as_str))?;
+        let socket = self
+            .vars_of(b, Some(idx))
+            .get("SOCKET")
+            .cloned()
+            .ok_or("the hub has no $SOCKET")?;
+        let ctl = runstav::paths::ctl_path(Path::new(&socket));
+        let method = self.text(b, Some(idx), step, "method")?;
+        let mut stream =
+            eitri::socket::connect_unix(b, &ctl).map_err(|e| format!("{}: {e}", ctl.display()))?;
+        let within = ms(&step.obj, "within_ms", 5000);
+        stream
+            .set_read_timeout(Some(within))
+            .map_err(|e| e.to_string())?;
+        let line = json!({"id": 1, "method": method}).to_string();
+        stream
+            .write_all(format!("{line}\n").as_bytes())
+            .map_err(|e| format!("send: {e}"))?;
+        let mut answer = String::new();
+        std::io::BufReader::new(&stream)
+            .read_line(&mut answer)
+            .map_err(|e| format!("no answer to {method} in {within:?}: {e}"))?;
+        let got: Value =
+            serde_json::from_str(&answer).map_err(|e| format!("{method}: {e}: {answer}"))?;
+        let pattern = self.subst(
+            b,
+            Some(idx),
+            step.obj.get("expect").unwrap_or(&json!({"result": "$any"})),
+            false,
+        );
+        matcher::matches(&pattern, &got, &mut self.caps).map_err(|e| format!("{method}: {e}"))
+    }
+
     /// `sql_expect`: a read-only query (`path`, default `$DATA/work.db`); its rows must match the pattern `rows`.
-    fn sql_expect(&mut self, step: &Step) -> R {
+    /// `within_ms`: the state the rows name is awaited, the query asked again until they match or the bound passes.
+    fn sql_expect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(match step.obj.get("path") {
-            Some(_) => self.text(idx, step, "path")?,
-            None => Self::capture_text(&self.subst(idx, &json!("$DATA/work.db"), true)),
+            Some(_) => self.text(b, idx, step, "path")?,
+            None => Self::capture_text(&self.subst(b, idx, &json!("$DATA/work.db"), true)),
         });
-        let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let sql = self.text(idx, step, "sql")?;
-        let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
+        let sql = self.text(b, idx, step, "sql")?;
         let pattern = self.subst(
+            b,
             idx,
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
         );
-        matcher::matches(&pattern, &rows, &mut self.caps).map_err(|e| format!("{sql}: {e}"))
+        let deadline = Instant::now() + ms(&step.obj, "within_ms", 0);
+        loop {
+            let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
+            drop(db);
+            let mut caps = self.caps.clone();
+            match matcher::matches(&pattern, &rows, &mut caps) {
+                Ok(()) => {
+                    self.caps = caps;
+                    return Ok(());
+                }
+                Err(_) if Instant::now() < deadline => {
+                    stund::sleep_blocking(Duration::from_millis(50));
+                }
+                Err(e) => return Err(format!("{sql}: {e}")),
+            }
+        }
     }
 
     /// `db_digest`: every table of a database (`path`, `$DATA/work.db`; read-only) as `{table: [rows, sha256 of its
     /// rows]}`, tables of `sqlite_master` without `sqlite_*` and without those in `except`.  With `capture` the
     /// digest is kept under that name; with `same_as` it must equal the digest kept under that name (a table that
     /// appeared, went, or changed fails, named).
-    fn db_digest(&mut self, step: &Step) -> R {
+    fn db_digest(&mut self, b2: &saman::Blocking, step: &Step) -> R {
         use sha2::{Digest, Sha256};
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(match step.obj.get("path") {
-            Some(_) => self.text(idx, step, "path")?,
-            None => Self::capture_text(&self.subst(idx, &json!("$DATA/work.db"), true)),
+            Some(_) => self.text(b2, idx, step, "path")?,
+            None => Self::capture_text(&self.subst(b2, idx, &json!("$DATA/work.db"), true)),
         });
         let db = urdr::open_readonly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let except: Vec<String> = step
@@ -2246,16 +2778,16 @@ impl Runner<'_> {
 
     /// `capture_file`: read a JSON file (waiting up to `within_ms`, 5000, for it to exist and parse) and capture the
     /// value at `json_path` (dot-separated keys and array indexes; absent or `$` is the whole file).
-    fn capture_file(&mut self, step: &Step) -> R {
+    fn capture_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
-        let path = self.text(idx, step, "path")?;
+        let path = self.text(b, idx, step, "path")?;
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the value")?
             .to_string();
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
         loop {
-            let got = eitri::fs::read_to_string(&path)
+            let got = eitri::fs::read_to_string(b, &path)
                 .map_err(|e| format!("{path}: {e}"))
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| format!("{path}: {e}")))
                 .and_then(|v| {
@@ -2274,7 +2806,7 @@ impl Runner<'_> {
         }
     }
 
-    fn pid(&mut self, step: &Step) -> R {
+    fn pid(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the pid")?
             .to_string();
@@ -2290,7 +2822,7 @@ impl Runner<'_> {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
-        while self.process_alive(Some(&name), pid) != want {
+        while self.process_alive(b, Some(&name), pid) != want {
             if Instant::now() > deadline {
                 return Err(format!(
                     "pid {pid} ({name}) is {} after {} ms",
@@ -2304,7 +2836,7 @@ impl Runner<'_> {
         if want && let Some(stay) = step.obj.get("stays_for_ms").and_then(Value::as_u64) {
             let until = Instant::now() + Duration::from_millis(stay);
             while Instant::now() < until {
-                if !self.process_alive(Some(&name), pid) {
+                if !self.process_alive(b, Some(&name), pid) {
                     return Err(format!("pid {pid} ({name}) ended within {stay} ms"));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));
@@ -2313,7 +2845,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn measure(&mut self, step: &Step) -> R {
+    fn measure(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "name")
             .ok_or("\"name\" names the measurement")?
             .to_string();
@@ -2344,7 +2876,7 @@ impl Runner<'_> {
             }
             let t = Instant::now();
             for s in &inner {
-                self.step(s)
+                self.step(b, s)
                     .map_err(|e| format!("in {} ({}): {e}", s.verb, name))?;
             }
             samples.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -2391,106 +2923,4 @@ fn agent_socket(hub: &Hub, sid: &str) -> R<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
-        let s = crate::scenario::parse(
-            "{\"scenario\": \"t/slow\", \"bound_s\": 1}\n\
-             {\"do\": \"root\"}\n\
-             {\"do\": \"measure\", \"name\": \"m\", \"repeat\": 1000, \"steps\": [\
-               {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"sleep 0.2\"], \"expect_code\": 0}]}\n",
-        )
-        .unwrap();
-        let cfg = Config {
-            hub_bin: PathBuf::from("/nonexistent"),
-            scenarios: PathBuf::from("/nonexistent"),
-        };
-        let mut perf = Vec::new();
-        let e = run_scenario(&cfg, &s, &mut perf).unwrap_err();
-        assert!(
-            e.contains("step 2 (measure)")
-                && e.contains("bound of 1 s ran out in m after ")
-                && e.contains(" of 1000 repeats, ")
-                && e.contains(" ms each on average"),
-            "{e}"
-        );
-        assert!(perf.is_empty(), "a measure cut short records nothing");
-    }
-
-    #[test]
-    fn a_root_variable_before_any_root_or_hub_fails_the_row() {
-        // `$ROOT` names a root, which exists once a `root` or a `start` step made it: before that it would stay
-        // literal, and a step that writes there makes a directory called `$ROOT` in the working directory
-        let cfg = Config {
-            hub_bin: PathBuf::from("/nonexistent"),
-            scenarios: PathBuf::from("/nonexistent"),
-        };
-        let early = crate::scenario::parse(
-            "{\"scenario\": \"t/early\"}\n\
-             {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
-        )
-        .unwrap();
-        let e = run_scenario(&cfg, &early, &mut Vec::new()).unwrap_err();
-        assert!(
-            e.contains("step 1 (run)") && e.contains("$ROOT") && e.contains("`root` or `start`"),
-            "{e}"
-        );
-        let after = crate::scenario::parse(
-            "{\"scenario\": \"t/after\"}\n{\"do\": \"root\"}\n\
-             {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
-        )
-        .unwrap();
-        run_scenario(&cfg, &after, &mut Vec::new()).unwrap();
-    }
-
-    #[test]
-    fn the_root_is_its_own_true_name() {
-        let r = Root::new().unwrap();
-        assert_eq!(std::fs::canonicalize(r.path()).unwrap(), r.path());
-    }
-
-    #[test]
-    fn procargs2_splits_argv_from_the_environment() {
-        let mut buf = 2i32.to_ne_bytes().to_vec();
-        buf.extend_from_slice(b"/bin/x\0\0\0\0x\0--flag\0A=1\0B=2\0\0junk\0");
-        let (argv, env) = split_procargs2(&buf).unwrap();
-        assert_eq!(argv, ["x", "--flag"]);
-        assert_eq!(env, ["A=1", "B=2"]);
-        assert!(split_procargs2(&buf[..3]).is_err(), "no argc");
-        let mut short = 3i32.to_ne_bytes().to_vec();
-        short.extend_from_slice(b"/bin/x\0x\0");
-        assert!(
-            split_procargs2(&short).is_err(),
-            "fewer arguments than argc"
-        );
-    }
-
-    #[test]
-    fn this_process_shows_its_argv_and_environment() {
-        let argv = proc_strings(std::process::id(), false).unwrap();
-        let me = std::env::args().next().unwrap();
-        assert_eq!(argv.first(), Some(&me));
-        let env = proc_strings(std::process::id(), true).unwrap();
-        let path = std::env::var("PATH").unwrap();
-        assert!(env.contains(&format!("PATH={path}")), "{env:?}");
-    }
-
-    /// `refused` fails on a dumpable process (this one): its environment reads without `CAP_SYS_PTRACE`.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn a_dumpable_process_is_not_refused() {
-        let e = environ_refused(std::process::id()).unwrap_err();
-        assert!(e.contains("is dumpable"), "{e}");
-    }
-
-    /// A failure that names a silent hub says what its threads wait on and how busy the machine is.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn the_wait_report_names_the_threads_and_the_load() {
-        let r = proc_waits(std::process::id());
-        assert!(r.contains("load average: "), "{r}");
-        assert!(r.contains("  thread ") && r.contains(" wchan "), "{r}");
-    }
-}
+mod tests;

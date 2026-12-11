@@ -18,11 +18,17 @@ const PLAN: &str = "# Plan\n\n## Task 1: first\n\nDo one.\n\n## Task 2: second\n
 async fn setup() -> (tempfile::TempDir, CoordDb, String) {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    eitri::fs::write(repo.join("AGENTS.md"), "# Rules\n\nbe kind\n").unwrap();
+    eitri::fs::create_dir_async(&repo).await.unwrap();
     let plan = dir.path().join("plan.md");
-    eitri::fs::write(&plan, PLAN).unwrap();
-    let db = CoordDb::spawn(dir.path().join("work.db"));
+    let (r, p, at) = (repo.clone(), plan.clone(), dir.path().join("work.db"));
+    let db = saman::blocking::FS
+        .run("test-brief-setup", move |b| {
+            eitri::fs::write(b, r.join("AGENTS.md"), "# Rules\n\nbe kind\n").unwrap();
+            eitri::fs::write(b, &p, PLAN).unwrap();
+            CoordDb::spawn(b, at)
+        })
+        .await
+        .unwrap();
     let (p, r) = (
         plan.to_string_lossy().into_owned(),
         repo.to_string_lossy().into_owned(),
@@ -54,9 +60,15 @@ fn worker() -> Who {
     }
 }
 
+/// The brief's parts as `build` gathers them: the files read on a blocking thread between two reads of the store.
 async fn gathered(db: &CoordDb, task: &'static str) -> (Vec<(BriefPart, String)>, String) {
+    let at = db.read(move |c| where_of(c, task)).await.unwrap();
+    let files = saman::blocking::FS
+        .run("test-brief-files", move |b| Files::read(b, &at))
+        .await
+        .unwrap();
     let gate = MatrixGate::default();
-    db.read(move |c| gather(c, &gate, task, (worker(), ActionCtx::default()), 1.0))
+    db.read(move |c| gather(c, &gate, task, (worker(), ActionCtx::default()), 1.0, files))
         .await
         .unwrap()
 }
@@ -94,7 +106,7 @@ fn a_brief_says_what_the_gate_will_do_for_its_session() {
         };
         let (g, w, x) = (gate.clone(), who.clone(), ctx.clone());
         let (parts, _) = db
-            .read(move |c| gather(c, &g, "J#1", (w, x), 1.0))
+            .read(move |c| gather(c, &g, "J#1", (w, x), 1.0, Files::default()))
             .await
             .unwrap();
         let m = &parts
@@ -310,7 +322,7 @@ fn the_brief_carries_the_body() {
     saman::Executor::new(2).unwrap().block_on(async move {
         use crate::runner::graph_plan_tests::{front, proposed};
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
+        let f = front(dir.path()).await;
         let (id, _) = proposed(
             &f,
             dir.path(),
@@ -325,6 +337,7 @@ fn the_brief_carries_the_body() {
             "{}",
             b.text
         );
+        f.end_now().await;
     })
 }
 

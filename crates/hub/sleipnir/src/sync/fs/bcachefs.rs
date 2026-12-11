@@ -8,22 +8,22 @@ use forseti::disk::{DiskNote, FsLevel, FsReading};
 use super::{Ctx, Mount};
 
 /// Adds bcachefs's findings to R.
-pub fn read(m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
-    let Some(dev) = super::block_name(&m.source).or_else(|| {
+pub fn read(b: &saman::Blocking, m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
+    let Some(dev) = super::block_name(b, &m.source).or_else(|| {
         Path::new(&m.source)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
     }) else {
         return;
     };
-    let Ok(fss) = std::fs::read_dir(ctx.roots.sys.join("fs/bcachefs")) else {
+    let Ok(fss) = eitri::fs::read_dir(b, ctx.roots.sys.join("fs/bcachefs")) else {
         return;
     };
     let is_member = |fs: &Path| {
-        std::fs::read_dir(fs).is_ok_and(|d| {
+        eitri::fs::read_dir(b, fs).is_ok_and(|d| {
             d.filter_map(|e| e.ok()).any(|e| {
                 e.file_name().to_string_lossy().starts_with("dev-")
-                    && std::fs::read_link(e.path().join("block"))
+                    && eitri::fs::read_link(b, e.path().join("block"))
                         .ok()
                         .and_then(|t| t.file_name().map(|n| n.to_string_lossy() == dev))
                         .unwrap_or(false)
@@ -38,6 +38,7 @@ pub fn read(m: &Mount, _path: &Path, ctx: &Ctx, r: &mut FsReading) {
         return;
     };
     if let Ok(status) = eitri::read_string(
+        b,
         std::path::Path::new(&fs.join("rebalance_status")),
         eitri::SMALL_FILE,
     ) {
@@ -63,36 +64,44 @@ mod tests {
     /// kernel without the file.
     #[test]
     fn bcachefs_reports_its_rebalance_state() {
-        let d = tempfile::tempdir().unwrap();
-        let fs = d.path().join("sys/fs/bcachefs/aaaa-bbbb");
-        std::fs::create_dir_all(fs.join("dev-0")).unwrap();
-        std::os::unix::fs::symlink("../../../devices/pci0/nvme/nvme1n1", fs.join("dev-0/block"))
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let fs = d.path().join("sys/fs/bcachefs/aaaa-bbbb");
+            eitri::fs::create_dir_all(b, fs.join("dev-0")).unwrap();
+            eitri::fs::symlink(
+                b,
+                "../../../devices/pci0/nvme/nvme1n1",
+                fs.join("dev-0/block"),
+            )
             .unwrap();
-        put(
-            d.path(),
-            "sys/fs/bcachefs/aaaa-bbbb/rebalance_status",
-            "pending work:  12.0 GiB\nwaiting\n",
-        );
-        let roots = roots(d.path());
-        let mounts =
-            super::super::parse_mountinfo("60 1 0:70 / /pool rw - bcachefs /dev/nvme1n1 rw\n");
-        let mut m = Machine::new();
-        m.statv = vec![("/pool".into(), statv(500, 300))];
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/pool/x"), &mounts, ctx).unwrap();
-            assert!(r.adapter);
-            assert!(
-                r.notes
-                    .iter()
-                    .any(|n| n.text.contains("rebalance") && n.text.contains("12.0 GiB")),
-                "{:?}",
-                r.notes
+            put(
+                b,
+                d.path(),
+                "sys/fs/bcachefs/aaaa-bbbb/rebalance_status",
+                "pending work:  12.0 GiB\nwaiting\n",
             );
-        });
-        std::fs::remove_file(fs.join("rebalance_status")).unwrap();
-        m.ctx(&roots, |ctx| {
-            let r = super::super::read(Path::new("/pool/x"), &mounts, ctx).unwrap();
-            assert!(r.adapter && r.notes.is_empty(), "{:?}", r.notes);
-        });
+            let roots = roots(d.path());
+            let mounts =
+                super::super::parse_mountinfo("60 1 0:70 / /pool rw - bcachefs /dev/nvme1n1 rw\n");
+            let mut m = Machine::new();
+            m.statv = vec![("/pool".into(), statv(500, 300))];
+            m.ctx(&roots, |ctx| {
+                let r = super::super::read(b, Path::new("/pool/x"), &mounts, ctx).unwrap();
+                assert!(r.adapter);
+                assert!(
+                    r.notes
+                        .iter()
+                        .any(|n| n.text.contains("rebalance") && n.text.contains("12.0 GiB")),
+                    "{:?}",
+                    r.notes
+                );
+            });
+            eitri::fs::remove_file(b, fs.join("rebalance_status")).unwrap();
+            m.ctx(&roots, |ctx| {
+                let r = super::super::read(b, Path::new("/pool/x"), &mounts, ctx).unwrap();
+                assert!(r.adapter && r.notes.is_empty(), "{:?}", r.notes);
+            });
+        })
+        .unwrap();
     }
 }

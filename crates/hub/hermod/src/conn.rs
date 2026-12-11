@@ -5,14 +5,14 @@ use crate::schema::v1 as acp;
 use crate::stamp;
 use crate::types::{
     AgentInfo, ClientCaps, ConnOpts, ContentBlock, Dir, Error, Event, ForkInto, LineTap, McpServer,
-    PromptOutcome, Proto, SessionId,
+    PromptOutcome, Proto, SessionId, StyleFallback, StyleRoute,
 };
 use crate::v2;
 use bytes::BytesMut;
 use runstav::jsonrpc::{self, Id, Message};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,12 +38,43 @@ pub(crate) struct Shared {
     /// The model each session uses: the one the answer that opened it reported (`models.currentModelId`), then each
     /// `session/set_model` the agent accepted.
     models: Mutex<HashMap<String, String>>,
+    /// What each session's opening answer listed beside the current mode and model (`modes.availableModes`,
+    /// `models.availableModels`) and its session options (`configOptions`, as the agent last sent them: the answer,
+    /// a `config_option_update`, the answer to a change).  The current mode and model are `modes` and `models`'.
+    setup: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
     /// 1 or 2: what `initialize` settled.
     proto: AtomicU8,
     /// The id of the config option that holds each session's mode (v2 has no `modes`).
     mode_opts: Mutex<HashMap<String, String>>,
     /// The v2 translation's state (unused on v1).
     v2: Mutex<v2::V2>,
+    /// The standing instruction text of this connection's sessions ([`Conn::set_style`]).
+    style: Mutex<Style>,
+}
+
+/// The standing instruction text of a connection and what decides how it reaches the agent.
+#[derive(Default)]
+struct Style {
+    text: Option<String>,
+    fallback: Option<StyleFallback>,
+    /// `initialize` said the agent takes `systemPrompt` on the requests that open a session.
+    supported: bool,
+    /// The sessions whose first prompt still carries the text ([`StyleRoute::FirstPrompt`]).
+    first: HashSet<String>,
+}
+
+impl Style {
+    /// The route the text takes now: none without a text (or, with no `systemPrompt` support, without a fallback).
+    fn route(&self) -> Option<StyleRoute> {
+        self.text.as_ref()?;
+        if self.supported {
+            return Some(StyleRoute::SystemPrompt);
+        }
+        self.fallback.map(|f| match f {
+            StyleFallback::Meta => StyleRoute::Meta,
+            StyleFallback::FirstPrompt => StyleRoute::FirstPrompt,
+        })
+    }
 }
 
 impl Shared {
@@ -53,6 +84,38 @@ impl Shared {
 
     fn lock_pending(&self) -> std::sync::MutexGuard<'_, HashMap<Id, oneshot::Sender<Answer>>> {
         saman::lock(&self.pending)
+    }
+
+    /// What the `session/update` PARAMS says that this connection keeps: the session's current mode
+    /// (`current_mode_update`) and its session options (`config_option_update`).  The update goes on to the owner too.
+    fn note_update(&self, params: &Value) {
+        let (Some(sid), Some(u)) = (
+            params.get("sessionId").and_then(Value::as_str),
+            params.get("update"),
+        ) else {
+            return;
+        };
+        match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("current_mode_update") => {
+                if let Some(m) = u.get("currentModeId").and_then(Value::as_str) {
+                    saman::lock(&self.modes).insert(sid.to_string(), m.to_string());
+                }
+            }
+            Some("config_option_update") => {
+                if let Some(o) = u.get("configOptions") {
+                    self.set_options(sid, o.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// SID's session options are OPTIONS now.
+    fn set_options(&self, sid: &str, options: Value) {
+        saman::lock(&self.setup)
+            .entry(sid.to_string())
+            .or_default()
+            .insert("configOptions".into(), options);
     }
 }
 
@@ -101,9 +164,11 @@ impl Conn {
             cwds: Mutex::new(HashMap::new()),
             modes: Mutex::new(HashMap::new()),
             models: Mutex::new(HashMap::new()),
+            setup: Mutex::new(HashMap::new()),
             proto: AtomicU8::new(1),
             mode_opts: Mutex::new(HashMap::new()),
             v2: Mutex::new(v2::V2::default()),
+            style: Mutex::new(Style::default()),
         });
         let (tx, mut wrx) = mpsc::unbounded_channel::<String>();
         let (etx, erx) = mpsc::channel(EVENT_QUEUE);
@@ -112,7 +177,7 @@ impl Conn {
         saman::spawn("hermod-writer", async move {
             while let Some(mut line) = wrx.recv().await {
                 if let Some(t) = &wtap {
-                    t.line(Dir::In, &line, stund::real::instant());
+                    tap_line(t, Dir::In, &line, stund::real::instant()).await;
                 }
                 line.push('\n');
                 if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
@@ -138,8 +203,10 @@ impl Conn {
         saman::spawn("hermod-watchdog", async move {
             let status = child.wait().await.ok().flatten();
             let mut reader = reader;
-            if stund::real::timeout(DRAIN, &mut reader).await.is_err() {
-                drop(reader);
+            match stund::real::timeout(DRAIN, &mut reader).await {
+                Ok(_) => {}
+                // we stopped waiting for the reader to drain: it is dropped
+                Err(_) => drop(reader),
             }
             sh.closed.send_replace(true);
             // a turn waiting for an `idle` that will not come ends with the child
@@ -156,7 +223,7 @@ impl Conn {
             let skip = tail.chars().count().saturating_sub(tail_max);
             let stderr: String = tail.chars().skip(skip).collect();
             if let Some(t) = &xtap {
-                t.exit(code, signal, &stderr);
+                tap_exit(t, code, signal, &stderr).await;
             }
             saman::delivered(
                 etx.send(Event::Exit {
@@ -258,9 +325,11 @@ impl Sent<'_> {
     async fn answer(self, method: &str, deadline: Option<Duration>) -> Answer {
         let wait = async { self.answer.await.unwrap_or(Err(Error::Closed)) };
         match deadline {
-            Some(d) => stund::real::timeout(d, wait)
-                .await
-                .unwrap_or_else(|_| Err(Error::Deadline(method.to_string()))),
+            Some(d) => match stund::real::timeout(d, wait).await {
+                Ok(answer) => answer,
+                // the typed end of a wait: we stopped waiting for this method's answer
+                Err(stund::Elapsed) => Err(Error::Deadline(method.to_string())),
+            },
             None => wait.await,
         }
     }
@@ -289,6 +358,9 @@ impl Conn {
         {
             capabilities["_meta"] = m;
         }
+        if self.opts.gateway_auth {
+            capabilities["auth"] = json!({"_meta": {"gateway": true}});
+        }
         let params = json!({
             "protocolVersion": 2,
             "info": {"name": "hermod", "version": env!("CARGO_PKG_VERSION")},
@@ -308,10 +380,17 @@ impl Conn {
         };
         if v.get("protocolVersion").and_then(Value::as_u64) != Some(2) {
             // a v1 agent read a v2 request without the v1 fields: what it answered is a v1 answer
+            self.note_style_support(
+                v.pointer("/agentCapabilities/sessionCapabilities/systemPrompt"),
+            );
             return self.settle_v1(decode(v)?);
         }
         self.shared.proto.store(2, Ordering::SeqCst);
         let caps = v.get("capabilities").cloned().unwrap_or(Value::Null);
+        self.note_style_support(
+            caps.pointer("/session/systemPrompt")
+                .or_else(|| caps.pointer("/sessionCapabilities/systemPrompt")),
+        );
         let info = v.get("info");
         let text = |k: &str| {
             info.and_then(|i| i.get(k))
@@ -330,13 +409,80 @@ impl Conn {
     }
 
     async fn initialize_v1(&self, caps: ClientCaps, version: Value) -> Result<AgentInfo, Error> {
-        let params = json!({
+        let mut params = json!({
             "protocolVersion": version,
             "clientCapabilities": caps,
             "clientInfo": {"name": "hermod", "version": env!("CARGO_PKG_VERSION")},
         });
-        let r: acp::InitializeResponse = self.typed("initialize", params).await?;
-        self.settle_v1(r)
+        if self.opts.gateway_auth {
+            params["clientCapabilities"]["auth"] = json!({"_meta": {"gateway": true}});
+        }
+        // read as the agent sent it first: the schema crate in use may not know `systemPrompt`
+        let v: Value = self.typed("initialize", params).await?;
+        self.note_style_support(v.pointer("/agentCapabilities/sessionCapabilities/systemPrompt"));
+        self.settle_v1(decode(v)?)
+    }
+
+    /// `initialize` advertised SUPPORT (`sessionCapabilities.systemPrompt`: `{}` or an object, never null or false).
+    fn note_style_support(&self, support: Option<&Value>) {
+        saman::lock(&self.shared.style).supported =
+            support.is_some_and(|v| !v.is_null() && *v != json!(false));
+    }
+
+    /// TEXT is the standing instruction of every session this connection opens from now on, written by the first
+    /// prompt of each when the agent has no `systemPrompt` (FALLBACK says how).  Set it after `initialize`, before
+    /// the requests that open sessions.
+    pub fn set_style(&self, text: &str, fallback: StyleFallback) {
+        let mut st = saman::lock(&self.shared.style);
+        st.text = Some(text.to_string());
+        st.fallback = Some(fallback);
+    }
+
+    /// The way the text of [`Conn::set_style`] reaches a session opened now: none when no text was set (or the agent has
+    /// no `systemPrompt` and a fallback was not set either).
+    pub fn style_route(&self) -> Option<StyleRoute> {
+        saman::lock(&self.shared.style).route()
+    }
+
+    /// The text of the style, put in PARAMS (a request that opens a session) the way its route says.
+    fn style_into(&self, params: &mut Value) -> Option<StyleRoute> {
+        let st = saman::lock(&self.shared.style);
+        let route = st.route()?;
+        let text = st.text.as_deref()?;
+        match route {
+            StyleRoute::SystemPrompt => {
+                params["systemPrompt"] =
+                    json!({"mode": "append", "content": [{"type": "text", "text": text}]});
+            }
+            StyleRoute::Meta => {
+                let mut meta = params.get("_meta").cloned().unwrap_or_else(|| json!({}));
+                merge(&mut meta, json!({"systemPrompt": {"append": text}}));
+                params["_meta"] = meta;
+            }
+            StyleRoute::FirstPrompt => {}
+        }
+        Some(route)
+    }
+
+    /// SID is open, by a request whose style route was ROUTE: with the first-prompt route, its first prompt carries the text.
+    fn style_opened(&self, sid: &SessionId, route: Option<StyleRoute>) {
+        if route == Some(StyleRoute::FirstPrompt) {
+            saman::lock(&self.shared.style)
+                .first
+                .insert(sid.0.to_string());
+        }
+    }
+
+    /// The block that goes before SID's first prompt, once (the text of the style; none when it went another way).
+    fn style_first(&self, sid: &SessionId) -> Option<ContentBlock> {
+        let mut st = saman::lock(&self.shared.style);
+        if !st.first.remove(&*sid.0) {
+            return None;
+        }
+        let text = st.text.as_deref()?;
+        Some(ContentBlock::Text(acp::TextContent::new(format!(
+            "Standing instruction for all your replies in this session:\n\n{text}"
+        ))))
     }
 
     fn settle_v1(&self, r: acp::InitializeResponse) -> Result<AgentInfo, Error> {
@@ -419,6 +565,20 @@ impl Conn {
             .map(drop)
     }
 
+    /// [`Conn::authenticate`] with `_meta` META: codex-acp's `gateway` method takes the provider's base URL and
+    /// headers there (`{"gateway": {"baseUrl", "headers", "providerName"}}`).  META may hold a secret: the line tap's
+    /// recorder redacts `headers`, and nothing here logs it.
+    pub async fn authenticate_with(&self, method_id: &str, meta: Value) -> Result<(), Error> {
+        let method = if self.proto() == Proto::V2 {
+            "auth/login"
+        } else {
+            "authenticate"
+        };
+        self.typed::<Value>(method, json!({"methodId": method_id, "_meta": meta}))
+            .await
+            .map(drop)
+    }
+
     pub async fn new_session(
         &self,
         cwd: &Path,
@@ -429,6 +589,7 @@ impl Conn {
         let mut params =
             json!({"cwd": cwd, "mcpServers": if v2 { v2_mcp(&mcp) } else { json!(mcp) }});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let v: Value = self.typed("session/new", params).await?;
         if v2 {
             let sid = v
@@ -437,9 +598,12 @@ impl Conn {
                 .map(|s| SessionId::new(s.to_string()))
                 .ok_or_else(|| Error::Decode("session/new: no sessionId".into()))?;
             self.note_opened(&sid, cwd, &v);
+            self.style_opened(&sid, route);
             return Ok(sid);
         }
         let r: acp::NewSessionResponse = decode(v.clone())?;
+        self.style_opened(&r.session_id, route);
+        self.note_setup(&r.session_id, &v);
         self.note_model(&r.session_id, reported_model(&v));
         self.remember(&r.session_id, cwd);
         self.note_mode(
@@ -463,7 +627,10 @@ impl Conn {
         }
         let mut params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let r = self.typed::<Value>("session/load", params).await?;
+        self.style_opened(sid, route);
+        self.note_setup(sid, &r);
         self.remember(sid, cwd);
         self.note_mode(sid, reported_mode(&r));
         self.note_model(sid, reported_model(&r));
@@ -483,7 +650,10 @@ impl Conn {
         }
         let mut params = json!({"sessionId": sid, "cwd": cwd, "mcpServers": mcp});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let r = self.typed::<Value>("session/resume", params).await?;
+        self.style_opened(sid, route);
+        self.note_setup(sid, &r);
         self.remember(sid, cwd);
         self.note_mode(sid, reported_mode(&r));
         self.note_model(sid, reported_model(&r));
@@ -504,7 +674,9 @@ impl Conn {
             params["replayFrom"] = json!({"type": "start"});
         }
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let v = self.typed::<Value>("session/resume", params).await?;
+        self.style_opened(sid, route);
         self.note_opened(sid, cwd, &v);
         Ok(())
     }
@@ -512,6 +684,7 @@ impl Conn {
     /// What a v2 answer that opened session SID reports: its directory, its mode (and the option that holds it), its model.
     fn note_opened(&self, sid: &SessionId, cwd: &Path, answer: &Value) {
         let (mode, model, opt) = v2::reported(answer);
+        self.note_setup(sid, answer);
         self.remember(sid, cwd);
         self.note_mode(sid, mode);
         self.note_model(sid, model);
@@ -538,6 +711,7 @@ impl Conn {
         self.typed::<Value>("session/close", json!({"sessionId": sid}))
             .await?;
         saman::lock(&self.shared.cwds).remove(&*sid.0);
+        saman::lock(&self.shared.setup).remove(&*sid.0);
         self.note_mode(sid, None);
         Ok(())
     }
@@ -580,9 +754,16 @@ impl Conn {
             },
         )
         .await
-        .map(|_| {
+        .map(|answer| {
             if config_id == "model" {
                 self.note_model(sid, Some(value.to_owned()));
+            }
+            // the answer lists every option as it stands now
+            if let Some(options) = answer
+                .get("configOptions")
+                .filter(|o| o.as_array().is_some_and(|a| !a.is_empty()))
+            {
+                self.shared.set_options(&sid.0, options.clone());
             }
         })
     }
@@ -618,6 +799,10 @@ impl Conn {
         blocks: Vec<ContentBlock>,
         meta: Option<Value>,
     ) -> Result<impl Future<Output = Result<PromptOutcome, Error>> + '_, Error> {
+        let mut blocks = blocks;
+        if let Some(style) = self.style_first(sid) {
+            blocks.insert(0, style);
+        }
         let mut params = json!({"sessionId": sid, "prompt": blocks});
         set_meta(&mut params, meta);
         // v2: the answer only says the message was inserted; the turn ends at the agent's `idle`, which may come
@@ -698,8 +883,11 @@ impl Conn {
         }
         let mut params = json!({"sessionId": f.source, "cwd": f.cwd, "mcpServers": f.mcp});
         set_meta(&mut params, meta);
+        let route = self.style_into(&mut params);
         let v: Value = self.typed("session/fork", params).await?;
         let r: acp::ForkSessionResponse = decode(v.clone())?;
+        self.style_opened(&r.session_id, route);
+        self.note_setup(&r.session_id, &v);
         self.note_model(&r.session_id, reported_model(&v));
         self.remember(&r.session_id, &f.cwd);
         self.note_mode(
@@ -722,6 +910,61 @@ impl Conn {
 
     fn remember(&self, sid: &SessionId, cwd: &Path) {
         saman::lock(&self.shared.cwds).insert(sid.0.to_string(), cwd.to_path_buf());
+    }
+
+    /// What the answer that opened session SID listed: the modes and the models it can switch to, and its session
+    /// options.  An earlier answer's lists are forgotten.
+    fn note_setup(&self, sid: &SessionId, answer: &Value) {
+        let mut setup = serde_json::Map::new();
+        for (key, at) in [
+            ("availableModes", "/modes/availableModes"),
+            ("availableModels", "/models/availableModels"),
+            ("configOptions", "/configOptions"),
+        ] {
+            if let Some(v) = answer.pointer(at).filter(|v| !v.is_null()) {
+                setup.insert(key.into(), v.clone());
+            }
+        }
+        saman::lock(&self.shared.setup).insert(sid.0.to_string(), setup);
+    }
+
+    /// Everything the agent reported of session SID's setup, as ACP's answer that opens a session shapes it: `modes`
+    /// (the current mode as of its last `current_mode_update`, and the modes it lists), `models` and `configOptions`
+    /// (as the agent last sent them).  None when it reported none of them.
+    pub fn reported_setup(&self, sid: &SessionId) -> Option<Value> {
+        let setup = saman::lock(&self.shared.setup)
+            .get(&*sid.0)
+            .cloned()
+            .unwrap_or_default();
+        let mut out = serde_json::Map::new();
+        let mut part = |key: &str, current_key: &str, current: Option<String>, list_key: &str| {
+            let mut o = serde_json::Map::new();
+            if let Some(c) = current {
+                o.insert(current_key.into(), Value::String(c));
+            }
+            if let Some(l) = setup.get(list_key) {
+                o.insert(list_key.into(), l.clone());
+            }
+            if !o.is_empty() {
+                out.insert(key.into(), Value::Object(o));
+            }
+        };
+        part(
+            "modes",
+            "currentModeId",
+            self.reported_mode(sid),
+            "availableModes",
+        );
+        part(
+            "models",
+            "currentModelId",
+            self.reported_model(sid),
+            "availableModels",
+        );
+        if let Some(o) = setup.get("configOptions") {
+            out.insert("configOptions".into(), o.clone());
+        }
+        (!out.is_empty()).then_some(Value::Object(out))
     }
 
     /// SID's reported MODE (none: forgotten, so an earlier answer's mode is never taken for this one's).
@@ -810,16 +1053,16 @@ async fn read_loop(
 ) {
     let mut codec = runstav::line::codec();
     let mut buf = BytesMut::with_capacity(8192);
-    let seen = |line: &str| {
+    let seen = async |line: &str| {
         if let Some(t) = &tap {
-            t.line(Dir::Out, line, stund::real::instant());
+            tap_line(t, Dir::Out, line, stund::real::instant()).await;
         }
     };
     loop {
         loop {
             match codec.decode(&mut buf) {
                 Ok(Some(line)) => {
-                    seen(&line);
+                    seen(&line).await;
                     handle(&line, &shared, &wtx, &etx).await;
                 }
                 Ok(None) => break,
@@ -832,8 +1075,32 @@ async fn read_loop(
         }
     }
     if let Ok(Some(line)) = codec.decode_eof(&mut buf) {
-        seen(&line);
+        seen(&line).await;
         handle(&line, &shared, &wtx, &etx).await;
+    }
+}
+
+/// LINE to the recording TAP, on the blocking `FS` class (a tap writes the recording and may read the worktree), awaited
+/// before the line goes on: the order of one direction stays the wire's, and the connection's task never blocks.
+async fn tap_line(tap: &Arc<dyn LineTap>, dir: Dir, line: &str, at: stund::real::Instant) {
+    let (tap, line) = (tap.clone(), line.to_owned());
+    if let Err(e) = saman::blocking::FS
+        .run("hermod-tap", move |b| tap.line(b, dir, &line, at))
+        .await
+    {
+        tracing::warn!("hermod: the recording tap did not run: {e}");
+    }
+}
+
+/// The child's exit to the recording TAP, on the same blocking class as its lines ([`tap_line`]): the tap may wait
+/// there for a line that still runs, and the watchdog task never blocks.
+async fn tap_exit(tap: &Arc<dyn LineTap>, code: Option<i32>, signal: Option<i32>, stderr: &str) {
+    let (tap, stderr) = (tap.clone(), stderr.to_owned());
+    if let Err(e) = saman::blocking::FS
+        .run("hermod-tap", move |b| tap.exit(b, code, signal, &stderr))
+        .await
+    {
+        tracing::warn!("hermod: the recording tap did not see the exit: {e}");
     }
 }
 
@@ -884,13 +1151,13 @@ async fn handle(
         Message::Error { id: None, .. } => {}
         Message::Notification { method, params } => {
             if method != "session/update" {
-                if method.starts_with('_') {
-                    let params = params.unwrap_or(Value::Null);
-                    saman::delivered(
-                        etx.send(Event::Ext { method, params }).await,
-                        "etx receiver",
-                    );
-                }
+                let params = params.unwrap_or(Value::Null);
+                let ev = if method.starts_with('_') {
+                    Event::Ext { method, params }
+                } else {
+                    Event::Unrecognised { method, params }
+                };
+                saman::delivered(etx.send(ev).await, "etx receiver");
                 return;
             }
             if shared.proto.load(Ordering::SeqCst) == 2 {
@@ -915,10 +1182,22 @@ async fn handle(
                 }
                 return;
             }
-            let Some(n) =
-                params.and_then(|p| serde_json::from_value::<acp::SessionNotification>(p).ok())
+            if let Some(p) = &params {
+                shared.note_update(p);
+            }
+            let params = params.unwrap_or(Value::Null);
+            let Ok(n) = <acp::SessionNotification as serde::Deserialize>::deserialize(&params)
             else {
+                // an update kind or a shape this schema does not know: the owner shows it, never drops it
                 tracing::warn!("hermod: a session/update that does not fit the schema");
+                saman::delivered(
+                    etx.send(Event::Unrecognised {
+                        method: "session/update".into(),
+                        params,
+                    })
+                    .await,
+                    "etx receiver",
+                );
                 return;
             };
             let message_id = match &n.update {
@@ -975,6 +1254,15 @@ async fn handle(
                 }),
                 _ => {
                     reply_error(wtx, &id, jsonrpc::METHOD_NOT_FOUND, "method not found");
+                    // the agent got its answer; the owner shows what it asked for
+                    saman::delivered(
+                        etx.send(Event::Unrecognised {
+                            method: method.clone(),
+                            params,
+                        })
+                        .await,
+                        "etx receiver",
+                    );
                     return;
                 }
             };

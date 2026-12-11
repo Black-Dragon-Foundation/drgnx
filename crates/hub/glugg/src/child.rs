@@ -15,8 +15,8 @@ impl Marks {
     }
 
     /// Whether a program runs, SHELL_PID being the shell.
-    pub fn running(&self, shell_pid: u32) -> bool {
-        self.running.unwrap_or_else(|| has_children(shell_pid))
+    pub fn running(&self, b: &saman::Blocking, shell_pid: u32) -> bool {
+        self.running.unwrap_or_else(|| has_children(b, shell_pid))
     }
 }
 
@@ -26,8 +26,9 @@ const CHILDREN_CAP: u64 = 4 << 20;
 
 /// Whether PID has a child process.
 #[cfg(target_os = "linux")]
-pub fn has_children(pid: u32) -> bool {
+pub fn has_children(b: &saman::Blocking, pid: u32) -> bool {
     eitri::read_string(
+        b,
         std::path::Path::new(&format!("/proc/{pid}/task/{pid}/children")),
         CHILDREN_CAP,
     )

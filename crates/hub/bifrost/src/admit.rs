@@ -12,7 +12,7 @@ use http::header::{AUTHORIZATION, CONTENT_LENGTH, HOST};
 use http::request::Parts;
 use sha2::{Digest, Sha256};
 
-use crate::{Class, ListenerId, Provider, Registration};
+use crate::{Class, ListenerId, Provider, Registration, Wire};
 
 /// The largest request body the gateway takes (bytes), as the Lisp's `drgnx-http-max-body`.
 pub const MAX_BODY: u64 = 32 * 1024 * 1024;
@@ -25,8 +25,9 @@ pub trait Registry: Send + Sync {
 /// Where an admitted request goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    /// An agent's request: along its registration's chain, to the path it asked for.
-    Chain,
+    /// An agent's request of a wire: along its registration's chain (the steps that speak the wire), to the path it
+    /// asked for.
+    Chain(Wire),
     /// An editor's request: to provider `id`, at `rest` (the kind's path with the request's query, if any), which
     /// `rewrite::provider_uri` appends to the provider's base.
     Provider { id: String, rest: String },
@@ -110,16 +111,23 @@ pub fn head(
         .ok_or_else(not_ours)?;
 
     let target = request_target(&parts.uri);
-    let route = match registration.class {
-        Class::Agent if agent_path_ok(target) => Route::Chain,
-        Class::Agent => {
+    let route = match (registration.class, agent_wire(target)) {
+        (Class::Agent, Some(Wire::Responses)) if parts.method != http::Method::POST => {
+            return Err(Refusal::new(
+                405,
+                "invalid_request_error",
+                "the gateway takes POST only on /v1/responses",
+            ));
+        }
+        (Class::Agent, Some(wire)) => Route::Chain(wire),
+        (Class::Agent, None) => {
             return Err(Refusal::new(
                 404,
                 "not_found_error",
-                "the gateway forwards Anthropic's Messages API only",
+                "the gateway forwards Anthropic's Messages API and OpenAI's Responses API only",
             ));
         }
-        Class::Editor => editor_route(target, providers)?,
+        (Class::Editor, _) => editor_route(target, providers)?,
     };
 
     if let Some(length) = parts.headers.get(CONTENT_LENGTH) {
@@ -189,13 +197,19 @@ fn clean_target(target: &str) -> bool {
     !target.contains("..") && !target.bytes().any(|b| b <= b' ' || b == 0x7f || b == b'#')
 }
 
-/// `^/v1/(messages(/count_tokens)?|models(/[A-Za-z0-9._:-]+)?)(\?[^#]*)?$`, with [`clean_target`].
-pub(crate) fn agent_path_ok(target: &str) -> bool {
+/// The wire of an agent's request target, with [`clean_target`]: [`Wire::Messages`] for
+/// `^/v1/(messages(/count_tokens)?|models(/[A-Za-z0-9._:-]+)?)(\?[^#]*)?$` (the model list is in that family),
+/// [`Wire::Responses`] for `^/v1/responses(\?[^#]*)?$` only (no stateful sub-path: the gateway, like OpenRouter's
+/// API, keeps no response); none for any other path.
+pub fn agent_wire(target: &str) -> Option<Wire> {
     if !clean_target(target) {
-        return false;
+        return None;
     }
     let path = target.split_once('?').map_or(target, |(p, _)| p);
-    match path.strip_prefix("/v1/") {
+    if path == "/v1/responses" {
+        return Some(Wire::Responses);
+    }
+    let ok = match path.strip_prefix("/v1/") {
         Some("messages" | "messages/count_tokens" | "models") => true,
         Some(rest) => rest.strip_prefix("models/").is_some_and(|m| {
             !m.is_empty()
@@ -203,7 +217,8 @@ pub(crate) fn agent_path_ok(target: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
         }),
         None => false,
-    }
+    };
+    ok.then_some(Wire::Messages)
 }
 
 /// `/p/PROVIDER/REST[?query]` → [`Route::Provider`].
@@ -300,7 +315,10 @@ mod tests {
                 kind,
                 base: base.parse().unwrap(),
                 auth,
-                messages: kind == Kind::Anthropic || id == "openrouter",
+                wires: crate::Wires {
+                    messages: kind == Kind::Anthropic || id == "openrouter",
+                    responses: id == "openrouter",
+                },
                 caps: Caps::default(),
                 price: None,
             },
@@ -397,7 +415,7 @@ mod tests {
         let a = admit(&p, &ListenerId::Loopback).unwrap();
         assert_eq!(a.hash, token_hash(AGENT.as_bytes()));
         assert_eq!(a.registration.agent.as_deref(), Some("a1"));
-        assert_eq!(a.route, Route::Chain);
+        assert_eq!(a.route, Route::Chain(Wire::Messages));
     }
 
     #[test]
@@ -444,7 +462,7 @@ mod tests {
             "/v1/messagesx",
             "",
         ] {
-            assert!(!agent_path_ok(bad), "{bad:?}");
+            assert_eq!(agent_wire(bad), None, "{bad:?}");
         }
         for good in [
             "/v1/messages",
@@ -453,7 +471,7 @@ mod tests {
             "/v1/models",
             "/v1/models/claude-x.1:2_3",
         ] {
-            assert!(agent_path_ok(good), "{good:?}");
+            assert_eq!(agent_wire(good), Some(Wire::Messages), "{good:?}");
         }
         // through `head`, with what an HTTP parser lets through
         let token = bearer(AGENT);
@@ -471,10 +489,7 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!((e.status, e.kind), (404, "not_found_error"), "{bad:?}");
-            assert_eq!(
-                e.message,
-                "the gateway forwards Anthropic's Messages API only"
-            );
+            assert_eq!(e.message, NOT_AN_AGENT_PATH);
         }
         for good in [
             "/v1/messages",
@@ -485,8 +500,63 @@ mod tests {
                 &parts(good, &[("authorization", &token)]),
                 &ListenerId::Loopback,
             );
-            assert_eq!(a.unwrap().route, Route::Chain, "{good:?}");
+            assert_eq!(a.unwrap().route, Route::Chain(Wire::Messages), "{good:?}");
         }
+    }
+
+    /// The refusal of a path no agent wire has: it names both families.
+    const NOT_AN_AGENT_PATH: &str =
+        "the gateway forwards Anthropic's Messages API and OpenAI's Responses API only";
+
+    // Doc B §1.2 step 1: `POST /v1/responses[?query]` is the Responses wire; its stateful sub-paths are not (the gateway
+    // is stateless, as OpenRouter's API is), and another method on it is 405.
+    #[test]
+    fn an_agent_token_reaches_the_responses_path_only() {
+        for good in ["/v1/responses", "/v1/responses?a=1"] {
+            assert_eq!(agent_wire(good), Some(Wire::Responses), "{good:?}");
+        }
+        for bad in [
+            "/v1/responses/",
+            "/v1/responses/r1",
+            "/v1/responses/compact",
+            "/v1/responses/r1/cancel",
+            "/v1/responses/r1/input_items",
+            "/v1/responses/../messages",
+            "/v1/responsesx",
+        ] {
+            assert_eq!(agent_wire(bad), None, "{bad:?}");
+        }
+        let token = bearer(AGENT);
+        let a = admit(
+            &parts("/v1/responses", &[("authorization", &token)]),
+            &ListenerId::Loopback,
+        )
+        .unwrap();
+        assert_eq!(a.route, Route::Chain(Wire::Responses));
+        let e = admit(
+            &parts("/v1/responses/compact", &[("authorization", &token)]),
+            &ListenerId::Loopback,
+        )
+        .unwrap_err();
+        assert_eq!((e.status, e.message.as_str()), (404, NOT_AN_AGENT_PATH));
+        // GET on the Responses path is 405; the model list stays a GET of the Messages family
+        let mut get = parts("/v1/responses", &[("authorization", &token)]);
+        get.method = http::Method::GET;
+        let e = admit(&get, &ListenerId::Loopback).unwrap_err();
+        assert_eq!((e.status, e.kind), (405, "invalid_request_error"));
+        let mut models = parts("/v1/models", &[("authorization", &token)]);
+        models.method = http::Method::GET;
+        assert_eq!(
+            admit(&models, &ListenerId::Loopback).unwrap().route,
+            Route::Chain(Wire::Messages)
+        );
+        // the editor's token never reaches it
+        let e = admit(
+            &parts("/v1/responses", &[("authorization", &bearer(EDITOR))]),
+            &ListenerId::Loopback,
+        )
+        .unwrap_err();
+        assert_eq!(e.status, 404);
     }
 
     #[test]

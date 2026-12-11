@@ -10,7 +10,7 @@ publish = false
 [features]
 # The hub's test-only surfaces: the power root, the tier-2 permits, the parse worker's in-process fixture and the
 # sandbox's test hooks. `ratatoskr/test-hooks` forwards to it.
-test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks"]
+test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hrafn/test-hooks"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
@@ -31,7 +31,6 @@ draugr = { path = "../draugr", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 skald = { path = "../skald", version = "0.1.0" }  # the language packs the parse worker loads
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
-verdandi = { path = "../verdandi", version = "0.1.0" }  # a worktree's id, as the edit history keys it
 annall.workspace = true
 saman.workspace = true
 villa.workspace = true
@@ -48,20 +47,22 @@ rusqlite.workspace = true  # the history store's SQL (its tables are muninn's ow
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
-http = "1"
-bytes = "1"
-base64 = "0.23"  # the vector server's vectors
+http = { workspace = true }
+bytes = { workspace = true }
+base64 = { workspace = true }  # the vector server's vectors
 rustls.workspace = true
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { workspace = true }
 # the vector server's self-signed certificate, made once
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { workspace = true }
 ring = { version = "0.17", default-features = false, features = ["alloc"] }  # its token and the remote index's digests
 subtle.workspace = true  # the vector server's token, compared in constant time
+inventory.workspace = true  # the commit history's `Schema` in urdr's registry
 
 [dev-dependencies]
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 tokio = { workspace = true, features = ["test-util"] }
-saman = { workspace = true, features = ["test-util"] }
+stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: a reading that goes stale on a clock a test moves
+saman ={ workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
 tempfile.workspace = true
 

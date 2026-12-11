@@ -1,0 +1,39 @@
+[package]
+name = "erindi"
+description = "The editor's async client of the hub: the proof, a bounded queue, deadlines, redial with backoff, calls decoded into the wire's types, and the change bus followed by cursors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# the stub hub that the editor's tests open the link to (`erindi::stub`)
+test-hooks = ["dep:tempfile", "tokio/macros"]
+
+[dependencies]
+tempfile = { workspace = true, optional = true }
+eitri = { path = "../../hub/eitri", version = "0.1.0" }  # the socket's file questions and the stub hub's cap file
+villa.workspace = true
+saman.workspace = true
+stund.workspace = true
+stig.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "io-util"] }
+runstav = { path = "../../hub/runstav", version = "0.1.0" }  # the wire, the proof, the paths and the typed answers: one definition
+straumr = { path = "../../hub/straumr", version = "0.1.0" }  # the bus's own `Cursor`, `Change`, `Resync`
+draugr = { path = "../../hub/draugr", version = "0.1.0" }  # `ratatoskr ensure`, once, off the UI thread
+notify.workspace = true  # the OS's word that the hub's socket came (`appears`); no standard owns file events, the hub's watches use it too
+
+[dev-dependencies]
+erindi = { path = ".", features = ["test-hooks"] }  # the tests of this crate open the link to the stub hub
+proptest.workspace = true
+tempfile.workspace = true
+skuld = { path = "../../hub/skuld", version = "0.1.0" }  # waits in tests
+stund = { workspace = true, features = ["test-hooks"] }  # the virtual clock of the idle and backoff rows
+tokio = { workspace = true, features = ["net", "sync", "io-util", "test-util", "macros"] }
+
+[lints]
+workspace = true

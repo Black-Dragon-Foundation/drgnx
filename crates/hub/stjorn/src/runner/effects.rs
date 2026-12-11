@@ -13,7 +13,7 @@ use crate::host::Host;
 use crate::runner::plan::{self, Plan};
 use crate::runner::{internal, invalid, now};
 use norn::recorded::{self, Record};
-use norn::store::{CoordError, Tx, WTx};
+use norn::store::{CoordDb, CoordError, Tx, WTx};
 use runstav::methods::plans::{
     ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PlanStep, PlanTask, PlanView,
     PlanWritten, Report, ReportSubmit, Reports, ReportsParams, TaskId, WriteParams,
@@ -450,6 +450,18 @@ pub fn write_plan(
     p: &WriteParams,
     scope: &Scope,
 ) -> Result<PlanWritten, CoordError> {
+    // a task's model tier is one of the process's three, checked before anything is written
+    for w in &p.tasks.0 {
+        if let Some(t) = &w.model_tier
+            && saga::record::Tier::parse(t.as_str()).is_none()
+        {
+            return Err(CoordError::Refused(format!(
+                "task {}: {:?} is not a model tier (mechanical, standard or capable)",
+                w.number.as_str(),
+                t.as_str()
+            )));
+        }
+    }
     let plan = match &p.plan {
         Some(id) => {
             let e = entity::by_id(tx.sql(), id.as_str())?
@@ -523,6 +535,21 @@ pub fn write_plan(
             )?
         }
     };
+    // the mutations table through the plan's one writer: the process gates read it for each task's mutations gate
+    let plan = match &p.mutations {
+        Some(rows) => {
+            let caller = norn::lifecycle::caller_of(tx);
+            norn::plan::write(
+                tx,
+                norn::plan::PlanOp::Mutations {
+                    plan,
+                    rows: json!(rows.0),
+                },
+                &caller,
+            )?
+        }
+        None => plan,
+    };
     let mut written: Vec<TaskId> = Vec::new();
     for w in &p.tasks.0 {
         let number = w.number.as_str();
@@ -549,6 +576,7 @@ pub fn write_plan(
         data.insert("number".into(), json!(number));
         for (key, v) in [
             ("model", w.model.as_ref().map(|m| m.as_str())),
+            ("model_tier", w.model_tier.as_ref().map(|t| t.as_str())),
             ("role", w.role.as_ref().map(|r| r.as_str())),
             ("profile", w.profile.as_ref().map(|p| p.as_str())),
             ("body", w.body.as_ref().map(|b| b.as_str())),
@@ -792,11 +820,10 @@ async fn own_of_plan(
             .map_err(fail)?;
         return Ok(true);
     };
-    let ext = c
-        .sid
-        .as_deref()
-        .filter(|s| crate::outside::is_ext(s))
-        .map(str::to_owned);
+    let ext = match c.sid.as_deref().filter(|s| crate::outside::is_ext(s)) {
+        Some(sid) => Some(crate::outside::ownership_of(f, sid).await?),
+        None => None,
+    };
     let (plan, scope) = (plan.as_str().to_owned(), scope.clone());
     let numbers: Vec<String> = p
         .tasks
@@ -812,14 +839,14 @@ async fn own_of_plan(
                 return Err(CoordError::Refused(format!("no plan {plan}")));
             };
             scope.allows_ent(conn, &e)?;
-            let Some(actor) = ext else { return Ok(true) };
+            let Some(me) = ext else { return Ok(true) };
             let mut ns = vec![e.n];
             for n in &numbers {
                 if let Some(t) = task_by_number(conn, e.n, n)? {
                     ns.push(t.n);
                 }
             }
-            crate::outside::own_record(conn, &ns, &actor)
+            crate::outside::own_record(conn, &ns, &me)
         })
         .await
         .map_err(fail)
@@ -877,13 +904,45 @@ async fn granted_done(
         Scope::Anyone => None,
     };
     let at = now();
-    let closes = f.tools().closes().clone();
-    f.writer()
+    // the tasks and their projects' folders first: the close setting reads files and the project table, which the one
+    // read thread of the store never does
+    let found = f
+        .writer()
         .db
         .read(move |conn| {
             let Some(plan) = live_by_id(conn, &plan)? else {
-                return Ok(false);
+                return Ok(None);
             };
+            let mut tasks = Vec::new();
+            for number in &numbers {
+                let Some(t) = task_by_number(conn, plan.n, number)? else {
+                    return Ok(None);
+                };
+                tasks.push((t.n, norn::tracker::project_folder(conn, t.project)?));
+            }
+            Ok(Some(tasks))
+        })
+        .await
+        .map_err(fail)?;
+    let Some(tasks) = found else {
+        return Ok(false);
+    };
+    let mut rules: Vec<(i64, norn::tracker::CloseRule)> = Vec::new();
+    let mut asked: Vec<(Option<PathBuf>, norn::tracker::CloseRule)> = Vec::new();
+    for (n, folder) in tasks {
+        let rule = match asked.iter().find(|(known, _)| *known == folder) {
+            Some((_, rule)) => *rule,
+            None => {
+                let rule = f.tools().closes_in(folder.clone()).await;
+                asked.push((folder, rule));
+                rule
+            }
+        };
+        rules.push((n, rule));
+    }
+    f.writer()
+        .db
+        .read(move |conn| {
             let project = match project {
                 Some(id) => live_by_id(conn, &id)?.map(|e| e.n),
                 None => None,
@@ -905,12 +964,8 @@ async fn granted_done(
                 job: None,
                 project,
             };
-            for number in &numbers {
-                let Some(t) = task_by_number(conn, plan.n, number)? else {
-                    return Ok(false);
-                };
-                if !norn::grants::may_write_task(conn, &caller, &closes, t.n, &["status.done"], at)?
-                {
+            for (n, closes) in &rules {
+                if !norn::grants::may_write_task(conn, &caller, closes, *n, &["status.done"], at)? {
                     return Ok(false);
                 }
             }
@@ -1210,7 +1265,7 @@ pub async fn record_conclusion_fallback(
 
 // ---- commits and decisions --------------------------------------------------------------------------------------
 
-pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> villa::Result<String> {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -1218,7 +1273,7 @@ pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
-        .output()?;
+        .output(b)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -1230,9 +1285,10 @@ pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
 
 /// The commits of REPO's HEAD that BASE does not have, oldest first, merge commits left out (the hub's own are never
 /// linked), each with its subject.
-pub fn commits_since(repo: &Path, base: &str) -> Vec<(String, String)> {
+pub fn commits_since(b: &saman::Blocking, repo: &Path, base: &str) -> Vec<(String, String)> {
     let range = format!("{base}..HEAD");
     git(
+        b,
         repo,
         &[
             "log",
@@ -1257,6 +1313,7 @@ pub fn commits_since(repo: &Path, base: &str) -> Vec<(String, String)> {
 /// recorded that no commit implements yet; a commit already known is left as it is.  Decisions recorded before the
 /// session's next commit belong to that commit (the brief asks for one commit per decision); none: unlinked.
 pub fn link_commits_in(
+    b: &saman::Blocking,
     tx: &mut WTx<'_>,
     session: &str,
     repo: &Path,
@@ -1282,7 +1339,7 @@ pub fn link_commits_in(
                     let mut d =
                         json!({"sha": sha, "repo": repo.to_string_lossy(), "session": session});
                     // the run's store keeps the commit once the task's tree is removed
-                    if let Some(store) = store_beside(repo) {
+                    if let Some(store) = store_beside(b, repo) {
                         d["store"] = json!(store.to_string_lossy());
                     }
                     d
@@ -1309,21 +1366,25 @@ pub fn link_commits_in(
 }
 
 /// The run store beside a task's tree (`<root>/<run>/<task>` has `<root>/<run>.git`), when there is one.
-fn store_beside(tree: &Path) -> Option<PathBuf> {
+fn store_beside(b: &saman::Blocking, tree: &Path) -> Option<PathBuf> {
     let run = tree.parent()?;
     let name = run.file_name()?.to_string_lossy().into_owned();
-    Some(run.with_file_name(format!("{name}.git"))).filter(|s| s.is_dir())
+    Some(run.with_file_name(format!("{name}.git"))).filter(|s| eitri::fs::is_dir(b, s))
 }
 
 /// The folder to read a commit's history in, from its entity's DATA: the run's trusted store when it has one, else
 /// the recorded repository while it is there and TOUCHED does not name it (plain git never runs where a sandboxed
 /// agent worked).
-pub fn store_in(data: &Value, touched: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+pub fn store_in(
+    b: &saman::Blocking,
+    data: &Value,
+    touched: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     let dir = |key: &str| {
         data.get(key)
             .and_then(Value::as_str)
             .map(PathBuf::from)
-            .filter(|p| p.is_dir())
+            .filter(|p| eitri::fs::is_dir(b, p))
     };
     dir("store").or_else(|| dir("repo").filter(|r| !touched(r)))
 }
@@ -1335,7 +1396,11 @@ pub async fn store_of(f: &dyn Host, data: &Value) -> Option<PathBuf> {
         .and_then(Value::as_str)
         .map(PathBuf::from)?;
     let touched = f.runs().git().is_touched(&repo).await.unwrap_or(true);
-    store_in(data, &|_| touched)
+    let data = data.clone();
+    crate::clock::blocking(move |b| store_in(b, &data, &|_| touched))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// The commit SESSION's earliest step with a recorded head saw: where its own commits start (a hint; git may not know
@@ -1378,7 +1443,7 @@ pub async fn link_new_commits(
         }
     };
     let dir = cwd.to_path_buf();
-    let commits = crate::clock::blocking(move || commits_since(&dir, &base))
+    let commits = crate::clock::blocking(move |b| commits_since(b, &dir, &base))
         .await
         .unwrap_or_default();
     if commits.is_empty() {
@@ -1388,7 +1453,9 @@ pub async fn link_new_commits(
     let caller = crate::runner::service();
     if let Err(e) = writer
         .write(&caller, "commits/link", move |tx| {
-            link_commits_in(tx, &sid, &dir, &commits)
+            // the writer's thread is no runtime's: it takes its own token
+            saman::entry(|b| link_commits_in(b, tx, &sid, &dir, &commits))
+                .expect("the writer's thread takes a token")
         })
         .await
     {
@@ -1409,8 +1476,9 @@ fn span(start: u64, len: u64) -> (u64, u64) {
 }
 
 /// The ranges COMMIT changed (`git diff-tree -U0`, renames off).
-pub fn hunks_of(repo: &Path, commit: &str) -> Vec<Range> {
+pub fn hunks_of(b2: &saman::Blocking, repo: &Path, commit: &str) -> Vec<Range> {
     let Ok(out) = git(
+        b2,
         repo,
         &[
             "diff-tree",
@@ -1461,19 +1529,19 @@ fn overlap(a: (u64, u64), b: (u64, u64)) -> bool {
 /// The later changes that touched lines COMMITS changed: for each commit, every commit after it on HEAD whose old
 /// side overlaps the commit's new side, as the lines of the commit's change that were touched again.  Computed from
 /// git; line numbers are not followed through the commits between (an approximation, labelled `computed`).
-pub fn later_hunks(repo: &Path, commits: &[String]) -> Vec<Hunk> {
+pub fn later_hunks(b: &saman::Blocking, repo: &Path, commits: &[String]) -> Vec<Hunk> {
     let mut out: Vec<Hunk> = Vec::new();
     for c in commits {
-        let mine = hunks_of(repo, c);
+        let mine = hunks_of(b, repo, c);
         if mine.is_empty() {
             continue;
         }
         let range = format!("{c}..HEAD");
-        let Ok(later) = git(repo, &["rev-list", "--reverse", "--no-merges", &range]) else {
+        let Ok(later) = git(b, repo, &["rev-list", "--reverse", "--no-merges", &range]) else {
             continue;
         };
         for l in later.lines().filter(|l| !commits.iter().any(|x| x == l)) {
-            for h in hunks_of(repo, l) {
+            for h in hunks_of(b, repo, l) {
                 for m in mine.iter().filter(|m| m.path == h.path) {
                     if overlap(h.old, m.new) {
                         let hunk = Hunk {
@@ -1536,7 +1604,7 @@ pub async fn decision_effects(
     let later_hunks = match repo {
         Some(repo) => {
             let shas = shas.clone();
-            crate::clock::blocking(move || later_hunks(&repo, &shas))
+            crate::clock::blocking(move |b| later_hunks(b, &repo, &shas))
                 .await
                 .map_err(|e| internal(e.to_string()))?
         }
@@ -1559,43 +1627,66 @@ pub struct Dependents {
     pub label: &'static str,
 }
 
-/// The fixed point behind [`dependents`], reading history in STORE.
-pub fn dependents_in(conn: &Tx, store: &Path, n: i64) -> Result<Dependents, CoordError> {
-    let mut seen: Vec<String> = Vec::new();
-    if let Some(d) = entity::by_id(conn, &format!("decision:{n}"))? {
-        for c in srcs(conn, d.n, "implements")? {
-            if let Some(e) = live(conn, c)?.filter(|e| e.kind == "commit") {
-                seen.push(
-                    str_of(&e, "sha").unwrap_or_else(|| e.id.trim_start_matches("commit:").into()),
-                );
+/// The fixed point behind [`dependents`], reading history in STORE.  Each round reads the store, then runs git for the
+/// frontier in one hop on a blocking thread: never git inside a read of the store (its one read thread serves every
+/// read).
+pub async fn dependents_in(db: &CoordDb, store: &Path, n: i64) -> Result<Dependents, Error> {
+    let mut seen: Vec<String> = db
+        .read(move |conn| {
+            let mut out = Vec::new();
+            if let Some(d) = entity::by_id(conn, &format!("decision:{n}"))? {
+                for c in srcs(conn, d.n, "implements")? {
+                    if let Some(e) = live(conn, c)?.filter(|e| e.kind == "commit") {
+                        out.push(
+                            str_of(&e, "sha")
+                                .unwrap_or_else(|| e.id.trim_start_matches("commit:").into()),
+                        );
+                    }
+                }
             }
-        }
-    }
+            Ok(out)
+        })
+        .await
+        .map_err(fail)?;
     let mut frontier = seen.clone();
     let (mut decisions, mut commits) = (std::collections::BTreeSet::new(), Vec::new());
     while !frontier.is_empty() {
+        let at = store.to_path_buf();
+        let hunks = crate::clock::blocking(move |b| later_hunks(b, &at, &frontier))
+            .await
+            .map_err(|e| internal(e.to_string()))?;
         let mut next = Vec::new();
-        for h in later_hunks(store, &frontier) {
+        for h in hunks {
             if !seen.contains(&h.commit) {
                 seen.push(h.commit.clone());
                 commits.push(h.commit.clone());
                 next.push(h.commit);
             }
         }
-        for sha in &next {
-            let Some(c) = entity::by_id(conn, &format!("commit:{sha}"))? else {
-                continue;
-            };
-            for d in dsts(conn, c.n, "implements")? {
-                if let Some(e) = live(conn, d)?
-                    .filter(|e| e.kind == "decision" && e.status.as_deref() != Some("withdrawn"))
-                    && let Some(m) = e.id.strip_prefix("decision:").and_then(|m| m.parse().ok())
-                    && m != n
-                {
-                    decisions.insert(m);
+        let shas = next.clone();
+        let found: Vec<i64> = db
+            .read(move |conn| {
+                let mut out = Vec::new();
+                for sha in &shas {
+                    let Some(c) = entity::by_id(conn, &format!("commit:{sha}"))? else {
+                        continue;
+                    };
+                    for d in dsts(conn, c.n, "implements")? {
+                        if let Some(e) = live(conn, d)?.filter(|e| {
+                            e.kind == "decision" && e.status.as_deref() != Some("withdrawn")
+                        }) && let Some(m) =
+                            e.id.strip_prefix("decision:").and_then(|m| m.parse().ok())
+                            && m != n
+                        {
+                            out.push(m);
+                        }
+                    }
                 }
-            }
-        }
+                Ok(out)
+            })
+            .await
+            .map_err(fail)?;
+        decisions.extend(found);
         frontier = next;
     }
     Ok(Dependents {
@@ -1606,7 +1697,8 @@ pub fn dependents_in(conn: &Tx, store: &Path, n: i64) -> Result<Dependents, Coor
 }
 
 /// Decision N's dependents (see [`Dependents`]), read in the run's trusted store, else the untouched repository.  No
-/// store to read: none.  Git runs inside the store reader's thread, never on the tick.
+/// store to read: none.  Git runs on a blocking thread between the reads of the store ([`dependents_in`]), never
+/// inside one and never on the tick.
 pub async fn dependents(f: &dyn Host, n: i64) -> Result<Dependents, Error> {
     let key = format!("decision:{n}");
     let datas: Vec<Value> = f
@@ -1639,9 +1731,5 @@ pub async fn dependents(f: &dyn Host, n: i64) -> Result<Dependents, Error> {
             label: "computed",
         });
     };
-    f.writer()
-        .db
-        .read(move |c| dependents_in(c, &store, n))
-        .await
-        .map_err(fail)
+    dependents_in(&f.writer().db, &store, n).await
 }

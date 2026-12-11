@@ -16,6 +16,7 @@ annall.workspace = true
 draugr.workspace = true
 eitri.workspace = true
 villa.workspace = true
+stund = { path = "../stund", version = "0.1.0" }  # git: a call's deadline, on the real clock
 saman.workspace = true
 stig.workspace = true
 runstav = { path = "../runstav", version = "0.1.0" }

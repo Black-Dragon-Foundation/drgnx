@@ -336,19 +336,19 @@ fn check(old_src: &str, new_src: &str) -> Result<(), String> {
     ))
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
+fn git(b: &saman::Blocking, root: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
         .args(args)
-        .output()
+        .output(b)
         .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let mut root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
@@ -376,12 +376,13 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
             }
         }
     }
-    let new_src = eitri::fs::read_to_string(root.join(WIT_PATH))
+    let new_src = eitri::fs::read_to_string(b, root.join(WIT_PATH))
         .map_err(|e| villa::Error::from(e).with_detail(WIT_PATH))?;
     surface(&new_src).map_err(villa::Error::invalid)?;
     let base = match base {
-        Some(b) => b,
+        Some(given) => given,
         None => match git(
+            b,
             &root,
             &["describe", "--tags", "--abbrev=0", "--match", "api-v*"],
         ) {
@@ -393,7 +394,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         },
     };
     // a baseline that lacks the file is not "nothing to compare": it fails
-    let Some(old_src) = git(&root, &["show", &format!("{base}:{WIT_PATH}")]) else {
+    let Some(old_src) = git(b, &root, &["show", &format!("{base}:{WIT_PATH}")]) else {
         out_line(&format!(
             "wit-check: {base} has no {WIT_PATH}: the baseline must hold the API file"
         ));

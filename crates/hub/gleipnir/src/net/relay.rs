@@ -115,7 +115,7 @@ pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()
         listeners.push((l, p.socket));
     }
     if let Some(fd) = ready {
-        saman::spawn_blocking("relay-ready", move || {
+        saman::spawn_blocking("relay-ready", move |_b| {
             let mut f = std::fs::File::from(fd);
             f.write_all(b"ready\n")
         })
@@ -312,7 +312,7 @@ mod tests {
             let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
             let (mut r, w) = std::io::pipe().unwrap();
             let h = saman::spawn("relay", run(make(&ports), Some(OwnedFd::from(w))));
-            let line = saman::spawn_blocking("read-ready", move || {
+            let line = saman::spawn_blocking("read-ready", move |_b| {
                 let mut s = String::new();
                 r.read_to_string(&mut s).unwrap();
                 s
@@ -541,55 +541,58 @@ mod tests {
     /// thread), so its next poll sees them at once, with most of the client's 32 MiB still to come.
     #[test]
     fn an_answer_sent_before_the_socket_went_reaches_a_client_still_sending() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let sock = dir.path().join("p.sock");
-            let ul = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-            let tl = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = tl.local_addr().unwrap();
-            // the client: its head, then 32 MiB without reading (more than both sockets' buffers), then its answer
-            let client = saman::spawn_thread("flooding-client", move || {
-                let mut c = std::net::TcpStream::connect(addr).unwrap();
-                c.write_all(b"HEAD\n").unwrap();
-                let sent = c.write_all(&vec![b'x'; 32 << 20]).map_err(|e| e.kind());
-                let mut got = Vec::new();
-                // a reset here is what the test's assertion on `got` reports
-                peer_gone(c.read_to_end(&mut got), "the client's read");
-                (sent, got)
-            })
-            .unwrap();
-            let (tcp, _) = tl.accept().unwrap();
-            tcp.set_nonblocking(true).unwrap();
-            let tcp = TcpStream::from_std(tcp).unwrap();
-            let unix = UnixStream::connect(&sock).await.unwrap();
-            let (mut server, _) = ul.accept().unwrap();
-            let (head_tx, head_rx) = tokio::sync::oneshot::channel();
-            let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-            let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
-            let srv = saman::spawn_thread("closing-server", move || {
-                let mut head = [0u8; 5];
-                server.read_exact(&mut head).unwrap();
-                head_tx.send(()).unwrap();
-                go_rx.recv().unwrap();
-                server.write_all(b"403\n").unwrap();
-                // closed with the flood unread
-                drop(server);
-                gone_tx.send(()).unwrap();
-            })
-            .unwrap();
-            let relay = saman::spawn("splice", splice(tcp, unix));
-            head_rx.await.unwrap();
-            // this thread is the relay's: held here, it runs again only after the answer and the close
-            go_tx.send(()).unwrap();
-            gone_rx.recv().unwrap();
-            relay.await.unwrap();
-            srv.join().unwrap();
-            // the client's flood was read to its end (a relay that closed with it unread resets the connection, and a reset
-            // can take the answer with it), and the answer arrived
-            let (sent, got) = client.join().unwrap();
-            assert_eq!(sent, Ok(()), "the client's connection was reset");
-            assert_eq!(got, b"403\n");
-        });
+        saman::entry(|b2| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let sock = dir.path().join("p.sock");
+                let ul = eitri::socket::listen_unix_async(&sock).await.unwrap();
+                let tl = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = tl.local_addr().unwrap();
+                // the client: its head, then 32 MiB without reading (more than both sockets' buffers), then its answer
+                let client = saman::spawn_thread("flooding-client", move |b| {
+                    let mut c = eitri::socket::connect_tcp(b, addr).unwrap();
+                    c.write_all(b"HEAD\n").unwrap();
+                    let sent = c.write_all(&vec![b'x'; 32 << 20]).map_err(|e| e.kind());
+                    let mut got = Vec::new();
+                    // a reset here is what the test's assertion on `got` reports
+                    peer_gone(c.read_to_end(&mut got), "the client's read");
+                    (sent, got)
+                })
+                .unwrap();
+                let (tcp, _) = tl.accept().unwrap();
+                tcp.set_nonblocking(true).unwrap();
+                let tcp = TcpStream::from_std(tcp).unwrap();
+                let unix = UnixStream::connect(&sock).await.unwrap();
+                let (mut server, _) = ul.accept().unwrap();
+                let (head_tx, head_rx) = tokio::sync::oneshot::channel();
+                let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+                let (gone_tx, gone_rx) = std::sync::mpsc::channel::<()>();
+                let srv = saman::spawn_thread("closing-server", move |b| {
+                    let mut head = [0u8; 5];
+                    server.read_exact(&mut head).unwrap();
+                    head_tx.send(()).unwrap();
+                    saman::recv(b, &go_rx).unwrap();
+                    server.write_all(b"403\n").unwrap();
+                    // closed with the flood unread
+                    drop(server);
+                    gone_tx.send(()).unwrap();
+                })
+                .unwrap();
+                let relay = saman::spawn("splice", splice(tcp, unix));
+                head_rx.await.unwrap();
+                // this thread is the relay's: held here, it runs again only after the answer and the close
+                go_tx.send(()).unwrap();
+                saman::recv(b2, &gone_rx).unwrap();
+                relay.await.unwrap();
+                saman::join(b2, srv).unwrap();
+                // the client's flood was read to its end (a relay that closed with it unread resets the connection, and a reset
+                // can take the answer with it), and the answer arrived
+                let (sent, got) = saman::join(b2, client).unwrap();
+                assert_eq!(sent, Ok(()), "the client's connection was reset");
+                assert_eq!(got, b"403\n");
+            });
+        })
+        .unwrap();
     }
 
     /// Not a test of its own: the entry the parent test re-executes this binary into.
@@ -611,58 +614,67 @@ mod tests {
     /// it does not start either.
     #[test]
     fn refuses_a_parent_it_was_not_given() {
-        let exe = std::env::current_exe().unwrap();
-        let port = free_port();
-        let pair = format!("{port}=/nonexistent/s.sock");
-        let run = |args: String| {
-            draugr::run(
-                draugr::Spec {
-                    program: exe.clone(),
-                    args: ["--exact", "net::relay::tests::child_entry", "--nocapture"]
-                        .map(OsString::from)
-                        .into_iter()
-                        .chain([OsString::from("--test-threads=1")])
-                        .collect(),
-                    env: draugr::env::build(
-                        &["PATH", "TMPDIR", "RUST_BACKTRACE"],
-                        &[],
-                        &[("GLEIPNIR_RELAY_CHILD", std::ffi::OsStr::new(&args))],
-                    ),
-                    cwd: None,
-                    stdin_null: true,
-                    pass_fds: Vec::new(),
-                    new_session: false,
-                },
-                Duration::from_secs(60),
-            )
-            .unwrap()
-        };
-        // The child's parent is this process; ours is someone else.
-        let out = run(format!(
-            "{pair} --parent-pid {}",
-            std::os::unix::process::parent_id()
-        ));
-        assert_eq!(out.status.code(), Some(1), "{}", out.stderr_text());
-        // "it has gone" is `adopt_parent`'s refusal, which `main` returns before it binds anything. (No connect to the
-        // port here: the child has exited, so nothing it bound could still listen, and another test of this process
-        // may hold that free port: ci/ci-gate, 1 of 60 local runs.)
-        assert!(out.stderr_text().contains("it has gone"));
-        let out = run(pair);
-        assert_eq!(out.status.code(), Some(2), "no --parent-pid: usage");
-        let parse = |a: &[&str]| parse_args(a.iter().map(OsString::from)).map(|a| a.pairs.len());
-        assert_eq!(parse(&["--parent-pid", "5", "1=/a"]), Ok(1), "the control");
-        assert!(parse(&["--parent-pid", "0", "1=/a"]).is_err());
-        assert!(parse(&["--parent-pid", "5"]).is_err(), "no pair");
-        assert!(
-            parse(&["--ready-fd", "-1", "--parent-pid", "5", "1=/a"]).is_err(),
-            "a negative fd is refused"
-        );
+        saman::entry(|b| {
+            let exe = std::env::current_exe().unwrap();
+            let port = free_port();
+            let pair = format!("{port}=/nonexistent/s.sock");
+            let run = |args: String| {
+                draugr::run(
+                    b,
+                    draugr::Spec {
+                        program: exe.clone(),
+                        args: ["--exact", "net::relay::tests::child_entry", "--nocapture"]
+                            .map(OsString::from)
+                            .into_iter()
+                            .chain([OsString::from("--test-threads=1")])
+                            .collect(),
+                        env: draugr::env::build(
+                            &["PATH", "TMPDIR", "RUST_BACKTRACE"],
+                            &[],
+                            &[("GLEIPNIR_RELAY_CHILD", std::ffi::OsStr::new(&args))],
+                        ),
+                        cwd: None,
+                        stdin_null: true,
+                        pass_fds: Vec::new(),
+                        new_session: false,
+                    },
+                    Duration::from_secs(60),
+                )
+                .unwrap()
+            };
+            // The child's parent is this process; ours is someone else.
+            let out = run(format!(
+                "{pair} --parent-pid {}",
+                std::os::unix::process::parent_id()
+            ));
+            assert_eq!(out.status.code(), Some(1), "{}", out.stderr_text());
+            // "it has gone" is `adopt_parent`'s refusal, which `main` returns before it binds anything. (No connect to the
+            // port here: the child has exited, so nothing it bound could still listen, and another test of this process
+            // may hold that free port: ci/ci-gate, 1 of 60 local runs.)
+            assert!(out.stderr_text().contains("it has gone"));
+            let out = run(pair);
+            assert_eq!(out.status.code(), Some(2), "no --parent-pid: usage");
+            let parse =
+                |a: &[&str]| parse_args(a.iter().map(OsString::from)).map(|a| a.pairs.len());
+            assert_eq!(parse(&["--parent-pid", "5", "1=/a"]), Ok(1), "the control");
+            assert!(parse(&["--parent-pid", "0", "1=/a"]).is_err());
+            assert!(parse(&["--parent-pid", "5"]).is_err(), "no pair");
+            assert!(
+                parse(&["--ready-fd", "-1", "--parent-pid", "5", "1=/a"]).is_err(),
+                "a negative fd is refused"
+            );
+        })
+        .unwrap();
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))] // only the /proc liveness probe below uses it
-    fn state_of(pid: u32) -> Option<char> {
-        let s =
-            eitri::read_string(std::path::Path::new(&format!("/proc/{pid}/stat")), 1 << 16).ok()?;
+    fn state_of(b: &saman::Blocking, pid: u32) -> Option<char> {
+        let s = eitri::read_string(
+            b,
+            std::path::Path::new(&format!("/proc/{pid}/stat")),
+            1 << 16,
+        )
+        .ok()?;
         s.rsplit(')').next()?.trim().chars().next()
     }
 
@@ -719,7 +731,11 @@ echo $!; read x"#
             assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
             std::os::fd::OwnedFd::from_raw_fd(fd as i32)
         };
-        let alive = |pid: u32| matches!(state_of(pid), Some(c) if c != 'Z' && c != 'X');
+        let alive = |pid: u32| {
+            let state =
+                saman::entry(|b| state_of(b, pid)).expect("the test thread takes the token");
+            matches!(state, Some(c) if c != 'Z' && c != 'X')
+        };
         assert!(alive(pid), "relay up while the parent lives");
         // The one wait that is a window, not an event: nothing must happen. The relay looks at its parent once a
         // second (`parent_gone`), so a window of a poll and a half covers a check that would wrongly end it.

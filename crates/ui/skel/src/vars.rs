@@ -21,11 +21,8 @@ impl Default for Settings {
     }
 }
 
-/// Apply a `variable` call "(NAME VALUE)" to the settings; true when it was one of ours.
-pub fn set_variable(s: &mut Settings, arg: &str) -> bool {
-    let Some((name, value)) = crate::pasteboard::word_and_text(arg) else {
-        return false;
-    };
+/// Apply variable NAME's new VALUE to the settings; true when it was one of ours.
+pub fn set_variable(s: &mut Settings, name: &str, value: &str) -> bool {
     let on = value.trim() != "nil";
     match name {
         "ns-use-native-fullscreen" => s.native_fullscreen = on,
@@ -63,25 +60,25 @@ mod tests {
     fn variables_set_the_settings() {
         let mut s = Settings::default();
         assert!(s.native_fullscreen);
-        assert!(set_variable(&mut s, "(ns-use-native-fullscreen nil)"));
+        assert!(set_variable(&mut s, "ns-use-native-fullscreen", "nil"));
         assert!(!s.native_fullscreen);
-        assert!(set_variable(&mut s, "(ns-auto-hide-menu-bar t)"));
+        assert!(set_variable(&mut s, "ns-auto-hide-menu-bar", "t"));
         assert!(s.auto_hide_menu_bar);
-        assert!(!set_variable(&mut s, "(ns-confirm-quit t)"));
+        assert!(!set_variable(&mut s, "ns-confirm-quit", "t"));
     }
 
     #[test]
     fn modifier_variables_set_the_map() {
         let mut s = Settings::default();
-        assert!(set_variable(&mut s, "(ns-alternate-modifier super)"));
+        assert!(set_variable(&mut s, "ns-alternate-modifier", "super"));
         assert_eq!(s.modifiers.alternate, Choice::Super);
-        assert!(set_variable(&mut s, "(ns-right-alternate-modifier hyper)"));
+        assert!(set_variable(&mut s, "ns-right-alternate-modifier", "hyper"));
         assert_eq!(s.modifiers.right_alternate, Some(Choice::Hyper));
-        assert!(set_variable(&mut s, "(ns-right-alternate-modifier left)"));
+        assert!(set_variable(&mut s, "ns-right-alternate-modifier", "left"));
         assert_eq!(s.modifiers.right_alternate, None);
-        assert!(set_variable(&mut s, "(ns-alternate-modifier nil)"));
+        assert!(set_variable(&mut s, "ns-alternate-modifier", "nil"));
         assert_eq!(s.modifiers.alternate, Choice::Meta);
-        assert!(set_variable(&mut s, "(ns-function-modifier alt)"));
+        assert!(set_variable(&mut s, "ns-function-modifier", "alt"));
         assert_eq!(s.modifiers.function, Choice::Alt);
         set_modmap(ModMap::default());
     }

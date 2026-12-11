@@ -36,20 +36,20 @@ async fn index(s: &CodeStore, files: &[(&str, &str, bool)]) {
     refresh(
         s,
         &l,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
     .unwrap();
 }
 
-fn open(p: &Path) -> CodeStore {
-    crate::open_store(&p.join("code.db")).unwrap()
+async fn open(p: &Path) -> CodeStore {
+    crate::open_store_on(p.join("code.db")).await.unwrap()
 }
 
 /// Pattern D. The epoch moves with each published write, is the snapshot's, survives a reopen and never goes back,
@@ -58,7 +58,7 @@ fn open(p: &Path) -> CodeStore {
 fn epoch_is_durable_and_monotonic() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         assert_eq!(s.epoch().await.unwrap(), 0, "a new store");
         index(&s, &[("src/a.rs", RS, true)]).await;
         let e1 = s.epoch().await.unwrap();
@@ -70,7 +70,7 @@ fn epoch_is_durable_and_monotonic() {
             Some(listed("src/a.rs", RS, true).blob)
         );
         drop(s);
-        let s = open(d.path());
+        let s = open(d.path()).await;
         assert_eq!(s.epoch().await.unwrap(), e1, "read back from the store");
         hrafn::reset(&s).await.unwrap();
         let e2 = s.epoch().await.unwrap();
@@ -84,12 +84,12 @@ fn epoch_is_durable_and_monotonic() {
 fn instance_id_is_new_only_at_a_rebuild() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         let a = s.instance_id().await.unwrap();
         assert_eq!(a.len(), 36, "a UUID: {a:?}");
         assert_eq!(a.as_bytes()[14], b'4', "version 4: {a}");
         drop(s);
-        let s = open(d.path());
+        let s = open(d.path()).await;
         assert_eq!(s.instance_id().await.unwrap(), a, "kept across a reopen");
         hrafn::reset(&s).await.unwrap();
         let b = s.instance_id().await.unwrap();
@@ -104,7 +104,7 @@ fn instance_id_is_new_only_at_a_rebuild() {
 fn unparsed_files_are_in_the_snapshot_without_symbols() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         index(&s, &[("src/a.rs", RS, true), ("gen/b.rs", RS, false)]).await;
         let snap = s.snapshot(View::Base).await.unwrap();
         let b = snap.get("gen/b.rs").expect("listed");
@@ -130,7 +130,7 @@ fn unparsed_files_are_in_the_snapshot_without_symbols() {
 fn answers_carry_their_epoch_and_blob() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         index(&s, &[("src/a.rs", RS, true)]).await;
         let snap = s.snapshot(View::Base).await.unwrap();
         let blob = snap.get("src/a.rs").unwrap().blob.clone();
@@ -156,51 +156,54 @@ fn answers_carry_their_epoch_and_blob() {
 /// the migrations).
 #[test]
 fn only_the_snapshot_owner_writes_the_corpus() {
-    const TABLES: [&str; 8] = [
-        "file",
-        "tree",
-        "chunk",
-        "chunk_fts",
-        "symbol",
-        "symbol_fts",
-        "ref",
-        "path_key",
-    ];
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut found = Vec::new();
-    let mut stack = vec![src.clone()];
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            let name = p.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
-            if !name.ends_with(".rs") || name == "snapshot.rs" || name == "schema.rs" {
-                continue;
-            }
-            let text = eitri::read_string(&p, 1 << 20).unwrap().to_lowercase();
-            let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            for t in TABLES {
-                for verb in [
-                    format!("insert into {t}("),
-                    format!("insert into {t} "),
-                    format!("insert or ignore into {t}("),
-                    format!("insert or replace into {t}("),
-                    format!("update {t} set"),
-                    format!("delete from {t} "),
-                    format!("delete from {t}\""),
-                ] {
-                    if flat.contains(&verb) {
-                        found.push(format!("{name}: {verb}"));
+    saman::entry(|b| {
+        const TABLES: [&str; 8] = [
+            "file",
+            "tree",
+            "chunk",
+            "chunk_fts",
+            "symbol",
+            "symbol_fts",
+            "ref",
+            "path_key",
+        ];
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut stack = vec![src.clone()];
+        while let Some(dir) = stack.pop() {
+            for e in eitri::fs::read_dir(b, &dir).unwrap() {
+                let p = e.unwrap().path();
+                if eitri::fs::is_dir(b, &p) {
+                    stack.push(p);
+                    continue;
+                }
+                let name = p.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name == "snapshot.rs" || name == "schema.rs" {
+                    continue;
+                }
+                let text = eitri::read_string(b, &p, 1 << 20).unwrap().to_lowercase();
+                let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for t in TABLES {
+                    for verb in [
+                        format!("insert into {t}("),
+                        format!("insert into {t} "),
+                        format!("insert or ignore into {t}("),
+                        format!("insert or replace into {t}("),
+                        format!("update {t} set"),
+                        format!("delete from {t} "),
+                        format!("delete from {t}\""),
+                    ] {
+                        if flat.contains(&verb) {
+                            found.push(format!("{name}: {verb}"));
+                        }
                     }
                 }
             }
         }
-    }
-    assert!(
-        found.is_empty(),
-        "corpus writes outside snapshot.rs: {found:#?}"
-    );
+        assert!(
+            found.is_empty(),
+            "corpus writes outside snapshot.rs: {found:#?}"
+        );
+    })
+    .unwrap();
 }

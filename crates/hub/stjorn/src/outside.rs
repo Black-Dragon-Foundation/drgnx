@@ -29,10 +29,16 @@ use std::sync::{Arc, Mutex};
 pub const OUTSIDE_RECORD_METHODS: &[&str] =
     &["plans/get", "plans/write", "records/read", "records/write"];
 
-/// The methods an outside actor reaches: the concatenation of each area's slice ([`OUTSIDE_RECORD_METHODS`] today; an
-/// area adds its own slice and one line here).
+/// The streams' slice: an agent reads a stream's text and edits a file of its task's stream (`stream_read`, `stream_edit`
+/// and `stream_write`; docs/develop/coordination.md, "Edit tools").
+pub const OUTSIDE_STREAM_METHODS: &[&str] = &["streams/text", "streams/edit"];
+
+/// The methods an outside actor reaches: the concatenation of each area's slice ([`OUTSIDE_RECORD_METHODS`],
+/// [`OUTSIDE_STREAM_METHODS`]; an area adds its own slice and one line here).
 pub fn outside_methods() -> Vec<&'static str> {
-    OUTSIDE_RECORD_METHODS.to_vec()
+    let mut all = OUTSIDE_RECORD_METHODS.to_vec();
+    all.extend(OUTSIDE_STREAM_METHODS);
+    all
 }
 
 /// The refusal of an outside caller with no live binding (or no attached bridge).
@@ -140,8 +146,8 @@ impl Bound {
 
 /// Whether the bridge process PEER works in HOME, the folder its hello named (both as truenames): `Err` names both
 /// folders.  Where the system cannot tell a process's folder (`Unsupported`), the claimed folder is kept.
-pub(crate) fn folder_check(peer: i32, home: &Path) -> Result<(), String> {
-    let real = match stofn::peer::cwd_of(peer) {
+pub(crate) fn folder_check(b: &saman::Blocking, peer: i32, home: &Path) -> Result<(), String> {
+    let real = match stofn::peer::cwd_of(b, peer) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(()),
         Err(e) => {
@@ -152,7 +158,7 @@ pub(crate) fn folder_check(peer: i32, home: &Path) -> Result<(), String> {
         }
     };
     // a folder that is gone (or a deleted one, `/proc`'s " (deleted)") has no truename: compared as it is, it differs
-    let truename = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let truename = |p: &Path| eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf());
     let (claimed, actual) = (truename(home), truename(&real));
     if claimed == actual {
         Ok(())
@@ -166,11 +172,22 @@ pub(crate) fn folder_check(peer: i32, home: &Path) -> Result<(), String> {
     }
 }
 
+/// [`folder_check`] from async code: the reads run on the FS class (a failed hand-off is a refusal that says so).
+async fn folder_check_async(peer: i32, home: &Path) -> Result<(), String> {
+    let home = home.to_path_buf();
+    saman::blocking::FS
+        .run("stjorn-folder-check", move |b| folder_check(b, peer, &home))
+        .await
+        .unwrap_or_else(|e| Err(format!("the folder check did not run: {e}")))
+}
+
 /// What `mcp/attach` hands the connection on with: the identity (its role as the binding says now) and its place in
 /// [`Bound`] for the connection's life.
 pub struct Attached {
     pub who: Identity,
     pub guard: Option<BoundGuard>,
+    /// How many tools the bridge asked for (`mcp-bridge --tier`; `process` unless the front sets it).
+    pub tier: norn::tools::ToolTier,
 }
 
 /// The binding's role for KIND in ROOT, read now.
@@ -193,9 +210,9 @@ async fn role_now(
 /// later call is refused with both folders named).
 pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
     let (Some(id), Some(kind), Some(home)) = (who.id(), who.outside_kind(), who.home()) else {
-        return Attached { who, guard: None };
+        return Attached::of(who, None);
     };
-    let in_folder = match folder_check(peer, home) {
+    let in_folder = match folder_check_async(peer, home).await {
         Ok(()) => true,
         Err(why) => {
             tracing::warn!(identity = id, "an outside agent's folder: {why}");
@@ -204,10 +221,10 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
     };
     let found = match crate::graph::project_of(&f.writer().db, home).await {
         Ok(Some(p)) => p,
-        Ok(None) => return Attached { who, guard: None },
+        Ok(None) => return Attached::of(who, None),
         Err(e) => {
             tracing::warn!(identity = id, "an outside agent's project: {e}");
-            return Attached { who, guard: None };
+            return Attached::of(who, None);
         }
     };
     let actor = OutsideActor {
@@ -226,9 +243,24 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
         }
     };
     let guard = f.outside().attach(actor);
-    Attached {
-        who: who.with_role(role),
-        guard: Some(guard),
+    Attached::of(who.with_role(role), Some(guard))
+}
+
+impl Attached {
+    fn of(who: Identity, guard: Option<BoundGuard>) -> Attached {
+        Attached {
+            who,
+            guard,
+            tier: norn::tools::ToolTier::default(),
+        }
+    }
+
+    /// This attachment serving TIER's tools (`mcp/attach`'s `tier`; left out: `process`).
+    pub fn at(self, tier: Option<norn::tools::ToolTier>) -> Attached {
+        Attached {
+            tier: tier.unwrap_or_default(),
+            ..self
+        }
     }
 }
 
@@ -240,7 +272,7 @@ pub async fn actor_for(
     sid: &str,
 ) -> Result<(OutsideActor, norn::matrix::Role), Error> {
     let a = f.outside().get(sid).ok_or_else(|| refuse(NOT_BOUND))?;
-    folder_check(a.peer, &a.home).map_err(refuse)?;
+    folder_check_async(a.peer, &a.home).await.map_err(refuse)?;
     let role = role_now(f, &a.kind, &a.root)
         .await?
         .ok_or_else(|| refuse(NOT_BOUND))?;
@@ -297,16 +329,37 @@ pub async fn scope_of(f: &dyn Host, sid: &str) -> Result<Scope, Error> {
     })
 }
 
-/// Whether ACTOR created every entity of NS (its `created_tx`'s actor), so a change to them is a change to its own
-/// record.
-pub fn own_record(conn: &Tx, ns: &[i64], actor: &str) -> Result<bool, CoordError> {
-    // an id that is its pid alone (`ext:KIND:PID`, no start time) is another process's once the pid is reused: it
-    // owns nothing
-    let pid_alone = actor
-        .rsplit(':')
-        .next()
-        .is_none_or(|tag| !tag.contains('-'));
-    if ns.is_empty() || pid_alone {
+/// The binding an outside agent's records are counted under: the id of the binding it acts under now and that
+/// binding's project root.  A record is "own" per binding, never per process, session or kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ownership {
+    pub binding: String,
+    pub root: PathBuf,
+}
+
+/// The ownership of the attached outside actor SID, its binding read now (the same refusals as [`actor_for`]).
+pub async fn ownership_of(f: &dyn Host, sid: &str) -> Result<Ownership, Error> {
+    let (a, _) = actor_for(f, sid).await?;
+    let (kind, root) = (a.kind, a.root);
+    let at = root.clone();
+    let b = f
+        .writer()
+        .db
+        .read(move |c| Ok(bindings::binding_for(c, &kind, &at)?))
+        .await
+        .map_err(fail)?
+        .ok_or_else(|| refuse(NOT_BOUND))?;
+    Ok(Ownership {
+        binding: b.id,
+        root,
+    })
+}
+
+/// Whether every entity of NS was created by an outside agent under the binding of ME (its `created_tx`'s actor is an
+/// `ext:KIND:…` id whose binding for ME's root, read now, is ME's), so a change to them is a change to a record of its
+/// own binding.  A record of the user, of a hub agent or of an agent under another binding is not.
+pub fn own_record(conn: &Tx, ns: &[i64], me: &Ownership) -> Result<bool, CoordError> {
+    if ns.is_empty() {
         return Ok(false);
     }
     for n in ns {
@@ -317,7 +370,20 @@ pub fn own_record(conn: &Tx, ns: &[i64], actor: &str) -> Result<bool, CoordError
                 |r| r.get(0),
             )
             .ok();
-        if by.as_deref() != Some(actor) {
+        let Some(actor) = by.filter(|a| is_ext(a)) else {
+            return Ok(false);
+        };
+        // an id that is its pid alone (`ext:KIND:PID`, no start time) is another process's once the pid is reused: it
+        // owns nothing
+        let mut parts = actor.splitn(3, ':').skip(1);
+        let (Some(kind), Some(tag)) = (parts.next(), parts.next()) else {
+            return Ok(false);
+        };
+        if !tag.contains('-') {
+            return Ok(false);
+        }
+        let same = bindings::binding_for(conn, kind, &me.root)?.is_some_and(|b| b.id == me.binding);
+        if !same {
             return Ok(false);
         }
     }
@@ -343,15 +409,14 @@ fn users_only(c: &Caller) -> Result<(), Error> {
 }
 
 /// `$HOME` as a truename.
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os(stig::HOME_VAR)
-        .filter(|h| !h.is_empty())
-        .and_then(|h| std::fs::canonicalize(h).ok())
+async fn home_dir() -> Option<PathBuf> {
+    let home = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())?;
+    eitri::fs::canonicalize_async(home).await.ok()
 }
 
 /// `outside/bind`.
 pub async fn bind(f: &dyn Host, c: &Caller, p: BindParams) -> Result<BindingRow, Error> {
-    bind_in(f, c, p, home_dir()).await
+    bind_in(f, c, p, home_dir().await).await
 }
 
 /// `outside/bind` with HOME for the home folder: ROOT's project top-level (a worktree's main repository) is bound;
@@ -375,7 +440,7 @@ pub async fn bind_in(
     let given = PathBuf::from(p.root.as_str());
     not_home(&given)?;
     let to_resolve = given.clone();
-    let at = crate::clock::blocking(move || std::fs::canonicalize(&to_resolve))
+    let at = crate::clock::blocking(move |b| eitri::fs::canonicalize(b, &to_resolve))
         .await
         .map_err(internal)?
         .map_err(|e| invalid(format!("{}: {e}", given.display())))?;

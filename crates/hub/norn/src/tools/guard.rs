@@ -144,7 +144,9 @@ impl<T: CoordTool> Tool<Ctx> for Guarded<T> {
     }
 }
 
-/// The guard, then the tool: the identity first, then the arguments (`drgnx-coord-mcp--guard`'s order).
+/// The guard, then the tool: the identity first, then the identity arguments (`drgnx-coord-mcp--guard`'s order), then
+/// the role rule of the tool's row ([`role_checked`]), then the typed arguments; the body gets the caller with its role
+/// as read for this call.
 async fn guarded_call<T: CoordTool>(
     tool: &T,
     coord: &Coord,
@@ -153,10 +155,80 @@ async fn guarded_call<T: CoordTool>(
 ) -> Result<String, String> {
     who.check()?;
     refuse_identity_args(&args, who)?;
+    let who = role_checked(coord, who, T::NAME).await?;
     let args = typed::<T::Args>()
         .decode(&args)
         .map_err(|e| e.to_string())?;
-    tool.run(coord, who, args).await
+    tool.run(coord, &who, args).await
+}
+
+/// The refusal's words for a chat that calls a tool that changes a record of the project.
+pub const CHAT_CHANGES_NO_RECORD: &str = "a chat changes no record of the project";
+
+/// The refusal's words for a caller other than the manager that calls a manager's tool.
+pub const MANAGERS_ONLY: &str = "is the manager's: the user binds an agent as manager (`ratatoskr outside bind --role manager`)";
+
+/// The role rule of the tool TOOL's row ([`super::table::TOOL_TABLE`]) for WHO, checked before the body runs. The role
+/// is read once per call: a hub session's from the hub's session table (a session the hub does not hold is a worker),
+/// an outside agent's from the user's binding for its kind and folder, read now. The answer is WHO with that role,
+/// which the body and the matrix use; a refusal names the role and the rule (an unbound agent: the bind command).
+pub(crate) async fn role_checked(
+    coord: &Coord,
+    who: &Identity,
+    tool: &str,
+) -> Result<Identity, String> {
+    use super::table::Writes;
+    use crate::matrix::Role;
+    let writes = super::table::row_of(tool).map_or(Writes::None, |r| r.writes);
+    // the role, read once for this call
+    let (who, role) = match who {
+        // a hub session the hub does not name a role for is a worker
+        Identity::Session { sid, .. } => (
+            who.clone(),
+            Some(coord.hub().session_role(sid).unwrap_or(Role::Worker)),
+        ),
+        Identity::Outside {
+            kind,
+            home: Some(home),
+            ..
+        } => {
+            let (kind, home) = (kind.clone(), home.clone());
+            let role = coord
+                .db()
+                .read(move |c| Ok(crate::bindings::role_at(c, &kind, &home)?))
+                .await
+                .map_err(|e| e.to_string())?;
+            (who.clone().with_role(role), role)
+        }
+        Identity::Outside { .. } => (who.clone().with_role(None), None),
+        // a caller with no identity only reads: the body says so, but it is never a manager
+        Identity::None if writes == Writes::Manager => {
+            return Err(format!("{tool} {MANAGERS_ONLY}"));
+        }
+        Identity::None => return Ok(who.clone()),
+    };
+    let outside = matches!(who, Identity::Outside { .. });
+    let word = |r: Role| match r {
+        Role::Manager => "manager",
+        Role::Worker => "worker",
+        Role::Chat => "chat",
+    };
+    match (writes, role) {
+        (Writes::None | Writes::Any, _) => Ok(who),
+        // an outside agent the user did not bind: the bind command to ask for
+        (Writes::Bound | Writes::BoundNotChat | Writes::Manager, None) if outside => {
+            Err(super::identity::outside_refusal(tool, &who))
+        }
+        (Writes::BoundNotChat, Some(Role::Chat)) => Err(format!(
+            "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD}; read it, or tell the user (note_add, \
+             ask_user, send_message)"
+        )),
+        (Writes::Manager, Some(r)) if r != Role::Manager => Err(format!(
+            "{tool} {MANAGERS_ONLY}; you act as {} here",
+            word(r)
+        )),
+        _ => Ok(who),
+    }
 }
 
 // ---- the report limit ----
@@ -341,7 +413,6 @@ pub(crate) fn text_cut(text: Option<&str>, what: &str) -> Result<(String, usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::CoordDb;
     use crate::tools::{Hub, SessionRow};
     use serde::Deserialize;
     use std::path::PathBuf;
@@ -383,7 +454,10 @@ mod tests {
     fn refuses_identity_names_even_if_a_schema_allowed_them() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let coord = Coord::new(CoordDb::spawn(dir.path().join("work.db")), Arc::new(NoHub));
+            let coord = Coord::new(
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                Arc::new(NoHub),
+            );
             let tool = guarded(Ran);
             assert_eq!(tool.description(), "a tool that would take an identity");
             assert!(tool.input_schema().to_string().contains("agent"));
@@ -432,7 +506,10 @@ mod tests {
     fn the_report_memory_forgets_what_can_no_longer_matter() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let coord = Coord::new(CoordDb::spawn(dir.path().join("work.db")), Arc::new(NoHub));
+            let coord = Coord::new(
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                Arc::new(NoHub),
+            );
             let now = coord.now();
             {
                 let mut r = saman::lock(&coord.rates);

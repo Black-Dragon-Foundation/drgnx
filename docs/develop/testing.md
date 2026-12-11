@@ -7,10 +7,45 @@ first, the gate) are in `AGENTS.md`, "Tests". The test harness standard (`raun`)
 ## What runs, and where
 
 `tooling/drgnx-check.sh WORKTREE STAGE...` runs on the desktop through the slot queue (stages `fmt`, `clippy`,
-`build`, `nextest[=FILTER]`, `doctest`, `conformance[=GLOB]`, `deny`, `xtask=standards`, `measure`). It picks the
+`build`, `ship`, `nextest[=FILTER]`, `doctest`, `conformance[=GLOB]`, `deny`, `xtask=standards`, `measure`). It picks the
 changed crates and skips a package with a pass record at its content hash; `full=1` ignores the records. A red run or a
 killed run records nothing, so the next run runs the package again. `tooling/drgnx-green.sh` exits 0 only when every
 stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
+
+The `ship` stage builds what ships, the way the release build does: `xtask/runner-bundle.sh --check` runs clippy with
+`-D warnings` on `-p sleipnir -p ferja --bins --target <arch>-unknown-linux-musl` and on `-p ratatoskr --bin ratatoskr`.
+These packages are built alone, so they get a feature set of their own, not the workspace's (`--all-features`, with
+`test-hooks`): code under `cfg(not(feature = "test-hooks"))` is compiled there and nowhere else. The stage has one
+record for the whole workspace, and `drgnx-green.sh` needs it, so a tree that cannot ship is never green.
+
+A test that hangs fails: `.config/nextest.toml` ends a test after 10 minutes and reports it as a timeout. That is a
+guard, not a time budget. A test that waits for an answer bounds its own wait (`raun`, `stund::Manual`), so a deadlock
+fails in seconds with the step that did not come.
+
+## The stall checks
+
+A test fails when a task held a thread of a hub's runtime for too long, and the failure names the task. Every harness
+has one:
+
+- **In-process tests.** `raun::Sandbox` starts a `raun::StallCheck` (250 ms). It looks every 50 ms of real time at
+  `saman::stall::holders`, which names the task each runtime thread polls now and reads no clock, so it works under the
+  virtual clock. It fails the test, when the sandbox ends, after two looks in a row that named a holder: one late look
+  is a thread that was not scheduled, two are a poll that held the thread. A suite that must be strict starts its own
+  `StallCheck`.
+- **Spawned hubs.** `crates/hub/ratatoskr/tests/support` and `crates/hub/conformance` give each hub root a stall file
+  (`DRGNX_RATATOSKR_STALL_FILE`). The hub's detector (`eykt::stall`) writes there. A line with `stalled:` fails the test
+  when its hub ends (`support::Hub::end(b)`, which every test that starts a hub calls; a hub dropped without it is
+  killed and fails the test, since a drop does no blocking work) or the scenario ends (conformance). The line names the top 8 frames of each
+  thread held past the threshold (`frames of THREAD: a <- b <- c`, Linux): the watchdog sends the held thread a signal
+  (`SIGPROF`), and the handler keeps the return addresses. This runs only when the stall file is set, never in the
+  user's hub. A thread in disk sleep takes the signal when its call returns and shows the frames that called it. The
+  watchdog waits 200 ms at most; a thread that does not answer gives `no frames (the thread did not answer the signal)`.
+  The handler keeps only addresses in a static array (no lock, no allocation); the unwinder's lookup is
+  `_dl_find_object`, so the capture is made on glibc 2.35 and later only.
+- **Blocking work.** To prove that a call waits for a blocking class as a task, hold the class with
+  `raun::hold(&handle, &GIT)`, start the call on a one-worker `saman::Executor`, wait with `raun::wait_for` until
+  `GIT.now().waiting >= 1`, and check that a probe task on the same pool still runs. `saman::wait::set_leave` with a
+  counter shows that nothing blocked in place.
 
 ## Pass records for job packs
 

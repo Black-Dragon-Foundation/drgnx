@@ -46,33 +46,36 @@ mod tests {
 
     #[test]
     fn every_escape_row_exists_parses_and_needs_podman() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../test/conformance/container-escape");
-        let want: Vec<&str> = ROWS.to_vec();
-        let mut have: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .trim_end_matches(".jsonl")
-                    .to_string()
-            })
-            .collect();
-        have.sort();
-        let mut sorted = want.clone();
-        sorted.sort();
-        assert_eq!(have, sorted);
-        for name in want {
-            let text = eitri::fs::read_to_string(dir.join(format!("{name}.jsonl"))).unwrap();
-            let s = parse(&text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            assert_eq!(s.name, format!("container-escape/{name}"));
-            assert!(s.requires.iter().any(|r| r == "podman"), "{name}");
-            assert_eq!(
-                s.requires.iter().any(|r| r == "rootless"),
-                NETWORKED.contains(&name),
-                "{name}"
-            );
-        }
+        saman::entry(|b| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../test/conformance/container-escape");
+            let want: Vec<&str> = ROWS.to_vec();
+            let mut have: Vec<String> = eitri::fs::read_dir(b, &dir)
+                .unwrap()
+                .flatten()
+                .map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .trim_end_matches(".jsonl")
+                        .to_string()
+                })
+                .collect();
+            have.sort();
+            let mut sorted = want.clone();
+            sorted.sort();
+            assert_eq!(have, sorted);
+            for name in want {
+                let text = eitri::fs::read_to_string(b, dir.join(format!("{name}.jsonl"))).unwrap();
+                let s = parse(&text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(s.name, format!("container-escape/{name}"));
+                assert!(s.requires.iter().any(|r| r == "podman"), "{name}");
+                assert_eq!(
+                    s.requires.iter().any(|r| r == "rootless"),
+                    NETWORKED.contains(&name),
+                    "{name}"
+                );
+            }
+        })
+        .unwrap();
     }
 }

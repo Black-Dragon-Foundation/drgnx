@@ -24,17 +24,17 @@ pub const CONFIG_FILES: &[&str] = &[
 const CONFIG_DIRS: &[(&str, u32)] = &[("projects", 2), ("workspaces", 1)];
 
 /// The targets of the links among the entries of DIR, and, DEPTH levels down, of those in its folders.
-fn linked_entries(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn linked_entries(b: &saman::Blocking, dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in entries.flatten() {
         let Ok(kind) = e.file_type() else { continue };
         if kind.is_symlink() {
-            out.extend(followed(&e.path(), &mut 0));
+            out.extend(followed(b, &e.path(), &mut 0));
         }
         if depth > 1 && (kind.is_dir() || kind.is_symlink()) {
-            linked_entries(&e.path(), depth - 1, out);
+            linked_entries(b, &e.path(), depth - 1, out);
         }
     }
 }
@@ -57,16 +57,16 @@ pub const REDUCED_CANNOT_PIN: &str = "the reduced tier cannot pin .drgnx/ read-o
 /// place it would be made); a part that does not exist is kept as written. Each entry of `projects/` and
 /// `workspaces/` that is a link adds its target (a per-file stow link). One that cannot be named (not UTF-8, a loop)
 /// is left out. Sorted, once each.
-pub fn closed_config_targets(config_dir: &Path) -> Vec<PathBuf> {
+pub fn closed_config_targets(b: &saman::Blocking, config_dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = CONFIG_FILES
         .iter()
         .map(|f| config_dir.join(f))
-        .filter_map(|p| followed(&lexical(&p), &mut 0))
+        .filter_map(|p| followed(b, &lexical(&p), &mut 0))
         .collect();
     // Each entry of those folders too: an unfolded stow tree links its files one by one, out of the folder.
     for (dir, depth) in CONFIG_DIRS {
-        if let Some(d) = followed(&lexical(&config_dir.join(dir)), &mut 0) {
-            linked_entries(&d, *depth, &mut out);
+        if let Some(d) = followed(b, &lexical(&config_dir.join(dir)), &mut 0) {
+            linked_entries(b, &d, *depth, &mut out);
         }
     }
     out.sort();
@@ -92,7 +92,7 @@ fn lexical(p: &Path) -> PathBuf {
 /// `p` with every link followed as the kernel does (a link's `..` from its true folder), a dangling one too, and the
 /// part that does not exist kept as written. `None` for a relative or non-UTF-8 name, or more than [`MAX_LINKS`]
 /// links.
-fn followed(p: &Path, links: &mut u32) -> Option<PathBuf> {
+fn followed(b: &saman::Blocking, p: &Path, links: &mut u32) -> Option<PathBuf> {
     p.to_str()?;
     if !p.is_absolute() {
         return None;
@@ -107,16 +107,16 @@ fn followed(p: &Path, links: &mut u32) -> Option<PathBuf> {
             Component::Normal(name) => {
                 out.push(name);
                 // A link is followed; anything else, there or not, stays as written.
-                if let Ok(m) = std::fs::symlink_metadata(&out)
+                if let Ok(m) = eitri::fs::symlink_metadata(b, &out)
                     && m.file_type().is_symlink()
                 {
                     *links += 1;
                     if *links > MAX_LINKS {
                         return None;
                     }
-                    let target = std::fs::read_link(&out).ok()?;
+                    let target = eitri::fs::read_link(b, &out).ok()?;
                     out.pop();
-                    out = followed(&out.join(target), links)?;
+                    out = followed(b, &out.join(target), links)?;
                 }
             }
             Component::Prefix(_) => return None,
@@ -129,11 +129,11 @@ fn followed(p: &Path, links: &mut u32) -> Option<PathBuf> {
 /// each of `write_roots` (true names, as in a validated spec), so a job can neither change nor replace them; missing
 /// ones are not pinned. One that is a link is pinned at its target when that lies in a write root (elsewhere it is
 /// not writable); the link itself stays replaceable, as a missing file stays creatable. Each place once.
-pub fn settings_pins(write_roots: &[PathBuf]) -> Vec<Bind> {
+pub fn settings_pins(b2: &saman::Blocking, write_roots: &[PathBuf]) -> Vec<Bind> {
     let mut out: Vec<Bind> = Vec::new();
     for root in write_roots {
         for name in PINNED {
-            let Some(p) = pin_source(&root.join(name), write_roots) else {
+            let Some(p) = pin_source(b2, &root.join(name), write_roots) else {
                 continue;
             };
             if !out.iter().any(|b| b.source == p) {
@@ -149,12 +149,12 @@ pub fn settings_pins(write_roots: &[PathBuf]) -> Vec<Bind> {
 }
 
 /// What to pin for `p`: itself, its target when it is a link into one of `roots`, or nothing.
-fn pin_source(p: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
-    let meta = std::fs::symlink_metadata(p).ok()?;
+fn pin_source(b: &saman::Blocking, p: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+    let meta = eitri::fs::symlink_metadata(b, p).ok()?;
     if !meta.file_type().is_symlink() {
         return Some(p.to_path_buf());
     }
-    let target = std::fs::canonicalize(p).ok()?;
+    let target = eitri::fs::canonicalize(b, p).ok()?;
     roots
         .iter()
         .any(|r| target.starts_with(r))

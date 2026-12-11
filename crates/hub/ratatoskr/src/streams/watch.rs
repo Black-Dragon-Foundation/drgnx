@@ -1,0 +1,334 @@
+//! What starts an intake or a worktree check: the OS's events on a journal folder and on an agent's worktree, never a timer.
+//!
+//! One `notify` watcher, kept by the service, and one thread that takes its words. A burst of events is one pass: the intake
+//! reads every journal from the store's own position (so an event that was lost costs nothing the next one does not give),
+//! and each worktree that changed is checked for the paths that changed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::TrySendError;
+
+use notify::{EventKind, RecursiveMode, Watcher};
+use skra::StreamId;
+
+use super::Service;
+use super::intake::intake_all;
+use super::worktrees::{agent_of, check_inner};
+
+/// The words the OS watch has queued for the consumer at most; more than this is one lost word.
+const QUEUE_CAP: usize = 1024;
+
+/// The producer's end of the queue ([`queue`]).
+struct Sender {
+    tx: std::sync::mpsc::SyncSender<Vec<PathBuf>>,
+    /// A word was dropped because the queue was full: everything is looked at again.
+    lost: Arc<AtomicBool>,
+}
+
+/// The consumer's end of the queue.
+struct Receiver {
+    rx: std::sync::mpsc::Receiver<Vec<PathBuf>>,
+    lost: Arc<AtomicBool>,
+}
+
+/// A queue of CAP words at most. A word is the paths the OS named; an empty one says that words were lost, so everything
+/// is looked at again. A word that finds the queue full is dropped and leaves that mark: the queue never grows, and
+/// nothing is lost without the consumer knowing.
+fn queue(cap: usize) -> (Sender, Receiver) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(cap);
+    let lost = Arc::new(AtomicBool::new(false));
+    (
+        Sender {
+            tx,
+            lost: lost.clone(),
+        },
+        Receiver { rx, lost },
+    )
+}
+
+impl Sender {
+    /// WORD queued. False once the consumer is gone.
+    fn send(&self, word: Vec<PathBuf>) -> bool {
+        match self.tx.try_send(word) {
+            Ok(()) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Full(_)) => {
+                self.lost.store(true, Ordering::SeqCst);
+                // the consumer may have emptied the queue meanwhile: a lost word then wakes it (in a full queue it
+                // finds the mark after the words it holds)
+                match self.tx.try_send(Vec::new()) {
+                    Ok(()) | Err(TrySendError::Full(_)) => true,
+                    Err(TrySendError::Disconnected(_)) => false,
+                }
+            }
+        }
+    }
+}
+
+impl Receiver {
+    /// The next words, all that are queued, as one: the paths of them, or none when any of them said that words were
+    /// lost (or the queue overflowed). None when the producer is gone and nothing is queued.
+    fn next(&self, b: &saman::Blocking) -> Option<Vec<PathBuf>> {
+        let mut paths = saman::recv(b, &self.rx).ok()?;
+        let mut lost = paths.is_empty();
+        while let Ok(more) = self.rx.try_recv() {
+            lost |= more.is_empty();
+            if !lost {
+                paths.extend(more);
+            }
+        }
+        lost |= self.lost.swap(false, Ordering::SeqCst);
+        Some(if lost { Vec::new() } else { paths })
+    }
+}
+
+/// Whether P is build output of an agent's worktree (`<worktrees>/<id>/target/…`): a build makes the most events and
+/// none of them is a change the streams look at.
+fn is_build_output(p: &Path, worktrees: &Path) -> bool {
+    p.strip_prefix(worktrees).is_ok_and(|rel| {
+        let mut parts = rel.components();
+        parts.next().is_some() && parts.next().is_some_and(|c| c.as_os_str() == "target")
+    })
+}
+
+/// The word the OS watch's answer RES makes for the queue: None for an answer the streams do not look at (an access, or
+/// events of build output only), an empty word for a lost one.
+fn word_of(res: notify::Result<notify::Event>, worktrees: &Path) -> Option<Vec<PathBuf>> {
+    match res {
+        Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => None,
+        Ok(ev) if ev.need_rescan() => Some(Vec::new()),
+        Ok(ev)
+            if !ev.paths.is_empty() && ev.paths.iter().all(|p| is_build_output(p, worktrees)) =>
+        {
+            None
+        }
+        Ok(ev) => Some(ev.paths),
+        // a lost word: everything is looked at again
+        Err(_) => Some(Vec::new()),
+    }
+}
+
+impl Service {
+    /// Follows the journal folder of the project at `root` and the worktrees: an event on either asks for an intake or a
+    /// check. Stops when the service ends.
+    pub fn follow(self: &Arc<Self>, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
+        if self.is_stopped() {
+            return Err(villa::Error::cancelled("the streams service has ended"));
+        }
+        let dir = self.journal_dir(root);
+        eitri::fs::create_dir_all(b, &dir)?;
+        {
+            let mut w = saman::lock(&self.watcher);
+            if w.is_none() {
+                *w = Some(self.start_watch()?);
+            }
+        }
+        self.watch_path(&dir);
+        Ok(())
+    }
+
+    /// The watch also follows `dir` (when [`Service::follow`] made one): a folder that cannot be watched is told and left.
+    pub(super) fn watch_path(&self, dir: &Path) {
+        if let Some(os) = saman::lock(&self.watcher).as_mut()
+            && let Err(e) = os.watch(dir, RecursiveMode::Recursive)
+        {
+            tracing::info!(dir = %dir.display(), "streams: a folder is not watched: {e}");
+        }
+    }
+
+    fn start_watch(self: &Arc<Self>) -> villa::Result<notify::RecommendedWatcher> {
+        let (tx, rx) = queue(QUEUE_CAP);
+        let worktrees = self.dir.join("worktrees");
+        let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Some(paths) = word_of(res, &worktrees) else {
+                return;
+            };
+            if !tx.send(paths) {
+                tracing::debug!("streams: the OS watch ended");
+            }
+        })
+        .map_err(|e| villa::Error::internal(format!("the streams' OS watch: {e}")))?;
+        let weak = Arc::downgrade(self);
+        let thread = saman::spawn_thread("streams-watch", move |b| {
+            // the watcher is dropped by the service's stop (or with it), which closes the channel and ends this loop
+            while let Some(paths) = rx.next(b) {
+                let Some(svc) = weak.upgrade() else {
+                    break;
+                };
+                svc.on_seen(b, &paths);
+            }
+        })?;
+        *saman::lock(&self.watch_thread) = Some(thread);
+        Ok(os)
+    }
+
+    /// One pass for the paths the OS named (none: a lost word, so every journal is read).
+    fn on_seen(&self, b: &saman::Blocking, paths: &[PathBuf]) {
+        let journals = self.dir.join("journals");
+        let worktrees = self.dir.join("worktrees");
+        let mut intake = paths.is_empty();
+        let mut changed: BTreeMap<u64, BTreeSet<PathBuf>> = BTreeMap::new();
+        for p in paths {
+            if p.starts_with(&journals) {
+                intake = true;
+            } else if let Ok(rel) = p.strip_prefix(&worktrees) {
+                let mut parts = rel.components();
+                if let Some(id) = parts
+                    .next()
+                    .and_then(|c| c.as_os_str().to_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    changed
+                        .entry(id)
+                        .or_default()
+                        .insert(parts.as_path().to_path_buf());
+                }
+            }
+        }
+        if intake {
+            let (projects, noted) = (self.projects(), self.noted.clone());
+            let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
+            if let Err(e) = self.call_sync(b, move |b, st| {
+                intake_all(b, st, &projects, &noted, &waits, &*told)
+            }) {
+                tracing::warn!("streams: a pass over the journals failed: {}", e.message());
+            }
+        }
+        let hooks = self.hooks();
+        for (id, rels) in changed {
+            let s = StreamId(id);
+            let (dir, h) = (self.worktree_path(s), hooks.clone());
+            let rels: Vec<PathBuf> = rels.into_iter().collect();
+            let found = self.call_sync(b, move |b, st| {
+                let Some(who) = agent_of(st, s) else {
+                    return Ok(Vec::new());
+                };
+                check_inner(b, st, &h, &who, &dir, s, &rels)
+            });
+            match found {
+                Ok(Ok(violations)) => violations.iter().for_each(|v| (hooks.note)(v)),
+                Ok(Err(e)) | Err(e) => {
+                    tracing::warn!(
+                        stream = id,
+                        "streams: a worktree check failed: {}",
+                        e.message()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (memory only).
+    use super::*;
+
+    fn word(p: &str) -> Vec<PathBuf> {
+        vec![PathBuf::from(p)]
+    }
+
+    /// Words within the cap come out as one, in order.
+    #[test]
+    fn queued_words_come_out_as_one() {
+        saman::entry(|b| {
+            let (tx, rx) = queue(8);
+            assert!(tx.send(word("a")));
+            assert!(tx.send(word("b")));
+            assert_eq!(
+                rx.next(b),
+                Some(vec![PathBuf::from("a"), PathBuf::from("b")])
+            );
+            drop(tx);
+            assert_eq!(rx.next(b), None, "the producer is gone");
+        })
+        .unwrap();
+    }
+
+    /// A burst past the cap is one lost word: the queue does not grow, and the consumer looks at everything.
+    #[test]
+    fn a_burst_past_the_cap_is_one_lost_word() {
+        saman::entry(|b| {
+            let (tx, rx) = queue(2);
+            for n in 0..50 {
+                assert!(tx.send(word(&format!("f{n}"))));
+            }
+            assert_eq!(
+                rx.next(b),
+                Some(Vec::new()),
+                "lost: everything is looked at"
+            );
+            assert!(tx.send(word("after")));
+            assert_eq!(rx.next(b), Some(word("after")), "the loss is told once");
+        })
+        .unwrap();
+    }
+
+    /// A lost word among others stays lost: the paths of the others do not hide it.
+    #[test]
+    fn a_lost_word_is_not_hidden_by_paths() {
+        saman::entry(|b| {
+            let (tx, rx) = queue(8);
+            assert!(tx.send(word("a")));
+            assert!(tx.send(Vec::new()));
+            assert!(tx.send(word("b")));
+            assert_eq!(rx.next(b), Some(Vec::new()));
+        })
+        .unwrap();
+    }
+
+    /// What a build writes under an agent's worktree is not a change the streams look at.
+    #[test]
+    fn build_output_is_not_watched() {
+        let wt = Path::new("/s/worktrees");
+        assert!(is_build_output(
+            Path::new("/s/worktrees/3/target/debug/x.o"),
+            wt
+        ));
+        assert!(is_build_output(Path::new("/s/worktrees/3/target"), wt));
+        assert!(!is_build_output(
+            Path::new("/s/worktrees/3/src/target.rs"),
+            wt
+        ));
+        assert!(!is_build_output(
+            Path::new("/s/worktrees/3/crates/a/target/x"),
+            wt
+        ));
+        assert!(!is_build_output(Path::new("/s/journals/3/target/x"), wt));
+    }
+
+    fn created(paths: &[&str]) -> notify::Result<notify::Event> {
+        let mut ev = notify::Event::new(EventKind::Create(notify::event::CreateKind::File));
+        for p in paths {
+            ev = ev.add_path(PathBuf::from(p));
+        }
+        Ok(ev)
+    }
+
+    /// The OS watch's callback queues no word for events of build output only; it queues the others.
+    #[test]
+    fn the_callback_drops_build_output_and_keeps_the_rest() {
+        let wt = Path::new("/s/worktrees");
+        assert_eq!(word_of(created(&["/s/worktrees/3/target/x.o"]), wt), None);
+        assert_eq!(
+            word_of(
+                created(&["/s/worktrees/3/target/x.o", "/s/worktrees/3/a.rs"]),
+                wt
+            ),
+            Some(vec![
+                PathBuf::from("/s/worktrees/3/target/x.o"),
+                PathBuf::from("/s/worktrees/3/a.rs")
+            ])
+        );
+        assert_eq!(
+            word_of(created(&["/s/journals/1/x"]), wt),
+            Some(word("/s/journals/1/x"))
+        );
+        assert_eq!(
+            word_of(Err(notify::Error::generic("lost")), wt),
+            Some(Vec::new())
+        );
+    }
+}

@@ -1,7 +1,7 @@
 //! What the store's tests build jobs and stores from.
 
 use super::phase::{Class, Job, Kind, Phase, Refusal, Why};
-use super::store::{ArtifactRow, Store};
+use super::store::Store;
 use super::transition::Ctx;
 use crate::runners::queue::{Placement, blank_spec};
 use forseti::{Priority, WaitReason};
@@ -43,6 +43,7 @@ pub fn job(id: &str, needs: &[&str]) -> Job {
         room: None,
         proc: None,
         exit: None,
+        oom_grants: vec![],
         attempt: 0,
         phase: Phase::Ready {
             why: Why::New(None),
@@ -73,23 +74,12 @@ pub fn placed(site: super::phase::Site, attempt: u32, now: u64) -> super::transi
     }
 }
 
-/// Build job ID of artifact KEY, and the artifact's row.
-pub fn build(id: &str, key: &str) -> (Job, ArtifactRow) {
+/// Build job ID of artifact KEY.
+pub fn build(id: &str, key: &str) -> Job {
     let mut j = job(id, &[]);
     j.kind = Kind::Build;
     j.builds = Some(key.into());
-    let row = ArtifactRow {
-        key: key.into(),
-        role: j.spec.role,
-        project: String::new(),
-        kind: "image".into(),
-        use_: "image".into(),
-        size: 0,
-        builder: id.into(),
-        pins: Default::default(),
-        last_used: 100,
-    };
-    (j, row)
+    j
 }
 
 /// Job ID that uses the artifacts KEYS.
@@ -101,6 +91,7 @@ pub fn consumer(id: &str, keys: &[&str]) -> Job {
             name: format!("a-{k}"),
             kind: "image".into(),
             use_: "image".into(),
+            at: None,
             key: forseti::artifact::ArtifactKey(k.to_string()),
             route: None,
             build: None,
@@ -123,12 +114,23 @@ pub fn tried(s: &mut Store, id: &str, ev: super::transition::Event, ctx: &Ctx) -
     s.apply(id, ev, ctx).is_ok()
 }
 
-/// The store on a new `runtime.db` in DIR, every migration run.
-pub fn store(dir: &Path) -> Store {
-    Store::open(&dir.join("runtime.db")).unwrap()
+/// The store on a new `jobs.db` in DIR, every migration run.
+pub fn store(b: &saman::Blocking, dir: &Path) -> Store {
+    Store::open(b, &dir.join("jobs.db")).unwrap()
 }
 
-/// The store on DIR's `runtime.db` opened again: what a restarted hub reads.
-pub fn reload(dir: &Path) -> Store {
-    Store::open(&dir.join("runtime.db")).unwrap()
+/// The store on DIR's `jobs.db` opened again: what a restarted hub reads.
+pub fn reload(b: &saman::Blocking, dir: &Path) -> Store {
+    Store::open(b, &dir.join("jobs.db")).unwrap()
+}
+
+/// [`store`] for a test with no token at hand (a property's body, which runs on a plain test thread): the thread makes
+/// its own.
+pub fn opened(dir: &Path) -> Store {
+    saman::entry(|b| store(b, dir)).unwrap()
+}
+
+/// [`reload`] for a test with no token at hand.
+pub fn reopened(dir: &Path) -> Store {
+    saman::entry(|b| reload(b, dir)).unwrap()
 }

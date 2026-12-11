@@ -293,7 +293,7 @@ skuld::events!(Ev {
 
 impl Core for World {
     type Event = Ev;
-    fn step(&mut self, ev: Ev) -> Vec<Ev> {
+    fn step(&mut self, _b: &saman::Blocking, ev: Ev) -> Vec<Ev> {
         match ev {
             Ev::Transcript(a) | Ev::Editor(a) | Ev::Steps(a) => self.act(a),
         }

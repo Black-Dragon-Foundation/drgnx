@@ -31,8 +31,6 @@ pub const MAX_TEXT: usize = 4 << 20;
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 /// How long the worker may take to start: load the library, build the queries.
 pub const START_DEADLINE: Duration = Duration::from_secs(20);
-/// Failures in a row (no answer between) after which the pack reads as text.
-pub const MAX_FAILURES: usize = 3;
 
 /// Why a frame could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,18 +242,20 @@ fn send<T: Serialize>(w: &mut (impl Write + ?Sized), v: &T) -> io::Result<()> {
 /// builds the queries, says [`Reply::Ready`] on W and answers requests until R ends. Returns the process's exit code
 /// (0: the hub closed the stream; 2: the library, the init or a frame was refused; the reason is on stderr).
 pub fn serve(
+    b: &saman::Blocking,
     lib: &Path,
     grammar: &str,
     sha256: &str,
     r: &mut impl Read,
     w: &mut impl Write,
 ) -> i32 {
-    serve_with(lib, grammar, sha256, r, w, &|| {})
+    serve_with(b, lib, grammar, sha256, r, w, &|| {})
 }
 
 /// [`serve`], with BETWEEN called after the library's hash is checked and before it is loaded (a test replaces the file
 /// there: what was hashed must be what is loaded).
 pub fn serve_with(
+    b: &saman::Blocking,
     lib: &Path,
     grammar: &str,
     sha256: &str,
@@ -263,7 +263,7 @@ pub fn serve_with(
     w: &mut impl Write,
     between: &dyn Fn(),
 ) -> i32 {
-    match serve_inner(lib, grammar, sha256, r, w, between) {
+    match serve_inner(b, lib, grammar, sha256, r, w, between) {
         Ok(()) => 0,
         Err(e) => {
             drop(annall::cli_err(&format!("hrafn-parse: {e}")));
@@ -273,6 +273,7 @@ pub fn serve_with(
 }
 
 fn serve_inner(
+    b2: &saman::Blocking,
     lib: &Path,
     grammar: &str,
     sha256: &str,
@@ -281,7 +282,7 @@ fn serve_inner(
     between: &dyn Fn(),
 ) -> Result<(), String> {
     // opened once: what is hashed is what is loaded, whatever happens to the path in between
-    let mut file = std::fs::File::open(lib).map_err(|e| format!("{}: {e}", lib.display()))?;
+    let mut file = eitri::fs::open(b2, lib).map_err(|e| format!("{}: {e}", lib.display()))?;
     let got = {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
@@ -550,7 +551,7 @@ pub struct Started {
 
 /// Starts workers. The hub's implementation puts the process under Gleipnir; there is no default.
 pub trait Launch: Send + Sync {
-    fn start(&self, spec: &WorkerSpec) -> Result<Started, String>;
+    fn start(&self, b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String>;
 }
 
 /// A file's chunks, symbols and references.
@@ -595,11 +596,11 @@ impl Live {
     }
 
     /// BODY as a frame to the worker, written within WITHIN.
-    fn send(&self, body: Vec<u8>, within: Duration) -> Result<(), String> {
+    fn send(&self, b: &saman::Blocking, body: Vec<u8>, within: Duration) -> Result<(), String> {
         self.to_worker
             .send(body)
             .map_err(|_| "the worker's input is closed".to_owned())?;
-        match self.written.recv_timeout(within) {
+        match saman::recv_timeout(b, &self.written, within) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(format!("the worker did not take its input: {e}")),
             Err(_) => Err(format!(
@@ -722,20 +723,15 @@ pub enum IdleWhy {
 pub enum DeadWhy {
     /// The launcher cannot start a worker (the reduced tier, no sandbox): nothing here runs unconfined.
     Launcher(String),
-    /// [`MAX_FAILURES`] runs failed with no answer between; the last one.
-    CrashLoop { last: Failure },
+    /// The supervisor ([`saman::supervise`]) put the worker down: it crashed again after its restarts in the window,
+    /// answers between them or not. The window is the one count of crashes; the text is the supervisor's.
+    Down(String),
 }
 
 impl std::fmt::Display for DeadWhy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DeadWhy::Launcher(e) => write!(f, "{e}"),
-            DeadWhy::CrashLoop { last } => {
-                write!(
-                    f,
-                    "the worker failed {MAX_FAILURES} times in a row (last: {last})"
-                )
-            }
+            DeadWhy::Launcher(e) | DeadWhy::Down(e) => write!(f, "{e}"),
         }
     }
 }
@@ -752,8 +748,8 @@ pub enum StopWhy {
 /// The one state of a pack's worker. Nothing is persisted: a hub restart makes every worker `Idle { NotStarted }`, and
 /// `Dead` and `Stopped` end with their set.
 enum WorkerState {
-    Idle { strikes: usize, why: IdleWhy },
-    Live { live: Live, strikes: usize },
+    Idle { why: IdleWhy },
+    Live { live: Live },
     Dead { why: DeadWhy },
     Stopped { why: StopWhy },
 }
@@ -766,10 +762,10 @@ enum Event {
     Refused(String),
     /// A run failed.
     Failed(Failure),
-    /// The worker answered (a file that chunked, or one it refused alone): the run of failures ends.
-    Answered,
     /// Ends the process, for good.
     Stop(StopWhy),
+    /// A process is about to be started (the supervisor's child starts).
+    Launching,
 }
 
 /// What a transition tells its caller.
@@ -788,6 +784,9 @@ pub struct Worker {
     init: Init,
     launch: Arc<dyn Launch>,
     state: WorkerState,
+    /// The process under the supervisor (transient). Written by [`Worker::transition`] alone, in the same step that moves
+    /// `state`; its window of restarts is the one count of this worker's crashes.
+    sup: saman::supervise::Supervised,
     next_id: u64,
     pub request_deadline: Duration,
     pub start_deadline: Duration,
@@ -799,8 +798,11 @@ impl Worker {
             spec,
             init,
             launch,
+            sup: saman::supervise::Supervised::new(
+                "hrafn-parse",
+                saman::supervise::Policy::Transient,
+            ),
             state: WorkerState::Idle {
-                strikes: 0,
                 why: IdleWhy::NotStarted,
             },
             next_id: 1,
@@ -833,6 +835,11 @@ impl Worker {
         }
     }
 
+    /// The worker's place under the supervisor (`saman::supervise`).
+    pub fn child_state(&self) -> saman::supervise::ChildState {
+        self.sup.state()
+    }
+
     /// Why the worker was stopped, once it was.
     pub fn stopped(&self) -> Option<&StopWhy> {
         match &self.state {
@@ -849,23 +856,40 @@ impl Worker {
     /// The one writer of the state: EV moves it, and what it means for the call that raised it comes back.
     ///
     /// - `Ready` makes a process live (from `Idle` only); `Refused` is final (`Dead`).
-    /// - `Failed` ends the process when there is one, counts a strike, and is `Dead { CrashLoop }` at [`MAX_FAILURES`]
-    ///   strikes in a row, else `Idle { Failed }`. The error is this file's, or the pack's once dead.
-    /// - `Answered` ends the run of strikes. A worker answers only while live.
+    /// - `Failed` ends the process when there is one and is a crash for the supervisor, whose window is the one count: it
+    ///   is `Idle { Failed }`, or `Dead { Down }` once the supervisor put the worker down. The error is this file's, or
+    ///   the pack's once dead.
     /// - `Stop` ends the process and is final, except that `Dead` keeps its reason (what the doctor prints).
     ///
     /// Plain: nothing here waits, reads or writes a pipe.
     fn transition(&mut self, ev: Event) -> Step {
+        let ended = matches!(
+            self.state,
+            WorkerState::Dead { .. } | WorkerState::Stopped { .. }
+        );
+        // the supervisor's child: a start begins a run; a failed run is a crash, counted; the end on purpose is not
+        match &ev {
+            Event::Launching => {
+                if !ended {
+                    self.sup.started();
+                }
+                return Step::Moved;
+            }
+            Event::Stop(_) | Event::Refused(_) => self.sup.stop(),
+            Event::Failed(_) if !ended => {
+                self.sup.ended(false);
+            }
+            _ => {}
+        }
         let was = std::mem::replace(
             &mut self.state,
             WorkerState::Idle {
-                strikes: 0,
                 why: IdleWhy::NotStarted,
             },
         );
         let (next, step) = match (was, ev) {
-            (WorkerState::Idle { strikes, .. }, Event::Ready(live)) => {
-                (WorkerState::Live { live, strikes }, Step::Moved)
+            (WorkerState::Idle { .. }, Event::Ready(live)) => {
+                (WorkerState::Live { live }, Step::Moved)
             }
             (WorkerState::Idle { .. }, Event::Refused(e)) => (
                 WorkerState::Dead {
@@ -873,17 +897,14 @@ impl Worker {
                 },
                 Step::Error(WorkerError::Dead(e)),
             ),
-            (WorkerState::Live { mut live, strikes }, Event::Failed(mut f)) => {
+            (WorkerState::Live { mut live }, Event::Failed(mut f)) => {
                 if f.said.is_empty() {
                     f.said = live.said();
                 }
                 live.end();
-                Self::strike(strikes, f)
+                Self::failed(f)
             }
-            (WorkerState::Idle { strikes, .. }, Event::Failed(f)) => Self::strike(strikes, f),
-            (WorkerState::Live { live, .. }, Event::Answered) => {
-                (WorkerState::Live { live, strikes: 0 }, Step::Moved)
-            }
+            (WorkerState::Idle { .. }, Event::Failed(f)) => Self::failed(f),
             (WorkerState::Live { mut live, .. }, Event::Stop(why)) => {
                 live.end();
                 (WorkerState::Stopped { why }, Step::Moved)
@@ -898,22 +919,26 @@ impl Worker {
             // an event the state cannot take (a `Ready` while live, an answer while idle) changes nothing
             (other, _) => (other, Step::Moved),
         };
+        // a worker the supervisor put down (a crash past its restarts in the window) is dead for its set: the pack reads
+        // as text
+        let (next, step) = match self.sup.refusal() {
+            Some(why) if matches!(next, WorkerState::Idle { .. }) => (
+                WorkerState::Dead {
+                    why: DeadWhy::Down(why.clone()),
+                },
+                Step::Error(WorkerError::Dead(why)),
+            ),
+            _ => (next, step),
+        };
         self.state = next;
         step
     }
 
-    /// A failed run F after STRIKES before it: the next state and the error of the call.
-    fn strike(strikes: usize, f: Failure) -> (WorkerState, Step) {
-        let strikes = strikes + 1;
-        if strikes >= MAX_FAILURES {
-            let why = DeadWhy::CrashLoop { last: f };
-            let e = WorkerError::Dead(why.to_string());
-            return (WorkerState::Dead { why }, Step::Error(e));
-        }
+    /// A failed run F: the worker waits for its next request to start another, and this file reads as text.
+    fn failed(f: Failure) -> (WorkerState, Step) {
         let e = WorkerError::File(f.to_string());
         (
             WorkerState::Idle {
-                strikes,
                 why: IdleWhy::Failed(f),
             },
             Step::Error(e),
@@ -946,14 +971,15 @@ impl Worker {
         }
     }
 
-    fn ensure(&mut self) -> Result<(), WorkerError> {
+    fn ensure(&mut self, b2: &saman::Blocking) -> Result<(), WorkerError> {
         if let Some(e) = self.final_error() {
             return Err(e);
         }
         if self.running() {
             return Ok(());
         }
-        let started = match self.launch.start(&self.spec) {
+        self.transition(Event::Launching);
+        let started = match self.launch.start(b2, &self.spec) {
             Ok(s) => s,
             // a launcher that cannot start (the reduced tier, no sandbox) is final: nothing here runs unconfined
             Err(e) => {
@@ -965,7 +991,7 @@ impl Worker {
         };
         let (tx, rx) = mpsc::sync_channel(1);
         let mut stdout = started.stdout;
-        saman::spawn_thread("hrafn-parse-reader", move || {
+        saman::spawn_thread("hrafn-parse-reader", move |_b| {
             loop {
                 match read_frame(&mut stdout, MAX_FRAME) {
                     Ok(Some(b)) => {
@@ -988,7 +1014,7 @@ impl Worker {
         let (to_worker, jobs) = mpsc::sync_channel::<Vec<u8>>(1);
         let (done, written) = mpsc::channel();
         let mut stdin = started.stdin;
-        saman::spawn_thread("hrafn-parse-writer", move || {
+        saman::spawn_thread("hrafn-parse-writer", move |_b| {
             for body in jobs {
                 let r = write_frame(&mut stdin, &body);
                 let failed = r.is_err();
@@ -1006,10 +1032,10 @@ impl Worker {
             stderr: started.stderr,
         };
         let init = serde_json::to_vec(&self.init).map_err(|e| WorkerError::File(e.to_string()))?;
-        if let Err(e) = live.send(init, self.start_deadline) {
+        if let Err(e) = live.send(b2, init, self.start_deadline) {
             return Err(self.abandon(live, FailWhy::Input(e)));
         }
-        match live.replies.recv_timeout(self.start_deadline) {
+        match saman::recv_timeout(b2, &live.replies, self.start_deadline) {
             Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
                 Ok(Reply::Ready { .. }) => match self.transition(Event::Ready(live)) {
                     Step::Moved => Ok(()),
@@ -1041,8 +1067,12 @@ impl Worker {
 
     /// One request and its answer: the worker started if need be, nothing sent while it has said something unasked, the
     /// request written and the answer read under the deadlines, a wrong id or an answer after the answer ending it.
-    fn call(&mut self, make: impl FnOnce(u64) -> Request) -> Result<Reply, WorkerError> {
-        self.ensure()?;
+    fn call(
+        &mut self,
+        b2: &saman::Blocking,
+        make: impl FnOnce(u64) -> Request,
+    ) -> Result<Reply, WorkerError> {
+        self.ensure(b2)?;
         let id = self.next_id;
         self.next_id += 1;
         let body = serde_json::to_vec(&make(id)).map_err(|e| WorkerError::File(e.to_string()))?;
@@ -1051,10 +1081,10 @@ impl Worker {
         if live.unsolicited() {
             return Err(self.fail_with(FailWhy::Unasked));
         }
-        if let Err(e) = live.send(body, request_deadline) {
+        if let Err(e) = live.send(b2, body, request_deadline) {
             return Err(self.fail_with(FailWhy::Input(e)));
         }
-        let got = match self.live().replies.recv_timeout(request_deadline) {
+        let got = match saman::recv_timeout(b2, &self.live().replies, request_deadline) {
             Ok(Ok(b)) => match serde_json::from_slice::<Reply>(&b) {
                 Ok(r) => r,
                 Err(e) => return Err(self.fail_with(FailWhy::Unreadable(e.to_string()))),
@@ -1067,16 +1097,9 @@ impl Worker {
         };
         match got {
             // this file failed, the worker is fine
-            Reply::Failed { id: g, error } if g == id => {
-                self.transition(Event::Answered);
-                Err(WorkerError::File(error))
-            }
-            Reply::BadPattern { id: g, error } if g == id => {
-                self.transition(Event::Answered);
-                Err(WorkerError::Pattern(error))
-            }
+            Reply::Failed { id: g, error } if g == id => Err(WorkerError::File(error)),
+            Reply::BadPattern { id: g, error } if g == id => Err(WorkerError::Pattern(error)),
             r if r.id() == Some(id) => {
-                self.transition(Event::Answered);
                 // one answer for one request: more is a worker that is not doing what it was asked
                 if self.live().unsolicited() {
                     // recorded as a failure (the worker is ended); this answer is still the one asked for
@@ -1096,13 +1119,14 @@ impl Worker {
     /// TEXT of PATH chunked by the pack's grammar in the worker.
     pub fn chunk(
         &mut self,
+        b: &saman::Blocking,
         path: &str,
         generated: bool,
         text: &str,
         budget: usize,
     ) -> Result<Chunked, WorkerError> {
         too_big(text)?;
-        let r = self.call(|id| Request::Chunk {
+        let r = self.call(b, |id| Request::Chunk {
             id,
             path: path.to_owned(),
             generated,
@@ -1127,11 +1151,12 @@ impl Worker {
     /// The matches of the structural PATTERN in TEXT, by the pack's grammar in the worker.
     pub fn find(
         &mut self,
+        b: &saman::Blocking,
         pattern: &str,
         text: &str,
     ) -> Result<Vec<crate::structural::Match>, WorkerError> {
         too_big(text)?;
-        let r = self.call(|id| Request::Find {
+        let r = self.call(b, |id| Request::Find {
             id,
             pattern: pattern.to_owned(),
             text: text.to_owned(),
@@ -1146,9 +1171,13 @@ impl Worker {
     }
 
     /// The fold ranges of TEXT, by the pack's grammar; each within TEXT's lines.
-    pub fn folds(&mut self, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
+    pub fn folds(
+        &mut self,
+        b: &saman::Blocking,
+        text: &str,
+    ) -> Result<Vec<super::folds::Fold>, WorkerError> {
         too_big(text)?;
-        let r = self.call(|id| Request::Folds {
+        let r = self.call(b, |id| Request::Folds {
             id,
             text: text.to_owned(),
         })?;
@@ -1173,11 +1202,12 @@ impl Worker {
     /// The names (row, column, text) inline values show for a stop at ROW (from 0) of TEXT, by the pack's grammar.
     pub fn scan(
         &mut self,
+        b: &saman::Blocking,
         text: &str,
         row: usize,
     ) -> Result<Vec<(usize, usize, String)>, WorkerError> {
         too_big(text)?;
-        let r = self.call(|id| Request::Scan {
+        let r = self.call(b, |id| Request::Scan {
             id,
             text: text.to_owned(),
             row,
@@ -1347,7 +1377,11 @@ pub struct FetchedPack {
     extensions: Vec<String>,
     /// What the pack's results depend on: its library's hash, extensions and queries.
     digest: String,
-    worker: Mutex<Worker>,
+    /// The turn on the worker: its process serves one request at a time, so every user of `worker` takes it first.
+    turn: saman::Serial,
+    /// The worker, between turns. A turn takes it out with a short lock, runs the request with no lock held, and puts it
+    /// back with a short lock, on the error path too. It is `None` only inside a turn, or after a request panicked.
+    worker: Mutex<Option<Worker>>,
 }
 
 impl FetchedPack {
@@ -1371,8 +1405,26 @@ impl FetchedPack {
             pack: f.spec.pack.clone(),
             extensions: f.extensions,
             digest,
-            worker: Mutex::new(Worker::new(f.spec, f.init, launch)),
+            turn: saman::Serial::new(),
+            worker: Mutex::new(Some(Worker::new(f.spec, f.init, launch))),
         }
+    }
+
+    /// STEP run on the worker in this caller's turn: the worker is taken out of the lock for the step and put back after
+    /// it, whatever the step returned.
+    fn in_turn<T>(
+        &self,
+        b: &saman::Blocking,
+        step: impl FnOnce(&mut Worker) -> Result<T, WorkerError>,
+    ) -> Result<T, WorkerError> {
+        let _turn = self.turn.enter(b);
+        let taken = saman::lock(&self.worker).take();
+        let Some(mut worker) = taken else {
+            return Err(WorkerError::Dead(self.lost()));
+        };
+        let out = step(&mut worker);
+        *saman::lock(&self.worker) = Some(worker);
+        out
     }
 
     pub fn pack(&self) -> &str {
@@ -1392,36 +1444,61 @@ impl FetchedPack {
     /// PATH's file chunked by the pack's worker; the reason when the pack reads as text or the file did not chunk.
     pub fn chunk(
         &self,
+        b: &saman::Blocking,
         path: &str,
         generated: bool,
         text: &str,
         budget: usize,
     ) -> Result<Chunked, WorkerError> {
-        saman::lock(&self.worker).chunk(path, generated, text, budget)
+        self.in_turn(b, |w| w.chunk(b, path, generated, text, budget))
     }
 
     /// The matches of the structural PATTERN in TEXT by the pack's worker.
     pub fn find(
         &self,
+        b: &saman::Blocking,
         pattern: &str,
         text: &str,
     ) -> Result<Vec<crate::structural::Match>, WorkerError> {
-        saman::lock(&self.worker).find(pattern, text)
+        self.in_turn(b, |w| w.find(b, pattern, text))
     }
 
     /// The fold ranges of TEXT by the pack's worker.
-    pub fn folds(&self, text: &str) -> Result<Vec<super::folds::Fold>, WorkerError> {
-        saman::lock(&self.worker).folds(text)
+    pub fn folds(
+        &self,
+        b: &saman::Blocking,
+        text: &str,
+    ) -> Result<Vec<super::folds::Fold>, WorkerError> {
+        self.in_turn(b, |w| w.folds(b, text))
     }
 
     /// The names inline values show for a stop at ROW (from 0) of TEXT, by the pack's worker.
-    pub fn scan(&self, text: &str, row: usize) -> Result<Vec<(usize, usize, String)>, WorkerError> {
-        saman::lock(&self.worker).scan(text, row)
+    pub fn scan(
+        &self,
+        b: &saman::Blocking,
+        text: &str,
+        row: usize,
+    ) -> Result<Vec<(usize, usize, String)>, WorkerError> {
+        self.in_turn(b, |w| w.scan(b, text, row))
     }
 
-    /// Why the pack reads as text now, when it does: what the doctor prints.
-    pub fn dead(&self) -> Option<String> {
-        saman::lock(&self.worker).dead()
+    /// Why the pack reads as text now, when it does: what the doctor prints. It waits for the turn, so it reads the
+    /// worker between requests, never the empty slot of a request in flight.
+    pub fn dead(&self, b: &saman::Blocking) -> Option<String> {
+        let _turn = self.turn.enter(b);
+        let guard = saman::lock(&self.worker);
+        match guard.as_ref() {
+            Some(w) => w.dead(),
+            None => Some(self.lost()),
+        }
+    }
+
+    /// Why the pack reads as text when a request panicked and its worker was never put back.
+    fn lost(&self) -> String {
+        format!(
+            "the worker of pack {} was lost: a request panicked",
+            self.pack
+        )
     }
 }
 
@@ -1559,12 +1636,12 @@ mod tests {
     }
 
     impl Launch for Stub {
-        fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
+        fn start(&self, _b2: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
             self.starts.fetch_add(1, Ordering::SeqCst);
             let (req_r, req_w) = io::pipe().map_err(|e| e.to_string())?;
             let (rep_r, rep_w) = io::pipe().map_err(|e| e.to_string())?;
             let script = self.script.clone();
-            saman::spawn_thread("hrafn-parse-script", move || {
+            saman::spawn_thread("hrafn-parse-script", move |_b| {
                 let (mut r, mut w) = (req_r, rep_w);
                 script(&mut r, &mut w);
             })
@@ -1590,14 +1667,7 @@ mod tests {
             starts: starts.clone(),
             kills: kills.clone(),
         });
-        let spec = WorkerSpec {
-            pack: "fixture".into(),
-            lib: "/nowhere.so".into(),
-            grammar: "fixture".into(),
-            sha256: "0".repeat(64),
-        };
-        let init = Init::default();
-        let mut w = Worker::new(spec, init, launch);
+        let mut w = Worker::new(fixture_spec(), Init::default(), launch);
         // a worker that never answers is cut at this deadline: short, so the test is (the only real wait here)
         w.request_deadline = Duration::from_millis(150);
         w.start_deadline = Duration::from_millis(150);
@@ -1617,257 +1687,495 @@ mod tests {
         Some(serde_json::from_slice::<Request>(&body).ok()?.id())
     }
 
+    fn fixture_spec() -> WorkerSpec {
+        WorkerSpec {
+            pack: "fixture".into(),
+            lib: "/nowhere.so".into(),
+            grammar: "fixture".into(),
+            sha256: "0".repeat(64),
+        }
+    }
+
+    /// A fetched pack whose worker is SCRIPT (as [`worker_with`]); the count of workers started.
+    fn pack_with(
+        script: impl Fn(&mut dyn Read, &mut dyn Write) + Send + Sync + 'static,
+    ) -> (FetchedPack, Arc<AtomicUsize>) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let launch = Arc::new(Stub {
+            script: Arc::new(script),
+            starts: starts.clone(),
+            kills: Arc::new(AtomicUsize::new(0)),
+        });
+        let fetched = Fetched {
+            spec: fixture_spec(),
+            init: Init::default(),
+            extensions: vec!["x".into()],
+        };
+        (FetchedPack::new(fetched, launch), starts)
+    }
+
+    /// The chunk a test worker answers for TEXT (one line): the whole text, so each caller can tell its own answer.
+    fn whole(text: &str) -> Vec<Chunk> {
+        vec![chunk_at(
+            0,
+            u32::try_from(text.len()).unwrap_or(u32::MAX),
+            1,
+            1,
+        )]
+    }
+
+    /// Two threads chunk on one pack at once: the first request is held in the worker while the second caller comes,
+    /// and each caller gets the answer to its own text. Catches a pack request that runs without the turn (the second
+    /// caller finds the worker's slot empty, or the turn is free while a request is out), and a slot that is not filled
+    /// again after the request (the second caller fails).
     #[test]
-    fn a_worker_that_answers_is_used_again_and_a_failed_file_costs_only_the_file() {
-        let (mut w, starts, kills) = worker_with(|r, wr| {
-            if !ready(r, wr) {
-                return;
-            }
-            while let Some(id) = id_of(r) {
-                let reply = if id == 1 {
-                    Reply::Failed {
-                        id,
-                        error: "the file did not parse".into(),
-                    }
-                } else {
-                    Reply::Chunked {
-                        id,
-                        chunks: vec![],
-                        symbols: vec![],
-                        refs: vec![],
-                    }
-                };
-                if send(wr, &reply).is_err() {
+    fn two_callers_of_one_pack_take_turns_and_each_gets_its_own_answer() {
+        saman::entry(|b| {
+            let (got_tx, got_rx) = mpsc::channel::<()>();
+            let (go_tx, go_rx) = mpsc::channel::<()>();
+            let go_rx = Mutex::new(go_rx);
+            let (pack, starts) = pack_with(move |r, wr| {
+                if !ready(r, wr) {
                     return;
                 }
-            }
-        });
-        assert_eq!(
-            w.chunk("a.x", false, "text", 100),
-            Err(WorkerError::File("the file did not parse".into()))
-        );
-        assert!(w.chunk("b.x", false, "", 100).is_ok());
-        assert!(w.chunk("c.x", false, "", 100).is_ok());
-        // one process served all three; nothing was killed; the pack is not dead
-        assert_eq!(
-            (starts.load(Ordering::SeqCst), kills.load(Ordering::SeqCst)),
-            (1, 0)
-        );
-        assert!(w.dead().is_none());
+                let mut first = true;
+                while let Some(body) = read_frame(r, MAX_FRAME).ok().flatten() {
+                    let Ok(Request::Chunk { id, text, .. }) = serde_json::from_slice(&body) else {
+                        return;
+                    };
+                    if first {
+                        // the first request stays here until the test lets it go
+                        first = false;
+                        saman::delivered(got_tx.send(()), "the first request came");
+                        hold(&go_rx);
+                    }
+                    let reply = Reply::Chunked {
+                        id,
+                        chunks: whole(&text),
+                        symbols: vec![],
+                        refs: vec![],
+                    };
+                    if send(wr, &reply).is_err() {
+                        return;
+                    }
+                }
+            });
+            let pack = Arc::new(pack);
+            let call = |name: &'static str, text: &'static str| {
+                let (tx, rx) = mpsc::channel();
+                let p = pack.clone();
+                let h = saman::spawn_thread(name, move |b| {
+                    saman::delivered(tx.send(p.chunk(b, "a.x", false, text, 100)), name);
+                })
+                .expect("a thread for the caller");
+                (h, rx)
+            };
+            let (first, first_rx) = call("hrafn-test-first", "aa");
+            saman::recv_timeout(b, &got_rx, Duration::from_secs(10))
+                .expect("the first request reached the worker");
+            // the first request is out: its caller holds the turn
+            assert!(pack.turn.try_enter().is_none());
+            let (second, second_rx) = call("hrafn-test-second", "bbbbb");
+            drop(go_tx);
+            let answer = |rx: &mpsc::Receiver<Result<Chunked, WorkerError>>| {
+                saman::recv_timeout(b, rx, Duration::from_secs(10))
+                    .expect("the caller got an answer")
+                    .map(|(chunks, _, _)| chunks)
+            };
+            assert_eq!(answer(&first_rx), Ok(whole("aa")));
+            assert_eq!(answer(&second_rx), Ok(whole("bbbbb")));
+            saman::join(b, first).expect("the first caller ended");
+            saman::join(b, second).expect("the second caller ended");
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            assert!(pack.dead(b).is_none());
+        })
+        .unwrap();
+    }
+
+    /// A request the worker fails puts the worker back: the next request is served by the same process. Catches a turn
+    /// that puts the worker back only when its request succeeded (the next request finds the slot empty).
+    #[test]
+    fn a_failed_request_puts_the_worker_back_for_the_next() {
+        saman::entry(|b| {
+            let (pack, starts) = pack_with(|r, wr| {
+                if !ready(r, wr) {
+                    return;
+                }
+                while let Some(id) = id_of(r) {
+                    let reply = if id == 1 {
+                        Reply::Failed {
+                            id,
+                            error: "the file did not parse".into(),
+                        }
+                    } else {
+                        empty_chunked(id)
+                    };
+                    if send(wr, &reply).is_err() {
+                        return;
+                    }
+                }
+            });
+            assert_eq!(
+                pack.chunk(b, "a.x", false, "text", 100),
+                Err(WorkerError::File("the file did not parse".into()))
+            );
+            assert!(pack.chunk(b, "b.x", false, "", 100).is_ok());
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            assert!(pack.dead(b).is_none());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_worker_that_answers_is_used_again_and_a_failed_file_costs_only_the_file() {
+        saman::entry(|b| {
+            let (mut w, starts, kills) = worker_with(|r, wr| {
+                if !ready(r, wr) {
+                    return;
+                }
+                while let Some(id) = id_of(r) {
+                    let reply = if id == 1 {
+                        Reply::Failed {
+                            id,
+                            error: "the file did not parse".into(),
+                        }
+                    } else {
+                        Reply::Chunked {
+                            id,
+                            chunks: vec![],
+                            symbols: vec![],
+                            refs: vec![],
+                        }
+                    };
+                    if send(wr, &reply).is_err() {
+                        return;
+                    }
+                }
+            });
+            assert_eq!(
+                w.chunk(b, "a.x", false, "text", 100),
+                Err(WorkerError::File("the file did not parse".into()))
+            );
+            assert!(w.chunk(b, "b.x", false, "", 100).is_ok());
+            assert!(w.chunk(b, "c.x", false, "", 100).is_ok());
+            // one process served all three; nothing was killed; the pack is not dead
+            assert_eq!(
+                (starts.load(Ordering::SeqCst), kills.load(Ordering::SeqCst)),
+                (1, 0)
+            );
+            assert!(w.dead().is_none());
+        })
+        .unwrap();
     }
 
     /// Each of these workers is broken in its own way on the first request: the hub reports this file as failed, ends the
     /// process, and the next file gets a fresh one. None may hang the caller.
     #[test]
     fn a_broken_worker_fails_the_file_ends_the_process_and_the_next_file_starts_another() {
-        type Break = fn(&mut dyn Write);
-        let breaks: Vec<(&str, Break)> = vec![
-            ("an oversized frame", |w| {
-                drop(w.write_all(&[0xff, 0xff, 0xff, 0xff]));
-            }),
-            ("a frame that stops short", |w| {
-                drop(w.write_all(&[0, 0, 0, 100, b'x', b'y']));
-            }),
-            ("a frame that is not JSON", |w| {
-                drop(write_frame(w, b"not json at all"));
-            }),
-            ("an answer of another id", |w| {
-                drop(send(
-                    w,
-                    &Reply::Chunked {
-                        id: 999,
-                        chunks: vec![],
-                        symbols: vec![],
-                        refs: vec![],
-                    },
-                ));
-            }),
-            ("a chunk outside the file", |w| {
-                drop(send(
-                    w,
-                    &Reply::Chunked {
-                        id: 1,
-                        chunks: vec![Chunk {
-                            start: 0,
-                            end: 9999,
-                            line_start: 1,
-                            line_end: 1,
-                            symbol: None,
-                            header: String::new(),
-                            embed_text: String::new(),
-                            fts: super::super::FtsCols::default(),
-                            embed: false,
-                        }],
-                        symbols: vec![],
-                        refs: vec![],
-                    },
-                ));
-            }),
-            ("a reply that is the wrong kind", |w| {
-                drop(send(w, &Reply::Ready { abi: 15 }));
-            }),
-        ];
-        for (what, brk) in breaks {
-            let (mut w, starts, kills) = worker_with(move |r, wr| {
-                if !ready(r, wr) {
-                    return;
-                }
-                if id_of(r).is_some() {
-                    brk(wr);
-                }
-                // then it just stays up: only the hub's kill ends it (the pipe closes with the thread)
-            });
-            let e = w.chunk("a.x", false, "text", 100).unwrap_err();
-            assert!(matches!(e, WorkerError::File(_)), "{what}: {e:?}");
-            assert_eq!(
-                kills.load(Ordering::SeqCst),
-                1,
-                "{what}: the process is ended"
-            );
-            assert!(!w.running(), "{what}");
-            // the next file starts a new one (and fails the same way: this is about the restart)
-            drop(w.chunk("b.x", false, "text", 100));
-            assert_eq!(starts.load(Ordering::SeqCst), 2, "{what}");
-        }
+        saman::entry(|b| {
+            type Break = fn(&mut dyn Write);
+            let breaks: Vec<(&str, Break)> = vec![
+                ("an oversized frame", |w| {
+                    drop(w.write_all(&[0xff, 0xff, 0xff, 0xff]));
+                }),
+                ("a frame that stops short", |w| {
+                    drop(w.write_all(&[0, 0, 0, 100, b'x', b'y']));
+                }),
+                ("a frame that is not JSON", |w| {
+                    drop(write_frame(w, b"not json at all"));
+                }),
+                ("an answer of another id", |w| {
+                    drop(send(
+                        w,
+                        &Reply::Chunked {
+                            id: 999,
+                            chunks: vec![],
+                            symbols: vec![],
+                            refs: vec![],
+                        },
+                    ));
+                }),
+                ("a chunk outside the file", |w| {
+                    drop(send(
+                        w,
+                        &Reply::Chunked {
+                            id: 1,
+                            chunks: vec![Chunk {
+                                start: 0,
+                                end: 9999,
+                                line_start: 1,
+                                line_end: 1,
+                                symbol: None,
+                                header: String::new(),
+                                embed_text: String::new(),
+                                fts: super::super::FtsCols::default(),
+                                embed: false,
+                            }],
+                            symbols: vec![],
+                            refs: vec![],
+                        },
+                    ));
+                }),
+                ("a reply that is the wrong kind", |w| {
+                    drop(send(w, &Reply::Ready { abi: 15 }));
+                }),
+            ];
+            for (what, brk) in breaks {
+                let (mut w, starts, kills) = worker_with(move |r, wr| {
+                    if !ready(r, wr) {
+                        return;
+                    }
+                    if id_of(r).is_some() {
+                        brk(wr);
+                    }
+                    // then it just stays up: only the hub's kill ends it (the pipe closes with the thread)
+                });
+                let e = w.chunk(b, "a.x", false, "text", 100).unwrap_err();
+                assert!(matches!(e, WorkerError::File(_)), "{what}: {e:?}");
+                assert_eq!(
+                    kills.load(Ordering::SeqCst),
+                    1,
+                    "{what}: the process is ended"
+                );
+                assert!(!w.running(), "{what}");
+                // the next file starts a new one (and fails the same way: this is about the restart)
+                drop(w.chunk(b, "b.x", false, "text", 100));
+                assert_eq!(starts.load(Ordering::SeqCst), 2, "{what}");
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_worker_that_never_answers_is_cut_at_the_deadline_never_waited_for() {
-        let (mut w, _, kills) = worker_with(|r, wr| {
-            if !ready(r, wr) {
-                return;
-            }
-            // reads its requests and says nothing, until the hub closes the pipe
-            while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
-        });
-        let e = w.chunk("a.x", false, "text", 100).unwrap_err();
-        assert!(
-            matches!(&e, WorkerError::File(m) if m.contains("no answer")),
-            "{e:?}"
-        );
-        assert_eq!(kills.load(Ordering::SeqCst), 1);
+        saman::entry(|b| {
+            let (mut w, _, kills) = worker_with(|r, wr| {
+                if !ready(r, wr) {
+                    return;
+                }
+                // reads its requests and says nothing, until the hub closes the pipe
+                while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
+            });
+            let e = w.chunk(b, "a.x", false, "text", 100).unwrap_err();
+            assert!(
+                matches!(&e, WorkerError::File(m) if m.contains("no answer")),
+                "{e:?}"
+            );
+            assert_eq!(kills.load(Ordering::SeqCst), 1);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_worker_that_never_says_ready_is_cut_at_the_start_deadline() {
-        let (mut w, _, kills) =
-            worker_with(
-                |r, _| {
-                    while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
-                },
+        saman::entry(|b| {
+            let (mut w, _, kills) =
+                worker_with(
+                    |r, _| {
+                        while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
+                    },
+                );
+            let e = w.chunk(b, "a.x", false, "text", 100).unwrap_err();
+            assert!(
+                matches!(&e, WorkerError::File(m) if m.contains("did not start")),
+                "{e:?}"
             );
-        let e = w.chunk("a.x", false, "text", 100).unwrap_err();
-        assert!(
-            matches!(&e, WorkerError::File(m) if m.contains("did not start")),
-            "{e:?}"
-        );
-        assert_eq!(kills.load(Ordering::SeqCst), 1);
+            assert_eq!(kills.load(Ordering::SeqCst), 1);
+        })
+        .unwrap();
     }
 
-    /// D3 of the Hrafn state design: consecutive failures, no clock. An answer between two failures ends the run, and
-    /// any number of runs of fewer than [`MAX_FAILURES`] never makes the pack text.
+    /// The one count of crashes is the supervisor's window (3 restarts in 60 s): a worker the supervisor still allows is
+    /// never the pack's, so that many failures in a row leave the pack parsed, and the next one is the pack's.
     #[test]
-    fn strikes_count_failures_in_a_row_and_an_answer_ends_the_run() {
-        let (mut w, _, _) = worker_with(|r, wr| {
-            if ready(r, wr) {
-                while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
+    fn the_supervisors_window_is_the_one_count_of_crashes() {
+        saman::entry(|b| {
+            use saman::supervise::INTENSITY;
+            let (mut w, _, _) = worker_with(|r, wr| {
+                if ready(r, wr) {
+                    while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
+                }
+            });
+            let strike = |w: &mut Worker| {
+                w.ensure(b).expect("a worker that says ready starts");
+                w.fail_with(FailWhy::Unasked)
+            };
+            for n in 1..=INTENSITY {
+                assert!(
+                    matches!(strike(&mut w), WorkerError::File(_)),
+                    "crash {n} is inside the window: the file's error, the pack still parsed"
+                );
             }
-        });
-        let strike = |w: &mut Worker| {
-            w.ensure().expect("a worker that says ready starts");
-            w.fail_with(FailWhy::Unasked)
-        };
-        for _ in 0..50 {
-            for _ in 0..MAX_FAILURES - 1 {
-                assert!(matches!(strike(&mut w), WorkerError::File(_)));
-            }
-            w.ensure().expect("starts");
-            w.transition(Event::Answered);
-        }
-        for _ in 0..MAX_FAILURES - 1 {
-            assert!(matches!(strike(&mut w), WorkerError::File(_)));
-        }
-        assert!(
-            matches!(strike(&mut w), WorkerError::Dead(_)),
-            "the last failure of a run is the one the pack takes"
-        );
+            assert!(
+                matches!(strike(&mut w), WorkerError::Dead(_)),
+                "the crash past the window puts the pack down"
+            );
+            assert!(
+                w.dead().is_some_and(|why| why.contains("60 s")),
+                "the supervisor's text says why"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
-    fn three_failures_make_the_pack_text_and_it_is_not_started_again() {
-        let (mut w, starts, _) = worker_with(|r, _| {
-            // exits at once: the hub's init write or its wait fails
-            drop(read_frame(r, MAX_FRAME));
-        });
-        for _ in 0..2 {
+    fn four_crashes_in_the_window_make_the_pack_text_and_it_is_not_started_again() {
+        saman::entry(|b| {
+            let (mut w, starts, _) = worker_with(|r, _| {
+                // exits at once: the hub's init write or its wait fails
+                drop(read_frame(r, MAX_FRAME));
+            });
+            for _ in 0..3 {
+                assert!(matches!(
+                    w.chunk(b, "a.x", false, "text", 100),
+                    Err(WorkerError::File(_))
+                ));
+            }
             assert!(matches!(
-                w.chunk("a.x", false, "text", 100),
-                Err(WorkerError::File(_))
-            ));
-        }
-        assert!(matches!(
-            w.chunk("a.x", false, "text", 100),
-            Err(WorkerError::Dead(_))
-        ));
-        assert!(w.dead().is_some());
-        let n = starts.load(Ordering::SeqCst);
-        // dead stays dead: no start, no wait
-        for _ in 0..5 {
-            assert!(matches!(
-                w.chunk("a.x", false, "text", 100),
+                w.chunk(b, "a.x", false, "text", 100),
                 Err(WorkerError::Dead(_))
             ));
-        }
-        assert_eq!(starts.load(Ordering::SeqCst), n);
+            assert!(w.dead().is_some());
+            let n = starts.load(Ordering::SeqCst);
+            // dead stays dead: no start, no wait
+            for _ in 0..5 {
+                assert!(matches!(
+                    w.chunk(b, "a.x", false, "text", 100),
+                    Err(WorkerError::Dead(_))
+                ));
+            }
+            assert_eq!(starts.load(Ordering::SeqCst), n);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_launcher_that_cannot_start_a_worker_makes_the_pack_text_at_once() {
-        struct Refuses;
-        impl Launch for Refuses {
-            fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
-                Err("the sandbox is on its reduced tier".into())
+        saman::entry(|b2| {
+            struct Refuses;
+            impl Launch for Refuses {
+                fn start(&self, _b: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
+                    Err("the sandbox is on its reduced tier".into())
+                }
             }
-        }
-        let spec = WorkerSpec {
-            pack: "fixture".into(),
-            lib: "/x".into(),
-            grammar: "g".into(),
-            sha256: String::new(),
-        };
-        let init = Init::default();
-        let mut w = Worker::new(spec, init, Arc::new(Refuses));
-        let e = w.chunk("a.x", false, "t", 10).unwrap_err();
+            let spec = WorkerSpec {
+                pack: "fixture".into(),
+                lib: "/x".into(),
+                grammar: "g".into(),
+                sha256: String::new(),
+            };
+            let init = Init::default();
+            let mut w = Worker::new(spec, init, Arc::new(Refuses));
+            let e = w.chunk(b2, "a.x", false, "t", 10).unwrap_err();
+            assert_eq!(
+                e,
+                WorkerError::Dead("the sandbox is on its reduced tier".into())
+            );
+            assert!(w.dead().is_some());
+        })
+        .unwrap();
+    }
+
+    // under the supervisor: a worker that answers once and then crashes is a restart each time (an answer between
+    // crashes does not end the count); the fourth crash inside 60 s puts the pack down
+    #[test]
+    fn the_parse_worker_runs_under_the_supervisor() {
+        saman::entry(|b| {
+            use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
+            let (mut w, starts, _) = worker_with(|r, wr| {
+                if !ready(r, wr) {
+                    return;
+                }
+                if let Some(id) = id_of(r) {
+                    drop(send(wr, &empty_chunked(id)));
+                }
+                // the second request is read, and the worker ends: a crash
+                let _second = id_of(r);
+            });
+            let mut calls = 0;
+            while w.dead().is_none() && calls < 16 {
+                drop(w.chunk(b, "a.x", false, "t", 100));
+                calls += 1;
+            }
+            assert_eq!(
+                starts.load(Ordering::SeqCst),
+                (INTENSITY + 1) as usize,
+                "the first start and three restarts, after {calls} calls"
+            );
+            assert_eq!(
+                w.child_state(),
+                ChildState::Down {
+                    reason: DownReason::Intensity {
+                        restarts: INTENSITY,
+                        within: WINDOW
+                    }
+                }
+            );
+            let why = w.dead().expect("the pack reads as text");
+            assert!(why.contains("60 s"), "{why}");
+            let n = starts.load(Ordering::SeqCst);
+            assert!(matches!(
+                w.chunk(b, "a.x", false, "t", 100),
+                Err(WorkerError::Dead(_))
+            ));
+            assert_eq!(
+                starts.load(Ordering::SeqCst),
+                n,
+                "a down worker starts nothing"
+            );
+        })
+        .unwrap();
+    }
+
+    // a worker that the hub stops ends on purpose: down as stopped, no crash
+    #[test]
+    fn a_stopped_worker_is_down_as_stopped_and_counts_nothing() {
+        use saman::supervise::{ChildState, DownReason};
+        let (mut w, _, _) = worker_with(|r, wr| {
+            if ready(r, wr) {
+                while id_of(r).is_some() {}
+            }
+        });
+        w.stop();
         assert_eq!(
-            e,
-            WorkerError::Dead("the sandbox is on its reduced tier".into())
+            w.child_state(),
+            ChildState::Down {
+                reason: DownReason::Stopped
+            }
         );
-        assert!(w.dead().is_some());
     }
 
     #[test]
     fn a_file_over_the_text_cap_never_reaches_the_worker() {
-        let (mut w, starts, _) = worker_with(|r, wr| {
-            ready(r, wr);
-        });
-        let big = "x".repeat(MAX_TEXT + 1);
-        assert!(matches!(
-            w.chunk("a.x", false, &big, 100),
-            Err(WorkerError::File(_))
-        ));
-        assert_eq!(starts.load(Ordering::SeqCst), 0);
+        saman::entry(|b| {
+            let (mut w, starts, _) = worker_with(|r, wr| {
+                ready(r, wr);
+            });
+            let big = "x".repeat(MAX_TEXT + 1);
+            assert!(matches!(
+                w.chunk(b, "a.x", false, &big, 100),
+                Err(WorkerError::File(_))
+            ));
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+        })
+        .unwrap();
     }
 
     // ---- the review's findings: flooding, writes that block, offsets the hub must not trust ----
 
-    /// Runs F on a thread and fails the test, instead of hanging it, when F has not returned within SECS.
-    fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    /// Runs F on a thread, with that thread's own token, and fails the test, instead of hanging it, when F has not
+    /// returned within SECS.
+    fn within<T: Send + 'static>(
+        b2: &saman::Blocking,
+        secs: u64,
+        f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+    ) -> T {
         let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("hrafn-within", move || {
-            saman::delivered(tx.send(f()), "within");
+        saman::spawn_thread("hrafn-within", move |b| {
+            saman::delivered(tx.send(f(b)), "within");
         })
         .expect("a thread for the call");
-        rx.recv_timeout(Duration::from_secs(secs))
+        saman::recv_timeout(b2, &rx, Duration::from_secs(secs))
             .expect("the hub blocked: it waited on the worker past any deadline")
     }
 
@@ -1882,63 +2190,72 @@ mod tests {
 
     #[test]
     fn a_worker_that_floods_after_its_answer_is_killed_and_the_hub_queues_a_few_frames_at_most() {
-        let written = Arc::new(AtomicUsize::new(0));
-        let w2 = written.clone();
-        let (mut w, _, kills) = worker_with(move |r, wr| {
-            if !ready(r, wr) {
-                return;
-            }
-            let Some(id) = id_of(r) else { return };
-            if send(wr, &empty_chunked(id)).is_err() {
-                return;
-            }
-            // then frames nobody asked for, 1 MiB each, as fast as the pipe takes them
-            let big = "x".repeat(1 << 20);
-            for _ in 0..300 {
-                let junk = Reply::Failed {
-                    id: 999_999,
-                    error: big.clone(),
-                };
-                if send(wr, &junk).is_err() {
+        saman::entry(|b| {
+            let written = Arc::new(AtomicUsize::new(0));
+            let w2 = written.clone();
+            let (mut w, _, kills) = worker_with(move |r, wr| {
+                if !ready(r, wr) {
                     return;
                 }
-                w2.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        assert!(w.chunk("a.x", false, "text", 100).is_ok());
-        // between requests nobody reads: let the flood run until it stops by itself, either because the hub took all 300 MiB
-        // or because the pipe is full and the hub's reader will not take more
-        let (mut last, mut same) = (usize::MAX, 0);
-        skuld::wait_until("the flood stops by itself", 60, || {
-            let n = written.load(Ordering::SeqCst);
-            if n == last {
-                same += 1;
-            } else {
-                (last, same) = (n, 0);
-            }
-            (same >= 20).then_some(())
-        });
-        // a pipe's buffer, the frame the reader holds and the one in its channel: the rest of the flood stays in the worker
-        assert!(
-            written.load(Ordering::SeqCst) <= 4,
-            "the hub took {} unsolicited frames of 1 MiB",
-            written.load(Ordering::SeqCst)
-        );
-        // the next request finds a frame it did not ask for: the worker is killed
-        let e = w.chunk("b.x", false, "text", 100).unwrap_err();
-        assert!(matches!(e, WorkerError::File(_)), "{e:?}");
-        assert_eq!(kills.load(Ordering::SeqCst), 1);
+                let Some(id) = id_of(r) else { return };
+                if send(wr, &empty_chunked(id)).is_err() {
+                    return;
+                }
+                // then frames nobody asked for, 1 MiB each, as fast as the pipe takes them
+                let big = "x".repeat(1 << 20);
+                for _ in 0..300 {
+                    let junk = Reply::Failed {
+                        id: 999_999,
+                        error: big.clone(),
+                    };
+                    if send(wr, &junk).is_err() {
+                        return;
+                    }
+                    w2.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            assert!(w.chunk(b, "a.x", false, "text", 100).is_ok());
+            // between requests nobody reads: let the flood run until it stops by itself, either because the hub took all 300 MiB
+            // or because the pipe is full and the hub's reader will not take more
+            let (mut last, mut same) = (usize::MAX, 0);
+            skuld::wait_until("the flood stops by itself", 60, || {
+                let n = written.load(Ordering::SeqCst);
+                if n == last {
+                    same += 1;
+                } else {
+                    (last, same) = (n, 0);
+                }
+                (same >= 20).then_some(())
+            });
+            // a pipe's buffer, the frame the reader holds and the one in its channel: the rest of the flood stays in the worker
+            assert!(
+                written.load(Ordering::SeqCst) <= 4,
+                "the hub took {} unsolicited frames of 1 MiB",
+                written.load(Ordering::SeqCst)
+            );
+            // the next request finds a frame it did not ask for: the worker is killed
+            let e = w.chunk(b, "b.x", false, "text", 100).unwrap_err();
+            assert!(matches!(e, WorkerError::File(_)), "{e:?}");
+            assert_eq!(kills.load(Ordering::SeqCst), 1);
+        })
+        .unwrap();
+    }
+
+    /// Waits on RX until its sender is dropped: the fake worker's own thread is no runtime's, so it takes its token.
+    fn hold(rx: &Mutex<mpsc::Receiver<()>>) {
+        saman::entry(|b| saman::recv(b, &saman::lock(rx)).unwrap_or_default())
+            .expect("the fake worker's thread takes the token");
     }
 
     /// A worker that never reads its stdin: it is the init (bigger than a pipe's buffer) or a request that blocks the write.
-    fn deaf(big_init: bool) -> (Worker, Arc<AtomicUsize>, mpsc::Sender<()>) {
+    fn deaf(_b: &saman::Blocking, big_init: bool) -> (Worker, Arc<AtomicUsize>, mpsc::Sender<()>) {
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let done_rx = Mutex::new(done_rx);
         let (mut w, _, kills) = worker_with(move |r, wr| {
             if big_init {
                 // never reads: the init write fills the pipe and blocks
                 // the test ends it by dropping the sender; the answer is never read
-                saman::lock(&done_rx).recv().unwrap_or_default();
+                hold(&done_rx);
                 return;
             }
             if !ready(r, wr) {
@@ -1946,7 +2263,7 @@ mod tests {
             }
             // ready, then deaf: a request larger than the pipe's buffer blocks the write
             // the test ends it by dropping the sender; the answer is never read
-            saman::lock(&done_rx).recv().unwrap_or_default();
+            hold(&done_rx);
         });
         if big_init {
             w.set_init_for_test(Init {
@@ -1959,21 +2276,33 @@ mod tests {
 
     #[test]
     fn an_init_written_to_a_worker_that_never_reads_is_cut_at_the_start_deadline() {
-        let (mut w, kills, done) = deaf(true);
-        let e = within(10, move || w.chunk("a.x", false, "text", 100)).unwrap_err();
-        assert!(matches!(e, WorkerError::File(_)), "{e:?}");
-        assert_eq!(kills.load(Ordering::SeqCst), 1);
-        drop(done);
+        saman::entry(|b2| {
+            saman::entry(|_| {
+                let (mut w, kills, done) = deaf(b2, true);
+                let e = within(b2, 10, move |b| w.chunk(b, "a.x", false, "text", 100)).unwrap_err();
+                assert!(matches!(e, WorkerError::File(_)), "{e:?}");
+                assert_eq!(kills.load(Ordering::SeqCst), 1);
+                drop(done);
+            })
+            .unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_request_written_to_a_worker_that_stops_reading_is_cut_at_the_request_deadline() {
-        let (mut w, kills, done) = deaf(false);
-        let text = "y".repeat(1 << 20);
-        let e = within(10, move || w.chunk("a.x", false, &text, 100)).unwrap_err();
-        assert!(matches!(e, WorkerError::File(_)), "{e:?}");
-        assert_eq!(kills.load(Ordering::SeqCst), 1);
-        drop(done);
+        saman::entry(|b2| {
+            saman::entry(|_| {
+                let (mut w, kills, done) = deaf(b2, false);
+                let text = "y".repeat(1 << 20);
+                let e = within(b2, 10, move |b| w.chunk(b, "a.x", false, &text, 100)).unwrap_err();
+                assert!(matches!(e, WorkerError::File(_)), "{e:?}");
+                assert_eq!(kills.load(Ordering::SeqCst), 1);
+                drop(done);
+            })
+            .unwrap();
+        })
+        .unwrap();
     }
 
     fn sym(name: &str, chunk: u32, start: u32, end: u32) -> Symbol {
@@ -2117,72 +2446,81 @@ mod tests {
 
     #[test]
     fn find_and_scan_answers_come_back_and_a_bad_pattern_costs_nothing() {
-        let text = "class A {}\nclass B {}\n";
-        let (mut w, kills) = answering(
-            vec![a_match(0, 10, 1, 1), a_match(11, 21, 2, 2)],
-            vec![(0, 6, "A".into()), (1, 6, "B".into())],
-        );
-        assert_eq!(w.find("class $N {}", text).unwrap().len(), 2);
-        assert_eq!(w.scan(text, 1).unwrap().len(), 2);
-        // a pattern the grammar refuses: its own error, the worker kept, the pack not struck
-        let e = w.find("bad", text).unwrap_err();
-        assert_eq!(
-            e,
-            WorkerError::Pattern("pattern is not valid C# at col 1".into())
-        );
-        assert_eq!(kills.load(Ordering::SeqCst), 0);
-        assert!(w.running() && w.dead().is_none());
-        assert_eq!(w.find("class $N {}", text).unwrap().len(), 2);
+        saman::entry(|b| {
+            let text = "class A {}\nclass B {}\n";
+            let (mut w, kills) = answering(
+                vec![a_match(0, 10, 1, 1), a_match(11, 21, 2, 2)],
+                vec![(0, 6, "A".into()), (1, 6, "B".into())],
+            );
+            assert_eq!(w.find(b, "class $N {}", text).unwrap().len(), 2);
+            assert_eq!(w.scan(b, text, 1).unwrap().len(), 2);
+            // a pattern the grammar refuses: its own error, the worker kept, the pack not struck
+            let e = w.find(b, "bad", text).unwrap_err();
+            assert_eq!(
+                e,
+                WorkerError::Pattern("pattern is not valid C# at col 1".into())
+            );
+            assert_eq!(kills.load(Ordering::SeqCst), 0);
+            assert!(w.running() && w.dead().is_none());
+            assert_eq!(w.find(b, "class $N {}", text).unwrap().len(), 2);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_workers_matches_and_names_outside_the_file_end_it() {
-        let text = "héllo\nworld\n";
-        // past the end, inside a character, backwards, lines not the file's
-        for what in [
-            a_match(0, 999, 1, 1),
-            a_match(0, 2, 1, 1),
-            a_match(4, 2, 1, 1),
-            a_match(0, 3, 0, 1),
-            a_match(0, 3, 1, 9),
-        ] {
-            let (mut w, kills) = answering(vec![what.clone()], vec![]);
-            assert!(w.find("x", text).is_err(), "{what:?}");
-            assert_eq!(kills.load(Ordering::SeqCst), 1, "{what:?}");
-        }
-        // a fold backwards, of one line, past the text's lines, of no kind
-        for range in ["2 1 0", "1 1 0", "0 9 0", "0 1 99"] {
-            let (mut w, kills) = answering(vec![], vec![]);
-            assert!(
-                w.folds(&format!("fold {range}\nb\nc\n")).is_err(),
-                "{range}"
-            );
-            assert_eq!(kills.load(Ordering::SeqCst), 1, "{range}");
-        }
-        let (mut w, _) = answering(vec![], vec![]);
-        assert_eq!(w.folds("a\nb\n").unwrap().len(), 1);
-        for found in [vec![(9, 0, "x".into())], vec![(0, 0, "n".repeat(10_000))]] {
-            let (mut w, kills) = answering(vec![], found.clone());
-            assert!(w.scan(text, 0).is_err(), "{found:?}");
-            assert_eq!(kills.load(Ordering::SeqCst), 1);
-        }
+        saman::entry(|b| {
+            let text = "héllo\nworld\n";
+            // past the end, inside a character, backwards, lines not the file's
+            for what in [
+                a_match(0, 999, 1, 1),
+                a_match(0, 2, 1, 1),
+                a_match(4, 2, 1, 1),
+                a_match(0, 3, 0, 1),
+                a_match(0, 3, 1, 9),
+            ] {
+                let (mut w, kills) = answering(vec![what.clone()], vec![]);
+                assert!(w.find(b, "x", text).is_err(), "{what:?}");
+                assert_eq!(kills.load(Ordering::SeqCst), 1, "{what:?}");
+            }
+            // a fold backwards, of one line, past the text's lines, of no kind
+            for range in ["2 1 0", "1 1 0", "0 9 0", "0 1 99"] {
+                let (mut w, kills) = answering(vec![], vec![]);
+                assert!(
+                    w.folds(b, &format!("fold {range}\nb\nc\n")).is_err(),
+                    "{range}"
+                );
+                assert_eq!(kills.load(Ordering::SeqCst), 1, "{range}");
+            }
+            let (mut w, _) = answering(vec![], vec![]);
+            assert_eq!(w.folds(b, "a\nb\n").unwrap().len(), 1);
+            for found in [vec![(9, 0, "x".into())], vec![(0, 0, "n".repeat(10_000))]] {
+                let (mut w, kills) = answering(vec![], found.clone());
+                assert!(w.scan(b, text, 0).is_err(), "{found:?}");
+                assert_eq!(kills.load(Ordering::SeqCst), 1);
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn an_answer_of_the_wrong_kind_to_a_find_ends_the_worker() {
-        // a worker that answers every request with a chunk answer
-        let (mut w, _, kills) = worker_with(|r, wr| {
-            if !ready(r, wr) {
-                return;
-            }
-            while let Some(id) = id_of(r) {
-                if send(wr, &empty_chunked(id)).is_err() {
+        saman::entry(|b| {
+            // a worker that answers every request with a chunk answer
+            let (mut w, _, kills) = worker_with(|r, wr| {
+                if !ready(r, wr) {
                     return;
                 }
-            }
-        });
-        assert!(w.find("x", "text").is_err());
-        assert_eq!(kills.load(Ordering::SeqCst), 1);
+                while let Some(id) = id_of(r) {
+                    if send(wr, &empty_chunked(id)).is_err() {
+                        return;
+                    }
+                }
+            });
+            assert!(w.find(b, "x", "text").is_err());
+            assert_eq!(kills.load(Ordering::SeqCst), 1);
+        })
+        .unwrap();
     }
 
     // ---- the state: random runs of requests, stops and restarts against a model ----
@@ -2210,7 +2548,7 @@ mod tests {
     }
 
     impl Launch for Modes {
-        fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
+        fn start(&self, _b2: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
             let mode = saman::lock(&self.next).pop_front().unwrap_or(Mode::Good);
             if matches!(mode, Mode::Refuse) {
                 return Err("the sandbox is on its reduced tier".into());
@@ -2218,7 +2556,7 @@ mod tests {
             self.starts.fetch_add(1, Ordering::SeqCst);
             let (req_r, req_w) = io::pipe().map_err(|e| e.to_string())?;
             let (rep_r, rep_w) = io::pipe().map_err(|e| e.to_string())?;
-            saman::spawn_thread("hrafn-parse-script", move || {
+            saman::spawn_thread("hrafn-parse-script", move |_b| {
                 let (mut r, mut w) = (req_r, rep_w);
                 match mode {
                     Mode::NoReady | Mode::Refuse => drop(read_frame(&mut r, MAX_FRAME)),
@@ -2283,7 +2621,7 @@ mod tests {
     /// The state as the property reads it: the model's own alphabet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Seen {
-        Idle(usize),
+        Idle,
         Live,
         Dead,
         Stopped,
@@ -2291,11 +2629,13 @@ mod tests {
 
     fn seen(w: &Worker) -> Seen {
         match &w.state {
-            WorkerState::Idle { strikes, why } => {
+            WorkerState::Idle { why } => {
                 // an idle worker has a reason: not started yet, or the failure that ended its last run
-                assert_eq!(*strikes == 0, matches!(why, IdleWhy::NotStarted), "{why:?}");
-                assert_eq!(w.last_failure().is_some(), *strikes > 0);
-                Seen::Idle(*strikes)
+                assert_eq!(
+                    w.last_failure().is_some(),
+                    matches!(why, IdleWhy::Failed(_))
+                );
+                Seen::Idle
             }
             WorkerState::Live { .. } => Seen::Live,
             WorkerState::Dead { why } => {
@@ -2336,13 +2676,15 @@ mod tests {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
 
         /// Random starts (good, silent, garbled, ended, refused) and random requests, stops and restarts against a model of
-        /// the one state: failures in a row reach `Dead`, an answer ends the run, a stop is final, a restart is a fresh
-        /// `Idle`, every process started is ended, and a call on a final worker starts nothing.
+        /// the one state: the supervisor's window is the one count of crashes (an answer between them does not end it, the
+        /// crash past `INTENSITY` is `Dead`), a stop is final, a restart is a fresh `Idle`, every process started is
+        /// ended, and a call on a final worker starts nothing.
         #[test]
         fn worker_state_property(
             starts_as in proptest::collection::vec(modes(), 0..14),
             ops in proptest::collection::vec(ops(), 1..30),
         ) {
+            saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
             let (starts, kills) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
             let queue = Arc::new(Mutex::new(starts_as.iter().copied().collect::<std::collections::VecDeque<_>>()));
             let mut model_queue: std::collections::VecDeque<Mode> = starts_as.into_iter().collect();
@@ -2361,7 +2703,9 @@ mod tests {
                 Worker::new(spec, Init::default(), launch)
             };
             let mut w = make();
-            let mut model = Seen::Idle(0);
+            let mut model = Seen::Idle;
+            // the crashes of this worker's life: the supervisor's window holds them all (the test's clock stands still)
+            let mut crashes = 0u32;
             proptest::prop_assert_eq!(seen(&w), model);
             for op in ops {
                 let before = starts.load(Ordering::SeqCst);
@@ -2377,14 +2721,15 @@ mod tests {
                             starts.load(Ordering::SeqCst),
                             "a worker that is dropped has ended its process"
                         );
-                        model = Seen::Idle(0);
+                        model = Seen::Idle;
+                        crashes = 0;
                     }
                     request => {
                         let got = match request {
-                            Op::Chunk => w.chunk("a.x", false, "t", 100).map(drop),
-                            Op::Find => w.find("p", "t").map(drop),
-                            Op::Folds => w.folds("t").map(drop),
-                            _ => w.scan("t", 0).map(drop),
+                            Op::Chunk => w.chunk(b, "a.x", false, "t", 100).map(drop),
+                            Op::Find => w.find(b, "p", "t").map(drop),
+                            Op::Folds => w.folds(b, "t").map(drop),
+                            _ => w.scan(b, "t", 0).map(drop),
                         };
                         match model {
                             Seen::Dead | Seen::Stopped => {
@@ -2392,7 +2737,7 @@ mod tests {
                                 proptest::prop_assert_eq!(starts.load(Ordering::SeqCst), before, "a final worker starts nothing");
                             }
                             Seen::Live => proptest::prop_assert_eq!(got, Ok(())),
-                            Seen::Idle(strikes) => match model_queue.pop_front().unwrap_or(Mode::Good) {
+                            Seen::Idle => match model_queue.pop_front().unwrap_or(Mode::Good) {
                                 Mode::Good => {
                                     proptest::prop_assert_eq!(got, Ok(()));
                                     model = Seen::Live;
@@ -2401,13 +2746,14 @@ mod tests {
                                     proptest::prop_assert!(matches!(got, Err(WorkerError::Dead(_))), "{got:?}");
                                     model = Seen::Dead;
                                 }
-                                _ if strikes + 1 >= MAX_FAILURES => {
+                                _ if crashes >= saman::supervise::INTENSITY => {
                                     proptest::prop_assert!(matches!(got, Err(WorkerError::Dead(_))), "{got:?}");
                                     model = Seen::Dead;
                                 }
                                 _ => {
                                     proptest::prop_assert!(matches!(got, Err(WorkerError::File(_))), "{got:?}");
-                                    model = Seen::Idle(strikes + 1);
+                                    crashes += 1;
+                                    model = Seen::Idle;
                                 }
                             },
                         }
@@ -2421,6 +2767,9 @@ mod tests {
                 starts.load(Ordering::SeqCst),
                 "every process started is ended"
             );
+            Ok(())
+            })
+            .expect("the test thread takes the token")?;
         }
     }
 }

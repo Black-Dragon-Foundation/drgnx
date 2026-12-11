@@ -1,7 +1,7 @@
 # glitnir
 
-Glitnir (the compositor) is a small Rust library with a C ABI (`include/glitnir.h`). It composes layers, shadows
-and rounded corners into a buffer it is handed, and tracks the damage. Its API takes ids, rectangles, pixels and
+Glitnir (the compositor) is a small Rust library (no C entry point: it exports no symbol). It composes layers,
+shadows and rounded corners into a buffer it is handed, and tracks the damage. Its API takes ids, rectangles, pixels and
 parameters only, so it knows nothing of the program that embeds it.
 
 ## Crate rules
@@ -17,18 +17,13 @@ parameters only, so it knows nothing of the program that embeds it.
     in safe Rust, instead of giflib. It brings `weezl`; no thread.
   - `image-webp =0.2.4` (feature `images`, no default features): VP8, VP8L and ALPH decoding in safe Rust, instead
     of libwebp. It brings `byteorder-lite` and `quick-error`; no thread.
-  - `sja` (path `../sja`, always): Sjá, the native view model (its own README). Glitnir carries it so that every
-    Rust-carrying build has its entry point: `libglitnir.a` on NS, and the glue's `libnhglue.a` through its
-    `pub use glitnir::*`. It brings `serde_json` (with `serde_core`, `itoa`, `memchr`, `zmij`) and `libc`; `serde`,
-    `serde_derive`, `syn`, `proc-macro2`, `quote` and `unicode-ident` are locked as optional dependencies but not
-    built. Feature `sja-test-hooks` turns on its test hooks.
+  - `hlidskjalf` (path `../../core/hlidskjalf`): Hlidskjalf's line model.
 - Builds are locked: `cargo build --release --locked`, with `CARGO_HOME` inside the build directory, never `~/.cargo`.
   Cargo fetches the locked crates from crates.io, unless the release's vendor tarball is unpacked in `nidhogg/`
   (`shell/vendor/`, `glitnir/vendor/` and their `.cargo/config.toml`): then the build is offline. `check.sh` compares an
   unpacked `vendor/` with the lock (`nidhogg/ci/vendor.sh check`); without one it says so.
-- `panic = "unwind"`: every `extern "C"` body runs inside `ffi_guard` and returns `GLITNIR_E_PANIC` (-1) on a panic.
-- Every exported symbol is listed in `ffi::EXPORTS` and declared in `include/glitnir.h`; a test checks that the two
-  agree.
+- The image decoders' errors are the `images::GLITNIR_E_*` codes; they catch a panic and answer `GLITNIR_E_PANIC`
+  (-1). The rest of the crate answers `villa::Result` or plain values.
 
 ## Compose kernels and shadows
 
@@ -45,7 +40,7 @@ views (`kernels::{Pixels, PixelsMut, Mask}`).
   supersampling); the rest are exact. Cached per radius.
 - `ring` redraws the host's square border along the rounded path, in the corner squares only, so straight edges keep
   the host's pixels. `ring_coverage(r, b)` gives the ring mask and the `inner` mask a bordered layer's corners use.
-- `decor_corners` (C: `glitnir_decor_corners`) draws a decorated box's rounded corners (PD) from one premultiplied
+- `decor_corners` draws a decorated box's rounded corners (PD) from one premultiplied
   tile per (radius, border, colours) built from those masks (`decor_tile`, the 32 most recently used): OVER the
   pixels for a box just drawn, replacing the corner squares for the repaint of a run's end. A Cairo fill along a
   curve costs several µs per call; the tile is a copy or one OVER pass.
@@ -63,70 +58,25 @@ views (`kernels::{Pixels, PixelsMut, Mask}`).
   image, the edge repeats. Box radii are whole cells, so σ takes effect in steps, and below 2 device pixels it blurs only
   as far as the averaging does.
 
-## Compose
+## Layers and backings
 
-`glitnir_compose` draws a root's committed scene into a target buffer the host hands it (its pixels and their place
-in the root's device pixels), within the given rectangles (the damage, or a draw's clip), from the frames' surfaces
-(sources, by layer id), bottom to top: layers without chrome are copied; a chromed layer's shadow tiles go over what
-lies below, then the layer is copied but for its four corner squares, which go through the corner mask, with the
-border ring when it has a border, and the chrome's edge ring (`ring_px`, `ring_argb`) just outside the rounded
-rectangle after the shadow. Window layers are their frame's pixels (P1 composes a scroll as damage). A window
-layer with a card (`scene::set_card`, Rust only: a `Card`'s beneath colour, edge ring and the rectangles it keeps out,
-with the radius and shadow from the layer's chrome) then draws over the frame's pixels and labels: in the gap around the
-window (inside the frame, never inside a rectangle it keeps out, the other windows), the shadow and then the ring, a
-band just outside the rounded rectangle; in its four corner squares, outside the rounded rectangle, the gap as it is
-beside them: the beneath colour, then the chrome of the frame's other cards below it in paint order, its own shadow
-and ring, and the other cards' above it. The shadow's radius is the corners', clamped to half the shorter side. The
-rest of the window stays a plain copy, so typing inside it composes nothing of the card. A card group's card (one
-card around several windows: `scene::card_group` takes their rectangles when they tile one rectangle as a column or
-a row with gaps of at most `CARD_GROUP_GAP` px, and gives the rectangle and the gaps) also paints its `fill` rectangles,
-the dividers between the windows, in `fill_argb`, before its corners; the outer edges alone are rounded and ringed.
-The model is the `Card`, so another compositor (Naglfar on macOS) draws the same from the same vector. A card's
-change damages where it draws (its corners, its fill and its bounds outside the window), and so does its raise or lower; a change of the rectangles
-it keeps out damages only those that came or went. A window layer with a minimap (`scene::set_minimap`, Rust only: a
-`minimap::Minimap`) then draws it over the window, after the card: its fill, its tiles (`minimap::raster`, 256 rows of
-bars each, a line one bar from its indent to its end in its class's colour, premultiplied) and its bands (a fill and a
-1 px outline), all clipped to the part revealed (`reveal_px` wide from the side it sits on), so opening it grows a clip
-and never rescales a tile. A minimap's change damages only its rectangle. Pixels no
-layer covers are left alone. A pixel's value never depends on how the rectangles cut it, so composing the damage
-equals composing everything. A source whose device scale is not the target's is refused (`GLITNIR_E_STATE`) and the
-host draws that root the stock way. The time taken and the layers drawn fill the root's next frame-time entry.
-
-**Threads.** The scenes, the damage and the sprite cache belong to the host's main thread, behind one lock; a thread
-that calls `glitnir::mark_compose_thread` and then touches them panics in a debug build. A commit through the Rust
-API (`damage::commit_snapshot`) also returns the committed scene as an immutable `Arc<Committed>`: the layers in paint
-order, their labels and the sprites those labels were placed from (the sprite cache is copied on write, so a later
-`glitnir_decor_sprite_put` leaves a snapshot alone). `compose::compose_committed` composes a snapshot with a
-caller-owned `Composer` (shadow tiles and per-root tallies) and takes no lock, so another thread can compose while the
-host goes on drawing. Frame-time records have their own lock, and any thread may record. `glitnir_compose` composes
-the root's latest snapshot with one composer for the process.
-
-**Own outputs.** `glitnir_layer_set_output` makes a window layer right under the root's frame layer its own output
-(at most 4 per root): the shell shows it on a surface of its own. The host gives the window's exact rectangle; the
-commit snaps it outward to the rows and columns a subsurface can take at the root's scale (`snap::outward`, stable
-rounding) and lists the output in the snapshot (`Committed::outputs`: rectangle, scroll, damage in its own
-coordinates, `full` when nothing of its last picture can be kept). Scene damage inside the window goes to the output
-only; the snapped rectangle's overlap with the neighbours goes to both. A `glitnir_scroll` whose area holds the whole
-window becomes the output's scroll distance plus its exposed rows, and damage drawn before it moves with the pixels;
-any other scroll stays damage. A card's corners are composed into the output's buffer like any scene pixel, and they
-move with its rows, so an output's scroll also damages each card corner square in it, where it is and where the
-scroll took it (at most eight r×r squares): a card window keeps its own output, with no mask surface. An output that goes (demoted, hidden, removed) or moves damages its old rectangle on
-the frame. `pool::Ring` is the output buffers' row arithmetic: buffers `min(2·view, 8192)` rows tall, a scroll moves
-the view's offset and rebases to the middle at the buffer's end, and `punch_rows` names the rows more than half a
-view away, whose pages the shell may release.
+There is no scene tree and no global store. A host's frame is a list of `layer::LayerCommit`s; a content layer
+carries its primitives as an immutable `Arc<committed::Committed>` (`PrimLayer`s: an id, a rectangle and the
+primitives), made with `Committed::one(rect, prims)`. `backing::Backing` rasterises a `Committed` into the damage of a
+caller-owned pixel buffer. `damage::Damage` is a caller-owned damage region (`add`, `scroll`, `take`; `damage::ALL`
+is the whole frame). The shell (`skel`) puts the layers on compositor subsurfaces; the render plan (`plan`) chooses
+how each is drawn. Each caller owns its state; nothing here takes a process-wide lock.
 
 The `pixman-oracle` feature (Linux; `build.rs` links the system's `pixman-1`) adds the test that compares the
 kernels with pixman; `check.sh` runs it on Linux.
 
-## Decorations
+## Labels
 
-A window layer carries label anchors (`glitnir_decor_*`): the first glyph of a labelled run, its clip and a sprite key,
-in layer pixels. The host keeps them as true as the pixels (a glyph draw drops and records, a clear drops, a scroll
-moves). At commit the scene places a label per anchor whose sprite is cached (`glitnir_decor_sprite_put`, 64 sprites,
-least recently used out): above the glyph, below it on the window's first text row, shifted right past an earlier label
-on the row, one row further from the text when the shift would leave the layer. A label that appears, moves or goes
-damages its old and new bounds; compose draws the sprites over the window layer's pixels, clipped. Sprites are drawn
-as given, at the layer's device scale, never resampled.
+`decor::place` places a label per anchor (`decor::Anchor`: the first glyph of a labelled run, its clip and a sprite
+key, in layer pixels) whose sprite the caller's `decor::Sprites` holds (64 sprites, least recently used out): above
+the glyph, below it on the window's first text row, shifted right past an earlier label on the row, one row further
+from the text when the shift would leave the layer. Sprites are drawn as given, at the layer's device scale, never
+resampled.
 
 ## Checks
 
@@ -137,15 +87,10 @@ of the crate and compares; the source tree is never written). Without `--contain
 
 ## Damage
 
-`damage.rs` keeps each frame's pending damage (device pixels; at most 32 rectangles, `region.rs`):
-`glitnir_damage_add_n` adds rectangles, `glitnir_damage_all` the whole frame, `glitnir_scroll` a scroll's area and the
-strip it left stale. A rectangle the damage already contains adds nothing, and a new one drops those it contains.
-`glitnir_damage_pending` takes the damage (the frame then has none); the rectangles stay valid until that frame's next
-take. Whole-frame damage reads back as `{0, 0, INT32_MAX, INT32_MAX}`, which the host clips to the frame.
-
-`glitnir_commit` runs at the host's consistency points (no drawing in progress on a root or its children): it takes
-the root's pending damage, into which the host has first moved its child frames' damage (in root coordinates), and
-hands it back for invalidation; the rectangles stay valid until the root's next commit, apart from any debug take.
+`damage::Damage` is one frame's pending damage (device pixels; at most 32 rectangles, `region.rs`), owned by its
+caller: `add` adds a rectangle (`damage::ALL` the whole frame), `scroll` a scroll's area and the strip it left stale.
+A rectangle the damage already contains adds nothing, and a new one drops those it contains. `take` takes the damage
+(it then has none). Whole-frame damage reads back as `{0, 0, i32::MAX, i32::MAX}`, which the host clips to the frame.
 
 The frame-time record's `backfill_rate` is -1 when no entry knows whether its paint back-filled (`backfill` 2).
 
@@ -153,9 +98,10 @@ The frame-time record's `backfill_rate` is -1 when no entry knows whether its pa
 
 Feature `images` (on by default): `glitnir_img_decode (format, data, len, params, out)` decodes encoded bytes into
 `width * height` words `0x00RRGGBB` and an optional mask (255 draw, 0 transparent), both from the C library's
-`calloc`, so the host frees them with `free` or `glitnir_img_free`. The ABI is stateless: no lock, no global state,
-no thread, no callback, so the host calls it on any thread (its image worker) and outside `ffi_guard`; a panic is
-caught at the boundary and returns `GLITNIR_E_PANIC`, freeing whatever the decode had allocated.
+`calloc`, so the host frees them with `free` or `glitnir_img_free` (plain Rust `unsafe fn`s with raw-pointer
+contracts; nothing is exported). The call is stateless: no lock, no global state, no thread, no callback, so the host
+calls it on any thread (its image worker); a panic is caught inside and returns `GLITNIR_E_PANIC`, freeing whatever
+the decode had allocated.
 
 Every allocation is bounded: the header's width and height are checked against the caller's limits and
 `MAX_PIXELS` (2^27) before the result is allocated, rows are decoded one at a time (no whole raw image), and the
@@ -206,24 +152,10 @@ result left behind on error. From the repository root, with a nightly and `cargo
 
 A crash lands in `nidhogg/glitnir-fuzz/artifacts/`; turn the input into a unit test next to the format's code.
 
-## Change rings
-
-`history` holds an edit history's change rings for the host (`glitnir_history_*`; Nidhogg's `--with-nidhogg-history`,
-whose description is the top README's "Edit history hook"): one ring per tracked text buffer, keyed by an opaque id. A
-push copies the change's text (in two parts when the host's gap splits it) with its start, old and new lengths, time and
-origin index; `peek` and `pop` take them oldest first, the text copied into the caller's buffer, so no pointer into the
-library's memory crosses. Past `MAX_CHANGES` (65536) or `MAX_BYTES` (64 MiB) a ring drops what it holds and answers
-`GLITNIR_HISTORY_RESYNC` until `glitnir_history_clear`: the host then reads the whole text again. Tests:
-`history::tests` (pattern D).
-
 ## Limits
 
-A panic inside the library is caught at the boundary (`GLITNIR_E_PANIC`), and so is any other error a call returns. A
-panic in the shell's glue drops the display it happened on while Emacs keeps running
-(`nhwl-gui/glue-panic-loses-the-display-not-emacs`), and `nhwl-glue-panics` returns the reports. There is no stock path
-to fall back on: pgtk's fallback went with it.
-
-Three failures the fallback cannot catch still abort the process: an allocation failure, a second panic while one is
+The image decoders catch a panic (`GLITNIR_E_PANIC`); every other call returns its error as a status code, and a
+panic elsewhere unwinds into the caller (the editor's own code). Three failures nothing can catch abort the process: an allocation failure, a second panic while one is
 being handled, and a stack overflow. To keep the first rare, the frame-time rings are preallocated and the caches
 bounded.
 

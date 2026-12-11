@@ -96,10 +96,10 @@ const STORE_CAP: u64 = 1 << 24;
 
 impl Extras {
     /// Use `path` as the session store: what it holds is loaded, and every change is written back.
-    pub fn use_store(&mut self, path: PathBuf) -> villa::Result<()> {
-        if path.exists() {
+    pub fn use_store(&mut self, b: &saman::Blocking, path: PathBuf) -> villa::Result<()> {
+        if eitri::fs::present(b, &path) {
             let at = || format!("reading the session store {}", path.display());
-            let text = eitri::read_string(&path, STORE_CAP).map_err(|e| {
+            let text = eitri::read_string(b, &path, STORE_CAP).map_err(|e| {
                 villa::Error::invalid("The session store can't be read.")
                     .with_detail(at())
                     .with_source(e)
@@ -123,10 +123,19 @@ impl Extras {
         }
     }
 
-    fn save(&self) {
+    /// [`Extras::save`] from a Wayland request's handler: the compositor's own event-loop thread, which no runtime
+    /// owns, so it takes the blocking token there.
+    pub(crate) fn save_on_loop(&self) {
+        match saman::entry(|b| self.save(b)) {
+            Ok(()) => {}
+            Err(e) => annall::log_error(&e),
+        }
+    }
+
+    pub(crate) fn save(&self, b: &saman::Blocking) {
         if let Some(path) = &self.store_path {
             if let Ok(text) = serde_json::to_string(&self.store) {
-                if let Err(e) = eitri::replace_file(path, text.as_bytes()) {
+                if let Err(e) = eitri::replace_file(b, path, text.as_bytes()) {
                     annall::log_error(
                         &villa::Error::new(villa::Kind::Io, "The session store can't be saved.")
                             .with_source(e),
@@ -316,7 +325,7 @@ impl State {
             }
         }
         if changed {
-            self.extras.save();
+            self.extras.save_on_loop();
         }
     }
 }
@@ -403,7 +412,7 @@ impl Dispatch<XdgSessionManagerV1, ()> for State {
                 .store
                 .sessions
                 .insert(session_id.clone(), BTreeMap::new());
-            state.extras.save();
+            state.extras.save_on_loop();
             res.created(session_id.clone());
         }
         state.extras.live.push(Live {
@@ -428,7 +437,7 @@ impl Dispatch<XdgSessionV1, String> for State {
         match request {
             R::Remove => {
                 state.extras.store.sessions.remove(id);
-                state.extras.save();
+                state.extras.save_on_loop();
                 state.log_session("remove", Some(id), json!({}));
             }
             R::RemoveToplevel { name } => {
@@ -438,7 +447,7 @@ impl Dispatch<XdgSessionV1, String> for State {
                 if let Some(l) = state.extras.live.iter_mut().find(|l| l.res == *resource) {
                     l.names.retain(|n| n.name != name);
                 }
-                state.extras.save();
+                state.extras.save_on_loop();
                 state.log_session("remove", Some(id), json!({"name": name}));
             }
             R::AddToplevel {
@@ -547,7 +556,7 @@ fn session_toplevel(
     if let Some(s) = state.extras.store.sessions.get_mut(id) {
         s.entry(name).or_insert(None);
     }
-    state.extras.save();
+    state.extras.save_on_loop();
 }
 
 impl Dispatch<XdgToplevelSessionV1, ()> for State {
@@ -572,7 +581,7 @@ impl Dispatch<XdgToplevelSessionV1, ()> for State {
                 n.name = name;
                 break;
             }
-            state.extras.save();
+            state.extras.save_on_loop();
         }
     }
 }

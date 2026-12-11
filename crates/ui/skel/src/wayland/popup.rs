@@ -43,15 +43,12 @@ pub struct Popup {
     surface: WlSurface,
     xdg_surface: XdgSurface,
     popup: XdgPopup,
-    /// The window the host named, and the window whose `xdg_surface` the popup hangs on (the nearest ancestor that
-    /// has one) with that `xdg_surface` and the offset from it to the window the host named.
+    /// The window the host named (a top-level or a popup), and its `xdg_surface`, which the popup hangs on.
     pub parent: WindowId,
-    pub(super) base_window: WindowId,
     base: XdgSurface,
-    offset: (i32, i32),
     anchor: Anchor,
     size: (i32, i32),
-    /// Where the compositor put it in `base_window`'s window geometry, logical pixels (the newest configure).
+    /// Where the compositor put it in `parent`'s window geometry, logical pixels (the newest configure).
     pub(super) placed: (i32, i32),
     token: u32,
     /// `place_gen` when the newest reposition went out.
@@ -72,8 +69,6 @@ pub struct Popup {
     /// Its place in `popups_made` when it was made (or made again): the compositor stacks a popup over those made
     /// before it.  Ids are used again, so they say nothing of that.
     pub(super) order: u64,
-    /// The newest packet when the new size went out: a packet after it is that size's picture.
-    sized_after: u64,
 }
 
 fn positioner(
@@ -81,19 +76,13 @@ fn positioner(
     qh: &QueueHandle<MainState>,
     size: (i32, i32),
     anchor: &Anchor,
-    offset: (i32, i32),
 ) -> ShellResult<XdgPositioner> {
     // the anchor edge and the gravity are the same direction (see `Anchor`)
     let edge = PAnchor::try_from(anchor.gravity).map_err(|_| ShellError::Arg)?;
     let gravity = Gravity::try_from(anchor.gravity).map_err(|_| ShellError::Arg)?;
     let p = wm_base.create_positioner(qh, ());
     p.set_size(size.0.max(1), size.1.max(1));
-    p.set_anchor_rect(
-        anchor.x + offset.0,
-        anchor.y + offset.1,
-        anchor.w.max(1),
-        anchor.h.max(1),
-    );
+    p.set_anchor_rect(anchor.x, anchor.y, anchor.w.max(1), anchor.h.max(1));
     p.set_anchor(edge);
     p.set_gravity(gravity);
     p.set_constraint_adjustment(ConstraintAdjustment::from_bits_truncate(anchor.adjust & 15));
@@ -112,20 +101,13 @@ impl MainState {
 }
 
 impl WaylandShell {
-    /// The window whose `xdg_surface` a popup of window `parent` hangs on, that `xdg_surface`, and the offset of
-    /// `parent` inside it.
-    fn popup_base(&self, parent: WindowId) -> ShellResult<(WindowId, XdgSurface, (i32, i32))> {
-        let (mut id, mut off) = (parent, (0, 0));
-        // a child is a subsurface: climb to the window that has an xdg_surface
-        while let Some(c) = self.main.children.get(&id) {
-            off = (off.0 + c.x, off.1 + c.y);
-            id = c.parent;
+    /// The `xdg_surface` a popup of window `parent` (a top-level or a popup) hangs on.
+    fn popup_base(&self, parent: WindowId) -> ShellResult<XdgSurface> {
+        if let Some(w) = self.main.windows.get(&parent) {
+            return Ok(w.xdg_surface.clone());
         }
-        if let Some(w) = self.main.windows.get(&id) {
-            return Ok((id, w.xdg_surface.clone(), off));
-        }
-        if let Some(p) = self.main.popups.get(&id) {
-            return Ok((id, p.xdg_surface.clone(), off));
+        if let Some(p) = self.main.popups.get(&parent) {
+            return Ok(p.xdg_surface.clone());
         }
         Err(ShellError::State)
     }
@@ -155,7 +137,7 @@ impl WaylandShell {
         if !p.wants_grab {
             return;
         }
-        let (Some(serial), Some(seat)) = (self.grab_serial(p.base_window), self.main.seat.clone())
+        let (Some(serial), Some(seat)) = (self.grab_serial(p.parent), self.main.seat.clone())
         else {
             return;
         };
@@ -171,14 +153,14 @@ impl WaylandShell {
         if d.w <= 0 || d.h <= 0 {
             return Err(ShellError::Arg);
         }
-        let (base_window, base, offset) = self.popup_base(d.parent)?;
+        let base = self.popup_base(d.parent)?;
         let qh = self.main_queue.handle();
         let m = &mut self.main;
         let wm_base = m.wm_base.clone().ok_or(ShellError::State)?;
         if m.compositor.is_none() {
             return Err(ShellError::State);
         }
-        let pos = positioner(&wm_base, &qh, (d.w, d.h), &d.anchor, offset)?;
+        let pos = positioner(&wm_base, &qh, (d.w, d.h), &d.anchor)?;
         let (surface, id) = m.window_surface(&qh)?;
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, id);
         let popup = xdg_surface.get_popup(Some(&base), &pos, &qh, id);
@@ -193,9 +175,7 @@ impl WaylandShell {
                 xdg_surface: xdg_surface.clone(),
                 popup,
                 parent: d.parent,
-                base_window,
                 base,
-                offset,
                 anchor: d.anchor,
                 size: (d.w, d.h),
                 placed: (0, 0),
@@ -208,14 +188,13 @@ impl WaylandShell {
                 wants_grab: d.flags & NHSHELL_WIN_GRAB != 0,
                 grabbed: false,
                 order: m.popups_made,
-                sized_after: 0,
             },
         );
         self.popup_grab(id);
         // the compositor sends the first configure only after this bare commit
         surface.commit();
-        self.main.present_register(id, Some(xdg_surface), None);
-        self.main.present_after(id, base_window);
+        self.main.present_register(id, xdg_surface);
+        self.main.present_after(id, d.parent);
         self.flush()?;
         Ok(id)
     }
@@ -267,10 +246,8 @@ impl WaylandShell {
             p.made = false;
             p.first = true;
         })?;
-        let after = self.main.mailbox.seq();
         if let Some(p) = self.main.popups.get_mut(&id) {
             p.sized = (!again).then_some(p.token);
-            p.sized_after = after;
         }
         Ok(again)
     }
@@ -294,7 +271,7 @@ impl WaylandShell {
         let wm_base = m.wm_base.as_ref().ok_or(ShellError::State)?;
         let p = m.popups.get_mut(&id).ok_or(ShellError::State)?;
         change(p);
-        let pos = positioner(wm_base, &qh, p.size, &p.anchor, p.offset)?;
+        let pos = positioner(wm_base, &qh, p.size, &p.anchor)?;
         if !recreate {
             p.token = p.token.wrapping_add(1);
             p.place_gen = place_gen;
@@ -357,8 +334,6 @@ impl WaylandShell {
                 if let Some(p) = m.popups.get(&id) {
                     d += 1;
                     id = p.parent;
-                } else if let Some(c) = m.children.get(&id) {
-                    id = c.parent;
                 } else {
                     return d;
                 }
@@ -395,31 +370,20 @@ impl WaylandShell {
 
 impl MainState {
     /// Record a popup's configure ack (sent with the next commit); false when `id` is not a popup.  The first
-    /// configure, or that of a new size's reposition, changes what the popup shows; any other is a bare ack.  Either
-    /// takes a picture published before it: the first any (a popup is made at its size), the new size's one published
-    /// after the size went out (the host draws it before it reads the configure).
+    /// configure, or that of a new size's reposition, changes what the popup shows; any other is a bare ack.
     pub(super) fn popup_ack(&mut self, id: u64, serial: u32) -> bool {
         let Some(p) = self.popups.get_mut(&id) else {
             return false;
         };
         let answers = p.repositioned.take();
-        let resized = p.first && p.sized.is_some() && answers == p.sized;
         let content = p.first && (p.sized.is_none() || answers == p.sized);
         if content {
             p.first = false;
             p.sized = None;
         }
-        let made = std::mem::take(&mut p.made);
-        let after = p.sized_after;
+        p.made = false;
         let placed = (answers == Some(p.token)).then_some(p.place_gen);
         self.present_ack(id, serial, content);
-        if made {
-            // a popup is made at its size: a picture published before this configure is the configure's picture
-            self.present_record(id, present::Present::any_packet);
-        } else if resized {
-            // the new size is the host's own: a picture published after it asked for it is this configure's picture
-            self.present_record(id, |r| r.packet_after(after));
-        }
         if let Some(place_gen) = placed {
             self.present_placed(id, place_gen);
         }

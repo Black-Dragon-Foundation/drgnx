@@ -1,0 +1,17 @@
+# The grammar sources of the hub's built-in packs (the pack's `grammar-sources` fetch, preset `git`, which reads the file
+# `.gitlinks` at the root of the tree; git itself does not use this name): PATH URL COMMIT, PATH
+# being NAME/COMMIT as `packs sync --sources` reads them. It is the `:name`, `:repo` and `:commit` of each packs/*/pack.eld
+# grammar, line for line; vordr's tests/drgnx_pack.rs keeps the two equal.
+bash/487734f87fd87118028a65a4599352fa99c9cde8 https://github.com/tree-sitter/tree-sitter-bash 487734f87fd87118028a65a4599352fa99c9cde8
+c/3aa2995549d5d8b26928e8d3fa2770fd4327414e https://github.com/tree-sitter/tree-sitter-c 3aa2995549d5d8b26928e8d3fa2770fd4327414e
+c-sharp/362a8a41b265056592a0c3771664a21d23a71392 https://github.com/tree-sitter/tree-sitter-c-sharp 362a8a41b265056592a0c3771664a21d23a71392
+cpp/f41b4f66a42100be405f96bdc4ebc4a61095d3e8 https://github.com/tree-sitter/tree-sitter-cpp f41b4f66a42100be405f96bdc4ebc4a61095d3e8
+go/12fe553fdaaa7449f764bc876fd777704d4fb752 https://github.com/tree-sitter/tree-sitter-go 12fe553fdaaa7449f764bc876fd777704d4fb752
+java/94703d5a6bed02b98e438d7cad1136c01a60ba2c https://github.com/tree-sitter/tree-sitter-java 94703d5a6bed02b98e438d7cad1136c01a60ba2c
+javascript/108b2d4d17a04356a340aea809e4dd5b801eb40d https://github.com/tree-sitter/tree-sitter-javascript 108b2d4d17a04356a340aea809e4dd5b801eb40d
+jsdoc/b253abf68a73217b7a52c0ec254f4b6a7bb86665 https://github.com/tree-sitter/tree-sitter-jsdoc b253abf68a73217b7a52c0ec254f4b6a7bb86665
+json/4d770d31f732d50d3ec373865822fbe659e47c75 https://github.com/tree-sitter/tree-sitter-json 4d770d31f732d50d3ec373865822fbe659e47c75
+python/bffb65a8cfe4e46290331dfef0dbf0ef3679de11 https://github.com/tree-sitter/tree-sitter-python bffb65a8cfe4e46290331dfef0dbf0ef3679de11
+rust/18b0515fca567f5a10aee9978c6d2640e878671a https://github.com/tree-sitter/tree-sitter-rust 18b0515fca567f5a10aee9978c6d2640e878671a
+tsx/8e13e1db35b941fc57f2bd2dd4628180448c17d5 https://github.com/tree-sitter/tree-sitter-typescript 8e13e1db35b941fc57f2bd2dd4628180448c17d5
+typescript/8e13e1db35b941fc57f2bd2dd4628180448c17d5 https://github.com/tree-sitter/tree-sitter-typescript 8e13e1db35b941fc57f2bd2dd4628180448c17d5

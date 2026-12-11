@@ -11,7 +11,6 @@ use crate::runners::jobpack::{self, Source};
 use crate::runners::sync;
 use runstav::methods::runners::{CheckParams, CheckRole, CheckStarted, StageStarted};
 use serde_json::json;
-use sleipnir::artifact::image::TreeFiles;
 use std::collections::BTreeMap;
 
 /// The registry route of an `image` artifact is not built: a tag is never found there.
@@ -34,13 +33,13 @@ struct Texts {
 }
 
 impl Source for Texts {
-    fn tree(&self) -> villa::Result<Option<String>> {
+    fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
         Ok(self.tree.clone())
     }
-    fn base(&self) -> villa::Result<Option<String>> {
+    fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
         Ok(self.base.clone())
     }
-    fn overlay(&self) -> villa::Result<Option<String>> {
+    fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
         Ok(self.overlay.clone())
     }
     fn presets(&self, role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
@@ -90,11 +89,11 @@ async fn setting(f: &Front, cwd: &Path, name: &str) -> Option<serde_json::Value>
 
 /// The commit a gate's pack is read at: where the worktree's history meets the remote's default branch, else the
 /// frozen commit itself.
-fn base_commit(top: &Path, commit: &str) -> String {
+fn base_commit(b: &saman::Blocking, top: &Path, commit: &str) -> String {
     let out = crate::proc::Command::new("git")
         .current_dir(top)
         .args(["merge-base", "HEAD", "origin/HEAD"])
-        .output()
+        .output(b)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -154,10 +153,15 @@ pub(crate) async fn green(
         .clone();
     let q = inner.queue.clone();
     let cwd = PathBuf::from(worktree.as_str());
-    let top = cwd
-        .ancestors()
-        .find(|d| d.join(".git").exists())
-        .map(Path::to_path_buf)
+    let at = cwd.clone();
+    let top = saman::blocking::FS
+        .run("exec-git-top", move |b| {
+            at.ancestors()
+                .find(|d| eitri::fs::present(b, d.join(".git")))
+                .map(Path::to_path_buf)
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
         .ok_or_else(|| {
             invalid(format!(
                 "worktree: {} is not in a git worktree",
@@ -185,12 +189,12 @@ pub(crate) async fn green(
         .filter(|d| !d.as_os_str().is_empty());
     let (frozen, overlay_text) = {
         let (top, store) = (top.clone(), store);
-        crate::clock::blocking(move || -> villa::Result<(sync::Frozen, Option<String>)> {
-            let mut fz = sync::freeze(&top, &[], Default::default(), false, &store)?;
+        crate::clock::blocking(move |b| -> villa::Result<(sync::Frozen, Option<String>)> {
+            let mut fz = sync::freeze(b, &top, &[], Default::default(), false, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
-                fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
-                overlay_text = eitri::fs::read_to_string(dir.join("jobs.toml")).ok();
+                fz.pack_overlay = sync::freeze_pack_overlay(b, &dir, &store)?;
+                overlay_text = eitri::fs::read_to_string(b, dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
         })
@@ -198,64 +202,103 @@ pub(crate) async fn green(
     }
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
-    let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
-    let at = base_commit(&top, &frozen.commit);
-    let base = sync::show_file(&top, &at, vordr::jobs::FILE).map_err(villa_err)?;
-    let mut presets_base = Vec::new();
-    for n in preset_names(files.listing()) {
-        if let Some(t) =
-            sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml")).map_err(villa_err)?
-        {
-            presets_base.push((n, t));
-        }
-    }
-    let texts = gate_texts(
-        files.text(vordr::jobs::FILE),
-        base,
-        overlay_text,
-        presets_base,
-    );
+    let files = FrozenFiles::open(&frozen).await.map_err(villa_err)?;
+    let project_file = files
+        .texts(vec![vordr::jobs::FILE.to_string()])
+        .await
+        .map_err(villa_err)?
+        .into_iter()
+        .next()
+        .flatten();
+    // every read of the base commit is git: blocking work, on a blocking thread
     let role = match p.role {
         Some(CheckRole::Author) => forseti::Role::Author,
         _ => forseti::Role::Gate,
     };
-    let found = jobpack::discover(role, &texts)
-        .map_err(villa_err)?
-        .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
-    let gate =
-        crate::runners::green::gate_stages(&found.pack).map_err(|e| no_answer(e.to_string()))?;
-    let words: Vec<Word> = gate
-        .iter()
-        .map(|(s, _)| graph::parse_word(s.as_str()))
-        .collect();
-    let env = format!("{}\n{}", env_stamp(), local_platform());
-    let check = "green".to_string();
-    let req = graph::Request {
-        check: &check,
-        role,
-        fresh: false,
-        words: &words,
-        image: None,
-    };
-    let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
-    let planned = graph::graph(
-        &found,
-        &req,
-        &TreeFacts {
-            tree_key: &tree_key,
-            listing: files.listing(),
-            overlay: &frozen.pack_overlay,
-            env_stamp: &env,
-            project: project.as_str(),
-            arch: &|declared, host| q.target_arch(declared, host),
-            tree: &files,
-        },
-        &NoRegistry,
-        &mut TagDigests::default(),
-        q.allow_list(&who.0, "image"),
-    )
+    let (base, presets_base, base_listing) = {
+        let (top, commit, names) = (
+            top.clone(),
+            frozen.commit.clone(),
+            preset_names(files.listing()),
+        );
+        crate::clock::blocking(move |b| -> villa::Result<_> {
+            let at = base_commit(b, &top, &commit);
+            let base = sync::show_file(b, &top, &at, vordr::jobs::FILE)?;
+            let mut presets_base = Vec::new();
+            for n in names {
+                if let Some(t) = sync::show_file(b, &top, &at, &format!(".drgnx/presets/{n}.toml"))?
+                {
+                    presets_base.push((n, t));
+                }
+            }
+            let listing = match role {
+                forseti::Role::Author => None,
+                forseti::Role::Gate => Some(sync::tree_listing(b, &top, &at)?),
+            };
+            Ok((base, presets_base, listing))
+        })
+        .await
+    }
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
+    let texts = gate_texts(project_file, base, overlay_text, presets_base);
+    let env = format!(
+        "{}\n{}",
+        leidangr::exec::env_stamp_ready().await,
+        local_platform()
+    );
+    let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
     let now = crate::clock::wall_secs() as u64;
+    let fleet = q.fleet_arch().await.map_err(villa_err)?;
+    let image_allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
+    // the pack and the graph read the frozen tree (git): one blocking hop, no await while they do
+    let (gate, planned) = {
+        let (files, frozen, project) = (files.clone(), frozen.clone(), project.clone());
+        crate::clock::blocking(move |b| -> Result<_, Error> {
+            let found = jobpack::discover(b, role, &texts)
+                .map_err(villa_err)?
+                .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
+            let gate = crate::runners::green::gate_stages(&found.pack)
+                .map_err(|e| no_answer(e.to_string()))?;
+            let words: Vec<Word> = gate
+                .iter()
+                .map(|(s, _)| graph::parse_word(s.as_str()))
+                .collect();
+            let check = "green".to_string();
+            let req = graph::Request {
+                check: &check,
+                role,
+                fresh: false,
+                words: &words,
+                image: None,
+            };
+            let planned = graph::graph(
+                b,
+                &found,
+                &req,
+                &TreeFacts {
+                    tree_key: &tree_key,
+                    listing: files.listing(),
+                    base_listing: base_listing.as_deref(),
+                    now,
+                    overlay: &frozen.pack_overlay,
+                    env_stamp: &env,
+                    project: project.as_str(),
+                    arch: &|declared, host| {
+                        leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                    },
+                    tree: &*files,
+                },
+                &NoRegistry,
+                &mut TagDigests::default(),
+                image_allow,
+            )
+            .map_err(villa_err)?;
+            Ok((gate, planned))
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
+    };
     let mut answers = vec![];
     for (stage, max_age) in &gate {
         let pl = planned
@@ -271,6 +314,8 @@ pub(crate) async fn green(
                 now,
                 *max_age,
             )
+            .await
+            .map_err(villa_err)?
             .ok_or_else(|| {
                 no_answer(format!(
                     "the units of `{stage}` at this tree are not known: run the check"
@@ -282,7 +327,8 @@ pub(crate) async fn green(
     let mut ran = vec![];
     if p.run && !g.missing.is_empty() {
         let names = crate::runners::green::run_stages(&g);
-        let started = start(
+        // on the heap: `start`'s future (48 KB) inline would more than double green's (agent_core::ARM_MAX)
+        let started = Box::pin(start(
             f,
             c,
             CheckParams {
@@ -296,7 +342,7 @@ pub(crate) async fn green(
                 image: None,
                 role: p.role.or(Some(CheckRole::Gate)),
             },
-        )
+        ))
         .await?;
         ran = started.stages.iter().map(|s| s.stage.clone()).collect();
     }
@@ -331,17 +377,26 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 format!("session {sid} is not held by this hub"),
             )
         })?;
-        cwd = confined(&cwd, &wt)?;
+        let at = cwd.clone();
+        cwd = saman::blocking::FS
+            .run("exec-confined", move |b| confined(b, &at, &wt))
+            .await
+            .map_err(|e| error(ErrorCode::Internal, e.to_string()))??;
     }
     let mut words: Vec<Word> = p
         .stages
         .iter()
         .map(|s| graph::parse_word(s.as_str()))
         .collect();
-    let top = cwd
-        .ancestors()
-        .find(|d| d.join(".git").exists())
-        .map(Path::to_path_buf)
+    let at = cwd.clone();
+    let top = saman::blocking::FS
+        .run("exec-git-top", move |b| {
+            at.ancestors()
+                .find(|d| eitri::fs::present(b, d.join(".git")))
+                .map(Path::to_path_buf)
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
         .ok_or_else(|| {
             invalid(format!(
                 "worktree: {} is not in a git worktree",
@@ -378,12 +433,12 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let store = inner.root.with_file_name("runner-store");
     let freeze = {
         let (top, store) = (top.clone(), store.clone());
-        crate::clock::blocking(move || -> villa::Result<(sync::Frozen, Option<String>)> {
-            let mut fz = sync::freeze(&top, &[], visibility, shared_overlay, &store)?;
+        crate::clock::blocking(move |b| -> villa::Result<(sync::Frozen, Option<String>)> {
+            let mut fz = sync::freeze(b, &top, &[], visibility, shared_overlay, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
-                fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
-                overlay_text = eitri::fs::read_to_string(dir.join("jobs.toml")).ok();
+                fz.pack_overlay = sync::freeze_pack_overlay(b, &dir, &store)?;
+                overlay_text = eitri::fs::read_to_string(b, dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
         })
@@ -392,105 +447,161 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let (frozen, overlay_text) = freeze
         .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
         .map_err(villa_err)?;
-    let files = FrozenFiles::new(&frozen).map_err(villa_err)?;
-    let base = match role {
-        forseti::Role::Author => None,
-        forseti::Role::Gate => {
-            let base = base_commit(&top, &frozen.commit);
-            sync::show_file(&top, &base, vordr::jobs::FILE).map_err(villa_err)?
-        }
-    };
+    let files = FrozenFiles::open(&frozen).await.map_err(villa_err)?;
+    // the base's pack is read for an author too: his networked entries are compared with the base's (`jobpack::discover`)
     // the project's own presets: an author's from the tree, a gate's from the base (a branch cannot loosen its gate
     // through a preset; a preset the base lacks is not read)
     let names = preset_names(files.listing());
+    let project_file = files
+        .texts(vec![vordr::jobs::FILE.to_string()])
+        .await
+        .map_err(villa_err)?
+        .into_iter()
+        .next()
+        .flatten();
+    let preset_files: Vec<String> = names
+        .iter()
+        .map(|n| format!(".drgnx/presets/{n}.toml"))
+        .collect();
+    let preset_texts = files.texts(preset_files).await.map_err(villa_err)?;
     let presets_tree: Vec<(String, String)> = names
         .iter()
-        .filter_map(|n| {
-            files
-                .text(&format!(".drgnx/presets/{n}.toml"))
-                .map(|t| (n.clone(), t))
-        })
+        .zip(preset_texts)
+        .filter_map(|(n, t)| t.map(|t| (n.clone(), t)))
         .collect();
-    let mut presets_base = Vec::new();
-    if role == forseti::Role::Gate {
-        let at = base_commit(&top, &frozen.commit);
-        for n in &names {
-            if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))
-                .map_err(villa_err)?
-            {
-                presets_base.push((n.clone(), t));
+    // every read of the base commit is git: blocking work, on a blocking thread (a gate's fetch reads its `config`
+    // from the base commit, so a gate lists its tree too)
+    let (at, base, presets_base, base_listing) = {
+        let (top, commit, names) = (top.clone(), frozen.commit.clone(), names);
+        crate::clock::blocking(move |b| -> villa::Result<_> {
+            let at = base_commit(b, &top, &commit);
+            let base = sync::show_file(b, &top, &at, vordr::jobs::FILE)?;
+            let mut presets_base = Vec::new();
+            for n in &names {
+                if let Some(t) = sync::show_file(b, &top, &at, &format!(".drgnx/presets/{n}.toml"))?
+                {
+                    presets_base.push((n.clone(), t));
+                }
             }
-        }
+            let listing = match role {
+                forseti::Role::Author => None,
+                forseti::Role::Gate => Some(sync::tree_listing(b, &top, &at)?),
+            };
+            Ok((at, base, presets_base, listing))
+        })
+        .await
     }
+    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+    .map_err(villa_err)?;
     let texts = Texts {
-        tree: files.text(vordr::jobs::FILE),
+        tree: project_file,
         base,
         overlay: overlay_text,
         presets_tree,
         presets_base,
     };
-    let found = jobpack::discover(role, &texts)
-        .map_err(villa_err)?
-        .ok_or_else(|| {
-            invalid(format!(
-                "worktree: {} has no {} (`ratatoskr jobs pack show` reads it)",
-                top.display(),
-                vordr::jobs::FILE
-            ))
-        })?;
-    // no word: the project file's default pipeline (the old `drgnx-check.sh` with no stage ran its quick one)
-    default_words(&mut words, found.pack.default_pipeline.as_deref()).map_err(invalid)?;
     let check = inner.new_id().replace('j', "c");
     let tree_key = frozen.input_key.clone();
-    let env = format!("{}\n{}", env_stamp(), local_platform());
-    let req = graph::Request {
-        check: &check,
-        role,
-        fresh: p.fresh,
-        words: &words,
-        image: p.image.as_ref().map(|i| i.as_str()),
-    };
-    let allow = q.allow_list(&who.0, "image");
-    // the graph reads the frozen tree and nothing else; no await while it does
+    let env = format!(
+        "{}\n{}",
+        leidangr::exec::env_stamp_ready().await,
+        local_platform()
+    );
+    let allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
+    let fleet = q.fleet_arch().await.map_err(villa_err)?;
+    // the pack and the graph read the frozen tree (git) and nothing else: one blocking hop, no await while they do
     let planned = {
-        let facts = TreeFacts {
-            tree_key: &format!("{}:{}", frozen.tree, tree_key),
-            listing: files.listing(),
-            overlay: &frozen.pack_overlay,
-            env_stamp: &env,
-            project: project.as_str(),
-            arch: &|declared, host| q.target_arch(declared, host),
-            tree: &files,
-        };
-        graph::graph(
-            &found,
-            &req,
-            &facts,
-            &NoRegistry,
-            &mut TagDigests::default(),
-            allow,
-        )
-        .map_err(villa_err)?
+        let (files, frozen, project, top, base_listing, check) = (
+            files.clone(),
+            frozen.clone(),
+            project.clone(),
+            top.clone(),
+            base_listing.clone(),
+            check.clone(),
+        );
+        let (fresh, image) = (p.fresh, p.image.as_ref().map(|i| i.as_str().to_owned()));
+        let tree_key = tree_key.clone();
+        crate::clock::blocking(move |b| -> Result<_, Error> {
+            let found = jobpack::discover(b, role, &texts)
+                .map_err(villa_err)?
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "worktree: {} has no {} (`ratatoskr jobs pack show` reads it)",
+                        top.display(),
+                        vordr::jobs::FILE
+                    ))
+                })?;
+            // no word: the project file's default pipeline (the old `drgnx-check.sh` with no stage ran its quick one)
+            default_words(&mut words, found.pack.default_pipeline.as_deref()).map_err(invalid)?;
+            let req = graph::Request {
+                check: &check,
+                role,
+                fresh,
+                words: &words,
+                image: image.as_deref(),
+            };
+            let facts = TreeFacts {
+                tree_key: &format!("{}:{}", frozen.tree, tree_key),
+                listing: files.listing(),
+                base_listing: base_listing.as_deref(),
+                now: crate::clock::wall_secs() as u64,
+                overlay: &frozen.pack_overlay,
+                env_stamp: &env,
+                project: project.as_str(),
+                arch: &|declared, host| {
+                    leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                },
+                tree: &*files,
+            };
+            let planned = graph::graph(
+                b,
+                &found,
+                &req,
+                &facts,
+                &NoRegistry,
+                &mut TagDigests::default(),
+                allow,
+            )
+            .map_err(villa_err)?;
+            Ok((found, planned))
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
     };
+    let (found, planned) = planned;
+    // a fetch's build is given the files it names, never the whole tree (`Frozen::for_fetch`)
+    // (it reads the base commit's `config` files from git: on a git thread)
+    let frozen = keep_fetches_of(
+        frozen,
+        planned.iter().map(|pl| pl.job.artifacts.clone()).collect(),
+        (top.clone(), at.clone()),
+        files.listing().into(),
+        base_listing.clone(),
+    )
+    .await
+    .map_err(villa_err)?;
     saman::lock(&inner.frozen).insert(check.clone(), Arc::new(frozen.clone()));
     let mut jobs: BTreeMap<String, String> = BTreeMap::new();
     let mut stages = vec![];
     let mut ends: BTreeMap<String, JobEnd> = BTreeMap::new();
     let mut recs = vec![];
     let mut artifacts: Vec<String> = vec![];
-    let runners = q.runners() > 0;
+    let runners = q.runners().await.map_err(villa_err)? > 0;
     for pl in &planned {
         artifacts.extend(pl.job.artifacts.iter().map(|a| a.key.0.clone()));
         let ident = &pl.job.identity;
         // the job store's passes answer a job (every unit of it passed at its key; the stage's identity holds the role,
         // so a gate's passes answer a gate's check only); a job in flight is joined
-        let hit = q.reusable(
-            &pl.job.stage_id,
-            &pl.job.tree_key,
-            files.listing(),
-            p.fresh,
-            pl.job.timing,
-        );
+        let hit = q
+            .reusable(
+                &pl.job.stage_id,
+                &pl.job.tree_key,
+                files.listing(),
+                p.fresh,
+                pl.job.timing,
+            )
+            .await
+            .map_err(villa_err)?;
         if let Some((from, at)) = hit {
             let id = from.clone();
             ends.insert(
@@ -502,6 +613,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                     started: at,
                     ended: at,
                     log: None,
+                    rows: vec![],
                 },
             );
             stages.push(StageStarted {
@@ -512,10 +624,13 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             recs.push(StageRec {
                 stage: pl.stage.clone(),
                 job: id,
+                command: Some(pl.argv.join(" ")),
+                filter: pl.select.clone(),
+                needs: pl.needs.clone(),
             });
             continue;
         }
-        if let Some(live) = q.find_live(ident, role) {
+        if let Some(live) = q.find_live(ident, role).await.map_err(villa_err)? {
             jobs.insert(pl.stage.clone(), live.id.clone());
             stages.push(StageStarted {
                 stage: pl.stage.clone(),
@@ -525,6 +640,9 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             recs.push(StageRec {
                 stage: pl.stage.clone(),
                 job: live.id,
+                command: Some(pl.argv.join(" ")),
+                filter: pl.select.clone(),
+                needs: pl.needs.clone(),
             });
             continue;
         }
@@ -639,6 +757,9 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         recs.push(StageRec {
             stage: pl.stage.clone(),
             job: id,
+            command: Some(pl.argv.join(" ")),
+            filter: pl.select.clone(),
+            needs: pl.needs.clone(),
         });
     }
     artifacts.sort();
@@ -654,9 +775,13 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             role: role_wire,
             stages: recs,
             artifacts,
+            submitter: c.sid.clone().unwrap_or_else(|| "user".into()),
+            pipeline: found.pack.stages.iter().map(|e| e.name.clone()).collect(),
         },
         ends,
-    );
+    )
+    .await
+    .map_err(villa_err)?;
     Ok(CheckStarted {
         check,
         project,
@@ -664,10 +789,113 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     })
 }
 
+/// FROZEN with the inputs of every fetch artifact among USES (one list per planned job) kept, so a fetch's build is given
+/// the files it names, never the whole tree ([`sync::Frozen::for_fetch`]). WHERE is the worktree and the commit a gate's
+/// `config` files are read at: that is git, so it runs on a git thread. LISTING is the tree's files; BASE_LISTING the
+/// base commit's (a gate).
+async fn keep_fetches_of(
+    frozen: sync::Frozen,
+    uses: Vec<Vec<forseti::ArtifactUse>>,
+    (top, at): (std::path::PathBuf, String),
+    listing: std::sync::Arc<[(String, String)]>,
+    base_listing: Option<Vec<(String, String)>>,
+) -> villa::Result<sync::Frozen> {
+    let blobs = frozen.blobs.clone();
+    let mut kept = frozen;
+    saman::blocking::GIT
+        .run(
+            "check-keep-fetches",
+            move |b| -> villa::Result<sync::Frozen> {
+                let config = |p: &str| sync::base_file_entry(b, &top, &at, &blobs, p);
+                let base = base_listing.as_deref().map(|listing| sync::Base {
+                    listing,
+                    config: &config,
+                });
+                for artifacts in &uses {
+                    kept.keep_fetches(b, artifacts, &listing, base)?;
+                }
+                Ok(kept)
+            },
+        )
+        .await
+        .and_then(|kept| kept)
+}
+
 /// `HH:MM UTC` of T seconds since the epoch.
 fn utc(t: u64) -> String {
     let day = t % 86400;
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+
+    /// A use of the artifact built by a job that keeps KEEP.
+    fn fetch_use(key: &str, keep: forseti::FetchKeep) -> forseti::ArtifactUse {
+        let mut spec = leidangr::runners::queue::blank_spec("deps");
+        spec.derived.fetch = Some(keep);
+        forseti::ArtifactUse {
+            name: "deps".into(),
+            kind: "command".into(),
+            use_: "ro".into(),
+            at: None,
+            key: forseti::ArtifactKey(key.into()),
+            route: None,
+            build: Some(Box::new(spec)),
+        }
+    }
+
+    /// [D] pure (a temp blob store): the check path keeps the inputs of a fetch artifact among a planned job's uses
+    /// (`check.rs::start` calls [`keep_fetches_of`]): the fetch's build is then given the files it names, never the whole
+    /// tree. Without the `keep_fetches` call, `fetched` stays empty.
+    #[test]
+    fn the_check_path_keeps_the_inputs_of_a_fetch_artifact() {
+        saman::block_on_current(async move {
+            let t = tempfile::tempdir().unwrap();
+            let l = |p: &str, b: &str| (p.to_string(), b.to_string());
+            let listing: Vec<(String, String)> = vec![
+                l("Cargo.lock", "lock"),
+                l("Cargo.toml", "toml"),
+                l("scripts/x.sh", "x"),
+                l("src/lib.rs", "lib"),
+            ];
+            let frozen = sync::Frozen {
+                worktree: "/w".into(),
+                repo: "p".into(),
+                commit: "a".repeat(40),
+                tree: "b".repeat(40),
+                manifest: vec![],
+                extras: vec![],
+                input_key: "k".into(),
+                blobs: t.path().join("blobs"),
+                pack_overlay: vec![],
+                origin_url: None,
+                not_on_origin: 0,
+                visibility: sync::Visibility::Private,
+                shared_overlay: false,
+                tree_bytes: 0,
+                fetched: vec![],
+            };
+            let key = "b".repeat(64);
+            let keep = forseti::FetchKeep {
+                pins: vec!["Cargo.lock".into(), "Cargo.toml".into()],
+                tree: vec!["src/lib.rs".into()],
+                config: vec![],
+            };
+            let kept = keep_fetches_of(
+                frozen,
+                vec![vec![fetch_use(&key, keep)]],
+                ("/w".into(), "a".repeat(40)),
+                listing.into(),
+                None,
+            )
+            .await
+            .unwrap();
+            let keys: Vec<&str> = kept.fetched.iter().map(|f| f.key.as_str()).collect();
+            assert_eq!(keys, [key.as_str()], "the fetch's inputs are kept");
+        })
+    }
 }
 
 #[cfg(test)]

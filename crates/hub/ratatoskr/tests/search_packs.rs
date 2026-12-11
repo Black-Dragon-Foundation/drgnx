@@ -71,9 +71,11 @@ impl Machine {
     }
 
     /// The repo store `<state>/code/ID.db`, tier 1 over FILES only.
-    async fn repo(&self, id: &str, files: &[(&str, &str)]) -> CodeStore {
-        std::fs::create_dir_all(self.dir.path().join("code")).unwrap();
-        let s = CodeStore::open(&self.dir.path().join(format!("code/{id}.db"))).unwrap();
+    async fn repo(&self, b: &saman::Blocking, id: &str, files: &[(&str, &str)]) -> CodeStore {
+        eitri::fs::create_dir_all_async(self.dir.path().join("code"))
+            .await
+            .unwrap();
+        let s = CodeStore::open(b, &self.dir.path().join(format!("code/{id}.db"))).unwrap();
         let texts: HashMap<String, String> = files
             .iter()
             .map(|(p, t)| (p.to_string(), t.to_string()))
@@ -82,12 +84,12 @@ impl Machine {
         refresh(
             &s,
             &listed,
-            &|p: &str| {
+            &hrafn::read_with(move |_, p| {
                 texts
                     .get(p)
                     .map(|t| t.clone().into_bytes())
                     .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
-            },
+            }),
             &[],
         )
         .await
@@ -180,201 +182,229 @@ async fn import(
 /// where it was told, and carries the source-equivalence warning the CLI prints first.
 #[test]
 fn export_names_the_warning_and_the_fingerprint() {
-    saman::block_on_current(async move {
-        let a = Machine::new();
-        let s = a.repo("a", &[X, Y]).await;
-        a.embed(&s).await;
-        let (out, e) = a.pack(&s, "out.pack").await;
-        assert_eq!(e.path, out);
-        assert_eq!(e.fingerprint, tiny().fp.hex());
-        assert_eq!(e.keys as usize, key_count(&s).await);
-        assert!(e.keys > 3);
-        let sha: String = {
-            use sha2::{Digest, Sha256};
-            Sha256::digest(std::fs::read(&out).unwrap())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        };
-        assert_eq!(e.sha256, sha);
-        assert!(
-            packs::WARNING.contains("source-equivalent") && packs::WARNING.contains("recreate"),
-            "{}",
-            packs::WARNING
-        );
-        // a tree with no vectors anywhere has nothing to export
-        let b = Machine::new();
-        let t = b.repo("t", &[X]).await;
-        let none = packs::export(
-            &b.caches,
-            &t,
-            ExportScope::View(View::Base),
-            &b.dir.path().join("none.pack"),
-            1,
-            (None, None),
-        )
-        .await;
-        assert!(matches!(none, Err(PackError::Refused(_))), "{none:?}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let a = Machine::new();
+            let s = a.repo(b, "a", &[X, Y]).await;
+            a.embed(&s).await;
+            let (out, e) = a.pack(&s, "out.pack").await;
+            assert_eq!(e.path, out);
+            assert_eq!(e.fingerprint, tiny().fp.hex());
+            assert_eq!(e.keys as usize, key_count(&s).await);
+            assert!(e.keys > 3);
+            let sha: String = {
+                use sha2::{Digest, Sha256};
+                Sha256::digest(eitri::fs::read_async(&out).await.unwrap())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            };
+            assert_eq!(e.sha256, sha);
+            assert!(
+                packs::WARNING.contains("source-equivalent") && packs::WARNING.contains("recreate"),
+                "{}",
+                packs::WARNING
+            );
+            // a tree with no vectors anywhere has nothing to export
+            let token = b;
+            let b = Machine::new();
+            let t = b.repo(token, "t", &[X]).await;
+            let none = packs::export(
+                &b.caches,
+                &t,
+                ExportScope::View(View::Base),
+                &b.dir.path().join("none.pack"),
+                1,
+                (None, None),
+            )
+            .await;
+            assert!(matches!(none, Err(PackError::Refused(_))), "{none:?}");
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (Review Focus 5). A pack imported on a machine with none of the code keeps nothing, and says so.
 #[test]
 fn import_without_the_code_keeps_nothing() {
-    saman::block_on_current(async move {
-        let a = Machine::new();
-        let s = a.repo("a", &[X, Y]).await;
-        a.embed(&s).await;
-        let (pack, e) = a.pack(&s, "p.pack").await;
-        let b = Machine::new();
-        let got = import(&b, &pack, &[], &[tiny().fp], false).await.unwrap();
-        assert_eq!(got.keys_in_pack, e.keys);
-        assert_eq!(got.kept, 0);
-        assert_eq!(got.skipped_unreferenced, e.keys);
-        assert_eq!(got.already_had, 0);
-        assert_eq!(got.fingerprint, tiny().fp.hex());
-        assert_eq!(
-            got.summary(),
-            format!("0 of {} keys kept: no repo here references them", e.keys)
-        );
-        // nothing of it is in the cache
-        let c = b.caches.get(&tiny()).await.unwrap();
-        assert!(c.get(KeyKind::Chunk, &[[0; 32]]).await.unwrap().is_empty());
-        let s2 = b.repo("b", &[X]).await;
-        assert_eq!(b.have(&s2).await, 0);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let a = Machine::new();
+            let s = a.repo(b, "a", &[X, Y]).await;
+            a.embed(&s).await;
+            let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
+            let b = Machine::new();
+            let got = import(&b, &pack, &[], &[tiny().fp], false).await.unwrap();
+            assert_eq!(got.keys_in_pack, e.keys);
+            assert_eq!(got.kept, 0);
+            assert_eq!(got.skipped_unreferenced, e.keys);
+            assert_eq!(got.already_had, 0);
+            assert_eq!(got.fingerprint, tiny().fp.hex());
+            assert_eq!(
+                got.summary(),
+                format!("0 of {} keys kept: no repo here references them", e.keys)
+            );
+            // nothing of it is in the cache
+            let c = b.caches.get(&tiny()).await.unwrap();
+            assert!(c.get(KeyKind::Chunk, &[[0; 32]]).await.unwrap().is_empty());
+            let s2 = b.repo(token, "b", &[X]).await;
+            assert_eq!(b.have(&s2).await, 0);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. Of a pack of two files only the keys of the one this machine's repo has are kept, an open repo's among
 /// them (its holder says what it holds); a second import adds nothing and says it had them.
 #[test]
 fn import_keeps_only_referenced_keys() {
-    saman::block_on_current(async move {
-        let a = Machine::new();
-        let s = a.repo("a", &[X, Y]).await;
-        a.embed(&s).await;
-        let (pack, e) = a.pack(&s, "p.pack").await;
-        let b = Machine::new();
-        let only_x = b.repo("b", &[X]).await;
-        let wanted = key_count(&only_x).await as u64;
-        assert!(wanted > 1 && wanted < e.keys);
-        let open = [HeldStore {
-            store: &only_x,
-            root: b.dir.path(),
-        }];
-        let got = import(&b, &pack, &open, &[tiny().fp], false).await.unwrap();
-        assert_eq!(got.kept, wanted);
-        assert_eq!(got.skipped_unreferenced, e.keys - wanted);
-        assert_eq!(got.already_had, 0);
-        assert_eq!(b.have(&only_x).await as u64, wanted);
-        // a second import of the pack adds nothing and says it had them
-        let again = import(&b, &pack, &open, &[tiny().fp], false).await.unwrap();
-        assert_eq!((again.kept, again.already_had), (0, wanted));
-        // y's keys are not there: a repo holding y finds all of its keys missing
-        let y_store = b.repo("y", &[Y]).await;
-        let c = b.caches.get(&tiny()).await.unwrap();
-        let still = missing(&y_store, &c, 10_000).await.unwrap();
-        assert!(
-            still.iter().any(|(k, _, _)| *k == KeyKind::Chunk),
-            "y's chunk is not there"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let a = Machine::new();
+            let s = a.repo(b, "a", &[X, Y]).await;
+            a.embed(&s).await;
+            let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
+            let b = Machine::new();
+            let only_x = b.repo(token, "b", &[X]).await;
+            let wanted = key_count(&only_x).await as u64;
+            assert!(wanted > 1 && wanted < e.keys);
+            let open = [HeldStore {
+                store: &only_x,
+                root: b.dir.path(),
+            }];
+            let got = import(&b, &pack, &open, &[tiny().fp], false).await.unwrap();
+            assert_eq!(got.kept, wanted);
+            assert_eq!(got.skipped_unreferenced, e.keys - wanted);
+            assert_eq!(got.already_had, 0);
+            assert_eq!(b.have(&only_x).await as u64, wanted);
+            // a second import of the pack adds nothing and says it had them
+            let again = import(&b, &pack, &open, &[tiny().fp], false).await.unwrap();
+            assert_eq!((again.kept, again.already_had), (0, wanted));
+            // y's keys are not there: a repo holding y finds all of its keys missing
+            let y_store = b.repo(token, "y", &[Y]).await;
+            let c = b.caches.get(&tiny()).await.unwrap();
+            let still = missing(&y_store, &c, 10_000).await.unwrap();
+            assert!(
+                still.iter().any(|(k, _, _)| *k == KeyKind::Chunk),
+                "y's chunk is not there"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. With `keep_all` the whole pack goes into the cache, referenced or not.
 #[test]
 fn keep_all_keeps_everything() {
-    saman::block_on_current(async move {
-        let a = Machine::new();
-        let s = a.repo("a", &[X, Y]).await;
-        a.embed(&s).await;
-        let (pack, e) = a.pack(&s, "p.pack").await;
-        let b = Machine::new();
-        let got = import(&b, &pack, &[], &[tiny().fp], true).await.unwrap();
-        assert_eq!((got.kept, got.skipped_unreferenced), (e.keys, 0));
-        // the repo that opens later finds every vector
-        let later = b.repo("later", &[X, Y]).await;
-        assert_eq!(b.have(&later).await as u64, e.keys);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let a = Machine::new();
+            let s = a.repo(b, "a", &[X, Y]).await;
+            a.embed(&s).await;
+            let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
+            let b = Machine::new();
+            let got = import(&b, &pack, &[], &[tiny().fp], true).await.unwrap();
+            assert_eq!((got.kept, got.skipped_unreferenced), (e.keys, 0));
+            // the repo that opens later finds every vector
+            let later = b.repo(token, "later", &[X, Y]).await;
+            assert_eq!(b.have(&later).await as u64, e.keys);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. A pack of a fingerprint no source or engine of this machine can produce for queries is refused (its
 /// vectors would never be searched), and nothing is created; `keep_all` takes it anyway.
 #[test]
 fn unknown_fingerprint_is_refused() {
-    saman::block_on_current(async move {
-        let a = Machine::new();
-        let s = a.repo("a", &[X]).await;
-        a.embed(&s).await;
-        let (pack, _) = a.pack(&s, "p.pack").await;
-        let b = Machine::new();
-        let _repo = b.repo("b", &[X]).await;
-        let other = {
-            let mut r = tiny().record;
-            r.model_id = "someone-elses-model".into();
-            Identity::new(r, "other").fp
-        };
-        let refused = import(&b, &pack, &[], &[other], false).await.unwrap_err();
-        assert!(
-            matches!(&refused, PackError::Refused(m) if m.contains(&tiny().fp.hex16())),
-            "{refused:?}"
-        );
-        assert!(
-            !b.dir.path().join("vectors").exists(),
-            "no cache file for a refused fingerprint"
-        );
-        let taken = import(&b, &pack, &[], &[other], true).await.unwrap();
-        assert!(taken.keys_in_pack > 0);
-        assert_eq!(taken.kept, taken.keys_in_pack);
-        // and a pack that is not one is refused as such
-        let junk = b.dir.path().join("junk");
-        eitri::fs::write(&junk, b"nothing").unwrap();
-        assert!(matches!(
-            import(&b, &junk, &[], &[tiny().fp], false).await,
-            Err(PackError::Store(_)) | Err(PackError::Refused(_))
-        ));
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let a = Machine::new();
+            let s = a.repo(b, "a", &[X]).await;
+            a.embed(&s).await;
+            let (pack, _) = a.pack(&s, "p.pack").await;
+            let token = b;
+            let b = Machine::new();
+            let _repo = b.repo(token, "b", &[X]).await;
+            let other = {
+                let mut r = tiny().record;
+                r.model_id = "someone-elses-model".into();
+                Identity::new(r, "other").fp
+            };
+            let refused = import(&b, &pack, &[], &[other], false).await.unwrap_err();
+            assert!(
+                matches!(&refused, PackError::Refused(m) if m.contains(&tiny().fp.hex16())),
+                "{refused:?}"
+            );
+            assert!(
+                !eitri::fs::present_async(&b.dir.path().join("vectors")).await,
+                "no cache file for a refused fingerprint"
+            );
+            let taken = import(&b, &pack, &[], &[other], true).await.unwrap();
+            assert!(taken.keys_in_pack > 0);
+            assert_eq!(taken.kept, taken.keys_in_pack);
+            // and a pack that is not one is refused as such
+            let junk = b.dir.path().join("junk");
+            eitri::fs::write_async(&junk, b"nothing").await.unwrap();
+            assert!(matches!(
+                import(&b, &junk, &[], &[tiny().fp], false).await,
+                Err(PackError::Store(_)) | Err(PackError::Refused(_))
+            ));
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (MP-21). A repo this hub has not opened, a store file under `<state>/code/`, still proves possession: its
 /// keys are kept.
 #[test]
 fn closed_repo_on_disk_counts_as_possession() {
-    saman::block_on_current(async move {
-        let a = Machine::new();
-        let s = a.repo("a", &[X, Y]).await;
-        a.embed(&s).await;
-        let (pack, e) = a.pack(&s, "p.pack").await;
-        let b = Machine::new();
-        let closed = b.repo("closed", &[Y]).await;
-        let wanted = key_count(&closed).await as u64;
-        saman::spawn_blocking("close-machine", move || closed.shutdown())
-            .await
-            .unwrap();
-        let got = import(&b, &pack, &[], &[tiny().fp], false).await.unwrap();
-        assert_eq!(got.kept, wanted, "{got:?}");
-        assert_eq!(got.skipped_unreferenced, e.keys - wanted);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let a = Machine::new();
+            let s = a.repo(b, "a", &[X, Y]).await;
+            a.embed(&s).await;
+            let (pack, e) = a.pack(&s, "p.pack").await;
+            let token = b;
+            let b = Machine::new();
+            let closed = b.repo(token, "closed", &[Y]).await;
+            let wanted = key_count(&closed).await as u64;
+            saman::spawn_blocking("close-machine", move |_b| closed.shutdown())
+                .await
+                .unwrap();
+            let got = import(&b, &pack, &[], &[tiny().fp], false).await.unwrap();
+            assert_eq!(got.kept, wanted, "{got:?}");
+            assert_eq!(got.skipped_unreferenced, e.keys - wanted);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. After an import the repo's tier 2 is offered nothing: the keys it would embed are all there, the eval's
 /// "embedded 0".
 #[test]
 fn import_then_query_embeds_nothing() {
-    saman::block_on_current(async move {
-        let a = Machine::new();
-        let s = a.repo("a", &[X, Y]).await;
-        a.embed(&s).await;
-        let (pack, _) = a.pack(&s, "p.pack").await;
-        let b = Machine::new();
-        let fresh = b.repo("b", &[X, Y]).await;
-        let c = b.caches.get(&tiny()).await.unwrap();
-        assert!(!missing(&fresh, &c, 10_000).await.unwrap().is_empty());
-        let open = [HeldStore {
-            store: &fresh,
-            root: b.dir.path(),
-        }];
-        import(&b, &pack, &open, &[tiny().fp], false).await.unwrap();
-        assert!(missing(&fresh, &c, 10_000).await.unwrap().is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let a = Machine::new();
+            let s = a.repo(b, "a", &[X, Y]).await;
+            a.embed(&s).await;
+            let (pack, _) = a.pack(&s, "p.pack").await;
+            let token = b;
+            let b = Machine::new();
+            let fresh = b.repo(token, "b", &[X, Y]).await;
+            let c = b.caches.get(&tiny()).await.unwrap();
+            assert!(!missing(&fresh, &c, 10_000).await.unwrap().is_empty());
+            let open = [HeldStore {
+                store: &fresh,
+                root: b.dir.path(),
+            }];
+            import(&b, &pack, &open, &[tiny().fp], false).await.unwrap();
+            assert!(missing(&fresh, &c, 10_000).await.unwrap().is_empty());
+        })
     })
+    .unwrap()
 }

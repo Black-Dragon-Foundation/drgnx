@@ -1,0 +1,169 @@
+//! Keys in context: the focus's terms for `lykill`'s `when` (`focus == File`, `doc == Palette`), and the list keys
+//! that move the selection inside the event, with no frame in between. A list's selection is a key (it survives a
+//! resync: the new items find it again); lists of one group share one.
+
+use bod::CommandId;
+use lykill::{KeyCode, KeyContext, KeyEvent, Named, Resolution};
+use tafl::{Engine, Key, Origin};
+
+use crate::block::{BlockId, Kind};
+use crate::host::Documents;
+use crate::input::Handled;
+use crate::layout::{Anchor, Hit};
+
+/// The key context of a focus: `focus` is the innermost presentation's type, `doc` the document's name.
+pub fn context_terms(focus: &Hit, doc: &str) -> KeyContext {
+    let cx = KeyContext::new().with("doc", doc);
+    match focus.ty {
+        Some(ty) => cx.with("focus", ty),
+        None => cx,
+    }
+}
+
+impl Documents {
+    /// A key press in window WINDOW: Tab walks the focus; the focused list or field takes its keys; then the keymap
+    /// resolves the key in the focus's context, and a typed command runs with the focus's object.
+    pub fn key(
+        &mut self,
+        b2: &saman::Blocking,
+        e: &mut Engine,
+        window: u64,
+        ev: KeyEvent,
+    ) -> Handled {
+        let plain = !ev.ctrl && !ev.alt && !ev.sup;
+        if plain && ev.key == KeyCode::Named(Named::Tab) {
+            return if self.tab(window, ev.shift) {
+                Handled::Yes
+            } else {
+                Handled::No
+            };
+        }
+        let focus = self.focused(window);
+        if let (Some(b), true, KeyCode::Named(k)) = (focus, plain, ev.key)
+            && (self.list_key(e, b, k) || self.field_key(b2, e, b, k))
+        {
+            return Handled::Yes;
+        }
+        let cx = match focus {
+            Some(b) => {
+                let doc = self.doc_name(b);
+                context_terms(&self.hit_of(b), &doc)
+            }
+            None => KeyContext::new(),
+        };
+        let Resolution::Command(id) = self.inp.keymap.resolve(&[ev], &cx) else {
+            return Handled::No;
+        };
+        let id = CommandId::from(id.as_str());
+        let Some(c) = self.cmds.by_id.get(&id) else {
+            return Handled::No;
+        };
+        let obj = focus.and_then(|b| self.object(b));
+        let args: Vec<tafl::AnyObj> = match obj {
+            Some(o) if c.params.first() == Some(&o.ty()) => vec![o],
+            _ => Vec::new(),
+        };
+        if let Err(err) = self.run(e, &id, &args, Origin::User) {
+            tracing::warn!("the command `{id}` failed: {err}");
+        }
+        Handled::Yes
+    }
+
+    /// B as a hit: B and the blocks above it, innermost first, and the object it shows.
+    pub(crate) fn hit_of(&self, b: BlockId) -> Hit {
+        let mut blocks = Vec::new();
+        let mut at = Some(b);
+        while let Some(x) = at {
+            let Some(n) = self.tree.get(x) else { break };
+            blocks.push(x);
+            at = n.parent;
+        }
+        let object = self.object(b);
+        Hit {
+            chain: blocks.iter().filter_map(|x| self.key_of(*x)).collect(),
+            blocks,
+            object,
+            ty: object.map(|o| o.ty()),
+        }
+    }
+
+    /// The name of the document B belongs to.
+    fn doc_name(&self, b: BlockId) -> String {
+        self.tree
+            .get(b)
+            .and_then(|n| self.instance(n.key.instance))
+            .map(|x| x.name.to_string())
+            .unwrap_or_default()
+    }
+
+    /// A list key on list block B: down, up, home, end, page down and page up move the selection now; a row out of
+    /// view becomes the list's anchor.
+    fn list_key(&mut self, e: &mut Engine, b: BlockId, k: Named) -> bool {
+        let Some(Kind::Each {
+            list,
+            windowed: true,
+            view,
+            ..
+        }) = self.tree.get(b).map(|n| &n.kind)
+        else {
+            return false;
+        };
+        let (list, view) = (*list, *view);
+        let len = list.len_now(e);
+        if len == 0 {
+            return false;
+        }
+        let (first, count) = e.peek(view);
+        let page = count.max(1);
+        let cur = self.selection(e, b).and_then(|k| list.index_now(e, k));
+        let to = match k {
+            Named::Down => cur.map_or(0, |i| (i + 1).min(len - 1)),
+            Named::Up => cur.map_or(0, |i| i.saturating_sub(1)),
+            Named::Home => 0,
+            Named::End => len - 1,
+            Named::PageDown => cur.map_or(0, |i| (i + page).min(len - 1)),
+            Named::PageUp => cur.map_or(0, |i| i.saturating_sub(page)),
+            _ => return false,
+        };
+        let Some(key) = list.key_now(e, to) else {
+            return false;
+        };
+        self.select(b, key);
+        if to < first || to >= first + count {
+            self.scroll_to(
+                b,
+                Anchor {
+                    key,
+                    offset: kvardi::Lp(0.0),
+                },
+            );
+        }
+        true
+    }
+
+    /// The name of B's selection: its group, or the list itself.
+    fn selection_name(&self, b: BlockId) -> String {
+        self.tree
+            .get(b)
+            .and_then(|n| n.mods.group.clone())
+            .map_or_else(
+                || format!("list {}.{}", b.idx, b.round),
+                |g| format!("group {g}"),
+            )
+    }
+
+    /// List block B's selected item (its group's, when it has one), while the item is in the list.
+    pub fn selection(&self, e: &mut Engine, b: BlockId) -> Option<Key> {
+        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return None;
+        };
+        let k = *self.inp.selection.get(&self.selection_name(b))?;
+        list.index_now(e, k).map(|_| k)
+    }
+
+    /// Select the item with key K in list block B (and in every list of its group).
+    pub fn select(&mut self, b: BlockId, k: Key) {
+        let name = self.selection_name(b);
+        self.inp.selection.insert(name, k);
+    }
+}

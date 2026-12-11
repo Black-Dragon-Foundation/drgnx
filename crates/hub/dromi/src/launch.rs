@@ -61,10 +61,22 @@ pub async fn spawn(
             "a chat has no worktree: use spawn_plain or spawn_chat",
         ));
     }
-    let (plan, mut shape) = worktree_launch(plan, req);
+    let (plan, req) = (plan.clone(), req.clone());
+    let (plan, mut shape) = on_fs(move |b| Ok(worktree_launch(b, &plan, &req))).await?;
     shape.browser = browser;
     shape.resume = resume;
     launch(env, &plan, &shape).await.map(with_stdin)
+}
+
+/// F, the part of a launch that reads and writes files (the git folders, the session dir, the spec), on the blocking
+/// `FS` class: never on the caller's runtime thread.
+async fn on_fs<T: Send + 'static>(
+    f: impl FnOnce(&saman::Blocking) -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    saman::blocking::FS
+        .run("dromi-launch", f)
+        .await
+        .unwrap_or_else(|e| Err(refusal(&format!("the launch's file step did not run: {e}"))))
 }
 
 /// An agent session's launch: the hub speaks ACP on the agent's stdin and stdout, so its stdin is a pipe, not the
@@ -77,9 +89,14 @@ pub fn with_stdin(mut launch: Launch) -> Launch {
 /// The plan and shape of a worker's or manager's launch: its worktree writable, and the hooks and config of the git
 /// folder inside it pinned read-only next to the lock's protected paths ([`sandbox::git_access`]).  The user's
 /// repository is never writable: a plan run's or a manager worker's tree is a snapshot with a `.git` of its own.
-pub fn worktree_launch(plan: &LaunchPlan, req: &SandboxReq) -> (LaunchPlan, SessionShape) {
+pub fn worktree_launch(
+    b: &saman::Blocking,
+    plan: &LaunchPlan,
+    req: &SandboxReq,
+) -> (LaunchPlan, SessionShape) {
     let mut plan = plan.clone();
-    plan.protected_ro.extend(sandbox::git_access(&req.worktree));
+    plan.protected_ro
+        .extend(sandbox::git_access(b, &req.worktree));
     let write = vec![req.worktree.clone()];
     let shape = SessionShape {
         sid: req.sid.clone(),
@@ -103,7 +120,14 @@ pub async fn spawn_plain(
     browser: Option<sandbox::BrowserShape>,
     resume: Option<crate::Grant>,
 ) -> Result<Launch, Refusal> {
-    let scratch = scratch_dir(env, sid)?;
+    // the scratch dir is made on the FS class, never this task's thread
+    let (made_in, made_for) = (env.clone(), sid.to_string());
+    let scratch = saman::blocking::FS
+        .run("dromi-scratch", move |b| {
+            scratch_dir(b, &made_in, &made_for)
+        })
+        .await
+        .map_err(|e| refusal(&format!("the scratch dir: {e}")))??;
     let shape = SessionShape {
         sid: sid.to_string(),
         cwd: scratch.clone(),
@@ -126,7 +150,13 @@ pub async fn spawn_chat(
     browser: Option<sandbox::BrowserShape>,
     resume: Option<crate::Grant>,
 ) -> Result<Launch, Refusal> {
-    let (plan, mut shape) = chat_launch(env, plan, sid, project)?;
+    let (env2, plan, sid, project) = (
+        env.clone(),
+        plan.clone(),
+        sid.to_owned(),
+        project.to_path_buf(),
+    );
+    let (plan, mut shape) = on_fs(move |b| chat_launch(b, &env2, &plan, &sid, &project)).await?;
     shape.browser = browser;
     shape.resume = resume;
     launch(env, &plan, &shape).await.map(with_stdin)
@@ -140,19 +170,20 @@ pub async fn spawn_chat(
 /// A linked worktree's (or a submodule's) git folders outside the project are read-only too ([`outside_git_dirs`]), so
 /// `git log` and `git diff` work in it; they are never writable.
 pub fn chat_launch(
+    b: &saman::Blocking,
     env: &Env,
     plan: &LaunchPlan,
     sid: &str,
     project: &Path,
 ) -> Result<(LaunchPlan, SessionShape), Refusal> {
-    let dir = sandbox::true_name(project)
-        .filter(|p| p.is_dir())
+    let dir = sandbox::true_name(b, project)
+        .filter(|p| eitri::fs::is_dir(b, p))
         .ok_or_else(|| setup(project, "the chat's project is not a folder"))?;
-    let scratch = scratch_dir(env, sid)?;
+    let scratch = scratch_dir(b, env, sid)?;
     let mut plan = plan.clone();
     plan.protected_ro.clear();
     let mut read = vec![dir.clone()];
-    read.extend(outside_git_dirs(&dir)?);
+    read.extend(outside_git_dirs(b, &dir)?);
     let shape = SessionShape {
         sid: sid.to_string(),
         cwd: dir,
@@ -171,12 +202,12 @@ pub fn chat_launch(
 /// refs and config).  The common folder is given, and the own one when it is not inside it.  A plain checkout (`.git`
 /// a folder) or no `.git` needs none.  A `.git` file whose folders do not resolve is refused: the chat's git would read
 /// nothing, and a path that is not its true name is never bound.
-pub fn outside_git_dirs(project: &Path) -> Result<Vec<PathBuf>, Refusal> {
+pub fn outside_git_dirs(b: &saman::Blocking, project: &Path) -> Result<Vec<PathBuf>, Refusal> {
     let dot = project.join(".git");
-    if !dot.symlink_metadata().is_ok_and(|m| m.is_file()) {
+    if !eitri::fs::symlink_metadata(b, &dot).is_ok_and(|m| m.is_file()) {
         return Ok(vec![]);
     }
-    let g = sandbox::git_dirs(project)
+    let g = sandbox::git_dirs(b, project)
         .ok_or_else(|| setup(&dot, "names a git folder that does not resolve"))?;
     let mut out: Vec<PathBuf> = Vec::new();
     for d in [g.common, g.gitdir] {
@@ -213,7 +244,8 @@ pub fn kind(role: Role, cwd: &Path, scratch: &Path) -> Kind {
 pub async fn launch(env: &Env, plan: &LaunchPlan, shape: &SessionShape) -> Result<Launch, Refusal> {
     let sb = detect().await?;
     let shape = with_replay_dirs(shape, spegill::replay_dirs().as_ref());
-    launch_on(env, &sb, plan, &shape)
+    let (env, plan) = (env.clone(), plan.clone());
+    on_fs(move |b| launch_on(b, &env, &sb, &plan, &shape)).await
 }
 
 /// SHAPE with a replay's directories added (the recording and the replayer's directory readable, its scratch directory
@@ -231,6 +263,7 @@ pub fn with_replay_dirs(shape: &SessionShape, dirs: Option<&spegill::ReplayDirs>
 /// removes it again when it was not there before.  A shape with the browser makes the browser host's socketpair: the
 /// host's end goes to the sandbox (`Sandbox::prepare`), the hub's end into the [`Launch`]; a refusal closes both.
 pub fn launch_on(
+    b: &saman::Blocking,
     env: &Env,
     sb: &Sandbox,
     plan: &LaunchPlan,
@@ -239,30 +272,36 @@ pub fn launch_on(
     let target = sb
         .target()
         .ok_or_else(|| refusal("no sandbox backend here"))?;
-    let new_dir = paths::session_dir(env, &paths::socket_path(env), &shape.sid)
+    let new_dir = paths::session_dir(env, &paths::socket_path(b, env), &shape.sid)
         .ok()
-        .filter(|d| std::fs::symlink_metadata(d).is_err());
-    let launched = launch_in(env, sb, target, plan, shape);
+        .filter(|d| eitri::fs::symlink_metadata(b, d).is_err());
+    let launched = launch_in(b, env, sb, target, plan, shape);
     if launched.is_err()
         && let Some(d) = new_dir
     {
         // empty, as it was just made; one that something filled since is left
-        annall::done(std::fs::remove_dir(d), "std::fs::remove_dir");
+        annall::done(eitri::fs::remove_dir(b, d), "std::fs::remove_dir");
     }
     launched
 }
 
 fn launch_in(
+    b: &saman::Blocking,
     env: &Env,
     sb: &Sandbox,
     target: gleipnir::Target,
     plan: &LaunchPlan,
     shape: &SessionShape,
 ) -> Result<Launch, Refusal> {
-    let ctx = sandbox::context(env);
-    let scratch = scratch_dir(env, &shape.sid)?;
-    let built = sandbox::session_spec(env, &ctx, plan, shape, &scratch, sb.tier(), target)?;
-    let valid = gleipnir::validate(built.spec, &ctx, target)?;
+    let ctx = sandbox::context(b, env);
+    let scratch = scratch_dir(b, env, &shape.sid)?;
+    let on = sandbox::On {
+        b,
+        tier: sb.tier(),
+        target,
+    };
+    let built = sandbox::session_spec(b, on, env, &ctx, plan, shape, &scratch)?;
+    let valid = gleipnir::validate(b, built.spec, &ctx, target)?;
     // the program by the path the spec showed it at; its arguments as the plan has them
     let command = std::iter::once(built.program.as_os_str())
         .chain(plan.argv.iter().skip(1).map(|a| a.as_os_str()))
@@ -277,6 +316,7 @@ fn launch_in(
         None => (None, None),
     };
     let prepared = sb.prepare(
+        b,
         valid,
         command,
         host,

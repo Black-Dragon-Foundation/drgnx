@@ -54,44 +54,54 @@ pub enum Make {
 }
 
 /// The bisect's shadow repository for the staging folder SOURCE under ROOT, made with alternates OBJECTS.  Blocking.
-pub fn stage_repo(root: &Path, source: &Path, objects: &[PathBuf]) -> villa::Result<PathBuf> {
+pub fn stage_repo(
+    b: &saman::Blocking,
+    root: &Path,
+    source: &Path,
+    objects: &[PathBuf],
+) -> villa::Result<PathBuf> {
     let repo = repo_of(root, source);
-    std::fs::create_dir_all(source)
+    eitri::fs::create_dir_all(b, source)
         .map_err(|e| villa::Error::io(format!("{}: {e}", source.display())))?;
-    std::fs::create_dir_all(&repo)
+    eitri::fs::create_dir_all(b, &repo)
         .map_err(|e| villa::Error::io(format!("{}: {e}", repo.display())))?;
-    if !repo.join("HEAD").exists() {
-        run_git(&repo, None, None, &["init", "--bare", "-q"])?;
+    if !eitri::fs::present(b, repo.join("HEAD")) {
+        run_git(b, &repo, None, None, &["init", "--bare", "-q"])?;
     }
     let info = repo.join("objects").join("info");
-    std::fs::create_dir_all(&info).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::create_dir_all(b, &info).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut text = String::new();
-    for o in objects.iter().filter(|o| o.is_dir()) {
+    for o in objects.iter().filter(|o| eitri::fs::is_dir(b, o)) {
         text.push_str(&o.to_string_lossy());
         text.push('\n');
     }
-    eitri::fs::write(info.join("alternates"), text).map_err(|e| villa::Error::io(e.to_string()))?;
+    eitri::fs::write(b, info.join("alternates"), text)
+        .map_err(|e| villa::Error::io(e.to_string()))?;
     Ok(repo)
 }
 
 /// Each pending state's tree written into REPO: the candidates, a state whose tree equals the one before it dropped
 /// (nothing to run).  Blocking.
-pub fn materialise(repo: &Path, pending: Vec<Pending>) -> villa::Result<Vec<Candidate>> {
+pub fn materialise(
+    b2: &saman::Blocking,
+    repo: &Path,
+    pending: Vec<Pending>,
+) -> villa::Result<Vec<Candidate>> {
     let index = repo.join("bisect-index");
-    let git = |args: &[&str]| run_git(repo, None, Some(&index), args);
+    let git = |args: &[&str]| run_git(b2, repo, None, Some(&index), args);
     let mut out: Vec<Candidate> = Vec::new();
     let mut base_modes: HashMap<String, HashMap<String, String>> = HashMap::new();
     for p in pending {
         let tree = match p.make {
             Make::Tree(t) => t,
             Make::Texts { base, texts } => {
-                annall::done(std::fs::remove_file(&index), "std::fs::remove_file");
+                annall::done(eitri::fs::remove_file(b2, &index), "std::fs::remove_file");
                 let modes = match &base {
                     Some(b) => {
                         git(&["read-tree", b])?;
                         base_modes
                             .entry(b.clone())
-                            .or_insert_with(|| modes_of(repo, b))
+                            .or_insert_with(|| modes_of(b2, repo, b))
                             .clone()
                     }
                     None => {
@@ -100,8 +110,8 @@ pub fn materialise(repo: &Path, pending: Vec<Pending>) -> villa::Result<Vec<Cand
                     }
                 };
                 for (path, text) in texts {
-                    let blob =
-                        hash_text(repo, &text).map_err(|e| villa::Error::invalid(e.to_string()))?;
+                    let blob = hash_text(b2, repo, &text)
+                        .map_err(|e| villa::Error::invalid(e.to_string()))?;
                     let mode = modes.get(&path).map_or("100644", String::as_str);
                     let info = format!("{mode},{blob},{path}");
                     git(&["update-index", "--add", "--cacheinfo", &info])?;
@@ -114,13 +124,14 @@ pub fn materialise(repo: &Path, pending: Vec<Pending>) -> villa::Result<Vec<Cand
         }
         out.push(Candidate { tree, ..p.cand });
     }
-    annall::done(std::fs::remove_file(&index), "std::fs::remove_file");
+    annall::done(eitri::fs::remove_file(b2, &index), "std::fs::remove_file");
     Ok(out)
 }
 
 /// Each regular file's mode in tree-ish BASE of REPO, by path.
-fn modes_of(repo: &Path, base: &str) -> HashMap<String, String> {
+fn modes_of(b: &saman::Blocking, repo: &Path, base: &str) -> HashMap<String, String> {
     run_git(
+        b,
         repo,
         None,
         None,
@@ -136,7 +147,7 @@ fn modes_of(repo: &Path, base: &str) -> HashMap<String, String> {
 }
 
 /// TEXT written into REPO as a blob: its id.
-fn hash_text(repo: &Path, text: &str) -> villa::Result<String> {
+fn hash_text(b: &saman::Blocking, repo: &Path, text: &str) -> villa::Result<String> {
     use std::io::Write;
     let mut c = crate::proc::Command::new("git")
         .env("GIT_DIR", repo)
@@ -145,6 +156,7 @@ fn hash_text(repo: &Path, text: &str) -> villa::Result<String> {
         .current_dir(repo)
         .args(["hash-object", "-w", "--stdin"])
         .spawn(
+            b,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,
             crate::proc::Io::Pipe,
@@ -168,7 +180,12 @@ fn hash_text(repo: &Path, text: &str) -> villa::Result<String> {
 
 /// The commits of GIT_DIR after GOOD (a commit) up to HEAD on the first-parent line, oldest first; with no GOOD, the
 /// ones made after the time SINCE (the newest [`bisect::STATES_MAX`]).  Blocking.
-pub fn commits(git_dir: &Path, good: Option<&str>, since: f64) -> villa::Result<Vec<Pending>> {
+pub fn commits(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    good: Option<&str>,
+    since: f64,
+) -> villa::Result<Vec<Pending>> {
     let range = good.map(|g| format!("{g}..HEAD"));
     let max = format!("-n{}", bisect::STATES_MAX);
     let mut args = vec![
@@ -178,7 +195,7 @@ pub fn commits(git_dir: &Path, good: Option<&str>, since: f64) -> villa::Result<
         "--format=%H%x09%T%x09%ct%x09%an%x09%s",
     ];
     args.push(range.as_deref().unwrap_or("HEAD"));
-    let text = run_git(git_dir, None, None, &args)?;
+    let text = run_git(b, git_dir, None, None, &args)?;
     let mut v: Vec<Pending> = text
         .lines()
         .filter_map(|l| {
@@ -208,61 +225,56 @@ pub fn commits(git_dir: &Path, good: Option<&str>, since: f64) -> villa::Result<
     Ok(v)
 }
 
-/// The saves and agent steps of the history HUB's branch for TREE after the time SINCE (AFTER: after that record), each
-/// as the branch's base with the documents as they were then.
+/// The agent steps (the takes of a session) of the trunk of BRANCH in the streams SVC after the time SINCE (AFTER: after
+/// the take that starts at that list index), each as the base commit BASE with the files as they were after the take.
 fn records(
-    hub: &crate::history::Hub,
-    tree: &crate::history::Tree,
-    after: Option<i64>,
+    b2: &saman::Blocking,
+    svc: &crate::streams::Service,
+    branch: &str,
+    base: Option<String>,
+    after: Option<usize>,
     since: f64,
 ) -> villa::Result<Vec<Pending>> {
-    use verdandi::{Kind, OpId};
-    hub.with(|h| {
-        let e = |e: verdandi::Error| e.to_string();
-        let Some(branch) = h
-            .find_branch(&tree.branch_name())
-            .map_err(e)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-        else {
-            return Ok(Vec::new());
-        };
-        let base = h
-            .base_of(branch)
-            .map_err(e)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let ops = h
-            .records_on(branch, after.map(OpId), &[Kind::Save, Kind::AgentStep])
-            .map_err(e)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let branch = branch.to_owned();
+    svc.call_sync(b2, move |b, st| {
+        let s = st.trunk(&branch)?;
+        let events = st.events(b, s, None, &skra::Version::default())?;
         let mut v = Vec::new();
-        for op in ops.into_iter().filter(|o| o.at > since) {
-            let texts = h
-                .texts_after(branch, op.id)
-                .map_err(e)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let author = h
-                .author_of(op.author)
-                .map_err(e)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let label = if op.summary.is_empty() {
-                match op.kind {
-                    Kind::AgentStep => "an agent's step".to_owned(),
-                    _ => "a save".to_owned(),
-                }
-            } else {
-                op.summary.clone()
+        for take in st.takes(b, s)? {
+            let Some(session) = take.cause.session.clone() else {
+                continue;
             };
+            if after.is_some_and(|a| take.index <= a) {
+                continue;
+            }
+            let at = events
+                .get(take.index)
+                .map_or(0.0, |e| e.time_ms as f64 / 1000.0);
+            if at <= since {
+                continue;
+            }
+            let version = st.version_at(b, s, take.index + take.count)?;
+            let mut texts = Vec::new();
+            for (path, doc) in st.paths(b, s)? {
+                let d = st.doc_at(b, s, doc, &version)?;
+                if d.exists {
+                    texts.push((
+                        path.to_string_lossy().into_owned(),
+                        d.text.into_iter().collect::<String>(),
+                    ));
+                }
+            }
             v.push(Pending {
                 cand: Candidate {
-                    id: format!("record-{}", op.id.0),
-                    kind: op.kind.as_str().to_owned(),
-                    at: op.at,
-                    label,
-                    author,
-                    session: op.cause.session.clone(),
-                    step: op.cause.step.clone(),
-                    decision: op.cause.decision.clone(),
-                    record: Some(op.id.0),
+                    id: format!("record-{}", take.index),
+                    kind: "agent_step".to_owned(),
+                    at,
+                    label: "an agent's step".to_owned(),
+                    author: Some(json!({"kind": "agent", "session": session})),
+                    session: Some(session),
+                    step: take.cause.step.clone(),
+                    decision: take.cause.decision.clone(),
+                    record: i64::try_from(take.index).ok(),
                     tree: String::new(),
                 },
                 make: Make::Texts {
@@ -272,7 +284,7 @@ fn records(
             });
         }
         Ok(v)
-    })
+    })?
 }
 
 /// The bisects of this hub, by id (the last ones' results kept for narrowing), and the front once it is in its `Arc`.
@@ -348,11 +360,11 @@ impl Jobs {
                 Ok(JobEvent::Done(d)) if d.id == id => break Ok(d.exit),
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let ended = self
-                        .front
-                        .upgrade()
-                        .and_then(|f| f.core.exec.get(&id))
-                        .is_none_or(|r| r.ended.is_some());
+                    let row = match self.front.upgrade() {
+                        Some(f) => f.core.exec.get(&id).await,
+                        None => None,
+                    };
+                    let ended = row.is_none_or(|r| r.ended.is_some());
                     if ended {
                         break Err(villa::Error::invalid("its end was missed"));
                     }
@@ -437,7 +449,18 @@ pub fn outcome_of(kind: &str, end: &RunEnd) -> Outcome {
 }
 
 impl Prober for Jobs {
-    fn run(&self, dir: &Path) -> super::BoxFut<'static, Outcome> {
+    fn run(&self, _b: &saman::Blocking, dir: &Path) -> super::BoxFut<'static, Outcome> {
+        self.run_in(dir)
+    }
+
+    fn cancel(&self) {
+        self.stop_running();
+    }
+}
+
+impl Jobs {
+    /// The predicate in DIR (it blocks nowhere, so it needs no token: async code too runs it).
+    fn run_in(&self, dir: &Path) -> super::BoxFut<'static, Outcome> {
         let me = self.clone();
         let dir = dir.to_owned();
         Box::pin(async move {
@@ -465,7 +488,7 @@ impl Prober for Jobs {
         })
     }
 
-    fn cancel(&self) {
+    fn stop_running(&self) {
         let ids: Vec<String> = std::mem::take(&mut *saman::lock(&self.running))
             .into_iter()
             .collect();
@@ -534,39 +557,65 @@ async fn gather(
     good: Option<&DebugBisectState>,
     now: Option<&str>,
 ) -> Result<Gathered, Error> {
-    let dirs = front
+    front
         .dirs
         .get()
         .ok_or_else(|| err(ErrorCode::Internal, "the store is not open yet"))?;
     let rootp = PathBuf::from(root);
-    let (git_dir, common) = crate::history::wire::git_dirs(&rootp)
-        .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
-    let (hub, tree) = front.core.history.of_tree(&dirs.hub, &rootp)?;
-    let rec = front.debug.debug(front).records();
+    // the folder's git directories, and the base the records are written over: the commit the folder's branch is on,
+    // and the branch's trunk (read from disk and git, on a blocking thread)
+    let at = rootp.clone();
+    let (git_dir, common, branch, base) = crate::clock::blocking(move |b| {
+        let (git_dir, common) = stofn::gitdirs::git_dirs(b, &at)?;
+        let branch = crate::streams::sessions::head_branch(b, &at);
+        let base = run_git(
+            b,
+            &git_dir,
+            None,
+            None,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+        )
+        .ok();
+        Some((git_dir, common, branch, base))
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+    .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
+    let svc = crate::streams::service_of(front);
+    let rec = front.debug.debug(front).ok().and_then(|d| d.records());
     if let Some(r) = &rec {
         r.written().await;
     }
-    let runs: Vec<super::record::RunMeta> = rec.map(|r| r.list(root)).unwrap_or_default();
     let cp = checkpoints(front);
     let good = good.cloned();
     let now = now.map(str::to_owned);
     let root = root.to_owned();
-    let r = crate::clock::blocking(move || -> Result<Gathered, Error> {
+    let r = crate::clock::blocking(move |b| -> Result<Gathered, Error> {
+        let runs: Vec<super::record::RunMeta> = rec.map(|r| r.list(b, &root)).unwrap_or_default();
         let mut objects = vec![common.join("objects"), repo_of(&cp, &rootp).join("objects")];
+        // the agent steps of the branch's trunk after a record (its take's list index), a state each
+        let records_of = |after: Option<i64>, since: f64| -> villa::Result<Vec<Pending>> {
+            let (Some(svc), Some(branch)) = (&svc, &branch) else {
+                return Ok(Vec::new());
+            };
+            let after = after.and_then(|a| usize::try_from(a).ok());
+            records(b, svc, branch, base.clone(), after, since)
+        };
         // the good state, and what comes after it
         let (first, since, good_commit, good_record) = match &good {
             None => (None, 0.0, None, None),
             Some(g) => match g.kind.as_str() {
                 "commit" => {
                     let id = run_git(
+                        b,
                         &git_dir,
                         None,
                         None,
                         &["rev-parse", "--verify", &format!("{}^{{commit}}", g.id)],
                     )
                     .map_err(|_| invalid(format!("no commit {}", g.id)))?;
-                    let mut c = commits(&git_dir, Some(&format!("{id}~1")), 0.0)
-                        .or_else(|_| commits(&git_dir, None, 0.0))
+                    let mut c = commits(b, &git_dir, Some(&format!("{id}~1")), 0.0)
+                        .or_else(|_| commits(b, &git_dir, None, 0.0))
                         .map_err(invalid)?
                         .into_iter()
                         .filter(|p| p.cand.id == format!("commit-{}", &id[..12]))
@@ -593,7 +642,7 @@ async fn gather(
                     let id: i64 =
                         g.id.parse()
                             .map_err(|_| invalid(format!("no record {}", g.id)))?;
-                    let p = records(&hub, &tree, Some(id - 1), f64::MIN)
+                    let p = records_of(Some(id - 1), f64::MIN)
                         .map_err(invalid)?
                         .into_iter()
                         .find(|p| p.cand.record == Some(id))
@@ -605,8 +654,8 @@ async fn gather(
                 }
             },
         };
-        let mut later = commits(&git_dir, good_commit.as_deref(), since).unwrap_or_default();
-        later.extend(records(&hub, &tree, good_record, since).map_err(invalid)?);
+        let mut later = commits(b, &git_dir, good_commit.as_deref(), since).unwrap_or_default();
+        later.extend(records_of(good_record, since).map_err(invalid)?);
         for m in runs.iter().filter(|m| m.started > since) {
             if let Some(p) = run_state(m) {
                 later.push(p);
@@ -628,7 +677,7 @@ async fn gather(
         let mut now_ref = None;
         if let Some(bid) = now {
             let name = format!("refs/drgnx/bisect/{bid}");
-            let t = crate::timeline::snapshot::take_kept(&cp, &rootp, "bisect-now", &name)
+            let t = crate::timeline::snapshot::take_kept(b, &cp, &rootp, "bisect-now", &name)
                 .map_err(|e| err(ErrorCode::Internal, e))?;
             now_ref = Some(name);
             states.push(Pending {
@@ -731,14 +780,14 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     for (_, l) in old {
         let (work, cp, root) = (l.stage.work.clone(), cp.clone(), PathBuf::from(&p.root));
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |b| {
                 if let Some(r) = l.now_ref {
                     annall::done(
-                        crate::timeline::snapshot::drop_kept(&cp, &root, &r),
+                        crate::timeline::snapshot::drop_kept(b, &cp, &root, &r),
                         "crate::timeline::snapshot::drop_kept",
                     );
                 }
-                std::fs::remove_dir_all(work)
+                eitri::fs::remove_dir_all(b, work)
             })
             .await,
             "crate::clock::blocking",
@@ -750,9 +799,9 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     let source = work.join("stage");
     let (objects, pending) = (g.objects, g.states);
     let (w2, s2) = (work.clone(), source.clone());
-    let made = crate::clock::blocking(move || {
-        let repo = stage_repo(&w2, &s2, &objects)?;
-        materialise(&repo, pending)
+    let made = crate::clock::blocking(move |b| {
+        let repo = stage_repo(b, &w2, &s2, &objects)?;
+        materialise(b, &repo, pending)
     })
     .await
     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
@@ -806,7 +855,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
         };
         // the slots go; the stage's repository stays for narrowing
         annall::done(
-            crate::clock::blocking(move || stage.drop_slots()).await,
+            crate::clock::blocking(move |b| stage.drop_slots(b)).await,
             "crate::clock::blocking",
         );
     });
@@ -855,7 +904,7 @@ async fn narrow(front: &Front, p: DebugBisectId) -> Result<bool, Error> {
             found.last_good.tree.clone(),
             found.first_bad.tree.clone(),
         );
-        let hunks = match crate::clock::blocking(move || s2.hunks(&good, &bad)).await {
+        let hunks = match crate::clock::blocking(move |b| s2.hunks(b, &good, &bad)).await {
             Ok(Ok(h)) => h,
             Ok(Err(e)) => {
                 return sink
@@ -872,7 +921,7 @@ async fn narrow(front: &Front, p: DebugBisectId) -> Result<bool, Error> {
         } else {
             let j = jobs.clone();
             bisect::narrow(&stage, &found.last_good.tree, &hunks, move |dir| {
-                j.run(&dir)
+                j.run_in(&dir)
             })
             .await
         };

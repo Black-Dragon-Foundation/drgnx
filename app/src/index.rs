@@ -1,0 +1,382 @@
+//! The open project's index: its typed state as a read model, and its controls as commands.
+//!
+//! The state is the hub's (`search/status`, and the bus store `hrafn-state/<id>`); the editor keeps a read model of it,
+//! never a second store. [`Held`] is the model and [`Held::accept`] its one writer: the value is replaced only by a
+//! `search/status` read made after the project was opened or after a newer change of the root's bus store (or a
+//! resync), and an older read is dropped. There is no poll and no timer: the bus says when to read.
+//!
+//! The commands `index.pause`, `index.resume`, `index.stop` and `index.delete` are for the palette and keys, never for
+//! agents. `index.delete` asks through `spurn` and sends `confirm: true` only on the user's answer. Every command
+//! waits for nothing: the call is queued on the hub link and a task of the pool ends it.
+
+use crate::link::{Link, Msg};
+use runstav::methods::search::{IndexState, StatusAnswer};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use straumr::{Cursor, Delivery};
+use tafl::{Engine, InstanceKey, Origin, State};
+use tidindi::{DedupTag, Life, Notice, Notices};
+
+/// How long the hub has to answer a read or a control.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The root's index as the editor last read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    /// The project's root, as the hub was asked.
+    pub root: String,
+    /// The typed state: never a word to match.
+    pub state: IndexState,
+    pub files: u64,
+    pub chunks: u64,
+    /// The change of the root's bus store this read answers (or the resync's head); none for the read made at open.
+    pub version: Option<Cursor>,
+}
+
+/// The read model: the one place the editor keeps the index's state, a cell of the UI thread's engine. The pool's tasks
+/// never touch it: they post their reads ([`crate::link::Msg::Index`]), and the UI thread's [`Held::accept`] is the one
+/// writer.
+#[derive(Clone, Copy)]
+pub struct Held {
+    cell: State<Option<View>>,
+}
+
+impl Held {
+    /// The cell, holding no read yet.
+    pub fn new(e: &mut Engine) -> Held {
+        let slab = e.slab(InstanceKey {
+            doc: "index".into(),
+            path: Arc::from(&[][..]),
+        });
+        Held {
+            cell: e.durable(slab, None),
+        }
+    }
+
+    /// The cell, to read inside a formula.
+    pub fn cell(&self) -> State<Option<View>> {
+        self.cell
+    }
+
+    /// The state as last read.
+    pub fn get(&self, e: &Engine) -> Option<View> {
+        e.peek(self.cell)
+    }
+
+    /// The project changed: the old project's read is gone.
+    pub fn clear(&self, e: &mut Engine) {
+        if e.peek(self.cell).is_some() {
+            e.write(Origin::Model, |w| self.cell.set(w, None));
+        }
+    }
+
+    /// The one writer. A read of another root, of another instance of the store, or of the same or a newer version
+    /// replaces the value; an older read is dropped. True when it replaced.
+    pub fn accept(&self, e: &mut Engine, read: View) -> bool {
+        let held = e.peek(self.cell);
+        let newer = match (held.as_ref(), &read.version) {
+            (None, _) => true,
+            (Some(h), _) if h.root != read.root => true,
+            (Some(h), v) => match (&h.version, v) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(a), Some(b)) => a.instance_id != b.instance_id || b.version >= a.version,
+            },
+        };
+        if newer {
+            e.write(Origin::Model, |w| self.cell.set(w, Some(read)));
+        }
+        newer
+    }
+}
+
+/// Why the editor has no state to show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Missing {
+    /// No project is open.
+    NoProject,
+    /// The hub link is not ready: its own typed state says what it waits on.
+    Hub(erindi::State),
+    /// The link is ready and the first read has not come back yet.
+    NotRead,
+}
+
+/// What an index command does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verb {
+    Pause,
+    Resume,
+    Stop,
+    Delete,
+}
+
+impl Verb {
+    fn method(self) -> &'static str {
+        match self {
+            Verb::Pause => "search/pause",
+            Verb::Resume => "search/resume",
+            Verb::Stop => "search/stop",
+            Verb::Delete => "search/delete",
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Verb::Pause => "pause",
+            Verb::Resume => "resume",
+            Verb::Stop => "stop",
+            Verb::Delete => "delete",
+        }
+    }
+
+    /// The verb an `index.*` command's action names.
+    pub fn parse(v: &Value) -> villa::Result<Verb> {
+        match v["index"].as_str() {
+            Some("pause") => Ok(Verb::Pause),
+            Some("resume") => Ok(Verb::Resume),
+            Some("stop") => Ok(Verb::Stop),
+            Some("delete") => Ok(Verb::Delete),
+            _ => Err(villa::Error::invalid("An index action names no verb.")),
+        }
+    }
+}
+
+fn action(verb: &str) -> villa::Result<Value> {
+    Ok(json!({ "index": verb }))
+}
+
+bod::command! {
+    id: "index.pause",
+    title: "Pause the index",
+    doc: "Stop filling the open project's index with vectors until it is resumed. The text search stays current.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| action("pause"),
+}
+
+bod::command! {
+    id: "index.resume",
+    title: "Resume the index",
+    doc: "Let the open project's index fill with vectors again.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| action("resume"),
+}
+
+bod::command! {
+    id: "index.stop",
+    title: "Stop the index",
+    doc: "Stop the open project's index until the next change of a file or a new index request.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| action("stop"),
+}
+
+bod::command! {
+    id: "index.delete",
+    title: "Delete the index",
+    doc: "Delete the open project's index after the user says yes. The files of the project stay.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| action("delete"),
+}
+
+/// The task that keeps the open project's index current: it only reads and posts. Dropping it ends it.
+pub struct Index {
+    _watch: Option<saman::Task<()>>,
+}
+
+impl Index {
+    /// No project: nothing is read.
+    pub fn none() -> Index {
+        Index { _watch: None }
+    }
+
+    /// The index of ROOT: one read at once, then one read at each change of the root's bus store. Each read is posted
+    /// to the UI thread, whose [`Held`] decides if it is newer.
+    pub fn open(link: &Link, root: String) -> Index {
+        Index {
+            _watch: Some(watch(link, root)),
+        }
+    }
+}
+
+/// The task: the first read, which names the index (its id is the hub's own, so a worktree's root finds its index too),
+/// then a read at each delivery of `hrafn-state/<id>`.
+fn watch(link: &Link, root: String) -> saman::Task<()> {
+    let first =
+        link.hub()
+            .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE);
+    let link = link.clone();
+    let pool = link.pool().clone();
+    pool.spawn("app:index-watch", async move {
+        let id = match first.await {
+            Ok(a) => {
+                let id = a.id.clone();
+                link.tell(Msg::Index(Box::new(view(&root, a, None))));
+                id
+            }
+            Err(e) => {
+                tracing::warn!("the index's state was not read: {e}");
+                return;
+            }
+        };
+        let store = format!("hrafn-state/{id}");
+        let mut changes = link.hub().follow(&[store.as_str()]);
+        while let Some(d) = changes.recv().await {
+            let at = latest(d, || changes.try_recv().ok());
+            // one read for the delivery, queued after it: its answer is at least as new as the change
+            match link
+                .hub()
+                .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE)
+                .await
+            {
+                Ok(a) => link.tell(Msg::Index(Box::new(view(&root, a, Some(at))))),
+                Err(e) => tracing::warn!("the index's state was not read: {e}"),
+            }
+        }
+    })
+}
+
+/// The place in the store that DELIVERY is: a change's cursor, or the head a resync names.
+fn cursor_of(delivery: Delivery) -> Cursor {
+    match delivery {
+        Delivery::Change(c) => Cursor {
+            store: c.store,
+            instance_id: c.instance_id,
+            version: c.version,
+        },
+        Delivery::Resync(r) => r.head,
+    }
+}
+
+/// Where one read answers for FIRST and the deliveries that came while the last read ran (WAITING takes the next one,
+/// none when none is queued): the newest of them. A read answers at least as new as the change it follows, so the ones in
+/// between need none of their own.
+fn latest(first: Delivery, mut waiting: impl FnMut() -> Option<Delivery>) -> Cursor {
+    let mut at = cursor_of(first);
+    while let Some(next) = waiting() {
+        at = cursor_of(next);
+    }
+    at
+}
+
+fn view(root: &str, a: StatusAnswer, version: Option<Cursor>) -> View {
+    View {
+        root: root.to_owned(),
+        state: a.state,
+        files: a.files,
+        chunks: a.chunks,
+        version,
+    }
+}
+
+/// Run VERB for ROOT. The hub's answer is not read: the bus announces the new state. A delete asks first, through ASK,
+/// and sends `confirm: true` only when the user answers yes; with nothing to ask through, the index stays.
+pub fn control(
+    link: &Link,
+    verb: Verb,
+    root: String,
+    ask: Option<spurn::Ask>,
+    notices: Arc<Notices>,
+) {
+    let link = link.clone();
+    let pool = link.pool().clone();
+    pool.spawn("app:index-control", async move {
+        let params = if verb == Verb::Delete {
+            match confirmed(ask, &root).await {
+                Ok(true) => json!({ "root": root, "confirm": true }),
+                Ok(false) => return,
+                Err(e) => return said(&notices, verb, &e.to_string()),
+            }
+        } else {
+            json!({ "root": root })
+        };
+        if let Err(e) = link
+            .hub()
+            .call::<_, Value>(verb.method(), &params, DEADLINE)
+            .await
+        {
+            said(&notices, verb, &e.to_string());
+        }
+    })
+    .detach("a control ends with the hub's answer");
+}
+
+/// Whether the user said yes to deleting ROOT's index.
+async fn confirmed(ask: Option<spurn::Ask>, root: &str) -> villa::Result<bool> {
+    let Some(ask) = ask else {
+        return Err(villa::Error::unavailable(
+            "Nothing can ask you yet, so the index is kept.",
+        ));
+    };
+    let q = spurn::Question::new(
+        "Delete the index?",
+        &format!("This deletes the search index of {root}. The files of the project stay."),
+        vec![
+            spurn::Choice::new("delete", "Delete the index"),
+            spurn::Choice::new("keep", "Keep it"),
+        ],
+        "keep",
+        None,
+        spurn::Origin::User,
+    )?;
+    let a = ask.choose(q).await?;
+    Ok(a.choice == "delete" && a.by == spurn::AnswerBy::User)
+}
+
+fn said(notices: &Notices, verb: Verb, why: &str) {
+    notices.post(Notice {
+        source: "editor".into(),
+        level: tidindi::Level::Warning,
+        life: Life::Session,
+        title: "The index did not change".into(),
+        text: format!("The index did not {}: {why}", verb.word()),
+        key: Some(DedupTag("index-control".into())),
+        ..Notice::default()
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (memory only).
+    use super::*;
+    use straumr::{Change, Delta, Reason, Resync, StoreId};
+
+    fn change(version: u64) -> Delivery {
+        Delivery::Change(Change::new(
+            StoreId::from("hrafn-state/abc"),
+            "i".to_owned(),
+            version,
+            None,
+            Delta::Snapshot,
+        ))
+    }
+
+    /// The deliveries that piled up behind one are one read, at the newest of them (a resync's head included).
+    #[test]
+    fn the_deliveries_that_wait_are_one_read_at_the_newest() {
+        let mut queue: std::collections::VecDeque<Delivery> = (2..=5).map(change).collect();
+        let at = latest(change(1), || queue.pop_front());
+        assert_eq!(at.version, 5);
+        assert!(queue.is_empty(), "all of them were taken");
+        let head = Cursor {
+            store: StoreId::from("hrafn-state/abc"),
+            instance_id: "j".to_owned(),
+            version: 1,
+        };
+        let mut queue = std::collections::VecDeque::from([Delivery::Resync(Resync {
+            store: StoreId::from("hrafn-state/abc"),
+            reason: Reason::InstanceChanged,
+            head: head.clone(),
+        })]);
+        assert_eq!(latest(change(9), || queue.pop_front()), head);
+        let none = || None;
+        assert_eq!(
+            latest(change(3), none).version,
+            3,
+            "nothing waits: the first"
+        );
+    }
+}

@@ -14,14 +14,14 @@ use serde_json::json;
 struct NoKv;
 
 impl Kv for NoKv {
-    fn get(&self, _: &str) -> Option<Vec<u8>> {
-        None
+    fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async { None })
     }
-    fn put(&self, _: &str, _: &[u8]) -> Result<(), String> {
-        Err("no store".into())
+    fn put<'a>(&'a self, _: &'a str, _: &'a [u8]) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
-    fn delete(&self, _: &str) -> Result<(), String> {
-        Err("no store".into())
+    fn delete<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("no store".into()) })
     }
 }
 
@@ -41,14 +41,14 @@ impl HostIo for NoIo {
     fn log(&self, _: &str, _: Level, _: &str) {}
 }
 
-fn load(host: &Host, name: &str) -> Arc<Plugin> {
-    let root = fixture(name).parent().unwrap().to_path_buf();
-    let i = scan(&root)
+fn load(b: &saman::Blocking, host: &Host, name: &str) -> Arc<Plugin> {
+    let root = fixture(b, name).parent().unwrap().to_path_buf();
+    let i = scan(b, &root)
         .into_iter()
         .filter_map(Result::ok)
         .find(|i| i.manifest.name.as_str() == name)
         .unwrap();
-    Arc::new(host.load(&i, i.hash).unwrap())
+    Arc::new(host.load(b, &i, i.hash).unwrap())
 }
 
 fn step(point: Point, detail: serde_json::Value) -> HookInput {
@@ -66,65 +66,71 @@ fn step(point: Point, detail: serde_json::Value) -> HookInput {
 
 #[test]
 fn a_spinning_plugin_hook_fails_timed_out_within_the_points_budget() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let host = Host::new(Limits::default()).unwrap();
-        let plugins = [load(&host, "slow-hook")];
-        let hooks = PluginHooks {
-            host: &host,
-            io: Arc::new(NoIo),
-            refresh: |_: &mut HookInput| {},
-        };
-        let input = step(
-            Point::BeforeTool,
-            json!({"tool": {"kind": "execute", "input": {}}}),
-        );
-        let records = run(
-            &input,
-            Duration::from_millis(300),
-            true,
-            &[],
-            &plugins,
-            &hooks,
-        )
-        .await;
-        assert_eq!(records.len(), 1);
-        // the deadline is what is left of the budget when the hook starts, a little under 300 ms on a real clock
-        let error = records[0].error.as_deref().unwrap_or("");
-        assert!(
-            error.starts_with("hook slow-hook failed: timed out (") && error.ends_with(" ms)"),
-            "{records:?}"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async {
+            let host = Host::new(Limits::default()).unwrap();
+            let plugins = [load(b, &host, "slow-hook")];
+            let hooks = PluginHooks {
+                host: &host,
+                io: Arc::new(NoIo),
+                refresh: |_: &mut HookInput| {},
+            };
+            let input = step(
+                Point::BeforeTool,
+                json!({"tool": {"kind": "execute", "input": {}}}),
+            );
+            let records = run(
+                &input,
+                Duration::from_millis(300),
+                true,
+                &[],
+                &plugins,
+                &hooks,
+            )
+            .await;
+            assert_eq!(records.len(), 1);
+            // the deadline is what is left of the budget when the hook starts, a little under 300 ms on a real clock
+            let error = records[0].error.as_deref().unwrap_or("");
+            assert!(
+                error.starts_with("hook slow-hook failed: timed out (") && error.ends_with(" ms)"),
+                "{records:?}"
+            );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_plugin_change_is_refused_where_the_site_takes_none_and_refreshed_where_it_does() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let host = Host::new(Limits::default()).unwrap();
-        let plugins = [load(&host, "rewrite-commit-msg")];
-        let refreshed = AtomicUsize::new(0);
-        let hooks = PluginHooks {
-            host: &host,
-            io: Arc::new(NoIo),
-            refresh: |_: &mut HookInput| {
-                refreshed.fetch_add(1, Ordering::SeqCst);
-            },
-        };
-        let input = step(Point::BeforeCommit, json!({"commit": {"message": "merge"}}));
-        let budget = Duration::from_secs(10);
-        let refused = run(&input, budget, false, &[], &plugins, &hooks).await;
-        assert_eq!(
-            refused[0].error.as_deref(),
-            Some("hook rewrite-commit-msg failed: change is not accepted here")
-        );
-        assert_eq!(refreshed.load(Ordering::SeqCst), 0);
-        let taken = run(&input, budget, true, &[], &plugins, &hooks).await;
-        assert_eq!(
-            taken[0].verdict,
-            Some(Verdict::Change(json!({"message": "merge [checked]"})))
-        );
-        assert_eq!(refreshed.load(Ordering::SeqCst), 1);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async {
+            let host = Host::new(Limits::default()).unwrap();
+            let plugins = [load(b, &host, "rewrite-commit-msg")];
+            let refreshed = AtomicUsize::new(0);
+            let hooks = PluginHooks {
+                host: &host,
+                io: Arc::new(NoIo),
+                refresh: |_: &mut HookInput| {
+                    refreshed.fetch_add(1, Ordering::SeqCst);
+                },
+            };
+            let input = step(Point::BeforeCommit, json!({"commit": {"message": "merge"}}));
+            let budget = Duration::from_secs(10);
+            let refused = run(&input, budget, false, &[], &plugins, &hooks).await;
+            assert_eq!(
+                refused[0].error.as_deref(),
+                Some("hook rewrite-commit-msg failed: change is not accepted here")
+            );
+            assert_eq!(refreshed.load(Ordering::SeqCst), 0);
+            let taken = run(&input, budget, true, &[], &plugins, &hooks).await;
+            assert_eq!(
+                taken[0].verdict,
+                Some(Verdict::Change(json!({"message": "merge [checked]"})))
+            );
+            assert_eq!(refreshed.load(Ordering::SeqCst), 1);
+        })
     })
+    .unwrap()
 }
 
 /// The cost a `before-tool` point adds to one tool call, as the seam pays it: the rules parsed from the setting's
@@ -134,11 +140,11 @@ fn a_plugin_change_is_refused_where_the_site_takes_none_and_refreshed_where_it_d
 #[test]
 #[ignore = "timing: the per-call cost of a before-tool point (run with --ignored --nocapture)"]
 fn timing_before_tool_cost_per_call() {
-    saman::Executor::new(2).unwrap().block_on(async {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async {
     use norn::hooks::{combine, parse_rules, subscribed};
     const N: usize = 2000;
     let host = Host::new(Limits::default()).unwrap();
-    let hooked = [load(&host, "deny-rm-hook")];
+    let hooked = [load(b, &host, "deny-rm-hook")];
     let none: [Arc<Plugin>; 0] = [];
     let hooks = PluginHooks {
         host: &host,
@@ -196,5 +202,5 @@ fn timing_before_tool_cost_per_call() {
             assert!(p95 < 5_000, "p95 {p95} µs");
         }
     }
-})
+})).unwrap()
 }

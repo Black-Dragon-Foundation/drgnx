@@ -47,19 +47,20 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(extra: &str) -> Harness {
+    fn new(b: &saman::Blocking, extra: &str) -> Harness {
         let home = PathBuf::from(std::env::var(stig::HOME_VAR).unwrap());
         assert!(
-            Path::new("/run/.containerenv").exists() && home.to_string_lossy().contains("/fleet/"),
+            eitri::fs::present(b, Path::new("/run/.containerenv"))
+                && home.to_string_lossy().contains("/fleet/"),
             "the fleet rows run only in a fleet's harness container (fleet.sh test)"
         );
         let pw = passwd_home();
         assert_eq!(pw, Path::new("/root"), "the harness runs as its own root");
-        let base = eitri::fs::read_to_string(home.join(".ssh/config")).unwrap();
+        let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
         let ssh = pw.join(".ssh");
-        std::fs::create_dir_all(&ssh).unwrap();
+        eitri::fs::create_dir_all(b, &ssh).unwrap();
         let user_config = ssh.join("config");
-        eitri::fs::write(&user_config, format!("{extra}\n{base}")).unwrap();
+        eitri::fs::write(b, &user_config, format!("{extra}\n{base}")).unwrap();
         Harness {
             user_config,
             tmp: tempfile::tempdir().unwrap(),
@@ -79,8 +80,8 @@ impl Harness {
     }
 
     /// The master folders the transport made in r1's folder.
-    fn masters(&self) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(generated::dir(self.runtime(), "r1"))
+    fn masters(&self, b: &saman::Blocking) -> Vec<String> {
+        let mut v: Vec<String> = eitri::fs::read_dir(b, generated::dir(self.runtime(), "r1"))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with(".ssh-connection"))
@@ -90,12 +91,24 @@ impl Harness {
     }
 }
 
-impl Drop for Harness {
-    fn drop(&mut self) {
+impl Harness {
+    /// The user's ssh config removed: every row ends with it (a drop does it only while a row panics).
+    fn end(self, b: &saman::Blocking) {
         annall::done(
-            std::fs::remove_file(&self.user_config),
+            eitri::fs::remove_file(b, &self.user_config),
             "std::fs::remove_file",
         );
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        saman::unwinding(|b| {
+            annall::done(
+                eitri::fs::remove_file(b, &self.user_config),
+                "std::fs::remove_file",
+            );
+        });
     }
 }
 
@@ -137,76 +150,83 @@ mod ssh_config {
     #[test]
     #[ignore = "fleet"]
     fn no_ssh_auth_sock_on_a_runner_that_allows_forwarding() {
-        saman::block_on_current(async move {
-            let h = Harness::new("Host r1\n  ForwardAgent yes\n");
-            let sock = h.runtime().join("agent.sock");
-            let mut agent = Command::new("ssh-agent")
-                .arg("-D")
-                .arg("-a")
-                .arg(&sock)
-                .spawn(Io::Inherit, Io::Null, Io::Inherit)
-                .unwrap();
-            skuld::wait_until("the agent's socket", 30, || sock.exists().then_some(()));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = Harness::new(b, "Host r1\n  ForwardAgent yes\n");
+                let sock = h.runtime().join("agent.sock");
+                let mut agent = Command::new("ssh-agent")
+                    .arg("-D")
+                    .arg("-a")
+                    .arg(&sock)
+                    .spawn(b, Io::Inherit, Io::Null, Io::Inherit)
+                    .unwrap();
+                skuld::wait_until("the agent's socket", 30, || {
+                    eitri::fs::present(b, &sock).then_some(())
+                });
 
-            // the user's own ssh with the same config forwards it: the runner and the config both allow forwarding
-            let out = h
-                .plain_ssh(&["echo sock=${SSH_AUTH_SOCK:-}"])
-                .env("SSH_AUTH_SOCK", &sock)
-                .output()
-                .unwrap();
-            let said = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                said.starts_with("sock=/"),
-                "the control forwards: {said:?} {out:?}"
-            );
+                // the user's own ssh with the same config forwards it: the runner and the config both allow forwarding
+                let out = h
+                    .plain_ssh(&["echo sock=${SSH_AUTH_SOCK:-}"])
+                    .env("SSH_AUTH_SOCK", &sock)
+                    .output_async()
+                    .await
+                    .unwrap();
+                let said = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    said.starts_with("sock=/"),
+                    "the control forwards: {said:?} {out:?}"
+                );
 
-            // the hub's master, with the same agent in its environment, forwards nothing
-            // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
-            unsafe { std::env::set_var("SSH_AUTH_SOCK", &sock) };
-            let t = OpensshTransport::new(h.runtime());
-            let r = runner(
-                &["sh", "-c", "echo sock=${SSH_AUTH_SOCK:-}"],
-                &["cat"],
-                &["cat"],
-            );
-            let mut ch = t.open(&r).await.unwrap();
-            let mut rx = BufReader::new(&mut ch.control.rx);
-            assert_eq!(line(&mut rx).await, "sock=");
-            let eff = effective(&generated::path(h.runtime(), "r1"), "r1")
-                .await
-                .unwrap();
-            assert!(!eff.forward_agent, "{eff:?}");
-            drop(rx);
-            drop(ch);
-            t.stop("r1").await;
-            unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
-            agent.kill().unwrap();
-            agent.wait().unwrap();
+                // the hub's master, with the same agent in its environment, forwards nothing
+                // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
+                unsafe { std::env::set_var("SSH_AUTH_SOCK", &sock) };
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let r = runner(
+                    &["sh", "-c", "echo sock=${SSH_AUTH_SOCK:-}"],
+                    &["cat"],
+                    &["cat"],
+                );
+                let mut ch = t.open(&r).await.unwrap();
+                let mut rx = BufReader::new(&mut ch.control.rx);
+                assert_eq!(line(&mut rx).await, "sock=");
+                let eff = effective(&generated::path(h.runtime(), "r1"), "r1")
+                    .await
+                    .unwrap();
+                assert!(!eff.forward_agent, "{eff:?}");
+                drop(rx);
+                drop(ch);
+                t.stop("r1").await;
+                unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
+                agent.kill().unwrap();
+                agent.wait().unwrap();
+                h.end(b);
+            })
         })
+        .unwrap()
     }
 
     // [C] a real ssh; the user's config names a remote command, a terminal and a local command
     #[test]
     #[ignore = "fleet"]
     fn a_remote_command_in_the_users_config_is_overridden() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let marker = tempfile::tempdir().unwrap();
             let ran = marker.path().join("local-command-ran");
-            let h = Harness::new(&format!(
+            let h = Harness::new(b,&format!(
                 "Host r1\n  RemoteCommand echo hijacked\n  RequestTTY force\n  PermitLocalCommand yes\n  \
              LocalCommand touch {}\n",
                 ran.display()
             ));
             // the user's own ssh runs their command, on a terminal, and their local command
-            let out = h.plain_ssh(&[]).output().unwrap();
+            let out = h.plain_ssh(&[]).output_async().await.unwrap();
             assert!(
                 String::from_utf8_lossy(&out.stdout).contains("hijacked"),
                 "the control runs the user's command: {out:?}"
             );
-            assert!(ran.exists(), "the control runs the user's local command");
-            std::fs::remove_file(&ran).unwrap();
+            assert!(eitri::fs::present_async(&ran).await, "the control runs the user's local command");
+            eitri::fs::remove_file_async(&ran).await.unwrap();
 
-            let t = OpensshTransport::new(h.runtime());
+            let t = OpensshTransport::for_fleet_row(h.runtime());
             let r = runner(
                 &[
                     "sh",
@@ -221,59 +241,69 @@ mod ssh_config {
             assert_eq!(line(&mut rx).await, "notty");
             assert_eq!(line(&mut rx).await, "ours");
             // a local command runs while the master connects, long before its sessions answer
-            assert!(!ran.exists(), "the hub's master never runs a local command");
+            assert!(!eitri::fs::present_async(&ran).await, "the hub's master never runs a local command");
             drop(rx);
             drop(ch);
             t.stop("r1").await;
-        })
+            h.end(b);
+        }))
+        .unwrap()
     }
 
     // [C] a real ssh; the user's config forwards a local port to the runner's sshd
     #[test]
     #[ignore = "fleet"]
     fn local_forwards_in_the_users_config_never_open() {
-        saman::block_on_current(async move {
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            let h = Harness::new(&format!(
-                "Host r1\n  LocalForward 127.0.0.1:{port} 127.0.0.1:22\n"
-            ));
-            // the user's own ssh opens the forward before its session starts
-            let mut plain = h.plain_ssh(&["echo ready; exec cat"]);
-            let mut child = plain.spawn(Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
-            let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
-            let mut s = String::new();
-            out.read_line(&mut s).unwrap();
-            assert_eq!(s, "ready\n");
-            let mut banner = [0u8; 4];
-            std::net::TcpStream::connect(("127.0.0.1", port))
-                .expect("the control's forward listens")
-                .read_exact(&mut banner)
-                .unwrap();
-            assert_eq!(&banner, b"SSH-");
-            drop(child.stdin.take());
-            child.wait().unwrap();
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let port = std::net::TcpListener::bind("127.0.0.1:0")
+                    .unwrap()
+                    .local_addr()
+                    .unwrap()
+                    .port();
+                let h = Harness::new(
+                    b,
+                    &format!("Host r1\n  LocalForward 127.0.0.1:{port} 127.0.0.1:22\n"),
+                );
+                // the user's own ssh opens the forward before its session starts
+                let mut plain = h.plain_ssh(&["echo ready; exec cat"]);
+                let mut child = plain.spawn(b, Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
+                let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+                let mut s = String::new();
+                out.read_line(&mut s).unwrap();
+                assert_eq!(s, "ready\n");
+                let mut banner = [0u8; 4];
+                eitri::socket::connect_tcp_async(("127.0.0.1", port))
+                    .await
+                    .expect("the control's forward listens")
+                    .read_exact(&mut banner)
+                    .unwrap();
+                assert_eq!(&banner, b"SSH-");
+                drop(child.stdin.take());
+                child.wait().unwrap();
 
-            let t = OpensshTransport::new(h.runtime());
-            let mut ch = t
-                .open(&runner(&READY_CAT, &["cat"], &["cat"]))
-                .await
-                .unwrap();
-            let mut rx = BufReader::new(&mut ch.control.rx);
-            assert_eq!(line(&mut rx).await, "ready");
-            let e = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap_err();
-            assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused, "{e}");
-            let eff = effective(&generated::path(h.runtime(), "r1"), "r1")
-                .await
-                .unwrap();
-            assert!(eff.forwards.is_empty(), "{eff:?}");
-            drop(rx);
-            drop(ch);
-            t.stop("r1").await;
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let mut ch = t
+                    .open(&runner(&READY_CAT, &["cat"], &["cat"]))
+                    .await
+                    .unwrap();
+                let mut rx = BufReader::new(&mut ch.control.rx);
+                assert_eq!(line(&mut rx).await, "ready");
+                let e = eitri::socket::connect_tcp_async(("127.0.0.1", port))
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused, "{e}");
+                let eff = effective(&generated::path(h.runtime(), "r1"), "r1")
+                    .await
+                    .unwrap();
+                assert!(eff.forwards.is_empty(), "{eff:?}");
+                drop(rx);
+                drop(ch);
+                t.stop("r1").await;
+                h.end(b);
+            })
         })
+        .unwrap()
     }
 }
 
@@ -285,100 +315,112 @@ mod transport {
     #[test]
     #[ignore = "fleet"]
     fn never_sends_o_exit() {
-        saman::block_on_current(async move {
-            let h = Harness::new("");
-            let t = OpensshTransport::new(h.runtime());
-            let mut ch = t
-                .open(&runner(&READY_CAT, &["cat"], &["cat"]))
-                .await
-                .unwrap();
-            let tx = &mut ch.control.tx;
-            let mut rx = BufReader::new(&mut ch.control.rx);
-            assert_eq!(line(&mut rx).await, "ready");
-            let before = h.masters();
-            assert_eq!(before.len(), 1, "{before:?}");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = Harness::new(b, "");
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let mut ch = t
+                    .open(&runner(&READY_CAT, &["cat"], &["cat"]))
+                    .await
+                    .unwrap();
+                let tx = &mut ch.control.tx;
+                let mut rx = BufReader::new(&mut ch.control.rx);
+                assert_eq!(line(&mut rx).await, "ready");
+                let before = h.masters(b);
+                assert_eq!(before.len(), 1, "{before:?}");
 
-            t.replace_master("r1").await.unwrap();
-            let after = h.masters();
-            assert_eq!(
-                after.len(),
-                1,
-                "the old master's folder went, a new one came: {after:?}"
-            );
-            assert_ne!(before, after);
-            // the old master only stopped listening: its session still answers
-            tx.write_all(b"still here\n").await.unwrap();
-            tx.flush().await.unwrap();
-            assert_eq!(line(&mut rx).await, "still here");
+                t.replace_master("r1").await.unwrap();
+                let after = h.masters(b);
+                assert_eq!(
+                    after.len(),
+                    1,
+                    "the old master's folder went, a new one came: {after:?}"
+                );
+                assert_ne!(before, after);
+                // the old master only stopped listening: its session still answers
+                tx.write_all(b"still here\n").await.unwrap();
+                tx.flush().await.unwrap();
+                assert_eq!(line(&mut rx).await, "still here");
 
-            drop(rx);
-            drop(ch);
-            t.round_trip("r1").await.expect("the new master answers");
-            t.stop("r1").await;
+                drop(rx);
+                drop(ch);
+                t.round_trip("r1").await.expect("the new master answers");
+                t.stop("r1").await;
+                h.end(b);
+            })
         })
+        .unwrap()
     }
 
     // [C] a real runner whose sshd allows 3 sessions per connection (fleet.sh up --max-sessions 3)
     #[test]
     #[ignore = "fleet"]
     fn at_most_3_sessions() {
-        saman::block_on_current(async move {
-            let h = Harness::new("");
-            let t = Arc::new(OpensshTransport::new(h.runtime()));
-            let r = runner(&READY_CAT, &READY_CAT, &READY_CAT);
-            let mut ch = t.open(&r).await.unwrap();
-            let tx = &mut ch.control.tx;
-            let mut rx = BufReader::new(&mut ch.control.rx);
-            let mut rx2 = BufReader::new(&mut ch.bulk_in.rx);
-            let mut rx3 = BufReader::new(&mut ch.bulk_out.rx);
-            assert_eq!(line(&mut rx).await, "ready");
-            assert_eq!(line(&mut rx2).await, "ready");
-            assert_eq!(line(&mut rx3).await, "ready");
-            assert!(
-                matches!(t.open(&r).await, Err(LinkError::Refused(_))),
-                "a second open while the three are open"
-            );
-            // with all three open, the round trip rides the control channel: a fourth session would be refused by sshd.
-            // Lines go back and forth on it until the round trip has seen one; each is a real trip to the runner.
-            let t2 = t.clone();
-            let rt = saman::spawn("round-trip", async move { t2.round_trip("r1").await });
-            let mut n = 0u32;
-            while !rt.is_finished() {
-                n += 1;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = Harness::new(b, "");
+                let t = Arc::new(OpensshTransport::for_fleet_row(h.runtime()));
+                let r = runner(&READY_CAT, &READY_CAT, &READY_CAT);
+                let mut ch = t.open(&r).await.unwrap();
+                let tx = &mut ch.control.tx;
+                let mut rx = BufReader::new(&mut ch.control.rx);
+                let mut rx2 = BufReader::new(&mut ch.bulk_in.rx);
+                let mut rx3 = BufReader::new(&mut ch.bulk_out.rx);
+                assert_eq!(line(&mut rx).await, "ready");
+                assert_eq!(line(&mut rx2).await, "ready");
+                assert_eq!(line(&mut rx3).await, "ready");
                 assert!(
-                    n < 1000,
-                    "the round trip never saw the control channel's bytes"
+                    matches!(t.open(&r).await, Err(LinkError::Refused(_))),
+                    "a second open while the three are open"
                 );
-                tx.write_all(format!("p{n}\n").as_bytes()).await.unwrap();
-                tx.flush().await.unwrap();
-                assert_eq!(line(&mut rx).await, format!("p{n}"));
-            }
-            rt.await
-                .unwrap()
-                .expect("a round trip with three sessions open");
-            drop((rx, rx2, rx3));
-            drop(ch);
-            t.stop("r1").await;
+                // with all three open, the round trip rides the control channel: a fourth session would be refused by sshd.
+                // Lines go back and forth on it until the round trip has seen one; each is a real trip to the runner.
+                let t2 = t.clone();
+                let rt = saman::spawn("round-trip", async move { t2.round_trip("r1").await });
+                let mut n = 0u32;
+                while !rt.is_finished() {
+                    n += 1;
+                    assert!(
+                        n < 1000,
+                        "the round trip never saw the control channel's bytes"
+                    );
+                    tx.write_all(format!("p{n}\n").as_bytes()).await.unwrap();
+                    tx.flush().await.unwrap();
+                    assert_eq!(line(&mut rx).await, format!("p{n}"));
+                }
+                rt.await
+                    .unwrap()
+                    .expect("a round trip with three sessions open");
+                drop((rx, rx2, rx3));
+                drop(ch);
+                t.stop("r1").await;
+                h.end(b);
+            })
         })
+        .unwrap()
     }
 
     // [C] a real runner that answers every session with Tailscale's banner (sshd-tailscale-check.conf)
     #[test]
     #[ignore = "fleet"]
     fn needs_login_from_a_forcecommand_banner() {
-        saman::block_on_current(async move {
-            let h = Harness::new("");
-            let t = OpensshTransport::new(h.runtime());
-            let want = LinkError::NeedsLogin(Login::TailscaleCheck {
-                url: Some("https://login.example.invalid/a/0123abcd".into()),
-            });
-            match t.open(&runner(&["cat"], &["cat"], &["cat"])).await {
-                Err(e) => assert_eq!(e, want),
-                Ok(_) => panic!("opened past the banner"),
-            }
-            assert_eq!(t.round_trip("r1").await, Err(want));
-            t.stop("r1").await;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = Harness::new(b, "");
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let want = LinkError::NeedsLogin(Login::TailscaleCheck {
+                    url: Some("https://login.example.invalid/a/0123abcd".into()),
+                });
+                match t.open(&runner(&["cat"], &["cat"], &["cat"])).await {
+                    Err(e) => assert_eq!(e, want),
+                    Ok(_) => panic!("opened past the banner"),
+                }
+                assert_eq!(t.round_trip("r1").await, Err(want));
+                t.stop("r1").await;
+                h.end(b);
+            })
         })
+        .unwrap()
     }
 
     /// A fake `ssh` that, as ssh does with a Tailscale check, prints the check's text and a URL where its log goes (`-E`
@@ -410,41 +452,48 @@ exec sleep 600
     #[test]
     #[ignore = "fleet"]
     fn an_ssh_login_prompt_reads_as_needs_login() {
-        saman::block_on_current(async move {
-            let h = Harness::new("");
-            let fake = tempfile::tempdir().unwrap();
-            let bin = fake.path().join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            hlaup::write(&bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
-            let old = std::env::var_os("PATH").unwrap_or_default();
-            let mut path = std::ffi::OsString::from(&bin);
-            path.push(":");
-            path.push(&old);
-            // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
-            unsafe { std::env::set_var("PATH", &path) };
-            let t = OpensshTransport::new(h.runtime());
-            let r = runner(&["cat"], &["cat"], &["cat"]);
-            let opened = stund::real::timeout(Duration::from_secs(60), t.open(&r)).await;
-            unsafe { std::env::set_var("PATH", &old) };
-            let want = LinkError::NeedsLogin(Login::TailscaleCheck {
-                url: Some("https://login.example.invalid/a/0123abcd".into()),
-            });
-            match opened {
-                Ok(Err(e)) => assert_eq!(e, want),
-                Ok(Ok(_)) => panic!("opened past a login prompt"),
-                Err(_) => panic!("the dial waits for a login instead of ending as needs login"),
-            }
-            let runs = eitri::fs::read_to_string(fake.path().join("runs")).unwrap();
-            assert_eq!(runs.lines().count(), 1, "ssh started once: {runs:?}");
-            if let Ok(pid) = eitri::fs::read_to_string(fake.path().join("pid")) {
-                Command::new("kill")
-                    .arg(pid.trim())
-                    .stdin(Stdio::null())
-                    .output()
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = Harness::new(b, "");
+                let fake = tempfile::tempdir().unwrap();
+                let bin = fake.path().join("bin");
+                eitri::fs::create_dir_all_async(&bin).await.unwrap();
+                hlaup::write(b, &bin.join("ssh"), waiting_ssh(fake.path())).unwrap();
+                let old = std::env::var_os("PATH").unwrap_or_default();
+                let mut path = std::ffi::OsString::from(&bin);
+                path.push(":");
+                path.push(&old);
+                // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
+                unsafe { std::env::set_var("PATH", &path) };
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let r = runner(&["cat"], &["cat"], &["cat"]);
+                let opened = stund::real::timeout(Duration::from_secs(60), t.open(&r)).await;
+                unsafe { std::env::set_var("PATH", &old) };
+                let want = LinkError::NeedsLogin(Login::TailscaleCheck {
+                    url: Some("https://login.example.invalid/a/0123abcd".into()),
+                });
+                match opened {
+                    Ok(Err(e)) => assert_eq!(e, want),
+                    Ok(Ok(_)) => panic!("opened past a login prompt"),
+                    Err(_) => panic!("the dial waits for a login instead of ending as needs login"),
+                }
+                let runs = eitri::fs::read_to_string_async(fake.path().join("runs"))
+                    .await
                     .unwrap();
-            }
-            t.stop("r1").await;
+                assert_eq!(runs.lines().count(), 1, "ssh started once: {runs:?}");
+                if let Ok(pid) = eitri::fs::read_to_string_async(fake.path().join("pid")).await {
+                    Command::new("kill")
+                        .arg(pid.trim())
+                        .stdin(Stdio::null())
+                        .output_async()
+                        .await
+                        .unwrap();
+                }
+                t.stop("r1").await;
+                h.end(b);
+            })
         })
+        .unwrap()
     }
 
     /// The pid of the sshd process that serves this session's connection: the first `sshd*` above the shell.
@@ -458,29 +507,41 @@ exec sleep 600
     #[test]
     #[ignore = "fleet"]
     fn a_dead_link_fails_the_round_trip_though_o_check_passes() {
-        saman::block_on_current(async move {
-            let h = Harness::new("");
-            let t = OpensshTransport::new(h.runtime());
-            let mut ch = t
-                .open(&runner(&["cat"], &["cat"], &["sh", "-c", SSHD_PID]))
-                .await
-                .unwrap();
-            let mut rx = BufReader::new(&mut ch.bulk_out.rx);
-            let pid = line(&mut rx).await;
-            assert!(pid.parse::<u32>().is_ok(), "the session's sshd: {pid}");
-            let stop = h.plain_ssh(&["kill", "-STOP", &pid]).status().unwrap();
-            assert!(stop.success(), "the runner's sshd for the master stopped");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let h = Harness::new(b, "");
+                let t = OpensshTransport::for_fleet_row(h.runtime());
+                let mut ch = t
+                    .open(&runner(&["cat"], &["cat"], &["sh", "-c", SSHD_PID]))
+                    .await
+                    .unwrap();
+                let mut rx = BufReader::new(&mut ch.bulk_out.rx);
+                let pid = line(&mut rx).await;
+                assert!(pid.parse::<u32>().is_ok(), "the session's sshd: {pid}");
+                let stop = h
+                    .plain_ssh(&["kill", "-STOP", &pid])
+                    .status_async()
+                    .await
+                    .unwrap();
+                assert!(stop.success(), "the runner's sshd for the master stopped");
 
-            t.check_master("r1")
-                .await
-                .expect("-O check asks only the local socket, and passes");
-            drop(rx);
-            drop(ch);
-            assert_eq!(t.round_trip("r1").await, Err(LinkError::Lost));
+                t.check_master("r1")
+                    .await
+                    .expect("-O check asks only the local socket, and passes");
+                drop(rx);
+                drop(ch);
+                assert_eq!(t.round_trip("r1").await, Err(LinkError::Lost));
 
-            let cont = h.plain_ssh(&["kill", "-CONT", &pid]).status().unwrap();
-            assert!(cont.success());
-            t.stop("r1").await;
+                let cont = h
+                    .plain_ssh(&["kill", "-CONT", &pid])
+                    .status_async()
+                    .await
+                    .unwrap();
+                assert!(cont.success());
+                t.stop("r1").await;
+                h.end(b);
+            })
         })
+        .unwrap()
     }
 }

@@ -229,7 +229,9 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   save that raced the render and are seen as an edit. Then `clean`, with the last 32 render digests.
 - **Who edits a mirror.** The user, by hand; agents never (they use `task_write`, `plans/write`, `records/write`).
   The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`notify` on the mirrors' folders, not recursive,
-  no poll; an overflow is a rescan of every mirror) and sends each change to the worker as `FileSeen` by the agent of
+  no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
+  because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
+  half written is otherwise never seen again) and sends each change to the worker as `FileSeen` by the agent of
   an open claim, else by nobody (`records/saved` sends the user's own saves as the user's; when the watch saw the
   write first and held it, the user's save of the same bytes is taken again as the user's). The bytes are stored
   (`mirror_edit`) before anything else; then one transaction parses them, compares each piece's text digest with its
@@ -418,7 +420,33 @@ A merge-gate check that ended and a recording that finished each become one `run
 - **Finding them.** `task_read` with `{op: "find", kind: "run"}` lists them (words search their titles);
   `graph_read` `neighbors` of a commit shows the runs that ran for it.
 - **Their life.** The nightly timer, after the copy of `work.db`, drops the `stages` of runs that ended more than 90
-  days ago (`stages_dropped: true`); the run, its verdict and its links stay.
+  days ago (`stages_dropped: true`); the run, its verdict and its links stay. A run that is linked (`ran_for`) to a
+  task that is not closed keeps its stages.
+
+### Evidence and gates
+
+A test stage of a run keeps its rows: each test's `name` and `verdict` (`pass`, `fail`, `skip` or `crash`), the stage's
+`command`, its `filter` (a filtered red run) and a `test_set` (a hash of the sorted names). The run keeps the check's
+`tag` (`mut:m34` tells the run of a mutation). A stage with no rows keeps none.
+
+The process gates of a task are the hub's facts, read by `records/process_gates.rs` from the runs linked to the task, with
+the pure rules in `vordr::process`. A report (`report_test`) never meets a gate: with no `run` it is stored as a claim,
+and a `run` that is not a run record is refused (`no such run`).
+
+- `red`: every red row of the task's plan (its `**Tests:**`) ran and failed on an assertion in one run. A compile error
+  counts only for a row marked `red: compile`.
+- `green`: a later run (later tree, and later than the last fix round's start) has every red row passing and every stage
+  passing. A task with no red rows takes its last passing run.
+- `mutations`: the run of each mutation of the plan's table (`mut:mNN`) failed its row.
+
+`stage_gates` on the task keeps each gate met and the run that met it. Only the hub writes a gate (`Refused::NotOwner`
+for an agent). `lifecycle::stage` is the one writer of `data.stage`; `lifecycle::finding` is the one writer of a
+`review_finding`. The loop tools (`work_next`, `dispatch`, `impl_report`, `review_finding_add`, `review_done`,
+`ruling_add`) record the loop and move the stage only through them: a dispatch needs a model tier and the right round
+(rounds four and five go to a fresh session, one tier up); a sixth round needs a ruling; two dispatched tasks of one wave
+may not own a path in common (`data.owned`, `data.wave`, set at import); a `Done` report with no green run is refused.
+A `review_package` is built from the hub's runs and the test-file edits made after the red run, never from the
+implementer's words.
 
 ## Writing specs and decisions
 
@@ -485,6 +513,37 @@ renders them after a write, once the user adopted the org's mirrors (the org fol
 the same move as every mirror, only when its bytes change, so Hrafn indexes each decision like any doc. A hand edit
 of one is held with its bytes (`read-only`) and never applied: a decision changes through its tools. The walker never
 imports a decision's mirror.
+
+## Memories and research
+
+A memory (`kb/memory/<name>.md`) and a research (`docs/research/<repo>/<file>.md`) are records
+(`norn::write::memory`, `norn::write::research`) whose files are mirrors (`stjorn::records::memories`, rendered through
+`saga::memory` and `saga::research`, so a render of an unchanged record is byte-equal to its file).
+
+- **Kinds.** Entities `memory`, `recap`, `dead_end`, `entity`, `source`, `research`, `finding`; links `anchors`,
+  `rests_on`, `cites`, `supports`, `contradicts`, `derived_from`, `mentions`, `found_in`, `recap_of`, `dead_end_of`.
+- **One state.** `norn::lifecycle::validity` is the only writer of a memory's, source's, finding's and entity's state
+  (`candidate`, `active`, `superseded`, `invalid`; each with its typed reason; a restart changes nothing: no state is
+  timed). A memory's identity is (scope, name); its id is the hash of both when it is made, and a rename keeps it.
+- **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
+  observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
+- **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the
+  self-contained rule (`write::selfcontained`: no outside-context phrase, no bare pronoun first, 4 words at least).
+  Adoption (`adopt`) skips the last: a file written before the rule stays as it was.
+- **The index.** `kb/memory/MEMORY.md` is rendered from the active memories, rules first, then facts by section and
+  recency, at most 200 lines and 25,600 bytes; the oldest facts are cut first, never a rule, with a footer line.
+- **Research.** `head`, numbered sources (`- S<n> …`), `tail`. A source is a record keyed by its locator, so two
+  researches share one. A claim is a numbered item with an `[S1]` citation; adoption makes each cited claim a finding
+  (`first-hand`, or `secondhand` when its source was read by snippets).
+- **Hook.** `agents hook pre-edit` asks `records/mirror-kind` and sends a write of a memory or research file to
+  `memory/write hook-write`. The hub parses the text the write would have made and writes the record as the agent
+  (`stjorn::memory`); an agent's file write is never a rule.
+- **Recall** (`stjorn::recall`): Hrafn finds files under the memory and research folders, the mirror rows map them back
+  to records, and keywords and the entities' aliases add two routes; the three are fused by rank. Only `active`,
+  in scope, not `do_not_recall`. A hit pulls in the memories that share an entity or an anchor file. A task's dead ends
+  come first. The episodic tier (old sessions) answers only when no record does and carries no authority. Nothing is
+  cached.
+- **Health** (`stjorn::health`): the weekly check (the hub's timer, a stored last-run time) and `why` (`stjorn::why`).
 
 ## Estimates and actuals
 

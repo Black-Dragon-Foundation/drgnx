@@ -382,6 +382,14 @@ fn git_error(e: super::GitError) -> Error {
     internal(format!("{}: {}", e.what, e.stderr))
 }
 
+/// A task's trees at its merge: the task's TREE, its JOB_TREE, and the tip the gates JUDGED (none: the branch's).
+#[derive(Clone, Copy)]
+struct Trees<'a> {
+    tree: &'a TaskTree,
+    job_tree: &'a Path,
+    judged: Option<&'a str>,
+}
+
 impl PlanHooks {
     async fn drive(&self, front: &Arc<dyn Host>, job: &str) -> Result<(), Error> {
         let Some(l) = load(front, job, false).await? else {
@@ -590,7 +598,7 @@ impl PlanHooks {
             // (`orch::gates`): ending the session now would drop the start it is waiting on, so the worker stays until
             // the job ends its sessions
             let on_its_way = match w.cwd.as_deref() {
-                Some(cwd) => front.exec().busy_in(Path::new(cwd)),
+                Some(cwd) => front.exec().busy_in(Path::new(cwd)).await,
                 None => false,
             };
             if !on_its_way {
@@ -808,6 +816,7 @@ impl PlanHooks {
                     about: None,
                     document: None,
                     env: None,
+                    style: None,
                 },
                 &user(),
             )
@@ -1205,9 +1214,11 @@ impl PlanHooks {
                         tid,
                         &l,
                         &data,
-                        &tree,
-                        &job_tree,
-                        judged.as_deref(),
+                        Trees {
+                            tree: &tree,
+                            job_tree: &job_tree,
+                            judged: judged.as_deref(),
+                        },
                     )
                     .await?
                 {
@@ -1223,7 +1234,10 @@ impl PlanHooks {
                 };
                 front.runs().set_busy(tid, Some("merging"));
                 changed(front, job).await;
-                let old = eykt::snapshot::head_of(&job_tree);
+                let at = job_tree.clone();
+                let old = crate::clock::blocking(move |b| eykt::snapshot::head_of(b, &at))
+                    .await
+                    .map_err(|e| internal(e.to_string()))?;
                 match git
                     .merge_into(&job_tree, &tree, message.as_deref(), judged.as_deref())
                     .await
@@ -1278,7 +1292,6 @@ impl PlanHooks {
 
     /// Task TID's turn in its job's merge queue, once its gates passed (`orch::queue`).  A job with no rule pack
     /// merges as before: one task at a time, as each passes.
-    #[allow(clippy::too_many_arguments)]
     async fn queue_turn(
         &self,
         front: &Arc<dyn Host>,
@@ -1286,10 +1299,13 @@ impl PlanHooks {
         tid: &str,
         l: &Loaded,
         data: &Map<String, Value>,
-        tree: &TaskTree,
-        job_tree: &Path,
-        judged: Option<&str>,
+        at: Trees<'_>,
     ) -> Result<crate::orch::queue::Turn, Error> {
+        let Trees {
+            tree,
+            job_tree,
+            judged,
+        } = at;
         use crate::orch::queue::{Entry, Turn, turn};
         let j = job.to_owned();
         let pack = front
@@ -1326,8 +1342,9 @@ impl PlanHooks {
         );
         let shared = pack.on("merge-notes").then(|| pack.shared_paths.clone());
         let size = pack.batch();
-        let turn = crate::clock::blocking(move || {
+        let turn = crate::clock::blocking(move |b| {
             turn(
+                b,
                 f.queue(),
                 &dir,
                 Entry {
@@ -1552,7 +1569,7 @@ pub async fn make_branch_tree(
     branch: &str,
     path: &Path,
 ) -> Result<(), super::GitError> {
-    if path.exists() {
+    if eitri::fs::present_async(&path).await {
         return Ok(());
     }
     let p = path.to_string_lossy().into_owned();
@@ -1668,6 +1685,7 @@ async fn start_clash_reviewer(
                 about: None,
                 document: None,
                 env: None,
+                style: None,
             },
             &user(),
         )
@@ -2420,13 +2438,21 @@ mod tests {
         assert_eq!(recommendation("I recommend A"), None);
     }
 
-    fn sh(dir: &Path, args: &[&str]) {
-        let out = crate::proc::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
+    /// git ARGS in DIR, on a blocking thread.
+    async fn sh(dir: &Path, args: &[&str]) {
+        let dir = dir.to_owned();
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let out = crate::clock::blocking(move |b| {
+            crate::proc::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(&args)
+                .current_dir(&dir)
+                .output(b)
+                .map(|o| (o, args))
+        })
+        .await
+        .unwrap();
+        let (out, args) = out.unwrap();
         assert!(
             out.status.success(),
             "{args:?}: {}",
@@ -2442,9 +2468,9 @@ mod tests {
         saman::Executor::new(2).unwrap().block_on(async move {
             let d = tempfile::tempdir().unwrap();
             let repo = d.path().join("repo");
-            std::fs::create_dir_all(&repo).unwrap();
-            sh(&repo, &["init", "-q", "-b", "main"]);
-            sh(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            eitri::fs::create_dir_all_async(&repo).await.unwrap();
+            sh(&repo, &["init", "-q", "-b", "main"]).await;
+            sh(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]).await;
             struct NoPolicy;
             impl crate::runner::git::GatePolicy for NoPolicy {
                 fn accepted<'a>(
@@ -2467,15 +2493,18 @@ mod tests {
                     })
                 }
             }
+            // the owners of its turns run on this test's runtime, in a strict tree that outlives `git` (its drop asks them)
+            let owners = saman::tree::Tree::strict("test-git", saman::tree::Mode::Together);
             let git = crate::runner::git::HubGit::new(
                 d.path().join("runs"),
                 crate::runner::TreeMode::Snapshot,
                 Box::new(NoPolicy),
                 None,
             );
+            git.start(&owners);
             for i in 0..8 {
                 let job = format!("J{i}");
-                sh(&repo, &["branch", &format!("job/{job}")]);
+                sh(&repo, &["branch", &format!("job/{job}")]).await;
                 let tree = |n: &str| TaskTree {
                     path: d.path().join("runs").join(&job).join(n),
                     branch: String::new(),
@@ -2489,15 +2518,17 @@ mod tests {
                 );
                 let (a, b) = (a.unwrap(), b.unwrap());
                 assert_eq!(a, b);
-                assert!(a.join(".git").exists(), "{job}: the tree is there");
-                // its folder gone while git still lists it: made again
-                std::fs::remove_dir_all(&a).unwrap();
                 assert!(
-                    job_tree(&git, &repo, &job, &t1)
-                        .await
-                        .unwrap()
-                        .join(".git")
-                        .exists()
+                    eitri::fs::present_async(&a.join(".git")).await,
+                    "{job}: the tree is there"
+                );
+                // its folder gone while git still lists it: made again
+                eitri::fs::remove_dir_all_async(&a).await.unwrap();
+                assert!(
+                    eitri::fs::present_async(
+                        &job_tree(&git, &repo, &job, &t1).await.unwrap().join(".git")
+                    )
+                    .await
                 );
             }
         })

@@ -876,10 +876,10 @@ async fn agent_conn(sh: Arc<Shared>, conn: u64, fut: fastwebsockets::upgrade::Up
 /// behind it (its end of the socketpair is kept open and never read), for the conformance rows on the endpoint itself.
 /// Answers the secret's hex.
 #[cfg(feature = "test-hooks")]
-pub fn test_endpoint(socket: &std::path::Path) -> villa::Result<String> {
+pub fn test_endpoint(b2: &saman::Blocking, socket: &std::path::Path) -> villa::Result<String> {
     use std::io::Read;
     let mut secret = [0u8; 32];
-    std::fs::File::open("/dev/urandom")
+    eitri::fs::open(b2, "/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut secret))
         .map_err(|e| villa::Error::io(format!("/dev/urandom: {e}")))?;
     let listener = UnixListener::bind(socket)

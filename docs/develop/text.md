@@ -1,0 +1,50 @@
+# The editor's text (`vefr`)
+
+`crates/core/vefr` holds the text of one document. It is a pure model: no thread, no store, and no I/O except the open
+of a mapped file (through `eitri`). It runs on the UI thread, so nothing in it waits.
+
+## The buffer
+
+`vefr::Buffer` is a rope plus the bookkeeping of its edits.
+
+- **Positions are chars** everywhere (the events of `skra` use chars too). `len_chars`, `len_bytes` and `lines` give the
+  size; `char_to_byte` and `line_of_char` convert; `slice(chars)` gives the text.
+- **The rope** is a tree of chunks on a vendored sum tree (`vefr::sum_tree`, from Zed's `sum_tree`, Apache-2.0; see
+  `THIRD_PARTY.md`). A chunk is either a byte range of the mapped file (no RAM for text that no edit touched) or owned
+  bytes (2 KiB at most). A chunk never splits a UTF-8 sequence. Each tree node carries a summary: bytes, chars, UTF-16
+  units, lines, the longest row and a digest. The char and line dimensions are seeks in that tree.
+- **Huge files:** `Buffer::open_mapped(path)` maps the file read-only (`memmap2`, opened through `eitri`) and keeps the
+  map as the base. The first 1,000 edits to a 64 MiB file copy under 1 MiB of it. A truncation under the map (SIGBUS) or
+  a write in place (inotify on Linux; the length and time elsewhere) is a `Conflict` on the next read or edit, never a
+  crash. The SIGBUS guard reads the system page size once (`sysconf`) before its handler is installed, keeps `errno` as
+  it found it, and every caller of `install_guard` gets the install outcome, not only the first.
+- **Idle compaction:** `Buffer::compact_idle(budget)` rewrites small owned chunks into full ones, one bounded step at a
+  time, until the budget has passed on `stund`'s clock. It returns `true` at the end of a pass and `false` when it
+  stopped for the budget; the next call resumes. The text never changes.
+
+## Stamps, emit and apply
+
+`Buffer::apply(Edit { at, del, ins }, Stamp { writer, seq })` replaces `del` chars at `at` with `ins`. It returns an
+`Applied`: the stamp, the edit, the text it removed (what `skra`'s `Delete` carries) and the buffer's local version,
+which counts the applied edits. An edit past the end is `Kind::Invalid` and changes nothing. Applying the emitted edits
+to a copy in order gives the same text.
+
+## Anchors across versions
+
+`Buffer::anchor(at, bias)` takes an anchor at the buffer's version now; `resolve(&anchor)` gives its char offset now.
+The buffer keeps its last `ANCHOR_WINDOW` (4096) edits as `(at, del, ins_len)`, 24 bytes each, and moves the anchor
+through the edits made since.
+
+- An edit before the anchor moves it by the edit's size change; an edit after it does not.
+- An anchor at the start of a deleted range, inside it, or at its end goes to the range's start.
+- At an insertion point, `Bias::Left` stays before the new text and `Bias::Right` moves after it.
+- An anchor older than the window is `Kind::Conflict`, never a wrong position: the caller takes a new anchor through
+  the hub. An anchor from a version the buffer has not reached is `Kind::Invalid`.
+
+The window is keyed by the local version, so an old anchor is a miss and never a stale answer.
+
+## Measured
+
+`cargo bench -p vefr --bench vefr_huge` (through `drgnx-check.sh`, `measure=vefr_huge`) opens a 1 GiB file and makes
+10,000 edits; it writes a `vag::Report` with the open time, the edits' time and the PSS. The numbers are recorded, not a
+bar.

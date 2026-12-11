@@ -5,13 +5,29 @@ impl Inner {
     /// the hub pulls the image first, the job never does.
     /// The cgroup folder of local job ID's slice, for the progress guard: the test hook's, else its
     /// `drgnx-job-<id>.slice` when systemd runs the jobs; none: no slice to read.
-    pub(super) fn guard_slice_dir(&self, id: &str) -> Option<PathBuf> {
+    pub(super) async fn guard_slice_dir(&self, id: &str) -> Option<PathBuf> {
         if let Some(f) = &self.hooks.guard_slice {
             return f(id);
         }
         #[cfg(target_os = "linux")]
         if self.hooks.systemd {
-            return Some(crate::runners::local::job_slice_dir(id));
+            let job = id.to_owned();
+            return crate::clock::blocking(move |b| crate::runners::local::job_slice_dir(b, &job))
+                .await
+                .inspect_err(|e| tracing::warn!("exec: job {id}: its slice was not found: {e}"))
+                .ok();
+        }
+        None
+    }
+
+    /// The process that leads job ID's unit, looked up by the unit's fixed name: the test hook's, else the scope under
+    /// this process's user manager when systemd runs the jobs; none: no unit lives.
+    pub(super) fn scope_leader(&self, b: &saman::Blocking, id: &str) -> Option<(i32, u64)> {
+        if let Some(f) = &self.hooks.scope_of {
+            return f(id);
+        }
+        if self.hooks.systemd {
+            return unit::scope_leader(b, id);
         }
         None
     }
@@ -19,16 +35,23 @@ impl Inner {
     /// The progress guard over local job ID (its slice and log) under limits L: the stop, when a rule is hit; it
     /// reads every [`pguard::period_s`].
     pub(super) async fn guard(&self, id: &str, l: GuardLimits) -> pguard::Stop {
-        let slice = self.guard_slice_dir(id);
+        let slice = self.guard_slice_dir(id).await;
         let logs = vec![self.dir(id).join("log")];
         let t0 = crate::clock::now();
         let period = Duration::from_secs(pguard::period_s(&l));
-        let mut last = pguard::read(
-            Duration::ZERO,
-            slice.as_deref(),
-            &logs,
-            &pguard::Reading::default(),
-        );
+        // the slice's files and the log are read on the FS class (a failed hand-off keeps the last reading)
+        let read = |at: Duration, before: pguard::Reading| {
+            let (slice, logs) = (slice.clone(), logs.clone());
+            async move {
+                saman::blocking::FS
+                    .run("leidangr-guard-read", move |b| {
+                        pguard::read(b, at, slice.as_deref(), &logs, &before)
+                    })
+                    .await
+                    .unwrap_or(before)
+            }
+        };
+        let mut last = read(Duration::ZERO, pguard::Reading::default()).await;
         let mut t = pguard::Tracker::new(last);
         // the guard's reading: the slice's use and the log's growth announce nothing, so it is a lease with a limit:
         // the job's time box (and one period, so the tracker's own wall rule, read at the limit, speaks first)
@@ -45,9 +68,18 @@ impl Inner {
                 };
             }
             let at = crate::clock::now() - t0;
-            last = pguard::read(at, slice.as_deref(), &logs, &last);
+            last = read(at, last).await;
             if let Some(s) = t.see(last, &l) {
                 return s;
+            }
+            // CPU above the floor is life: the quiet mark reads it (the hub's own supervision, no frame)
+            if t.busy(&l)
+                && let Err(e) = self.queue.cpu_seen(id, now() as u64).await
+            {
+                tracing::debug!(
+                    "exec: job {id}: its CPU reading was not kept: {}",
+                    e.message()
+                );
             }
             let v = t.view(&l);
             self.queue.set_guard_line(
@@ -81,7 +113,10 @@ impl Inner {
         let job = spec.container.as_ref().expect("a container job");
         let podman = self.podman()?;
         let mut caps = job.caps.clone();
-        let owner = container::owner_tag();
+        let owner = saman::blocking::FS
+            .run("leidangr-owner-tag", container::owner_tag)
+            .await
+            .map_err(|e| setup(format!("the hub's owner tag is not read: {e}")))?;
         // the mount is the session's worktree, never a folder the request names; the command runs in its CWD inside
         let worktree = spec.worktree.clone().unwrap_or_else(|| spec.cwd.clone());
         let subdir = spec
@@ -128,23 +163,23 @@ impl Inner {
                 .px_dir
                 .clone()
                 .ok_or_else(|| setup("the relay's binaries were not found next to the hub"))?;
-            let (mut jn, job_net) = net::prepare_net(
-                id,
-                &shell,
-                &podman,
-                &px_dir,
-                &owner,
-                n,
-                &caps.net_hosts,
-                &caps.pins,
-                &reference,
-                &dir.join("log"),
-                net::job_web(self.hooks.nevers.as_ref()),
-                keyed.map(|k| {
+            let at = net::RelayHost {
+                shell: &shell,
+                podman: &podman,
+                px_dir: &px_dir,
+                owner_tag: &owner,
+            };
+            let grant = net::RelayGrant {
+                net: n,
+                hosts: &caps.net_hosts,
+                pins: &caps.pins,
+                web: net::job_web(self.hooks.nevers.as_ref()).await,
+                keys: keyed.map(|k| {
                     Arc::new(keys::Source(k.keys.clone())) as Arc<dyn ferja::owner::KeySource>
                 }),
-            )
-            .await?;
+            };
+            let (mut jn, job_net) =
+                net::prepare_net(id, at, grant, &reference, &dir.join("log")).await?;
             caps.proxy = Some(job_net);
             // a session's job asks for a host port on a card; the session's grants apply live
             if let (Some(_), Starter::Session(sid), Some(cards), Some(events)) =
@@ -156,9 +191,9 @@ impl Inner {
             relay = Some(jn);
         } else {
             // caps podman cannot enforce refuse the job: a container without its limits is never run
-            crate::clock::blocking(move || {
-                container::check_limits(&shell, &p, Duration::from_secs(30))?;
-                container::ensure_image(&shell, &p, &reference, container::PULL_TIMEOUT)
+            crate::clock::blocking(move |b| {
+                container::check_limits(b, &shell, &p, Duration::from_secs(30))?;
+                container::ensure_image(b, &shell, &p, &reference, container::PULL_TIMEOUT)
             })
             .await
             .map_err(|e| setup(format!("pulling the image: {e}")))??;
@@ -189,12 +224,18 @@ impl Inner {
     }
 
     /// Job ID's key socket (in DIR, or its session's folder), answered from the hub's keys, and `drgnx-key`.
-    fn key_socket(&self, id: &str, dir: &Path, spec: &ExecSpec) -> Result<KeySocket, Refusal> {
+    fn key_socket(
+        &self,
+        b2: &saman::Blocking,
+        id: &str,
+        dir: &Path,
+        spec: &ExecSpec,
+    ) -> Result<KeySocket, Refusal> {
         let bin = self
             .hooks
             .key_bin
             .clone()
-            .filter(|b| b.is_file())
+            .filter(|f| eitri::fs::is_file(b2, f))
             .ok_or_else(|| {
                 setup("drgnx-key was not found next to the hub: a keyed job can't get its keys")
             })?;
@@ -204,10 +245,10 @@ impl Inner {
             // a sealed job has no agent session: its key socket goes in the job's dir, as a user job's
             Starter::User | Starter::Sealed(_) => None,
         };
-        let path = keys::socket_path(&env, session, dir, id)
+        let path = keys::socket_path(b2, &env, session, dir, id)
             .ok_or_else(|| setup("the job's key socket has no path within a socket's length"))?;
         if let Some(sid) = session {
-            runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
+            runstav::paths::make_session_dir(b2, &env, &runstav::paths::socket_path(b2, &env), sid)
                 .map_err(|e| setup(format!("the session's folder: {e}")))?;
         }
         let jk = keys::JobKeys::new(
@@ -217,7 +258,7 @@ impl Inner {
             dir,
             sleipnir::keyline::KEY_WAIT,
         );
-        let socket = keys::serve(&path, jk.clone())
+        let socket = keys::serve(b2, &path, jk.clone())
             .map_err(|e| setup(format!("the job's key socket {}: {e}", path.display())))?;
         Ok(KeySocket {
             socket: Some(socket),
@@ -228,19 +269,25 @@ impl Inner {
 
     /// Container job ID's keys, answered through its sidecar, and its own copy (in DIR: the container relabels what it
     /// mounts) of the static `drgnx-key` next to the hub.
-    fn container_keys(&self, id: &str, dir: &Path, spec: &ExecSpec) -> Result<KeySocket, Refusal> {
+    fn container_keys(
+        &self,
+        b2: &saman::Blocking,
+        id: &str,
+        dir: &Path,
+        spec: &ExecSpec,
+    ) -> Result<KeySocket, Refusal> {
         let from = self
             .hooks
             .px_dir
             .as_deref()
             .map(|d| d.join(keys::static_key_name(net::podman_arch())))
-            .filter(|b| b.is_file())
+            .filter(|f| eitri::fs::is_file(b2, f))
             .ok_or_else(|| {
                 setup("the static drgnx-key was not found next to the hub: a keyed container job can't get its keys")
             })?;
         let bin = dir.join("drgnx-key");
         // the container runs this copy: its write descriptor kept out of the hub's other forks (hlaup)
-        hlaup::copy(&from, &bin)
+        hlaup::copy(b2, &from, &bin)
             .map_err(|e| setup(format!("drgnx-key for the job ({}): {e}", from.display())))?;
         Ok(KeySocket {
             socket: None,
@@ -268,10 +315,15 @@ impl Inner {
         // it cancelled, with no cause)
         if let Err(e) = &launched {
             let why = format!("could not start: {}", e.message);
-            self.queue.ended(
-                id,
-                queue::Exited::new(forseti::Verdict::Infra(why), 0.0),
-                now() as u64,
+            annall::done(
+                self.queue
+                    .ended(
+                        id,
+                        queue::Exited::new(forseti::Verdict::Infra(why), 0.0),
+                        now() as u64,
+                    )
+                    .await,
+                "exec",
             );
         }
         launched
@@ -293,9 +345,18 @@ impl Inner {
         let keyed = if spec.place.keys.is_empty() {
             None
         } else if spec.container.is_some() {
-            Some(self.container_keys(id, dir, &spec)?)
+            // the copy of drgnx-key is made on a blocking thread of the runtime, as the key socket below is
+            let (me, job, at, of) = (self.clone(), id.to_owned(), dir.to_owned(), spec.clone());
+            let k = crate::clock::blocking(move |b| me.container_keys(b, &job, &at, &of))
+                .await
+                .map_err(|e| setup(format!("the job's keys: {e}")))??;
+            Some(k)
         } else {
-            let k = self.key_socket(id, dir, &spec)?;
+            // the socket is bound on a blocking thread of the runtime (its answering task starts there)
+            let (me, job, at, of) = (self.clone(), id.to_owned(), dir.to_owned(), spec.clone());
+            let k = crate::clock::blocking(move |b| me.key_socket(b, &job, &at, &of))
+                .await
+                .map_err(|e| setup(format!("the job's key socket: {e}")))??;
             spec.argv = keys::wrapped_argv(&k.bin, &spec.place.keys, &spec.argv);
             Some(k)
         };
@@ -342,10 +403,16 @@ impl Inner {
                     trace: None,
                     ro_files: Vec::new(),
                     gateway_url_env: Vec::new(),
+                    secrets_bus: false,
                 };
                 // the protected files the launch makes empty to pin them go at the job's end (`finish`), before its
                 // tree's key is read again: they were never the agent's
-                crate::sandbox::note_missing(&dir.join(STUBS), &worktree, &plan.protected_ro)
+                let (list, tree, ro) =
+                    (dir.join(STUBS), worktree.clone(), plan.protected_ro.clone());
+                crate::clock::blocking(move |b| crate::sandbox::note_missing(b, &list, &tree, &ro))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()))
                     .map_err(|e| setup(format!("the job's stub list: {e}")))?;
                 // a keyed job reads drgnx-key (the file alone) and reaches its key socket (the path alone)
                 let shape = SessionShape {
@@ -410,8 +477,8 @@ impl Inner {
         #[cfg(target_os = "linux")]
         if name.is_some() {
             let (s, m) = (slice.clone(), memory.to_string());
-            let set = crate::clock::blocking(move || {
-                sleipnir::linux::slices::set(&s, &[("MemoryMax", m)])
+            let set = crate::clock::blocking(move |b| {
+                sleipnir::linux::slices::set(b, &s, &[("MemoryMax", m)])
             })
             .await
             .map_err(|e| e.to_string())
@@ -429,7 +496,12 @@ impl Inner {
             spec.user.nice,
             &self.hooks.shell_env,
         );
-        let mut child = match draugr::spawn_pinned(wrapped).await {
+        // a job's process outlives the hub: its group is the job store's (adopted by the next hub, never reaped by it)
+        let job_opts = draugr::Opts {
+            owner: draugr::groups::Owner::JobStore,
+            ..draugr::Opts::default()
+        };
+        let mut child = match draugr::spawn_pinned_with(wrapped, &job_opts).await {
             Ok(c) => c,
             Err(e) => {
                 if let Some(r) = relay {
@@ -442,23 +514,30 @@ impl Inner {
         // a keyed job's output reaches its log only through the hub's redactor
         let keyed = keyed.map(|k| {
             let out = child.take_stdout().expect("the job's stdout");
+            let log = dir.join("log");
+            let (queue, job) = (self.queue.clone(), id.to_string());
+            let told = log.clone();
             let pump = crate::clock::spawn(
                 "exec:key-log",
-                keys::pump(out, dir.join("log"), k.keys.redactor()),
+                keys::pump(out, log, k.keys.redactor(), move |b, to| {
+                    queue
+                        .feed()
+                        .wrote(b, &job, 1, &told, to, crate::runners::link::wall_ms())
+                }),
             );
             Keyed {
-                _socket: k.socket,
+                socket: k.socket,
                 pump,
             }
         });
         // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
         if let Some(fd) = status {
             let log = dir.join("log");
-            let read = crate::clock::blocking(move || {
+            let read = crate::clock::blocking(move |b| {
                 gleipnir::read_status(
                     fd,
                     &|| {
-                        eitri::fs::read_to_string(&log)
+                        eitri::fs::read_to_string(b, &log)
                             .map(|t| t.lines().next().unwrap_or("").to_string())
                             .unwrap_or_default()
                     },
@@ -473,7 +552,11 @@ impl Inner {
                 return Err(e);
             }
         }
-        let start_time = match start_time_or_refuse(draugr::start_time(pid), pid) {
+        let read = saman::blocking::FS
+            .run("leidangr-start-time", move |b| draugr::start_time(b, pid))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+        let start_time = match start_time_or_refuse(read, pid) {
             Ok(t) => t,
             Err(e) => {
                 let _group_ended =
@@ -510,7 +593,16 @@ impl Inner {
             entity: None,
             at: started,
         };
-        if let Err(e) = self.queue.launched(id, proc.clone()) {
+        // a networked job's relay answers for as long as the job runs; a graceful hub stop ends it through `nets`. It is
+        // there before the job store shows the launch (the sidecar named in the job's meta): a stop that finds the sidecar
+        // named finds its stop handle too
+        let relay = relay.map(|net| {
+            let (tx, stop) = tokio::sync::oneshot::channel();
+            saman::lock(&self.nets).insert(id.to_string(), tx);
+            Net { net, stop }
+        });
+        if let Err(e) = self.queue.launched(id, proc.clone()).await {
+            saman::lock(&self.nets).remove(id);
             let _group_ended =
                 draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
             return Err(setup(format!(
@@ -518,22 +610,20 @@ impl Inner {
                 e.message()
             )));
         }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(h) = &self.hooks.launched_hold {
+            h(id).await;
+        }
         meta.entity = self.record_start(&meta).await;
         if meta.entity.is_some() {
             proc.entity = meta.entity.clone();
-            if let Err(e) = self.queue.launched(id, proc) {
+            if let Err(e) = self.queue.launched(id, proc).await {
                 tracing::warn!("job {id}: its graph entity is not kept: {}", e.message());
             }
         }
         let me = self.clone();
         let id = id.to_string();
         self.watch_progress(&id, &spec.argv);
-        // a networked job's relay answers for as long as the job runs; a graceful hub stop ends it through `nets`
-        let relay = relay.map(|net| {
-            let (tx, stop) = tokio::sync::oneshot::channel();
-            saman::lock(&self.nets).insert(id.clone(), tx);
-            Net { net, stop }
-        });
         let guard = guard_of(&spec);
         // the room is the process's now: released at its exit, never by a hub that stops while it runs (the next
         // hub's restart adopts it, or ends it when it is gone)
@@ -544,12 +634,12 @@ impl Inner {
             }
             None => false,
         };
-        crate::clock::spawn("exec:watch", async move {
+        self.tasks.spawn("exec:watch", async move {
             // a real wait (the child's end): a test's barrier waits for a job that ends, and names one that does not;
             // an advance does not wait for it (the job's time box may be what ends it)
             crate::clock::real_long(me.clone().watch(&id, Some(child), relay, keyed, guard)).await;
             if held {
-                me.queue.release(&id);
+                annall::done(me.queue.release(&id).await, "exec");
             }
             me.pump();
         });
@@ -568,10 +658,10 @@ impl Inner {
         saman::lock(&self.progress).insert(id.to_owned(), (file, progress::Watch::default()));
         let me = self.clone();
         let id = id.to_owned();
-        crate::clock::spawn("exec:progress", async move {
+        self.tasks.spawn("exec:progress", async move {
             // a job's progress file is another program's: nothing announces a write to it
             let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
-            while me.end(&id).is_none() && me.look_progress(&id, false) {
+            while me.end(&id).await.is_none() && me.look_progress(&id, false).await {
                 due.next().await;
             }
             // a job that left the table without its end (lost) takes its watch with it
@@ -581,16 +671,25 @@ impl Inner {
 
     /// One look at job ID's progress: what changed goes to the editors as `exec-progress`. LAST: the job ended, its
     /// watch goes. False when the job has no watch (any more).
-    pub(super) fn look_progress(&self, id: &str, last: bool) -> bool {
+    pub(super) async fn look_progress(&self, id: &str, last: bool) -> bool {
+        let Some(file) = saman::lock(&self.progress)
+            .get(id)
+            .map(|(file, _)| file.clone())
+        else {
+            return false;
+        };
+        let plan = progress::plan_of(&file);
+        let (step, plan) = saman::blocking::FS
+            .run("leidangr-progress-read", move |b| {
+                (progress::read(b, &file), progress::read(b, &plan))
+            })
+            .await
+            .unwrap_or((None, None));
         let mut all = saman::lock(&self.progress);
         let Some((file, watch)) = all.get_mut(id) else {
             return false;
         };
-        let mut events = watch.look(
-            id,
-            progress::read(file),
-            progress::read(&progress::plan_of(file)),
-        );
+        let mut events = watch.look(id, step, plan);
         for e in &mut events {
             e["file"] = json!(file.display().to_string());
         }

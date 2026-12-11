@@ -176,17 +176,19 @@ impl einherjar::host::Host for Front {
         &self.tool_hub.cell
     }
     fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
-        let state = self.dirs.get()?.hub.clone();
-        Some(Arc::new(crate::history::wire::Histories {
-            hubs: self.core.history.clone(),
-            state,
-        }))
+        // the sessions write into the streams only
+        let svc = self.streams.get()?.clone();
+        Some(Arc::new(crate::streams::Sessions::new(
+            svc,
+            // a session's tool call reaches the streams only while its process runs, so no row says "ended" here
+            Arc::new(|_| false),
+        )))
     }
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
-        Box::pin(crate::history::wire::watch_folder(self, root))
+        Box::pin(crate::streams::tap::watch_folder(self, root))
     }
     fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
-        Box::pin(crate::history::revert::finish_pending(self))
+        Box::pin(crate::undo::revert::finish_pending(self))
     }
     fn register_gateway<'a>(
         &'a self,
@@ -206,45 +208,45 @@ impl einherjar::host::Host for Front {
     }
 }
 
-impl einherjar::host::Mcp for crate::sessions::Sessions {
+impl einherjar::host::Mcp for crate::sessions::McpHandle {
     fn socket_of(&self, sid: &str) -> Option<PathBuf> {
-        Self::socket_of(self, sid)
+        self.0.socket_of(sid)
     }
     fn search_socket_of(&self, sid: &str) -> Option<PathBuf> {
-        Self::search_socket_of(self, sid)
+        self.0.search_socket_of(sid)
     }
     fn plugins_socket_of(&self, sid: &str) -> Option<PathBuf> {
-        Self::plugins_socket_of(self, sid)
+        self.0.plugins_socket_of(sid)
     }
     fn note_who(&self, sid: &str, who: norn::matrix::Who) {
-        Self::note_who(self, sid, who);
+        self.0.note_who(sid, who);
     }
     fn open(
         &self,
         p: runstav::methods::mcp::SessionParams,
     ) -> Boxed<'_, Result<runstav::methods::mcp::SessionAnswer, Error>> {
-        Box::pin(Self::open(self, p))
+        Box::pin(self.0.open(p))
     }
     fn close<'a>(&'a self, sid: &'a str) -> Boxed<'a, Result<bool, Error>> {
-        Box::pin(Self::close(self, sid))
+        Box::pin(self.0.close(sid))
     }
     fn mark_manager(&self, sid: &str) {
-        Self::mark_manager(self, sid);
+        self.0.mark_manager(sid);
     }
     fn manager_tools<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
-        Box::pin(Self::manager_tools(self, sid))
+        Box::pin(self.0.manager_tools(sid))
     }
     fn mark_before_tool(&self, sid: &str) {
-        Self::mark_before_tool(self, sid);
+        self.0.mark_before_tool(sid);
     }
     fn mark_project_chat(&self, sid: &str) {
-        Self::mark_project_chat(self, sid);
+        self.0.mark_project_chat(sid);
     }
     fn plugins_flag(&self, sid: &str) -> Arc<std::sync::atomic::AtomicBool> {
-        Self::plugins_flag(self, sid)
+        self.0.plugins_flag(sid)
     }
     fn served(&self, sid: &str) -> einherjar::host::Served {
-        Self::served(self, sid)
+        self.0.served(sid)
     }
 }
 
@@ -361,40 +363,32 @@ impl Timeline for Front {
     fn session_finished(&self, sid: &str) {
         self.core.timeline.session_finished(sid);
     }
-    fn wire_for(&self, s: norn::read::steps::Step) -> runstav::methods::timeline::Step {
-        self.core.timeline.wire_for(self, s)
+    fn wire_for(&self, s: norn::read::steps::Step) -> Boxed<'_, runstav::methods::timeline::Step> {
+        Box::pin(self.core.timeline.wire_for_async(self, s))
     }
 }
 
 impl History for Front {
     fn merge_record<'a>(
         &'a self,
-        state: &'a Path,
+        _state: &'a Path,
         target: &'a Path,
-        source: &'a Path,
+        _source: &'a Path,
         old: Option<String>,
     ) -> Boxed<'a, ()> {
-        Box::pin(crate::history::merge::record(
-            &self.core.history,
-            state,
-            target,
-            source,
-            old,
-        ))
+        Box::pin(crate::streams::merged::record(self, target, old))
     }
     fn base_commits(
         &self,
-        state: PathBuf,
+        _state: PathBuf,
         trees: Vec<PathBuf>,
     ) -> Boxed<'static, Vec<(String, String)>> {
-        let hubs = self.core.history.clone();
         Box::pin(async move {
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |b| {
                 trees
                     .into_iter()
                     .filter_map(|t| {
-                        let (hub, tree) = hubs.of_tree(&state, &t).ok()?;
-                        let base = hub.base_commit(&tree).ok().flatten()?;
+                        let base = crate::timeline::snapshot::head_of(b, &t)?;
                         Some((t.to_string_lossy().into_owned(), base))
                     })
                     .collect::<Vec<_>>()
@@ -403,17 +397,21 @@ impl History for Front {
             .unwrap_or_default()
         })
     }
-    fn newest_write(&self, tree: &Path, rel: &str, sid: &str) -> Option<i64> {
-        let state = self.dirs.get()?.hub.clone();
-        let (hub, tree) = self.core.history.of_tree(&state, tree).ok()?;
-        let text = hub.text(&tree, rel).ok()??;
-        let len = text.chars().count();
-        let spans = hub.blame(&tree, rel, 0..len).ok()?;
-        spans
-            .iter()
-            .filter(|b| b.session.as_deref() == Some(sid))
-            .map(|b| b.record)
-            .max()
+    fn newest_write<'a>(
+        &'a self,
+        tree: &'a Path,
+        rel: &'a str,
+        sid: &'a str,
+    ) -> Boxed<'a, Option<i64>> {
+        Box::pin(async move {
+            let svc = crate::streams::service_of(self)?;
+            let branch = svc.branch_at(tree).await?;
+            let (rel, sid) = (rel.to_owned(), sid.to_owned());
+            svc.call(move |b, st| crate::streams::work::newest_write(b, st, &branch, &rel, &sid))
+                .await
+                .ok()?
+                .ok()?
+        })
     }
     fn edited_files<'a>(&'a self, sid: &'a str) -> Boxed<'a, Vec<String>> {
         Box::pin(async move {

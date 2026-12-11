@@ -89,19 +89,6 @@ pub fn last() -> Last {
     }
 }
 
-/// The last night's copies of the edit histories: when, and whether every project's copy was good.
-static HISTORY: AtomicU64 = AtomicU64::new(0);
-
-/// The edit histories were copied (or failed to be) at AT.
-pub fn record_history(at: u64, ok: bool) {
-    HISTORY.store(pack(at, ok), Ordering::SeqCst);
-}
-
-/// The last copy of the edit histories, as it is now.
-pub fn last_history() -> Option<(u64, bool)> {
-    unpack(HISTORY.load(Ordering::SeqCst))
-}
-
 /// A copy made (or failed) at AT.
 pub fn record(at: u64, ok: bool) {
     ATTEMPT.store(pack(at, ok), Ordering::SeqCst);
@@ -112,9 +99,9 @@ pub fn record(at: u64, ok: bool) {
 
 /// The nightly copies (`work-*.db`) in DIR with when each was made (unix seconds), newest
 /// first (equal times: the later name first).  A folder that is not there is `NotFound`.
-pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
+pub fn copies(b2: &saman::Blocking, dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
     let mut found = Vec::new();
-    for e in std::fs::read_dir(dir)? {
+    for e in eitri::fs::read_dir(b2, dir)? {
         let e = e?;
         let n = e.file_name();
         let n = n.to_string_lossy();
@@ -133,17 +120,17 @@ pub fn copies(dir: &Path) -> villa::Result<Vec<(PathBuf, u64)>> {
 }
 
 /// When the newest dated copy in DIR was made (unix seconds).
-fn newest_copy(dir: &Path) -> Option<u64> {
-    copies(dir).ok()?.first().map(|c| c.1)
+fn newest_copy(b: &saman::Blocking, dir: &Path) -> Option<u64> {
+    copies(b, dir).ok()?.first().map(|c| c.1)
 }
 
 /// At start: the newest `work-*.db` in DIR is the last good copy (only checked copies are renamed into place).
 /// When this hub's timer was first looked at (its start).
 static STARTED: std::sync::OnceLock<stund::real::Instant> = std::sync::OnceLock::new();
 
-pub fn seed(dir: &Path) {
+pub fn seed(b: &saman::Blocking, dir: &Path) {
     STARTED.get_or_init(crate::clock::real_now);
-    if let Some(at) = newest_copy(dir)
+    if let Some(at) = newest_copy(b, dir)
         && ATTEMPT
             .compare_exchange(0, pack(at, true), Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
@@ -293,37 +280,43 @@ mod tests {
 
     #[test]
     fn copies_lists_the_nightlies_newest_first_and_skips_the_rest() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            copies(&dir.path().join("none")).unwrap_err().kind(),
-            villa::Kind::NotFound
-        );
-        let at = |name: &str, secs: u64| {
-            let p = dir.path().join(name);
-            eitri::fs::write(&p, b"x").unwrap();
-            std::fs::File::open(&p)
-                .unwrap()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
-                .unwrap();
-            p
-        };
-        let old = at("work-20261001.db", 1_000);
-        let new = at("work-20261003.db", 3_000);
-        let tie = at("work-20261002.db", 3_000);
-        at("notes.txt", 9_000);
-        assert_eq!(
-            copies(dir.path()).unwrap(),
-            [(new, 3_000), (tie, 3_000), (old, 1_000)]
-        );
-        assert_eq!(newest_copy(dir.path()), Some(3_000));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(
+                copies(b, &dir.path().join("none")).unwrap_err().kind(),
+                villa::Kind::NotFound
+            );
+            let at = |name: &str, secs: u64| {
+                let p = dir.path().join(name);
+                eitri::fs::write(b, &p, b"x").unwrap();
+                eitri::fs::open(b, &p)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                    .unwrap();
+                p
+            };
+            let old = at("work-20261001.db", 1_000);
+            let new = at("work-20261003.db", 3_000);
+            let tie = at("work-20261002.db", 3_000);
+            at("notes.txt", 9_000);
+            assert_eq!(
+                copies(b, dir.path()).unwrap(),
+                [(new, 3_000), (tie, 3_000), (old, 1_000)]
+            );
+            assert_eq!(newest_copy(b, dir.path()), Some(3_000));
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_newest_copy_skips_other_files() {
-        let dir = tempfile::tempdir().unwrap();
-        eitri::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
-        assert_eq!(newest_copy(dir.path()), None);
-        eitri::fs::write(dir.path().join("work-20261023.db"), b"x").unwrap();
-        assert!(newest_copy(dir.path()).is_some());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            eitri::fs::write(b, dir.path().join("notes.txt"), b"x").unwrap();
+            assert_eq!(newest_copy(b, dir.path()), None);
+            eitri::fs::write(b, dir.path().join("work-20261023.db"), b"x").unwrap();
+            assert!(newest_copy(b, dir.path()).is_some());
+        })
+        .unwrap();
     }
 }

@@ -1,0 +1,13 @@
+{"scenario": "search/mcp-bridge-other-root", "requires": ["v1"], "doc": "`ratatoskr search mcp ROOT` on drgnx-search's terms: the root is another folder (the org folder, here a second repository), and the tools answer for it alone: its own files are found, and a worktree of another repository is refused with the rule, so the agent still cannot ask about another project."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b topic $ROOT/wt && mkdir -p $ROOT/other && cd $ROOT/other && git init -q && printf 'fn gamma() {}\\n' > g.rs && git add g.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "m", "hub": "h"}
+{"do": "send", "conn": "m", "json": {"id": 1, "method": "mcp/search-attach", "params": {"root": "$ROOT/other"}}}
+{"do": "expect", "conn": "m", "json": {"id": 1, "result": {"root": "$ROOT/other"}}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": "$any"}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "symbols", "arguments": {"name": "gamma"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["g.rs"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "search", "arguments": {"query": "alpha", "worktree": "$ROOT/wt"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["worktree: ", "git worktree list"]}}], "isError": true}}}

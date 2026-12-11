@@ -7,6 +7,9 @@
 //! - `no-poll`: `sleep` or an interval inside a loop (hub crates).
 //! - `no-ttl`: a cache-shaped field that holds an `Instant`: a cache is keyed by a version, never by time.
 //! - `no-blocking-in-async`: `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code.
+//! - `blocking-without-token`: a `rustix::fs` call, a `rustix::net` call that waits for the peer, or a `.spawn()` or
+//!   `.output()` with no argument, in code with no `&Blocking` in scope (a parameter of the function or of a closure
+//!   around the call).
 //! - `sync-transition`: an owner's `transition` is a plain `fn`: no `async`, no `.await`, no blocking receive in it.
 //! - `publish-in-transition`: the bus's `Change` (`straumr::Change`, by path or `use`) is built only inside `transition`;
 //!   another type called `Change` is not a published change.
@@ -34,6 +37,7 @@ const RULES: &[&str] = &[
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
     "one-writer",
@@ -46,6 +50,9 @@ const RULES: &[&str] = &[
 /// The crate that opens SQLite files (urdr), and the one that frames `Content-Length` messages (vor).
 const SQLITE_OWNER: &str = "crates/hub/urdr/";
 const FRAMING_OWNER: &str = "crates/hub/vor/";
+/// The owners of the file primitives (eitri) and the process primitives (draugr): see `State::blocking_owner`.
+const FILES_OWNER: &str = "crates/hub/eitri/";
+const PROCESS_OWNER: &str = "crates/hub/draugr/";
 
 /// The `Connection` calls that open a file or a memory database.
 const SQLITE_OPENS: &[&str] = &[
@@ -75,6 +82,7 @@ const HUB_ONLY: &[&str] = &[
     "no-poll",
     "no-ttl",
     "no-blocking-in-async",
+    "blocking-without-token",
     "sync-transition",
     "publish-in-transition",
 ];
@@ -117,6 +125,8 @@ pub fn scan(file: &syn::File, ctx: &Ctx) -> Vec<Hit> {
         saved: Vec::new(),
         asyncs: vec![false],
         fns: Vec::new(),
+        tokens: Vec::new(),
+        publics: Vec::new(),
         static_params: Vec::new(),
         static_marks: Vec::new(),
         local_types: instant_wrappers(file),
@@ -144,6 +154,10 @@ struct State<'a> {
     asyncs: Vec<bool>,
     /// The names of the enclosing functions, innermost last.
     fns: Vec<String>,
+    /// Whether each enclosing function or closure takes the `&Blocking` token, innermost last.
+    tokens: Vec<bool>,
+    /// Whether each enclosing function is `pub`, innermost last.
+    publics: Vec<bool>,
     /// The parameters typed `&'static str` of the enclosing functions, and where each function's begin.
     static_params: Vec<String>,
     static_marks: Vec<usize>,
@@ -216,11 +230,26 @@ impl State<'_> {
         self.fns.last().is_some_and(|f| f == "transition")
     }
 
-    fn enter_fn(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature) -> bool {
+    /// Whether `blocking-without-token` skips this code: the owners of the primitives (eitri for files, draugr for
+    /// processes) make the calls the standard names, behind a public face that takes the token. In eitri every function
+    /// is exempt; in draugr a private one is, and a `pub` one takes the token like any other.
+    fn blocking_owner(&self) -> bool {
+        let rel = self.ctx.rel;
+        rel.starts_with(FILES_OWNER)
+            || (rel.starts_with(PROCESS_OWNER) && !self.publics.last().copied().unwrap_or(false))
+    }
+
+    fn enter_fn(&mut self, attrs: &[syn::Attribute], sig: &syn::Signature, public: bool) -> bool {
         let test = is_test(attrs);
         self.tests += u32::from(test);
         self.asyncs.push(sig.asyncness.is_some());
         self.fns.push(sig.ident.to_string());
+        self.publics.push(public);
+        self.tokens.push(
+            sig.inputs
+                .iter()
+                .any(|a| matches!(a, syn::FnArg::Typed(t) if is_token_type(&t.ty))),
+        );
         let before = self.static_params.len();
         for arg in &sig.inputs {
             if let syn::FnArg::Typed(t) = arg
@@ -252,6 +281,8 @@ impl State<'_> {
         self.tests -= u32::from(test);
         self.asyncs.pop();
         self.fns.pop();
+        self.publics.pop();
+        self.tokens.pop();
         let keep = self.static_marks.pop().unwrap_or(0);
         self.static_params.truncate(keep);
         self.loops = self.saved.pop().unwrap_or(0);
@@ -307,6 +338,15 @@ impl State<'_> {
             .filter(|s| s.tables.iter().any(|t| t == table))
             .collect();
         if named.iter().any(|s| s.writes_in(rel) || s.migrates_in(rel)) {
+            return;
+        }
+        // a retired table: the migration that drops it is the one place that may name it
+        if class == Class::Schema
+            && ctx
+                .stores
+                .iter()
+                .any(|s| s.migrates_in(rel) && s.retired.iter().any(|t| t == table))
+        {
             return;
         }
         let message = if named.is_empty() {
@@ -397,6 +437,45 @@ impl State<'_> {
                 return;
             }
         }
+    }
+}
+
+/// The `rustix::net` calls that wait for the peer; the rest of `rustix::net` (addresses, socket options, the socket
+/// itself) makes no wait.
+const NET_WAITS: &[&str] = &[
+    "connect",
+    "connect_unix",
+    "accept",
+    "accept_with",
+    "recv",
+    "recvfrom",
+    "recvmsg",
+    "send",
+    "sendto",
+    "sendmsg",
+];
+
+/// Whether the resolved path FULL is a `rustix::fs` function (a system call on a file), or a `rustix::net` call that
+/// waits for the peer.
+fn blocks_in_rustix(full: &[String]) -> bool {
+    let [first, second, .., last] = full else {
+        return false;
+    };
+    first == "rustix"
+        && (second == "fs" && full.len() == 3
+            || second == "net" && full.len() == 3 && NET_WAITS.contains(&last.as_str()))
+}
+
+/// Whether T is the blocking token (`&Blocking`, `&saman::Blocking`).
+fn is_token_type(t: &syn::Type) -> bool {
+    match t {
+        syn::Type::Reference(r) => is_token_type(&r.elem),
+        syn::Type::Path(p) => p
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "Blocking"),
+        _ => false,
     }
 }
 
@@ -541,19 +620,38 @@ impl<'ast> Visit<'ast> for State<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        let test = self.enter_fn(&f.attrs, &f.sig);
+        let test = self.enter_fn(
+            &f.attrs,
+            &f.sig,
+            matches!(f.vis, syn::Visibility::Public(_)),
+        );
         visit::visit_item_fn(self, f);
         self.leave_fn(test);
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        let test = self.enter_fn(&f.attrs, &f.sig);
+        let test = self.enter_fn(
+            &f.attrs,
+            &f.sig,
+            matches!(f.vis, syn::Visibility::Public(_)),
+        );
         visit::visit_impl_item_fn(self, f);
         self.leave_fn(test);
     }
 
     fn visit_expr_closure(&mut self, c: &'ast syn::ExprClosure) {
         self.asyncs.push(c.asyncness.is_some());
+        // a closure that takes the token: typed, or named as the fixer names it (`b`, `_b`, `b2`)
+        self.tokens.push(c.inputs.iter().any(|p| match p {
+            syn::Pat::Type(t) => is_token_type(&t.ty),
+            syn::Pat::Ident(i) => {
+                let n = i.ident.to_string();
+                let n = n.strip_prefix('_').unwrap_or(&n);
+                n.strip_prefix('b')
+                    .is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()))
+            }
+            _ => false,
+        }));
         self.saved.push(self.loops);
         self.loops = 0;
         let before = self.static_params.len();
@@ -568,6 +666,7 @@ impl<'ast> Visit<'ast> for State<'_> {
         visit::visit_expr_closure(self, c);
         self.static_params.truncate(before);
         self.loops = self.saved.pop().unwrap_or(0);
+        self.tokens.pop();
         self.asyncs.pop();
     }
 
@@ -693,9 +792,13 @@ impl<'ast> Visit<'ast> for State<'_> {
                 "`.await` inside a `transition`: it is a plain `fn`; no waiting, no owner-to-owner call".into(),
             );
         }
-        // an awaited `recv()`, `join()` or `wait()` is async, not blocking: scan what it is called on, not the call
+        // an awaited `recv()`, `join()`, `wait()`, `spawn()` or `output()` is async, not blocking: scan what it is called
+        // on, not the call
         if let Expr::MethodCall(m) = &*a.base
-            && matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
+            && matches!(
+                m.method.to_string().as_str(),
+                "recv" | "join" | "wait" | "spawn" | "output"
+            )
             && m.args.is_empty()
         {
             self.visit_expr(&m.receiver);
@@ -707,8 +810,10 @@ impl<'ast> Visit<'ast> for State<'_> {
             for arg in &c.args {
                 match arg {
                     Expr::MethodCall(m)
-                        if matches!(m.method.to_string().as_str(), "recv" | "join" | "wait")
-                            && m.args.is_empty() =>
+                        if matches!(
+                            m.method.to_string().as_str(),
+                            "recv" | "join" | "wait" | "spawn" | "output"
+                        ) && m.args.is_empty() =>
                     {
                         self.visit_expr(&m.receiver);
                     }
@@ -819,6 +924,32 @@ impl<'ast> Visit<'ast> for State<'_> {
                 );
             }
             self.check_raw_graph(span, &segs);
+            // a `flock` waits only for a lock it may have to wait for: an unlock and a try-lock never wait
+            let no_wait = last == "flock"
+                && c.args.last().is_some_and(|a| {
+                    matches!(a, Expr::Path(p) if p.path.segments.last().is_some_and(|s| {
+                        s.ident == "Unlock"
+                            || s.ident == "NonBlockingLockExclusive"
+                            || s.ident == "NonBlockingLockShared"
+                    }))
+                });
+            if !no_wait
+                && !self.blocking_owner()
+                && !self.tokens.iter().any(|t| *t)
+                && let Some(id) = self.rule("blocking-without-token")
+                && let Some(full) = self
+                    .aliases
+                    .resolve(&segs)
+                    .into_iter()
+                    .find(|full| blocks_in_rustix(full))
+            {
+                self.hit(
+                    span,
+                    &id,
+                    "blocking-without-token",
+                    format!("`{}` blocks, and no `&saman::Blocking` is in scope: the function takes the token, so its callers hold one", full.join("::")),
+                );
+            }
         }
         visit::visit_expr_call(self, c);
     }
@@ -850,6 +981,19 @@ impl<'ast> Visit<'ast> for State<'_> {
                     format!("`.{name}()` inside a `transition`: no blocking send, receive or wait; no owner-to-owner call"),
                 );
             }
+        }
+        if matches!(name.as_str(), "spawn" | "output")
+            && m.args.is_empty()
+            && !self.blocking_owner()
+            && !self.tokens.iter().any(|t| *t)
+            && let Some(id) = self.rule("blocking-without-token")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "blocking-without-token",
+                format!("`.{name}()` waits for a child, and no `&saman::Blocking` is in scope: the function takes the token, so its callers hold one"),
+            );
         }
         if name == "leak"
             && m.args.is_empty()

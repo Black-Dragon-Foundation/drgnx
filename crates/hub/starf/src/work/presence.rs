@@ -431,7 +431,11 @@ pub fn touches_of_command(r: &crate::work::shell_read::Resolved) -> Vec<Touch> {
 
 /// What a read, search or edit step's detail says of the files it was in (DIR: the session's folder, for a relative
 /// path): a read with its first line, a search over a path listed, an edit with its first line if known.
-pub fn touches_of_detail(d: &norn::write::work::StepDetail, dir: &Path) -> Vec<Touch> {
+pub fn touches_of_detail(
+    b: &saman::Blocking,
+    d: &norn::write::work::StepDetail,
+    dir: &Path,
+) -> Vec<Touch> {
     let (mode, source) = match d.kind.as_deref() {
         Some("read") => (Mode::Read, Source::Acp),
         Some("search") => (Mode::Listed, Source::Acp),
@@ -442,7 +446,7 @@ pub fn touches_of_detail(d: &norn::write::work::StepDetail, dir: &Path) -> Vec<T
         return Vec::new();
     };
     vec![Touch {
-        file: place(dir, p),
+        file: place(b, dir, p),
         mode,
         line: d.line_start.and_then(|l| u32::try_from(l).ok()),
         source,
@@ -452,9 +456,9 @@ pub fn touches_of_detail(d: &norn::write::work::StepDetail, dir: &Path) -> Vec<T
 /// P in DIR as the model keys it: absolute, its links followed when it exists; else lexically clean, under the true name
 /// of its nearest folder that exists, so a file not made yet is named as its folder is (macOS's `/tmp/…` is
 /// `/private/tmp/…`).
-pub fn place(dir: &Path, p: &str) -> RepoPath {
+pub fn place(b: &saman::Blocking, dir: &Path, p: &str) -> RepoPath {
     let joined = dir.join(p);
-    if let Ok(c) = std::fs::canonicalize(&joined) {
+    if let Ok(c) = eitri::fs::canonicalize(b, &joined) {
         return c.to_string_lossy().into_owned();
     }
     let mut out = PathBuf::new();
@@ -471,7 +475,7 @@ pub fn place(dir: &Path, p: &str) -> RepoPath {
     let mut at = out.as_path();
     while let Some(parent) = at.parent() {
         rest.extend(at.file_name());
-        if let Ok(mut c) = std::fs::canonicalize(parent) {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, parent) {
             c.extend(rest.iter().rev());
             return c.to_string_lossy().into_owned();
         }
@@ -503,8 +507,17 @@ impl Sub {
 
 /// A file or folder a caller names (an editor's buffer, a workspace root) as the model keys it: the model's files come
 /// from [`place`], so one that exists is known by its true name (macOS's `/tmp/…` is `/private/tmp/…`).
-pub fn true_name(asked: &str) -> RepoPath {
-    place(Path::new("/"), asked)
+pub fn true_name(b: &saman::Blocking, asked: &str) -> RepoPath {
+    place(b, Path::new("/"), asked)
+}
+
+/// [`true_name`] for an async caller: looked up on a file thread (ASKED itself when that thread is gone).
+pub async fn true_name_async(asked: &str) -> RepoPath {
+    let owned = asked.to_owned();
+    saman::blocking::FS
+        .run("presence:true-name", move |b| true_name(b, &owned))
+        .await
+        .unwrap_or_else(|_| asked.to_owned())
 }
 
 /// Whether FILE is ROOT or under it, at a `/`.
@@ -573,12 +586,12 @@ impl Live {
 
     /// The project the checkout with top folder TOP is in: the table's answer (read, nothing cached here), and a
     /// checkout the table has not seen is asked of git once, which records its place. None before the door is bound,
-    /// when git cannot answer, or for a folder that matches two projects. Blocking.
-    pub fn repo_of(&self, top: &Path) -> Option<String> {
+    /// when git cannot answer, or for a folder that matches two projects.
+    pub async fn repo_of(&self, top: &Path) -> Option<String> {
         let door = self.door.get()?;
-        match door.holding_blocking(top) {
+        match door.holding(top).await {
             Ok(Some(id)) => Some(id),
-            _ => door.identify_blocking(top).ok().map(|who| who.id),
+            _ => door.identify(top).await.ok().map(|who| who.id),
         }
     }
 
@@ -628,13 +641,13 @@ impl Live {
             let me = self.clone();
             crate::clock::spawn("presence:flush", async move {
                 crate::clock::sleep(COALESCE).await;
-                me.flush();
+                me.flush().await;
             });
         }
     }
 
     /// The waiting files' entries, each to the connections that asked for it.
-    fn flush(&self) {
+    async fn flush(&self) {
         // a change from here on arms the next flush
         self.armed.store(false, Ordering::SeqCst);
         let files = std::mem::take(&mut *lock(&self.pending));
@@ -651,7 +664,7 @@ impl Live {
             if conns.is_empty() {
                 continue;
             }
-            let data = json!(self.file(&file, at));
+            let data = json!(self.file(&file, at).await);
             for conn in conns {
                 if !editors.send_to(conn, "agent-presence", data.clone()) {
                     lock(&self.subs).remove(&conn);
@@ -662,15 +675,15 @@ impl Live {
 
     /// Who is in the file a caller named ASKED: looked up by its true name ([`true_name`]), the answer naming it as
     /// asked.
-    fn file_asked(&self, asked: &str, at: f64) -> FilePresence {
+    async fn file_asked(&self, asked: &str, at: f64) -> FilePresence {
         FilePresence {
             file: asked.to_string(),
-            ..self.file(&true_name(asked), at)
+            ..self.file(&true_name_async(asked).await, at).await
         }
     }
 
-    fn file(&self, file: &str, at: f64) -> FilePresence {
-        let (rel, repo) = self.rel_and_repo(file).unzip();
+    async fn file(&self, file: &str, at: f64) -> FilePresence {
+        let (rel, repo) = self.rel_and_repo(file).await.unzip();
         FilePresence {
             file: file.to_string(),
             rel,
@@ -685,14 +698,19 @@ impl Live {
 
     /// FILE (a true name) relative to its checkout's top, and the checkout's project id (norn's table's: the same
     /// whatever folder the checkout is in); none outside git or before the door is bound.
-    pub fn rel_and_repo(&self, file: &str) -> Option<(String, String)> {
+    pub async fn rel_and_repo(&self, file: &str) -> Option<(String, String)> {
         let path = Path::new(file);
         let dir = path.parent()?.to_path_buf();
         let known = lock(&self.checkouts).get(&dir).cloned();
         let found = match known {
             Some(f) => f,
             None => {
-                let f = checkout_top(path);
+                // the `.git` entries are read on a file thread, never on the caller's worker
+                let at = path.to_path_buf();
+                let f = saman::blocking::FS
+                    .run("presence:checkout", move |b| checkout_top(b, &at))
+                    .await
+                    .ok()?;
                 let mut all = lock(&self.checkouts);
                 if all.len() >= CHECKOUTS_MAX {
                     all.clear();
@@ -703,7 +721,7 @@ impl Live {
         };
         let top = found?;
         let rel = path.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
-        Some((rel, self.repo_of(&top)?))
+        Some((rel, self.repo_of(&top).await?))
     }
 
     /// SESSION's running tool call TOOL_CALL is where UPDATE says; the files it changed, as [`Live::apply`].
@@ -795,14 +813,21 @@ impl Live {
             .await
             .unwrap_or_default();
         let dirs: BTreeMap<String, PathBuf> = sessions.into_iter().collect();
-        let mut steps = Vec::new();
-        let mut details = BTreeMap::new();
-        for (session, id, at, d) in rows {
-            let sid = session.trim_start_matches("session:").to_string();
-            let Some(dir) = dirs.get(&sid) else { continue };
-            details.insert(id, touches_of_detail(&d, dir));
-            steps.push((sid, id, at));
-        }
+        // the details' paths are looked up on a file thread, never on the caller's worker
+        let (steps, details) = saman::blocking::FS
+            .run("presence:rebuild", move |b| {
+                let mut steps = Vec::new();
+                let mut details = BTreeMap::new();
+                for (session, id, at, d) in rows {
+                    let sid = session.trim_start_matches("session:").to_string();
+                    let Some(dir) = dirs.get(&sid) else { continue };
+                    details.insert(id, touches_of_detail(b, &d, dir));
+                    steps.push((sid, id, at));
+                }
+                (steps, details)
+            })
+            .await
+            .unwrap_or_default();
         *lock(&self.model) = Presence::rebuild(&steps, &details);
     }
 }
@@ -810,14 +835,15 @@ impl Live {
 /// The files a closed tool step was in: from its detail, and for a shell step from its COMMAND (in the session's
 /// folder DIR; only paths inside it are kept). Blocking (the command's paths are looked up): off the async threads.
 pub fn touches_of_step(
+    b: &saman::Blocking,
     detail: Option<&norn::write::work::StepDetail>,
     command: Option<&str>,
     dir: &Path,
 ) -> Vec<Touch> {
-    let mut out = detail.map_or_else(Vec::new, |d| touches_of_detail(d, dir));
+    let mut out = detail.map_or_else(Vec::new, |d| touches_of_detail(b, d, dir));
     if let Some(cmd) = command {
         let parsed = crate::work::shell_read::parse(cmd);
-        let r = crate::work::shell_read::resolve(&parsed, dir, &[dir.to_path_buf()], GLOB_CAP);
+        let r = crate::work::shell_read::resolve(b, &parsed, dir, &[dir.to_path_buf()], GLOB_CAP);
         out.extend(touches_of_command(&r));
     }
     out
@@ -835,16 +861,29 @@ pub async fn subscribe(
     let at = crate::clock::wall_secs();
     // the names asked, by their true names (the model's keys): a root's files are named as the model has them, a
     // single file as it was asked
-    let files: Vec<FilePresence> = {
+    // the subscription is kept under the lock, and the lock is let go before the names are looked up (a lookup waits for
+    // the project table and for git)
+    enum Ask {
+        Files(BTreeSet<RepoPath>),
+        One(String),
+        None,
+    }
+    let mut named_roots: Vec<String> = Vec::new();
+    if let Some(ws) = &p.workspace {
+        for r in &ws.roots {
+            named_roots.push(true_name_async(&r.to_string_lossy()).await);
+        }
+    }
+    let named_file = match (&p.workspace, &p.file) {
+        (None, Some(file)) => Some(true_name_async(file).await),
+        _ => None,
+    };
+    let ask = {
         let mut subs = lock(&live.subs);
         let s = subs.entry(c.conn_id).or_default();
         match (&p.workspace, &p.file) {
-            (Some(ws), _) => {
-                let roots: Vec<String> = ws
-                    .roots
-                    .iter()
-                    .map(|r| true_name(&r.to_string_lossy()))
-                    .collect();
+            (Some(_), _) => {
+                let roots = named_roots;
                 s.roots.extend(roots.iter().cloned());
                 let mut all: BTreeSet<RepoPath> = BTreeSet::new();
                 {
@@ -853,14 +892,25 @@ pub async fn subscribe(
                         all.extend(model.files_under(r, at));
                     }
                 }
-                all.iter().map(|file| live.file(file, at)).collect()
+                Ask::Files(all)
             }
             (None, Some(file)) => {
-                s.files.insert(true_name(file));
-                vec![live.file_asked(file, at)]
+                s.files.extend(named_file);
+                Ask::One(file.clone())
             }
-            (None, None) => Vec::new(),
+            (None, None) => Ask::None,
         }
+    };
+    let files: Vec<FilePresence> = match ask {
+        Ask::Files(all) => {
+            let mut out = Vec::with_capacity(all.len());
+            for file in &all {
+                out.push(live.file(file, at).await);
+            }
+            out
+        }
+        Ask::One(file) => vec![live.file_asked(&file, at).await],
+        Ask::None => Vec::new(),
     };
     Ok(PresenceFiles {
         files: files
@@ -876,7 +926,9 @@ pub async fn get(
     _: &Caller,
     p: PresenceGet,
 ) -> Result<FilePresence, runstav::wire::Error> {
-    Ok(f.presence().file_asked(&p.file, crate::clock::wall_secs()))
+    Ok(f.presence()
+        .file_asked(&p.file, crate::clock::wall_secs())
+        .await)
 }
 
 #[cfg(test)]

@@ -1,30 +1,59 @@
-//! The keys standard's conformance test: one engine, profiles read from `.eld` files, contexts as expressions, a
+//! The keys standard's conformance test: one engine, profiles read from `.toml` files, contexts as expressions, a
 //! prefix that times out on the virtual clock (docs/develop/standards/keys.md).
 
 use std::time::Duration;
 
 use lykill::{KeyContext, KeyEvent, Keymap, Profiles, Resolution, Session, When, parse_chord};
 
-const EMACS: &str = "(drgnx-keys :version 1
- (find-file \"C-x C-f\")
- (save-buffer \"C-x C-s\")
- (forward-char \"C-f\")
- (execute-command \"M-x\"))
-";
+const EMACS: &str = r#"schema = 1
 
-const VSCODE: &str = "(drgnx-keys :version 1
- (quick-open \"ctrl+p\")
- (command-palette (\"ctrl+shift+p\" \"f1\"))
- (keybindings \"ctrl+k ctrl+s\")
- (rust-only ((\"ctrl+alt+r\" \"language == rust && !readonly\"))))
-";
+[[bind]]
+command = "find-file"
+keys = "C-x C-f"
 
-fn profiles(sb: &raun::Sandbox) -> Profiles {
+[[bind]]
+command = "save-buffer"
+keys = "C-x C-s"
+
+[[bind]]
+command = "forward-char"
+keys = "C-f"
+
+[[bind]]
+command = "execute-command"
+keys = "M-x"
+"#;
+
+const VSCODE: &str = r#"schema = 1
+
+[[bind]]
+command = "quick-open"
+keys = "ctrl+p"
+
+[[bind]]
+command = "command-palette"
+keys = "ctrl+shift+p"
+
+[[bind]]
+command = "command-palette"
+keys = "f1"
+
+[[bind]]
+command = "keybindings"
+keys = "ctrl+k ctrl+s"
+
+[[bind]]
+command = "rust-only"
+keys = "ctrl+alt+r"
+when = "language == rust && !readonly"
+"#;
+
+fn profiles(b: &saman::Blocking, sb: &raun::Sandbox) -> Profiles {
     let dir = sb.home().join("keys");
-    std::fs::create_dir_all(&dir).expect("a dir");
-    eitri::replace_file(&dir.join("emacs.eld"), EMACS.as_bytes()).expect("written");
-    eitri::replace_file(&dir.join("vscode.eld"), VSCODE.as_bytes()).expect("written");
-    let p = Profiles::load(&dir).expect("loads");
+    eitri::fs::create_dir_all(b, &dir).expect("a dir");
+    eitri::replace_file(b, &dir.join("emacs.toml"), EMACS.as_bytes()).expect("written");
+    eitri::replace_file(b, &dir.join("vscode.toml"), VSCODE.as_bytes()).expect("written");
+    let p = Profiles::load(b, &dir).expect("loads");
     assert!(p.problems.is_empty(), "{:?}", p.problems);
     p
 }
@@ -35,110 +64,119 @@ fn chord(s: &str) -> Vec<KeyEvent> {
 
 #[test]
 fn emacs_profile_resolves_c_x_c_f() {
-    let sb = raun::Sandbox::new();
-    let p = profiles(&sb);
-    assert_eq!(p.names(), ["emacs", "vscode"]);
-    let k = Keymap::from_profile(p.get("emacs").expect("the profile"));
-    let cx = KeyContext::new();
-    assert_eq!(k.resolve(&chord("C-x"), &cx), Resolution::Prefix);
-    assert_eq!(
-        k.resolve(&chord("C-x C-f"), &cx),
-        Resolution::Command("find-file".into())
-    );
-    assert_eq!(
-        k.resolve(&chord("C-x C-s"), &cx),
-        Resolution::Command("save-buffer".into())
-    );
-    assert_eq!(
-        k.resolve(&chord("M-x"), &cx),
-        Resolution::Command("execute-command".into())
-    );
-    assert_eq!(k.resolve(&chord("C-x C-z"), &cx), Resolution::None);
-    assert_eq!(k.resolve(&chord("C-q"), &cx), Resolution::None);
-    // the other spelling is the same keys
-    assert_eq!(chord("ctrl+x ctrl+f"), chord("C-x C-f"));
-    assert_eq!(chord("alt+x"), chord("M-x"));
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let p = profiles(b, &sb);
+        assert_eq!(p.names(), ["emacs", "vscode"]);
+        let k = Keymap::from_profile(p.get("emacs").expect("the profile"));
+        let cx = KeyContext::new();
+        assert_eq!(k.resolve(&chord("C-x"), &cx), Resolution::Prefix);
+        assert_eq!(
+            k.resolve(&chord("C-x C-f"), &cx),
+            Resolution::Command("find-file".into())
+        );
+        assert_eq!(
+            k.resolve(&chord("C-x C-s"), &cx),
+            Resolution::Command("save-buffer".into())
+        );
+        assert_eq!(
+            k.resolve(&chord("M-x"), &cx),
+            Resolution::Command("execute-command".into())
+        );
+        assert_eq!(k.resolve(&chord("C-x C-z"), &cx), Resolution::None);
+        assert_eq!(k.resolve(&chord("C-q"), &cx), Resolution::None);
+        // the other spelling is the same keys
+        assert_eq!(chord("ctrl+x ctrl+f"), chord("C-x C-f"));
+        assert_eq!(chord("alt+x"), chord("M-x"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn vscode_profile_resolves_ctrl_p() {
-    let sb = raun::Sandbox::new();
-    let p = profiles(&sb);
-    let k = Keymap::from_profile(p.get("vscode").expect("the profile"));
-    let cx = KeyContext::new();
-    assert_eq!(
-        k.resolve(&chord("ctrl+p"), &cx),
-        Resolution::Command("quick-open".into())
-    );
-    assert_eq!(
-        k.resolve(&chord("ctrl+shift+p"), &cx),
-        Resolution::Command("command-palette".into())
-    );
-    assert_eq!(
-        k.resolve(&chord("f1"), &cx),
-        Resolution::Command("command-palette".into())
-    );
-    assert_eq!(k.resolve(&chord("ctrl+k"), &cx), Resolution::Prefix);
-    assert_eq!(
-        k.resolve(&chord("ctrl+k ctrl+s"), &cx),
-        Resolution::Command("keybindings".into())
-    );
-    // where the binding says: the design's example context
-    let rust = KeyContext::new()
-        .with("language", "rust")
-        .with("view", "excerpts")
-        .with_flag("readonly", false);
-    assert_eq!(
-        k.resolve(&chord("ctrl+alt+r"), &rust),
-        Resolution::Command("rust-only".into())
-    );
-    let ro = rust.clone().with_flag("readonly", true);
-    assert_eq!(k.resolve(&chord("ctrl+alt+r"), &ro), Resolution::None);
-    assert_eq!(
-        k.resolve(&chord("ctrl+alt+r"), &KeyContext::new()),
-        Resolution::None
-    );
-    // the binding knows its file and line
-    let b = k.bindings_of("quick-open");
-    assert_eq!(b[0].source, Some(("vscode.eld".to_string(), 2)));
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let p = profiles(b2, &sb);
+        let k = Keymap::from_profile(p.get("vscode").expect("the profile"));
+        let cx = KeyContext::new();
+        assert_eq!(
+            k.resolve(&chord("ctrl+p"), &cx),
+            Resolution::Command("quick-open".into())
+        );
+        assert_eq!(
+            k.resolve(&chord("ctrl+shift+p"), &cx),
+            Resolution::Command("command-palette".into())
+        );
+        assert_eq!(
+            k.resolve(&chord("f1"), &cx),
+            Resolution::Command("command-palette".into())
+        );
+        assert_eq!(k.resolve(&chord("ctrl+k"), &cx), Resolution::Prefix);
+        assert_eq!(
+            k.resolve(&chord("ctrl+k ctrl+s"), &cx),
+            Resolution::Command("keybindings".into())
+        );
+        // where the binding says: the design's example context
+        let rust = KeyContext::new()
+            .with("language", "rust")
+            .with("view", "excerpts")
+            .with_flag("readonly", false);
+        assert_eq!(
+            k.resolve(&chord("ctrl+alt+r"), &rust),
+            Resolution::Command("rust-only".into())
+        );
+        let ro = rust.clone().with_flag("readonly", true);
+        assert_eq!(k.resolve(&chord("ctrl+alt+r"), &ro), Resolution::None);
+        assert_eq!(
+            k.resolve(&chord("ctrl+alt+r"), &KeyContext::new()),
+            Resolution::None
+        );
+        // the binding knows its file and line
+        let b = k.bindings_of("quick-open");
+        assert_eq!(b[0].source, Some(("vscode.toml".to_string(), 3)));
+    })
+    .unwrap();
 }
 
 #[test]
 fn prefix_then_timeout_is_none() {
-    let sb = raun::Sandbox::new();
-    let p = profiles(&sb);
-    let k = Keymap::from_profile(p.get("emacs").expect("the profile"));
-    let cx = KeyContext::new();
-    let mut s = Session::new(Duration::from_secs(1));
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let p = profiles(b, &sb);
+        let k = Keymap::from_profile(p.get("emacs").expect("the profile"));
+        let cx = KeyContext::new();
+        let mut s = Session::new(Duration::from_secs(1));
 
-    // the whole chord, inside the time: the command
-    assert_eq!(s.feed(&k, KeyEvent::ctrl('x'), &cx), Resolution::Prefix);
-    sb.advance(Duration::from_millis(900));
-    assert!(!s.expire(), "not yet");
-    assert_eq!(
-        s.feed(&k, KeyEvent::ctrl('f'), &cx),
-        Resolution::Command("find-file".into())
-    );
-    assert!(s.pending().is_empty());
+        // the whole chord, inside the time: the command
+        assert_eq!(s.feed(&k, KeyEvent::ctrl('x'), &cx), Resolution::Prefix);
+        sb.advance(Duration::from_millis(900));
+        assert!(!s.expire(), "not yet");
+        assert_eq!(
+            s.feed(&k, KeyEvent::ctrl('f'), &cx),
+            Resolution::Command("find-file".into())
+        );
+        assert!(s.pending().is_empty());
 
-    // the prefix waits too long: it is dropped, and the next key starts afresh
-    assert_eq!(s.feed(&k, KeyEvent::ctrl('x'), &cx), Resolution::Prefix);
-    sb.advance(Duration::from_secs(2));
-    assert!(s.expire(), "the prefix timed out");
-    assert!(s.pending().is_empty());
-    assert_eq!(
-        s.feed(&k, KeyEvent::ctrl('f'), &cx),
-        Resolution::Command("forward-char".into())
-    );
+        // the prefix waits too long: it is dropped, and the next key starts afresh
+        assert_eq!(s.feed(&k, KeyEvent::ctrl('x'), &cx), Resolution::Prefix);
+        sb.advance(Duration::from_secs(2));
+        assert!(s.expire(), "the prefix timed out");
+        assert!(s.pending().is_empty());
+        assert_eq!(
+            s.feed(&k, KeyEvent::ctrl('f'), &cx),
+            Resolution::Command("forward-char".into())
+        );
 
-    // `feed` expires a stale prefix itself
-    assert_eq!(s.feed(&k, KeyEvent::ctrl('x'), &cx), Resolution::Prefix);
-    sb.advance(Duration::from_secs(5));
-    assert_eq!(
-        s.feed(&k, KeyEvent::ctrl('s'), &cx),
-        Resolution::None,
-        "C-s alone is bound to nothing here"
-    );
+        // `feed` expires a stale prefix itself
+        assert_eq!(s.feed(&k, KeyEvent::ctrl('x'), &cx), Resolution::Prefix);
+        sb.advance(Duration::from_secs(5));
+        assert_eq!(
+            s.feed(&k, KeyEvent::ctrl('s'), &cx),
+            Resolution::None,
+            "C-s alone is bound to nothing here"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -212,36 +250,31 @@ fn context_expressions_are_small_and_checked() {
 
 #[test]
 fn a_bad_chord_or_binding_is_reported_and_the_rest_stands() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let dir = sb.home().join("keys");
-    std::fs::create_dir_all(&dir).expect("a dir");
-    eitri::replace_file(
-        &dir.join("mixed.eld"),
-        b"(drgnx-keys :version 1\n (good \"C-a\")\n (bad-key \"C-nope-nope\")\n (bad-when ((\"C-b\" \"a ==\")))\n (not-text 5))\n",
+    eitri::fs::create_dir_all(b, &dir).expect("a dir");
+    eitri::replace_file(b,
+        &dir.join("mixed.toml"),
+        b"schema = 1\n\n[[bind]]\ncommand = \"good\"\nkeys = \"C-a\"\n\n[[bind]]\ncommand = \"bad-key\"\nkeys = \"C-nope-nope\"\n\n[[bind]]\ncommand = \"bad-when\"\nkeys = \"C-b\"\nwhen = \"a ==\"\n\n[[bind]]\ncommand = \"not-text\"\nkeys = 5\n",
     )
     .expect("written");
-    eitri::replace_file(
-        &dir.join("broken.eld"),
-        b"(drgnx-keys :version 1 (a \"C-a\"",
+    eitri::replace_file(b,
+        &dir.join("broken.toml"),
+        b"schema = 1\n[[bind]\ncommand = \"a\"\n",
     )
     .expect("written");
-    let p = Profiles::load(&dir).expect("loads");
+    let p = Profiles::load(b, &dir).expect("loads");
     assert_eq!(p.problems.len(), 4, "{:?}", p.problems);
-    assert!(
-        p.problems.iter().any(|m| m.contains("mixed.eld:3")),
-        "{:?}",
-        p.problems
-    );
-    assert!(
-        p.problems.iter().any(|m| m.contains("mixed.eld:4")),
-        "{:?}",
-        p.problems
-    );
-    assert!(
-        p.problems.iter().any(|m| m.contains("mixed.eld:5")),
-        "{:?}",
-        p.problems
-    );
+    for line in [7, 11, 16] {
+        assert!(
+            p.problems
+                .iter()
+                .any(|m| m.contains(&format!("mixed.toml:{line}:"))),
+            "{line}: {:?}",
+            p.problems
+        );
+    }
     assert!(
         p.problems.iter().any(|m| m.contains("broken")),
         "{:?}",
@@ -253,6 +286,35 @@ fn a_bad_chord_or_binding_is_reported_and_the_rest_stands() {
         Resolution::Command("good".into())
     );
     assert!(p.get("broken").is_none());
+}).unwrap();
+}
+
+#[test]
+fn a_binding_names_its_toml_line() {
+    let (p, problems) = lykill::Profile::parse(
+        "emacs",
+        b"schema = 1\n# a comment\n\n[[bind]]\ncommand = \"a\"\nkeys = \"C-a\"\n\n[[bind]]\ncommand = \"b\"\nkeys = \"C-b\"\n",
+    )
+    .expect("parses");
+    assert!(problems.is_empty(), "{problems:?}");
+    let source = |c: &str| {
+        p.bindings
+            .iter()
+            .find(|b| b.command == c)
+            .and_then(|b| b.source.clone())
+    };
+    assert_eq!(source("a"), Some(("emacs.toml".to_string(), 4)));
+    assert_eq!(source("b"), Some(("emacs.toml".to_string(), 8)));
+}
+
+#[test]
+fn a_profile_of_another_schema_is_refused_with_its_line() {
+    let e = lykill::Profile::parse("emacs", b"# keys\nschema = 2\n").expect_err("schema 2");
+    assert_eq!(e.kind(), villa::Kind::Invalid);
+    assert!(
+        e.detail().unwrap_or_default().contains("emacs.toml:2:"),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -313,9 +375,11 @@ fn a_profile_layered_after_an_extension_binding_drops_the_one_that_would_shadow_
         Resolution::Command("vim-yank".into())
     );
     // the user's profile now has `C-y C-z`: `C-y` alone would shadow it
-    let (profile, problems) =
-        lykill::Profile::parse("mine", b"(drgnx-keys :version 1\n (paste \"C-y C-z\"))\n")
-            .expect("parses");
+    let (profile, problems) = lykill::Profile::parse(
+        "mine",
+        b"schema = 1\n[[bind]]\ncommand = \"paste\"\nkeys = \"C-y C-z\"\n",
+    )
+    .expect("parses");
     assert!(problems.is_empty());
     let dropped = k.layer(&profile);
     assert_eq!(dropped.len(), 1, "{dropped:?}");

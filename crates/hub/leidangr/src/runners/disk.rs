@@ -1,7 +1,8 @@
 //! The hub's disk register (editing-model design §4.8; docs/develop/hub.md, "Runners: the disk"): what drgnx keeps on
 //! each machine's disk, as the runners report it (`Frame::Disk`), the pins the hub sends them (`Frame::Pins`), the
-//! eviction orders it sends (`Frame::Evict`) and every eviction recorded with its reason (`Frame::Evicted`), in
-//! `runtime.db`'s `disk_items` and `disk_evictions` (migration 12).
+//! user's `runner reclaim` orders (`Frame::Evict`) and every eviction recorded with its reason (`Frame::Evicted`), in
+//! `runtime.db`'s `disk_items` and `disk_evictions` (migration 12). A runner plans its own disk; the hub plans no
+//! eviction after a report (artifact placement spec §7.1).
 //!
 //! The hub's own producers (B1's streams, urdr's backups and recordings) report the bytes they own through
 //! [`DiskSource`] (2026-11-23-parallel-lines.md §2.1): their items are planned with the rest, the register asks `live`
@@ -11,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use forseti::disk::{
-    ClassUse, DiskItem, DiskRules, Evict, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
-    NoticeStep, Pins, Why, classes, owners_quota, state_of,
+    ClassUse, DiskItem, DiskRules, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
+    NoticeStep, Pins, classes, state_of,
 };
 use sleipnir::sync::guard::{self, Df};
 
@@ -30,16 +31,26 @@ pub trait DiskSource: Send + Sync {
     /// `streams`, `records`, `recordings`.
     fn name(&self) -> &'static str;
     /// Its items now, sized lazily (an `st_blocks` walk).
-    fn items(&self, now: u64) -> villa::Result<Vec<DiskItem>>;
+    fn items(&self, b: &saman::Blocking, now: u64) -> villa::Result<Vec<DiskItem>>;
     /// True: keep it (a pin of the source's own).
-    fn live(&self, id: &str) -> bool;
+    fn live(&self, b: &saman::Blocking, id: &str) -> bool;
     /// Removes item ID under the source's own root (`eitri`, no link followed): the bytes freed; `Kind::Refused` when
     /// it won't.
-    fn remove(&self, id: &str) -> villa::Result<u64>;
+    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64>;
+    /// True: the source only reports the size of what it owns (its owner removes inside it, or the item is a restore
+    /// point): the engine lists its items and never plans one.
+    fn reports_only(&self) -> bool {
+        false
+    }
+    /// The ids of its items that are in use now (a recording, a pinned run, a run of an open task): active pins of the
+    /// pass, so the plan never names them. Asked once a pass, before the plan.
+    fn active(&self, _b: &saman::Blocking) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
 }
 
-/// A write to `runtime.db`, as the queue's store thread runs it.
-pub type DiskOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
+/// A write to `jobs.db`, as the queue's owner runs it on the job store's connection.
+pub type DiskOp = super::job::RowOp;
 
 /// What the register knows of one machine.
 #[derive(Clone, Debug, Default)]
@@ -59,6 +70,9 @@ pub struct MachineDisk {
     pub notices: NoticeMemory,
     /// How long the btrfs reclaim count has stood still at its last report, seconds.
     pub reclaim_still_s: Option<u64>,
+    /// The items the runner refused to remove, with its reason, until the runner reports the item changed or gone
+    /// ([`DiskRegister::report`]); the same refusal again adds no `disk_evictions` row.
+    pub refused: BTreeMap<String, String>,
 }
 
 /// One machine's disk as `runners/disk` and `runner disk` show it.
@@ -79,6 +93,15 @@ pub struct DiskView {
     pub classes: Vec<ClassUse>,
     /// Each item with its state now.
     pub items: Vec<(DiskItem, ItemState)>,
+    /// The items the runner refused to remove, with its reason ([`MachineDisk::refused`]).
+    pub refused: BTreeMap<String, String>,
+    /// The policy the hub resolves for this machine's disk (the floors, the total and each kind's rules); none when the
+    /// hub has no source of policies.
+    pub policy: Option<forseti::disk::policy::DiskPolicy>,
+    /// The value of each item as the runner reported it (spec §5.5).
+    pub values: BTreeMap<String, forseti::disk::value::ItemValue>,
+    /// The reason of each item's state, in the runner's words.
+    pub reasons: BTreeMap<String, String>,
 }
 
 /// Where a disk notice goes.
@@ -117,9 +140,26 @@ pub struct DiskRegister {
     /// Orders sent and not answered yet: order → machine and the ids it would evict.
     open: BTreeMap<u64, (String, Vec<String>)>,
     persist: Option<Box<dyn Fn(DiskOp) + Send + Sync>>,
+    /// The writes [`DiskRegister::queued`] collects, until [`DiskRegister::take_rows`].
+    queued: Arc<std::sync::Mutex<Vec<DiskOp>>>,
     /// Notices decided and not taken yet ([`DiskRegister::take_notices`]).
     notices: Vec<DiskNotice>,
+    /// The policy of a machine of this total and profile, from the hub's settings (none: no policy is sent).
+    policy: Option<PolicyFn>,
+    /// The `reclaim` orders sent and not answered: the user's call waits for the runner's plan.
+    reclaims: BTreeMap<u64, PendingReclaim>,
 }
+
+/// A `reclaim` order sent and not answered: its machine, whether it is a dry one, and where its plan goes.
+type PendingReclaim = (
+    String,
+    bool,
+    tokio::sync::oneshot::Sender<Vec<forseti::disk::plan::Evict>>,
+);
+
+/// The policy the hub resolves for MACHINE: its disk's total bytes and its profile in, the resolved policy out.
+pub type PolicyFn =
+    Arc<dyn Fn(&str, u64, forseti::Profile) -> forseti::disk::policy::DiskPolicy + Send + Sync>;
 
 impl Default for DiskRegister {
     fn default() -> DiskRegister {
@@ -146,8 +186,145 @@ impl DiskRegister {
             next_order: 1,
             open: BTreeMap::new(),
             persist: None,
+            queued: Arc::default(),
             notices: Vec::new(),
+            policy: None,
+            reclaims: BTreeMap::new(),
         }
+    }
+
+    /// The policy source: each report that names another policy hash than the source's gets the source's policy.
+    pub fn set_policy_source(&mut self, f: PolicyFn) {
+        self.policy = Some(f);
+    }
+
+    /// The policy MACHINE is owed after its report REP: the source's policy for its disk, when the runner keeps another.
+    pub fn policy_owed(
+        &self,
+        machine: &str,
+        rep: &DiskReport,
+    ) -> Option<forseti::disk::policy::DiskPolicy> {
+        let f = self.policy.as_ref()?;
+        let policy = f(
+            machine,
+            rep.total,
+            rep.profile.unwrap_or(forseti::Profile::Dedicated),
+        );
+        (policy.hash != rep.policy_hash).then_some(policy)
+    }
+
+    /// The user's `reclaim` on MACHINE (DRY_RUN: only the plan): the order's number, and the receiver of the runner's
+    /// plan. Nothing is planned here.
+    pub fn ask_reclaim(
+        &mut self,
+        machine: &str,
+        dry_run: bool,
+    ) -> (
+        u64,
+        tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>,
+    ) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let n = self.next_order;
+        self.next_order += 1;
+        self.reclaims.insert(n, (machine.to_string(), dry_run, tx));
+        (n, rx)
+    }
+
+    /// What `runner disk why ID` says of item ID on MACHINE at NOW: its size and owner, its state with the reason the
+    /// runner gave, for a planned item the step, the rule and the setting behind it, and what the resolver changed for
+    /// its kind (a clamped child value).
+    pub fn why(&self, machine: &str, id: &str, now: u64) -> villa::Result<Vec<String>> {
+        use forseti::disk::state::ItemState as S;
+        let m = self
+            .machines
+            .get(machine)
+            .ok_or_else(|| villa::Error::not_found(format!("no disk report from {machine}")))?;
+        let item = m
+            .items
+            .get(id)
+            .ok_or_else(|| villa::Error::not_found(format!("{id} is not on {machine}'s disk")))?;
+        let mut lines = vec![format!(
+            "{id}: a {} of {}, {} bytes, last used {} s ago",
+            item.kind.name(),
+            item.owner,
+            item.bytes,
+            now.saturating_sub(item.last_used)
+        )];
+        let rep = m.report.as_ref();
+        let state = rep.and_then(|r| r.states.get(id));
+        let mut rule = None;
+        match state {
+            Some(s) => {
+                lines.push(format!("state: {}: {}", s.name(), s.reason()));
+                if let S::Doomed { evict } | S::Trashed { evict, .. } | S::Gone { evict, .. } = s {
+                    lines.push(format!("planned at step {}: {}", evict.step, evict.rule));
+                    rule = Some(evict.rule.clone());
+                }
+            }
+            None => lines.push("state: the runner has not said".to_string()),
+        }
+        if let Some(refused) = m.refused.get(id) {
+            lines.push(format!("refused: {refused}"));
+        }
+        if let (Some(f), Some(r)) = (&self.policy, rep) {
+            let policy = f(
+                machine,
+                r.total,
+                r.profile.unwrap_or(forseti::Profile::Dedicated),
+            );
+            let kind_key = format!("disk.kinds.{}.", item.kind.name());
+            let class_key = format!(
+                "disk.kinds.{}.",
+                forseti::disk::policy::class_of(item.kind).name()
+            );
+            for n in &policy.notices {
+                let about = n.key.starts_with(&kind_key)
+                    || n.key.starts_with(&class_key)
+                    || n.key == "disk.share"
+                    || rule.as_deref() == Some(n.key.as_str());
+                if about {
+                    lines.push(format!("setting {}: {}", n.key, n.text));
+                }
+            }
+        }
+        Ok(lines)
+    }
+
+    /// The runner's plan PLAN of the `reclaim` ORDER reaches the call that waits for it. A real order (not a dry one)
+    /// stays open, naming the items it removes, until the runner's `evicted` answers it.
+    pub fn reclaimed(&mut self, order: u64, plan: Vec<forseti::disk::plan::Evict>) {
+        let Some((machine, dry_run, tx)) = self.reclaims.remove(&order) else {
+            return;
+        };
+        if !dry_run && !plan.is_empty() {
+            self.open.insert(
+                order,
+                (machine, plan.iter().map(|e| e.id.clone()).collect()),
+            );
+        }
+        drop(tx.send(plan));
+    }
+
+    /// The register collecting its writes, for its owner to run on the job store's connection ([`DiskRegister::take_rows`]).
+    pub fn queued(mut self) -> DiskRegister {
+        let to = self.queued.clone();
+        self.persist = Some(Box::new(move |op| saman::lock(&to).push(op)));
+        self
+    }
+
+    /// The writes decided since the last call, in order: the owner runs them in a transaction each.
+    pub fn take_rows(&self) -> Vec<DiskOp> {
+        std::mem::take(&mut *saman::lock(&self.queued))
+    }
+
+    /// FROM's hub-side producers become this register's (a rebuilt state keeps what the hub's start gave it).
+    pub fn carry_sources(&mut self, from: &mut DiskRegister) {
+        self.sources = std::mem::take(&mut from.sources);
+    }
+
+    /// How many hub-side producers feed the register ([`DiskRegister::add_source`]).
+    pub fn source_count(&self) -> usize {
+        self.sources.len()
     }
 
     /// The notices decided since the last call (the queue hands them to the user's connections, or to the job logs).
@@ -161,7 +338,7 @@ impl DiskRegister {
         self.machines.entry(machine.to_string()).or_default().merged = ids;
     }
 
-    /// The register writing its rows through PERSIST (the queue's store thread).
+    /// The register writing its rows through PERSIST (a test's own connection; the queue uses [`DiskRegister::queued`]).
     pub fn with_persist(
         mut self,
         persist: impl Fn(DiskOp) + Send + Sync + 'static,
@@ -199,13 +376,25 @@ impl DiskRegister {
     /// ([`ItemRow`] each).
     pub fn report(&mut self, machine: &str, f: &DiskReport, now: u64) {
         let m = self.machines.entry(machine.to_string()).or_default();
+        // a report older than the last one kept came late: it never overwrites the newer view (round 0: no number)
+        if f.round != 0 && m.report.as_ref().is_some_and(|last| f.round < last.round) {
+            return;
+        }
         for i in &f.changed {
             let mut i = i.clone();
             i.machine = machine.to_string();
+            // the runner says it changed: it may be removable now. The same item sent again (its size apart: a tree
+            // that can't be removed shrinks as far as it can) is no change, so it is not ordered again
+            if m.items.get(&i.id).is_none_or(|old| {
+                old.kind != i.kind || old.last_used != i.last_used || old.owner != i.owner
+            }) {
+                m.refused.remove(&i.id);
+            }
             m.items.insert(i.id.clone(), i);
         }
         for id in &f.gone {
             m.items.remove(id);
+            m.refused.remove(id);
         }
         m.report = Some(f.clone());
         m.at = now;
@@ -332,7 +521,7 @@ impl DiskRegister {
     }
 
     /// The pins for MACHINE: active what RUNNING jobs there use, pinned what NEEDED (queued jobs) name and the
-    /// user's pins. They are kept as the machine's last pins (what an order is planned with).
+    /// user's pins. They are kept as the machine's last pins (what `reclaim` is planned with).
     pub fn pins_for(
         &mut self,
         machine: &str,
@@ -356,71 +545,6 @@ impl DiskRegister {
         pins
     }
 
-    /// The eviction order for MACHINE at NOW under R (the hub's rules; the quota is the smaller of the machine's own
-    /// and R's): none while its last report needs none. The hub's own machine's plan takes the sources' items too.
-    pub fn order(&mut self, machine: &str, r: &DiskRules, now: u64) -> Option<(u64, Vec<Evict>)> {
-        let m = self.machines.get(machine)?;
-        let rep = m.report.as_ref()?;
-        let rules = DiskRules {
-            quota_gb: owners_quota(rep.quota.map(|b| b / guard::GB), r.quota_gb),
-            ..*r
-        };
-        let items: Vec<DiskItem> = m.items.values().cloned().collect();
-        let df = Df {
-            total: rep.total,
-            avail: rep.free,
-        };
-        let plan = guard::plan(df, rep.ours, &items, &m.pins, &rules, now);
-        if plan.is_empty() {
-            return None;
-        }
-        let n = self.next_order;
-        self.next_order += 1;
-        self.open.insert(
-            n,
-            (
-                machine.to_string(),
-                plan.iter().map(|e| e.id.clone()).collect(),
-            ),
-        );
-        Some((n, plan))
-    }
-
-    /// The user's `runner reclaim`: everything on MACHINE past its age and not pinned or in use, as an order (none:
-    /// nothing to reclaim). DRY_RUN plans it only.
-    pub fn reclaim(&mut self, machine: &str, dry_run: bool, now: u64) -> Option<(u64, Vec<Evict>)> {
-        let m = self.machines.get(machine)?;
-        let r = DiskRules::standard();
-        let plan: Vec<Evict> = m
-            .items
-            .values()
-            .filter(|i| {
-                i.kind != ItemKind::Unknown
-                    && state_of(i, now, &m.pins.active, &m.pins.pinned, &r) == ItemState::Evictable
-            })
-            .map(|i| Evict {
-                id: i.id.clone(),
-                why: Why::Ordered("reclaim".into()),
-            })
-            .collect();
-        if plan.is_empty() {
-            return None;
-        }
-        if dry_run {
-            return Some((0, plan));
-        }
-        let n = self.next_order;
-        self.next_order += 1;
-        self.open.insert(
-            n,
-            (
-                machine.to_string(),
-                plan.iter().map(|e| e.id.clone()).collect(),
-            ),
-        );
-        Some((n, plan))
-    }
-
     /// MACHINE's answer DONE: every eviction, carried out or refused, recorded with its reason in `disk_evictions`;
     /// the items removed leave the register.
     pub fn evicted(&mut self, machine: &str, order: Option<u64>, done: &[Evicted]) {
@@ -435,8 +559,17 @@ impl DiskRegister {
                 .get(&e.id)
                 .map(|i| i.owner.clone())
                 .unwrap_or_default();
-            if e.refused.is_none() {
-                m.items.remove(&e.id);
+            match &e.refused {
+                None => {
+                    m.items.remove(&e.id);
+                    m.refused.remove(&e.id);
+                }
+                // the same refusal again is no new fact: the log holds the first
+                Some(why) => {
+                    if m.refused.insert(e.id.clone(), why.clone()).as_ref() == Some(why) {
+                        continue;
+                    }
+                }
             }
             rows.push((
                 e.id.clone(),
@@ -503,31 +636,90 @@ impl DiskRegister {
         Ok(())
     }
 
-    /// The hub's own sources at NOW under R, with DF the hub's disk: their items planned (below the floor, over the
+    /// The policy of the hub's own machine for a disk of TOTAL bytes: the hub's source of policies when it has one (the
+    /// settings, `disk.machine.hub` too), else the built-in values of the hub ([`forseti::disk::policy::hub_defaults`]);
+    /// QUOTA_GB (the owner's cap) lowers `total` either way.
+    pub fn hub_policy(
+        &self,
+        total: u64,
+        quota_gb: Option<u64>,
+    ) -> forseti::disk::policy::DiskPolicy {
+        let mut policy = match &self.policy {
+            Some(f) => f(HUB_MACHINE, total, forseti::Profile::Workstation),
+            None => {
+                forseti::disk::policy::resolve(
+                    total,
+                    forseti::Profile::Workstation,
+                    &forseti::disk::policy::hub_defaults(),
+                    Default::default(),
+                )
+                .0
+            }
+        };
+        if let Some(q) = quota_gb {
+            policy.quota = Some(q.saturating_mul(guard::GB));
+            policy.seal();
+        }
+        policy
+    }
+
+    /// The hub's own sources at NOW under POLICY (the hub machine's, [`DiskRegister::hub_policy`]), with DF the hub's
+    /// disk and ACTIVE the ids of what runs (a job folder of a live job): their items planned (below the floor, over the
     /// quota, past their age), each asked `live` again before it goes and removed only through its source. Every
-    /// outcome is recorded as an eviction on [`HUB_MACHINE`].
-    pub fn run_sources(&mut self, df: Df, r: &DiskRules, now: u64) -> Vec<Evicted> {
+    /// outcome is recorded as an eviction on [`HUB_MACHINE`]; the items, as the machine's items.
+    pub fn run_sources(
+        &mut self,
+        b: &saman::Blocking,
+        df: Df,
+        policy: &forseti::disk::policy::DiskPolicy,
+        active: &BTreeSet<String>,
+        now: u64,
+    ) -> Vec<Evicted> {
         let mut owned: Vec<(DiskItem, usize)> = Vec::new();
+        let mut pins = forseti::disk::plan::PlanPins {
+            active: active.clone(),
+            ..Default::default()
+        };
         for (n, s) in self.sources.iter().enumerate() {
-            match s.items(now) {
+            match s.items(b, now) {
                 Ok(items) => owned.extend(items.into_iter().map(|i| (i, n))),
                 Err(e) => tracing::warn!("runners: the disk source {}: {e}", s.name()),
             }
+            pins.active.extend(s.active(b));
         }
-        let items: Vec<DiskItem> = owned.iter().map(|(i, _)| i.clone()).collect();
-        let ours = items.iter().map(|i| i.bytes).sum();
-        let plan = guard::plan(df, ours, &items, &Pins::default(), r, now);
+        // every item of every source is the hub machine's: listed and sized, whoever removes it
+        self.report_hub(&owned, df, now);
+        // the engine's plan over the items that go through their source (the others only report)
+        let entries: Vec<forseti::disk::value::Entry> = owned
+            .iter()
+            .filter(|(_, n)| !self.sources[*n].reports_only())
+            .map(|(i, _)| forseti::disk::value::Entry {
+                item: i.clone(),
+                cost_s: None,
+                uses: 1.0,
+                decayed_at: i.last_used,
+            })
+            .collect();
+        // the sources' pass runs on the hub's own timer, beside no job of its own: an idle pass, so `max-age` and `keep`
+        // (steps 4 to 6) hold too (a recording goes after 30 days unused)
+        let pass = forseti::disk::plan::Pass {
+            df,
+            trash_pending: 0,
+            idle: true,
+            now,
+        };
+        let plan = forseti::disk::plan::plan(&pass, &entries, &pins, policy, &Default::default());
         let mut done = Vec::new();
         for e in plan {
             let Some((item, n)) = owned.iter().find(|(i, _)| i.id == e.id) else {
                 continue;
             };
             let s = &self.sources[*n];
-            let (bytes, refused) = if s.live(&e.id) {
+            let (bytes, refused) = if s.live(b, &e.id) {
                 (item.bytes, Some(format!("{} keeps it", s.name())))
             } else {
-                match s.remove(&e.id) {
-                    Ok(b) => (b, None),
+                match s.remove(b, &e.id) {
+                    Ok(freed) => (freed, None),
                     Err(err) => (item.bytes, Some(err.to_string())),
                 }
             };
@@ -535,7 +727,7 @@ impl DiskRegister {
                 id: e.id.clone(),
                 kind: item.kind,
                 bytes,
-                why: e.why,
+                why: guard::wire_why(&e.why),
                 at: now,
                 refused,
                 freed: None,
@@ -545,6 +737,32 @@ impl DiskRegister {
             self.evicted(HUB_MACHINE, None, &done);
         }
         done
+    }
+
+    /// The hub's own items ITEMS and its disk DF as the hub machine's report at NOW (round 0: the hub is the one
+    /// writer of it, a report is never dropped as late).
+    fn report_hub(&mut self, items: &[(DiskItem, usize)], df: Df, now: u64) {
+        let gone: Vec<String> = self
+            .machines
+            .get(HUB_MACHINE)
+            .into_iter()
+            .flat_map(|m| m.items.keys())
+            .filter(|id| !items.iter().any(|(i, _)| i.id == **id))
+            .cloned()
+            .collect();
+        // a hub with nothing of its own to list is not a machine of the register
+        if items.is_empty() && !self.machines.contains_key(HUB_MACHINE) {
+            return;
+        }
+        let report = DiskReport {
+            free: df.avail,
+            total: df.total,
+            ours: items.iter().map(|(i, _)| i.bytes).sum(),
+            changed: items.iter().map(|(i, _)| i.clone()).collect(),
+            gone,
+            ..Default::default()
+        };
+        self.report(HUB_MACHINE, &report, now);
     }
 
     /// MACHINE's disk (every machine with none named) as `runners/disk` shows it, at NOW.
@@ -573,6 +791,24 @@ impl DiskRegister {
                             let s = state_of(&i, now, &m.pins.active, &m.pins.pinned, &r);
                             (i, s)
                         })
+                        .collect(),
+                    refused: m.refused.clone(),
+                    policy: self.policy.as_ref().map(|f| {
+                        f(
+                            name,
+                            rep.total,
+                            rep.profile.unwrap_or(if name == HUB_MACHINE {
+                                forseti::Profile::Workstation
+                            } else {
+                                forseti::Profile::Dedicated
+                            }),
+                        )
+                    }),
+                    values: rep.values.clone(),
+                    reasons: rep
+                        .states
+                        .iter()
+                        .map(|(id, s)| (id.clone(), s.reason()))
                         .collect(),
                 })
             })
@@ -612,6 +848,7 @@ pub fn state_word(s: ItemState) -> &'static str {
 mod tests {
     use super::*;
     use forseti::JobTrust;
+    use forseti::disk::Why;
     use std::sync::Mutex;
 
     const NOW: u64 = 10_000_000;
@@ -646,7 +883,164 @@ mod tests {
             fs: vec![],
             ephemeral: false,
             hosted: false,
+            ..Default::default()
         }
+    }
+
+    /// [D] pure (spec §6.2): a report with an older `round` than the last one kept is dropped, whole: a late report
+    /// never overwrites the newer view
+    #[test]
+    fn an_older_round_is_dropped() {
+        let mut reg = DiskRegister::new();
+        let newer = DiskReport {
+            round: 5,
+            ..report(500, vec![item("build:new", ItemKind::BuildDir, 0)], vec![])
+        };
+        let older = DiskReport {
+            round: 4,
+            ..report(100, vec![item("build:old", ItemKind::BuildDir, 0)], vec![])
+        };
+        reg.report("r1", &newer, NOW);
+        reg.report("r1", &older, NOW + 1);
+        let m = reg.machine("r1").unwrap();
+        assert_eq!(m.report.as_ref().map(|r| r.round), Some(5));
+        assert_eq!(m.report.as_ref().map(|r| r.free), Some(500 * GB));
+        assert!(m.items.contains_key("build:new") && !m.items.contains_key("build:old"));
+        // the same round again is the runner's repeat: taken
+        let again = DiskReport {
+            round: 5,
+            ..report(450, vec![], vec![])
+        };
+        reg.report("r1", &again, NOW + 2);
+        assert_eq!(
+            reg.machine("r1").unwrap().report.as_ref().map(|r| r.free),
+            Some(450 * GB)
+        );
+    }
+
+    /// One removal of the runner's plan: ID, ordered.
+    fn ordered(id: &str) -> forseti::disk::plan::Evict {
+        forseti::disk::plan::Evict {
+            id: id.into(),
+            step: 0,
+            why: forseti::disk::plan::Why::Ordered("reclaim".into()),
+            score: None,
+            rule: "reclaim".into(),
+        }
+    }
+
+    /// A report of MACHINE's item ID of KIND with its STATE, the runner's own words.
+    fn with_state(id: &str, kind: ItemKind, state: forseti::disk::state::ItemState) -> DiskReport {
+        DiskReport {
+            states: [(id.to_string(), state)].into(),
+            profile: Some(forseti::Profile::Dedicated),
+            ..report(500, vec![item(id, kind, 20 * DAY)], vec![])
+        }
+    }
+
+    /// [D] pure (spec §5.5): `runner disk why ID` names the state with its reason, and for a planned item the step, the
+    /// rule and the setting behind the rule.
+    #[test]
+    fn runner_disk_why_names_the_rule_and_its_setting() {
+        let mut reg = DiskRegister::new();
+        let evict = forseti::disk::plan::Evict {
+            id: "cache:a".into(),
+            step: 6,
+            why: forseti::disk::plan::Why::Age,
+            score: None,
+            rule: "disk.kinds.cache.max-age".into(),
+        };
+        let doomed = forseti::disk::state::ItemState::Doomed { evict };
+        reg.report("r1", &with_state("cache:a", ItemKind::Cache, doomed), NOW);
+        let lines = reg.why("r1", "cache:a", NOW).unwrap();
+        let text = lines.join("\n");
+        assert!(text.contains("cache:a"), "{text}");
+        assert!(text.contains("planned: past max-age"), "{text}");
+        assert!(text.contains("step 6"), "{text}");
+        assert!(text.contains("disk.kinds.cache.max-age"), "{text}");
+        // an item the register does not hold is refused, as is a machine it never heard
+        assert!(reg.why("r1", "cache:zz", NOW).is_err());
+        assert!(reg.why("nobody", "cache:a", NOW).is_err());
+    }
+
+    /// [D] pure (spec §5.5): the view of a machine carries the policy the hub resolves for its disk (the floors, the
+    /// total, each kind's budget and style), each item's value as the runner reported it and the reason of its state.
+    #[test]
+    fn the_disk_view_carries_the_policy_the_values_and_the_reasons() {
+        use forseti::disk::value::ItemValue;
+        let mut reg = DiskRegister::new();
+        reg.set_policy_source(Arc::new(
+            |_machine: &str, total: u64, profile: forseti::Profile| {
+                forseti::disk::policy::resolve(
+                    total,
+                    profile,
+                    &Default::default(),
+                    Default::default(),
+                )
+                .0
+            },
+        ));
+        let kept = forseti::disk::state::ItemState::Kept {
+            why: forseti::disk::state::KeptWhy::InBudget,
+        };
+        let rep = DiskReport {
+            values: [(
+                "cache:a".to_string(),
+                ItemValue {
+                    per_gb: 12.5,
+                    prior: false,
+                    cost_s: Some(100.0),
+                    uses: 2.0,
+                },
+            )]
+            .into(),
+            ..with_state("cache:a", ItemKind::Cache, kept)
+        };
+        reg.report("r1", &rep, NOW);
+        let v = &reg.view(Some("r1"), NOW)[0];
+        let policy = v.policy.as_ref().expect("the hub's policy for the disk");
+        assert_eq!(policy.total, 500 * GB, "50 % of a 1000 GB dedicated disk");
+        assert_eq!(v.values["cache:a"].per_gb, 12.5);
+        assert_eq!(v.reasons["cache:a"], "in budget");
+    }
+
+    /// [D] pure (spec §5.4.1): a value of a project that the resolver clamped to the user's is shown with the item of
+    /// that kind, in the resolver's own words (which name the setting and where it is set)
+    #[test]
+    fn a_clamped_child_value_is_shown() {
+        use forseti::disk::policy::{DiskPolicy, Notice};
+        let mut reg = DiskRegister::new();
+        reg.set_policy_source(Arc::new(
+            |_machine: &str, _total: u64, _profile: forseti::Profile| {
+                let mut p = DiskPolicy {
+                    notices: vec![
+                        Notice {
+                            key: "disk.kinds.output.max-age".into(),
+                            text: "p asked 30d; clamped to the user's 14d (settings.toml:12)"
+                                .into(),
+                        },
+                        Notice {
+                            key: "disk.kinds.image.max-age".into(),
+                            text: "not about an output".into(),
+                        },
+                    ],
+                    ..DiskPolicy::default()
+                };
+                p.seal();
+                p
+            },
+        ));
+        let kept = forseti::disk::state::ItemState::Kept {
+            why: forseti::disk::state::KeptWhy::InBudget,
+        };
+        reg.report("r1", &with_state("output:x", ItemKind::Output, kept), NOW);
+        let text = reg.why("r1", "output:x", NOW).unwrap().join("\n");
+        assert!(text.contains("kept: in budget"), "{text}");
+        assert!(
+            text.contains("clamped to the user's 14d (settings.toml:12)"),
+            "{text}"
+        );
+        assert!(!text.contains("not about an output"), "{text}");
     }
 
     /// A report of a btrfs on `/srv` with UNALLOCATED_GIB unallocated, 300 GiB of data chunks (100 used) and the reclaim
@@ -677,12 +1071,15 @@ mod tests {
         }
     }
 
-    /// A register whose writes run on a fresh `runtime.db` in DIR.
-    fn on_db(dir: &std::path::Path) -> (DiskRegister, Arc<Mutex<urdr::Connection>>) {
-        let (store, _h) = crate::runtime_db::open(dir).unwrap();
+    /// A register whose writes run on a fresh `jobs.db` in DIR.
+    fn on_db(
+        b: &saman::Blocking,
+        dir: &std::path::Path,
+    ) -> (DiskRegister, Arc<Mutex<urdr::Connection>>) {
+        let (store, _h) = crate::jobs_db::open(b, dir).unwrap();
         store.shutdown();
         let c = Arc::new(Mutex::new(
-            urdr::Connection::open(dir.join("runtime.db")).unwrap(),
+            urdr::Connection::open(dir.join("jobs.db")).unwrap(),
         ));
         let to = c.clone();
         let reg = DiskRegister::new().with_persist(move |op| op(&saman::lock(&to)).unwrap());
@@ -697,96 +1094,158 @@ mod tests {
     // and nothing else of the machine's items
     #[test]
     fn the_output_pool_lists_each_output_with_its_idle_time() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, _c) = on_db(d.path());
-        let mut out = item(
-            "pool/p/private/author/tc/target/o1",
-            ItemKind::Output,
-            3 * DAY,
-        );
-        out.bytes = 5120 << 20;
-        let build = item("build:x", ItemKind::BuildDir, 3600);
-        let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
-        second.bytes = 1024 << 20;
-        reg.report("desk", &report(500, vec![out, build, second], vec![]), NOW);
-        let view = reg.view(Some("desk"), NOW).remove(0);
-        assert_eq!(
-            pool_lines(&view, NOW),
-            [
-                "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
-                "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
-            ]
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, _c) = on_db(b, d.path());
+            let mut out = item(
+                "pool/p/private/author/tc/target/o1",
+                ItemKind::Output,
+                3 * DAY,
+            );
+            out.bytes = 5120 << 20;
+            let build = item("build:x", ItemKind::BuildDir, 3600);
+            let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
+            second.bytes = 1024 << 20;
+            reg.report("desk", &report(500, vec![out, build, second], vec![]), NOW);
+            let view = reg.view(Some("desk"), NOW).remove(0);
+            assert_eq!(
+                pool_lines(&view, NOW),
+                [
+                    "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
+                    "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
+                ]
+            );
+        })
+        .unwrap();
     }
 
     // [D] a fresh runtime.db (Task 39): an order not yet answered names the items it would evict, and ends with its answer
     #[test]
     fn an_open_order_names_the_items_it_evicts_until_it_is_answered() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, _c) = on_db(d.path());
-        let r = DiskRules::standard();
-        let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
-        reg.report("desk", &report(500, vec![old], vec![]), NOW);
-        assert!(reg.open_orders().is_empty());
-        reg.report("desk", &report(50, vec![], vec![]), NOW);
-        let (n, _) = reg.order("desk", &r, NOW).unwrap();
-        assert_eq!(
-            reg.open_orders(),
-            vec![(format!("order:{n}"), "build:old".to_string())]
-        );
-        reg.evicted("desk", Some(n), &[]);
-        assert!(reg.open_orders().is_empty(), "answered: nothing is open");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, _c) = on_db(b, d.path());
+            let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
+            reg.report("desk", &report(500, vec![old], vec![]), NOW);
+            assert!(reg.open_orders().is_empty());
+            let (n, _rx) = reg.ask_reclaim("desk", false);
+            assert!(reg.open_orders().is_empty(), "asked, not yet planned");
+            reg.reclaimed(n, vec![ordered("build:old")]);
+            assert_eq!(
+                reg.open_orders(),
+                vec![(format!("order:{n}"), "build:old".to_string())]
+            );
+            reg.evicted("desk", Some(n), &[]);
+            assert!(reg.open_orders().is_empty(), "answered: nothing is open");
+        })
+        .unwrap();
     }
 
-    // [D] a fresh runtime.db
+    // [D] an item the runner refused to remove: the view says why it stays, until the runner reports it changed
     #[test]
-    fn a_report_updates_the_register_and_an_order_follows_below_the_floor() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        let r = DiskRules::standard();
-        let items = vec![
-            item("build:old", ItemKind::BuildDir, 3 * DAY),
-            item("build:young", ItemKind::BuildDir, 3600),
-            item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
-        ];
-        reg.report("desk", &report(500, items, vec![]), NOW);
-        assert_eq!(count(&c, "select count(*) from disk_items"), 3);
-        assert!(
-            reg.order("desk", &r, NOW).is_none(),
-            "above the floor: no order"
-        );
-        // a report below the floor: an order, in §4.8's order, past their ages only
-        reg.report("desk", &report(50, vec![], vec!["jobs/a.1".into()]), NOW);
-        assert_eq!(count(&c, "select count(*) from disk_items"), 2);
-        let (n, plan) = reg.order("desk", &r, NOW).unwrap();
-        assert_eq!(n, 1);
-        assert_eq!(
-            plan,
-            [Evict {
-                id: "build:old".into(),
-                why: Why::Floor
-            }]
-        );
-        // the machine's own quota caps the hub's
-        let mut q = report(500, vec![], vec![]);
-        q.ours = 3 * GB;
-        q.quota = Some(GB);
-        reg.report("desk", &q, NOW);
-        let (_, plan) = reg
-            .order(
-                "desk",
-                &DiskRules {
-                    quota_gb: Some(100),
-                    ..r
-                },
-                NOW,
-            )
-            .unwrap();
-        assert!(
-            plan.iter().all(|e| e.why == Why::Quota) && plan.len() == 2,
-            "{plan:?}"
-        );
-        assert!(reg.order("nobody", &r, NOW).is_none());
+    fn a_refused_item_shows_why_it_stays_until_it_changes() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, _c) = on_db(b, d.path());
+            let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
+            reg.report("desk", &report(50, vec![old.clone()], vec![]), NOW);
+            let refused = Evicted {
+                id: "jobs/a.1".into(),
+                kind: ItemKind::JobFolder,
+                bytes: GB,
+                why: Why::Floor,
+                at: NOW,
+                refused: Some("Permission denied (os error 13)".into()),
+                freed: None,
+            };
+            reg.evicted("desk", None, &[refused]);
+            let view = reg.view(Some("desk"), NOW);
+            assert_eq!(
+                view[0].refused.get("jobs/a.1").map(String::as_str),
+                Some("Permission denied (os error 13)")
+            );
+            // the same item sent again, its size alone moving: still refused
+            let mut again = old.clone();
+            again.bytes += 1;
+            reg.report("desk", &report(50, vec![again], vec![]), NOW);
+            assert!(
+                reg.view(Some("desk"), NOW)[0]
+                    .refused
+                    .contains_key("jobs/a.1")
+            );
+            // the runner reports the item used again: no longer refused
+            let mut changed = old;
+            changed.last_used += 1;
+            reg.report("desk", &report(50, vec![changed], vec![]), NOW);
+            assert!(reg.view(Some("desk"), NOW)[0].refused.is_empty());
+        })
+        .unwrap();
+    }
+
+    // [D] a fresh runtime.db: a runner that reports the same refused job folder again and again (its size alone moving, as a
+    // tree it cannot remove shrinks as far as it can) and refuses it at each of its own passes costs no new row: after
+    // 1,000 rounds, one `disk_evictions` row, where it was one per round
+    #[test]
+    fn a_refused_item_sent_again_unchanged_costs_one_row() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
+            reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
+            for round in 0..1_000u64 {
+                let mut again = old.clone();
+                again.bytes += round;
+                reg.report("desk", &report(50, vec![again], vec![]), NOW);
+                let done = [Evicted {
+                    id: "jobs/a.1".into(),
+                    kind: ItemKind::JobFolder,
+                    bytes: GB,
+                    why: Why::Floor,
+                    at: NOW,
+                    refused: Some("Permission denied (os error 13)".into()),
+                    freed: None,
+                }];
+                reg.evicted("desk", None, &done);
+            }
+            assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
+            // the same refusal again (an old order's late answer) is no new row either
+            let again = Evicted {
+                id: "jobs/a.1".into(),
+                kind: ItemKind::JobFolder,
+                bytes: GB,
+                why: Why::Floor,
+                at: NOW,
+                refused: Some("Permission denied (os error 13)".into()),
+                freed: None,
+            };
+            reg.evicted("desk", None, &[again]);
+            assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
+        })
+        .unwrap();
+    }
+
+    // [D] a fresh runtime.db (placement spec §7.1: the runner plans, the hub keeps the view): a report's changed items
+    // join the register and `disk_items`, its gone ones leave both
+    #[test]
+    fn a_report_updates_the_register() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            let items = vec![
+                item("build:old", ItemKind::BuildDir, 3 * DAY),
+                item("build:young", ItemKind::BuildDir, 3600),
+                item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
+            ];
+            reg.report("desk", &report(500, items, vec![]), NOW);
+            assert_eq!(count(&c, "select count(*) from disk_items"), 3);
+            reg.report("desk", &report(50, vec![], vec!["jobs/a.1".into()]), NOW);
+            assert_eq!(count(&c, "select count(*) from disk_items"), 2);
+            let m = reg.machine("desk").unwrap();
+            assert!(m.items.contains_key("build:old") && !m.items.contains_key("jobs/a.1"));
+            assert_eq!(m.report.as_ref().map(|r| r.free), Some(50 * GB));
+            assert!(reg.open_orders().is_empty(), "a report orders nothing");
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -816,15 +1275,10 @@ mod tests {
             p.pinned,
             ["artifacts/a".to_string(), "cache:c".to_string()].into()
         );
-        // with these pins nothing past its age is free to go but what no one holds
-        let mut low = report(10, vec![], vec![]);
-        low.ours = 4 * GB;
-        reg.report("desk", &low, NOW);
-        assert!(reg.order("desk", &DiskRules::standard(), NOW).is_none());
+        // a pin the user takes back leaves the pins the runner plans with
         reg.user_pin("desk", "cache:c", false).unwrap();
-        let (_, plan) = reg.order("desk", &DiskRules::standard(), NOW).unwrap();
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].id, "cache:c");
+        let p = reg.pins_for("desk", &needed, &running);
+        assert_eq!(p.pinned, ["artifacts/a".to_string()].into());
         assert!(reg.user_pin("desk", "nope", true).is_err());
         assert!(reg.user_pin("elsewhere", "cache:c", true).is_err());
     }
@@ -967,141 +1421,151 @@ mod tests {
     // [D] a fresh runtime.db
     #[test]
     fn a_report_with_filesystems_keeps_the_btrfs_history_in_disk_fs() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        reg.report("desk", &btrfs_report(12, 7, true), NOW);
-        reg.report("desk", &btrfs_report(30, 9, false), NOW + 600);
-        assert_eq!(
-            count(&c, "select count(*) from disk_fs where machine = 'desk'"),
-            2
-        );
-        let g = i64::from(1u32 << 30);
-        assert_eq!(
-            count(
-                &c,
-                &format!("select unallocated from disk_fs where at = {NOW}")
-            ),
-            12 * g
-        );
-        assert_eq!(
-            count(
-                &c,
-                &format!("select reclaim_count from disk_fs where at = {}", NOW + 600)
-            ),
-            9
-        );
-        assert_eq!(
-            count(
-                &c,
-                &format!(
-                    "select dynamic_reclaim from disk_fs where at = {}",
-                    NOW + 600
-                )
-            ),
-            0
-        );
-        // a machine with no btrfs adds no row
-        reg.report("plain", &report(500, vec![], vec![]), NOW);
-        assert_eq!(
-            count(&c, "select count(*) from disk_fs where machine = 'plain'"),
-            0
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            reg.report("desk", &btrfs_report(12, 7, true), NOW);
+            reg.report("desk", &btrfs_report(30, 9, false), NOW + 600);
+            assert_eq!(
+                count(&c, "select count(*) from disk_fs where machine = 'desk'"),
+                2
+            );
+            let g = i64::from(1u32 << 30);
+            assert_eq!(
+                count(
+                    &c,
+                    &format!("select unallocated from disk_fs where at = {NOW}")
+                ),
+                12 * g
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    &format!("select reclaim_count from disk_fs where at = {}", NOW + 600)
+                ),
+                9
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    &format!(
+                        "select dynamic_reclaim from disk_fs where at = {}",
+                        NOW + 600
+                    )
+                ),
+                0
+            );
+            // a machine with no btrfs adds no row
+            reg.report("plain", &report(500, vec![], vec![]), NOW);
+            assert_eq!(
+                count(&c, "select count(*) from disk_fs where machine = 'plain'"),
+                0
+            );
+        })
+        .unwrap();
     }
 
     // [D] a fresh runtime.db
     #[test]
     fn an_eviction_keeps_what_the_filesystem_gave_back() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        reg.evicted(
-            "desk",
-            None,
-            &[Evicted {
-                id: "build:a".into(),
-                kind: ItemKind::BuildDir,
-                bytes: GB,
-                why: Why::Floor,
-                at: NOW,
-                refused: None,
-                freed: Some(4 * GB),
-            }],
-        );
-        assert_eq!(
-            count(&c, "select freed from disk_evictions"),
-            (4 * GB) as i64
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            reg.evicted(
+                "desk",
+                None,
+                &[Evicted {
+                    id: "build:a".into(),
+                    kind: ItemKind::BuildDir,
+                    bytes: GB,
+                    why: Why::Floor,
+                    at: NOW,
+                    refused: None,
+                    freed: Some(4 * GB),
+                }],
+            );
+            assert_eq!(
+                count(&c, "select freed from disk_evictions"),
+                (4 * GB) as i64
+            );
+        })
+        .unwrap();
     }
 
     // [D] a fresh runtime.db
     #[test]
     fn every_eviction_is_recorded_with_its_reason() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        reg.report(
-            "desk",
-            &report(
-                50,
-                vec![
-                    item("build:a", ItemKind::BuildDir, 9 * DAY),
-                    item("slot:b", ItemKind::Slot, 9 * DAY),
-                ],
-                vec![],
-            ),
-            NOW,
-        );
-        let (n, _) = reg.order("desk", &DiskRules::standard(), NOW).unwrap();
-        let done = [
-            Evicted {
-                id: "build:a".into(),
-                kind: ItemKind::BuildDir,
-                bytes: GB,
-                why: Why::Floor,
-                at: NOW,
-                refused: None,
-                freed: None,
-            },
-            Evicted {
-                id: "slot:b".into(),
-                kind: ItemKind::Slot,
-                bytes: GB,
-                why: Why::Ordered("reclaim".into()),
-                at: NOW,
-                refused: Some("in use".into()),
-                freed: None,
-            },
-        ];
-        reg.evicted("desk", Some(n), &done);
-        let rows: Vec<(String, String, Option<String>)> = {
-            let c = saman::lock(&c);
-            let mut st = c
-                .prepare("select id, why, refused from disk_evictions order by id")
-                .unwrap();
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect()
-        };
-        assert_eq!(
-            rows,
-            [
-                ("build:a".to_string(), "floor".to_string(), None),
-                (
-                    "slot:b".to_string(),
-                    "ordered: reclaim".to_string(),
-                    Some("in use".to_string())
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            reg.report(
+                "desk",
+                &report(
+                    50,
+                    vec![
+                        item("build:a", ItemKind::BuildDir, 9 * DAY),
+                        item("slot:b", ItemKind::Slot, 9 * DAY),
+                    ],
+                    vec![],
                 ),
-            ]
-        );
-        assert_eq!(
-            count(&c, "select count(*) from disk_items where id = 'build:a'"),
-            0
-        );
-        assert_eq!(
-            count(&c, "select count(*) from disk_items where id = 'slot:b'"),
-            1
-        );
-        assert!(reg.machine("desk").unwrap().items.contains_key("slot:b"));
-        assert!(!reg.machine("desk").unwrap().items.contains_key("build:a"));
+                NOW,
+            );
+            let (n, _rx) = reg.ask_reclaim("desk", false);
+            reg.reclaimed(n, vec![ordered("build:a"), ordered("slot:b")]);
+            let done = [
+                Evicted {
+                    id: "build:a".into(),
+                    kind: ItemKind::BuildDir,
+                    bytes: GB,
+                    why: Why::Floor,
+                    at: NOW,
+                    refused: None,
+                    freed: None,
+                },
+                Evicted {
+                    id: "slot:b".into(),
+                    kind: ItemKind::Slot,
+                    bytes: GB,
+                    why: Why::Ordered("reclaim".into()),
+                    at: NOW,
+                    refused: Some("in use".into()),
+                    freed: None,
+                },
+            ];
+            reg.evicted("desk", Some(n), &done);
+            let rows: Vec<(String, String, Option<String>)> = {
+                let c = saman::lock(&c);
+                let mut st = c
+                    .prepare("select id, why, refused from disk_evictions order by id")
+                    .unwrap();
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            assert_eq!(
+                rows,
+                [
+                    ("build:a".to_string(), "floor".to_string(), None),
+                    (
+                        "slot:b".to_string(),
+                        "ordered: reclaim".to_string(),
+                        Some("in use".to_string())
+                    ),
+                ]
+            );
+            assert_eq!(
+                count(&c, "select count(*) from disk_items where id = 'build:a'"),
+                0
+            );
+            assert_eq!(
+                count(&c, "select count(*) from disk_items where id = 'slot:b'"),
+                1
+            );
+            assert!(reg.machine("desk").unwrap().items.contains_key("slot:b"));
+            assert!(!reg.machine("desk").unwrap().items.contains_key("build:a"));
+        })
+        .unwrap();
     }
 
     /// A source with two old backups: it keeps one live; removals are counted.
@@ -1113,17 +1577,17 @@ mod tests {
         fn name(&self) -> &'static str {
             "records"
         }
-        fn items(&self, _now: u64) -> villa::Result<Vec<DiskItem>> {
+        fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
             Ok(vec![
                 item("records:kept", ItemKind::RecordsBackup, 9 * DAY),
                 item("records:old", ItemKind::RecordsBackup, 9 * DAY),
                 item("records:new", ItemKind::RecordsBackup, 3600),
             ])
         }
-        fn live(&self, id: &str) -> bool {
+        fn live(&self, _b: &saman::Blocking, id: &str) -> bool {
             id == "records:kept"
         }
-        fn remove(&self, id: &str) -> villa::Result<u64> {
+        fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
             saman::lock(&self.removed).push(id.to_string());
             Ok(GB)
         }
@@ -1132,36 +1596,96 @@ mod tests {
     // [D] pure (a fixture source)
     #[test]
     fn a_source_item_is_removed_only_through_its_source_after_live_says_no() {
-        let src = Arc::new(Backups {
-            removed: Mutex::new(vec![]),
-        });
-        let mut reg = DiskRegister::new();
-        reg.add_source(src.clone());
-        let low = Df {
-            total: 1000 * GB,
-            avail: 10 * GB,
-        };
-        let done = reg.run_sources(low, &DiskRules::standard(), NOW);
-        assert_eq!(*saman::lock(&src.removed), ["records:old".to_string()]);
-        let refused: Vec<&str> = done
-            .iter()
-            .filter(|e| e.refused.is_some())
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(refused, ["records:kept"]);
-        assert_eq!(done.len(), 2, "the young backup is not planned");
-        // above the floor nothing of a source goes
-        let high = Df {
-            total: 1000 * GB,
-            avail: 500 * GB,
-        };
-        assert!(
-            reg.run_sources(high, &DiskRules::standard(), NOW)
-                .is_empty()
-        );
+        saman::entry(|b| {
+            let src = Arc::new(Backups {
+                removed: Mutex::new(vec![]),
+            });
+            let mut reg = DiskRegister::new();
+            reg.add_source(src.clone());
+            let low = Df {
+                total: 1000 * GB,
+                avail: 10 * GB,
+            };
+            // below the stop floor no `min-age` holds: the young backup goes too, through its source
+            let (policy, none) = (reg.hub_policy(low.total, None), BTreeSet::new());
+            let done = reg.run_sources(b, low, &policy, &none, NOW);
+            assert_eq!(
+                *saman::lock(&src.removed),
+                ["records:old".to_string(), "records:new".to_string()]
+            );
+            let refused: Vec<&str> = done
+                .iter()
+                .filter(|e| e.refused.is_some())
+                .map(|e| e.id.as_str())
+                .collect();
+            assert_eq!(refused, ["records:kept"]);
+            assert_eq!(done.len(), 3, "{done:?}");
+            // above the floor nothing of a source goes
+            let high = Df {
+                total: 1000 * GB,
+                avail: 500 * GB,
+            };
+            let policy = reg.hub_policy(high.total, None);
+            assert!(reg.run_sources(b, high, &policy, &none, NOW).is_empty());
+        })
+        .unwrap();
     }
 
-    // [D] pure: a report-only item (an unknown folder) is never ordered
+    /// A source that only reports: its owner removes inside what it owns; `remove` counts the calls it must never get.
+    struct Reports {
+        removed: Mutex<Vec<String>>,
+    }
+
+    impl DiskSource for Reports {
+        fn name(&self) -> &'static str {
+            "shadow"
+        }
+        fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
+            Ok(vec![
+                item("shadow/a.git", ItemKind::ShadowRepo, 99 * DAY),
+                item("shadow/b.git", ItemKind::ShadowRepo, 99 * DAY),
+            ])
+        }
+        fn live(&self, _b: &saman::Blocking, _id: &str) -> bool {
+            false
+        }
+        fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+            saman::lock(&self.removed).push(id.to_string());
+            Ok(GB)
+        }
+        fn reports_only(&self) -> bool {
+            true
+        }
+    }
+
+    // [D] pure (spec §12, a fixture source): a source that only reports is listed with its sizes and never planned, not
+    // even below the stop floor
+    #[test]
+    fn report_only_sources_are_never_planned() {
+        saman::entry(|b| {
+            let src = Arc::new(Reports {
+                removed: Mutex::new(vec![]),
+            });
+            let mut reg = DiskRegister::new();
+            reg.add_source(src.clone());
+            let low = Df {
+                total: 1000 * GB,
+                avail: 10 * GB,
+            };
+            let policy = reg.hub_policy(low.total, None);
+            let done = reg.run_sources(b, low, &policy, &BTreeSet::new(), NOW);
+            assert!(done.is_empty(), "{done:?}");
+            assert!(saman::lock(&src.removed).is_empty());
+            let hub = reg.machine(HUB_MACHINE).expect("the hub's own items");
+            let ids: Vec<&str> = hub.items.keys().map(String::as_str).collect();
+            assert_eq!(ids, ["shadow/a.git", "shadow/b.git"]);
+            assert_eq!(hub.report.as_ref().map(|r| r.ours), Some(2 * GB));
+        })
+        .unwrap();
+    }
+
+    // [D] pure: a report-only item (an unknown folder) is never ordered: the runner plans, and it names no folder
+    // nobody registered
     #[test]
     fn a_report_only_item_is_never_ordered() {
         let mut reg = DiskRegister::new();
@@ -1172,12 +1696,6 @@ mod tests {
         );
         low.ours = 1000 * GB;
         reg.report("desk", &low, NOW);
-        let r = DiskRules {
-            quota_gb: Some(0),
-            ..DiskRules::standard()
-        };
-        assert!(reg.order("desk", &r, NOW).is_none());
-        assert!(reg.reclaim("desk", false, NOW + 99 * DAY).is_none());
         assert!(reg.user_pin("desk", "unknown:jobs/x", true).is_err());
     }
 }

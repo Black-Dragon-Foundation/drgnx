@@ -67,6 +67,23 @@ Crates locked for the cursor theme (`Cargo.lock`; fetched from crates.io, vendor
   (`LICENSES/third-party/LICENSE-MIT-feather`); the adapted file is `GPL-3.0-or-later AND ISC AND MIT`
 - Files: `crates/ui/glitnir/src/icon/lucide.rs` (each icon's SVG shapes as Rust data, drawn by `glitnir::icon`)
 
+## https://github.com/zed-industries/zed@d31d1074a07b7bbaa43a52fef7847a00dd491baf crates/sum_tree
+
+- URL: https://github.com/zed-industries/zed
+- Commit: d31d1074a07b7bbaa43a52fef7847a00dd491baf
+- Licence: Apache-2.0 (`LICENSES/third-party/LICENSE-APACHE`); the adapted files are `GPL-3.0-or-later AND Apache-2.0`
+- Files: `crates/core/vefr/src/sum_tree/mod.rs` and `crates/core/vefr/src/sum_tree/cursor.rs` (the sum tree under vefr's
+  rope: the subset vefr uses, with no `TreeMap`, no tests and no tracing attributes; the rest is as upstream)
+
+## https://github.com/josephg/editing-traces concurrent/friendsforever.json.gz and concurrent/clownschool.json.gz
+
+- URL: https://github.com/josephg/editing-traces (the `concurrent` folder, master)
+- Author: Joseph Gentle
+- Licence: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), as the repository's README states for each of
+  these two sets; the files are unchanged data
+- Files: `crates/hub/spor/tests/traces/friendsforever.json.gz` and `crates/hub/spor/tests/traces/clownschool.json.gz`
+  (test data for the merge engine of `spor`, with `SOURCE.md` beside them as the attribution; not built into any binary)
+
 Crates locked for SVG on macOS (the shell's feature `svg`; `Cargo.lock`;
 fetched from crates.io, vendored unmodified in the release's vendor tarball; each under a licence `deny.toml` accepts,
 which `cargo deny` checks): `resvg` 0.45.1 and `usvg` 0.45.1, with `arrayref` 0.3.9, `arrayvec`
@@ -81,3 +98,41 @@ which `cargo deny` checks): `resvg` 0.45.1 and `usvg` 0.45.1, with `arrayref` 0.
 Crate locked for the line model's MARK sections (`crates/core/hlidskjalf`, carried by the glitnir crate into the
 shell's builds; `Cargo.lock`; fetched from crates.io, vendored unmodified in the release's vendor
 tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no default features but `std` and `string`.
+
+## The highlight queries of the built-in packs (`packs/*/queries/highlights.scm`)
+
+- URL: the grammar repositories below, each file taken from its `queries/highlights.scm` at the commit that the pack's
+  grammar is pinned to (so a query meets the grammar it was written for). Kotlin, SQL, Swift and Zig had their files
+  before (nvim-treesitter's, with their own `LICENSE-queries`).
+- Licence: MIT for every repository but two: tree-sitter-elixir and nvim-treesitter are Apache-2.0. Each pack keeps
+  the licence text of its source as `queries/LICENSE-queries`.
+- Changes: only the patterns inside the portable predicate subset are kept (`#eq?`, `#match?` with a portable regexp,
+  `#any-of?`, `#not-eq?`, `#not-match?`: `skald::highlights::check`); a header comment of each file counts the patterns
+  left out. C++ is the C queries and then the C++ ones; JavaScript and then TypeScript make the TypeScript and TSX
+  files, as the TypeScript repository's `tree-sitter.json` lists them. No other change.
+- Files and commits:
+  - c: tree-sitter/tree-sitter-c@3aa2995549d5d8b26928e8d3fa2770fd4327414e
+  - cpp: tree-sitter-c (as above) and tree-sitter/tree-sitter-cpp@f41b4f66a42100be405f96bdc4ebc4a61095d3e8
+  - csharp: tree-sitter/tree-sitter-c-sharp@362a8a41b265056592a0c3771664a21d23a71392
+  - css: tree-sitter/tree-sitter-css@6a442a3cf461b0ce275339e5afa178693484c927
+  - dart: UserNobody14/tree-sitter-dart@0038280b774b65c1b89ba7fec50624d8baed9fe1 (the pack pins no grammar; the
+    repository's head when the file was taken)
+  - elixir: elixir-lang/tree-sitter-elixir@02a6f7fd4be28dd94ee4dd2ca19cb777053ea74e
+  - go: tree-sitter/tree-sitter-go@12fe553fdaaa7449f764bc876fd777704d4fb752
+  - haskell: tree-sitter/tree-sitter-haskell@c30d812bc90827f1a54106a25bc9a6307f5cdcec
+  - html: tree-sitter/tree-sitter-html@d9219ada6e1a2c8f0ab0304a8bd9ca4285ae0468
+  - java: tree-sitter/tree-sitter-java@94703d5a6bed02b98e438d7cad1136c01a60ba2c
+  - javascript: tree-sitter/tree-sitter-javascript@108b2d4d17a04356a340aea809e4dd5b801eb40d
+  - json: tree-sitter/tree-sitter-json@4d770d31f732d50d3ec373865822fbe659e47c75
+  - lua: tree-sitter-grammars/tree-sitter-lua@db16e76558122e834ee214c8dc755b4a3edc82a9
+  - php: tree-sitter/tree-sitter-php@5b5627faaa290d89eb3d01b9bf47c3bb9e797dea
+  - python: tree-sitter/tree-sitter-python@bffb65a8cfe4e46290331dfef0dbf0ef3679de11
+  - ruby: tree-sitter/tree-sitter-ruby@71bd32fb7607035768799732addba884a37a6210
+  - rust: tree-sitter/tree-sitter-rust@18b0515fca567f5a10aee9978c6d2640e878671a
+  - shell: tree-sitter/tree-sitter-bash@487734f87fd87118028a65a4599352fa99c9cde8
+  - terraform: nvim-treesitter/nvim-treesitter@5cd21b87616e532f40c0dea11ec35b42e3301d17 (`runtime/queries/hcl/`; the
+    pack pins no grammar, and the HCL repository has no queries)
+  - toml: tree-sitter-grammars/tree-sitter-toml@64b56832c2cffe41758f28e05c756a3a98d16f41
+  - tsx and typescript: tree-sitter-javascript (as above) and
+    tree-sitter/tree-sitter-typescript@8e13e1db35b941fc57f2bd2dd4628180448c17d5
+  - yaml: tree-sitter-grammars/tree-sitter-yaml@b733d3f5f5005890f324333dd57e1f0badec5c87

@@ -563,14 +563,14 @@ fn summary(name: &str, l: &Layout) -> String {
     )
 }
 
-fn golden(name: &str, events: Vec<Event>, width: u32) {
+fn golden(b: &saman::Blocking, name: &str, events: Vec<Event>, width: u32) {
     let m = model_of(events);
     let l = layout(&m, &view(width), None);
     all_checks(&m, &l).unwrap_or_else(|e| panic!("{name}: {e}"));
     tracing::info!("{}", summary(name, &l));
     let path = golden_path(name);
     let text = serde_json::to_string_pretty(&l).expect("a layout serializes") + "\n";
-    let old: Option<Layout> = eitri::read_string(&path, 1 << 26)
+    let old: Option<Layout> = eitri::read_string(b, &path, 1 << 26)
         .ok()
         .map(|t| serde_json::from_str(&t).expect("a golden layout"));
     let update = std::env::var("UPDATE_VEGVISIR_GOLDEN").ok();
@@ -584,8 +584,9 @@ fn golden(name: &str, events: Vec<Event>, width: u32) {
                 old.crossings
             );
         }
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the golden directory");
-        eitri::replace_file(&path, text.as_bytes()).expect("the golden is written");
+        eitri::fs::create_dir_all(b, path.parent().expect("a directory"))
+            .expect("the golden directory");
+        eitri::replace_file(b, &path, text.as_bytes()).expect("the golden is written");
         return;
     }
     let old = old.unwrap_or_else(|| panic!("{name}: no golden at {}", path.display()));
@@ -605,25 +606,37 @@ fn golden(name: &str, events: Vec<Event>, width: u32) {
 /// [D] The prototype's own data in a 1000 px tile.
 #[test]
 fn golden_prototype() {
-    golden("prototype", fixture::prototype(), 226);
+    saman::entry(|b| {
+        golden(b, "prototype", fixture::prototype(), 226);
+    })
+    .unwrap();
 }
 
 /// [D] The 30-agent fixture in a 1000 px tile: 1000 px less the 84 px layer labels and 12 px of padding.
 #[test]
 fn golden_thirty_at_1000() {
-    golden("thirty-1000", fixture::thirty(), 226);
+    saman::entry(|b| {
+        golden(b, "thirty-1000", fixture::thirty(), 226);
+    })
+    .unwrap();
 }
 
 /// [D] The same fixture at 1600 px (the harness session's width).
 #[test]
 fn golden_thirty_at_1600() {
-    golden("thirty-1600", fixture::thirty(), 376);
+    saman::entry(|b| {
+        golden(b, "thirty-1600", fixture::thirty(), 376);
+    })
+    .unwrap();
 }
 
 /// [D] The same fixture at 2400 px.
 #[test]
 fn golden_thirty_at_2400() {
-    golden("thirty-2400", fixture::thirty(), 576);
+    saman::entry(|b| {
+        golden(b, "thirty-2400", fixture::thirty(), 576);
+    })
+    .unwrap();
 }
 
 /// Every edge kind a layout draws, in its bands.

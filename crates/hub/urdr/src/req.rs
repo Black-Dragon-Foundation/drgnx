@@ -40,6 +40,20 @@ pub fn keep(
     Ok(())
 }
 
+/// Every outcome STORE kept, as `(actor, req, body, at)`: what a store that decides from memory reads at its start.
+pub fn all(c: &Connection, store: &str) -> Result<Vec<(String, String, String, u64)>> {
+    let mut st = c.prepare("select actor, req, body, at from req where store = ?1")?;
+    let rows = st.query_map([store], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, i64>(3)?.max(0) as u64,
+        ))
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
 /// Drops STORE's outcomes older than BEFORE; how many went. A request older than that is no longer a duplicate the
 /// transport can send.
 pub fn prune(c: &Connection, store: &str, before: u64) -> Result<usize> {
@@ -47,6 +61,11 @@ pub fn prune(c: &Connection, store: &str, before: u64) -> Result<usize> {
         "delete from req where store = ?1 and at < ?2",
         (store, before as i64),
     )?)
+}
+
+/// [`prune`] for every store of the file: the outcomes older than BEFORE go, whoever's they are. How many went.
+pub fn prune_all(c: &Connection, before: u64) -> Result<usize> {
+    Ok(c.execute("delete from req where at < ?1", [before as i64])?)
 }
 
 #[cfg(test)]
@@ -89,5 +108,22 @@ mod tests {
         assert!(seen(&c, "history", "a", "1").unwrap().is_none());
         assert!(seen(&c, "history", "a", "2").unwrap().is_some());
         assert!(seen(&c, "jobs", "a", "1").unwrap().is_some());
+    }
+
+    // [D] pure (hub supervisor design, S4): the retention of every store of the file drops the outcomes older than the
+    // cut (the clients' retry horizon) and keeps the ones inside it
+    #[test]
+    fn req_retention_keeps_the_retry_horizon() {
+        let c = conn();
+        keep(&c, "history", "a", "1", "x", 10).unwrap();
+        keep(&c, "history", "a", "2", "y", 500).unwrap();
+        keep(&c, "jobs", "a", "1", "z", 10).unwrap();
+        assert_eq!(prune_all(&c, 100).unwrap(), 2, "both stores' old ones");
+        assert!(seen(&c, "history", "a", "1").unwrap().is_none());
+        assert!(seen(&c, "jobs", "a", "1").unwrap().is_none());
+        assert!(
+            seen(&c, "history", "a", "2").unwrap().is_some(),
+            "inside the horizon"
+        );
     }
 }

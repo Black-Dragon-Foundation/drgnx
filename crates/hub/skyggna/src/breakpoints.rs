@@ -334,20 +334,30 @@ fn text(v: Option<String>) -> Option<Option<String>> {
 impl Store {
     /// The store saved in FILE (none: kept in memory only). A file that cannot be read is moved aside to
     /// `FILE.damaged` and the store starts empty.
-    pub fn open(file: Option<PathBuf>) -> Store {
+    pub fn open(b: &saman::Blocking, file: Option<PathBuf>) -> Store {
         let data = match &file {
-            Some(f) => match eitri::fs::read_to_string(f) {
+            Some(f) => match eitri::fs::read_to_string(b, f) {
                 Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
                     tracing::warn!(target: "drgnx::debug", "breakpoints {}: {e}; kept aside", f.display());
                     let mut aside = f.as_os_str().to_owned();
                     aside.push(".damaged");
-                    annall::done(eitri::fs::rename(f, PathBuf::from(aside)), "eitri::fs::rename");
+                    annall::done(eitri::fs::rename(b, f, PathBuf::from(aside)), "eitri::fs::rename");
                     Data::default()
                 }),
                 Err(_) => Data::default(),
             },
             None => Data::default(),
         };
+        Store::with_data(file, data)
+    }
+
+    /// An empty store saved in FILE, with no read: for a root whose file the start's load found absent (the hub's
+    /// [`crate::Debug`] is the only writer of the folder, so none can appear later).
+    pub fn empty(file: Option<PathBuf>) -> Store {
+        Store::with_data(file, Data::default())
+    }
+
+    fn with_data(file: Option<PathBuf>, data: Data) -> Store {
         Store {
             disk: file.as_ref().map(|_| {
                 std::sync::Arc::new(crate::disk::Ordered::reporting(
@@ -375,11 +385,11 @@ impl Store {
         };
         let text = serde_json::to_string(&self.data).unwrap_or_default();
         let f = f.clone();
-        disk.push(format!("breakpoints {}", f.display()), move || {
+        disk.push(format!("breakpoints {}", f.display()), move |b| {
             if let Some(dir) = f.parent() {
-                std::fs::create_dir_all(dir)?;
+                eitri::fs::create_dir_all(b, dir)?;
             }
-            eitri::fs::write_atomic(&f, &text)
+            eitri::fs::write_atomic(b, &f, &text)
         });
     }
 

@@ -31,6 +31,8 @@ pub enum PauseWhy {
     Load,
     /// The disk is near its floor.
     DiskFloor,
+    /// A store's disk is slow: its thread's pressure holds tier 2 (the reason is the thread's own).
+    StoreSlow(urdr::pressure::PressureWhy),
     /// No source answers.
     NoEmbedder,
     /// The `embed` chain names the local engine, and it waits (on battery, no GPU, not installed): its own reason.
@@ -46,6 +48,7 @@ impl PauseWhy {
             PauseWhy::Battery => "battery",
             PauseWhy::Load => "load",
             PauseWhy::DiskFloor => "disk-floor",
+            PauseWhy::StoreSlow(_) => "store-slow",
             PauseWhy::NoEmbedder => "no-embedder",
             PauseWhy::Engine(_) => "engine",
             PauseWhy::Failed(_) => "failed",
@@ -59,6 +62,12 @@ impl PauseWhy {
             PauseWhy::Battery => "on battery: waits for AC (or `search index --now`)".into(),
             PauseWhy::Load => "the machine is busy: waits until it is not".into(),
             PauseWhy::DiskFloor => "the disk is near its floor: waits for space".into(),
+            PauseWhy::StoreSlow(why) => {
+                format!(
+                    "a store's disk is slow ({}): waits until it clears",
+                    why.text()
+                )
+            }
             PauseWhy::NoEmbedder => "no embedder answers: waits for one".into(),
             PauseWhy::Engine(why) => format!("waits for the engine: {why}"),
             PauseWhy::Failed(why) => format!("the last pass failed: {why}; it is tried again"),
@@ -93,6 +102,39 @@ impl RootState {
         match self {
             RootState::Paused(w) => Some(w),
             _ => None,
+        }
+    }
+}
+
+/// The wire's reason for a pause: the one mapping (an exhaustive `match`).
+impl From<&PauseWhy> for runstav::methods::search::PauseWhy {
+    fn from(why: &PauseWhy) -> Self {
+        use runstav::methods::search::PauseWhy as Wire;
+        match why {
+            PauseWhy::User => Wire::User,
+            PauseWhy::Battery => Wire::Battery,
+            PauseWhy::Load => Wire::Load,
+            PauseWhy::DiskFloor => Wire::DiskFloor,
+            PauseWhy::StoreSlow(_) => Wire::StoreSlow,
+            PauseWhy::NoEmbedder => Wire::NoEmbedder,
+            PauseWhy::Engine(_) => Wire::Engine,
+            PauseWhy::Failed(_) => Wire::Failed,
+        }
+    }
+}
+
+/// The wire's state of a root: the one mapping (an exhaustive `match`), with the words of the reason.
+impl From<&RootState> for runstav::methods::search::IndexState {
+    fn from(state: &RootState) -> Self {
+        use runstav::methods::search::IndexState as Wire;
+        match state {
+            RootState::Idle => Wire::Idle,
+            RootState::Running => Wire::Running,
+            RootState::Paused(why) => Wire::Paused {
+                why: why.into(),
+                text: why.text(),
+            },
+            RootState::Stopped => Wire::Stopped,
         }
     }
 }
@@ -173,8 +215,9 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
         base.map(Path::to_path_buf),
     );
     let mut gone =
-        crate::clock::blocking(move || remove_files(&state, &id_owned, base.as_deref())).await??;
-    for ident in caches.stored() {
+        crate::clock::blocking(move |b| remove_files(b, &state, &id_owned, base.as_deref()))
+            .await??;
+    for ident in caches.stored_async().await? {
         let cache = caches
             .get(&ident)
             .await
@@ -190,35 +233,40 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
 }
 
 /// The store ID's files under STATE removed, and BASE's `.drgnx/packs/`: what that freed (no vectors yet). Blocking.
-fn remove_files(state: &Path, id: &str, base: Option<&Path>) -> villa::Result<Deleted> {
+fn remove_files(
+    b2: &saman::Blocking,
+    state: &Path,
+    id: &str,
+    base: Option<&Path>,
+) -> villa::Result<Deleted> {
     let mut gone = Deleted {
         bytes: 0,
         vectors: 0,
         packs: 0,
     };
     for f in store_files(state, id) {
-        if let Ok(m) = std::fs::metadata(&f) {
-            std::fs::remove_file(&f)
+        if let Ok(m) = eitri::fs::metadata(b2, &f) {
+            eitri::fs::remove_file(b2, &f)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", f.display())))?;
             gone.bytes += m.len();
         }
     }
     if let Some(packs) = base.map(|b| b.join(".drgnx/packs"))
-        && packs.is_dir()
+        && eitri::fs::is_dir(b2, &packs)
     {
-        for e in std::fs::read_dir(&packs)
+        for e in eitri::fs::read_dir(b2, &packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?
             .flatten()
         {
             let p = e.path();
-            if let Ok(m) = std::fs::metadata(&p) {
+            if let Ok(m) = eitri::fs::metadata(b2, &p) {
                 gone.bytes += m.len();
                 if p.extension().is_some_and(|x| x == "vpack") {
                     gone.packs += 1;
                 }
             }
         }
-        std::fs::remove_dir_all(&packs)
+        eitri::fs::remove_dir_all(b2, &packs)
             .map_err(|e| villa::Error::io(format!("{}: {e}", packs.display())))?;
     }
     Ok(gone)
@@ -232,4 +280,49 @@ pub fn store_files(state: &Path, id: &str) -> Vec<PathBuf> {
         out.push(db.with_extension(ext));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (no store, no clock, no process): the mapping of the hub's root state to the wire's.
+    use super::*;
+    use runstav::methods::search::{IndexState, PauseWhy as Wire};
+
+    /// Every root state and every reason has one wire state, and it survives the wire.
+    #[test]
+    fn every_root_state_maps_to_one_wire_state() {
+        let reasons = [
+            (PauseWhy::User, Wire::User),
+            (PauseWhy::Battery, Wire::Battery),
+            (PauseWhy::Load, Wire::Load),
+            (PauseWhy::DiskFloor, Wire::DiskFloor),
+            (
+                PauseWhy::StoreSlow(urdr::pressure::PressureWhy::BackgroundFull),
+                Wire::StoreSlow,
+            ),
+            (PauseWhy::NoEmbedder, Wire::NoEmbedder),
+            (PauseWhy::Engine("not installed".into()), Wire::Engine),
+            (PauseWhy::Failed("no disk".into()), Wire::Failed),
+        ];
+        let mut states: Vec<(RootState, IndexState)> = vec![
+            (RootState::Idle, IndexState::Idle),
+            (RootState::Running, IndexState::Running),
+            (RootState::Stopped, IndexState::Stopped),
+        ];
+        for (why, wire) in reasons {
+            let text = why.text();
+            states.push((
+                RootState::Paused(why),
+                IndexState::Paused { why: wire, text },
+            ));
+        }
+        for (state, expected) in states {
+            let wire = IndexState::from(&state);
+            assert_eq!(wire, expected, "{state:?}");
+            let back: IndexState =
+                serde_json::from_value(serde_json::to_value(&wire).unwrap()).unwrap();
+            assert_eq!(back, wire, "{state:?} over the wire");
+            assert_eq!(wire.name(), state.name(), "{state:?}: the name is the same");
+        }
+    }
 }

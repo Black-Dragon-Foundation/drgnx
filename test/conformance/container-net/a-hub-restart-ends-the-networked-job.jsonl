@@ -14,4 +14,5 @@
 {"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "connect", "conn": "c2", "hub": "h2"}
 {"do": "poll", "conn": "c2", "json": {"id": 3, "method": "exec/get", "params": {"id": "$job"}}, "expect": {"id": 3, "result": {"id": "$job", "status": "infra", "summary": {"lines": {"$contains": ["drgnx: infra: proxy: the hub restarted, and a networked job can't keep its relay"]}}}}, "within_ms": 30000, "every_ms": 200}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "sleep 5; test -z \"$(podman ps -a -q --filter label=drgnx.job=$job)\"; podman rm -f cn-fixture-http >/dev/null 2>&1; true"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "podman rm -f cn-fixture-http >/dev/null 2>&1; true"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test -z \"$(podman ps -a -q --filter label=drgnx.job=$job)\""], "expect_code": 0, "retry_ms": 30000}

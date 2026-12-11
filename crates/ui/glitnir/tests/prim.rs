@@ -112,6 +112,40 @@ fn a_text_run_composes_from_atlas_masks_tinted() {
 }
 
 #[test]
+fn an_lcd_glyph_composes_per_channel_coverage() {
+    // the red subpixel fully covered, the green half, the blue not at all
+    let mut a = Atlases::default();
+    a.lcd
+        .get_or_insert(key(3), || {
+            Some(Mask {
+                w: 4,
+                h: 6,
+                bearing_x: 0,
+                bearing_y: 6,
+                data: MaskData::Lcd(vec![Lcd(0x00ff_8000); 24]),
+            })
+        })
+        .unwrap();
+    let mut px = vec![0xff00_0000; (W * H) as usize];
+    const WHITE: u32 = 0xffff_ffff;
+    compose(
+        &[run(vec![g(3, 0, AtlasKind::Lcd)], WHITE, ALL)],
+        &mut a,
+        ALL,
+        &mut target(&mut px),
+    );
+    let p = at(&px, 3, 16);
+    let (r, gr, b) = (p >> 16 & 0xff, p >> 8 & 0xff, p & 0xff);
+    assert_eq!(r, 0xff, "{p:08x}: the red subpixel's coverage");
+    assert!(
+        gr.abs_diff(0x80) <= 1,
+        "{p:08x}: the green subpixel's coverage"
+    );
+    assert_eq!(b, 0, "{p:08x}: the blue subpixel is not covered");
+    assert_eq!(p >> 24, 0xff, "{p:08x}: an opaque layer stays opaque");
+}
+
+#[test]
 fn a_colour_glyph_composes_untinted_from_the_bgra_atlas() {
     let mut a = Atlases::default();
     a.bgra
@@ -332,7 +366,17 @@ fn every_prim_has_a_stable_id() {
 fn a_scene_holds_only_allowed_prim_kinds() {
     assert_eq!(
         KINDS,
-        ["quad", "grad-quad", "ring", "shadow", "sprite", "text"]
+        [
+            "quad",
+            "grad-quad",
+            "ring",
+            "shadow",
+            "sprite",
+            "text",
+            "path",
+            "clip",
+            "unclip"
+        ]
     );
     // no kind carries pixels: the source names no buffer field in the enum
     let src = include_str!("../src/prim.rs");

@@ -108,7 +108,7 @@ pub struct Saved {
     dir: PathBuf,
     projects: Mutex<HashMap<PathBuf, Project>>,
     /// Held by a flush while it writes.
-    flushing: Mutex<()>,
+    flushing: saman::Serial,
 }
 
 impl Saved {
@@ -117,7 +117,7 @@ impl Saved {
         Saved {
             dir,
             projects: Mutex::default(),
-            flushing: Mutex::default(),
+            flushing: saman::Serial::new(),
         }
     }
 
@@ -131,38 +131,46 @@ impl Saved {
     /// F on ROOT's project, read from disk the first time; what it stored is written back when F says it changed.
     fn with<R>(
         &self,
+        b: &saman::Blocking,
         root: &Path,
         f: impl FnOnce(&mut Project) -> (R, bool),
     ) -> std::io::Result<R> {
-        let (r, body) = self.with_body(root, f)?;
+        let (r, body) = self.with_body(b, root, f)?;
         if let Some(body) = body {
-            self.write(root, &body)?;
+            self.write(b, root, &body)?;
         }
         Ok(r)
     }
 
     /// ROOT's stored searches written as BODY.
-    fn write(&self, root: &Path, body: &[u8]) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        write_atomic(&self.file(root), body, 0o600)
+    fn write(&self, b: &saman::Blocking, root: &Path, body: &[u8]) -> std::io::Result<()> {
+        eitri::fs::create_dir_all(b, &self.dir)?;
+        write_atomic(b, &self.file(root), body, 0o600)
     }
 
     /// F on ROOT's project, read from disk the first time, and what it stored as the file's body when F says it changed
     /// (not written).
     fn with_body<R>(
         &self,
+        b2: &saman::Blocking,
         root: &Path,
         f: impl FnOnce(&mut Project) -> (R, bool),
     ) -> std::io::Result<(R, Option<Vec<u8>>)> {
         let mut map = saman::lock(&self.projects);
-        if !map.contains_key(root) {
-            if map.len() >= PROJECTS_MAX {
-                map.retain(|_, p| !p.pending.is_empty());
-            }
-            let stored = std::fs::read(self.file(root))
+        while !map.contains_key(root) {
+            // the file is read outside the lock; a project made meanwhile by another caller is kept
+            drop(map);
+            let stored = eitri::fs::read(b2, self.file(root))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
+            map = saman::lock(&self.projects);
+            if map.contains_key(root) {
+                break;
+            }
+            if map.len() >= PROJECTS_MAX {
+                map.retain(|_, p| !p.pending.is_empty());
+            }
             map.insert(
                 root.to_path_buf(),
                 Project {
@@ -184,11 +192,18 @@ impl Saved {
     /// VIEW searched ROOT for SPEC at AT. The view's previous search is recorded if it stood for [`PAUSE`] or more;
     /// SPEC waits until it has (an empty search is never recorded). The files of File and Open are not kept. Nothing
     /// is written here (a search's path): true when the recent list changed and [`Saved::flush`] is due.
-    pub fn offer(&self, root: &Path, view: &str, mut spec: SearchSpec, at: Instant) -> bool {
+    pub fn offer(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        view: &str,
+        mut spec: SearchSpec,
+        at: Instant,
+    ) -> bool {
         if let Some(scope) = spec.scope.as_mut() {
             scope.files = None;
         }
-        self.with_body(root, |p| {
+        self.with_body(b, root, |p| {
             let changed = p.commit_due(at);
             p.pending.remove(view);
             if !spec.query.typed().trim().is_empty() {
@@ -206,18 +221,18 @@ impl Saved {
     }
 
     /// Write ROOT's searches as they are now. One flush at a time: a later one writes what is newer.
-    pub fn flush(&self, root: &Path) -> std::io::Result<()> {
-        let _one = saman::lock(&self.flushing);
-        let ((), body) = self.with_body(root, |_| ((), true))?;
+    pub fn flush(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<()> {
+        let _turn = self.flushing.enter(b);
+        let ((), body) = self.with_body(b, root, |_| ((), true))?;
         match body {
-            Some(body) => self.write(root, &body),
+            Some(body) => self.write(b, root, &body),
             None => Ok(()),
         }
     }
 
     /// ROOT's recent searches at NOW, newest first.
-    pub fn recent(&self, root: &Path, now: Instant) -> Vec<SearchSpec> {
-        self.with(root, |p| {
+    pub fn recent(&self, b: &saman::Blocking, root: &Path, now: Instant) -> Vec<SearchSpec> {
+        self.with(b, root, |p| {
             let changed = p.commit_due(now);
             (p.stored.recent.clone(), changed)
         })
@@ -226,14 +241,14 @@ impl Saved {
 
     /// ROOT's saved searches, the hub's then the project's, and the forms of the project's file that were refused.
     /// A hub search the user shared is listed once, as the hub's (its pin is the user's), marked shared.
-    pub fn list(&self, root: &Path) -> (Vec<SavedSearch>, Vec<String>) {
-        let (project, problems) = match std::fs::read(root.join(PROJECT_FILE)) {
+    pub fn list(&self, b: &saman::Blocking, root: &Path) -> (Vec<SavedSearch>, Vec<String>) {
+        let (project, problems) = match eitri::fs::read(b, root.join(PROJECT_FILE)) {
             Ok(bytes) => read_project(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(e) => (Vec::new(), vec![format!("{PROJECT_FILE}: {e}")]),
         };
         let mine = self
-            .with(root, |p| (p.stored.saved.clone(), false))
+            .with(b, root, |p| (p.stored.saved.clone(), false))
             .unwrap_or_default();
         let mut out: Vec<SavedSearch> = mine
             .iter()
@@ -263,6 +278,7 @@ impl Saved {
     /// Save SEARCH as NAME in ROOT, replacing one of that name.
     pub fn put(
         &self,
+        b: &saman::Blocking,
         root: &Path,
         name: &str,
         mut search: SearchSpec,
@@ -271,7 +287,7 @@ impl Saved {
         if let Some(scope) = search.scope.as_mut() {
             scope.files = None;
         }
-        self.with(root, |p| {
+        self.with(b, root, |p| {
             let kept = Kept {
                 name: name.to_owned(),
                 search,
@@ -286,8 +302,8 @@ impl Saved {
     }
 
     /// Delete ROOT's saved search NAME; false when there is none.
-    pub fn delete(&self, root: &Path, name: &str) -> std::io::Result<bool> {
-        self.with(root, |p| {
+    pub fn delete(&self, b: &saman::Blocking, root: &Path, name: &str) -> std::io::Result<bool> {
+        self.with(b, root, |p| {
             let before = p.stored.saved.len();
             p.stored.saved.retain(|k| k.name != name);
             let gone = p.stored.saved.len() != before;
@@ -297,10 +313,15 @@ impl Saved {
 
     /// Write ROOT's saved search NAME into the project's file, atomically: a form of that name is replaced where it
     /// stands, else the form is appended; every other byte (comments, other forms) stays as it was.
-    pub fn share(&self, root: &Path, name: &str) -> Result<PathBuf, ShareError> {
+    pub fn share(
+        &self,
+        b2: &saman::Blocking,
+        root: &Path,
+        name: &str,
+    ) -> Result<PathBuf, ShareError> {
         let io = |e: std::io::Error| ShareError::Io(e.to_string());
         let kept = self
-            .with(root, |p| {
+            .with(b2, root, |p| {
                 (
                     p.stored.saved.iter().find(|k| k.name == name).cloned(),
                     false,
@@ -309,10 +330,14 @@ impl Saved {
             .map_err(io)?
             .ok_or(ShareError::NoSuch)?;
         let path = root.join(PROJECT_FILE);
-        let (old, mode) = match std::fs::read(&path) {
+        let (old, mode) = match eitri::fs::read(b2, &path) {
             Ok(b) => {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(&path).map_err(io)?.permissions().mode() & 0o7777;
+                let mode = eitri::fs::metadata(b2, &path)
+                    .map_err(io)?
+                    .permissions()
+                    .mode()
+                    & 0o7777;
                 (b, mode)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), 0o644),
@@ -341,15 +366,15 @@ impl Saved {
                 new.push(b'\n');
             }
         }
-        std::fs::create_dir_all(path.parent().expect("a file under .drgnx")).map_err(io)?;
-        write_atomic(&path, &new, mode).map_err(io)?;
+        eitri::fs::create_dir_all(b2, path.parent().expect("a file under .drgnx")).map_err(io)?;
+        write_atomic(b2, &path, &new, mode).map_err(io)?;
         Ok(path)
     }
 }
 
 /// BODY to PATH whole or not at all: a temporary file beside it with MODE, synced, then renamed over it.
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
-    eitri::fs::write_mode(path, body, mode)
+fn write_atomic(b: &saman::Blocking, path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
+    eitri::fs::write_mode(b, path, body, mode)
 }
 
 /// The `:name` of form N, when it is a list that has one.

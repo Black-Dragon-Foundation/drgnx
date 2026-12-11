@@ -1,0 +1,252 @@
+//! The UI thread's loop: it drains the shell's events into the [`App`], hands the frames the app commits to the raster
+//! thread ([`Raster`]), presents the pictures the raster composed, and otherwise sleeps on the shell's and the raster's
+//! wake descriptors. There is no timer: with nothing changing, it never wakes.
+//!
+//! The first frame is drawn before anything else is waited on (no hub, no file, no font beyond the UI's). A frame is
+//! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`.
+
+use crate::args::Args;
+use crate::chrome::Mode;
+use crate::frame::{App, Changed, ROOT, WindowAct};
+use crate::raster::{Composed, Raster, Scenes};
+use crate::settings::Files;
+use crate::trace::{Trace, trace};
+use glitnir::geom::Rect;
+use glitnir::layer::LayerKind;
+use kvardi::Px;
+use skel::api::{NHSHELL_ACK_CONTENT, NhShellBuffer, ShellBackend, WindowDesc};
+use skel::shell::{Native, Shell};
+use std::os::fd::BorrowedFd;
+use std::process::ExitCode;
+
+/// The size a window takes until the compositor gives it one (logical pixels).
+const DEFAULT_SIZE: (i32, i32) = (1024, 768);
+
+/// Run the editor: open the window, draw its first frame, then follow events until the last window closes.
+pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
+    if let Some(scene) = &args.scene {
+        return crate::scene::run(b, scene);
+    }
+    if args.self_check {
+        return Ok(crate::self_check::run(b));
+    }
+    if let Some(p) = &args.profile {
+        stig::use_profile(p)?;
+    }
+    // the GPU driver's shader cache goes in the editor's cache folder, never `~/.cache/mesa_shader_cache`
+    // SAFETY: nothing has started a thread yet (the log, the pool and the shell come after).
+    unsafe { stig::own_driver_cache() };
+    let _log = annall::init(b, annall::LogConfig::default())?;
+    trace(Trace::ProcessStart);
+    let fill = mot::Theme::builtin()
+        .first()
+        .map(|t| t.colour(mot::Token::Gap))
+        .ok_or_else(|| villa::Error::internal("The editor has no built-in theme."))?;
+    let shell = skel::wayland::WaylandShell::open(b, None)
+        .map_err(|e| skel::shell::error(e, "connect to the display"))?;
+    let mut shell = Native::new(shell);
+    // the hub link dials in the background: the first frame waits for nothing of it
+    let pool = std::sync::Arc::new(saman::Executor::new(2)?);
+    // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
+    let env = stig::Env::process().with_profile(stig::profile());
+    let hub = erindi::Hub::open(b, &env, hub_opts(b, args.no_ensure), &pool.handle());
+    let files = Files::in_dir(stig::config()).recent_in(stig::state());
+    let mut app = App::open(b, &files, hub, pool.handle())?;
+    // the chrome's parts: the shipped ones, and the user's overrides in the config folder (`--default-chrome`: no override)
+    app.start_chrome(
+        b,
+        if args.default_chrome {
+            Mode::Shipped
+        } else {
+            Mode::Overrides(stig::config().join("chrome"))
+        },
+    )?;
+    // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
+    app.say_last_update(runstav::paths::data_dir(&env));
+    app.watch_hub_version(crate::install::OWN_COMMIT);
+    // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
+    app.set_ask(spurn::Ask::headless(pool.clone()));
+    if let Some(path) = &args.path {
+        // opening is local: it waits for nothing of the hub
+        app.open_path(b, path)?;
+    }
+    let id = shell.window(&WindowDesc {
+        w: DEFAULT_SIZE.0,
+        h: DEFAULT_SIZE.1,
+        title: app.title(),
+        app_id: "drgnx".into(),
+        flags: 0,
+    })?;
+    // a window's scale is 1 until the compositor says otherwise
+    let scale = shell.backend().window_scale(id).unwrap_or(120);
+    app.add_window(id, DEFAULT_SIZE, scale);
+    shell
+        .window_mut(id)
+        .ok_or_else(|| villa::Error::internal("The new window is gone."))?
+        .layer(LayerKind::Root, None)?;
+    // the render plan picks the unit per change; the GPU wakes only when the plan asks for it
+    let clock: std::sync::Arc<dyn stund::Provider> = std::sync::Arc::new(crate::displays::Clock);
+    // the plan starts on the default model; the file (or the first start's calibration) is read off the UI thread, and the
+    // plan has the model from the frame after it came
+    let mut plan = glitnir::plan::Plan::new(glitnir::plan::CostModel::default(), clock.clone());
+    drop(app.start_render_model(stig::state().to_path_buf(), pool.clone())?);
+    let mut mode = crate::raster::gpu_mode(app.settings());
+    plan.set_mode(mode);
+    let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
+    let raster = Raster::start(Scenes::with_units(
+        premultiplied(fill),
+        crate::raster::Units::new(plan, gpu),
+    ))?;
+    // the loop's every way out (the last window closing, an error) ends the raster thread where the loop was
+    let outcome = (|| -> villa::Result<ExitCode> {
+        let mut idle_said = false;
+        loop {
+            while let Some(rec) = shell.next_event() {
+                match app.step(rec)? {
+                    Changed::Quit => return Ok(ExitCode::SUCCESS),
+                    Changed::Shell => {
+                        if shell_acts(&mut shell, &mut app) == Changed::Quit {
+                            return Ok(ExitCode::SUCCESS);
+                        }
+                    }
+                    Changed::Nothing | Changed::Redraw => {}
+                }
+            }
+            // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
+            app.poll_hub(b)?;
+            if let Some(m) = app.take_cost_model() {
+                raster.set_cost_model(m);
+            }
+            let now = crate::raster::gpu_mode(app.settings());
+            if now != mode {
+                raster.set_gpu_mode(now);
+                mode = now;
+            }
+            while let Some(frame) = app.commit(b) {
+                if let Some(size) = app.size_px(frame.window) {
+                    raster.submit(frame, size);
+                }
+            }
+            for pic in raster.composed() {
+                present(&mut shell, &mut app, &pic)?;
+                idle_said = false;
+            }
+            if app.presented && !idle_said {
+                trace(Trace::Idle);
+                idle_said = true;
+            }
+            // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
+            let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
+            // an override of a chrome part that is edited wakes the loop too
+            let mut fds = vec![fd, raster.wake_fd(), app.inbox_fd()];
+            fds.extend(app.chrome_watch_fd());
+            saman::ui::wait_readable(&fds)?;
+        }
+    })();
+    raster.end();
+    shell.backend().close();
+    outcome
+}
+
+/// Do what the clicks on the window's buttons asked of the shell. [`Changed::Quit`] when the last window closed.
+fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
+    let mut out = Changed::Nothing;
+    for (id, act) in app.take_shell_acts() {
+        let done = match act {
+            WindowAct::Close => {
+                let r = shell.backend().window_destroy(id);
+                if app.window_closed(id) == Changed::Quit {
+                    out = Changed::Quit;
+                }
+                r
+            }
+            WindowAct::Minimise => shell.backend().minimize(id),
+            WindowAct::Maximise(on) => shell.backend().set_maximized(id, on),
+        };
+        if let Err(e) = done {
+            tracing::warn!("the window {id} could not do {act:?}: {e:?}");
+        }
+    }
+    out
+}
+
+/// The hub link's options: `ratatoskr ensure` is the `ratatoskr` beside this binary, when there is one and NO_ENSURE is not
+/// set (`--no-ensure`).
+fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
+    let ensure = std::env::current_exe()
+        .ok()
+        .map(|exe| exe.with_file_name("ratatoskr"))
+        .filter(|p| !no_ensure && eitri::fs::is_file(b, p));
+    erindi::Opts {
+        ensure,
+        ..erindi::Opts::default()
+    }
+}
+
+/// Put the raster's picture PIC into its window's root buffer and show it.
+fn present(shell: &mut Native, app: &mut App, pic: &Composed) -> villa::Result<()> {
+    let id = pic.window;
+    let (w, h) = pic.size;
+    if app.window(id).is_none() {
+        return Ok(());
+    }
+    if let Some(serial) = app.take_ack(id) {
+        shell
+            .backend()
+            .ack_configure(id, serial, NHSHELL_ACK_CONTENT)
+            .map_err(|e| skel::shell::error(e, "acknowledge its size"))?;
+    }
+    let Some(win) = shell.window_mut(id) else {
+        return Ok(());
+    };
+    let (b, buf) = match win.buffer(ROOT, w, h) {
+        Ok(b) => b,
+        Err(e) => {
+            // every buffer is still the compositor's: the frame is drawn again when one comes back
+            tracing::debug!(error = %e, "no buffer free");
+            app.uncommitted(id);
+            return Ok(());
+        }
+    };
+    // a buffer that shows the last frame takes the damage; any other (new, or older) takes the whole picture
+    let whole = [Rect::new(Px(0), Px(0), Px(w), Px(h))];
+    let fill: &[Rect] = if buf.age == 1 { &pic.damage } else { &whole };
+    copy(&buf, pic, fill);
+    win.set_buffer(ROOT, b, &pic.damage)?;
+    win.commit()
+}
+
+/// COLOUR as premultiplied ARGB, as the buffers hold it.
+fn premultiplied(colour: mot::Rgba) -> u32 {
+    let a = u32::from(colour.a);
+    let pre = |c: u8| (u32::from(c) * a + 127) / 255;
+    (a << 24) | (pre(colour.r) << 16) | (pre(colour.g) << 8) | pre(colour.b)
+}
+
+/// Copy PIC's pixels in RECTS (clipped to the buffer and the picture) into BUF.
+fn copy(buf: &NhShellBuffer, pic: &Composed, rects: &[Rect]) {
+    let (Ok(stride), Ok(h)) = (usize::try_from(buf.stride), usize::try_from(buf.h)) else {
+        return;
+    };
+    let (pw, ph) = pic.size;
+    let src_stride = pw.max(0) as usize;
+    // SAFETY: the shell hands out `stride * h` writable bytes, which nothing else touches until the commit.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(buf.pixels, stride * h) };
+    for r in rects {
+        let x0 = r.x.clamp(0, buf.w.min(pw)) as usize;
+        let x1 = r.x.saturating_add(r.w).clamp(0, buf.w.min(pw)) as usize;
+        let y0 = r.y.clamp(0, buf.h.min(ph)) as usize;
+        let y1 = r.y.saturating_add(r.h).clamp(0, buf.h.min(ph)) as usize;
+        for (y, row) in bytes.chunks_exact_mut(stride).enumerate().take(y1).skip(y0) {
+            let src = &pic.pixels[y * src_stride + x0..y * src_stride + x1];
+            for (p, s) in row[x0 * 4..x1 * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src)
+            {
+                *p = s.to_le_bytes();
+            }
+        }
+    }
+}

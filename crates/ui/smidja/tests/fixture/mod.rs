@@ -65,6 +65,20 @@ pub fn decls() -> Vec<Decl> {
     v.push(Decl::TabKind {
         kind: s("terminal"),
     });
+    // the side panel's tabs, in order: the first shows the selection
+    for (name, icon, inspector, urgent) in [
+        ("detail", "info", true, false),
+        ("agents", "bot", false, true),
+        ("inbox", "inbox", false, true),
+        ("pull-requests", "git-pull-request", false, false),
+    ] {
+        v.push(Decl::Panel(PanelDecl {
+            name: s(name),
+            icon: s(icon),
+            inspector,
+            urgent,
+        }));
+    }
     v.extend(preset_decls());
     v
 }
@@ -121,8 +135,8 @@ pub fn preset_decls() -> Vec<Decl> {
     ]
 }
 
-pub fn wb_at(w: u32, h: u32) -> (Workbench, WinId) {
-    let mut wb = Workbench::new();
+pub fn wb_at(w: u32, h: u32) -> (Draft, WinId) {
+    let mut wb = Draft::new();
     for d in decls() {
         wb.declare(d);
     }
@@ -131,7 +145,7 @@ pub fn wb_at(w: u32, h: u32) -> (Workbench, WinId) {
 }
 
 /// One OS window 1920×1080 at scale 1.
-pub fn wb_1920() -> (Workbench, WinId) {
+pub fn wb_1920() -> (Draft, WinId) {
     wb_at(1920, 1080)
 }
 
@@ -139,6 +153,14 @@ pub fn file(p: &str) -> Ref {
     Ref::File {
         path: format!("/p/{p}"),
         at: None,
+    }
+}
+
+/// A side panel's target: the panel's name and what it shows.
+pub fn tgt(panel: &str, key: Option<&str>) -> Target {
+    Target {
+        panel: s(panel),
+        key: key.map(s),
     }
 }
 
@@ -165,14 +187,14 @@ pub fn output(ch: &str) -> Ref {
 }
 
 /// A user open with default options.
-pub fn open(wb: &mut Workbench, w: WinId, r: Ref, how: How) -> TabId {
+pub fn open(wb: &mut Draft, w: WinId, r: Ref, how: How) -> TabId {
     wb.open(w, r, how, OpenOpts::default(), U)
         .expect("open")
         .1
         .expect("a tab")
 }
 
-pub fn open_in(wb: &mut Workbench, w: WinId, r: Ref, how: How, g: GroupId) -> TabId {
+pub fn open_in(wb: &mut Draft, w: WinId, r: Ref, how: How, g: GroupId) -> TabId {
     let o = OpenOpts {
         group: Some(g),
         ..OpenOpts::default()
@@ -180,20 +202,20 @@ pub fn open_in(wb: &mut Workbench, w: WinId, r: Ref, how: How, g: GroupId) -> Ta
     wb.open(w, r, how, o, U).expect("open").1.expect("a tab")
 }
 
-pub fn ag(wb: &Workbench, w: WinId) -> GroupId {
+pub fn ag(wb: &Draft, w: WinId) -> GroupId {
     wb.active_group(w).expect("an active group")
 }
 
-pub fn win(wb: &Workbench, w: WinId) -> &OsWindow {
+pub fn win(wb: &Draft, w: WinId) -> &OsWindow {
     wb.window(w).expect("the window")
 }
 
-pub fn focus(wb: &Workbench, w: WinId) -> Focus {
+pub fn focus(wb: &Draft, w: WinId) -> Focus {
     wb.focus_of(w).expect("focus").clone()
 }
 
 /// The titles of a group's tabs, in order.
-pub fn titles(wb: &Workbench, g: GroupId) -> Vec<String> {
+pub fn titles(wb: &Draft, g: GroupId) -> Vec<String> {
     wb.tabs_of(g)
         .iter()
         .map(|t| wb.tab(*t).expect("tab").title.clone())
@@ -201,7 +223,7 @@ pub fn titles(wb: &Workbench, g: GroupId) -> Vec<String> {
 }
 
 /// Every tab's ref in a window's center.
-pub fn center_refs(wb: &Workbench, w: WinId) -> Vec<Ref> {
+pub fn center_refs(wb: &Draft, w: WinId) -> Vec<Ref> {
     wb.groups(w)
         .into_iter()
         .flat_map(|g| wb.tabs_of(g))
@@ -210,7 +232,7 @@ pub fn center_refs(wb: &Workbench, w: WinId) -> Vec<Ref> {
 }
 
 /// Two groups side by side: g1 [a], g2 [b] (b active, focus in g2).
-pub fn two_groups(wb: &mut Workbench, w: WinId) -> (GroupId, GroupId) {
+pub fn two_groups(wb: &mut Draft, w: WinId) -> (GroupId, GroupId) {
     open(wb, w, file("a"), How::Pin);
     open(wb, w, file("b"), How::Pin);
     let g1 = ag(wb, w);

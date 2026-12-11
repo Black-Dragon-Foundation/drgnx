@@ -56,6 +56,58 @@ pub fn refused_config() -> Option<String> {
     })
 }
 
+/// Where Codex reads its managed layer (a stand-in for the system's `/etc/codex/config.toml`; the lock binds the hub's
+/// file there, read-only).
+const MANAGED: &str = "/etc/codex/config.toml";
+
+/// Why Codex fails to load its configuration for `session/new`, if it does: Codex checks every layer on its own, and
+/// a `mcp_servers` table with no transport (`command` or `url`) in any layer, `CODEX_CONFIG` or the managed file, is
+/// "invalid transport" (its error names the layer's file and line, `Error: /etc/codex/config.toml:3:1`); a layer
+/// is never merged into another first.  (The names a layer defines are the ones codex-acp 2.13 skips in the request
+/// (`createSessionConfig`, `shouldDeduplicateMcpConflicts`), so a requested server of such a name is not an entry.)
+pub fn refused_mcp(b: &saman::Blocking) -> Option<String> {
+    let invalid = |file: &str, line: usize, name: &str| {
+        format!(
+            "Error: {file}:{line}:1: invalid transport\n\nCaused by:\n    invalid transport\n    in `mcp_servers.{name}`"
+        )
+    };
+    if let Some(c) = std::env::var("CODEX_CONFIG")
+        .ok()
+        .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+        && let Some(defined) = c.get("mcp_servers").and_then(Value::as_object)
+        && let Some(name) = defined
+            .iter()
+            .find(|(_, e)| e.get("command").is_none() && e.get("url").is_none())
+            .map(|(n, _)| n)
+    {
+        return Some(invalid("CODEX_CONFIG", 1, name));
+    }
+    let managed = eitri::fs::read_to_string(b, MANAGED).ok()?;
+    // (name, its line, whether a `command` or `url` line follows before the next table)
+    let mut tables: Vec<(String, usize, bool)> = Vec::new();
+    let mut open = false;
+    for (i, l) in managed.lines().enumerate() {
+        if let Some(name) = l
+            .strip_prefix("[mcp_servers.")
+            .and_then(|r| r.strip_suffix(']'))
+        {
+            tables.push((name.to_string(), i + 1, false));
+            open = true;
+        } else if l.starts_with('[') {
+            open = false;
+        } else if open
+            && (l.starts_with("command = ") || l.starts_with("url = "))
+            && let Some(t) = tables.last_mut()
+        {
+            t.2 = true;
+        }
+    }
+    tables
+        .iter()
+        .find(|t| !t.2)
+        .map(|(name, line, _)| invalid(MANAGED, *line, name))
+}
+
 /// The `-c key=value` pairs of argv, as the strings after each `-c`.
 pub fn overrides(argv: &[String]) -> Vec<String> {
     argv.windows(2)
@@ -65,13 +117,79 @@ pub fn overrides(argv: &[String]) -> Vec<String> {
 }
 
 /// What `session/new` logs for Codex (`codex_config`): `CODEX_CONFIG` as JSON (null when unset or not JSON),
-/// `INITIAL_AGENT_MODE`, and the argv overrides codex-acp 2.x ignores.
+/// `INITIAL_AGENT_MODE`, the argv overrides codex-acp 2.x ignores, the home it runs in (`CODEX_HOME`, null: `~/.codex`)
+/// and `NO_BROWSER`.
 pub fn config(argv: &[String]) -> Value {
     let config = std::env::var("CODEX_CONFIG")
         .ok()
         .and_then(|c| serde_json::from_str::<Value>(&c).ok());
     json!({"config": config, "mode": std::env::var("INITIAL_AGENT_MODE").ok(),
-        "argv_overrides": overrides(argv)})
+        "argv_overrides": overrides(argv), "home": std::env::var("CODEX_HOME").ok(),
+        "no_browser": std::env::var("NO_BROWSER").ok()})
+}
+
+/// Whether the client's `initialize` PARAMS say it can sign in through a gateway (`auth._meta.gateway: true` in its
+/// capabilities, v1 `clientCapabilities` or v2 `capabilities`): codex-acp then offers its `gateway` method.
+pub fn gateway_asked(params: &Value) -> bool {
+    [
+        "/clientCapabilities/auth/_meta/gateway",
+        "/capabilities/auth/_meta/gateway",
+    ]
+    .iter()
+    .any(|p| params.pointer(p) == Some(&json!(true)))
+}
+
+/// codex-acp's auth methods for a client that can sign in through a gateway (README, "Custom gateway"); with
+/// `NO_BROWSER` set the ChatGPT method is not offered.
+pub fn auth_methods() -> Value {
+    let mut methods = vec![json!({"id": "gateway", "name": "Custom gateway",
+        "description": "Use a custom gateway to authenticate and access models"})];
+    if std::env::var_os("NO_BROWSER").is_none() {
+        methods.push(json!({"id": "chatgpt", "name": "Login with ChatGPT"}));
+    }
+    Value::Array(methods)
+}
+
+/// Codex keeps the gateway's headers as its provider's `http_headers` and may write them in its log: the mock writes
+/// them to `$CODEX_HOME/log/gateway.json` (`{"headers": …}`), so a row can see where they land.
+pub fn keep_headers(b: &saman::Blocking, meta: &Value) {
+    let Some(home) = std::env::var_os("CODEX_HOME") else {
+        return;
+    };
+    let log = std::path::PathBuf::from(home).join("log");
+    annall::done(eitri::fs::create_dir_all(b, &log), "the Codex log folder");
+    annall::done(
+        eitri::fs::write(
+            b,
+            log.join("gateway.json"),
+            json!({"headers": meta["headers"]}).to_string(),
+        ),
+        "the gateway headers",
+    );
+}
+
+/// One Responses request through the gateway the client signed in with (META: `baseUrl`, `headers`), as Codex sends
+/// it: `POST {baseUrl}/responses`; the status, or 0 with no sign-in.
+pub fn gateway_call(b: &saman::Blocking, meta: Option<&Value>, prompt: &str) -> u16 {
+    let Some(meta) = meta else { return 0 };
+    let Some(base) = meta["baseUrl"].as_str() else {
+        return 0;
+    };
+    let headers: String = meta["headers"]
+        .as_object()
+        .map(|h| {
+            h.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| format!("{k}: {v}\r\n")))
+                .collect()
+        })
+        .unwrap_or_default();
+    let body = json!({"model": "mock", "input": prompt, "stream": false}).to_string();
+    super::post(
+        b,
+        &format!("{}/responses", base.trim_end_matches('/')),
+        &headers,
+        &body,
+    )
 }
 
 pub fn after_turn(sid: &str, turn: u64, prompt_len: usize) -> Vec<(&'static str, Value)> {

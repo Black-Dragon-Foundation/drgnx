@@ -13,6 +13,7 @@
 //! - [`secrets`]: the one list of secret patterns, for refusing credentials in stored text.
 //! - [`recording`]: live recordings' format, normalizers, match key, secret scrub and lint.
 
+pub mod control;
 pub mod decode;
 pub mod events;
 pub mod jsonrpc;
@@ -36,11 +37,15 @@ pub(crate) mod testfs {
 
     const CAP: u64 = 256 << 20;
 
-    pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Result<(), eitri::FsError> {
-        eitri::replace_file(path.as_ref(), bytes.as_ref())
+    pub fn write(
+        b: &saman::Blocking,
+        path: impl AsRef<Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), eitri::FsError> {
+        eitri::replace_file(b, path.as_ref(), bytes.as_ref())
     }
 
-    pub fn read(path: impl AsRef<Path>) -> Result<String, eitri::FsError> {
-        eitri::read_string(path.as_ref(), CAP)
+    pub fn read(b: &saman::Blocking, path: impl AsRef<Path>) -> Result<String, eitri::FsError> {
+        eitri::read_string(b, path.as_ref(), CAP)
     }
 }

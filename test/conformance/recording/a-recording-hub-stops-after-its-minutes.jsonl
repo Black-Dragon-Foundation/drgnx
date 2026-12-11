@@ -1,0 +1,10 @@
+{"scenario": "recording/a-recording-hub-stops-after-its-minutes", "requires": ["v1", "test-hooks"], "doc": "Pattern B on the hub's virtual clock (gates on __test_advance and the hub's exit). A recording hub with `minutes` 1 in DRGNX_RECORD_CAPS still answers at 59 s and ends itself, exit 0, once the clock is past 60 s: the hub's own stop, no signal."}
+{"do": "root"}
+{"do": "start", "hub": "h", "args": ["--test-clock"], "env": {"DRGNX_RECORD": "$ROOT/rec", "DRGNX_RECORD_PROVENANCE": "mock", "DRGNX_RECORD_CAPS": "{\"minutes\":1}"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_advance", "params": {"ms": 59000}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"now_ms": "$number"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"recording": {"mode": "record"}}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "__test_advance", "params": {"ms": 2000}}}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 30000}

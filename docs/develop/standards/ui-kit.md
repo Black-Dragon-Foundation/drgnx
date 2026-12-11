@@ -21,7 +21,9 @@ colours of the UI (premultiplied half-alpha, a shadow's alpha).
 
 **Switching.** `skipan::ThemeSwitch` (not `mot`: the token table has no settings, so the crates under it may use the table; a layer row keeps `mot` off `skipan` and `huginn`) follows the setting `ui.theme` (through `skipan`): `poll()` applies a change and counts one
 damage event for each switch that changes the theme (the UI redraws on it); an unrelated setting, or the same theme again,
-counts none; a theme that does not exist is reported and the current one stays.
+counts none; a theme that does not exist is reported and the current one stays. The editor defines `ui.theme` in its
+shipped table (`settings/defaults.toml`), and the switch defines it only when nothing has; a name that is no theme at the
+start gives the default theme (`dark`). The editor's `App` holds the one switch and redraws every window on a change.
 
 **Enforced by:** the scan rule `no-colour-literal` outside `mot`: `Rgba::new(…)`, `rgb(…)` and its kin with literal numbers,
 a `0xRRGGBB[AA]` number given to a call, method, field, `let`, `const` or `static` whose name says colour, and a `"#rrggbb"`

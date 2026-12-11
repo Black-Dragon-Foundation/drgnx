@@ -1,0 +1,140 @@
+# Documents and views (`skjal`)
+
+`skjal` holds the editor's documents and the views of them. It depends on `vefr` (the text), `skra` (the journal),
+`skipan` (settings) and the standards crates, and on no store, no SQLite and no hub crate: the UI never waits.
+
+## Documents and views
+
+A `Document` is a `vefr::Buffer`, the editor's journal of its edits and, once the hub answers, its stream. It is live
+state held by the editor's document set; its restart story is the journal. It is not a store.
+
+- `Document::open_file(path, read_only)` maps the file (a huge file costs no copy). Its id is a hash of the path, so
+  the same file has the same id and the same journal after a restart. It has no stream yet.
+- `edit(by, Edit)` changes the buffer and appends events to the journal. It never calls the hub. A replacement is two
+  events (the delete, then the insert). The journal opens at the first edit, under the root the port gave at start
+  (`with_journal_root`). A read-only document refuses `edit` with `Kind::Refused` and has no journal.
+- `apply_remote(events)` applies others' changes from the bus; their positions are against this document's text now.
+  They are not journaled: the hub has them.
+- `undo(by, port)` sends the request through `StreamPort` and returns a `ReqId` at once. The inverse events come back
+  later through `apply_remote`, and undo only that writer's changes.
+- The language is detected from the file name and saved as the document-level setting `language`.
+
+A `View` is one pane's look at a document: cursors, scroll, folds, wrap and the writer it follows. Two panes on one
+document are two views. Cursors and folds are held as anchors, so an edit by anyone moves every writer's cursors;
+call `View::rebase` after each batch of edits so no anchor gets older than the window.
+
+## What survives a restart
+
+- **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
+  binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
+  the last save point on it. `Document::untitled(id)` makes a document with no file.
+- **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
+  writer; the hub only reads it. A record is one of: `Event` (a local edit), `Applied` (an event from the bus that the
+  buffer took: `apply_remote` writes it first, so a replay has every position against the text it was made on),
+  `Saving`, `Saved`, and `End` (the last record of a segment the writer has left).
+- **A local edit goes to the journal first, then to the buffer.** If the journal refuses the event, the text, the writer's
+  number and the version are as they were.
+- **Event numbers never repeat.** The `Saving` and `Saved` records hold each writer's next number; a restart takes the larger
+  of that and one more than any number in the events it reads. The hub drops an event whose number it already has, so a
+  repeated number would lose the edit.
+- **The save point** is a `Record::Saved { doc, upto, seqs }` in the journal itself: the file holds the text up to the
+  event `upto`. A save has three steps, so the UI thread never writes a file:
+  1. `Document::save_job()` (on the owner) takes the file's path, the text now, the event it reaches, the writers' next
+     numbers and a handle to the journal (`Refused` on a read-only document, `Invalid` on one with no file). It hashes
+     nothing, writes nothing and waits for nothing: the owner is the UI's thread. The job is `Send`.
+  2. `SaveJob::run()` does all the work, on any thread (the work pool): it hashes the bytes, queues a `Saving { upto,
+     hash, seqs }` record (the intent) and waits until it is on disk, writes the file (atomically, bytes as they are, the
+     file's mode kept), then queues the `Saved` record and starts the next segment. It gives a `SaveReceipt`, which has no
+     public constructor. `SaveJob::run_on(port)` then asks the hub how far it has taken the journal (`StreamPort::taken`)
+     and retires the segments the hub has taken and the file no longer needs (`Journal::retire`, which syncs the journal
+     first), on the job's worker. A hub that does not answer retires nothing and never fails the save.
+  3. `Document::saved(receipt)` (on the document's owner) only checks that the receipt is of this document.
+
+  A restart replays the events after `upto`: an edit made while the job ran is replayed once, and none twice. A crash
+  inside step 2, after the file write and before the `Saved` record, leaves a `Saving` with no `Saved`: the restart hashes the file, and if it is the record's bytes
+  the save counts (and the missing `Saved` is written), else the file is the old one and the whole journal is replayed.
+  `Document::save()` is the three steps in a row, for a caller that may wait on the disk (`save_on(port)` with the hub
+  ask). Nothing else writes a document's file.
+- **The hub's reader moves past a segment only at its `End`.** At a rotation the writer queues `End` and then makes the next
+  segment; the syncer is one FIFO, so an idle editor still gives the hub every event. A writer that opens a journal ends
+  the segment a crash left open.
+- **Scratch documents** (`Document::scratch(user)`) are untitled, with a new id each, and belong to the per-user stream
+  named by `scratch_stream(user)` (`scratch:<user>`), so they survive and sync like any other document.
+- **Views** are saved per window preset by the editor, as one file `<state>/views/<preset>.toml` (`restore::write`, an
+  atomic write; `restore::read` gives no views for a preset never saved). Per view: the document (its file's path, or
+  its id when it has no file), each writer's selections in chars, the scroll, the folds in chars, the wrap and the
+  followed writer. `restore::save` and `restore::load` are the text of the file; `load` needs the documents open first,
+  and anchors the cursors and folds in them.
+
+## The extension API's view of documents
+
+`surface::Surface` is what the extension API (`sattr`) needs from the editor's document owner: read text, language and
+writers of a document by number, edit as a writer, read a view's cursors and projection. The owner (`mynd::DocStore`,
+below) implements it, so it needs no dependency on the extension host. `sattr` calls through it and keeps no list of
+documents. A document's number is its id; a view's is the number the store gave it (`Documents::view_number`).
+
+## The document store
+
+`mynd::DocStore` is the one owner of the app's open documents (`skjal::Docs`), the views' `skjal::View`s and the
+excerpt sets. It is `Send` and `Sync`, and a cheap handle (a clone shares it): the UI thread and an extension's thread
+both edit through it, and neither waits on the other's thread.
+
+- **One lock, short holds.** The state is behind one `saman::lock`, held for one edit or one read, never for a wait on
+  the disk. A frame's read of a view (its buffer and cursors, for the visible rows) is one read.
+- **One writer.** `DocStore::edit` (and its body `write`, which the UI's `Documents::edit`, the IME's commit and the
+  excerpts' edits call) edits the document, moves every view's cursors and every excerpt set over it through the edit,
+  and publishes the change, all under the lock. Nothing else edits a document. A view's cursors and the user's writer
+  change through `update`, which is no edit.
+- **One version on a bus.** The store owns a `straumr::Bus` with one `Volatile` store `docs`. Each edit is one more
+  version, published under the lock as a `Delta::Docs` naming the document, so the versions are strictly ordered. A
+  publish never waits: a full ring joins or drops its oldest entries. `DocStore::version` is the last edit's.
+- **The UI follows.** `Documents` holds the store's handle and one subscription. `Documents::follow` (at the start of
+  each frame, and after the UI's own edit) drains it without waiting and gives the version of the last change to every
+  `ViewModel` and `ExcerptsModel` over a changed document. After a lag the ring could not serve (a resync), it gives
+  the store's version to every view. The UI keeps only its own parts: each pane's display map and the IME's preedit.
+- **Saves.** A save takes its job under the lock (`DocStore::save_job`), writes the file on the work pool off it
+  (`SaveJob::run`, on a file thread), and lands the receipt under it (`DocStore::saved`). An edit made while the file
+  is written comes after the save point, and a restart replays it once. `file.save` is this path.
+- **Restart story.** The store is live state. A document's restart story is its journal (`Document::restore`);
+  `DocStore::sync_journals` takes the journals' handles under the lock and waits for the disk off it. A new store is a
+  new instance on its bus, so a follower of an earlier one resyncs once.
+
+## Event numbers
+
+The hub drops an event whose `(writer, seq)` its stream already has, so two documents of one writer must not draw the same
+number. `Docs` holds one `SeqSpace`: one counter for each writer, shared by every document of the set (a document gets it
+when it joins with `Docs::insert`). An edit draws its number under the counter's lock and sets the next one when its journal
+append and buffer change have succeeded. The counters start above every journal under the journal root (read once for each
+root, at a document's first journal open) and above the hub's `next_seq` from `streams/journal`
+(`Docs::seq_space().raise(writer, next)`).
+
+## Excerpts and the text projection
+
+`Excerpts` are live ranges of real documents (search hits, diagnostics, a review). An excerpt holds a pair of anchors,
+never a copy of the text, so it follows edits above it; an edit in an excerpt (`Excerpts::edit`, with `e.at` counting
+from the excerpt's start) lands in its document, written by the writer you name. `Docs` is the editor's set of open
+documents. Call `Excerpts::rebase` after each batch of edits, as for views.
+
+`TextProjection` (`text(rows)`, `len_rows()`) is what search, copy, selection and the accessibility tree read. A
+`Document`, an `ExcerptsView` (excerpts with their documents) and an `Output` (live lines) each implement it. A list
+that is not a document's text is not a view here: it is a document over a model, built by `mynd` ([the UI's
+documents](ui.md); its sample is the file list there, at most 25 lines of plain Rust).
+
+## Settings scopes, key contexts and features
+
+- `scope_of(doc, pane, project)` is the `skipan::Scope` of a document in a pane: its project, stream, language,
+  document and pane. `Settings::get_in` reads for it.
+- A stream's settings come from the stream, never from a file: `load_stream_level` writes them into skipan's in-memory
+  stream level on each `streams` change. It keeps the version it loaded (`stream.settings-version`) and ignores an
+  older or equal one. Provenance then names the stream level.
+- `context_of(doc, view, pane, features)` is the `lykill::KeyContext` for key presses: the terms `language`, `view`
+  (`document`, `excerpts`, `output`) and `pane`, the flag `readonly`, and a flag for each feature that is on.
+- A `Feature` is a named switch with an owner. It is the skipan setting `feature.<name>` (a bool, on by default), so it
+  is on or off at any level, with provenance. `Features::sync` tells the owner when the value changes, so a feature
+  that turns off cleans up through its owner.
+
+## The port
+
+`StreamPort` is how a document reaches the hub. Every call returns at once, except `taken(doc)`, which asks the hub how far
+it has taken the document's journal (the `taken` rows of the `streams/journal` answer) and waits: only a save job's worker
+calls it. The wire implementation belongs to the viewer's hub link; tests use a stub.

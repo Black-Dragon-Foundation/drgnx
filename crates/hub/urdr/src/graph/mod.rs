@@ -45,6 +45,5 @@ pub const WORK_DB: &str = "work.db";
 pub use pool::ReadPool;
 pub use tx::{Class, Tx, TxMeta, TxState};
 pub use writer::{
-    Maintenance, OpenOutcome, OpenRule, ScrubReport, WriteError, Writer, WriterHandle, WriterOpts,
-    Written,
+    OpenOutcome, OpenRule, ScrubReport, WriteError, Writer, WriterHandle, WriterOpts, Written,
 };

@@ -142,13 +142,19 @@ fn a_job_without_a_session_asks_nothing() {
 /// A front whose work.db writer publishes on the front's bus, as the hub's does, and is open (its store registered).
 async fn front(dir: &Path) -> Front {
     let bus = straumr::Bus::new(straumr::Limits::default());
-    let coord = CoordDb::spawn_with(
-        dir.join("work.db"),
-        urdr::graph::WriterOpts {
-            bus: Some(bus.clone()),
-            ..urdr::graph::WriterOpts::default()
-        },
-    );
+    let (path, b2) = (dir.join("work.db"), bus.clone());
+    let coord = crate::clock::blocking(move |b| {
+        CoordDb::spawn_with(
+            b,
+            path,
+            urdr::graph::WriterOpts {
+                bus: Some(b2),
+                ..urdr::graph::WriterOpts::default()
+            },
+        )
+    })
+    .await
+    .unwrap();
     let f = Front::with_graph(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),
@@ -156,6 +162,8 @@ async fn front(dir: &Path) -> Front {
         coord,
         None,
         bus,
+        // strict: each test ends its front (`end_now`)
+        saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder),
     );
     let user = Caller {
         class: runstav::registry::Class::User,
@@ -245,7 +253,7 @@ fn private(target: &str) -> ProxyEvent {
 /// A job's loop for session s1 on a fresh web state; answers the event sender and the step count.
 async fn job_loop(f: &Front, held: bool) -> (mpsc::Sender<ProxyEvent>, watch::Receiver<u64>) {
     let (tx, rx) = mpsc::channel(16);
-    let web = crate::exec::net::job_web(Some(&f.browser_nevers));
+    let web = crate::exec::net::job_web(Some(&f.browser_nevers)).await;
     let (_task, steps, _seen) = start(hub(f, held), "j1", "s1", web, rx).await;
     (tx, steps)
 }
@@ -295,6 +303,7 @@ fn the_card_says_the_grant_is_the_sessions() {
             ),
             "{body}"
         );
+        f.end_now().await;
     })
 }
 
@@ -324,6 +333,7 @@ fn the_card_offers_only_the_reserved_host_port() {
             .collect();
         // the browser's scopes, never a CIDR or "all private"
         assert_eq!(ids, ["once", "session", "refuse"]);
+        f.end_now().await;
     })
 }
 
@@ -342,6 +352,7 @@ fn a_session_that_cannot_be_read_asks_nothing() {
                 .unwrap();
         }
         assert!(cards(&f).await.is_empty());
+        f.end_now().await;
     })
 }
 
@@ -401,7 +412,7 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
         let up = echo().await;
         let target = format!("host.drgnx.internal:{}", up.port());
         // the job's proxy under the job policy, on a socket in place of the relay's streams
-        let web = crate::exec::net::job_web(Some(&f.browser_nevers));
+        let web = crate::exec::net::job_web(Some(&f.browser_nevers)).await;
         let (ptx, prx) = mpsc::channel(16);
         let handle = proxy::start(
             crate::exec::net::proxy_config(vec![], &[], web.clone()),
@@ -410,7 +421,7 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
         );
         let sock = dir.path().join("job.sock");
         handle.listen(
-            proxy::Listener::Unix(crate::sessions::bind_socket(&sock).unwrap()),
+            proxy::Listener::Unix(crate::sessions::bind_socket_async(&sock).await.unwrap()),
             1,
         );
         let (_task, mut s, mut seen) = start(hub(&f, true), "j1", "s1", web, prx).await;
@@ -450,5 +461,6 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
             .unwrap();
         assert_eq!(&got, b"port");
         handle.shutdown();
+        f.end_now().await;
     })
 }

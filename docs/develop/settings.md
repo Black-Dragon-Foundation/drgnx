@@ -12,13 +12,13 @@ of Emacs Lisp that `huginn` keeps. The user's side is [docs/guide/settings.md](.
   `<worktree>/.drgnx/settings.toml` (project, the worktree served last) and
   `<config>/projects/<id>/settings.toml` (project-local, never committed; `<id>` is the first 16 hex digits of the
   sha256 of the main checkout's canonical path, `hattr::project::project_id`). The shipped defaults are
-  `crates/hub/hattr/src/settings/defaults.toml` (embedded as `DEFAULTS`).
+  `settings/defaults.toml` (embedded as `DEFAULTS`).
 - **Names.** A key is `<area>.<rest>` (`search.battery-gpu`, `runners.jobs-overlay`, `recordings.root`); the runtime
   settings are the `RUNTIME` list in `hattr`. Provider and profile fields stay snake_case.
 - **The store.** `hattr::Settings` holds the stack, serves a root (`serve`, which attaches the two project levels),
   keeps the last good values in `runtime.db` (kv) and answers `RuntimeValues`. A file that does not parse or a value of
   the wrong kind is a `Problem` (one notice, the last good value stays).
-- **Overrides.** `config/settings` sets the override level and persists it as `settings-override:*`.
+- **Overrides.** `config/settings` sets the override level and persists it in `decisions.db` (a source store that an update never makes again; `kv` of `runtime.db` held it before).
   `Settings::set_overrides` is the trusted internal path.
 - **Trust.** `hattr::trust::CLASSES` lists the keys a repository's project file may not set (Deny) and the ones that
   must stay inside the project (`search.base`); each skipped key gives one notice. norn's agent deny-list
@@ -35,6 +35,41 @@ of Emacs Lisp that `huginn` keeps. The user's side is [docs/guide/settings.md](.
   good values and gives its notice, as at start. It is a timer on `eykt::clock::real_interval`, not a file watcher, so
   no served folder needs adding or removing as sessions come and go. Conformance:
   `settings/a-file-edit-applies-without-a-restart`.
+- **The disk keys.** `hattr::disk` defines every `disk.*` key (one decoder each, a role each: `Parent`, `Lowering`,
+  `Share`) and `hattr::disk::apply` sets one field of a `forseti::disk::policy::RawPolicy`. Its `rules()` deny every key
+  that is not `Lowering` at the `project` level (one notice per skipped key), and `norn::options::deny` has the prefix
+  `disk.`, so an agent's `settings_change` never sets one. The resolver is `leidangr::runners::disk_policy::policy_for`:
+  each parent key at its own level, then the `disk.machine` table of the runner's name, then each project's child values
+  (only a value whose level is `project` or `project-local`), clamped inside the parent's. The policy keeps its notices.
+
+## The editor's settings (`app/src/settings.rs`)
+
+The editor's keys (`ui.zoom`, `ui.theme`, `font.<role>.family|size|weight|italic|line-height`) are `[[setting]]` tables in
+`settings/defaults.toml`: a name, a kind (`bool`, `int`, `float`, `str`, `list`), a default, an optional `min` and `max`
+for a number, and a doc. `skipan::define_shipped` reads them, so the hub and the editor define the same keys from the same
+data. The font rows must equal `stafr::FontSettings::default()` (a test holds them).
+
+- **The hub is the one writer.** `settings/set` takes these keys at the user, machine, project and project-local levels,
+  as it takes a runtime setting, and checks the value by the definition (the range included). The hub itself reads none of
+  them.
+- **A change is announced.** `hattr::Settings::recompute` compares the editor's values as well as the runtime ones, so a
+  `settings/set` of an editor key, or a hand edit of the file, is one change of the bus store `settings`.
+- **The editor reads, never writes.** It attaches the user and machine files (`skipan::USER_FILE`,
+  `skipan::MACHINE_FILE`) read-only, skips the keys that are the hub's, and reads the files again when the bus announces
+  a change (`erindi::Hub::follow(["settings"])`, on the work pool, not the UI thread). A user command (a zoom step)
+  calls `settings/set`; its result shows when the bus says so.
+- **No hub.** The change is applied at once as the editor's own override level (memory), with one notice (`tidindi`) that
+  it is not saved. The override stays for the session.
+- **Project levels.** The editor does not read a project's `.drgnx/settings.toml` or its project-local file yet: the
+  project id is minted by the hub, and no wire method names it for a root.
+
+## The stream level
+
+A stream (see [streams.md](streams.md)) has its own settings, the most specific level. `spor` keeps them in its store
+(`stream_setting`), written only by `streams/setting-set` through the one `transition`; a fork copies the parent's
+settings. The hub does not load them into `skipan`: `spor` reads its own rows, for example `coarse_above` (the log size
+above which a take is coarse), and falls back to the project value when a stream has none. A user may set any stream key;
+an agent may not (the conformance scenario `streams/settings-set-user-only`).
 
 ## The data subset
 

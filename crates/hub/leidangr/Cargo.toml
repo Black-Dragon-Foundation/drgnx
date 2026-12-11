@@ -20,6 +20,7 @@ stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # runtime.db (the queue) and the writer of work.db (coord)
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings a job reads (containers' caps, providers)
+skipan = { path = "../../std/skipan", version = "0.1.0" }  # the snapshot the disk policy is resolved from
 kall = { path = "../kall", version = "0.1.0" }  # the editors' feed (exec-done, the keys' events)
 las = { path = "../las", version = "0.1.0" }  # the lock's launch plan and its protected paths
 kanna = { path = "../kanna", version = "0.1.0" }  # the browser's never-set a networked job's proxy judges by
@@ -40,7 +41,7 @@ forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: the 
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written or copied and then run, never busy (ETXTBSY)
 stund = { path = "../stund", version = "0.1.0" }
 tokio.workspace = true
-bytes = "1"
+bytes = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 rustix.workspace = true
@@ -52,12 +53,12 @@ stig.workspace = true
 tracing.workspace = true
 sha2.workspace = true
 http-body-util.workspace = true  # the cloud APIs' bodies
-http = "1"
+http = { workspace = true }
 zeroize.workspace = true  # the line that carries keys is wiped once written
 secrecy.workspace = true  # job keys held in memory (runners::keys)
-aws-sigv4 = { version = "1.6.4", default-features = false, features = ["sign-http", "http1"] }
-aws-credential-types = "1.3"  # the credentials aws-sigv4 signs with (in its tree)
-quick-xml = "0.42"            # EC2's XML answers
+aws-sigv4 = { workspace = true }
+aws-credential-types = { workspace = true }  # the credentials aws-sigv4 signs with (in its tree)
+quick-xml = { workspace = true }            # EC2's XML answers
 # the cloud SSH CA's and each redial's ed25519 keys (runners::cloud::ca); `alloc` for RS256: a GCP service-account key
 # signs its token request (runners::cloud::gcp)
 ring = { version = "0.17", default-features = false, features = ["alloc"] }
@@ -70,10 +71,14 @@ openssh.workspace = true
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
+norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `Door::with_git`: the projects' rows read a git that answers when the row says
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["fake-platform"] }  # the in-process runner on a double of the OS, no systemd
 tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
+stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: the owner report's test moves a virtual clock
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests; ratatoskr-mock, built once
+annall = { workspace = true, features = ["test-support"] }  # the queue owner's log lines (`daily::capture`)
+raun.workspace = true  # a full blocking class (`raun::hold`): the git, file and log work waits for its class
 tempfile.workspace = true
 proptest.workspace = true  # runners::job's invariants over random sequences
 

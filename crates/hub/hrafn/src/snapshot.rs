@@ -71,6 +71,14 @@ pub enum Change {
     },
     /// VIEW's row of PATH goes (a base row moves every tree first); its pair is swept when no other row names it.
     Remove { view: View, path: String },
+    /// TREE's row of PATH goes because the tree equals the base there, as the base held BLOB (none: no row, or a
+    /// tombstone) when the diff read it. A base that moved the path since refuses the batch (it comes back in the missed
+    /// paths): the tree's row is its old one, and the diff is made again against the base as it is.
+    Equal {
+        tree: TreeId,
+        path: String,
+        blob: Option<String>,
+    },
     /// The worktree KEY registered at ROOT (or found, its root, git dir and door updated); a new tree is seeding.
     TreeOpen {
         key: String,
@@ -80,12 +88,14 @@ pub enum Change {
     },
     /// The tree's state, with its reason.
     TreeMark { tree: TreeId, state: TreeState },
-    /// A seed or re-diff ended: the tree is live, at HEAD (on BRANCH), diffed against the base's SEEDED_FROM.
+    /// A seed or re-diff ended: the tree is live, at HEAD (on BRANCH) with its index at INDEX_STAT (the view stamp, read
+    /// before the diff began), diffed against the base's SEEDED_FROM.
     TreeSeeded {
         tree: TreeId,
         head: Option<String>,
         branch: Option<String>,
         seeded_from: Option<String>,
+        index_stat: Option<String>,
     },
     /// A use of the tree at AT (strictly after every earlier use), for the idle collection.
     TreeTouch { tree: TreeId, at: i64 },
@@ -221,21 +231,28 @@ pub enum PlanRead {
 /// The store thread's one writer: the connection's transactions. Its methods are private to this module and its children
 /// (`ngram`, `tier1`), so nothing else in the crate can write a row; the store holds it as a field.
 #[derive(Clone)]
-pub(crate) struct Writer(urdr::Handle);
+pub(crate) struct Writer(urdr::Handle, urdr::Handle);
 
 impl Writer {
+    /// The writer on HANDLE: its requests on the interactive lane, and the same thread's background lane (what a pass
+    /// writes yields to what a user waits for, [`lane_of`]).
     pub(crate) fn new(handle: urdr::Handle) -> Writer {
-        Writer(handle)
+        let background = handle.background();
+        Writer(handle, background)
     }
 
-    /// F in a transaction on the store thread, then THEN once it ended (see [`urdr::Handle::write_then`]).
+    /// F in a transaction on the store thread, on LANE, then THEN once it ended (see [`urdr::Handle::write_then`]).
     #[track_caller]
     fn write_then<R: Send + 'static>(
         &self,
+        lane: urdr::Lane,
         f: impl FnOnce(&Connection) -> urdr::Result<R> + Send + 'static,
         then: impl FnOnce(Option<&R>) + Send + 'static,
     ) -> impl std::future::Future<Output = urdr::Result<R>> + Send {
-        self.0.write_then(f, then)
+        match lane {
+            urdr::Lane::Interactive => self.0.write_then(f, then),
+            urdr::Lane::Background => self.1.write_then(f, then),
+        }
     }
 
     /// F on the store thread outside a transaction (`VACUUM`, a connection's pragma).
@@ -268,7 +285,7 @@ impl Drop for Writing {
 async fn blocking<R: Send + 'static>(
     f: impl FnOnce() -> urdr::Result<R> + Send + 'static,
 ) -> Result<R, StoreError> {
-    match saman::spawn_blocking("hrafn-read", f).await {
+    match saman::spawn_blocking("hrafn-read", move |_| f()).await {
         Ok(r) => Ok(r?),
         Err(e) => Err(StoreError::Io(std::io::Error::other(e.to_string()))),
     }
@@ -298,9 +315,11 @@ impl CodeStore {
         // the instance the batch committed under (a reset makes a new one), read in its own transaction
         let instance = Arc::new(Mutex::new(String::new()));
         let seen = Arc::clone(&instance);
+        let lane = lane_of(&changes);
         let (applied, _) = self
             .writer
             .write_then(
+                lane,
                 move |c| {
                     let done = apply_in(c, &changes)?;
                     *saman::lock(&seen) = urdr::meta(c, META_INSTANCE)?.unwrap_or_default();
@@ -497,12 +516,24 @@ impl CodeStore {
     }
 }
 
+/// The lane a batch is written on: a batch of metadata only (the user's pause or stop bit, a setting) is what someone
+/// waits for, so it goes on the interactive lane; every other batch is a pass of tier 1 or a sweep, whose answer no query
+/// waits for (a query reads the files that changed at query time), so it yields to the interactive requests.
+fn lane_of(changes: &[Change]) -> urdr::Lane {
+    if changes.iter().all(|c| matches!(c, Change::Meta { .. })) {
+        urdr::Lane::Interactive
+    } else {
+        urdr::Lane::Background
+    }
+}
+
 /// Whether a change can move what some view holds (and so the epoch).
 fn moves_files(ch: &Change) -> bool {
     matches!(
         ch,
         Change::Put { .. }
             | Change::Remove { .. }
+            | Change::Equal { .. }
             | Change::TreeDrop { .. }
             | Change::ClearTrees
             | Change::Reset
@@ -690,6 +721,15 @@ fn change(
             remove_file_row(c, view.tree(), path)?;
             Ok(Outcome::Done)
         }
+        Change::Equal { tree, path, blob } => {
+            let base = row_blob(c, 0, path)?.flatten();
+            if base != *blob {
+                missed.push(path.clone());
+                return Ok(Outcome::Refused);
+            }
+            remove_file_row(c, tree.0, path)?;
+            Ok(Outcome::Done)
+        }
         Change::Guard { mark } => {
             ctx.guard = *mark;
             Ok(Outcome::Done)
@@ -819,10 +859,12 @@ fn change(
             head,
             branch,
             seeded_from,
+            index_stat,
         } => {
             c.execute(
-                "update tree set head = ?2, branch = ?3, seeded_from = ?4, state = 'live', why = null where id = ?1",
-                params![tree.0, head, branch, seeded_from],
+                "update tree set head = ?2, branch = ?3, seeded_from = ?4, index_stat = ?5, state = 'live', why = null
+                 where id = ?1",
+                params![tree.0, head, branch, seeded_from, index_stat],
             )?;
             Ok(Outcome::Done)
         }
@@ -967,7 +1009,7 @@ fn stale_all(c: &Connection, why: StaleWhy) -> urdr::Result<()> {
 }
 
 /// The base's PATH moves to NEW (none: gone or no longer admitted), before the base row is written (H16 overlay design
-/// §5.1 item 4). Every tree that is not seeding follows, with no read of its files: a tree whose row names NEW now
+/// §5.1 item 4). Every tree follows (a tree being seeded too), with no read of its files: a tree whose row names NEW now
 /// equals the base, so its row goes; a tree with no row was equal to the old base content, so it gets a row naming
 /// that content (a tombstone when the base had none), which keeps that content from the sweep.
 fn transition(c: &Connection, path: &str, new: Option<&str>) -> urdr::Result<()> {
@@ -991,9 +1033,10 @@ fn transition(c: &Connection, path: &str, new: Option<&str>) -> urdr::Result<()>
     if old.as_ref().and_then(|o| o.blob.as_deref()) == new {
         return Ok(());
     }
-    // a tree being seeded is not followed: its seed compares every path that can differ with the base as it is then
+    // a tree being seeded follows too: its seed read the base before this move, and a path the seed finds equal to the
+    // base has no row of its own, so the tree would see the base's new content as its own
     let trees: Vec<i64> = c
-        .prepare("select id from tree where state != 'seeding'")?
+        .prepare("select id from tree")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     for t in trees {
@@ -1282,4 +1325,27 @@ fn sync_keys_of(c: &Connection, paths: &[String]) -> urdr::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod lane_tests {
+    //! test-pattern: pure (no store, no clock): which lane a batch is written on.
+    use super::*;
+
+    /// A batch of metadata is the interactive lane's; a pass's batch and a mixed one are the background's.
+    #[test]
+    fn a_meta_batch_is_interactive_and_every_other_batch_is_background() {
+        let meta = || Change::Meta {
+            key: "index_state".into(),
+            value: "paused".into(),
+        };
+        let remove = || Change::Remove {
+            view: View::Base,
+            path: "a.rs".into(),
+        };
+        assert_eq!(lane_of(&[meta()]), urdr::Lane::Interactive);
+        assert_eq!(lane_of(&[meta(), meta()]), urdr::Lane::Interactive);
+        assert_eq!(lane_of(&[remove()]), urdr::Lane::Background);
+        assert_eq!(lane_of(&[meta(), remove()]), urdr::Lane::Background);
+    }
 }

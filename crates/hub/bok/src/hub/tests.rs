@@ -82,22 +82,30 @@ struct World {
     path: PathBuf,
 }
 
-fn world(interrupt: &str) -> World {
+/// The hub of one notebook file and one fake kernelspec of INTERRUPT mode; the files are written on a blocking thread.
+async fn world(b2: &saman::Blocking, interrupt: &str) -> World {
     let d = tempfile::Builder::new()
         .prefix("nh")
         .tempdir_in("/tmp")
         .unwrap();
     let kernels = d.path().join("kernels");
-    std::fs::create_dir_all(kernels.join("fake")).unwrap();
+    eitri::fs::create_dir_all_async(kernels.join("fake"))
+        .await
+        .unwrap();
     let argv = r#"["sh", "-c", "sleep 600", "kernel", "{connection_file}"]"#;
-    eitri::fs::write(
-        kernels.join("fake/kernel.json"),
-        format!(r#"{{"argv": {argv}, "display_name": "Fake", "language": "fake", "interrupt_mode": "{interrupt}"}}"#),
-    )
-    .unwrap();
-    let folder = private_folder(&d.path().join("s")).unwrap();
+    let spec = format!(
+        r#"{{"argv": {argv}, "display_name": "Fake", "language": "fake", "interrupt_mode": "{interrupt}"}}"#
+    );
+    let folder = private_folder(b2, &d.path().join("s")).unwrap();
     let path = d.path().join("n.ipynb");
-    eitri::fs::write(&path, NB).unwrap();
+    let (spec_file, nb_file) = (kernels.join("fake/kernel.json"), path.clone());
+    crate::clock::blocking(move |b| {
+        eitri::fs::write(b, spec_file, spec)?;
+        eitri::fs::write(b, &nb_file, NB)
+    })
+    .await
+    .unwrap()
+    .unwrap();
     let events = Arc::new(Events::default());
     let t = Timeouts {
         ready: Duration::from_secs(30),
@@ -149,7 +157,8 @@ fn kernel_side(folder: &Path, id: &str, nth: u32, seen: Arc<Seen>) -> crate::clo
         stdin.bind(&ep(3)).await.unwrap();
         control.bind(&ep(4)).await.unwrap();
         let key = skuld::wait_until_async("the connection file", 30, || async {
-            let v: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            let v: Value =
+                serde_json::from_slice(&eitri::fs::read_async(&path).await.ok()?).ok()?;
             Key::from_connection_file(v["key"].as_str()?)
         })
         .await;
@@ -271,7 +280,7 @@ fn kernel_side(folder: &Path, id: &str, nth: u32, seen: Arc<Seen>) -> crate::clo
     })
 }
 
-async fn started(w: &World) -> (String, Arc<Seen>) {
+async fn started(b: &saman::Blocking, w: &World) -> (String, Arc<Seen>) {
     let opened = w.hub.open(7, &w.path, None).await.unwrap();
     let id = opened.id.clone();
     assert!(
@@ -280,7 +289,7 @@ async fn started(w: &World) -> (String, Arc<Seen>) {
     );
     let seen = Arc::new(Seen::default());
     kernel_side(
-        &private_folder(&w.d.path().join("s")).unwrap(),
+        &private_folder(b, &w.d.path().join("s")).unwrap(),
         &id,
         1,
         seen.clone(),
@@ -299,352 +308,388 @@ fn sync(id: &str, source: &str) -> CellSync {
 
 #[test]
 fn a_notebook_opens_with_its_files_outputs_as_stale_tails_and_a_bad_file_is_an_error() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let o = w.hub.open(7, &w.path, None).await.unwrap();
-        assert_eq!(
-            (
-                o.cells.len(),
-                o.kernelspec.as_deref(),
-                o.language.as_deref()
-            ),
-            (3, Some("fake"), Some("fake"))
-        );
-        let a = o.tails.iter().find(|t| t["cell"] == "a").unwrap();
-        assert_eq!(
-            (a["text"].as_str(), a["stale"].as_bool()),
-            (Some("old\n"), Some(true))
-        );
-        assert_eq!(
-            (a["head"]["text"].as_str(), a["head"]["state"].as_str()),
-            (Some("[ ]  fake"), Some("idle"))
-        );
-        // the contract's type holds what the hub sends
-        let typed: runstav::methods::notebook::NotebookTail =
-            serde_json::from_value(a.clone()).unwrap();
-        assert_eq!(
-            (typed.cell.as_str(), typed.head.state.as_str(), typed.stale),
-            ("a", "idle", true)
-        );
-        assert_eq!(
-            serde_json::to_value(&typed).unwrap()["head"]["parts"],
-            a["head"]["parts"]
-        );
-        assert_eq!(
-            a["head"]["parts"][0],
-            json!({"role": "run", "text": "", "action": "run"})
-        );
-        assert_eq!(
-            w.hub
-                .kernels()
-                .iter()
-                .map(|k| k.name.as_str())
-                .collect::<Vec<_>>(),
-            ["fake"]
-        );
-        assert!(
-            w.hub
-                .open(7, &w.d.path().join("nope.ipynb"), None)
-                .await
-                .is_err()
-        );
-        assert!(w.hub.open(7, &w.path, Some("[]".into())).await.is_err());
-        assert!(
-            w.hub.tail(7, &o.id, "a").await.unwrap()["stale"]
-                .as_bool()
-                .unwrap()
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let o = w.hub.open(7, &w.path, None).await.unwrap();
+            assert_eq!(
+                (
+                    o.cells.len(),
+                    o.kernelspec.as_deref(),
+                    o.language.as_deref()
+                ),
+                (3, Some("fake"), Some("fake"))
+            );
+            let a = o.tails.iter().find(|t| t["cell"] == "a").unwrap();
+            assert_eq!(
+                (a["text"].as_str(), a["stale"].as_bool()),
+                (Some("old\n"), Some(true))
+            );
+            assert_eq!(
+                (a["head"]["text"].as_str(), a["head"]["state"].as_str()),
+                (Some("[ ]  fake"), Some("idle"))
+            );
+            // the contract's type holds what the hub sends
+            let typed: runstav::methods::notebook::NotebookTail =
+                serde_json::from_value(a.clone()).unwrap();
+            assert_eq!(
+                (typed.cell.as_str(), typed.head.state.as_str(), typed.stale),
+                ("a", "idle", true)
+            );
+            assert_eq!(
+                serde_json::to_value(&typed).unwrap()["head"]["parts"],
+                a["head"]["parts"]
+            );
+            assert_eq!(
+                a["head"]["parts"][0],
+                json!({"role": "run", "text": "", "action": "run"})
+            );
+            assert_eq!(
+                w.hub
+                    .kernels()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .map(|k| k.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["fake"]
+            );
+            assert!(
+                w.hub
+                    .open(7, &w.d.path().join("nope.ipynb"), None)
+                    .await
+                    .is_err()
+            );
+            assert!(w.hub.open(7, &w.path, Some("[]".into())).await.is_err());
+            assert!(
+                w.hub.tail(7, &o.id, "a").await.unwrap()["stale"]
+                    .as_bool()
+                    .unwrap()
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_cell_runs_its_output_reaches_the_editor_and_save_writes_it() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, seen) = started(&w).await;
-        w.hub
-            .execute(7, &id, &[sync("a", "print(1)")])
-            .await
-            .unwrap();
-        let t = skuld::wait_until("the cell's tail", 30, || {
-            w.events.tail("a").filter(|t| t["text"] == "print(1)")
-        });
-        assert_eq!(
-            (t["stale"].as_bool(), t["id"].as_str()),
-            (Some(false), Some(id.as_str()))
-        );
-        assert!(t["version"].as_u64().unwrap() >= 2);
-        skuld::wait_until("idle", 30, || {
-            (w.events.state().as_deref() == Some("idle")).then_some(())
-        });
-        assert_eq!(*saman::lock(&seen.executed), ["print(1)"]);
-        // the editor is told through the connection that opened it
-        assert!(saman::lock(&w.events.0).iter().all(|e| e.0 == 7));
-        w.hub.save(7, &id, None).await.unwrap();
-        let saved: Value = serde_json::from_slice(&std::fs::read(&w.path).unwrap()).unwrap();
-        assert_eq!(saved["cells"][0]["outputs"][0]["text"], json!(["print(1)"]));
-        assert_eq!(saved["cells"][0]["execution_count"], 1);
-        assert_eq!(saved["cells"][0]["source"], json!(["print(1)"]));
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, seen) = started(b, &w).await;
+            w.hub
+                .execute(7, &id, &[sync("a", "print(1)")])
+                .await
+                .unwrap();
+            let t = skuld::wait_until("the cell's tail", 30, || {
+                w.events.tail("a").filter(|t| t["text"] == "print(1)")
+            });
+            assert_eq!(
+                (t["stale"].as_bool(), t["id"].as_str()),
+                (Some(false), Some(id.as_str()))
+            );
+            assert!(t["version"].as_u64().unwrap() >= 2);
+            skuld::wait_until("idle", 30, || {
+                (w.events.state().as_deref() == Some("idle")).then_some(())
+            });
+            assert_eq!(*saman::lock(&seen.executed), ["print(1)"]);
+            // the editor is told through the connection that opened it
+            assert!(saman::lock(&w.events.0).iter().all(|e| e.0 == 7));
+            w.hub.save(7, &id, None).await.unwrap();
+            let saved: Value =
+                serde_json::from_slice(&eitri::fs::read_async(&w.path).await.unwrap()).unwrap();
+            assert_eq!(saved["cells"][0]["outputs"][0]["text"], json!(["print(1)"]));
+            assert_eq!(saved["cells"][0]["execution_count"], 1);
+            assert_eq!(saved["cells"][0]["source"], json!(["print(1)"]));
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn an_error_aborts_the_cells_queued_behind_it_and_they_never_reach_the_kernel() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, seen) = started(&w).await;
-        w.hub
-            .execute(
-                7,
-                &id,
-                &[sync("a", "ok"), sync("b", "BOOM"), sync("c", "after")],
-            )
-            .await
-            .unwrap();
-        skuld::wait_until("c aborted", 30, || {
-            w.events.tail("c").filter(|t| t["text"] == "aborted")
-        });
-        assert_eq!(*saman::lock(&seen.executed), ["ok", "BOOM"]);
-        let b = w.events.tail("b").unwrap();
-        assert!(
-            b["text"].as_str().unwrap().starts_with("BOOM\nBoom: no"),
-            "{b}"
-        );
-        w.hub.close(7, &id).await;
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b2, "signal").await;
+            let (id, seen) = started(b2, &w).await;
+            w.hub
+                .execute(
+                    7,
+                    &id,
+                    &[sync("a", "ok"), sync("b", "BOOM"), sync("c", "after")],
+                )
+                .await
+                .unwrap();
+            skuld::wait_until("c aborted", 30, || {
+                w.events.tail("c").filter(|t| t["text"] == "aborted")
+            });
+            assert_eq!(*saman::lock(&seen.executed), ["ok", "BOOM"]);
+            let b = w.events.tail("b").unwrap();
+            assert!(
+                b["text"].as_str().unwrap().starts_with("BOOM\nBoom: no"),
+                "{b}"
+            );
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn an_interrupt_cancels_what_is_queued_and_asks_the_kernel_by_message_when_its_spec_says_so() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("message");
-        let (id, seen) = started(&w).await;
-        w.hub
-            .execute(7, &id, &[sync("a", "SLOW"), sync("b", "x")])
-            .await
-            .unwrap();
-        skuld::wait_until("a busy", 30, || {
-            w.events
-                .of("notebook-status")
-                .iter()
-                .any(|s| s["state"] == "busy" && s["cell"] == "a")
-                .then_some(())
-        });
-        w.hub.interrupt(7, &id).await.unwrap();
-        skuld::wait_until("b cancelled", 30, || {
-            w.events.tail("b").filter(|t| t["text"] == "cancelled")
-        });
-        skuld::wait_until("the interrupt request", 30, || {
-            saman::lock(&seen.control)
-                .iter()
-                .any(|t| t == "interrupt_request")
-                .then_some(())
-        });
-        assert_eq!(*saman::lock(&seen.executed), ["SLOW"]);
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "message").await;
+            let (id, seen) = started(b, &w).await;
+            w.hub
+                .execute(7, &id, &[sync("a", "SLOW"), sync("b", "x")])
+                .await
+                .unwrap();
+            skuld::wait_until("a busy", 30, || {
+                w.events
+                    .of("notebook-status")
+                    .iter()
+                    .any(|s| s["state"] == "busy" && s["cell"] == "a")
+                    .then_some(())
+            });
+            w.hub.interrupt(7, &id).await.unwrap();
+            skuld::wait_until("b cancelled", 30, || {
+                w.events.tail("b").filter(|t| t["text"] == "cancelled")
+            });
+            skuld::wait_until("the interrupt request", 30, || {
+                saman::lock(&seen.control)
+                    .iter()
+                    .any(|t| t == "interrupt_request")
+                    .then_some(())
+            });
+            assert_eq!(*saman::lock(&seen.executed), ["SLOW"]);
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_kernel_asking_for_input_gets_the_answer_through_the_stdin_socket() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        w.hub.execute(7, &id, &[sync("a", "ASK")]).await.unwrap();
-        let ask = skuld::wait_until("the input request", 30, || {
-            w.events.of("notebook-input-request").into_iter().next()
-        });
-        assert_eq!(
-            (
-                ask["prompt"].as_str(),
-                ask["cell"].as_str(),
-                ask["password"].as_bool()
-            ),
-            (Some("name? "), Some("a"), Some(false))
-        );
-        w.hub
-            .input(7, &id, ask["request"].as_str().unwrap(), "bob")
-            .await
-            .unwrap();
-        skuld::wait_until("the answer shown", 30, || {
-            w.events.tail("a").filter(|t| t["text"] == "bob")
-        });
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            w.hub.execute(7, &id, &[sync("a", "ASK")]).await.unwrap();
+            let ask = skuld::wait_until("the input request", 30, || {
+                w.events.of("notebook-input-request").into_iter().next()
+            });
+            assert_eq!(
+                (
+                    ask["prompt"].as_str(),
+                    ask["cell"].as_str(),
+                    ask["password"].as_bool()
+                ),
+                (Some("name? "), Some("a"), Some(false))
+            );
+            w.hub
+                .input(7, &id, ask["request"].as_str().unwrap(), "bob")
+                .await
+                .unwrap();
+            skuld::wait_until("the answer shown", 30, || {
+                w.events.tail("a").filter(|t| t["text"] == "bob")
+            });
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_sealed_session_gets_no_kernel_and_a_missing_kernel_is_named() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let id = w.hub.open(7, &w.path, None).await.unwrap().id;
-        let plan = LaunchPlan {
-            argv: vec![],
-            env: vec![],
-            session_meta: None,
-            protected_ro: vec![],
-            login_dir: None,
-            enforced: Enforced::Yes,
-            gateway: false,
-            trace: None,
-            ro_files: vec![],
-            gateway_url_env: vec![],
-        };
-        let e = w.hub.start(7, &id, None, Some(&plan)).await.unwrap_err();
-        assert_eq!(
-            e.message(),
-            "a notebook kernel runs unconfined and is not started in a sealed session"
-        );
-        assert!(w.hub.start(7, "nope", None, None).await.is_err());
-        assert!(
-            w.hub.execute(7, &id, &[sync("a", "x")]).await.is_err(),
-            "no kernel started"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let id = w.hub.open(7, &w.path, None).await.unwrap().id;
+            let plan = LaunchPlan {
+                argv: vec![],
+                env: vec![],
+                session_meta: None,
+                protected_ro: vec![],
+                login_dir: None,
+                enforced: Enforced::Yes,
+                gateway: false,
+                trace: None,
+                ro_files: vec![],
+                gateway_url_env: vec![],
+                secrets_bus: false,
+            };
+            let e = w.hub.start(7, &id, None, Some(&plan)).await.unwrap_err();
+            assert_eq!(
+                e.message(),
+                "a notebook kernel runs unconfined and is not started in a sealed session"
+            );
+            assert!(w.hub.start(7, "nope", None, None).await.is_err());
+            assert!(
+                w.hub.execute(7, &id, &[sync("a", "x")]).await.is_err(),
+                "no kernel started"
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn shutdown_ends_the_kernel_says_so_and_removes_its_connection_file() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        let file = private_folder(&w.d.path().join("s"))
-            .unwrap()
-            .join(format!("kernel-{id}-k1.json"));
-        assert!(file.exists());
-        let exit = w.hub.shutdown(7, &id).await.unwrap();
-        assert!(exit.signal.is_some() || exit.code.is_some());
-        assert_eq!(w.events.state().as_deref(), Some("dead"));
-        skuld::wait_until("the file to go", 30, || (!file.exists()).then_some(()));
-        assert!(w.hub.kernel_name(7, &id).is_none());
-        assert!(
-            w.hub.shutdown(7, &id).await.is_err(),
-            "a second one has nothing to end"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            let file = private_folder(b, &w.d.path().join("s"))
+                .unwrap()
+                .join(format!("kernel-{id}-k1.json"));
+            assert!(eitri::fs::present_async(&file).await);
+            let exit = w.hub.shutdown(7, &id).await.unwrap();
+            assert!(exit.signal.is_some() || exit.code.is_some());
+            assert_eq!(w.events.state().as_deref(), Some("dead"));
+            skuld::wait_until("the file to go", 30, || {
+                (!eitri::fs::present(b, &file)).then_some(())
+            });
+            assert!(w.hub.kernel_name(7, &id).is_none());
+            assert!(
+                w.hub.shutdown(7, &id).await.is_err(),
+                "a second one has nothing to end"
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_tail_carries_the_execution_count_and_a_head_that_follows_the_cell_through_its_states() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        w.hub.execute(7, &id, &[sync("a", "SLOW")]).await.unwrap();
-        // queued and running show [*]
-        let running = skuld::wait_until("a running head", 30, || {
-            w.events
-                .tail("a")
-                .filter(|t| t["head"]["state"] == "running")
-        });
-        assert_eq!(running["head"]["text"], "[*]  fake");
-        assert_eq!(
-            running["head"]["parts"],
-            json!([{"role": "run", "text": "", "action": "stop"},
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            w.hub.execute(7, &id, &[sync("a", "SLOW")]).await.unwrap();
+            // queued and running show [*]
+            let running = skuld::wait_until("a running head", 30, || {
+                w.events
+                    .tail("a")
+                    .filter(|t| t["head"]["state"] == "running")
+            });
+            assert_eq!(running["head"]["text"], "[*]  fake");
+            assert_eq!(
+                running["head"]["parts"],
+                json!([{"role": "run", "text": "", "action": "stop"},
                {"role": "count", "text": "[*]", "chip": "accent"},
                {"role": "language", "text": "fake", "chip": "quiet"}])
-        );
-        w.hub.close(7, &id).await;
+            );
+            w.hub.close(7, &id).await;
 
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        w.hub.execute(7, &id, &[sync("a", "ok")]).await.unwrap();
-        let done = skuld::wait_until("the finished head", 30, || {
-            w.events
-                .tail("a")
-                .filter(|t| t["head"]["state"] == "idle" && t["execution_count"] == 1)
-        });
-        assert_eq!(done["head"]["text"], "[1]  fake");
-        w.hub.close(7, &id).await;
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            w.hub.execute(7, &id, &[sync("a", "ok")]).await.unwrap();
+            let done = skuld::wait_until("the finished head", 30, || {
+                w.events
+                    .tail("a")
+                    .filter(|t| t["head"]["state"] == "idle" && t["execution_count"] == 1)
+            });
+            assert_eq!(done["head"]["text"], "[1]  fake");
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn clear_empties_one_cell_or_all_and_leaves_a_running_cell_alone() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        w.hub
-            .execute(7, &id, &[sync("a", "ok"), sync("b", "two")])
-            .await
-            .unwrap();
-        skuld::wait_until("both done", 30, || {
-            w.events
-                .tail("b")
-                .filter(|t| t["text"] == "two" && t["head"]["state"] == "idle")
-        });
-        w.hub.clear(7, &id, Some("a")).await.unwrap();
-        let a = w.events.tail("a").unwrap();
-        assert_eq!(
-            (
-                a["text"].as_str(),
-                a["execution_count"].is_null(),
-                a["head"]["text"].as_str()
-            ),
-            (Some(""), true, Some("[ ]  fake"))
-        );
-        assert_eq!(
-            w.hub.tail(7, &id, "b").await.unwrap()["text"],
-            "two",
-            "the other cell keeps its output"
-        );
-        w.hub.clear(7, &id, None).await.unwrap();
-        assert_eq!(w.hub.tail(7, &id, "b").await.unwrap()["text"], "");
-        assert!(w.hub.clear(7, &id, Some("nope")).await.is_err());
-        // a running cell is not cleared
-        w.hub.execute(7, &id, &[sync("c", "SLOW")]).await.unwrap();
-        skuld::wait_until("c running", 30, || {
-            w.events
-                .tail("c")
-                .filter(|t| t["head"]["state"] == "running")
-        });
-        let before = w.events.of("notebook-tail").len();
-        w.hub.clear(7, &id, Some("c")).await.unwrap();
-        assert_eq!(
-            w.hub.tail(7, &id, "c").await.unwrap()["head"]["state"],
-            "running"
-        );
-        assert!(w.events.of("notebook-tail").len() >= before);
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            w.hub
+                .execute(7, &id, &[sync("a", "ok"), sync("b", "two")])
+                .await
+                .unwrap();
+            skuld::wait_until("both done", 30, || {
+                w.events
+                    .tail("b")
+                    .filter(|t| t["text"] == "two" && t["head"]["state"] == "idle")
+            });
+            w.hub.clear(7, &id, Some("a")).await.unwrap();
+            let a = w.events.tail("a").unwrap();
+            assert_eq!(
+                (
+                    a["text"].as_str(),
+                    a["execution_count"].is_null(),
+                    a["head"]["text"].as_str()
+                ),
+                (Some(""), true, Some("[ ]  fake"))
+            );
+            assert_eq!(
+                w.hub.tail(7, &id, "b").await.unwrap()["text"],
+                "two",
+                "the other cell keeps its output"
+            );
+            w.hub.clear(7, &id, None).await.unwrap();
+            assert_eq!(w.hub.tail(7, &id, "b").await.unwrap()["text"], "");
+            assert!(w.hub.clear(7, &id, Some("nope")).await.is_err());
+            // a running cell is not cleared
+            w.hub.execute(7, &id, &[sync("c", "SLOW")]).await.unwrap();
+            skuld::wait_until("c running", 30, || {
+                w.events
+                    .tail("c")
+                    .filter(|t| t["head"]["state"] == "running")
+            });
+            let before = w.events.of("notebook-tail").len();
+            w.hub.clear(7, &id, Some("c")).await.unwrap();
+            assert_eq!(
+                w.hub.tail(7, &id, "c").await.unwrap()["head"]["state"],
+                "running"
+            );
+            assert!(w.events.of("notebook-tail").len() >= before);
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn restart_ends_the_kernel_and_starts_a_new_one_with_a_new_connection() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, seen) = started(&w).await;
-        w.hub.execute(7, &id, &[sync("a", "before")]).await.unwrap();
-        skuld::wait_until("ran", 30, || {
-            w.events.tail("a").filter(|t| t["text"] == "before")
-        });
-        let folder = private_folder(&w.d.path().join("s")).unwrap();
-        let seen2 = Arc::new(Seen::default());
-        kernel_side(&folder, &id, 2, seen2.clone());
-        assert_eq!(w.hub.restart(7, &id).await.unwrap(), "fake");
-        assert!(
-            !folder.join(format!("kernel-{id}-k1.json")).exists(),
-            "the old connection file went"
-        );
-        assert!(
-            folder.join(format!("kernel-{id}-k2.json")).exists(),
-            "a new one, with its own key"
-        );
-        w.hub.execute(7, &id, &[sync("b", "after")]).await.unwrap();
-        skuld::wait_until("ran on the new kernel", 30, || {
-            w.events.tail("b").filter(|t| t["text"] == "after")
-        });
-        assert_eq!(*saman::lock(&seen.executed), ["before"]);
-        assert_eq!(*saman::lock(&seen2.executed), ["after"]);
-        assert!(w.hub.restart(7, "nope").await.is_err());
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, seen) = started(b, &w).await;
+            w.hub.execute(7, &id, &[sync("a", "before")]).await.unwrap();
+            skuld::wait_until("ran", 30, || {
+                w.events.tail("a").filter(|t| t["text"] == "before")
+            });
+            let folder = private_folder(b, &w.d.path().join("s")).unwrap();
+            let seen2 = Arc::new(Seen::default());
+            kernel_side(&folder, &id, 2, seen2.clone());
+            assert_eq!(w.hub.restart(7, &id).await.unwrap(), "fake");
+            assert!(
+                !eitri::fs::present_async(&folder.join(format!("kernel-{id}-k1.json"))).await,
+                "the old connection file went"
+            );
+            assert!(
+                eitri::fs::present_async(&folder.join(format!("kernel-{id}-k2.json"))).await,
+                "a new one, with its own key"
+            );
+            w.hub.execute(7, &id, &[sync("b", "after")]).await.unwrap();
+            skuld::wait_until("ran on the new kernel", 30, || {
+                w.events.tail("b").filter(|t| t["text"] == "after")
+            });
+            assert_eq!(*saman::lock(&seen.executed), ["before"]);
+            assert_eq!(*saman::lock(&seen2.executed), ["after"]);
+            assert!(w.hub.restart(7, "nope").await.is_err());
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
-fn spawn_peer(w: &World, id: &str, nth: u32) -> Arc<Seen> {
+fn spawn_peer(b: &saman::Blocking, w: &World, id: &str, nth: u32) -> Arc<Seen> {
     let seen = Arc::new(Seen::default());
     kernel_side(
-        &private_folder(&w.d.path().join("s")).unwrap(),
+        &private_folder(b, &w.d.path().join("s")).unwrap(),
         id,
         nth,
         seen.clone(),
@@ -654,138 +699,158 @@ fn spawn_peer(w: &World, id: &str, nth: u32) -> Arc<Seen> {
 
 #[test]
 fn a_notebook_is_its_connections_and_ends_with_it() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, seen) = started(&w).await;
-        // another connection has no such notebook, whatever it calls
-        assert!(w.hub.tail(8, &id, "a").await.is_err());
-        assert!(w.hub.execute(8, &id, &[sync("a", "x")]).await.is_err());
-        assert!(w.hub.save(8, &id, None).await.is_err());
-        assert!(w.hub.shutdown(8, &id).await.is_err());
-        assert!(w.hub.interrupt(8, &id).await.is_err());
-        assert!(w.hub.input(8, &id, "r", "v").await.is_err());
-        assert!(w.hub.clear(8, &id, None).await.is_err());
-        assert!(w.hub.output(8, &id, "a").await.is_err());
-        assert!(w.hub.sync(8, &id, &[]).await.is_err());
-        assert!(w.hub.start(8, &id, None, None).await.is_err());
-        assert!(w.hub.restart(8, &id).await.is_err());
-        w.hub.close(8, &id).await;
-        assert!(
-            w.hub.tail(7, &id, "a").await.is_ok(),
-            "another connection's close did nothing"
-        );
-        assert!(saman::lock(&seen.executed).is_empty());
-        // the editor leaves: the notebook is forgotten and the kernel's connection file goes with it
-        let file = private_folder(&w.d.path().join("s"))
-            .unwrap()
-            .join(format!("kernel-{id}-k1.json"));
-        assert!(file.exists());
-        w.hub.gone(7).await;
-        assert!(w.hub.tail(7, &id, "a").await.is_err());
-        skuld::wait_until("the file to go", 30, || (!file.exists()).then_some(()));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, seen) = started(b, &w).await;
+            // another connection has no such notebook, whatever it calls
+            assert!(w.hub.tail(8, &id, "a").await.is_err());
+            assert!(w.hub.execute(8, &id, &[sync("a", "x")]).await.is_err());
+            assert!(w.hub.save(8, &id, None).await.is_err());
+            assert!(w.hub.shutdown(8, &id).await.is_err());
+            assert!(w.hub.interrupt(8, &id).await.is_err());
+            assert!(w.hub.input(8, &id, "r", "v").await.is_err());
+            assert!(w.hub.clear(8, &id, None).await.is_err());
+            assert!(w.hub.output(8, &id, "a").await.is_err());
+            assert!(w.hub.sync(8, &id, &[]).await.is_err());
+            assert!(w.hub.start(8, &id, None, None).await.is_err());
+            assert!(w.hub.restart(8, &id).await.is_err());
+            w.hub.close(8, &id).await;
+            assert!(
+                w.hub.tail(7, &id, "a").await.is_ok(),
+                "another connection's close did nothing"
+            );
+            assert!(saman::lock(&seen.executed).is_empty());
+            // the editor leaves: the notebook is forgotten and the kernel's connection file goes with it
+            let file = private_folder(b, &w.d.path().join("s"))
+                .unwrap()
+                .join(format!("kernel-{id}-k1.json"));
+            assert!(eitri::fs::present_async(&file).await);
+            w.hub.gone(7).await;
+            assert!(w.hub.tail(7, &id, "a").await.is_err());
+            skuld::wait_until("the file to go", 30, || {
+                (!eitri::fs::present(b, &file)).then_some(())
+            });
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_pump_whose_editor_is_gone_stops_and_the_kernel_with_it() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        let file = private_folder(&w.d.path().join("s"))
-            .unwrap()
-            .join(format!("kernel-{id}-k1.json"));
-        skuld::wait_until("the pump's first status", 30, || {
-            (w.events.state().as_deref() == Some("idle")).then_some(())
-        });
-        w.events.1.store(true, Ordering::SeqCst);
-        w.hub.execute(7, &id, &[sync("a", "SLOW")]).await.unwrap();
-        skuld::wait_until("the kernel to be ended", 30, || {
-            (!file.exists()).then_some(())
-        });
-        skuld::wait_until("the slot to be free", 30, || {
-            w.hub.kernel_name(7, &id).is_none().then_some(())
-        });
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            let file = private_folder(b, &w.d.path().join("s"))
+                .unwrap()
+                .join(format!("kernel-{id}-k1.json"));
+            skuld::wait_until("the pump's first status", 30, || {
+                (w.events.state().as_deref() == Some("idle")).then_some(())
+            });
+            w.events.1.store(true, Ordering::SeqCst);
+            w.hub.execute(7, &id, &[sync("a", "SLOW")]).await.unwrap();
+            skuld::wait_until("the kernel to be ended", 30, || {
+                (!eitri::fs::present(b, &file)).then_some(())
+            });
+            skuld::wait_until("the slot to be free", 30, || {
+                w.hub.kernel_name(7, &id).is_none().then_some(())
+            });
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let fifo = w.d.path().join("pipe.ipynb");
-        mkfifo(&fifo);
-        let zero = w.d.path().join("zero.ipynb");
-        std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
-        // an open that waits or reads for ever would hang these: they are asked on a thread with a deadline
-        let slot = Arc::new(Mutex::new(None));
-        let s2 = slot.clone();
-        let (a, b) = (fifo.clone(), zero.clone());
-        saman::spawn_thread("ratatoskr:tests", move || {
-            *saman::lock(&s2) = Some((read_notebook(&a), read_notebook(&b)))
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b2, "signal").await;
+            let fifo = w.d.path().join("pipe.ipynb");
+            mkfifo(&fifo);
+            let zero = w.d.path().join("zero.ipynb");
+            eitri::fs::symlink_async("/dev/zero", &zero).await.unwrap();
+            // an open that waits or reads for ever would hang these: they are asked on a thread with a deadline
+            let slot = Arc::new(Mutex::new(None));
+            let s2 = slot.clone();
+            let (fa, fz) = (fifo.clone(), zero.clone());
+            saman::spawn_thread("ratatoskr:tests", move |b| {
+                *saman::lock(&s2) = Some((read_notebook(b, &fa), read_notebook(b, &fz)))
+            })
+            .unwrap();
+            let (f, z) = skuld::wait_until("the reads", 30, || saman::lock(&slot).take());
+            assert!(f.unwrap_err().message().contains("not a regular file"));
+            assert!(z.unwrap_err().message().contains("not a regular file"));
+            let path = w.path.clone();
+            let read = saman::blocking::FS
+                .run("bok-test-read", move |b| read_notebook(b, &path).is_ok())
+                .await
+                .unwrap();
+            assert!(read);
+            let e = w
+                .hub
+                .open(7, &w.d.path().join("notes.json"), Some("{}".into()))
+                .await
+                .unwrap_err();
+            assert!(e.message().contains("not a .ipynb file"), "{e}");
+            assert!(
+                w.hub
+                    .open(7, &w.d.path().join("n.IPYNB"), Some(NB.into()))
+                    .await
+                    .is_ok()
+            );
+            // one connection holds at most MAX_OPEN
+            for _ in 0..MAX_OPEN {
+                annall::done(w.hub.open(9, &w.path, None).await, "tests");
+            }
+            assert!(
+                w.hub
+                    .open(9, &w.path, None)
+                    .await
+                    .unwrap_err()
+                    .message()
+                    .contains("close one first")
+            );
         })
-        .unwrap();
-        let (f, z) = skuld::wait_until("the reads", 30, || saman::lock(&slot).take());
-        assert!(f.unwrap_err().message().contains("not a regular file"));
-        assert!(z.unwrap_err().message().contains("not a regular file"));
-        assert!(read_notebook(&w.path).is_ok());
-        let e = w
-            .hub
-            .open(7, &w.d.path().join("notes.json"), Some("{}".into()))
-            .await
-            .unwrap_err();
-        assert!(e.message().contains("not a .ipynb file"), "{e}");
-        assert!(
-            w.hub
-                .open(7, &w.d.path().join("n.IPYNB"), Some(NB.into()))
-                .await
-                .is_ok()
-        );
-        // one connection holds at most MAX_OPEN
-        for _ in 0..MAX_OPEN {
-            annall::done(w.hub.open(9, &w.path, None).await, "tests");
-        }
-        assert!(
-            w.hub
-                .open(9, &w.path, None)
-                .await
-                .unwrap_err()
-                .message()
-                .contains("close one first")
-        );
     })
+    .unwrap();
 }
 
 #[test]
 fn two_starts_at_once_make_one_kernel() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let id = w.hub.open(7, &w.path, None).await.unwrap().id;
-        let _seen = spawn_peer(&w, &id, 1);
-        let (a, b) = tokio::join!(
-            w.hub.start(7, &id, None, None),
-            w.hub.start(7, &id, None, None)
-        );
-        assert_eq!(
-            [a.is_ok(), b.is_ok()].iter().filter(|x| **x).count(),
-            1,
-            "{a:?} {b:?}"
-        );
-        let refused = a.err().or(b.err()).unwrap();
-        assert!(
-            refused.message().contains("already has a kernel"),
-            "{refused}"
-        );
-        w.hub.close(7, &id).await;
+    saman::entry(|b2| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b2, "signal").await;
+            let id = w.hub.open(7, &w.path, None).await.unwrap().id;
+            let _seen = spawn_peer(b2, &w, &id, 1);
+            let (a, b) = tokio::join!(
+                w.hub.start(7, &id, None, None),
+                w.hub.start(7, &id, None, None)
+            );
+            assert_eq!(
+                [a.is_ok(), b.is_ok()].iter().filter(|x| **x).count(),
+                1,
+                "{a:?} {b:?}"
+            );
+            let refused = a.err().or(b.err()).unwrap();
+            assert!(
+                refused.message().contains("already has a kernel"),
+                "{refused}"
+            );
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_start_that_fails_leaves_the_slot_free() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let w = world("signal");
+    let w = world(b, "signal").await;
     let id = w.hub.open(7, &w.path, None).await.unwrap().id;
     // no kernel by that name and the notebook's language has no kernelspec either: nothing starts
-    std::fs::remove_dir_all(w.d.path().join("kernels/fake")).unwrap();
+    eitri::fs::remove_dir_all_async(w.d.path().join("kernels/fake")).await.unwrap();
     assert!(
         w.hub
             .start(7, &id, Some("nothere"), None)
@@ -794,13 +859,13 @@ fn a_start_that_fails_leaves_the_slot_free() {
             .message()
             .contains("no kernel")
     );
-    std::fs::create_dir_all(w.d.path().join("kernels/fake")).unwrap();
-    eitri::fs::write(
+    eitri::fs::create_dir_all_async(w.d.path().join("kernels/fake")).await.unwrap();
+    eitri::fs::write_async(
         w.d.path().join("kernels/fake/kernel.json"),
         r#"{"argv": ["sh", "-c", "sleep 600", "kernel", "{connection_file}"], "display_name": "Fake", "language": "fake"}"#,
-    )
+    ).await
     .unwrap();
-    let _seen = spawn_peer(&w, &id, 1);
+    let _seen = spawn_peer(b, &w, &id, 1);
     assert_eq!(
         w.hub.start(7, &id, None, None).await.unwrap(),
         "fake",
@@ -808,113 +873,158 @@ fn a_start_that_fails_leaves_the_slot_free() {
     );
     w.hub.close(7, &id).await;
 })
+}).unwrap();
 }
 
 #[test]
 fn a_question_to_the_editor_is_short_clean_one_at_a_time_and_only_from_the_running_cell() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        w.hub
-            .execute(7, &id, &[sync("a", "ASKLONG")])
-            .await
-            .unwrap();
-        let ask = skuld::wait_until("the request", 30, || {
-            w.events.of("notebook-input-request").into_iter().next()
-        });
-        let prompt = ask["prompt"].as_str().unwrap();
-        assert_eq!(prompt.chars().count(), PROMPT_CHARS);
-        assert!(!prompt.contains('\u{202e}') && !prompt.contains('\x1b'));
-        w.hub
-            .input(7, &id, ask["request"].as_str().unwrap(), "x")
-            .await
-            .unwrap();
-        skuld::wait_until("done", 30, || {
-            w.events
-                .tail("a")
-                .filter(|t| t["head"]["state"] == "idle" && t["text"] == "x")
-        });
-        // a second question while one is open is not forwarded
-        w.hub
-            .execute(7, &id, &[sync("b", "ASKTWICE")])
-            .await
-            .unwrap();
-        skuld::wait_until("the first", 30, || {
-            (w.events.of("notebook-input-request").len() >= 2).then_some(())
-        });
-        let ours = w.events.of("notebook-input-request");
-        w.hub
-            .input(7, &id, ours[1]["request"].as_str().unwrap(), "y")
-            .await
-            .unwrap();
-        skuld::wait_until("b done", 30, || {
-            w.events
-                .tail("b")
-                .filter(|t| t["head"]["state"] == "idle" && t["text"] == "y")
-        });
-        assert_eq!(
-            w.events.of("notebook-input-request").len(),
-            2,
-            "one for b, not two"
-        );
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            w.hub
+                .execute(7, &id, &[sync("a", "ASKLONG")])
+                .await
+                .unwrap();
+            let ask = skuld::wait_until("the request", 30, || {
+                w.events.of("notebook-input-request").into_iter().next()
+            });
+            let prompt = ask["prompt"].as_str().unwrap();
+            assert_eq!(prompt.chars().count(), PROMPT_CHARS);
+            assert!(!prompt.contains('\u{202e}') && !prompt.contains('\x1b'));
+            w.hub
+                .input(7, &id, ask["request"].as_str().unwrap(), "x")
+                .await
+                .unwrap();
+            skuld::wait_until("done", 30, || {
+                w.events
+                    .tail("a")
+                    .filter(|t| t["head"]["state"] == "idle" && t["text"] == "x")
+            });
+            // a second question while one is open is not forwarded
+            w.hub
+                .execute(7, &id, &[sync("b", "ASKTWICE")])
+                .await
+                .unwrap();
+            skuld::wait_until("the first", 30, || {
+                (w.events.of("notebook-input-request").len() >= 2).then_some(())
+            });
+            let ours = w.events.of("notebook-input-request");
+            w.hub
+                .input(7, &id, ours[1]["request"].as_str().unwrap(), "y")
+                .await
+                .unwrap();
+            skuld::wait_until("b done", 30, || {
+                w.events
+                    .tail("b")
+                    .filter(|t| t["head"]["state"] == "idle" && t["text"] == "y")
+            });
+            assert_eq!(
+                w.events.of("notebook-input-request").len(),
+                2,
+                "one for b, not two"
+            );
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn what_a_finished_run_held_is_let_go() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        for i in 0..12 {
-            w.hub
-                .execute(7, &id, &[sync("a", &format!("run {i}"))])
-                .await
-                .unwrap();
-            skuld::wait_until("the run", 30, || {
-                w.events
-                    .tail("a")
-                    .filter(|t| t["text"] == format!("run {i}") && t["head"]["state"] == "idle")
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            for i in 0..12 {
+                w.hub
+                    .execute(7, &id, &[sync("a", &format!("run {i}"))])
+                    .await
+                    .unwrap();
+                skuld::wait_until("the run", 30, || {
+                    w.events
+                        .tail("a")
+                        .filter(|t| t["text"] == format!("run {i}") && t["head"]["state"] == "idle")
+                });
+            }
+            skuld::wait_until("nothing held", 30, || {
+                (w.hub.held_runs(7, &id) == Some(0)).then_some(())
             });
-        }
-        skuld::wait_until("nothing held", 30, || {
-            (w.hub.held_runs(7, &id) == Some(0)).then_some(())
-        });
-        w.hub.close(7, &id).await;
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_cell_that_never_started_keeps_its_outputs_in_the_notebook_and_the_file() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        // b runs for ever, a (which has the file's output) waits behind it
-        w.hub
-            .execute(7, &id, &[sync("b", "SLOW"), sync("a", "ok")])
-            .await
-            .unwrap();
-        skuld::wait_until("b running", 30, || {
-            w.events
-                .tail("b")
-                .filter(|t| t["head"]["state"] == "running")
-        });
-        w.hub.interrupt(7, &id).await.unwrap();
-        let a = skuld::wait_until("a cancelled", 30, || {
-            w.events
-                .tail("a")
-                .filter(|t| t["text"].as_str().is_some_and(|t| t.ends_with("cancelled")))
-        });
-        assert!(a["text"].as_str().unwrap().starts_with("old\n"), "{a}");
-        w.hub.save(7, &id, None).await.unwrap();
-        let saved: Value = serde_json::from_slice(&std::fs::read(&w.path).unwrap()).unwrap();
-        assert_eq!(
-            saved["cells"][0]["outputs"][0]["text"],
-            json!(["old\n"]),
-            "the file's output was not blanked"
-        );
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            // b runs for ever, a (which has the file's output) waits behind it
+            w.hub
+                .execute(7, &id, &[sync("b", "SLOW"), sync("a", "ok")])
+                .await
+                .unwrap();
+            skuld::wait_until("b running", 30, || {
+                w.events
+                    .tail("b")
+                    .filter(|t| t["head"]["state"] == "running")
+            });
+            w.hub.interrupt(7, &id).await.unwrap();
+            let a = skuld::wait_until("a cancelled", 30, || {
+                w.events
+                    .tail("a")
+                    .filter(|t| t["text"].as_str().is_some_and(|t| t.ends_with("cancelled")))
+            });
+            assert!(a["text"].as_str().unwrap().starts_with("old\n"), "{a}");
+            w.hub.save(7, &id, None).await.unwrap();
+            let saved: Value =
+                serde_json::from_slice(&eitri::fs::read_async(&w.path).await.unwrap()).unwrap();
+            assert_eq!(
+                saved["cells"][0]["outputs"][0]["text"],
+                json!(["old\n"]),
+                "the file's output was not blanked"
+            );
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
+}
+
+// two saves at once keep their order: the file holds what the notebook holds after both, not the text of the save that
+// rendered first and wrote last
+#[test]
+fn two_saves_at_once_leave_the_file_as_the_notebook_is() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let opened = w.hub.open(7, &w.path, None).await.unwrap();
+            let id = opened.id;
+            // a large cell and a small one: when the large one renders first, its write is still running while the other
+            // save renders and writes, so without the order the large text is written last over the small one's
+            let (one, two) = ("A".repeat(16 << 20), "B".to_string());
+            for round in 0..20 {
+                let (cells_a, cells_b) = ([sync("a", &one)], [sync("a", &two)]);
+                let (a, b2) = tokio::join!(
+                    w.hub.save(7, &id, Some(&cells_a)),
+                    w.hub.save(7, &id, Some(&cells_b))
+                );
+                a.unwrap();
+                b2.unwrap();
+                let book = w.hub.get(7, &id).unwrap();
+                let (_, now) = saman::lock(&book.book).rendered();
+                let file = eitri::fs::read_async(&w.path).await.unwrap();
+                assert!(
+                    file == now.as_bytes(),
+                    "round {round}: the file does not hold what the notebook holds"
+                );
+            }
+            w.hub.close(7, &id).await;
+        })
+    })
+    .unwrap();
 }
 
 #[test]
@@ -972,29 +1082,32 @@ fn a_backed_up_editor_loses_events_not_its_subscription() {
 
 #[test]
 fn a_question_after_the_run_is_over_is_not_forwarded() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, seen) = started(&w).await;
-        w.hub
-            .execute(7, &id, &[sync("a", "ASKLATE")])
-            .await
-            .unwrap();
-        skuld::wait_until("a done", 30, || {
-            w.events
-                .tail("a")
-                .filter(|t| t["head"]["state"] == "idle" && t["text"] == "ASKLATE")
-        });
-        // the next run is answered after the late question was sent: the question has been through the hub by then
-        w.hub.execute(7, &id, &[sync("b", "ok")]).await.unwrap();
-        skuld::wait_until("b done", 30, || {
-            w.events
-                .tail("b")
-                .filter(|t| t["head"]["state"] == "idle" && t["text"] == "ok")
-        });
-        assert_eq!(*saman::lock(&seen.executed), ["ASKLATE", "ok"]);
-        assert!(w.events.of("notebook-input-request").is_empty());
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, seen) = started(b, &w).await;
+            w.hub
+                .execute(7, &id, &[sync("a", "ASKLATE")])
+                .await
+                .unwrap();
+            skuld::wait_until("a done", 30, || {
+                w.events
+                    .tail("a")
+                    .filter(|t| t["head"]["state"] == "idle" && t["text"] == "ASKLATE")
+            });
+            // the next run is answered after the late question was sent: the question has been through the hub by then
+            w.hub.execute(7, &id, &[sync("b", "ok")]).await.unwrap();
+            skuld::wait_until("b done", 30, || {
+                w.events
+                    .tail("b")
+                    .filter(|t| t["head"]["state"] == "idle" && t["text"] == "ok")
+            });
+            assert_eq!(*saman::lock(&seen.executed), ["ASKLATE", "ok"]);
+            assert!(w.events.of("notebook-input-request").is_empty());
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 /// A notebook of N code cells with output, each of LINES rows of WIDTH characters.
@@ -1012,8 +1125,9 @@ fn big_notebook(n: usize, lines: usize, width: usize) -> String {
 #[test]
 fn open_answers_with_the_tails_of_the_first_cells_with_output_within_a_budget_and_counts_the_rest()
 {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let w = world("signal");
+    let w = world(b, "signal").await;
     // 300 cells with output, and one without: tails for 200, the rest asked for
     let mut nb: Value = serde_json::from_str(&big_notebook(300, 1, 10)).unwrap();
     nb["cells"].as_array_mut().unwrap().push(json!({"cell_type": "code", "id": "bare", "metadata": {}, "execution_count": null, "outputs": [], "source": []}));
@@ -1052,144 +1166,157 @@ fn open_answers_with_the_tails_of_the_first_cells_with_output_within_a_budget_an
         .unwrap_err();
     assert!(e.message().contains("MiB of cell sources"), "{e}");
 })
+}).unwrap();
 }
 
 #[test]
 fn a_notebook_closed_while_its_kernel_starts_does_not_keep_the_kernel() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let id = w.hub.open(7, &w.path, None).await.unwrap().id;
-        let hub = Arc::new(w.hub);
-        let file = private_folder(&w.d.path().join("s"))
-            .unwrap()
-            .join(format!("kernel-{id}-k1.json"));
-        // the kernel's side is not there yet: the start waits for its sockets
-        let (h2, id2) = (hub.clone(), id.clone());
-        let starting = crate::clock::spawn_untracked(module_path!(), async move {
-            h2.start(7, &id2, None, None).await
-        });
-        skuld::wait_until("the kernel to be starting", 30, || {
-            file.exists().then_some(())
-        });
-        hub.close(7, &id).await;
-        let _peer = {
-            let seen = Arc::new(Seen::default());
-            kernel_side(
-                &private_folder(&w.d.path().join("s")).unwrap(),
-                &id,
-                1,
-                seen,
-            )
-        };
-        let e = starting.await.unwrap().unwrap_err();
-        assert!(
-            e.message().contains("closed while its kernel started"),
-            "{e}"
-        );
-        skuld::wait_until("the kernel's connection file to go", 30, || {
-            (!file.exists()).then_some(())
-        });
-        assert!(hub.tail(7, &id, "a").await.is_err());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let id = w.hub.open(7, &w.path, None).await.unwrap().id;
+            let hub = Arc::new(w.hub);
+            let file = private_folder(b, &w.d.path().join("s"))
+                .unwrap()
+                .join(format!("kernel-{id}-k1.json"));
+            // the kernel's side is not there yet: the start waits for its sockets
+            let (h2, id2) = (hub.clone(), id.clone());
+            let starting = crate::clock::spawn_untracked(module_path!(), async move {
+                h2.start(7, &id2, None, None).await
+            });
+            skuld::wait_until("the kernel to be starting", 30, || {
+                eitri::fs::present(b, &file).then_some(())
+            });
+            hub.close(7, &id).await;
+            let _peer = {
+                let seen = Arc::new(Seen::default());
+                kernel_side(
+                    &private_folder(b, &w.d.path().join("s")).unwrap(),
+                    &id,
+                    1,
+                    seen,
+                )
+            };
+            let e = starting.await.unwrap().unwrap_err();
+            assert!(
+                e.message().contains("closed while its kernel started"),
+                "{e}"
+            );
+            skuld::wait_until("the kernel's connection file to go", 30, || {
+                (!eitri::fs::present(b, &file)).then_some(())
+            });
+            assert!(hub.tail(7, &id, "a").await.is_err());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_status_and_an_input_request_a_backed_up_editor_did_not_take_are_sent_again() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, _seen) = started(&w).await;
-        w.events.2.store(true, Ordering::SeqCst);
-        w.hub.execute(7, &id, &[sync("a", "ASK")]).await.unwrap();
-        skuld::wait_until("the question to have been dropped", 30, || {
-            (w.events.3.load(Ordering::SeqCst) >= 1).then_some(())
-        });
-        assert!(w.events.of("notebook-input-request").is_empty());
-        // the editor takes events again: the latest status and the question come
-        w.events.2.store(false, Ordering::SeqCst);
-        let ask = skuld::wait_until("the question", 30, || {
-            w.events.of("notebook-input-request").into_iter().next()
-        });
-        assert_eq!(ask["prompt"], "name? ");
-        skuld::wait_until("the latest status", 30, || {
-            w.events
-                .of("notebook-status")
-                .last()
-                .filter(|s| s["state"] == "busy" && s["cell"] == "a")
-                .cloned()
-        });
-        w.hub
-            .input(7, &id, ask["request"].as_str().unwrap(), "z")
-            .await
-            .unwrap();
-        skuld::wait_until("done", 30, || {
-            w.events
-                .tail("a")
-                .filter(|t| t["text"] == "z" && t["head"]["state"] == "idle")
-        });
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, _seen) = started(b, &w).await;
+            w.events.2.store(true, Ordering::SeqCst);
+            w.hub.execute(7, &id, &[sync("a", "ASK")]).await.unwrap();
+            skuld::wait_until("the question to have been dropped", 30, || {
+                (w.events.3.load(Ordering::SeqCst) >= 1).then_some(())
+            });
+            assert!(w.events.of("notebook-input-request").is_empty());
+            // the editor takes events again: the latest status and the question come
+            w.events.2.store(false, Ordering::SeqCst);
+            let ask = skuld::wait_until("the question", 30, || {
+                w.events.of("notebook-input-request").into_iter().next()
+            });
+            assert_eq!(ask["prompt"], "name? ");
+            skuld::wait_until("the latest status", 30, || {
+                w.events
+                    .of("notebook-status")
+                    .last()
+                    .filter(|s| s["state"] == "busy" && s["cell"] == "a")
+                    .cloned()
+            });
+            w.hub
+                .input(7, &id, ask["request"].as_str().unwrap(), "z")
+                .await
+                .unwrap();
+            skuld::wait_until("done", 30, || {
+                w.events
+                    .tail("a")
+                    .filter(|t| t["text"] == "z" && t["head"]["state"] == "idle")
+            });
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn an_id_the_notebook_does_not_have_is_not_queued() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let (id, seen) = started(&w).await;
-        w.hub
-            .execute(7, &id, &[sync("ghost", "x"), sync("a", "ok")])
-            .await
-            .unwrap();
-        skuld::wait_until("a done", 30, || {
-            w.events
-                .tail("a")
-                .filter(|t| t["text"] == "ok" && t["head"]["state"] == "idle")
-        });
-        assert_eq!(
-            *saman::lock(&seen.executed),
-            ["ok"],
-            "the kernel was asked for nothing else"
-        );
-        assert!(
-            w.events.tail("ghost").is_none(),
-            "no state or tail was made for it"
-        );
-        assert!(
-            !saman::lock(&w.hub.get(7, &id).unwrap().states).contains_key("ghost"),
-            "no run state is kept for an id the notebook does not have"
-        );
-        skuld::wait_until("nothing held", 30, || {
-            (w.hub.held_runs(7, &id) == Some(0)).then_some(())
-        });
-        w.hub.close(7, &id).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let (id, seen) = started(b, &w).await;
+            w.hub
+                .execute(7, &id, &[sync("ghost", "x"), sync("a", "ok")])
+                .await
+                .unwrap();
+            skuld::wait_until("a done", 30, || {
+                w.events
+                    .tail("a")
+                    .filter(|t| t["text"] == "ok" && t["head"]["state"] == "idle")
+            });
+            assert_eq!(
+                *saman::lock(&seen.executed),
+                ["ok"],
+                "the kernel was asked for nothing else"
+            );
+            assert!(
+                w.events.tail("ghost").is_none(),
+                "no state or tail was made for it"
+            );
+            assert!(
+                !saman::lock(&w.hub.get(7, &id).unwrap().states).contains_key("ghost"),
+                "no run state is kept for an id the notebook does not have"
+            );
+            skuld::wait_until("nothing held", 30, || {
+                (w.hub.held_runs(7, &id) == Some(0)).then_some(())
+            });
+            w.hub.close(7, &id).await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn opens_that_run_at_once_cannot_pass_the_limit_together() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let w = world("signal");
-        let hub = Arc::new(w.hub);
-        let path = w.path.clone();
-        let tasks: Vec<_> = (0..(MAX_OPEN * 3))
-            .map(|_| {
-                let (hub, path) = (hub.clone(), path.clone());
-                crate::clock::spawn_untracked(module_path!(), async move {
-                    hub.open(9, &path, None).await.is_ok()
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let hub = Arc::new(w.hub);
+            let path = w.path.clone();
+            let tasks: Vec<_> = (0..(MAX_OPEN * 3))
+                .map(|_| {
+                    let (hub, path) = (hub.clone(), path.clone());
+                    crate::clock::spawn_untracked(module_path!(), async move {
+                        hub.open(9, &path, None).await.is_ok()
+                    })
                 })
-            })
-            .collect();
-        let mut ok = 0;
-        for t in tasks {
-            ok += usize::from(t.await.unwrap());
-        }
-        assert_eq!(ok, MAX_OPEN);
-        // and a place that was reserved and not used is given back
-        assert!(hub.open(9, &w.d.path().join("x.txt"), None).await.is_err());
-        assert!(
-            hub.open(10, &path, None).await.is_ok(),
-            "another connection has its own places"
-        );
+                .collect();
+            let mut ok = 0;
+            for t in tasks {
+                ok += usize::from(t.await.unwrap());
+            }
+            assert_eq!(ok, MAX_OPEN);
+            // and a place that was reserved and not used is given back
+            assert!(hub.open(9, &w.d.path().join("x.txt"), None).await.is_err());
+            assert!(
+                hub.open(10, &path, None).await.is_ok(),
+                "another connection has its own places"
+            );
+        })
     })
+    .unwrap();
 }
 
 /// A FIFO at PATH (rustix has no mknodat on macOS).

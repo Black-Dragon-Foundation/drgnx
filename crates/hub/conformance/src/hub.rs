@@ -64,7 +64,7 @@ pub struct Root {
 pub const HUB_LOG: &str = "info,ratatoskr::agents::session=debug,ratatoskr::stages=debug";
 
 impl Root {
-    pub(crate) fn new() -> Result<Arc<Root>, String> {
+    pub(crate) fn new(b: &saman::Blocking) -> Result<Arc<Root>, String> {
         let roots = std::env::var_os("DRGNX_CONFORMANCE_ROOTS").map(PathBuf::from);
         let (parent, prefix) = match &roots {
             Some(r) => (
@@ -75,17 +75,18 @@ impl Root {
         };
         // The parent's true name, once: on macOS `/tmp` is a link to `/private/tmp`, and the hub refuses a link in a
         // path it opens and reports the true names, so `$ROOT` must be one already.
-        let parent = std::fs::canonicalize(parent)
+        let parent = eitri::fs::canonicalize(b, parent)
             .map_err(|e| format!("cannot resolve {}: {e}", parent.display()))?;
         let dir = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir_in(&parent)
             .map_err(|e| format!("cannot make a root in {}: {e}", parent.display()))?;
         for sub in ["home", "run", "state", "data", "config", "cache", "tmp"] {
-            std::fs::create_dir(dir.path().join(sub))
+            eitri::fs::create_dir(b, dir.path().join(sub))
                 .map_err(|e| format!("cannot make {sub} in the root: {e}"))?;
         }
-        std::fs::set_permissions(
+        eitri::fs::set_permissions(
+            b,
             dir.path().join("run"),
             std::fs::Permissions::from_mode(0o700),
         )
@@ -101,12 +102,47 @@ impl Root {
     /// `DRGNX_PACK_GRAMMARS` (the grammars a run was pointed at) and `DRGNX_RATATOSKR_LOG`, [`HUB_LOG`] when unset): every directory points into this root, so nothing reaches `~`.  The session bus is
     /// how a container job's podman reaches the user's systemd, which enforces the job's caps (the hub refuses the job
     /// without it; `XDG_RUNTIME_DIR` here is the root's, so podman cannot find the bus there).  `extra` wins.
-    pub fn base_env(&self, extra: Vec<(String, String)>) -> BTreeMap<String, String> {
-        self.base_env_from(extra, |k| std::env::var(k).ok())
+    pub fn base_env(
+        &self,
+        b: &saman::Blocking,
+        extra: Vec<(String, String)>,
+    ) -> BTreeMap<String, String> {
+        self.base_env_from(b, extra, |k| std::env::var(k).ok())
     }
 
-    /// [`Root::base_env`] with the caller's environment read through GET.
+    /// [`Root::base_env`] with the caller's environment read through GET: the stand-in machine's files written, then
+    /// [`Root::env_vars`].
     fn base_env_from(
+        &self,
+        b: &saman::Blocking,
+        extra: Vec<(String, String)>,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> BTreeMap<String, String> {
+        // the stand-in machine the hub reads for the battery, the load and the disk floor: on AC, quiet, with room,
+        // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
+        let q = self.path().join("q");
+        // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
+        annall::done(
+            eitri::fs::create_dir_all(b, q.join("devices/system/cpu")),
+            "make the stand-in machine's folder",
+        );
+        for (f, text) in [
+            ("devices/system/cpu/online", "0-3\n"),
+            ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
+            ("statvfs", "1099511627776 2199023255552\n"),
+        ] {
+            annall::done(
+                eitri::fs::write(b, q.join(f), text),
+                "write a stand-in machine file",
+            );
+        }
+        self.quiet_machine(b);
+        self.env_vars(extra, get)
+    }
+
+    /// The environment of [`Root::base_env`] alone, with the caller's environment read through GET: no file is
+    /// written, so a step's variables ([`root_vars`]) are read with no blocking work.
+    fn env_vars(
         &self,
         extra: Vec<(String, String)>,
         get: impl Fn(&str) -> Option<String>,
@@ -116,7 +152,6 @@ impl Root {
         for k in [
             "PATH",
             "DBUS_SESSION_BUS_ADDRESS",
-            "DRGNX_RATATOSKR_STALL_FILE",
             "DRGNX_PACK_LOCK",
             "DRGNX_PACK_GRAMMARS",
         ] {
@@ -145,47 +180,62 @@ impl Root {
             ("TMPDIR", dir("tmp")),
             ("RATATOSKR_SUPERVISOR", "none".to_string()),
             ("DRGNX_TEST_POWER_ROOT", dir("q")),
+            // the hubs' stall detector writes here: [`stalls`] reads it, and a scenario whose hub stalled fails
+            ("DRGNX_RATATOSKR_STALL_FILE", dir("stalls")),
         ] {
             vars.insert(k.into(), v);
-        }
-        // the stand-in machine the hub reads for the battery, the load and the disk floor: on AC, quiet, with room,
-        // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
-        let q = self.path().join("q");
-        // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
-        annall::done(
-            std::fs::create_dir_all(q.join("devices/system/cpu")),
-            "make the stand-in machine's folder",
-        );
-        for (f, text) in [
-            ("devices/system/cpu/online", "0-3\n"),
-            ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
-            ("statvfs", "1099511627776 2199023255552\n"),
-        ] {
-            annall::done(
-                eitri::fs::write(q.join(f), text),
-                "write a stand-in machine file",
-            );
         }
         vars.extend(extra);
         vars
     }
+
+    /// The hub's own machine facts (`test-machine.json` in the hub's exec folder, which a test-hooks hub reads): no
+    /// pressure, room on the disk and in memory.  Without it admission reads the host's `/proc/pressure`, so a loaded
+    /// build machine delays a row's job start (the sharded runs and the rel gate of 2026-12-07 lost rows to it).
+    fn quiet_machine(&self, b: &saman::Blocking) {
+        let exec = self.path().join("state/drgnx/hub/exec");
+        annall::done(
+            eitri::fs::create_dir_all(b, &exec),
+            "make the hub's exec folder for its machine facts",
+        );
+        annall::done(
+            eitri::fs::write(
+                b,
+                exec.join("test-machine.json"),
+                r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+"disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
+            ),
+            "write the hub's quiet machine facts",
+        );
+    }
+}
+
+/// The first line of ROOT's stall file that says a stall (`stalled: …`): a hub of this root held a runtime thread with a
+/// task. None when no hub wrote one.
+pub fn stalls(b: &saman::Blocking, root: &Root) -> Option<String> {
+    eitri::fs::read_to_string(b, root.path().join("stalls"))
+        .ok()?
+        .lines()
+        .find(|l| l.contains("stalled:"))
+        .map(str::to_owned)
 }
 
 /// The variables of ROOT's paths (`$ROOT $SOCKET $CAP $LOCK …`): what a hub started there would use, whether or not
 /// one runs (a `root` step, or a detached hub that `ensure` started).
-pub fn root_vars(root: &Root) -> BTreeMap<&'static str, String> {
+pub fn root_vars(b: &saman::Blocking, root: &Root) -> BTreeMap<&'static str, String> {
     layout_vars(
+        b,
         root,
         &Env {
-            vars: root.base_env(vec![]),
+            vars: root.env_vars(vec![], |k| std::env::var(k).ok()),
             uid: unsafe { libc::geteuid() },
         },
     )
 }
 
 /// The variables of ROOT's paths under the environment ENV.
-fn layout_vars(root: &Root, env: &Env) -> BTreeMap<&'static str, String> {
-    let socket = paths::socket_path(env);
+fn layout_vars(b: &saman::Blocking, root: &Root, env: &Env) -> BTreeMap<&'static str, String> {
+    let socket = paths::socket_path(b, env);
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let data = s(&paths::data_dir(env));
     let socket_dir = socket.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -216,25 +266,25 @@ fn layout_vars(root: &Root, env: &Env) -> BTreeMap<&'static str, String> {
 
 /// Stop what `ensure` started in ROOT, which no step of a scenario owns: the process named in each `*.sock.lock`
 /// under it, when it still has the start time the lock file recorded (SIGTERM, then SIGKILL after 3 s).
-pub fn stop_detached(root: &Root) {
-    fn locks(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else {
+pub fn stop_detached(b: &saman::Blocking, root: &Root) {
+    fn locks(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = eitri::fs::read_dir(b, dir) else {
             return;
         };
         for e in rd.flatten() {
             let p = e.path();
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() && depth > 0 {
-                locks(&p, depth - 1, out);
+                locks(b, &p, depth - 1, out);
             } else if t.is_file() && p.to_string_lossy().ends_with(".sock.lock") {
                 out.push(p);
             }
         }
     }
     let mut files = Vec::new();
-    locks(root.path(), 4, &mut files);
+    locks(b, root.path(), 4, &mut files);
     for f in files {
-        let text = eitri::fs::read_to_string(&f).unwrap_or_default();
+        let text = eitri::fs::read_to_string(b, &f).unwrap_or_default();
         let mut it = text.split_whitespace();
         let (Some(pid), Some(start)) = (it.next(), it.next()) else {
             continue;
@@ -242,7 +292,7 @@ pub fn stop_detached(root: &Root) {
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        if crate::exec::start_time(pid).as_deref() != Some(start) {
+        if crate::exec::start_time(b, pid).as_deref() != Some(start) {
             continue;
         }
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
@@ -259,8 +309,8 @@ pub fn stop_detached(root: &Root) {
 /// Removes the containers a scenario left in ROOT's own podman store (its `XDG_DATA_HOME`): a row that fails before
 /// its last step leaves its fixtures running, and once the root is gone no podman can see them, so they keep their
 /// host ports and the next rows' fixtures can't bind them.
-pub fn remove_containers(root: &Root) {
-    if !root.path().join("xdg-data/containers").is_dir() {
+pub fn remove_containers(b: &saman::Blocking, root: &Root) {
+    if !eitri::fs::is_dir(b, root.path().join("xdg-data/containers")) {
         return;
     }
     // best effort: a store with nothing to remove, or no podman, leaves nothing to report
@@ -268,8 +318,8 @@ pub fn remove_containers(root: &Root) {
         Command::new("podman")
             .args(["rm", "--all", "--force", "--time", "0"])
             .env_clear()
-            .envs(root.base_env(vec![]))
-            .status(),
+            .envs(root.base_env(b, vec![]))
+            .status(b),
         "remove a scenario's containers",
     );
 }
@@ -287,6 +337,27 @@ pub struct Hub {
     exit: Option<std::process::ExitStatus>,
 }
 
+/// The variable that names where a hub finds the runner bundle its own runner is installed from.
+const BUNDLES_VAR: &str = "DRGNX_RUNNER_BUNDLES";
+
+/// The runner bundle of the hub BIN: the `sleipnir` built beside it (one workspace build, so one commit), linked as
+/// `<root>/bundle/<arch>/sleipnir`. A hub that looked in `target/bundle` instead found whatever an earlier run left in a
+/// target folder of the build machine: a runner older than the hub, which refused the hub's flags and stayed down
+/// (a job placed on the local runner never ran). None when the build has no `sleipnir` beside the hub.
+fn own_bundle(b: &saman::Blocking, root: &Path, bin: &Path) -> Option<PathBuf> {
+    let sleipnir = eitri::fs::canonicalize(b, bin.parent()?.join("sleipnir")).ok()?;
+    let dir = root.join("bundle");
+    let arch = dir.join(std::env::consts::ARCH);
+    eitri::fs::create_dir_all(b, &arch).ok()?;
+    // a second hub of the root (a restart row) finds the link made
+    match eitri::fs::symlink(b, &sleipnir, arch.join("sleipnir")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    Some(dir)
+}
+
 pub struct StartSpec<'a> {
     pub name: &'a str,
     pub root: Arc<Root>,
@@ -298,15 +369,21 @@ pub struct StartSpec<'a> {
 }
 
 impl Hub {
-    pub(crate) fn start(spec: StartSpec) -> Result<Hub, String> {
+    pub(crate) fn start(b: &saman::Blocking, spec: StartSpec) -> Result<Hub, String> {
         let r = spec.root.path();
-        let vars = spec.root.base_env(spec.env);
+        let mut extra = spec.env;
+        if !extra.iter().any(|(k, _)| k == BUNDLES_VAR)
+            && let Some(dir) = own_bundle(b, r, spec.bin)
+        {
+            extra.push((BUNDLES_VAR.into(), dir.to_string_lossy().into_owned()));
+        }
+        let vars = spec.root.base_env(b, extra);
         let env = Env {
             vars: vars.clone(),
             uid: unsafe { libc::geteuid() },
         };
         let log = r.join(format!("{}-{}.log", spec.name, spec.index));
-        let out = eitri::open_append(&log, Some(0o644))
+        let out = eitri::open_append(b, &log, Some(0o644))
             .map_err(|e| format!("cannot make the hub's log: {e}"))?;
         let child = Command::new(spec.bin)
             .args([
@@ -320,6 +397,7 @@ impl Hub {
             .envs(&vars)
             .current_dir(r)
             .spawn(
+                b,
                 Io::Null,
                 Io::file(std::os::fd::OwnedFd::from(
                     out.try_clone().map_err(|e| e.to_string())?,
@@ -328,7 +406,7 @@ impl Hub {
             )
             .map_err(|e| format!("cannot start {}: {e}", spec.bin.display()))?;
         let pid = child.id();
-        let socket = paths::socket_path(&env);
+        let socket = paths::socket_path(b, &env);
         Ok(Hub {
             name: spec.name.to_string(),
             root: spec.root,
@@ -350,8 +428,8 @@ impl Hub {
     }
 
     /// The variables a step can use in its strings (`$PID(name)` and `$HARNESS_PID` are the executor's).
-    pub fn vars(&self) -> BTreeMap<&'static str, String> {
-        layout_vars(&self.root, &self.env)
+    pub fn vars(&self, b: &saman::Blocking) -> BTreeMap<&'static str, String> {
+        layout_vars(b, &self.root, &self.env)
     }
 
     /// Has the process ended?  (Reaps it.)
@@ -363,24 +441,27 @@ impl Hub {
     }
 
     /// The last lines of the hub's own log (`<state>/hub/log/hub-*.jsonl`), for a failure message.
-    pub fn jsonl_tail(&self) -> String {
-        self.jsonl_tail_n(12)
+    pub fn jsonl_tail(&self, b: &saman::Blocking) -> String {
+        self.jsonl_tail_n(b, 12)
     }
 
-    /// The last N lines of the hub's own log.
-    pub fn jsonl_tail_n(&self, n: usize) -> String {
+    /// The newest file of the hub's own log folder, read once the hub's log worker has written what it holds (see
+    /// [`read_settled`]).
+    fn jsonl_text(&self, b: &saman::Blocking) -> String {
         let dir = self.state_dir().join("hub").join("log");
-        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        let mut files: Vec<PathBuf> = eitri::fs::read_dir(b, dir)
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
             .collect();
         files.sort();
-        let text = files
-            .last()
-            .and_then(|f| eitri::fs::read_to_string(f).ok())
-            .unwrap_or_default();
+        files.last().map(|f| read_settled(b, f)).unwrap_or_default()
+    }
+
+    /// The last N lines of the hub's own log.
+    pub fn jsonl_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
+        let text = self.jsonl_text(b);
         // loro's block diagnostics come by the dozen per export and would push the hub's own lines out
         let lines: Vec<&str> = text
             .lines()
@@ -389,38 +470,52 @@ impl Hub {
         lines[lines.len().saturating_sub(n)..].join("\n")
     }
 
-    pub fn log_tail(&self) -> String {
-        self.log_tail_n(15)
+    /// The last N warnings and errors of the hub's own log: what a failure needs when the log's tail is all stack dumps.
+    pub fn jsonl_problems_n(&self, b: &saman::Blocking, n: usize) -> String {
+        let text = self.jsonl_text(b);
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"level\":\"WARN\"") || l.contains("\"level\":\"ERROR\""))
+            .collect();
+        lines[lines.len().saturating_sub(n)..].join("\n")
+    }
+
+    pub fn log_tail(&self, b: &saman::Blocking) -> String {
+        self.log_tail_n(b, 15)
     }
 
     /// The last N lines of what the hub wrote to its stderr and stdout.
-    pub fn log_tail_n(&self, n: usize) -> String {
-        let text = eitri::fs::read_to_string(&self.log).unwrap_or_default();
+    pub fn log_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
+        let text = read_settled(b, &self.log);
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(n);
         lines[from..].join("\n")
     }
 
     /// Wait until `ping` is answered on the socket.
-    pub(crate) fn wait_ready(&mut self, within: Duration) -> Result<(), String> {
+    pub(crate) fn wait_ready(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+    ) -> Result<(), String> {
         let mut deadline = Deadline::new(within, Some(self.pid));
         loop {
             if let Some(status) = self.exited() {
                 return Err(format!(
                     "the hub ended with {} before it answered ping; its log:\n{}",
                     describe(status),
-                    self.log_tail()
+                    self.log_tail(b)
                 ));
             }
-            if ping(&self.socket) {
+            if ping(b, &self.socket) {
                 return Ok(());
             }
-            if deadline.left().is_zero() {
+            if deadline.left(b).is_zero() {
                 return Err(format!(
                     "no ping answer on {} within {} ms; the hub's log:\n{}",
                     self.socket.display(),
                     within.as_millis(),
-                    self.log_tail()
+                    self.log_tail(b)
                 ));
             }
             stund::sleep_blocking(Duration::from_millis(50));
@@ -445,6 +540,24 @@ impl Hub {
     }
 }
 
+/// The text of a hub's log file for a failure excerpt, read again until its size stays the same over one pause (bounded
+/// at two seconds). The hub's log lines go through a worker thread of its own, so a hub that is starved (or hung) has
+/// lines in its queue that the file does not hold yet: a single read can be shorter than the file will be.
+fn read_settled(b: &saman::Blocking, path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut text = eitri::fs::read_to_string(b, path).unwrap_or_default();
+    while Instant::now() < deadline {
+        stund::sleep_blocking(Duration::from_millis(200));
+        let again = eitri::fs::read_to_string(b, path).unwrap_or_default();
+        let same = again.len() == text.len();
+        text = again;
+        if same {
+            break;
+        }
+    }
+    text
+}
+
 pub fn describe(status: std::process::ExitStatus) -> String {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
@@ -456,12 +569,12 @@ pub fn describe(status: std::process::ExitStatus) -> String {
 
 /// Whether any thread of process PID is in uninterruptible sleep (state `D`) now: blocked in the kernel on the disk,
 /// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (`/proc`); elsewhere no.
-pub fn blocked_on_disk(pid: u32) -> bool {
-    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+pub fn blocked_on_disk(b: &saman::Blocking, pid: u32) -> bool {
+    let Ok(tasks) = eitri::fs::read_dir(b, format!("/proc/{pid}/task")) else {
         return false;
     };
     tasks.flatten().any(|t| {
-        eitri::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+        eitri::fs::read_to_string(b, t.path().join("stat")).is_ok_and(|s| {
             // `pid (comm) S ...`: the state follows the last `)`, the name may hold one
             s.rsplit_once(')')
                 .is_some_and(|(_, rest)| rest.trim_start().starts_with('D'))
@@ -501,15 +614,15 @@ impl Deadline {
     }
 
     /// The time left now (zero: the wait is over), looking at the hub.
-    pub fn left(&mut self) -> Duration {
-        let blocked = self.pid.is_some_and(blocked_on_disk);
+    pub fn left(&mut self, b: &saman::Blocking) -> Duration {
+        let blocked = self.pid.is_some_and(|pid| blocked_on_disk(b, pid));
         self.left_at(Instant::now(), blocked)
     }
 }
 
 /// Does a hub answer `ping` here?  (On a v1 hub the first line is its challenge: lines are read until the answer.)
-pub fn ping(socket: &Path) -> bool {
-    let Ok(mut s) = UnixStream::connect(socket) else {
+pub fn ping(b: &saman::Blocking, socket: &Path) -> bool {
+    let Ok(mut s) = eitri::socket::connect_unix(b, socket) else {
         return false;
     };
     annall::done(
@@ -563,7 +676,7 @@ pub struct Conn {
 fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<AtomicBool>) -> Receiver<Msg> {
     let (tx, rx) = channel();
     // detached: it ends at the connection's end
-    saman::spawn_thread("domr-reader", move || {
+    saman::spawn_thread("domr-reader", move |_b| {
         let mut r = BufReader::new(r);
         let mut raw = Vec::new();
         loop {
@@ -603,10 +716,10 @@ impl Conn {
     }
 
     /// Connect to a Unix socket, retrying for up to `retry` (agent sockets appear a moment after the hub).
-    pub(crate) fn open(path: &Path, retry: Duration) -> Result<Conn, String> {
+    pub(crate) fn open(b: &saman::Blocking, path: &Path, retry: Duration) -> Result<Conn, String> {
         let deadline = Instant::now() + retry;
         let stream = loop {
-            match UnixStream::connect(path) {
+            match eitri::socket::connect_unix(b, path) {
                 Ok(s) => break s,
                 Err(e) if Instant::now() > deadline => {
                     return Err(format!("cannot connect to {}: {e}", path.display()));
@@ -614,6 +727,11 @@ impl Conn {
                 Err(_) => stund::sleep_blocking(Duration::from_millis(50)),
             }
         };
+        Self::from_stream(stream)
+    }
+
+    /// A connection over STREAM, which another process opened (a runner link the hub dialled to this harness).
+    pub(crate) fn from_stream(stream: UnixStream) -> Result<Conn, String> {
         annall::done(
             stream.set_write_timeout(Some(Duration::from_secs(10))),
             "set a write timeout",
@@ -637,20 +755,24 @@ impl Conn {
 
     /// Connect as another uid: `connect-as` of this program, run as `nobody` (setpriv as root, else `sudo -n -u nobody`),
     /// relays the connection over its stdio.  The program is copied into `dir` first, which must be reachable by that uid.
-    pub(crate) fn open_as_other_uid(path: &Path, dir: &Path) -> Result<Conn, String> {
+    pub(crate) fn open_as_other_uid(
+        b: &saman::Blocking,
+        path: &Path,
+        dir: &Path,
+    ) -> Result<Conn, String> {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let copy = dir.join("connect-as");
         // run at once: copied through hlaup, never held open for writing by another thread's fork
-        hlaup::copy(&me, &copy)
+        hlaup::copy(b, &me, &copy)
             .map_err(|e| format!("cannot copy the harness for connect-as: {e}"))?;
-        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
+        eitri::fs::set_permissions(b, &copy, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o711))
+        eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o711))
             .map_err(|e| e.to_string())?;
         // setpriv is util-linux's (Fedora's util-linux-core has none): without it root goes through sudo too
         let setpriv = Command::new("setpriv")
             .arg("--version")
-            .status()
+            .status(b)
             .is_ok_and(|s| s.success());
         let mut cmd = if unsafe { libc::geteuid() } == 0 && setpriv {
             let mut c = Command::new("setpriv");
@@ -665,7 +787,7 @@ impl Conn {
             .arg(&copy)
             .args(["connect-as", "--socket"])
             .arg(path)
-            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
+            .spawn(b, Io::Pipe, Io::Pipe, Io::Inherit)
             .map_err(|e| format!("cannot start connect-as: {e}"))?;
         let writer = child.stdin.take().expect("piped");
         let reader = child.stdout.take().expect("piped");
@@ -699,6 +821,11 @@ impl Conn {
             hub_pid: None,
             next_id: 1,
         })
+    }
+
+    /// The pid of the child this connection talks to (none: a socket's connection).
+    pub(crate) fn child_pid(&self) -> Option<u32> {
+        self.helper.as_ref().map(Child::id)
     }
 
     /// The child's exit status, waiting up to `within` (an error when the connection is not a child's or it runs on).
@@ -767,20 +894,28 @@ impl Conn {
         }
     }
 
-    fn pull(&mut self, wait: Duration) -> Result<Option<String>, RecvTimeoutError> {
+    fn pull(
+        &mut self,
+        b: &saman::Blocking,
+        wait: Duration,
+    ) -> Result<Option<String>, RecvTimeoutError> {
         if let Some(l) = self.buf.pop_front() {
             return Ok(Some(l));
         }
-        self.fetch(wait)
+        self.fetch(b, wait)
     }
 
     /// The next line from the wire; `Ok(None)` at EOF.
-    fn fetch(&mut self, wait: Duration) -> Result<Option<String>, RecvTimeoutError> {
+    fn fetch(
+        &mut self,
+        b: &saman::Blocking,
+        wait: Duration,
+    ) -> Result<Option<String>, RecvTimeoutError> {
         if self.eof {
             return Ok(None);
         }
         self.pause.store(false, Ordering::SeqCst);
-        match self.rx.recv_timeout(wait)? {
+        match saman::recv_timeout(b, &self.rx, wait)? {
             Msg::Line(l) => Ok(Some(l)),
             Msg::Eof => {
                 self.eof = true;
@@ -800,6 +935,7 @@ impl Conn {
     /// The first buffered or arriving line that matches; earlier non-matching lines stay buffered.
     pub(crate) fn expect(
         &mut self,
+        b: &saman::Blocking,
         pattern: &Value,
         within: Duration,
         caps: &mut Captures,
@@ -822,9 +958,9 @@ impl Conn {
         let mut deadline = Deadline::new(within, self.hub_pid);
         let mut seen: Vec<String> = Vec::new();
         loop {
-            let left = deadline.left();
+            let left = deadline.left(b);
             // in slices, so the hub is looked at while the line is awaited
-            match self.fetch(left.min(SLICE)) {
+            match self.fetch(b, left.min(SLICE)) {
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
                 Ok(Some(line)) => {
                     let v = as_json(&line);
@@ -863,12 +999,13 @@ impl Conn {
     /// buffered for the next `expect`.
     pub(crate) fn settle_pending(
         &mut self,
+        b: &saman::Blocking,
         id: i64,
         requested: i64,
         within: Duration,
     ) -> Result<(), String> {
         let mut held = Vec::new();
-        let mut reply = self.answer(id, within, &mut held)?;
+        let mut reply = self.answer(b, id, within, &mut held)?;
         let pending = reply
             .pointer("/result/pending")
             .and_then(Value::as_array)
@@ -880,7 +1017,7 @@ impl Conn {
             let request = serde_json::json!({"id": confirm, "method": "config/settings-confirm",
                 "params": {"id": p["id"], "allow": true}});
             self.send_line(&request.to_string(), true)?;
-            let answer = self.answer(confirm, within, &mut held)?;
+            let answer = self.answer(b, confirm, within, &mut held)?;
             if answer.pointer("/result/applied") != Some(&Value::Bool(true)) {
                 return Err(format!("the confirm of {p} was not applied: {answer}"));
             }
@@ -900,14 +1037,15 @@ impl Conn {
     /// The reply (a result or an error) to the request ID; the lines before it go to HELD.
     fn answer(
         &mut self,
+        b: &saman::Blocking,
         id: i64,
         within: Duration,
         held: &mut Vec<String>,
     ) -> Result<Value, String> {
         let mut deadline = Deadline::new(within, self.hub_pid);
         loop {
-            let left = deadline.left();
-            match self.fetch(left.min(SLICE)) {
+            let left = deadline.left(b);
+            match self.fetch(b, left.min(SLICE)) {
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
                 Ok(Some(line)) => {
                     let v = as_json(&line);
@@ -931,11 +1069,12 @@ impl Conn {
     /// The very next line must match.
     pub(crate) fn expect_next(
         &mut self,
+        b: &saman::Blocking,
         pattern: &Value,
         within: Duration,
         caps: &mut Captures,
     ) -> Result<Value, String> {
-        match self.pull(within) {
+        match self.pull(b, within) {
             Ok(Some(line)) => {
                 let v = as_json(&line);
                 matcher::matches(pattern, &v, caps)
@@ -953,10 +1092,15 @@ impl Conn {
     }
 
     /// The connection is closed within WITHIN; SILENT: with no line before (a refusal answers nothing).
-    pub(crate) fn expect_closed(&mut self, within: Duration, silent: bool) -> Result<(), String> {
+    pub(crate) fn expect_closed(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+        silent: bool,
+    ) -> Result<(), String> {
         let deadline = Instant::now() + within;
         loop {
-            match self.fetch(deadline.saturating_duration_since(Instant::now())) {
+            match self.fetch(b, deadline.saturating_duration_since(Instant::now())) {
                 Ok(None) => return Ok(()),
                 Ok(Some(line)) if silent => {
                     return Err(format!("a line arrived before the close: {line}"));
@@ -973,11 +1117,11 @@ impl Conn {
     }
 
     /// Every line that is buffered or arrives in the next FOR (a quiet connection ends early only at the deadline).
-    pub fn drain_for(&mut self, window: Duration) -> Vec<String> {
+    pub fn drain_for(&mut self, b: &saman::Blocking, window: Duration) -> Vec<String> {
         let mut lines: Vec<String> = self.buf.drain(..).collect();
         let end = Instant::now() + window;
         while let Some(left) = end.checked_duration_since(Instant::now()) {
-            match self.fetch(left) {
+            match self.fetch(b, left) {
                 Ok(Some(l)) => lines.push(l),
                 _ => break,
             }
@@ -985,8 +1129,28 @@ impl Conn {
         lines
     }
 
-    pub(crate) fn expect_silent(&mut self, quiet: Duration) -> Result<(), String> {
-        match self.fetch(quiet) {
+    /// A hub on its test clock: move it MS (`__test_advance`) and take the answer within WITHIN, which comes once the
+    /// tasks the advance woke have settled.
+    pub(crate) fn advance(
+        &mut self,
+        b: &saman::Blocking,
+        ms: u64,
+        within: Duration,
+    ) -> Result<(), String> {
+        let req =
+            serde_json::json!({"id": "advance", "method": "__test_advance", "params": {"ms": ms}});
+        self.send_bytes(format!("{req}\n").as_bytes())?;
+        let want = serde_json::json!({"id": "advance", "result": {"now_ms": "$number"}});
+        self.expect(b, &want, within, &mut Captures::default())
+            .map(drop)
+    }
+
+    pub(crate) fn expect_silent(
+        &mut self,
+        b: &saman::Blocking,
+        quiet: Duration,
+    ) -> Result<(), String> {
+        match self.fetch(b, quiet) {
             Err(_) => Ok(()),
             Ok(Some(line)) => {
                 self.buf.push_back(line.clone());
@@ -1001,12 +1165,17 @@ impl Conn {
 
     /// Wait for the `challenge` event and return the hub's nonce (earlier lines stay buffered).  A connection is
     /// challenged once: a second hello on it uses the nonce the first one read.
-    pub(crate) fn challenge(&mut self, within: Duration) -> Result<String, String> {
+    pub(crate) fn challenge(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+    ) -> Result<String, String> {
         if let Some(n) = &self.hub_nonce {
             return Ok(n.clone());
         }
         let mut caps = Captures::default();
         let v = self.expect(
+            b,
             &serde_json::json!({"event": "challenge", "data": {"nonce": "$capture:n"}}),
             within,
             &mut caps,
@@ -1047,7 +1216,10 @@ mod tests {
 
     #[test]
     fn a_missing_process_is_not_blocked_on_the_disk() {
-        assert!(!blocked_on_disk(u32::MAX));
+        saman::entry(|b| {
+            assert!(!blocked_on_disk(b, u32::MAX));
+        })
+        .unwrap();
     }
 
     // HMAC-SHA256 computed with `openssl dgst -sha256 -hmac` (a separate implementation) over the same texts.
@@ -1057,39 +1229,94 @@ mod tests {
 
     #[test]
     fn the_pack_grammars_a_run_was_pointed_at_reach_its_hubs() {
-        // the hub parses code with them (`test/packs/hub-grammars.sh`); without them a Pattern or Symbol search says
-        // "no grammar for rust" (the macOS conformance run's search/run-pattern)
-        let root = Root::new().unwrap();
-        let caller = |k: &str| match k {
-            "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
-            "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
-            _ => None,
-        };
-        let env = root.base_env_from(vec![], caller);
-        assert_eq!(
-            (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
-            (
-                Some(&"/packs/drgnx.lock.eld".to_owned()),
-                Some(&"/packs/grammars".to_owned())
+        saman::entry(|b| {
+            // the hub parses code with them (`test/packs/hub-grammars.sh`); without them a Pattern or Symbol search says
+            // "no grammar for rust" (the macOS conformance run's search/run-pattern)
+            let root = Root::new(b).unwrap();
+            let caller = |k: &str| match k {
+                "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
+                "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
+                _ => None,
+            };
+            let env = root.base_env_from(b, vec![], caller);
+            assert_eq!(
+                (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
+                (
+                    Some(&"/packs/drgnx.lock.eld".to_owned()),
+                    Some(&"/packs/grammars".to_owned())
+                )
+            );
+        })
+        .unwrap();
+    }
+
+    // the hubs of a root write their stalls to a file of the root (not the caller's), and a `stalled:` line in it is read
+    #[test]
+    fn a_stall_in_a_roots_stall_file_is_read() {
+        saman::entry(|b| {
+            let root = Root::new(b).unwrap();
+            let env = root.base_env_from(b, vec![], |_| Some("/elsewhere".to_owned()));
+            let file = root.path().join("stalls");
+            assert_eq!(
+                env.get("DRGNX_RATATOSKR_STALL_FILE").map(String::as_str),
+                file.to_str()
+            );
+            assert_eq!(stalls(b, &root), None, "no file, no stall");
+            eitri::fs::write(b, &file, "1.000 pid 7 late 12 ms; nothing\n").unwrap();
+            assert_eq!(stalls(b, &root), None, "a detail is no stall");
+            eitri::fs::write(
+                b,
+                &file,
+                "1.000 pid 7 late 12 ms; nothing\n2.000 pid 7 stalled: late 300 ms; the-task\n",
             )
-        );
+            .unwrap();
+            let said = stalls(b, &root);
+            assert!(
+                said.as_deref().is_some_and(|s| s.contains("the-task")),
+                "{said:?}"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_scenario_hub_logs_the_turn_stages_unless_told_otherwise() {
-        let root = Root::new().unwrap();
-        let env = root.base_env(vec![]);
-        let want = std::env::var("DRGNX_RATATOSKR_LOG")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| HUB_LOG.into());
-        assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));
-        // a row's own level wins
-        let env = root.base_env(vec![("DRGNX_RATATOSKR_LOG".into(), "warn".into())]);
-        assert_eq!(
-            env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
-            Some("warn")
-        );
+        saman::entry(|b| {
+            let root = Root::new(b).unwrap();
+            let env = root.base_env(b, vec![]);
+            let want = std::env::var("DRGNX_RATATOSKR_LOG")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| HUB_LOG.into());
+            assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));
+            // a row's own level wins
+            let env = root.base_env(b, vec![("DRGNX_RATATOSKR_LOG".into(), "warn".into())]);
+            assert_eq!(
+                env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
+                Some("warn")
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
+        saman::entry(|b| {
+            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
+            // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
+            let root = Root::new(b).unwrap();
+            root.base_env(b, vec![]);
+            let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
+            let text = eitri::read_string(b, &file, eitri::SMALL_FILE)
+                .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for k in ["mem_some10", "cpu_some10", "io_full10"] {
+                assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
+            }
+            assert!(v["mem_available_mib"].as_u64() >= Some(32768));
+            assert!(v["disk_free_gb"].as_u64() >= Some(100));
+        })
+        .unwrap();
     }
 
     #[test]

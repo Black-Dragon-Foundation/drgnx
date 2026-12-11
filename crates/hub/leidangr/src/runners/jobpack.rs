@@ -9,7 +9,7 @@
 //! - **Keys.** [`key_inputs`] assembles an entry's [`forseti::KeyInputs`] from the frozen tree's listing, the resolved
 //!   entry, its toolchain digest, the keys it uses and the overlay's recipe files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::{ArtifactKey, KeyInputs, Role};
 use sleipnir::proto::ManifestEntry;
@@ -18,11 +18,11 @@ use vordr::jobs::{self, JobPack};
 /// Where the texts of a pack are read from: the frozen tree, the base commit and the overlay folder.
 pub trait Source {
     /// `.drgnx/jobs.toml` of the frozen tree (the author's), or none when the tree has none.
-    fn tree(&self) -> villa::Result<Option<String>>;
+    fn tree(&self, b: &saman::Blocking) -> villa::Result<Option<String>>;
     /// The same file at the gate's base commit.
-    fn base(&self) -> villa::Result<Option<String>>;
+    fn base(&self, b: &saman::Blocking) -> villa::Result<Option<String>>;
     /// The overlay folder's `jobs.toml`, or none when the project has no `jobs-overlay`.
-    fn overlay(&self) -> villa::Result<Option<String>>;
+    fn overlay(&self, b: &saman::Blocking) -> villa::Result<Option<String>>;
     /// The project's own presets, `(name, text)` for every `.drgnx/presets/NAME.toml`: the frozen tree's for an author,
     /// the base commit's for a gate (as the pack itself is read), sorted by name.
     fn presets(&self, role: Role) -> villa::Result<Vec<(String, String)>>;
@@ -33,17 +33,30 @@ pub trait Source {
 pub struct Found {
     pub pack: JobPack,
     pub from_overlay: BTreeSet<String>,
+    /// An author's pack: the base commit's [`net_hash`] of each entry that has `hosts`, by name; a gate's is empty (its
+    /// pack is the base's). An author's networked entry that the base has not, or has changed, waits for the user.
+    pub base_net: BTreeMap<String, String>,
+}
+
+/// The identity of a networked entry NAME of PACK: the full SHA-256 (64 hex digits) of its resolved form (command or
+/// steps, `env`, toolchain, `hosts`, and the rest of what it says). None for an entry with no `hosts`.
+pub fn net_hash(pack: &JobPack, name: &str) -> Option<String> {
+    if pack.entry(name)?.hosts.is_empty() {
+        return None;
+    }
+    let canon = pack.resolve(name).ok()?;
+    Some(super::unitcache::entry_hash(&canon))
 }
 
 /// The pack for ROLE from SRC: none when the repo has no pack file (and no overlay).
-pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
+pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
     let text = match role {
-        Role::Author => src.tree()?,
-        Role::Gate => src.base()?,
+        Role::Author => src.tree(b)?,
+        Role::Gate => src.base(b)?,
     };
     let repo = text.map(|t| load(&t, jobs::FILE)).transpose()?;
     let overlay = src
-        .overlay()?
+        .overlay(b)?
         .map(|t| load(&t, "jobs-overlay/jobs.toml"))
         .transpose()?;
     let found = match (repo, overlay) {
@@ -51,6 +64,7 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
         (Some(pack), None) => Some(Found {
             pack,
             from_overlay: BTreeSet::new(),
+            base_net: BTreeMap::new(),
         }),
         (repo, Some(o)) => {
             let mut from_overlay: BTreeSet<String> = o
@@ -64,12 +78,27 @@ pub fn discover(role: Role, src: &dyn Source) -> villa::Result<Option<Found>> {
                 None => o,
             };
             from_overlay.retain(|n| pack.entry(n).is_some());
-            Some(Found { pack, from_overlay })
+            Some(Found {
+                pack,
+                from_overlay,
+                base_net: BTreeMap::new(),
+            })
         }
     };
     let Some(mut found) = found else {
         return Ok(None);
     };
+    // an author's networked entries are compared with the base's: a base that cannot be read has none, so an author's
+    // networked entry then waits for the user (it fails closed)
+    if role == Role::Author
+        && let Some(gate) = discover(b, Role::Gate, src).ok().flatten()
+    {
+        for e in found.pack.stages.iter().chain(&found.pack.artifacts) {
+            if let Some(h) = net_hash(&gate.pack, &e.name) {
+                found.base_net.insert(e.name.clone(), h);
+            }
+        }
+    }
     for (name, text) in src.presets(role)? {
         let file = format!(".drgnx/presets/{name}.toml");
         let preset = vordr::preset::parse(&text, &file, &name).map_err(|errs| {
@@ -124,11 +153,14 @@ pub fn blobs_matching(
 }
 
 /// The key inputs of the entry NAME of FOUND: its tree files from LISTING, its resolved form, TOOLCHAIN's digest, the
-/// keys of the artifacts it USED, and the pack overlay files it reads (OVERLAY: the frozen manifest of the folder).
+/// keys of the artifacts it USED, and the pack overlay files it reads (OVERLAY: the frozen manifest of the folder). A
+/// fetch's tree files are its `pins` and `config` (a gate's, BASE given: the base's listing) and the paths of its `tree`
+/// (the paths, never their blobs).
 pub fn key_inputs(
     found: &Found,
     name: &str,
     listing: &[(String, String)],
+    base: Option<&[(String, String)]>,
     toolchain: &str,
     used: Vec<ArtifactKey>,
     overlay: &[ManifestEntry],
@@ -154,14 +186,31 @@ pub fn key_inputs(
     } else {
         vec![]
     };
+    let blobs = if entry.kind.as_deref() == Some("fetch") {
+        // a fetch's tree is its pins and its config, and the paths of its `tree` (never their contents); a gate's config
+        // is the base's
+        let mut v = blobs_matching(listing, &entry.pins, &[]);
+        v.extend(blobs_matching(base.unwrap_or(listing), &entry.config, &[]));
+        v.extend(
+            blobs_matching(listing, &entry.tree, &[])
+                .into_iter()
+                .map(|(p, _)| (p, String::new())),
+        );
+        v.sort();
+        v.dedup();
+        v
+    } else {
+        blobs_matching(listing, &entry.inputs, &entry.key_ignore)
+    };
     Ok(KeyInputs {
         entry: found.pack.resolve(name)?,
         toolchain: toolchain.to_string(),
-        blobs: blobs_matching(listing, &entry.inputs, &entry.key_ignore),
+        blobs,
         overlay: vec![],
         used,
         inputs: vec![],
         recipe_files,
+        period: 0,
     })
 }
 
@@ -198,13 +247,13 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
     }
 
     impl Source for Fixed {
-        fn tree(&self) -> villa::Result<Option<String>> {
+        fn tree(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(self.tree.clone())
         }
-        fn base(&self) -> villa::Result<Option<String>> {
+        fn base(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(self.base.clone())
         }
-        fn overlay(&self) -> villa::Result<Option<String>> {
+        fn overlay(&self, _b: &saman::Blocking) -> villa::Result<Option<String>> {
             Ok(self.overlay.clone())
         }
         fn presets(&self, _role: Role) -> villa::Result<Vec<(String, String)>> {
@@ -220,14 +269,14 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
     }
 
     impl Source for WithPresets {
-        fn tree(&self) -> villa::Result<Option<String>> {
-            self.pack.tree()
+        fn tree(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
+            self.pack.tree(b)
         }
-        fn base(&self) -> villa::Result<Option<String>> {
-            self.pack.base()
+        fn base(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
+            self.pack.base(b)
         }
-        fn overlay(&self) -> villa::Result<Option<String>> {
-            self.pack.overlay()
+        fn overlay(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
+            self.pack.overlay(b)
         }
         fn presets(&self, role: Role) -> villa::Result<Vec<(String, String)>> {
             Ok(match role {
@@ -254,30 +303,34 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
     // [D] pure: an author reads the tree's pack, a gate the base's, so a branch cannot loosen its own gate
     #[test]
     fn a_gate_reads_the_pack_from_the_base() {
-        let src = Fixed {
-            tree: Some(pack("")),
-            base: Some(pack("").replace("[\"make\"]", "[\"make\", \"-j1\"]")),
-            overlay: None,
-        };
-        let cmd = |f: Found| format!("{:?}", f.pack.resolve("build").unwrap());
-        let author = cmd(discover(Role::Author, &src).unwrap().unwrap());
-        let gate = cmd(discover(Role::Gate, &src).unwrap().unwrap());
-        assert!(
-            author.contains("make") && !author.contains("-j1"),
-            "{author}"
-        );
-        assert!(gate.contains("-j1"), "{gate}");
-        // a base without a pack file: a gate has none, an author still has its tree's
-        let src = Fixed { base: None, ..src };
-        assert!(discover(Role::Gate, &src).unwrap().is_none());
-        assert!(discover(Role::Author, &src).unwrap().is_some());
+        saman::entry(|b| {
+            let src = Fixed {
+                tree: Some(pack("")),
+                base: Some(pack("").replace("[\"make\"]", "[\"make\", \"-j1\"]")),
+                overlay: None,
+            };
+            let cmd = |f: Found| format!("{:?}", f.pack.resolve("build").unwrap());
+            let author = cmd(discover(b, Role::Author, &src).unwrap().unwrap());
+            let gate = cmd(discover(b, Role::Gate, &src).unwrap().unwrap());
+            assert!(
+                author.contains("make") && !author.contains("-j1"),
+                "{author}"
+            );
+            assert!(gate.contains("-j1"), "{gate}");
+            // a base without a pack file: a gate has none, an author still has its tree's
+            let src = Fixed { base: None, ..src };
+            assert!(discover(b, Role::Gate, &src).unwrap().is_none());
+            assert!(discover(b, Role::Author, &src).unwrap().is_some());
+        })
+        .unwrap();
     }
 
     // [D] pure: the overlay's entries are marked, and a job of one (or one that uses one) stays on `mine` runners
     #[test]
     fn an_overlay_job_never_places_on_my_cloud_or_shared() {
-        let overlay = format!(
-            r#"jobs = 1
+        saman::entry(|b| {
+            let overlay = format!(
+                r#"jobs = 1
 project = "p"
 
 [[artifact]]
@@ -291,42 +344,157 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
 [toolchains.gcc]
 image = "registry.example/fedora:45@sha256:{D}"
 "#
-        );
-        let src = Fixed {
-            tree: Some(pack("")),
-            base: None,
-            overlay: Some(overlay),
-        };
-        let found = discover(Role::Author, &src).unwrap().unwrap();
-        assert!(overlay_entry(&found, "local-build"));
-        assert!(
-            !overlay_entry(&found, "build"),
-            "a repo entry stays placeable"
-        );
+            );
+            let src = Fixed {
+                tree: Some(pack("")),
+                base: None,
+                overlay: Some(overlay),
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            assert!(overlay_entry(&found, "local-build"));
+            assert!(
+                !overlay_entry(&found, "build"),
+                "a repo entry stays placeable"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: a file's path and content (the sha256) of the overlay change the key of an entry that reads it
     #[test]
     fn overlay_files_enter_the_key() {
+        saman::entry(|b| {
+            let src = Fixed {
+                tree: None,
+                base: None,
+                overlay: Some(pack("")),
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            let file = |sha: u8| {
+                vec![ManifestEntry::File {
+                    path: b"recipe.sh".to_vec(),
+                    mode: 0o644,
+                    sha256: sleipnir::proto::Sha256([sha; 32]),
+                    size: 1,
+                }]
+            };
+            let key = |o: &[ManifestEntry]| {
+                forseti::artifact_key(
+                    &key_inputs(&found, "build", &[], None, "d", vec![], o).unwrap(),
+                )
+            };
+            assert_ne!(key(&file(1)), key(&file(2)));
+            assert_ne!(key(&file(1)), key(&[]));
+        })
+        .unwrap();
+    }
+
+    /// A pack with the fetch artifact `pull`: pins, a tree path and a config file.
+    fn fetch_pack() -> String {
+        format!(
+            r#"jobs = 1
+project = "p"
+
+[toolchains.gcc]
+image = "registry.example/fedora:45@sha256:{D}"
+
+[[artifact]]
+name = "pull"
+kind = "fetch"
+toolchain = "gcc"
+hosts = ["crates.io:443"]
+pins = ["Cargo.lock"]
+tree = ["src/lib.rs"]
+config = [".cargo/config.toml"]
+steps = [["get"]]
+"#
+        )
+    }
+
+    fn fetch_key(
+        b2: &saman::Blocking,
+        listing: &[(&str, &str)],
+        base: Option<&[(&str, &str)]>,
+    ) -> forseti::ArtifactKey {
+        let own = |l: &[(&str, &str)]| -> Vec<(String, String)> {
+            l.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
         let src = Fixed {
-            tree: None,
+            tree: Some(fetch_pack()),
             base: None,
-            overlay: Some(pack("")),
+            overlay: None,
         };
-        let found = discover(Role::Author, &src).unwrap().unwrap();
-        let file = |sha: u8| {
-            vec![ManifestEntry::File {
-                path: b"recipe.sh".to_vec(),
-                mode: 0o644,
-                sha256: sleipnir::proto::Sha256([sha; 32]),
-                size: 1,
-            }]
-        };
-        let key = |o: &[ManifestEntry]| {
-            forseti::artifact_key(&key_inputs(&found, "build", &[], "d", vec![], o).unwrap())
-        };
-        assert_ne!(key(&file(1)), key(&file(2)));
-        assert_ne!(key(&file(1)), key(&[]));
+        let found = discover(b2, Role::Author, &src).unwrap().unwrap();
+        let base = base.map(own);
+        forseti::artifact_key(
+            &key_inputs(
+                &found,
+                "pull",
+                &own(listing),
+                base.as_deref(),
+                "d",
+                vec![],
+                &[],
+            )
+            .unwrap(),
+        )
+    }
+
+    // [D] pure: an edit under a `tree` path keeps a fetch's key (the paths are in it, never the contents), and an edit
+    // of a pin or of a `config` file changes it
+    #[test]
+    fn an_edit_under_a_tree_path_keeps_the_fetch_key() {
+        saman::entry(|b| {
+            let files = |lib: &'static str, lock: &'static str, cfg: &'static str| {
+                vec![
+                    ("src/lib.rs", lib),
+                    ("Cargo.lock", lock),
+                    (".cargo/config.toml", cfg),
+                    ("README.md", "r"),
+                ]
+            };
+            let base = fetch_key(b, &files("l1", "k1", "c1"), None);
+            assert_eq!(base, fetch_key(b, &files("l2", "k1", "c1"), None));
+            assert_ne!(base, fetch_key(b, &files("l1", "k2", "c1"), None));
+            assert_ne!(base, fetch_key(b, &files("l1", "k1", "c2"), None));
+            let mut no_lib = files("l1", "k1", "c1");
+            no_lib.remove(0);
+            assert_ne!(base, fetch_key(b, &no_lib, None), "the path is in the key");
+        })
+        .unwrap();
+    }
+
+    // [D] pure: a gate's fetch key reads `config` from the base: the branch's own change of it is not in the key
+    #[test]
+    fn a_gates_fetch_key_reads_the_base_config() {
+        saman::entry(|b| {
+            let branch = [("Cargo.lock", "k"), (".cargo/config.toml", "c-branch")];
+            let base = [("Cargo.lock", "k0"), (".cargo/config.toml", "c-base")];
+            let as_author = [("Cargo.lock", "k"), (".cargo/config.toml", "c-base")];
+            assert_eq!(
+                fetch_key(b, &branch, Some(&base)),
+                fetch_key(b, &as_author, None),
+                "the pins are the branch's, the config is the base's"
+            );
+            assert_ne!(
+                fetch_key(b, &branch, Some(&base)),
+                fetch_key(
+                    b,
+                    &[("Cargo.lock", "k9"), (".cargo/config.toml", "c-base")],
+                    None
+                ),
+                "a pin is in the key"
+            );
+            let lacking = [("Cargo.lock", "k0")];
+            let no_config = [("Cargo.lock", "k")];
+            assert_eq!(
+                fetch_key(b, &branch, Some(&lacking)),
+                fetch_key(b, &no_config, None)
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: the entry's inputs pick the tree's files; key-ignore drops some
@@ -351,16 +519,29 @@ image = "registry.example/fedora:45@sha256:{D}"
         assert_eq!(hub, exec);
     }
 
+    // [D] pure (D4): the hub's list of test-output readers (`progress`) equals the runner's, so a stage the hub accepts is
+    // one a runner can read
+    #[test]
+    fn the_readers_are_the_packs_list() {
+        assert_eq!(
+            jobs::PROGRESS.to_vec(),
+            sleipnir::linux::testrun::READERS.to_vec()
+        );
+    }
+
     // [D] pure: a pack with an error is refused with its file and line
     #[test]
     fn a_bad_pack_is_refused_with_its_line() {
-        let src = Fixed {
-            tree: Some("jobs = 1\nproject = \"p\"\nbogus = 1\n".into()),
-            base: None,
-            overlay: None,
-        };
-        let err = discover(Role::Author, &src).unwrap_err().to_string();
-        assert!(err.contains(".drgnx/jobs.toml:3"), "{err}");
+        saman::entry(|b| {
+            let src = Fixed {
+                tree: Some("jobs = 1\nproject = \"p\"\nbogus = 1\n".into()),
+                base: None,
+                overlay: None,
+            };
+            let err = discover(b, Role::Author, &src).unwrap_err().to_string();
+            assert!(err.contains(".drgnx/jobs.toml:3"), "{err}");
+        })
+        .unwrap();
     }
 
     fn mode_of(found: &Found) -> Option<String> {
@@ -377,45 +558,51 @@ image = "registry.example/fedora:45@sha256:{D}"
     // base for a gate, and one of the same name as a built-in wins
     #[test]
     fn a_project_preset_wins_over_the_builtin_by_name() {
-        let pack = with_preset_pack("cargo");
-        let src = WithPresets {
-            pack: Fixed {
-                base: pack.tree.clone(),
-                ..pack
-            },
-            tree: vec![("cargo".into(), preset("tree"))],
-            base: vec![("cargo".into(), preset("base"))],
-        };
-        let author = discover(Role::Author, &src).unwrap().unwrap();
-        let gate = discover(Role::Gate, &src).unwrap().unwrap();
-        assert_eq!(author.pack.presets.len(), 1);
-        assert_eq!(mode_of(&author).as_deref(), Some("tree"));
-        // a branch cannot loosen its own gate through a preset either: the base's preset decides
-        assert_eq!(mode_of(&gate).as_deref(), Some("base"));
-        // with no project preset the built-in `cargo` is used
-        let src = WithPresets {
-            tree: vec![],
-            base: vec![],
-            ..src
-        };
-        let found = discover(Role::Author, &src).unwrap().unwrap();
-        assert!(found.pack.presets.is_empty());
-        assert_eq!(mode_of(&found), None);
+        saman::entry(|b| {
+            let pack = with_preset_pack("cargo");
+            let src = WithPresets {
+                pack: Fixed {
+                    base: pack.tree.clone(),
+                    ..pack
+                },
+                tree: vec![("cargo".into(), preset("tree"))],
+                base: vec![("cargo".into(), preset("base"))],
+            };
+            let author = discover(b, Role::Author, &src).unwrap().unwrap();
+            let gate = discover(b, Role::Gate, &src).unwrap().unwrap();
+            assert_eq!(author.pack.presets.len(), 1);
+            assert_eq!(mode_of(&author).as_deref(), Some("tree"));
+            // a branch cannot loosen its own gate through a preset either: the base's preset decides
+            assert_eq!(mode_of(&gate).as_deref(), Some("base"));
+            // with no project preset the built-in `cargo` is used
+            let src = WithPresets {
+                tree: vec![],
+                base: vec![],
+                ..src
+            };
+            let found = discover(b, Role::Author, &src).unwrap().unwrap();
+            assert!(found.pack.presets.is_empty());
+            assert_eq!(mode_of(&found), None);
+        })
+        .unwrap();
     }
 
     // [D] pure: a project preset the pack names that no file defines is refused, and so is one that does not parse
     #[test]
     fn a_project_preset_that_does_not_parse_is_refused_with_its_file() {
-        let pack = with_preset_pack("mine");
-        let src = WithPresets {
-            pack: Fixed {
-                base: pack.tree.clone(),
-                ..pack
-            },
-            tree: vec![("mine".into(), "bogus = 1\n".into())],
-            base: vec![],
-        };
-        let err = discover(Role::Author, &src).unwrap_err().to_string();
-        assert!(err.contains("presets/mine.toml"), "{err}");
+        saman::entry(|b| {
+            let pack = with_preset_pack("mine");
+            let src = WithPresets {
+                pack: Fixed {
+                    base: pack.tree.clone(),
+                    ..pack
+                },
+                tree: vec![("mine".into(), "bogus = 1\n".into())],
+                base: vec![],
+            };
+            let err = discover(b, Role::Author, &src).unwrap_err().to_string();
+            assert!(err.contains("presets/mine.toml"), "{err}");
+        })
+        .unwrap();
     }
 }

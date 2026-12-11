@@ -1,7 +1,7 @@
 //! Strikes, the bench and the health check (docs/develop/hub.md, "Runners: health"; design §6.9).
 //!
 //! A **strike** is an infrastructure failure that is the runner's ([`is_strike`]); reds, crashes, a job's own OOM,
-//! timeouts, preemptions and evictions never are. Two consecutive strikes, or two within an hour, take the runner out
+//! timeouts, preemptions, evictions and the pack's own refusals (`infra: pack`) never are. Two consecutive strikes, or two within an hour, take the runner out
 //! of rotation (benched: [`Strikes`]). Every 5 minutes the hub checks each runner ([`judge`] over [`Facts`]: the probe
 //! and the contract, a canary `true` in its image under the caps, disk above the guard, its clock within 2 s); a pass
 //! returns it with zero strikes.
@@ -15,10 +15,45 @@ pub const BENCH_WINDOW_S: u64 = 3600;
 pub const CHECK_EVERY_S: u64 = 300;
 /// How long a check waits for its answers before judging what it has.
 pub const CHECK_WAIT_S: u64 = 120;
+/// How long a refused canary waits before the check offers another, when nothing the runner told has changed (its
+/// battery): so a check of `CHECK_WAIT_S` offers at most `CHECK_WAIT_S / CANARY_HOLD_S + 1` canaries to a runner that
+/// refuses for a lasting reason.
+pub const CANARY_HOLD_S: u64 = 60;
 /// How far a runner's clock may be off the hub's.
 pub const CLOCK_SKEW_S: i64 = 2;
 /// A clock reading less sure than this (half its round trip) judges nothing: the check says so and never benches.
 pub const CLOCK_JUDGE_MAX_MS: u64 = 5_000;
+
+/// How long a call of a runner's `serve` may run before the hub says it is stuck (serve frame loop design, item 5): one
+/// WARN per call, and `runner list` shows it. Not a strike: the runner answers.
+pub const SLOW_CALL_S: u64 = 60;
+
+/// SLOW, the oldest call RUNNER's `serve` had in flight at its last `pong`, when it has run past [`SLOW_CALL_S`].
+pub fn past_bound(slow: Option<&sleipnir::proto::SlowCall>) -> Option<&sleipnir::proto::SlowCall> {
+    slow.filter(|s| s.age_ms >= SLOW_CALL_S * 1000)
+}
+
+/// The WARN for SLOW on RUNNER, once per call: TOLD is the call last warned of, and becomes this one.
+pub fn slow_warning(
+    runner: &str,
+    slow: &sleipnir::proto::SlowCall,
+    told: &mut Option<u64>,
+) -> Option<String> {
+    if *told == Some(slow.call) {
+        return None;
+    }
+    *told = Some(slow.call);
+    let attempt = slow
+        .attempt
+        .as_deref()
+        .map(|a| format!(" ({a})"))
+        .unwrap_or_default();
+    Some(format!(
+        "runners: {runner}: serve's `{}`{attempt} runs for {} s",
+        slow.label,
+        slow.age_ms / 1000
+    ))
+}
 
 /// The runner's clock against the hub's, read NTP-style from one `ping`/`pong`: MS the runner's minus the hub's, and
 /// WITHIN_MS how sure that is (half the round trip: the runner answered somewhere inside it).
@@ -104,6 +139,8 @@ pub struct Strikes {
     at: Vec<(u64, String)>,
     in_a_row: u32,
     benched: Option<String>,
+    /// Checks in a row that could not tell, the first one's time and the last one's words.
+    unknown: (u32, u64, String),
     /// The day (since the epoch) and how many links were lost with jobs running on it.
     lost: (u64, u32),
 }
@@ -134,6 +171,28 @@ impl Strikes {
             return true;
         }
         false
+    }
+
+    /// A check at NOW that could not tell (the probe, a tool of it or a reading did not answer): WHY, in words. True
+    /// when it is the [`UNKNOWN_LIMIT`]th in a row, which holds the runner ([`Strikes::unanswered`]). Never a strike.
+    pub fn unknown(&mut self, now: u64, why: &str) -> bool {
+        if self.unknown.0 == 0 {
+            self.unknown.1 = now;
+        }
+        self.unknown.0 += 1;
+        self.unknown.2 = why.to_string();
+        self.unknown.0 == UNKNOWN_LIMIT
+    }
+
+    /// Since when the checks got no answer, and why (the last one's words), while [`UNKNOWN_LIMIT`] checks in a row
+    /// got none and no check has answered since.
+    pub fn unanswered(&self) -> Option<(u64, &str)> {
+        (self.unknown.0 >= UNKNOWN_LIMIT).then_some((self.unknown.1, self.unknown.2.as_str()))
+    }
+
+    /// A check that answered (a pass or a failure): the checks that could not tell are forgotten.
+    pub fn answered(&mut self) {
+        self.unknown = (0, 0, String::new());
     }
 
     /// The runner's link was lost with jobs running at NOW: how many times today, this one included.
@@ -169,18 +228,11 @@ impl Strikes {
         self.at.last().map(|(_, r)| r.as_str())
     }
 
-    /// The runner list's words: `benched: REASON (HH:MM, HH:MM)`, the times of its last two strikes (UTC).
-    pub fn text(&self) -> Option<String> {
-        let reason = self.benched.as_ref()?;
-        let times: Vec<String> = self
-            .at
-            .iter()
-            .rev()
-            .take(2)
-            .rev()
-            .map(|(t, _)| format!("{:02}:{:02}", (t / 3600) % 24, (t / 60) % 60))
-            .collect();
-        Some(format!("benched: {reason} ({})", times.join(", ")))
+    /// The wall seconds of its last two strikes, oldest first: what the runner list shows of a bench.
+    pub fn last_two(&self) -> Vec<u64> {
+        let mut t: Vec<u64> = self.at.iter().rev().take(2).map(|(t, _)| *t).collect();
+        t.reverse();
+        t
     }
 }
 
@@ -198,19 +250,39 @@ pub enum Health {
     Failed(String),
 }
 
+/// How many checks in a row may not tell before the runner is held with that reason (never a strike).
+pub const UNKNOWN_LIMIT: u32 = 3;
+
+/// What a health check made of its facts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Judged {
+    /// Every part passed.
+    Pass,
+    /// A part did not answer (the probe, a tool of it, a reading): no fact, so no pass and no failure. WHY in words.
+    Unknown(String),
+    /// A part answered and failed: every part that failed, in words.
+    Fail(String),
+}
+
 /// What a health check found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     /// The probe's answer came.
     pub probed: bool,
-    /// What the runner contract finds missing.
+    /// What the runner contract finds missing (the runner answered: it lacks them).
     pub missing: Vec<String>,
+    /// What the runner's tools did not answer in time (a `podman info` that took longer than its bound): not a lack.
+    pub late: Vec<String>,
     /// Why container jobs can't be capped there (`check_limits`), if they can't.
     pub limits: Option<String>,
-    pub disk_free_gb: u64,
+    /// The free disk, when the probe read it: none when its answer had no facts.
+    pub disk_free_gb: Option<u64>,
     pub disk_total_gb: u64,
     /// The canary's verdict.
     pub canary: Option<Verdict>,
+    /// Why the runner turned the last canary down, in words ("on battery"): the canary never ran, so it has no verdict.
+    /// A later canary that ends clears it.
+    pub turned_down: Option<String>,
     /// The runner's clock against the hub's, from its last `pong`.
     pub skew: Option<Skew>,
 }
@@ -222,33 +294,47 @@ impl Facts {
     }
 }
 
-/// The check's verdict on F: a pass, or every part that failed, in words (`; ` between them).
-pub fn judge(f: &Facts) -> villa::Result<()> {
+/// The check's verdict on F: a pass; every part that answered and failed, in words (`; ` between them); or, when no part
+/// failed and some gave no answer (the probe, a tool of it killed at its bound, a reading, the canary, the clock), what
+/// did not answer. A part with no answer is no fact: never a failure, and never a pass.
+pub fn judge(f: &Facts) -> Judged {
     let mut failed = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
     if !f.probed {
-        failed.push("the probe didn't answer".to_string());
+        unknown.push("the probe didn't answer".to_string());
     } else {
         if !f.missing.is_empty() {
             failed.push(format!("the runner lacks {}", f.missing.join(", ")));
         }
+        unknown.extend(f.late.iter().cloned());
         if let Some(why) = &f.limits {
             failed.push(format!("container jobs can't be capped: {why}"));
         }
         let floor = DISK_FLOOR_GB.max((f.disk_total_gb * DISK_FLOOR_PCT).div_ceil(100));
-        if f.disk_free_gb < floor {
-            failed.push(format!(
-                "{} GB of disk free, under the floor of {floor} GB",
-                f.disk_free_gb
-            ));
+        match f.disk_free_gb {
+            Some(free) if free < floor => failed.push(format!(
+                "{free} GB of disk free, under the floor of {floor} GB"
+            )),
+            Some(_) => {}
+            // a late tool or a lack already says why there are no facts; else the probe left the reading out
+            None if f.late.is_empty() && f.missing.is_empty() => {
+                unknown.push("the probe gave no disk reading".into())
+            }
+            None => {}
         }
     }
     match &f.canary {
-        None => failed.push("the canary `true` didn't finish".into()),
+        // the runner answered that it turned the canary down (so it never ran): that is its answer, with a reason; a
+        // canary with no word at all is no fact
+        None => match &f.turned_down {
+            Some(why) => failed.push(format!("the canary `true` was turned down: {why}")),
+            None => unknown.push("the canary `true` didn't finish".into()),
+        },
         Some(Verdict::Pass) => {}
         Some(v) => failed.push(format!("the canary `true` ended {v}")),
     }
     match f.skew {
-        None => failed.push("the runner's clock wasn't read".into()),
+        None => unknown.push("the runner's clock wasn't read".into()),
         // too unsure to judge: `clock_note` says so, and it is never a failure
         Some(s) if s.within_ms > CLOCK_JUDGE_MAX_MS => {}
         // off by more than the limit even at the near end of what the round trip allows
@@ -261,10 +347,12 @@ pub fn judge(f: &Facts) -> villa::Result<()> {
         }
         Some(_) => {}
     }
-    if failed.is_empty() {
-        Ok(())
+    if !failed.is_empty() {
+        Judged::Fail(failed.join("; "))
+    } else if !unknown.is_empty() {
+        Judged::Unknown(unknown.join("; "))
     } else {
-        Err(villa::Error::unavailable(failed.join("; ")))
+        Judged::Pass
     }
 }
 
@@ -359,12 +447,12 @@ mod tests {
         assert!(!s.record(100, &infra(infra::PREEMPTED), &c));
         assert!(s.record(7200, &bad, &c));
         // the list's words, and a pass of the check clears it all
-        assert_eq!(
-            s.text().as_deref(),
-            Some("benched: infra: setup (00:00, 02:00)")
-        );
+        assert_eq!(s.last_two(), vec![0, 7200]);
         s.clear();
-        assert_eq!((s.benched(), s.count(), s.text()), (None, 0, None));
+        assert_eq!(
+            (s.benched(), s.count(), s.last_two()),
+            (None, 0, Vec::<u64>::new())
+        );
     }
 
     // [D] pure: the check passes only with every part, and names each that failed
@@ -373,21 +461,28 @@ mod tests {
         let ok = Facts {
             probed: true,
             missing: vec![],
+            late: vec![],
             limits: None,
-            disk_free_gb: 100,
+            disk_free_gb: Some(100),
             disk_total_gb: 200,
             canary: Some(Verdict::Pass),
+            turned_down: None,
             skew: Some(Skew {
                 ms: 1_000,
                 within_ms: 0,
             }),
         };
-        assert_eq!(judge(&ok), Ok(()));
-        let fails = |f: Facts, word: &str| {
-            let e = judge(&f).unwrap_err();
-            assert!(e.message().contains(word), "{e}");
+        assert_eq!(judge(&ok), Judged::Pass);
+        let fails = |f: Facts, word: &str| match judge(&f) {
+            Judged::Fail(e) => assert!(e.contains(word), "{e}"),
+            other => panic!("{word}: {other:?}"),
         };
-        fails(
+        // a part that gave no answer is unknown, never a failure
+        let unknown = |f: Facts, word: &str| match judge(&f) {
+            Judged::Unknown(e) => assert!(e.contains(word), "{e}"),
+            other => panic!("{word}: {other:?}"),
+        };
+        unknown(
             Facts {
                 probed: false,
                 ..ok.clone()
@@ -411,7 +506,7 @@ mod tests {
         // the floor is 20 GB and 10 %: 25 GB of 400 is under 40
         fails(
             Facts {
-                disk_free_gb: 25,
+                disk_free_gb: Some(25),
                 disk_total_gb: 400,
                 ..ok.clone()
             },
@@ -424,7 +519,7 @@ mod tests {
             },
             "canary",
         );
-        fails(
+        unknown(
             Facts {
                 canary: None,
                 ..ok.clone()
@@ -441,7 +536,7 @@ mod tests {
             },
             "clock",
         );
-        fails(
+        unknown(
             Facts {
                 skew: None,
                 ..ok.clone()
@@ -456,14 +551,122 @@ mod tests {
                 }),
                 ..ok
             }),
-            Ok(())
+            Judged::Pass
         );
+    }
+
+    // [D] pure: a canary the runner turned down never ran: the check says why, never "didn't finish"
+    #[test]
+    fn a_canary_turned_down_says_why_and_not_that_it_did_not_finish() {
+        let turned = Facts {
+            canary: None,
+            turned_down: Some("on battery".into()),
+            ..with_clock(Skew {
+                ms: 0,
+                within_ms: 0,
+            })
+        };
+        let Judged::Fail(said) = judge(&turned) else {
+            panic!(
+                "a canary turned down is the runner's answer: {:?}",
+                judge(&turned)
+            );
+        };
+        assert!(said.contains("turned down: on battery"), "{said}");
+        assert!(!said.contains("didn't finish"), "{said}");
+        // no reason known: no word from the runner at all, so no fact (unknown), in the old words
+        let unknown = Facts {
+            turned_down: None,
+            ..turned
+        };
+        let Judged::Unknown(said) = judge(&unknown) else {
+            panic!("a canary with no word is unknown: {:?}", judge(&unknown));
+        };
+        assert!(said.contains("didn't finish"), "{said}");
+    }
+
+    // [D] pure (the false bench of the desktop, 2026-12-09: "podman took longer than 30s; 0 GB of disk free"): a
+    // `podman info` that came late, or a probe with no disk reading, is unknown: it is neither a pass nor a failure, and
+    // it names what did not answer. A part that answered and failed still fails, whatever else did not answer.
+    #[test]
+    fn a_late_podman_info_and_a_missing_disk_reading_are_unknown_never_a_failure() {
+        let ok = Facts {
+            probed: true,
+            disk_free_gb: Some(100),
+            disk_total_gb: 200,
+            canary: Some(Verdict::Pass),
+            skew: Some(Skew {
+                ms: 0,
+                within_ms: 5,
+            }),
+            ..Facts::default()
+        };
+        // a late tool: no disk reading came with it (the contract failed as a whole)
+        let late = Facts {
+            late: vec!["rootless podman 5 or newer (podman took longer than 30s)".into()],
+            disk_free_gb: None,
+            ..ok.clone()
+        };
+        match judge(&late) {
+            Judged::Unknown(why) => {
+                assert!(why.contains("took longer than 30s"), "{why}");
+                assert!(!why.contains("0 GB"), "{why}");
+            }
+            other => panic!("a late podman info: {other:?}"),
+        }
+        // no reading and nothing late: unknown, naming the disk
+        match judge(&Facts {
+            disk_free_gb: None,
+            ..ok.clone()
+        }) {
+            Judged::Unknown(why) => assert!(why.contains("disk"), "{why}"),
+            other => panic!("no disk reading: {other:?}"),
+        }
+        // a real lack beside a late tool fails, naming the lack and no late part as a failure
+        match judge(&Facts {
+            missing: vec!["git".into()],
+            ..late.clone()
+        }) {
+            Judged::Fail(why) => {
+                assert!(why.contains("git"), "{why}");
+                assert!(!why.contains("0 GB"), "{why}");
+            }
+            other => panic!("a lack: {other:?}"),
+        }
+        // a read disk under its floor still fails
+        match judge(&Facts {
+            disk_free_gb: Some(5),
+            ..ok
+        }) {
+            Judged::Fail(why) => assert!(why.contains("5 GB of disk free"), "{why}"),
+            other => panic!("a low disk: {other:?}"),
+        }
+    }
+
+    // [D] pure: checks that could not tell hold the runner at the third one in a row, with the last one's words and the
+    // first one's time; no check of them is a strike; one check that answers (a pass or a failure) ends it
+    #[test]
+    fn three_unknown_checks_in_a_row_hold_the_runner_and_an_answer_clears_it() {
+        let mut s = Strikes::default();
+        assert!(!s.unknown(1_000, "podman took longer than 30s"));
+        assert!(!s.unknown(1_300, "podman took longer than 30s"));
+        assert_eq!(s.unanswered(), None, "two are not enough");
+        assert!(s.unknown(1_600, "no disk reading"));
+        assert_eq!(s.unanswered(), Some((1_000, "no disk reading")));
+        assert_eq!(s.count(), 0, "no strike");
+        assert_eq!(s.benched(), None, "never a bench");
+        s.answered();
+        assert_eq!(s.unanswered(), None);
+        // after the answer the count starts again
+        assert!(!s.unknown(2_000, "x"));
+        assert!(!s.unknown(2_300, "x"));
+        assert_eq!(s.unanswered(), None);
     }
 
     fn with_clock(skew: Skew) -> Facts {
         Facts {
             probed: true,
-            disk_free_gb: 100,
+            disk_free_gb: Some(100),
             disk_total_gb: 200,
             canary: Some(Verdict::Pass),
             skew: Some(skew),
@@ -483,7 +686,7 @@ mod tests {
                 within_ms: 3_000
             }
         );
-        assert_eq!(judge(&with_clock(s)), Ok(()));
+        assert_eq!(judge(&with_clock(s)), Judged::Pass);
         assert_eq!(clock_note(&with_clock(s)), None);
     }
 
@@ -498,10 +701,11 @@ mod tests {
                 within_ms: 100
             }
         );
-        let e = judge(&with_clock(s)).unwrap_err();
+        let Judged::Fail(e) = judge(&with_clock(s)) else {
+            panic!("a clock 5 s ahead fails");
+        };
         assert!(
-            e.message()
-                .contains("the runner's clock is 5.0 s off the hub's (±0.1 s; at most 2 s)"),
+            e.contains("the runner's clock is 5.0 s off the hub's (±0.1 s; at most 2 s)"),
             "{e}"
         );
         // the uncertainty is taken off before the limit: 4 s off, 2.5 s sure, is within it
@@ -510,7 +714,7 @@ mod tests {
                 ms: -4_000,
                 within_ms: 2_500
             })),
-            Ok(())
+            Judged::Pass
         );
     }
 
@@ -525,7 +729,7 @@ mod tests {
                 within_ms: 10_000
             }
         );
-        assert_eq!(judge(&with_clock(s)), Ok(()));
+        assert_eq!(judge(&with_clock(s)), Judged::Pass);
         let note = clock_note(&with_clock(s)).expect("a note");
         assert!(note.contains("can't judge"), "{note}");
         assert!(note.contains("20.0 s round trip"), "{note}");

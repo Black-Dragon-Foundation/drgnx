@@ -6,10 +6,10 @@
 
 use crate::intent::Intent;
 use crate::model::{
-    Focus, GroupId, Origin, Ref, Refusal, TabId, TempLayout, Version, Workbench, refuse,
+    Draft, Focus, GroupId, Origin, Ref, Refusal, TabId, TempLayout, Version, refuse,
 };
 
-impl Workbench {
+impl Draft {
     /// Start a tool's temporary layout in group `g`; returns its tab.
     pub fn begin_temp_layout(
         &mut self,

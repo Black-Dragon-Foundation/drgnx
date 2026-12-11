@@ -166,5 +166,5 @@ fn main() -> ExitCode {
     b.metric("heap_bytes", end_live as f64);
     b.metric("timers", end.timers as f64);
     b.metric("stored_states", e.stored_states() as f64);
-    b.finish()
+    saman::entry(|t| b.finish(t)).expect("main takes the blocking token")
 }

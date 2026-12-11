@@ -288,8 +288,10 @@ async fn rows(f: &dyn Host) -> Result<Vec<Row>, Error> {
 }
 
 /// PATH by its true name (as written when it does not exist).
-fn true_path(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+async fn true_path(p: &Path) -> PathBuf {
+    eitri::fs::canonicalize_async(p)
+        .await
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// The tasks under way or queued; with FILES, each with its agent's edited and read files.
@@ -307,7 +309,7 @@ async fn live(f: &dyn Host, files: bool) -> Result<Vec<Live>, Error> {
         if files && let Some(sid) = &sid {
             edits = f.history().edited_files(sid).await;
             if let Some(tree) = f.agents().worktree(sid) {
-                let tree = true_path(&tree);
+                let tree = true_path(&tree).await;
                 for (file, entries) in f.presence().all_now() {
                     if entries.iter().any(|e| e.session == *sid)
                         && let Ok(rel) = Path::new(&file).strip_prefix(&tree)
@@ -334,11 +336,11 @@ async fn live(f: &dyn Host, files: bool) -> Result<Vec<Live>, Error> {
 
 /// The text of git object FROM (a blob id) in the repository DOC is in, read in its main checkout (never in an agent's
 /// tree).
-fn old_text(doc: &Path, from: &str) -> Result<String, Error> {
+fn old_text(b2: &saman::Blocking, doc: &Path, from: &str) -> Result<String, Error> {
     if !(from.len() == 40 || from.len() == 64) || !from.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid("from", "a git blob id (40 or 64 hex digits)"));
     }
-    let main = stjorn::checkout::main_checkout(doc)
+    let main = stjorn::checkout::main_checkout(b2, doc)
         .ok_or_else(|| invalid("doc", "the document is not in a git repository"))?;
     let out = crate::proc::Command::new("git")
         .args(["cat-file", "blob", from])
@@ -346,7 +348,7 @@ fn old_text(doc: &Path, from: &str) -> Result<String, Error> {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+        .output(b2)
         .map_err(|e| internal(format!("git: {e}")))?;
     if !out.status.success() {
         return Err(invalid("from", "no such blob in the document's repository"));
@@ -376,17 +378,18 @@ async fn plans_of_spec(f: &dyn Host, spec: &Path) -> Result<Vec<PathBuf>, Error>
         })
         .await
         .map_err(crate::coord::fail)?;
-    Ok(ids
-        .into_iter()
-        .filter_map(|(id, file)| {
-            file.or_else(|| {
-                id.strip_prefix("plan:")
-                    .filter(|p| p.starts_with('/'))
-                    .map(str::to_owned)
-            })
+    let files = ids.into_iter().filter_map(|(id, file)| {
+        file.or_else(|| {
+            id.strip_prefix("plan:")
+                .filter(|p| p.starts_with('/'))
+                .map(str::to_owned)
         })
-        .map(|p| true_path(Path::new(&p)))
-        .collect())
+    });
+    let mut out = Vec::new();
+    for p in files {
+        out.push(true_path(Path::new(&p)).await);
+    }
+    Ok(out)
 }
 
 /// `review/effects`.
@@ -400,15 +403,26 @@ pub async fn effects(f: &dyn Host, _: &Caller, p: EffectsParams) -> Result<Vec<T
             if !d.doc.is_absolute() {
                 return Err(invalid("doc", "an absolute path"));
             }
-            let doc = true_path(&d.doc);
-            let old = old_text(&doc, &d.from)?;
-            let new = eitri::fs::read_to_string(&doc).ok();
+            let doc = true_path(&d.doc).await;
+            let (at, from) = (doc.clone(), d.from.clone());
+            let old = crate::clock::blocking(move |b| old_text(b, &at, &from))
+                .await
+                .map_err(|e| internal(e.to_string()))??;
+            let new = eitri::fs::read_to_string_async(&doc).await.ok();
             let tasks = live(f, false).await?;
+            let mut task_plans: Vec<Option<PathBuf>> = Vec::with_capacity(tasks.len());
+            for t in &tasks {
+                task_plans.push(match t.plan.as_deref() {
+                    Some(p) => Some(true_path(p).await),
+                    None => None,
+                });
+            }
             let of_plan = |plan: &Path| -> Vec<Live> {
                 tasks
                     .iter()
-                    .filter(|t| t.plan.as_deref().map(true_path).as_deref() == Some(plan))
-                    .cloned()
+                    .zip(&task_plans)
+                    .filter(|(_, tp)| tp.as_deref() == Some(plan))
+                    .map(|(t, _)| t.clone())
                     .collect()
             };
             let runs = of_plan(&doc);

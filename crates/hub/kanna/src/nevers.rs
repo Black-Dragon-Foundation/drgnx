@@ -28,10 +28,16 @@ pub struct Nevers {
 }
 
 impl Nevers {
-    /// The hub's watches, from now until the hub stops.  Call it inside a tokio runtime.
-    pub fn start(&self) {
-        crate::clock::spawn("browser:host-addrs", self.host_addrs.clone().run());
-        crate::clock::spawn("browser:nevers", self.never.clone().run());
+    /// The hub's watches, from now until the hub stops: owners of TREE (the tasks, and the thread that reads the kernel's
+    /// announcements), ended by its stop.  Call it inside a tokio runtime.
+    pub fn start(&self, b: &saman::Blocking, tree: &saman::tree::Tree) {
+        let changes = address_changes(b, tree);
+        eykt::clock::spawn_in(
+            tree,
+            "browser:host-addrs",
+            self.host_addrs.clone().run(changes),
+        );
+        eykt::clock::spawn_in(tree, "browser:nevers", self.never.clone().run());
     }
 }
 
@@ -74,10 +80,9 @@ impl HostAddrsWatch {
     /// [`Self::refresh`] at the start and at each address change the kernel announces (Linux: a netlink route socket on
     /// the address groups). Without that source (not Linux, or the socket cannot be made) it is [`Self::refresh`] every
     /// [`HOST_ADDRS_EVERY`], for good.
-    pub async fn run(self) {
+    pub async fn run(self, changes: Changes) {
         self.refresh();
-        #[cfg(target_os = "linux")]
-        if let Some(mut changed) = address_changes() {
+        if let Some(mut changed) = changes {
             while changed.recv().await.is_some() {
                 // an interface coming up is several messages: one read
                 while changed.try_recv().is_ok() {}
@@ -98,11 +103,22 @@ impl HostAddrsWatch {
     }
 }
 
+/// What the kernel announces: a message for each change of an interface's addresses. None where there is no source.
+pub type Changes = Option<tokio::sync::mpsc::UnboundedReceiver<()>>;
+
+/// Not Linux: no announcements, the addresses are read on a schedule.
+#[cfg(not(target_os = "linux"))]
+fn address_changes(_tree: &saman::tree::Tree) -> Changes {
+    None
+}
+
 /// A message for each change of an interface's addresses (IPv4 and IPv6), from the kernel's route socket; one thread
-/// owns the blocking read. None when the socket cannot be made.
+/// owns the read, and is an owner of TREE: it waits (`poll`) on the socket and on an eventfd the stop writes, so the
+/// stop ends it at once, and joins it. None when the socket or the eventfd cannot be made.
 #[cfg(target_os = "linux")]
-fn address_changes() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
+fn address_changes(_b2: &saman::Blocking, tree: &saman::tree::Tree) -> Changes {
     use rustix::net::{AddressFamily, RecvFlags, SocketType, bind, netlink, recv, socket};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let fd = socket(
         AddressFamily::NETLINK,
         SocketType::RAW,
@@ -112,16 +128,65 @@ fn address_changes() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
     .ok()?;
     let groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as u32;
     bind(&fd, &netlink::SocketAddrNetlink::new(0, groups)).ok()?;
+    // SAFETY: eventfd(2) takes no pointer; the descriptor it returns (when not negative) is ours alone.
+    let wake_fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC) };
+    if wake_fd < 0 {
+        return None;
+    }
+    // SAFETY: `wake_fd` is a fresh descriptor that nothing else owns.
+    let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(wake_fd) });
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    saman::spawn_thread("host-addrs", move || {
+    let waiting = wake.clone();
+    let thread = saman::spawn_thread("host-addrs", move |_b| {
         let mut buf = [0u8; 4096];
-        while recv(&fd, &mut buf, RecvFlags::empty()).is_ok() {
-            if tx.send(()).is_err() {
+        loop {
+            let mut fds = [
+                libc::pollfd {
+                    fd: fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: waiting.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: FDS is two live `pollfd`s, and both descriptors stay open for the call (this thread holds them).
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if n < 0 {
+                if std::io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
                 return;
+            }
+            // the stop wrote the wake descriptor: the thread ends at once, not at the next message or a poll period
+            if fds[1].revents != 0 {
+                return;
+            }
+            if fds[0].revents != 0 {
+                match recv(&fd, &mut buf, RecvFlags::empty()) {
+                    Ok(_) => {
+                        if tx.send(()).is_err() {
+                            return;
+                        }
+                    }
+                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+                    Err(_) => return,
+                }
             }
         }
     })
     .ok()?;
+    tree.blocking(
+        saman::tree::Spec::new("browser:host-addrs-thread", saman::tree::Kind::Thread),
+        move |b| {
+            let one = 1u64.to_ne_bytes();
+            // SAFETY: write(2) of eight live bytes to the eventfd, which `wake` keeps open (the thread's copy too).
+            unsafe { libc::write(wake.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+            annall::done(saman::join(b, thread), "host-addrs");
+        },
+    );
     Some(rx)
 }
 
@@ -199,9 +264,9 @@ impl NeverSetWatch {
 
     /// On a Mac, reads podman machine's control ports again ([`machine_ports`] over `podman machine inspect` and the
     /// machine's config file); a failed read keeps the last ports.  Elsewhere nothing.
-    pub fn read_machine(&self) {
+    pub async fn read_machine(&self) {
         #[cfg(target_os = "macos")]
-        if let Ok(ports) = read_machine_ports() {
+        if let Ok(ports) = read_machine_ports().await {
             self.set_machine_ports(ports);
         }
     }
@@ -225,7 +290,7 @@ impl NeverSetWatch {
             MACHINE_EVERY,
         );
         loop {
-            self.read_machine();
+            self.read_machine().await;
             due.next().await;
         }
     }
@@ -265,20 +330,27 @@ pub fn machine_ports(
 
 /// `podman machine inspect` of the default machine and its config file (`<ConfigDir.Path>/<Name>.json`), read now.
 #[cfg(target_os = "macos")]
-fn read_machine_ports() -> Result<Vec<u16>, String> {
+async fn read_machine_ports() -> Result<Vec<u16>, String> {
     let out = crate::proc::Command::new("podman")
         .args(["machine", "inspect"])
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_async()
+        .await
         .map_err(|e| format!("podman machine inspect: {e}"))?;
     let all: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("podman machine inspect: {e}"))?;
     let m = all.get(0).unwrap_or(&all);
-    let config = m["ConfigDir"]["Path"]
+    let file = m["ConfigDir"]["Path"]
         .as_str()
         .zip(m["Name"].as_str())
-        .and_then(|(d, n)| std::fs::read(std::path::Path::new(d).join(format!("{n}.json"))).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        .map(|(d, n)| std::path::Path::new(d).join(format!("{n}.json")));
+    let config = match file {
+        Some(file) => eitri::fs::read_async(file)
+            .await
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()),
+        None => None,
+    };
     machine_ports(m, config.as_ref())
 }
 
@@ -328,7 +400,7 @@ mod tests {
     #[ignore = "a Mac with podman machine"]
     fn the_machines_ports_are_held() {
         let w = NeverSetWatch::default();
-        w.read_machine();
+        saman::block_on_current(w.read_machine());
         let held = w.shared().read().unwrap().loopback_ports.clone();
         assert!(held.len() >= 2, "{held:?}");
     }
@@ -375,19 +447,54 @@ mod tests {
 
     #[test]
     fn host_addrs_include_every_interface() {
-        let a = interface_addrs().unwrap();
-        assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
-        // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
-        if let Ok(text) = eitri::fs::read_to_string("/proc/net/if_inet6") {
-            for line in text.lines() {
-                let hex = &line[..32];
-                let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());
-                assert!(a.0.contains(&IpAddr::V6(v6)), "{v6} not in {:?}", a.0);
+        saman::entry(|b| {
+            let a = interface_addrs().unwrap();
+            assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
+            // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
+            if let Ok(text) = eitri::fs::read_to_string(b, "/proc/net/if_inet6") {
+                for line in text.lines() {
+                    let hex = &line[..32];
+                    let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());
+                    assert!(a.0.contains(&IpAddr::V6(v6)), "{v6} not in {:?}", a.0);
+                }
             }
-        }
-        // and the watch publishes them
-        let w = HostAddrsWatch::default();
-        w.refresh();
-        assert_eq!(*read(&w.shared()), a);
+            // and the watch publishes them
+            let w = HostAddrsWatch::default();
+            w.refresh();
+            assert_eq!(*read(&w.shared()), a);
+        })
+        .unwrap();
+    }
+
+    /// The thread that reads the kernel's address announcements ends when the tree's stop asks, at once: a hub restart
+    /// waits for the old hub's end, so a stop that waited a poll period (up to 200 ms) made the next hub meet "another
+    /// hub serves here". Five stops, each under 100 ms: a thread that wakes only by a timeout fails most of them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_address_thread_ends_at_the_stop_not_at_a_poll_period() {
+        saman::entry(|b| {
+            use saman::tree::{Mode, Tree};
+            saman::block_on_current(async {
+                for round in 0..5 {
+                    let tree = Tree::new("test-nevers", Mode::InOrder);
+                    let changes = address_changes(b, &tree);
+                    assert!(changes.is_some(), "no route socket in this environment");
+                    // the thread is blocked in its wait by now
+                    stund::real::sleep(Duration::from_millis(20)).await;
+                    let began = stund::real::instant();
+                    let ends = tree.stop(&saman::Cancel::new()).await;
+                    let took = began.elapsed();
+                    assert!(
+                        ends.iter().all(|(_, e)| e.is_clean()),
+                        "round {round}: {ends:?}"
+                    );
+                    assert!(
+                        took < Duration::from_millis(100),
+                        "round {round}: the stop took {took:?}"
+                    );
+                }
+            });
+        })
+        .unwrap();
     }
 }

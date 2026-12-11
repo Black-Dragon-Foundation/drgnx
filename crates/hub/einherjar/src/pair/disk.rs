@@ -39,8 +39,8 @@ pub const CHANGED: &str = "changed since you read it; read it with read_file";
 /// What a write of an existing file answers when the session never read it.
 pub const UNREAD: &str = "you have not read it yet; read it with read_file, then retry";
 
-/// The caller's record of the new bytes, run before the rename.
-pub type Record = Box<dyn FnOnce(&Path, &[u8]) + Send>;
+/// The caller's record of the new bytes, run before the rename, with the writing thread's token.
+pub type Record = Box<dyn FnOnce(&saman::Blocking, &Path, &[u8]) + Send>;
 
 /// A file's form: a byte-order mark and CRLF line ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +140,7 @@ fn io(what: &str, e: impl std::fmt::Display) -> Refusal {
 /// The folder beneath ROOT_FD at the names NAMES, made where missing when MAKE (each one made pushed on MADE with its
 /// parent's fd); none when a folder is missing and not MAKE.
 fn folders(
+    b: &saman::Blocking,
     root: BorrowedFd<'_>,
     names: &[&OsStr],
     make: bool,
@@ -147,7 +148,7 @@ fn folders(
 ) -> Result<Option<OwnedFd>, Refusal> {
     let mut cur = rustix::io::fcntl_dupfd_cloexec(root, 0).map_err(|e| io("the checkout", e))?;
     for n in names {
-        let next = match eitri::open_beneath(cur.as_fd(), Path::new(n), eitri::Kind::Dir) {
+        let next = match eitri::open_beneath(b, cur.as_fd(), Path::new(n), eitri::Kind::Dir) {
             Ok(p) => p.fd,
             Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 if !make {
@@ -155,7 +156,7 @@ fn folders(
                 }
                 rustix::fs::mkdirat(cur.as_fd(), *n, Mode::from_raw_mode(0o777))
                     .map_err(|e| io("a folder", e))?;
-                let fd = eitri::open_beneath(cur.as_fd(), Path::new(n), eitri::Kind::Dir)
+                let fd = eitri::open_beneath(b, cur.as_fd(), Path::new(n), eitri::Kind::Dir)
                     .map_err(|e| io("a folder", e))?
                     .fd;
                 made.push((cur, n.as_bytes().to_vec()));
@@ -170,7 +171,7 @@ fn folders(
 }
 
 /// The folders MADE removed again, deepest first.
-fn unmake(made: Vec<(OwnedFd, Vec<u8>)>) {
+fn unmake(_b: &saman::Blocking, made: Vec<(OwnedFd, Vec<u8>)>) {
     for (parent, name) in made.into_iter().rev() {
         annall::done(
             rustix::fs::unlinkat(parent.as_fd(), OsStr::from_bytes(&name), AtFlags::REMOVEDIR),
@@ -192,7 +193,7 @@ fn temp_name() -> String {
 /// up without or with another value (lost; not fatal). One that cannot be set but that TO already holds with FROM's
 /// value (a new file's SELinux context is its folder's default, usually the old file's, and a confined process may not
 /// set it) is not lost.
-fn copy_xattrs(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Vec<String> {
+fn copy_xattrs(_b: &saman::Blocking, from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Vec<String> {
     // the kernel's bounds: a name list and a value hold at most 64 KiB
     let mut list = vec![0u8; 1 << 16];
     let Ok(n) = rustix::fs::flistxattr(from, &mut list[..]) else {
@@ -232,6 +233,7 @@ fn write_all(fd: BorrowedFd<'_>, mut bytes: &[u8]) -> Result<(), Errno> {
 /// kept, RECORD told the bytes before the rename.  The new canonical text, or why not (and then nothing is left
 /// behind).  Blocking.
 pub fn write(
+    b: &saman::Blocking,
     root: &Path,
     real: &Path,
     served: Option<&Served>,
@@ -240,6 +242,7 @@ pub fn write(
 ) -> Result<String, Refusal> {
     let mut new = String::new();
     replace(
+        b,
         root,
         real,
         |raw| {
@@ -274,15 +277,14 @@ pub fn write(
 /// with RACED, and nothing is written.  Why not, else the names of the attributes not kept (`copy_xattrs`); a refusal
 /// leaves nothing behind.  Blocking.
 pub fn replace(
+    b2: &saman::Blocking,
     root: &Path,
     real: &Path,
     make: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, Refusal>,
     record: Option<Record>,
     raced: &str,
 ) -> Result<Vec<String>, Refusal> {
-    let root = root
-        .canonicalize()
-        .map_err(|e| io(&root.display().to_string(), e))?;
+    let root = eitri::fs::canonicalize(b2, root).map_err(|e| io(&root.display().to_string(), e))?;
     let rel = real
         .strip_prefix(&root)
         .map_err(|_| Refusal(format!("{}: outside your project", real.display())))?;
@@ -296,10 +298,11 @@ pub fn replace(
     let Some(name) = names.pop() else {
         return Err(Refusal("the path names no file".into()));
     };
-    let root_fd = eitri::open_path(&root, eitri::Kind::Dir).map_err(|e| io("the checkout", e))?;
+    let root_fd =
+        eitri::open_path(b2, &root, eitri::Kind::Dir).map_err(|e| io("the checkout", e))?;
     // every check before anything is made: the parent as it is, the file, its text and the plan
     let mut none = Vec::new();
-    let parent = folders(root_fd.fd.as_fd(), &names, false, &mut none)?;
+    let parent = folders(b2, root_fd.fd.as_fd(), &names, false, &mut none)?;
     let old = match &parent {
         None => None,
         Some(p) => match rustix::fs::openat(
@@ -341,7 +344,7 @@ pub fn replace(
     let done = (|| -> Result<Vec<String>, Refusal> {
         let parent = match parent {
             Some(p) => p,
-            None => folders(root_fd.fd.as_fd(), &names, true, &mut made)?
+            None => folders(b2, root_fd.fd.as_fd(), &names, true, &mut made)?
                 .ok_or_else(|| Refusal("a folder could not be made".into()))?,
         };
         let mode = st.as_ref().map_or(0o666, |s| s.st_mode & 0o7777);
@@ -373,7 +376,7 @@ pub fn replace(
                 }
                 rustix::fs::fchmod(&fd, Mode::from_raw_mode(mode))
                     .map_err(|e| io("the mode", e))?;
-                lost = copy_xattrs(old.as_fd(), fd.as_fd());
+                lost = copy_xattrs(b2, old.as_fd(), fd.as_fd());
             }
             rustix::fs::fsync(&fd).map_err(|e| io("the write", e))?;
             // the name once more, just before the rename: still the file read (or still none)
@@ -390,7 +393,7 @@ pub fn replace(
                 return Err(Refusal(raced.to_string()));
             }
             if let Some(r) = record {
-                r(real, &bytes);
+                r(b2, real, &bytes);
             }
             rustix::fs::renameat(parent.as_fd(), tmp.as_str(), parent.as_fd(), name)
                 .map_err(|e| io(&real.display().to_string(), e))
@@ -406,7 +409,7 @@ pub fn replace(
     match done {
         Ok(lost) => Ok(lost),
         Err(e) => {
-            unmake(made);
+            unmake(b2, made);
             Err(e)
         }
     }
@@ -483,60 +486,75 @@ mod tests {
     /// copied, and nothing is reported lost.
     #[test]
     fn attributes_are_kept_and_only_real_losses_reported() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        let f = root.join("a.txt");
-        eitri::fs::write(&f, "one\n").unwrap();
-        let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
-        let label = xattr(&f, "security.selinux");
-        let lost = replace(&root, &f, |_| Ok(b"two\n".to_vec()), None, "raced").unwrap();
-        assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "two\n");
-        assert_eq!(
-            xattr(&f, "security.selinux"),
-            label,
-            "the SELinux context changed"
-        );
-        if user {
-            assert_eq!(xattr(&f, "user.drgnx").as_deref(), Some(&b"1"[..]));
-        }
-        assert!(lost.is_empty(), "{lost:?}");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, d.path()).unwrap();
+            let f = root.join("a.txt");
+            eitri::fs::write(b, &f, "one\n").unwrap();
+            let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
+            let label = xattr(&f, "security.selinux");
+            let lost = replace(b, &root, &f, |_| Ok(b"two\n".to_vec()), None, "raced").unwrap();
+            assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "two\n");
+            assert_eq!(
+                xattr(&f, "security.selinux"),
+                label,
+                "the SELinux context changed"
+            );
+            if user {
+                assert_eq!(xattr(&f, "user.drgnx").as_deref(), Some(&b"1"[..]));
+            }
+            assert!(lost.is_empty(), "{lost:?}");
+        })
+        .unwrap();
     }
 
     /// [D] Missing folders are made inside the checkout, never for a path outside it.
     #[test]
     fn parent_folders_are_created_inside_the_checkout_only() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join("co")).unwrap();
-        let co = root.join("co");
-        let f = co.join("x/y/new.txt");
-        assert_eq!(write(&co, &f, None, &whole("hi\n"), None).unwrap(), "hi\n");
-        assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "hi\n");
-        let out = root.join("out/new.txt");
-        assert!(write(&co, &out, None, &whole("hi\n"), None).is_err());
-        assert!(
-            !root.join("out").exists(),
-            "nothing made outside the checkout"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, d.path()).unwrap();
+            eitri::fs::create_dir(b, root.join("co")).unwrap();
+            let co = root.join("co");
+            let f = co.join("x/y/new.txt");
+            assert_eq!(
+                write(b, &co, &f, None, &whole("hi\n"), None).unwrap(),
+                "hi\n"
+            );
+            assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "hi\n");
+            let out = root.join("out/new.txt");
+            assert!(write(b, &co, &out, None, &whole("hi\n"), None).is_err());
+            assert!(
+                !eitri::fs::present(b, root.join("out")),
+                "nothing made outside the checkout"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] A write that fails after its folders were made (a name too long for the file system) removes them; a
     /// refused write (an edit of a file that does not exist) makes none.
     #[test]
     fn a_failed_write_removes_the_folders_it_made() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        let long = "n".repeat(300);
-        let f = root.join("a/b").join(&long);
-        assert!(write(&root, &f, None, &whole("x\n"), None).is_err());
-        assert!(!root.join("a").exists(), "the folders it made are gone");
-        let edit = WriteKind::Edit {
-            old: "a".into(),
-            new: "b".into(),
-        };
-        assert!(write(&root, &root.join("c/d.txt"), None, &edit, None).is_err());
-        assert!(!root.join("c").exists());
-        let names: Vec<_> = std::fs::read_dir(&root).unwrap().collect();
-        assert!(names.is_empty(), "nothing left behind: {names:?}");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, d.path()).unwrap();
+            let long = "n".repeat(300);
+            let f = root.join("a/b").join(&long);
+            assert!(write(b, &root, &f, None, &whole("x\n"), None).is_err());
+            assert!(
+                !eitri::fs::present(b, root.join("a")),
+                "the folders it made are gone"
+            );
+            let edit = WriteKind::Edit {
+                old: "a".into(),
+                new: "b".into(),
+            };
+            assert!(write(b, &root, &root.join("c/d.txt"), None, &edit, None).is_err());
+            assert!(!eitri::fs::present(b, root.join("c")));
+            let names: Vec<_> = eitri::fs::read_dir(b, &root).unwrap().collect();
+            assert!(names.is_empty(), "nothing left behind: {names:?}");
+        })
+        .unwrap();
     }
 }

@@ -1,27 +1,27 @@
-{"scenario": "work/settings-card", "requires": ["v1"], "doc": "Work tracking §5.11: an outside agent's settings_change is a card the user settles, never a refusal and never a write. The card names the agent (class ext), the setting, its old and new value and the reason; nothing is written until the user answers. The user's once proposes the change as the outside agent's own tx (proposed, class ext) and tells the agent; a security setting is refused with no card."}
+{"scenario": "work/settings-card", "requires": ["v1"], "doc": "Work tracking §5.11: a bound outside agent's settings_change (an unbound one is told the bind command: MCP tiers design §3) is a card the user settles, never a refusal and never a write. The card names the agent (class ext), the setting, its old and new value and the reason; nothing is written until the user answers. The user's once proposes the change as the outside agent's own tx (proposed, class ext) and tells the agent; a security setting is refused with no card."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=rel/0.1.0 init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m base"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
-{"do": "connect", "conn": "b", "hub": "h", "as": "raw"}
-{"do": "expect_next", "conn": "b", "json": {"event": "challenge", "data": {"nonce": "$string"}}, "within_ms": 2000}
-{"do": "send", "conn": "b", "json": {"id": 1, "method": "hello", "params": {"proto": 1, "nonce": "0123456789abcdef0123456789abcdef", "client": "mcp-bridge", "cwd": "$HOME"}}}
-{"do": "expect", "conn": "b", "json": {"id": 1, "result": {"class": "service"}}}
-{"do": "send", "conn": "b", "json": {"id": 2, "method": "mcp/attach", "params": {"kind": "claude"}}}
-{"do": "expect", "conn": "b", "json": {"id": 2, "result": {"identity": "$capture:who"}}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "outside/bind", "params": {"kind": "claude", "root": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/ratatoskr"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/ratatoskr", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/work"], "cwd": "$ROOT/work", "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"protocolVersion": "2025-06-18"}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "agents.hook-rules", "value": "[]", "reason": "fewer hooks"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"isError": true}}}
 {"do": "sql_expect", "sql": "select count(*) from card where kind = 'access'", "rows": [[0]]}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "settings_change", "arguments": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"structuredContent": {"card": "$capture:card"}}}}
-{"do": "sql_expect", "sql": "select kind, state, json_extract(data, '$.class'), json_extract(data, '$.session'), json_extract(data, '$.setting.name'), json_extract(data, '$.setting.value'), json_type(data, '$.old') is not null from card where id = $card", "rows": [["access", "open", "ext", "$who", "fill-column", "100", 1]]}
+{"do": "sql_expect", "sql": "select kind, state, json_extract(data, '$.class'), json_extract(data, '$.session') like 'ext:claude:%', json_extract(data, '$.setting.name'), json_extract(data, '$.setting.value'), json_type(data, '$.old') is not null from card where id = $card", "rows": [["access", "open", "ext", 1, "fill-column", "100", 1]]}
 {"do": "sql_expect", "sql": "select count(*) from entity where kind = 'option'", "rows": [[0]]}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "cards/settle", "params": {"card": "$card", "choice": "once"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"settled": true}}}
-{"do": "expect", "conn": "c", "json": {"event": "settings/proposed", "data": {"tx": "$capture:tx", "name": "fill-column", "value": "100", "agent": "$who"}}}
-{"do": "sql_expect", "sql": "select state, class, tool from tx where id = $tx and actor = '$who'", "rows": [["proposed", "ext", "mcp:settings_change"]]}
+{"do": "expect", "conn": "c", "json": {"event": "settings/proposed", "data": {"tx": "$capture:tx", "name": "fill-column", "value": "100", "agent": "$capture:who"}}}
+{"do": "sql_expect", "sql": "select state, class, tool from tx where id = $tx and actor = '$who' and actor like 'ext:claude:%'", "rows": [["proposed", "ext", "mcp:settings_change"]]}
 {"do": "sql_expect", "sql": "select count(*) from message where recipient = '$who' and text like 'your settings request (card $card): allowed once%'", "rows": [[1]]}

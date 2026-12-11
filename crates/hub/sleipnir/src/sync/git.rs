@@ -11,7 +11,6 @@
 //!   `GIT_TERMINAL_PROMPT=0`, so git never asks.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -31,9 +30,9 @@ pub const HARDENING: [&str; 6] = [
 /// The nearest folder at or above PATH that holds a `.git` (a git work tree: a git run in PATH would climb into it),
 /// none when PATH is in no work tree. A runner's folder must have none ([`super::super::serve`] refuses it), so no
 /// cache or job folder under it ever has a repository above it.
-pub fn git_above(path: &Path) -> Option<PathBuf> {
+pub fn git_above(b: &saman::Blocking, path: &Path) -> Option<PathBuf> {
     path.ancestors()
-        .find(|p| fs::symlink_metadata(p.join(".git")).is_ok())
+        .find(|p| eitri::fs::symlink_metadata(b, p.join(".git")).is_ok())
         .map(Path::to_path_buf)
 }
 
@@ -47,13 +46,13 @@ pub struct Git {
 impl Git {
     /// The user's own worktree at `top` (its top level), on the hub: the git dir is `top/.git`, or the one a `.git`
     /// file names (a linked worktree). Never used for a slot: a slot's `.git` is deleted, never read.
-    pub fn for_worktree(top: &Path) -> io::Result<Git> {
+    pub fn for_worktree(b: &saman::Blocking, top: &Path) -> io::Result<Git> {
         let dot = top.join(".git");
-        let meta = fs::symlink_metadata(&dot)?;
+        let meta = eitri::fs::symlink_metadata(b, &dot)?;
         let git_dir = if meta.is_dir() {
             dot
         } else if meta.is_file() {
-            let text = fs::read(&dot)?;
+            let text = eitri::fs::read(b, &dot)?;
             let rest = text.strip_prefix(b"gitdir: ").ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -82,7 +81,7 @@ impl Git {
 
     /// A git command with `args`, hardened as the module says: the runner's tool environment (no `GIT_*` variable of its
     /// own comes through) and the variables below. Its stdin is null unless the caller gives it input ([`spawn`]).
-    pub fn cmd<I, S>(&self, args: I) -> draugr::Spec
+    pub fn cmd<I, S>(&self, b: &saman::Blocking, args: I) -> draugr::Spec
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -97,12 +96,15 @@ impl Git {
         draugr::Spec {
             program: "git".into(),
             args: a,
-            env: crate::tool::tool_env_os(&[
-                ("GIT_DIR", self.git_dir.as_os_str()),
-                ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
-                ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
-                ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
-            ]),
+            env: crate::tool::tool_env_os(
+                b,
+                &[
+                    ("GIT_DIR", self.git_dir.as_os_str()),
+                    ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
+                    ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
+                    ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+                ],
+            ),
             cwd: None,
             stdin_null: true,
             pass_fds: vec![],
@@ -141,10 +143,14 @@ impl Ran {
 const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Runs `cmd`, feeding it `input` on stdin (the feed and the reads run together, so a full stdout pipe never blocks it).
-pub(crate) fn spawn(mut cmd: draugr::Spec, input: Option<&[u8]>) -> io::Result<Ran> {
+pub(crate) fn spawn(
+    b: &saman::Blocking,
+    mut cmd: draugr::Spec,
+    input: Option<&[u8]>,
+) -> io::Result<Ran> {
     cmd.stdin_null = input.is_none();
     // a git that exits early closes the pipe; its exit code says why
-    let out = draugr::run_with_input(cmd, input.unwrap_or_default().to_vec(), GIT_LIMIT)?;
+    let out = draugr::run_with_input(b, cmd, input.unwrap_or_default().to_vec(), GIT_LIMIT)?;
     Ok(Ran {
         code: out.status.code(),
         stdout: out.stdout,
@@ -153,8 +159,13 @@ pub(crate) fn spawn(mut cmd: draugr::Spec, input: Option<&[u8]>) -> io::Result<R
 }
 
 /// Runs `cmd` and returns its stdout, or the failure when it exits non-zero.
-pub(crate) fn run(what: &'static str, cmd: draugr::Spec, input: Option<&[u8]>) -> Result<Vec<u8>> {
-    let ran = spawn(cmd, input)?;
+pub(crate) fn run(
+    b: &saman::Blocking,
+    what: &'static str,
+    cmd: draugr::Spec,
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let ran = spawn(b, cmd, input)?;
     if ran.code == Some(0) {
         Ok(ran.stdout)
     } else {
@@ -176,29 +187,37 @@ mod tests {
     /// file of a linked worktree, at or above the path; a folder in none has none.
     #[test]
     fn git_above_finds_the_work_tree_a_path_is_in() {
-        let d = tempfile::tempdir().unwrap();
-        let clean = d.path().join("clean/deep/er");
-        fs::create_dir_all(&clean).unwrap();
-        assert_eq!(git_above(&clean), None);
-        let tree = d.path().join("tree");
-        let inside = tree.join("a/b");
-        fs::create_dir_all(tree.join(".git")).unwrap();
-        fs::create_dir_all(&inside).unwrap();
-        assert_eq!(git_above(&inside), Some(tree.clone()));
-        assert_eq!(git_above(&tree), Some(tree.clone()), "the work tree itself");
-        // a linked worktree has a `.git` file
-        let linked = d.path().join("linked");
-        fs::create_dir_all(linked.join("x")).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&linked.join(".git")),
-            "gitdir: /elsewhere\n".as_bytes(),
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let clean = d.path().join("clean/deep/er");
+            eitri::fs::create_dir_all(b, &clean).unwrap();
+            assert_eq!(git_above(b, &clean), None);
+            let tree = d.path().join("tree");
+            let inside = tree.join("a/b");
+            eitri::fs::create_dir_all(b, tree.join(".git")).unwrap();
+            eitri::fs::create_dir_all(b, &inside).unwrap();
+            assert_eq!(git_above(b, &inside), Some(tree.clone()));
+            assert_eq!(
+                git_above(b, &tree),
+                Some(tree.clone()),
+                "the work tree itself"
+            );
+            // a linked worktree has a `.git` file
+            let linked = d.path().join("linked");
+            eitri::fs::create_dir_all(b, linked.join("x")).unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&linked.join(".git")),
+                "gitdir: /elsewhere\n".as_bytes(),
+            )
+            .unwrap();
+            assert_eq!(git_above(b, &linked.join("x")), Some(linked));
+            // the nearest one
+            let nested = tree.join("a/inner");
+            eitri::fs::create_dir_all(b, nested.join(".git")).unwrap();
+            eitri::fs::create_dir_all(b, nested.join("c")).unwrap();
+            assert_eq!(git_above(b, &nested.join("c")), Some(nested));
+        })
         .unwrap();
-        assert_eq!(git_above(&linked.join("x")), Some(linked));
-        // the nearest one
-        let nested = tree.join("a/inner");
-        fs::create_dir_all(nested.join(".git")).unwrap();
-        fs::create_dir_all(nested.join("c")).unwrap();
-        assert_eq!(git_above(&nested.join("c")), Some(nested));
     }
 }

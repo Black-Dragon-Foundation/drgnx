@@ -54,7 +54,9 @@ pub(super) fn transition(bus: &straumr::Bus, conn: &Connection, tx: i64, touched
     let Some(instance) = instance(conn) else {
         return;
     };
-    // a write that touched nothing a change names is still a version: the counter never skips, so no subscriber resyncs
+    // a write that kept its tx row and touched nothing a change names (a keyed one, whose row holds its answer, or one
+    // that wrote only bookkeeping) is still a version: the counter never skips, so no subscriber resyncs. A write without
+    // a req that changed no row keeps no tx row and never comes here (the writer's `one`).
     let version = u64::try_from(tx).unwrap_or(0);
     let store = straumr::StoreId::from(STORE);
     if touched.rows.len() > MAX_NAMED {

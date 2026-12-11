@@ -18,8 +18,6 @@ pub struct Rates {
     pub store_ms: u64,
     /// The fastest a viewer may ask, ms.
     pub live_min_ms: u64,
-    /// Days of history kept.
-    pub keep_days: u64,
     /// How often the disk readings (statvfs) are taken, s.
     pub disk_every_s: u64,
     /// Whether a GPU reader runs.
@@ -31,7 +29,6 @@ impl Default for Rates {
         Rates {
             store_ms: 1000,
             live_min_ms: 5,
-            keep_days: 14,
             disk_every_s: 60,
             gpu: true,
         }
@@ -58,7 +55,6 @@ impl Rates {
             match k {
                 "store_ms" => r.store_ms = number.unwrap_or(r.store_ms),
                 "live_min_ms" => r.live_min_ms = number.unwrap_or(r.live_min_ms),
-                "keep_days" => r.keep_days = number.unwrap_or(r.keep_days),
                 "disk_every_s" => r.disk_every_s = number.unwrap_or(r.disk_every_s),
                 "gpu" => r.gpu = v.parse().unwrap_or(r.gpu),
                 _ => {}
@@ -157,7 +153,7 @@ pub struct GpuReading {
 /// A GPU reader (NVML, or amdgpu's sysfs), the optional part: its absence is no series, never an error.
 pub trait GpuReader: Send {
     /// The reading now, none when it fails.
-    fn read(&mut self) -> Option<GpuReading>;
+    fn read(&mut self, b: &saman::Blocking) -> Option<GpuReading>;
 }
 
 /// What one watcher gets from a tick.
@@ -232,9 +228,15 @@ struct Book {
 }
 
 /// FILES' text for BOOK's slot K (the file NAME in its directory).
-fn read<'a>(files: &'a mut Files, book: &mut Book, k: usize, name: &str) -> Option<&'a str> {
+fn read<'a>(
+    b: &saman::Blocking,
+    files: &'a mut Files,
+    book: &mut Book,
+    k: usize,
+    name: &str,
+) -> Option<&'a str> {
     let Book { dir, slots, .. } = book;
-    files.text(&mut slots[k], dir, name)
+    files.text(b, &mut slots[k], dir, name)
 }
 
 const RUNNER_FILES: [&str; 7] = [
@@ -267,10 +269,16 @@ struct Files {
 
 impl Files {
     /// The text of NAME in DIR now through SLOT, or none when it can't be read.
-    fn text(&mut self, slot: &mut Slot, dir: &Path, name: &str) -> Option<&str> {
+    fn text(
+        &mut self,
+        b: &saman::Blocking,
+        slot: &mut Slot,
+        dir: &Path,
+        name: &str,
+    ) -> Option<&str> {
         use std::os::unix::fs::FileExt as _;
         if matches!(slot, Slot::Unopened) {
-            *slot = match eitri::open_read(std::path::Path::new(&dir.join(name))) {
+            *slot = match eitri::open_read(b, std::path::Path::new(&dir.join(name))) {
                 Ok(f) => Slot::Open(f),
                 Err(_) => Slot::Missing,
             };
@@ -547,11 +555,11 @@ impl Engine {
 
     /// Samples when one is due at NOW_MS and returns what the watchers are to hear (a watcher hears at its own rate;
     /// frames of a rate under 16 ms are batched per 16 ms).
-    pub fn tick(&mut self, now_ms: u64) -> Vec<Out> {
+    pub fn tick(&mut self, b: &saman::Blocking, now_ms: u64) -> Vec<Out> {
         if now_ms >= self.next_due_ms() {
             self.last_sample = Some(now_ms);
             self.taken += 1;
-            self.sample(now_ms);
+            self.sample(b, now_ms);
             self.feed_store(now_ms);
             self.hear(now_ms);
         }
@@ -570,14 +578,14 @@ impl Engine {
             }
         }
         if !self.to_write.is_empty() {
-            self.write_out();
+            self.write_out(b);
         }
         out
     }
 
     /// The history RANGE asks for: the store's, the records waiting to be written and the windows still open.
-    pub fn range(&self, r: &Range) -> Ranged {
-        let mut recs = self.store.read(r.from, r.to);
+    pub fn range(&self, b2: &saman::Blocking, r: &Range) -> Ranged {
+        let mut recs = self.store.read(b2, r.from, r.to);
         recs.extend(self.to_write.iter().cloned());
         for (level, ids) in &self.accs {
             for (id, metrics) in ids {
@@ -603,8 +611,8 @@ impl Engine {
         super::telemetry_store::ranged(recs, r)
     }
 
-    /// Writes the open windows out and prunes at `keep_days`.
-    pub fn flush(&mut self, now_ms: u64) {
+    /// Writes the open windows out. Old day files are disk items: the disk engine removes them past `max-age`.
+    pub fn flush(&mut self, b: &saman::Blocking) {
         let accs = std::mem::take(&mut self.accs);
         for (level, ids) in accs {
             for (id, metrics) in ids {
@@ -620,13 +628,12 @@ impl Engine {
                 }
             }
         }
-        self.write_out();
-        self.store.prune(now_ms, self.rates.keep_days);
+        self.write_out(b);
     }
 
-    fn write_out(&mut self) {
+    fn write_out(&mut self, b: &saman::Blocking) {
         let recs = std::mem::take(&mut self.to_write);
-        if let Err(e) = self.store.append(&recs) {
+        if let Err(e) = self.store.append(b, &recs) {
             annall::eline!("sleipnir serve: telemetry: {e}");
         }
     }
@@ -641,7 +648,7 @@ impl Engine {
     }
 
     /// One sampling: every series of the machine and the targets, into the scratch.
-    fn sample(&mut self, now_ms: u64) {
+    fn sample(&mut self, b2: &saman::Blocking, now_ms: u64) {
         self.scratch.clear();
         if self.taken.is_multiple_of(RETRY) {
             for b in &mut self.books {
@@ -654,7 +661,7 @@ impl Engine {
         }
         let mut prev = self.books[0].prev;
         let dt = prev_dt(prev.at_ms, now_ms);
-        let kb = read(&mut self.files, &mut self.books[0], 0, RUNNER_FILES[0])
+        let kb = read(b2, &mut self.files, &mut self.books[0], 0, RUNNER_FILES[0])
             .and_then(|t| after(t, "MemAvailable:", ":"))
             .and_then(number);
         if let Some(kb) = kb {
@@ -666,7 +673,7 @@ impl Engine {
         {
             prev.slow_at = Some(now_ms);
             for (k, m) in [(1, M_PSI_CPU), (2, M_PSI_MEM), (3, M_PSI_IO)] {
-                let v = read(&mut self.files, &mut self.books[0], k, RUNNER_FILES[k])
+                let v = read(b2, &mut self.files, &mut self.books[0], k, RUNNER_FILES[k])
                     .and_then(|t| after(t, "some", "avg10="))
                     .and_then(number);
                 if let Some(v) = v {
@@ -674,18 +681,19 @@ impl Engine {
                 }
             }
         }
-        let busy =
-            read(&mut self.files, &mut self.books[0], 4, RUNNER_FILES[4]).and_then(busy_seconds);
+        let busy = read(b2, &mut self.files, &mut self.books[0], 4, RUNNER_FILES[4])
+            .and_then(busy_seconds);
         if let (Some(now), Some(then), Some(dt)) = (busy, prev.cpu, dt) {
             self.push(Level::Runner, 0, M_CPU, (now - then) / dt);
         }
         prev.cpu = busy.or(prev.cpu);
-        let sectors = read(&mut self.files, &mut self.books[0], 5, RUNNER_FILES[5]).map(disk_bytes);
+        let sectors =
+            read(b2, &mut self.files, &mut self.books[0], 5, RUNNER_FILES[5]).map(disk_bytes);
         if let (Some(now), Some(then), Some(dt)) = (sectors, prev.io_bytes, dt) {
             self.push(Level::Runner, 0, M_IO, (now - then) / MIB / dt);
         }
         prev.io_bytes = sectors.or(prev.io_bytes);
-        let net = read(&mut self.files, &mut self.books[0], 6, RUNNER_FILES[6]).map(net_bytes);
+        let net = read(b2, &mut self.files, &mut self.books[0], 6, RUNNER_FILES[6]).map(net_bytes);
         if let (Some((rx, tx)), Some(dt)) = (net, dt) {
             if let (Some(r0), Some(t0)) = (prev.net_rx, prev.net_tx) {
                 self.push(Level::Runner, 0, M_NET_RX, (rx - r0) / MIB / dt);
@@ -716,7 +724,7 @@ impl Engine {
             self.push(Level::Runner, 0, M_HEADROOM, h as f64);
         }
         if self.rates.gpu {
-            let gpu = self.gpu.as_mut().and_then(|g| g.read());
+            let gpu = self.gpu.as_mut().and_then(|g| g.read(b2));
             if let Some(g) = gpu {
                 self.push(Level::Runner, 0, M_GPU_UTIL, g.util);
                 self.push(Level::Runner, 0, M_GPU_MEM, g.mem_mib);
@@ -736,7 +744,7 @@ impl Engine {
             ..prev
         };
         for i in 0..self.targets.len() {
-            self.sample_target(i, now_ms);
+            self.sample_target(b2, i, now_ms);
         }
         self.sum_members();
     }
@@ -778,7 +786,7 @@ impl Engine {
         }
     }
 
-    fn sample_target(&mut self, i: usize, now_ms: u64) {
+    fn sample_target(&mut self, b: &saman::Blocking, i: usize, now_ms: u64) {
         let (level, reserved, used) = {
             let t = &self.targets[i];
             (t.level, t.reserved_mib, t.used_mib)
@@ -794,14 +802,27 @@ impl Engine {
         }
         let mut prev = self.books[index].prev;
         let dt = prev_dt(prev.at_ms, now_ms);
-        let usec = read(&mut self.files, &mut self.books[index], 0, TARGET_FILES[0])
-            .and_then(|t| after(t, "usage_usec", "usage_usec "))
-            .and_then(number);
+        let usec = read(
+            b,
+            &mut self.files,
+            &mut self.books[index],
+            0,
+            TARGET_FILES[0],
+        )
+        .and_then(|t| after(t, "usage_usec", "usage_usec "))
+        .and_then(number);
         if let (Some(now), Some(then), Some(dt)) = (usec, prev.cpu, dt) {
             self.push(level, index, M_CPU, (now - then) / 1e6 / dt);
         }
         prev.cpu = usec.or(prev.cpu);
-        let v = read(&mut self.files, &mut self.books[index], 1, TARGET_FILES[1]).and_then(number);
+        let v = read(
+            b,
+            &mut self.files,
+            &mut self.books[index],
+            1,
+            TARGET_FILES[1],
+        )
+        .and_then(number);
         if let Some(v) = v {
             self.push(level, index, M_MEM, v / MIB);
         }
@@ -813,23 +834,41 @@ impl Engine {
         {
             prev.slow_at = Some(now_ms);
             for (k, m) in [(2, M_MEM_PEAK), (3, M_SWAP)] {
-                let v = read(&mut self.files, &mut self.books[index], k, TARGET_FILES[k])
-                    .and_then(number);
+                let v = read(
+                    b,
+                    &mut self.files,
+                    &mut self.books[index],
+                    k,
+                    TARGET_FILES[k],
+                )
+                .and_then(number);
                 if let Some(v) = v {
                     self.push(level, index, m, v / MIB);
                 }
             }
             for (k, m) in [(4, M_PSI_CPU), (5, M_PSI_MEM), (6, M_PSI_IO)] {
-                let v = read(&mut self.files, &mut self.books[index], k, TARGET_FILES[k])
-                    .and_then(|t| after(t, "some", "avg10="))
-                    .and_then(number);
+                let v = read(
+                    b,
+                    &mut self.files,
+                    &mut self.books[index],
+                    k,
+                    TARGET_FILES[k],
+                )
+                .and_then(|t| after(t, "some", "avg10="))
+                .and_then(number);
                 if let Some(v) = v {
                     self.push(level, index, m, v);
                 }
             }
         }
-        let bytes =
-            read(&mut self.files, &mut self.books[index], 7, TARGET_FILES[7]).map(io_stat_bytes);
+        let bytes = read(
+            b,
+            &mut self.files,
+            &mut self.books[index],
+            7,
+            TARGET_FILES[7],
+        )
+        .map(io_stat_bytes);
         if let (Some(now), Some(then), Some(dt)) = (bytes, prev.io_bytes, dt) {
             self.push(level, index, M_IO, (now - then) / MIB / dt);
         }
@@ -1004,8 +1043,8 @@ pub struct SysfsGpu {
 
 impl SysfsGpu {
     /// The first card under SYS (`/sys`) that has the files, none when there is no such card.
-    pub fn find(sys: &Path) -> Option<SysfsGpu> {
-        let mut cards: Vec<PathBuf> = std::fs::read_dir(sys.join("class/drm"))
+    pub fn find(b: &saman::Blocking, sys: &Path) -> Option<SysfsGpu> {
+        let mut cards: Vec<PathBuf> = eitri::fs::read_dir(b, sys.join("class/drm"))
             .ok()?
             .flatten()
             .filter(|e| {
@@ -1018,10 +1057,10 @@ impl SysfsGpu {
         cards.sort();
         cards.into_iter().find_map(|c| {
             let busy = c.join("device/gpu_busy_percent");
-            busy.exists().then(|| SysfsGpu {
+            eitri::fs::present(b, &busy).then(|| SysfsGpu {
                 vram: c.join("device/mem_info_vram_used"),
                 vram_total: c.join("device/mem_info_vram_total"),
-                hwmon: std::fs::read_dir(c.join("device/hwmon"))
+                hwmon: eitri::fs::read_dir(b, c.join("device/hwmon"))
                     .ok()
                     .and_then(|rd| rd.flatten().map(|e| e.path()).min()),
                 busy,
@@ -1031,9 +1070,9 @@ impl SysfsGpu {
 }
 
 impl GpuReader for SysfsGpu {
-    fn read(&mut self) -> Option<GpuReading> {
+    fn read(&mut self, b2: &saman::Blocking) -> Option<GpuReading> {
         let file = |p: &Path| {
-            eitri::read_string(std::path::Path::new(&p), eitri::SMALL_FILE)
+            eitri::read_string(b2, std::path::Path::new(&p), eitri::SMALL_FILE)
                 .ok()
                 .and_then(|t| number(&t))
         };
@@ -1089,19 +1128,16 @@ pub fn spawn(
     use crate::proto::Frame;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let (tx, rx) = channel::<Cmd>();
-    saman::spawn_thread("serve-telemetry", move || {
+    saman::spawn_thread("serve-telemetry", move |b| {
         let mut flushed = now_ms();
         loop {
             let now = now_ms();
             let wait = engine.next_due_ms().saturating_sub(now).clamp(1, 1000);
-            let cmd = match rx.recv_timeout(std::time::Duration::from_millis(wait)) {
-                Ok(c) => Some(c),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => Some(Cmd::Stop),
-            };
-            match cmd {
-                Some(Cmd::Stop) => break,
-                Some(Cmd::Watch {
+            match saman::recv_timeout(b, &rx, std::time::Duration::from_millis(wait)) {
+                // the bound is the next sampling: the tick below is all it asks
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) | Ok(Cmd::Stop) => break,
+                Ok(Cmd::Watch {
                     id,
                     level,
                     ids,
@@ -1109,18 +1145,17 @@ pub fn spawn(
                 }) => {
                     engine.watch(id, level, ids, every_ms, now_ms());
                 }
-                Some(Cmd::Unwatch(id)) => engine.unwatch(id),
-                Some(Cmd::Range { id, range }) => emit(Frame::TelemetryRanged {
+                Ok(Cmd::Unwatch(id)) => engine.unwatch(id),
+                Ok(Cmd::Range { id, range }) => emit(Frame::TelemetryRanged {
                     id,
-                    ranged: engine.range(&range),
+                    ranged: engine.range(b, &range),
                 }),
-                Some(Cmd::Targets(t, h)) => engine.set_targets(t, h),
-                Some(Cmd::Mark(m)) => engine.mark(m),
-                Some(Cmd::Rates(r)) => engine.set_rates(r),
-                None => {}
+                Ok(Cmd::Targets(t, h)) => engine.set_targets(t, h),
+                Ok(Cmd::Mark(m)) => engine.mark(m),
+                Ok(Cmd::Rates(r)) => engine.set_rates(r),
             }
             let now = now_ms();
-            for o in engine.tick(now) {
+            for o in engine.tick(b, now) {
                 emit(Frame::Telemetry {
                     id: o.watch,
                     every_ms: o.every_ms,
@@ -1130,10 +1165,10 @@ pub fn spawn(
             }
             if now.saturating_sub(flushed) >= FLUSH_EVERY_MS {
                 flushed = now;
-                engine.flush(now);
+                engine.flush(b);
             }
         }
-        engine.flush(now_ms());
+        engine.flush(b);
     })
     .map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(tx)
@@ -1155,30 +1190,32 @@ mod tests {
     }
 
     impl Tree {
-        fn new() -> Tree {
+        fn new(b: &saman::Blocking) -> Tree {
             let t = tempfile::tempdir().unwrap();
             let me = Tree { t };
             me.put(
+                b,
                 "proc/meminfo",
                 "MemTotal: 16384000 kB\nMemAvailable: 8192000 kB\n",
             );
             for w in ["cpu", "memory", "io"] {
-                me.put(
+                me.put(b,
                     &format!("proc/pressure/{w}"),
                     "some avg10=1.50 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n",
                 );
             }
-            me.put("proc/stat", "cpu  100 0 100 800 0 0 0 0 0 0\n");
+            me.put(b, "proc/stat", "cpu  100 0 100 800 0 0 0 0 0 0\n");
             me.put(
+                b,
                 "proc/diskstats",
                 "   8       0 sda 10 0 2048 0 5 0 4096 0 0 0 0 0\n",
             );
-            me.put(
+            me.put(b,
                 "proc/net/dev",
                 "Inter-|   Receive |  Transmit\n face |bytes packets|bytes packets\n  eth0: 1048576 10 0 0 0 0 0 0 2097152 10 0 0 0 0 0 0\n",
             );
-            me.job("jobs/a3f", 1_000_000, 1024 * MIB, 1_048_576);
-            me.job("slots/s1-0", 500_000, 256 * MIB, 0);
+            me.job(b, "jobs/a3f", 1_000_000, 1024 * MIB, 1_048_576);
+            me.job(b, "slots/s1-0", 500_000, 256 * MIB, 0);
             me
         }
 
@@ -1186,36 +1223,38 @@ mod tests {
             self.t.path().join(rel)
         }
 
-        fn put(&self, rel: &str, text: &str) {
+        fn put(&self, b: &saman::Blocking, rel: &str, text: &str) {
             let p = self.path(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             // a file the engine holds open is rewritten where it is, as a kernel file is
-            if p.exists() {
-                eitri::write_in_place(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
+            if eitri::fs::present(b, &p) {
+                eitri::write_in_place(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
                     .unwrap();
             } else {
-                eitri::replace_file(std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
+                eitri::replace_file(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
                     .unwrap();
             }
         }
 
         /// A cgroup directory with CPU_US of CPU time used, MEM bytes in use and READ bytes read.
-        fn job(&self, rel: &str, cpu_us: u64, mem: u64, read: u64) {
+        fn job(&self, b: &saman::Blocking, rel: &str, cpu_us: u64, mem: u64, read: u64) {
             let d = format!("cgroup/{rel}");
             self.put(
+                b,
                 &format!("{d}/cpu.stat"),
                 &format!("usage_usec {cpu_us}\nuser_usec 1\n"),
             );
-            self.put(&format!("{d}/memory.current"), &format!("{mem}\n"));
-            self.put(&format!("{d}/memory.peak"), &format!("{}\n", mem * 2));
-            self.put(&format!("{d}/memory.swap.current"), "0\n");
+            self.put(b, &format!("{d}/memory.current"), &format!("{mem}\n"));
+            self.put(b, &format!("{d}/memory.peak"), &format!("{}\n", mem * 2));
+            self.put(b, &format!("{d}/memory.swap.current"), "0\n");
             for w in ["cpu", "memory", "io"] {
-                self.put(
+                self.put(b,
                     &format!("{d}/{w}.pressure"),
                     "some avg10=2.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n",
                 );
             }
             self.put(
+                b,
                 &format!("{d}/io.stat"),
                 &format!("8:0 rbytes={read} wbytes=2097152 rios=1 wios=1\n"),
             );
@@ -1252,187 +1291,212 @@ mod tests {
     }
 
     /// Sample ids of LEVEL heard by WATCH over the ticks 0..=TO_MS step 1.
-    fn run(e: &mut Engine, to_ms: u64) -> Vec<Out> {
-        (0..=to_ms).flat_map(|t| e.tick(t)).collect()
+    fn run(b: &saman::Blocking, e: &mut Engine, to_ms: u64) -> Vec<Out> {
+        (0..=to_ms).flat_map(|t| e.tick(b, t)).collect()
     }
 
     /// [D] pure (a fixture tree): the sampler reads the machine's series, a slot's and a job's from files, a rate
     /// from two readings (CPU seconds over seconds, bytes over seconds), a level from one.
     #[test]
     fn the_sampler_reads_slot_job_and_machine_series() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        e.watch(1, Level::Runner, vec![], 1000, 0);
-        e.watch(2, Level::Job, vec![], 1000, 0);
-        e.watch(3, Level::Slot, vec![], 1000, 0);
-        e.watch(4, Level::Reservation, vec![], 1000, 0);
-        let first = e.tick(0);
-        // two seconds later: 2 s of CPU in the job, 2 MiB read, the machine's 200 busy jiffies of 100 Hz
-        t.job("jobs/a3f", 3_000_000, 1024 * MIB, 3 * MIB);
-        t.put("proc/stat", "cpu  200 0 200 800 0 0 0 0 0 0\n");
-        t.put(
-            "proc/diskstats",
-            "   8       0 sda 10 0 6144 0 5 0 4096 0 0 0 0 0\n",
-        );
-        let second = e.tick(2000);
-        let all: Vec<Out> = first.into_iter().chain(second).collect();
-        let job = values(&all, Level::Job, "a3f");
-        assert_eq!(job.len(), 2);
-        let j = &job[1].1;
-        assert_eq!(j["cpu"], 1.0, "2 s of CPU over 2 s");
-        assert_eq!(j["mem_mib"], 1024.0);
-        assert_eq!(j["mem_peak_mib"], 2048.0);
-        assert_eq!(j["swap_mib"], 0.0);
-        assert_eq!(j["psi_cpu"], 2.0);
-        assert_eq!(j["io_mibs"], 1.0, "2 MiB over 2 s");
-        let slot = values(&all, Level::Slot, "s1-0");
-        assert_eq!(slot[1].1["mem_mib"], 256.0);
-        let m = &values(&all, Level::Runner, "runner")[1].1;
-        assert_eq!(m["mem_avail_mib"], 8000.0);
-        assert_eq!(m["psi_mem"], 1.5);
-        assert_eq!(
-            m["cpu"], 1.0,
-            "100 jiffies of work over 2 s at 100 Hz, twice"
-        );
-        assert_eq!(m["io_mibs"], 1.0, "4096 sectors of 512 B over 2 s");
-        assert_eq!(m["jobs"], 1.0);
-        assert!(m["disk_free_gb"] >= 0.0);
-        let r = &values(&all, Level::Reservation, "a3f")[1].1;
-        assert_eq!((r["reserved_mib"], r["used_mib"]), (4096.0, 1024.0));
-        assert_eq!(m["headroom_mib"], 1234.0);
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            e.watch(1, Level::Runner, vec![], 1000, 0);
+            e.watch(2, Level::Job, vec![], 1000, 0);
+            e.watch(3, Level::Slot, vec![], 1000, 0);
+            e.watch(4, Level::Reservation, vec![], 1000, 0);
+            let first = e.tick(b, 0);
+            // two seconds later: 2 s of CPU in the job, 2 MiB read, the machine's 200 busy jiffies of 100 Hz
+            t.job(b, "jobs/a3f", 3_000_000, 1024 * MIB, 3 * MIB);
+            t.put(b, "proc/stat", "cpu  200 0 200 800 0 0 0 0 0 0\n");
+            t.put(
+                b,
+                "proc/diskstats",
+                "   8       0 sda 10 0 6144 0 5 0 4096 0 0 0 0 0\n",
+            );
+            let second = e.tick(b, 2000);
+            let all: Vec<Out> = first.into_iter().chain(second).collect();
+            let job = values(&all, Level::Job, "a3f");
+            assert_eq!(job.len(), 2);
+            let j = &job[1].1;
+            assert_eq!(j["cpu"], 1.0, "2 s of CPU over 2 s");
+            assert_eq!(j["mem_mib"], 1024.0);
+            assert_eq!(j["mem_peak_mib"], 2048.0);
+            assert_eq!(j["swap_mib"], 0.0);
+            assert_eq!(j["psi_cpu"], 2.0);
+            assert_eq!(j["io_mibs"], 1.0, "2 MiB over 2 s");
+            let slot = values(&all, Level::Slot, "s1-0");
+            assert_eq!(slot[1].1["mem_mib"], 256.0);
+            let m = &values(&all, Level::Runner, "runner")[1].1;
+            assert_eq!(m["mem_avail_mib"], 8000.0);
+            assert_eq!(m["psi_mem"], 1.5);
+            assert_eq!(
+                m["cpu"], 1.0,
+                "100 jiffies of work over 2 s at 100 Hz, twice"
+            );
+            assert_eq!(m["io_mibs"], 1.0, "4096 sectors of 512 B over 2 s");
+            assert_eq!(m["jobs"], 1.0);
+            assert!(m["disk_free_gb"] >= 0.0);
+            let r = &values(&all, Level::Reservation, "a3f")[1].1;
+            assert_eq!((r["reserved_mib"], r["used_mib"]), (4096.0, 1024.0));
+            assert_eq!(m["headroom_mib"], 1234.0);
+        })
+        .unwrap();
     }
 
     /// [D] pure (a fixture tree): a slot with no cgroup of its own reads as the sum of the jobs on it, and counts them.
     #[test]
     fn a_slot_reads_as_the_sum_of_its_jobs() {
-        let t = Tree::new();
-        t.job("jobs/b4c", 500_000, 512 * MIB, 0);
-        let mut e = t.engine(Rates::default());
-        e.set_targets(
-            vec![
-                Target::job("a3f", "jobs/a3f".into()),
-                Target::job("b4c", "jobs/b4c".into()),
-                Target::job("zzz", "jobs/a3f".into()),
-                Target::slot("s9-0", None, vec!["a3f".into(), "b4c".into()]),
-            ],
-            None,
-        );
-        e.watch(1, Level::Slot, vec![], 1000, 0);
-        let first = e.tick(0);
-        t.job("jobs/a3f", 3_000_000, 1024 * MIB, 1_048_576);
-        t.job("jobs/b4c", 1_500_000, 512 * MIB, 0);
-        let second = e.tick(2000);
-        let all: Vec<Out> = first.into_iter().chain(second).collect();
-        let slot = values(&all, Level::Slot, "s9-0");
-        assert_eq!(slot.len(), 2);
-        let v = &slot[1].1;
-        assert_eq!(
-            v["mem_mib"], 1536.0,
-            "a3f's 1024 and b4c's 512; zzz is not on it"
-        );
-        assert_eq!(v["cpu"], 1.0 + 0.5, "2 s of CPU and 1 s over 2 s");
-        assert_eq!(v["jobs"], 2.0);
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            t.job(b, "jobs/b4c", 500_000, 512 * MIB, 0);
+            let mut e = t.engine(Rates::default());
+            e.set_targets(
+                vec![
+                    Target::job("a3f", "jobs/a3f".into()),
+                    Target::job("b4c", "jobs/b4c".into()),
+                    Target::job("zzz", "jobs/a3f".into()),
+                    Target::slot("s9-0", None, vec!["a3f".into(), "b4c".into()]),
+                ],
+                None,
+            );
+            e.watch(1, Level::Slot, vec![], 1000, 0);
+            let first = e.tick(b, 0);
+            t.job(b, "jobs/a3f", 3_000_000, 1024 * MIB, 1_048_576);
+            t.job(b, "jobs/b4c", 1_500_000, 512 * MIB, 0);
+            let second = e.tick(b, 2000);
+            let all: Vec<Out> = first.into_iter().chain(second).collect();
+            let slot = values(&all, Level::Slot, "s9-0");
+            assert_eq!(slot.len(), 2);
+            let v = &slot[1].1;
+            assert_eq!(
+                v["mem_mib"], 1536.0,
+                "a3f's 1024 and b4c's 512; zzz is not on it"
+            );
+            assert_eq!(v["cpu"], 1.0 + 0.5, "2 s of CPU and 1 s over 2 s");
+            assert_eq!(v["jobs"], 2.0);
+        })
+        .unwrap();
     }
 
     /// [D] pure: a viewer hears samples at the rate it asked, to the millisecond.
     #[test]
     fn a_subscriber_gets_samples_at_its_asked_rate() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        assert_eq!(e.watch(1, Level::Job, vec![], 50, 0), 50);
-        let outs = run(&mut e, 500);
-        let at: Vec<u64> = values(&outs, Level::Job, "a3f")
-            .iter()
-            .map(|v| v.0)
-            .collect();
-        assert_eq!(at, (0..=10).map(|n| n * 50).collect::<Vec<_>>());
-        assert!(outs.iter().all(|o| o.watch == 1 && o.every_ms == 50));
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            assert_eq!(e.watch(1, Level::Job, vec![], 50, 0), 50);
+            let outs = run(b, &mut e, 500);
+            let at: Vec<u64> = values(&outs, Level::Job, "a3f")
+                .iter()
+                .map(|v| v.0)
+                .collect();
+            assert_eq!(at, (0..=10).map(|n| n * 50).collect::<Vec<_>>());
+            assert!(outs.iter().all(|o| o.watch == 1 && o.every_ms == 50));
+        })
+        .unwrap();
     }
 
     /// [D] pure: a rate below `live_min_ms` is the floor, and the engine's own interval follows.
     #[test]
     fn a_rate_below_live_min_is_clamped() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        assert_eq!(e.watch(1, Level::Job, vec![], 1, 0), 5);
-        assert_eq!(e.interval_ms(), 5);
-        let outs = run(&mut e, 40);
-        let at: Vec<u64> = values(&outs, Level::Job, "a3f")
-            .iter()
-            .map(|v| v.0)
-            .collect();
-        assert!(at.windows(2).all(|w| w[1] - w[0] == 5), "{at:?}");
-        assert!(at.len() >= 8, "{at:?}");
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            assert_eq!(e.watch(1, Level::Job, vec![], 1, 0), 5);
+            assert_eq!(e.interval_ms(), 5);
+            let outs = run(b, &mut e, 40);
+            let at: Vec<u64> = values(&outs, Level::Job, "a3f")
+                .iter()
+                .map(|v| v.0)
+                .collect();
+            assert!(at.windows(2).all(|w| w[1] - w[0] == 5), "{at:?}");
+            assert!(at.len() >= 8, "{at:?}");
+        })
+        .unwrap();
     }
 
     /// [D] pure: with nobody watching the engine samples at the store rate and says nothing to anyone.
     #[test]
     fn no_subscriber_falls_back_to_store_rate() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        assert_eq!(e.interval_ms(), 1000);
-        let outs = run(&mut e, 3000);
-        assert!(outs.is_empty());
-        assert_eq!(e.taken(), 4, "at 0, 1000, 2000 and 3000");
-        // the viewer goes: back to the store rate
-        e.watch(1, Level::Job, vec![], 20, 3000);
-        assert_eq!(e.interval_ms(), 20);
-        e.unwatch(1);
-        assert_eq!(e.interval_ms(), 1000);
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            assert_eq!(e.interval_ms(), 1000);
+            let outs = run(b, &mut e, 3000);
+            assert!(outs.is_empty());
+            assert_eq!(e.taken(), 4, "at 0, 1000, 2000 and 3000");
+            // the viewer goes: back to the store rate
+            e.watch(1, Level::Job, vec![], 20, 3000);
+            assert_eq!(e.interval_ms(), 20);
+            e.unwatch(1);
+            assert_eq!(e.interval_ms(), 1000);
+        })
+        .unwrap();
     }
 
     /// [D] pure: two viewers share one sampler at the faster rate; the slower hears at its own.
     #[test]
     fn two_subscribers_share_one_sampler_at_the_faster_rate() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        e.watch(1, Level::Job, vec![], 100, 0);
-        e.watch(2, Level::Job, vec![], 20, 0);
-        assert_eq!(e.interval_ms(), 20);
-        let outs = run(&mut e, 200);
-        assert_eq!(e.taken(), 11, "one sampler, at the faster rate");
-        let of = |w: u64| -> Vec<u64> {
-            let mine: Vec<Out> = outs.iter().filter(|o| o.watch == w).cloned().collect();
-            values(&mine, Level::Job, "a3f")
-                .iter()
-                .map(|v| v.0)
-                .collect()
-        };
-        assert_eq!(of(1), [0, 100, 200]);
-        assert_eq!(of(2).len(), 11);
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            e.watch(1, Level::Job, vec![], 100, 0);
+            e.watch(2, Level::Job, vec![], 20, 0);
+            assert_eq!(e.interval_ms(), 20);
+            let outs = run(b, &mut e, 200);
+            assert_eq!(e.taken(), 11, "one sampler, at the faster rate");
+            let of = |w: u64| -> Vec<u64> {
+                let mine: Vec<Out> = outs.iter().filter(|o| o.watch == w).cloned().collect();
+                values(&mine, Level::Job, "a3f")
+                    .iter()
+                    .map(|v| v.0)
+                    .collect()
+            };
+            assert_eq!(of(1), [0, 100, 200]);
+            assert_eq!(of(2).len(), 11);
+        })
+        .unwrap();
     }
 
     /// [D] pure: a rate change reaches the running engine: the interval, a viewer's clamp and the stored window.
     #[test]
     fn a_rate_change_applies_without_restart() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        assert_eq!(e.watch(1, Level::Job, vec![], 5, 0), 5);
-        e.set_rates(Rates {
-            live_min_ms: 25,
-            ..Rates::default()
-        });
-        assert_eq!(e.interval_ms(), 25, "the viewer's 5 is clamped again");
-        e.unwatch(1);
-        e.set_rates(Rates {
-            store_ms: 200,
-            ..Rates::default()
-        });
-        assert_eq!(e.interval_ms(), 200);
-        for n in 0..=5 {
-            e.tick(n * 200);
-        }
-        e.flush(1000);
-        let r = e.range(&Range {
-            level: Level::Job,
-            ids: vec![],
-            from: 0,
-            to: 2000,
-            step_ms: 0,
-        });
-        let mem = r.series.iter().find(|s| s.metric == "mem_mib").unwrap();
-        let ts: Vec<u64> = mem.points.iter().map(|p| p.t).collect();
-        assert_eq!(ts, [0, 200, 400, 600, 800, 1000]);
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            assert_eq!(e.watch(1, Level::Job, vec![], 5, 0), 5);
+            e.set_rates(Rates {
+                live_min_ms: 25,
+                ..Rates::default()
+            });
+            assert_eq!(e.interval_ms(), 25, "the viewer's 5 is clamped again");
+            e.unwatch(1);
+            e.set_rates(Rates {
+                store_ms: 200,
+                ..Rates::default()
+            });
+            assert_eq!(e.interval_ms(), 200);
+            for n in 0..=5 {
+                e.tick(b, n * 200);
+            }
+            e.flush(b);
+            let r = e.range(
+                b,
+                &Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: 0,
+                    to: 2000,
+                    step_ms: 0,
+                },
+            );
+            let mem = r.series.iter().find(|s| s.metric == "mem_mib").unwrap();
+            let ts: Vec<u64> = mem.points.iter().map(|p| p.t).collect();
+            assert_eq!(ts, [0, 200, 400, 600, 800, 1000]);
+        })
+        .unwrap();
     }
 
     /// [D] pure: the headroom line is admission's own budget.
@@ -1470,7 +1534,7 @@ mod tests {
     /// A card that always reads the same.
     struct Fixed(GpuReading);
     impl GpuReader for Fixed {
-        fn read(&mut self) -> Option<GpuReading> {
+        fn read(&mut self, _b: &saman::Blocking) -> Option<GpuReading> {
             Some(self.0)
         }
     }
@@ -1489,91 +1553,102 @@ mod tests {
     /// `gpu = false` a reader is not asked.
     #[test]
     fn no_gpu_reader_means_no_gpu_series_not_an_error() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        e.watch(1, Level::Runner, vec![], 100, 0);
-        let outs = e.tick(0);
-        let m = &values(&outs, Level::Runner, "runner")[0].1;
-        assert!(!m.contains_key("gpu_util") && !m.contains_key("gpu_mem_mib"));
-        let mut g = Engine::new(
-            t.roots(),
-            Rates::default(),
-            &t.path("telemetry-gpu"),
-            Some(Box::new(Fixed(card()))),
-        );
-        g.watch(1, Level::Runner, vec![], 100, 0);
-        let m = &values(&g.tick(0), Level::Runner, "runner")[0].1.clone();
-        assert_eq!(
-            [
-                m["gpu_util"],
-                m["gpu_mem_mib"],
-                m["gpu_mem_total_mib"],
-                m["gpu_temp_c"],
-                m["gpu_power_w"]
-            ],
-            [40.0, 2048.0, 24_576.0, 61.0, 215.5]
-        );
-        // what a reader can't tell has no series
-        let mut part = Engine::new(
-            t.roots(),
-            Rates::default(),
-            &t.path("telemetry-part"),
-            Some(Box::new(Fixed(GpuReading {
-                temp_c: None,
-                power_w: None,
-                ..card()
-            }))),
-        );
-        part.watch(1, Level::Runner, vec![], 100, 0);
-        let m = &values(&part.tick(0), Level::Runner, "runner")[0].1.clone();
-        assert!(m.contains_key("gpu_util") && !m.contains_key("gpu_temp_c"));
-        assert!(!m.contains_key("gpu_power_w"));
-        let mut off = Engine::new(
-            t.roots(),
-            Rates {
-                gpu: false,
-                ..Rates::default()
-            },
-            &t.path("telemetry-off"),
-            Some(Box::new(Fixed(card()))),
-        );
-        off.watch(1, Level::Runner, vec![], 100, 0);
-        assert!(
-            !values(&off.tick(0), Level::Runner, "runner")[0]
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            e.watch(1, Level::Runner, vec![], 100, 0);
+            let outs = e.tick(b, 0);
+            let m = &values(&outs, Level::Runner, "runner")[0].1;
+            assert!(!m.contains_key("gpu_util") && !m.contains_key("gpu_mem_mib"));
+            let mut g = Engine::new(
+                t.roots(),
+                Rates::default(),
+                &t.path("telemetry-gpu"),
+                Some(Box::new(Fixed(card()))),
+            );
+            g.watch(1, Level::Runner, vec![], 100, 0);
+            let m = &values(&g.tick(b, 0), Level::Runner, "runner")[0].1.clone();
+            assert_eq!(
+                [
+                    m["gpu_util"],
+                    m["gpu_mem_mib"],
+                    m["gpu_mem_total_mib"],
+                    m["gpu_temp_c"],
+                    m["gpu_power_w"]
+                ],
+                [40.0, 2048.0, 24_576.0, 61.0, 215.5]
+            );
+            // what a reader can't tell has no series
+            let mut part = Engine::new(
+                t.roots(),
+                Rates::default(),
+                &t.path("telemetry-part"),
+                Some(Box::new(Fixed(GpuReading {
+                    temp_c: None,
+                    power_w: None,
+                    ..card()
+                }))),
+            );
+            part.watch(1, Level::Runner, vec![], 100, 0);
+            let m = &values(&part.tick(b, 0), Level::Runner, "runner")[0]
                 .1
-                .contains_key("gpu_util")
-        );
+                .clone();
+            assert!(m.contains_key("gpu_util") && !m.contains_key("gpu_temp_c"));
+            assert!(!m.contains_key("gpu_power_w"));
+            let mut off = Engine::new(
+                t.roots(),
+                Rates {
+                    gpu: false,
+                    ..Rates::default()
+                },
+                &t.path("telemetry-off"),
+                Some(Box::new(Fixed(card()))),
+            );
+            off.watch(1, Level::Runner, vec![], 100, 0);
+            assert!(
+                !values(&off.tick(b, 0), Level::Runner, "runner")[0]
+                    .1
+                    .contains_key("gpu_util")
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure: a marker rides the next frame to the viewers and is in the history at its time.
     #[test]
     fn event_markers_share_the_timeline() {
-        let t = Tree::new();
-        let mut e = t.engine(Rates::default());
-        e.watch(1, Level::Job, vec![], 100, 0);
-        e.tick(0);
-        e.mark(Marker {
-            at_ms: 40,
-            id: "a3f".into(),
-            kind: "paused".into(),
-            detail: "pressure".into(),
-        });
-        let outs = e.tick(100);
-        let heard: Vec<&Marker> = outs.iter().flat_map(|o| o.markers.iter()).collect();
-        assert_eq!(heard.len(), 1);
-        assert_eq!((heard[0].kind.as_str(), heard[0].at_ms), ("paused", 40));
-        e.flush(100);
-        let r = e.range(&Range {
-            level: Level::Job,
-            ids: vec![],
-            from: 0,
-            to: 1000,
-            step_ms: 0,
-        });
-        assert_eq!(r.markers.len(), 1);
-        assert_eq!(r.markers[0].detail, "pressure");
-        // the series the marker sits beside is on the same clock
-        assert!(r.series.iter().any(|s| s.points.iter().any(|p| p.t <= 40)));
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            let mut e = t.engine(Rates::default());
+            e.watch(1, Level::Job, vec![], 100, 0);
+            e.tick(b, 0);
+            e.mark(Marker {
+                at_ms: 40,
+                id: "a3f".into(),
+                kind: "paused".into(),
+                detail: "pressure".into(),
+            });
+            let outs = e.tick(b, 100);
+            let heard: Vec<&Marker> = outs.iter().flat_map(|o| o.markers.iter()).collect();
+            assert_eq!(heard.len(), 1);
+            assert_eq!((heard[0].kind.as_str(), heard[0].at_ms), ("paused", 40));
+            e.flush(b);
+            let r = e.range(
+                b,
+                &Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: 0,
+                    to: 1000,
+                    step_ms: 0,
+                },
+            );
+            assert_eq!(r.markers.len(), 1);
+            assert_eq!(r.markers[0].detail, "pressure");
+            // the series the marker sits beside is on the same clock
+            assert!(r.series.iter().any(|s| s.points.iter().any(|p| p.t <= 40)));
+        })
+        .unwrap();
     }
 
     /// [D] pure: the metric bytes the sampler uses are the format's.
@@ -1626,103 +1701,115 @@ mod tests {
     /// such card has no reader.
     #[test]
     fn an_amdgpu_card_reads_from_sysfs() {
-        let t = Tree::new();
-        assert!(SysfsGpu::find(&t.path("sys")).is_none());
-        t.put("sys/class/drm/card0-DP-1/status", "connected\n");
-        t.put("sys/class/drm/card1/device/gpu_busy_percent", "37\n");
-        t.put(
-            "sys/class/drm/card1/device/mem_info_vram_used",
-            &format!("{}\n", 2048 * MIB),
-        );
-        let mut g = SysfsGpu::find(&t.path("sys")).unwrap();
-        assert_eq!(
-            g.read(),
-            Some(GpuReading {
-                util: 37.0,
-                mem_mib: 2048.0,
-                ..GpuReading::default()
-            })
-        );
-        t.put(
-            "sys/class/drm/card1/device/mem_info_vram_total",
-            &format!("{}\n", 16_384 * MIB),
-        );
-        t.put(
-            "sys/class/drm/card1/device/hwmon/hwmon3/temp1_input",
-            "58500\n",
-        );
-        t.put(
-            "sys/class/drm/card1/device/hwmon/hwmon3/power1_average",
-            "180250000\n",
-        );
-        // the card's hwmon folder is found when the card is
-        let mut g = SysfsGpu::find(&t.path("sys")).unwrap();
-        assert_eq!(
-            g.read(),
-            Some(GpuReading {
-                util: 37.0,
-                mem_mib: 2048.0,
-                mem_total_mib: Some(16_384.0),
-                temp_c: Some(58.5),
-                power_w: Some(180.25),
-            })
-        );
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            assert!(SysfsGpu::find(b, &t.path("sys")).is_none());
+            t.put(b, "sys/class/drm/card0-DP-1/status", "connected\n");
+            t.put(b, "sys/class/drm/card1/device/gpu_busy_percent", "37\n");
+            t.put(
+                b,
+                "sys/class/drm/card1/device/mem_info_vram_used",
+                &format!("{}\n", 2048 * MIB),
+            );
+            let mut g = SysfsGpu::find(b, &t.path("sys")).unwrap();
+            assert_eq!(
+                g.read(b),
+                Some(GpuReading {
+                    util: 37.0,
+                    mem_mib: 2048.0,
+                    ..GpuReading::default()
+                })
+            );
+            t.put(
+                b,
+                "sys/class/drm/card1/device/mem_info_vram_total",
+                &format!("{}\n", 16_384 * MIB),
+            );
+            t.put(
+                b,
+                "sys/class/drm/card1/device/hwmon/hwmon3/temp1_input",
+                "58500\n",
+            );
+            t.put(
+                b,
+                "sys/class/drm/card1/device/hwmon/hwmon3/power1_average",
+                "180250000\n",
+            );
+            // the card's hwmon folder is found when the card is
+            let mut g = SysfsGpu::find(b, &t.path("sys")).unwrap();
+            assert_eq!(
+                g.read(b),
+                Some(GpuReading {
+                    util: 37.0,
+                    mem_mib: 2048.0,
+                    mem_total_mib: Some(16_384.0),
+                    temp_c: Some(58.5),
+                    power_w: Some(180.25),
+                })
+            );
+        })
+        .unwrap();
     }
 
     /// [D] the thread: a watch it is told of streams `telemetry` frames to its emit, a range is answered with the
     /// history, and `Stop` ends it with its windows written. (The real clock: the wait only bounds a failure.)
     #[test]
     fn the_thread_streams_frames_and_answers_a_range() {
-        use crate::proto::Frame;
-        let t = Tree::new();
-        let (tx, rx) = std::sync::mpsc::channel::<Frame>();
-        let mut e = t.engine(Rates::default());
-        e.set_rates(Rates {
-            store_ms: 20,
-            ..Rates::default()
-        });
-        let cmds = spawn(e, move |f| {
-            drop(tx.send(f));
-        })
-        .unwrap();
-        cmds.send(Cmd::Watch {
-            id: 7,
-            level: Level::Job,
-            ids: vec![],
-            every_ms: 20,
-        })
-        .unwrap();
-        let wait = std::time::Duration::from_secs(20);
-        let first = loop {
-            match rx.recv_timeout(wait).expect("a telemetry frame") {
-                Frame::Telemetry { id, samples, .. } if !samples.is_empty() => break (id, samples),
-                _ => {}
-            }
-        };
-        assert_eq!(first.0, 7);
-        assert!(first.1.iter().all(|s| s.level == Level::Job));
-        let now = now_ms();
-        cmds.send(Cmd::Range {
-            id: 8,
-            range: Range {
+        saman::entry(|b| {
+            use crate::proto::Frame;
+            let t = Tree::new(b);
+            let (tx, rx) = std::sync::mpsc::channel::<Frame>();
+            let mut e = t.engine(Rates::default());
+            e.set_rates(Rates {
+                store_ms: 20,
+                ..Rates::default()
+            });
+            let cmds = spawn(e, move |f| {
+                drop(tx.send(f));
+            })
+            .unwrap();
+            cmds.send(Cmd::Watch {
+                id: 7,
                 level: Level::Job,
                 ids: vec![],
-                from: now - 60_000,
-                to: now + 60_000,
-                step_ms: 0,
-            },
+                every_ms: 20,
+            })
+            .unwrap();
+            let wait = std::time::Duration::from_secs(20);
+            let first = loop {
+                match saman::recv_timeout(b, &rx, wait).expect("a telemetry frame") {
+                    Frame::Telemetry { id, samples, .. } if !samples.is_empty() => {
+                        break (id, samples);
+                    }
+                    _ => {}
+                }
+            };
+            assert_eq!(first.0, 7);
+            assert!(first.1.iter().all(|s| s.level == Level::Job));
+            let now = now_ms();
+            cmds.send(Cmd::Range {
+                id: 8,
+                range: Range {
+                    level: Level::Job,
+                    ids: vec![],
+                    from: now - 60_000,
+                    to: now + 60_000,
+                    step_ms: 0,
+                },
+            })
+            .unwrap();
+            let ranged = loop {
+                if let Frame::TelemetryRanged { id, ranged } =
+                    saman::recv_timeout(b, &rx, wait).expect("a range answer")
+                {
+                    break (id, ranged);
+                }
+            };
+            assert_eq!(ranged.0, 8);
+            assert!(ranged.1.series.iter().any(|s| s.id == "a3f"));
+            cmds.send(Cmd::Stop).unwrap();
         })
         .unwrap();
-        let ranged = loop {
-            if let Frame::TelemetryRanged { id, ranged } =
-                rx.recv_timeout(wait).expect("a range answer")
-            {
-                break (id, ranged);
-            }
-        };
-        assert_eq!(ranged.0, 8);
-        assert!(ranged.1.series.iter().any(|s| s.id == "a3f"));
-        cmds.send(Cmd::Stop).unwrap();
     }
 
     /// [D] pure: the rates read from a `runner.conf`, defaults for what is not there or is zero.
@@ -1736,7 +1823,6 @@ mod tests {
             Rates {
                 store_ms: 250,
                 live_min_ms: 10,
-                keep_days: 3,
                 disk_every_s: 60,
                 gpu: false
             }
@@ -1750,27 +1836,30 @@ mod tests {
     /// short batches, so a busy machine (the other tests run beside this one) does not read as a slow sampler.
     #[test]
     fn sampler_cost_at_5ms_under_budget() {
-        let t = Tree::new();
-        for n in 0..8 {
-            t.job(&format!("jobs/j{n}"), 1_000_000, 64 * MIB, 0);
-        }
-        let mut e = t.engine(Rates::default());
-        let mut ts: Vec<Target> = (0..8)
-            .map(|n| Target::job(&format!("j{n}"), format!("jobs/j{n}").into()))
-            .collect();
-        ts.push(Target::slot("s1-0", Some("slots/s1-0".into()), vec![]));
-        e.set_targets(ts, None);
-        e.watch(1, Level::Job, vec![], 5, 0);
-        let mut best = u128::MAX;
-        let mut now = 0;
-        for _ in 0..30 {
-            let start = stund::Instant::now();
-            for _ in 0..20 {
-                e.tick(now);
-                now += 5;
+        saman::entry(|b| {
+            let t = Tree::new(b);
+            for n in 0..8 {
+                t.job(b, &format!("jobs/j{n}"), 1_000_000, 64 * MIB, 0);
             }
-            best = best.min(start.elapsed().as_micros() / 20);
-        }
-        assert!(best < 100, "{best} µs a tick of 5 ms");
+            let mut e = t.engine(Rates::default());
+            let mut ts: Vec<Target> = (0..8)
+                .map(|n| Target::job(&format!("j{n}"), format!("jobs/j{n}").into()))
+                .collect();
+            ts.push(Target::slot("s1-0", Some("slots/s1-0".into()), vec![]));
+            e.set_targets(ts, None);
+            e.watch(1, Level::Job, vec![], 5, 0);
+            let mut best = u128::MAX;
+            let mut now = 0;
+            for _ in 0..30 {
+                let start = stund::Instant::now();
+                for _ in 0..20 {
+                    e.tick(b, now);
+                    now += 5;
+                }
+                best = best.min(start.elapsed().as_micros() / 20);
+            }
+            assert!(best < 100, "{best} µs a tick of 5 ms");
+        })
+        .unwrap();
     }
 }

@@ -8,8 +8,8 @@ use crate::store::CoordDb;
 const CANARY: &str = "CANARY-9b-reading-4k2q";
 
 /// TEXT as the file at PATH, written through eitri.
-fn put_file(path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
-    eitri::replace_file(path.as_ref(), text.as_ref()).unwrap();
+fn put_file(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
+    eitri::replace_file(b, path.as_ref(), text.as_ref()).unwrap();
 }
 
 /// The test seam where [`apply`] reads what the list denies: a test learns that the revoke got there.
@@ -35,6 +35,28 @@ pub(super) mod hooks {
             saman::delivered(tell.send(()), "the revoke's read hook");
         }
     }
+
+    type Held = (PathBuf, Box<dyn FnOnce() + Send>);
+
+    static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
+
+    /// The next [`super::apply`] on the store at DB runs HOLD where it searches the kept copies for the excised bytes.
+    pub(super) fn hold_the_copies_search(db: &Path, hold: impl FnOnce() + Send + 'static) {
+        saman::lock(&HELD).push((db.to_path_buf(), Box::new(hold)));
+    }
+
+    /// Where [`super::apply`] searches the kept copies.
+    pub(in crate::privacy) fn copies(db: &Path) {
+        let hold = {
+            let mut held = saman::lock(&HELD);
+            held.iter()
+                .position(|(p, _)| p == db)
+                .map(|i| held.remove(i).1)
+        };
+        if let Some(hold) = hold {
+            hold();
+        }
+    }
 }
 
 struct Fx {
@@ -48,43 +70,45 @@ struct Fx {
 }
 
 impl Fx {
-    fn reading(&self) -> PathBuf {
-        std::fs::canonicalize(self.home.join("org/reading.org")).unwrap()
+    fn reading(&self, b: &saman::Blocking) -> PathBuf {
+        eitri::fs::canonicalize(b, self.home.join("org/reading.org")).unwrap()
     }
 
-    fn notes(&self) -> PathBuf {
-        std::fs::canonicalize(self.home.join("org/notes.org")).unwrap()
+    fn notes(&self, b: &saman::Blocking) -> PathBuf {
+        eitri::fs::canonicalize(b, self.home.join("org/notes.org")).unwrap()
     }
 
     /// A plain write of the opt-in file (not a command's), its size different each time.
-    fn allow(&self, paths: &[&Path]) {
+    fn allow(&self, b: &saman::Blocking, paths: &[&Path]) {
         let paths: Vec<String> = paths
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         put_file(
+            b,
             self.config.join(ALLOW_FILE),
             json!({"version": 1, "paths": paths}).to_string(),
         );
     }
 
-    fn deny_entries(&self, entries: Value) {
+    fn deny_entries(&self, b: &saman::Blocking, entries: Value) {
         put_file(
+            b,
             self.config.join(DENY_FILE),
             json!({"version": 1, "entries": entries}).to_string(),
         );
     }
 
-    fn list(&self) -> Arc<DenyList> {
-        Arc::new(DenyList::load(&self.home, &self.config))
+    fn list(&self, b: &saman::Blocking) -> Arc<DenyList> {
+        Arc::new(DenyList::load(b, &self.home, &self.config))
     }
 
     /// The scan's put: the reading list as a spec (its title the canary) and a todo of the plan file that names it (a
     /// plan's own head is the records importer's, never the scan's).
-    async fn put_spec(&self) {
-        let deny = self.list();
+    async fn put_spec(&self, b: &saman::Blocking) {
+        let deny = self.list(b);
         let (r, p) = (
-            self.reading().to_string_lossy().into_owned(),
+            self.reading(b).to_string_lossy().into_owned(),
             self.plan.clone(),
         );
         let req: PutParsed = serde_json::from_value(json!({"sources": [
@@ -99,7 +123,8 @@ impl Fx {
         let a = self
             .writer
             .write(TxMeta::new("scan:/w", Class::System, "scan"), move |tx| {
-                parsed::put(tx, &deny, req)
+                // the writer's thread is no runtime's: it takes its own token
+                saman::entry(|b| parsed::put(b, tx, &deny, req)).unwrap()
             })
             .await
             .unwrap();
@@ -115,7 +140,7 @@ impl Fx {
     }
 
     /// No row, and no byte of `work.db` or its WAL, holds the canary.
-    fn no_canary(&self) {
+    fn no_canary(&self, b: &saman::Blocking) {
         let like = format!("%{CANARY}%");
         let n: i64 = self
             .ro()
@@ -128,7 +153,7 @@ impl Fx {
             .unwrap();
         assert_eq!(n, 0, "a row holds the canary");
         for f in ["work.db", "work.db-wal"] {
-            let bytes = std::fs::read(self.dir.path().join(f)).unwrap_or_default();
+            let bytes = eitri::fs::read(b, self.dir.path().join(f)).unwrap_or_default();
             assert!(
                 !bytes.windows(CANARY.len()).any(|w| w == CANARY.as_bytes()),
                 "{f} holds the canary"
@@ -141,30 +166,35 @@ impl Fx {
     }
 
     /// A dated backup and an export that hold the canary, as copies made before the revoke would.
-    fn plant_copies(&self) -> (PathBuf, PathBuf) {
+    fn plant_copies(&self, b: &saman::Blocking) -> (PathBuf, PathBuf) {
         let backup = self.dir.path().join("backup/work-pre7-19990101.db");
         let export = self.dir.path().join("export/entities.jsonl");
         for f in [&backup, &export] {
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            put_file(f, format!("an old copy: {CANARY}"));
+            eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
+            put_file(b, f, format!("an old copy: {CANARY}"));
         }
         (backup, export)
     }
 }
 
-async fn fx() -> Fx {
+async fn fx(b: &saman::Blocking) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let config = dir.path().join("config");
-    std::fs::create_dir_all(home.join("org")).unwrap();
-    std::fs::create_dir_all(&config).unwrap();
-    put_file(home.join("org/reading.org"), format!("* {CANARY}\n"));
-    put_file(home.join("org/notes.org"), "* private\n");
+    eitri::fs::create_dir_all_async(home.join("org"))
+        .await
+        .unwrap();
+    eitri::fs::create_dir_all_async(&config).await.unwrap();
+    put_file(b, home.join("org/reading.org"), format!("* {CANARY}\n"));
+    put_file(b, home.join("org/notes.org"), "* private\n");
     let plans = dir.path().join("work/docs/plans");
-    std::fs::create_dir_all(&plans).unwrap();
-    let plan = std::fs::canonicalize(&plans).unwrap().join("p.md");
-    put_file(&plan, "# P\n");
-    let db = CoordDb::spawn(dir.path().join("work.db"));
+    eitri::fs::create_dir_all_async(&plans).await.unwrap();
+    let plan = eitri::fs::canonicalize_async(&plans)
+        .await
+        .unwrap()
+        .join("p.md");
+    put_file(b, &plan, "# P\n");
+    let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
     let writer = db.graph_writer().unwrap().clone();
     writer.tick().await;
     Fx {
@@ -178,12 +208,12 @@ async fn fx() -> Fx {
 }
 
 /// The reading list opted in and applied, and the scan's put of it.
-async fn opted_in(f: &Fx) {
-    f.allow(&[&f.reading()]);
-    let r = apply(&f.writer, f.list()).await.unwrap();
-    assert_eq!(r.added, [f.reading()]);
+async fn opted_in(b: &saman::Blocking, f: &Fx) {
+    f.allow(b, &[&f.reading(b)]);
+    let r = apply(&f.writer, f.list(b)).await.unwrap();
+    assert_eq!(r.added, [f.reading(b)]);
     assert_eq!(r.excised, 0);
-    f.put_spec().await;
+    f.put_spec(b).await;
     assert_eq!(
         f.count("select count(*) from entity where kind = 'spec' and retired_tx is null"),
         1
@@ -192,276 +222,372 @@ async fn opted_in(f: &Fx) {
 
 #[test]
 fn revoke_excises_what_came_in() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        let (backup, export) = f.plant_copies();
-        f.allow(&[]);
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        assert_eq!(
-            r.notice.as_deref(),
-            Some("personal-file opt-ins changed: +0 / −1; 1 excised")
-        );
-        // the copies outside the store are listed, not touched
-        assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
-        assert_eq!(r.exports_holding, std::slice::from_ref(&export));
-        assert!(backup.exists() && export.exists());
-        // the user's confirmed request deletes the backup; never the export, nor a file that is no copy
-        let stray = f.dir.path().join("stray.db");
-        put_file(&stray, "x");
-        assert_eq!(
-            delete_copies(
-                f.writer.path(),
-                &[backup.clone(), export.clone(), stray.clone()]
-            ),
-            std::slice::from_ref(&backup)
-        );
-        assert!(!backup.exists());
-        assert!(export.exists() && stray.exists());
-        // the spec retired and excised, its link from the todo retired, its file forgotten; the todo stays
-        let spec = format!("spec:{}", f.reading().display());
-        let retired: bool = f
-            .ro()
-            .query_row(
-                "select retired_tx is not null from entity where id = ?1",
-                [&spec],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(retired);
-        assert_eq!(
-            f.count(&format!(
-                "select count(*) from link where tx_to = {SENTINEL} and kind = 'relates'"
-            )),
-            0
-        );
-        assert_eq!(
-            f.count("select count(*) from parsed_file where path like '%reading.org'"),
-            0
-        );
-        assert_eq!(
-            f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
-            1
-        );
-        assert_eq!(
-            f.count(
-                "select count(*) from excise_log where reason = 'personal-file opt-in revoked'"
-            ),
-            1
-        );
-        f.no_canary();
-        // applied again: nothing left to do, nothing written
-        let tx_before = f.count("select max(id) from tx");
-        let again = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(again.notice, None);
-        assert_eq!(f.count("select max(id) from tx"), tx_before);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let (backup, export) = f.plant_copies(b);
+            f.allow(b, &[]);
+            let r = apply(&f.writer, f.list(b)).await.unwrap();
+            assert_eq!(r.removed, [f.reading(b)]);
+            assert_eq!(r.excised, 1);
+            assert_eq!(
+                r.notice.as_deref(),
+                Some("personal-file opt-ins changed: +0 / −1; 1 excised")
+            );
+            // the copies outside the store are listed, not touched
+            assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
+            assert_eq!(r.exports_holding, std::slice::from_ref(&export));
+            assert!(
+                eitri::fs::present_async(&backup).await && eitri::fs::present_async(&export).await
+            );
+            // the user's confirmed request deletes the backup; never the export, nor a file that is no copy
+            let stray = f.dir.path().join("stray.db");
+            put_file(b, &stray, "x");
+            assert_eq!(
+                delete_copies(
+                    b,
+                    f.writer.path(),
+                    &[backup.clone(), export.clone(), stray.clone()]
+                ),
+                std::slice::from_ref(&backup)
+            );
+            assert!(!eitri::fs::present_async(&backup).await);
+            assert!(
+                eitri::fs::present_async(&export).await && eitri::fs::present_async(&stray).await
+            );
+            // the spec retired and excised, its link from the todo retired, its file forgotten; the todo stays
+            let spec = format!("spec:{}", f.reading(b).display());
+            let retired: bool = f
+                .ro()
+                .query_row(
+                    "select retired_tx is not null from entity where id = ?1",
+                    [&spec],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(retired);
+            assert_eq!(
+                f.count(&format!(
+                    "select count(*) from link where tx_to = {SENTINEL} and kind = 'relates'"
+                )),
+                0
+            );
+            assert_eq!(
+                f.count("select count(*) from parsed_file where path like '%reading.org'"),
+                0
+            );
+            assert_eq!(
+                f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
+                1
+            );
+            assert_eq!(
+                f.count(
+                    "select count(*) from excise_log where reason = 'personal-file opt-in revoked'"
+                ),
+                1
+            );
+            f.no_canary(b);
+            // applied again: nothing left to do, nothing written
+            let tx_before = f.count("select max(id) from tx");
+            let again = apply(&f.writer, f.list(b)).await.unwrap();
+            assert_eq!(again.notice, None);
+            assert_eq!(f.count("select max(id) from tx"), tx_before);
+        })
     })
+    .unwrap();
+}
+
+// the search of the kept copies for the excised bytes reads every backup and export: it runs on a blocking class, so the
+// runtime's other tasks go on while it is held. The runtime of the test has one thread: a task that ticks while the
+// search is held shows that the search is not on that thread. The wait is a bound on a failure only.
+#[test]
+fn the_search_of_the_copies_does_not_hold_the_runtime() {
+    saman::entry(|b| {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            f.plant_copies(b);
+            f.allow(b, &[]);
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let advanced = Arc::new(AtomicBool::new(false));
+            let ticker = saman::spawn("test-privacy-ticker", {
+                let (ticks, stop) = (ticks.clone(), stop.clone());
+                async move {
+                    while !stop.load(Ordering::Acquire) {
+                        ticks.fetch_add(1, Ordering::AcqRel);
+                        tokio::task::yield_now().await;
+                    }
+                }
+            });
+            hooks::hold_the_copies_search(f.writer.path(), {
+                let (ticks, advanced) = (ticks.clone(), advanced.clone());
+                move || {
+                    let at = ticks.load(Ordering::Acquire);
+                    let began = stund::real::instant();
+                    while began.elapsed() < std::time::Duration::from_secs(10) {
+                        if ticks.load(Ordering::Acquire) >= at + 3 {
+                            advanced.store(true, Ordering::Release);
+                            return;
+                        }
+                        std::thread::park_timeout(std::time::Duration::from_millis(2));
+                    }
+                }
+            });
+            let r = apply(&f.writer, f.list(b)).await.unwrap();
+            stop.store(true, Ordering::Release);
+            ticker.await.unwrap();
+            assert_eq!(
+                r.backups_holding.len(),
+                1,
+                "the search still finds the copy"
+            );
+            assert!(
+                advanced.load(Ordering::Acquire),
+                "the runtime's tasks stood still while the copies were searched"
+            );
+        })
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_added_hard_tier_entry_is_ignored() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        f.allow(&[&f.notes()]);
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert!(r.added.is_empty(), "{:?}", r.added);
-        assert!(
-            r.ignored.iter().any(|w| w.contains("hard tier")),
-            "{:?}",
-            r.ignored
-        );
-        assert_eq!(
-            r.notice.as_deref(),
-            Some("personal-file opt-ins changed: +0 / −0; 1 ignored")
-        );
-        assert!(f.applied().opt_ins.is_empty());
-        assert!(matches!(
-            f.list().check(&f.notes()),
-            Verdict::Denied {
-                tier: deny::Tier::Hard,
-                ..
-            }
-        ));
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            f.allow(b, &[&f.notes(b)]);
+            let r = apply(&f.writer, f.list(b)).await.unwrap();
+            assert!(r.added.is_empty(), "{:?}", r.added);
+            assert!(
+                r.ignored.iter().any(|w| w.contains("hard tier")),
+                "{:?}",
+                r.ignored
+            );
+            assert_eq!(
+                r.notice.as_deref(),
+                Some("personal-file opt-ins changed: +0 / −0; 1 ignored")
+            );
+            assert!(f.applied().opt_ins.is_empty());
+            assert!(matches!(
+                f.list(b).check(b, &f.notes(b)),
+                Verdict::Denied {
+                    tier: deny::Tier::Hard,
+                    ..
+                }
+            ));
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_change_by_anything_raises_a_notice() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
-        let mut watch = Watch::default();
-        // the first tick: nothing to apply, nothing said
-        assert_eq!(
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
-            None
-        );
-        assert!(watch.started);
-        // a plain write of the file, as any process of the user's may make
-        f.allow(&[&f.reading()]);
-        let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("a notice");
-        assert_eq!(
-            r.notice.as_deref(),
-            Some("personal-file opt-ins changed: +1 / −0")
-        );
-        assert_eq!(
-            deny.read().unwrap().check(&f.reading()),
-            Verdict::OptedIn,
-            "the new list is in force"
-        );
-        // unchanged file: no tick work
-        assert_eq!(
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
-            None
-        );
-        f.put_spec().await;
-        f.allow(&[]);
-        let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("a notice");
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        // each notice is an event row (counts only, never a path)
-        let rows: Vec<(String, String)> = {
-            let c = f.ro();
-            let mut s = c
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let mut watch = Watch::default();
+            // the first tick: nothing to apply, nothing said
+            assert_eq!(
+                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                None
+            );
+            assert!(watch.started);
+            // a plain write of the file, as any process of the user's may make
+            f.allow(b, &[&f.reading(b)]);
+            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("a notice");
+            assert_eq!(
+                r.notice.as_deref(),
+                Some("personal-file opt-ins changed: +1 / −0")
+            );
+            assert_eq!(
+                deny.read().unwrap().check(b, &f.reading(b)),
+                Verdict::OptedIn,
+                "the new list is in force"
+            );
+            // unchanged file: no tick work
+            assert_eq!(
+                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                None
+            );
+            f.put_spec(b).await;
+            f.allow(b, &[]);
+            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("a notice");
+            assert_eq!(r.removed, [f.reading(b)]);
+            assert_eq!(r.excised, 1);
+            // each notice is an event row (counts only, never a path)
+            let rows: Vec<(String, String)> = {
+                let c = f.ro();
+                let mut s = c
             .prepare(
                 "select summary, coalesce(data, '') from event where kind = 'status' order by id",
             )
             .unwrap();
-            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect()
-        };
-        assert_eq!(
-            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
-            [
-                "personal-file opt-ins changed: +1 / −0",
-                "personal-file opt-ins changed: +0 / −1; 1 excised"
-            ]
-        );
-        assert!(rows.iter().all(|r| !r.1.contains("reading")));
-        f.no_canary();
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            assert_eq!(
+                rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+                [
+                    "personal-file opt-ins changed: +1 / −0",
+                    "personal-file opt-ins changed: +0 / −1; 1 excised"
+                ]
+            );
+            assert!(rows.iter().all(|r| !r.1.contains("reading")));
+            f.no_canary(b);
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_change_while_the_hub_was_down_is_applied_at_start() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        // the hub is down: the file changes, nobody sees it
-        f.allow(&[]);
-        let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
-        let mut watch = Watch::default();
-        let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("applied at start");
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        f.no_canary();
-        assert!(f.applied().opt_ins.is_empty());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            // the hub is down: the file changes, nobody sees it
+            f.allow(b, &[]);
+            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let mut watch = Watch::default();
+            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("applied at start");
+            assert_eq!(r.removed, [f.reading(b)]);
+            assert_eq!(r.excised, 1);
+            f.no_canary(b);
+            assert!(f.applied().opt_ins.is_empty());
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn delete_copies_refuses_names_that_leave_the_data_folder() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        let (backup, _) = f.plant_copies();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let outside = elsewhere.path().join("work-pre7-2.db");
-        put_file(&outside, "keep me");
-        // a link among the backups to a file outside, and the backup named through `..`
-        let link = f.dir.path().join("backup/work-pre7-3.db");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let dotted = f.dir.path().join("backup/../backup/work-pre7-19990101.db");
-        let gone = delete_copies(
-            f.writer.path(),
-            &[
-                dotted,
-                outside.clone(),
-                link.clone(),
-                f.dir.path().join("work.db"),
-            ],
-        );
-        assert!(gone.is_empty(), "{gone:?}");
-        assert!(backup.exists() && outside.exists() && link.exists());
-        assert!(f.dir.path().join("work.db").exists());
-        // the plain name of the copy goes
-        assert_eq!(
-            delete_copies(f.writer.path(), std::slice::from_ref(&backup)),
-            std::slice::from_ref(&backup)
-        );
-        assert!(!backup.exists() && outside.exists());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            let (backup, _) = f.plant_copies(b);
+            let elsewhere = tempfile::tempdir().unwrap();
+            let outside = elsewhere.path().join("work-pre7-2.db");
+            put_file(b, &outside, "keep me");
+            // a link among the backups to a file outside, and the backup named through `..`
+            let link = f.dir.path().join("backup/work-pre7-3.db");
+            eitri::fs::symlink_async(&outside, &link).await.unwrap();
+            let dotted = f.dir.path().join("backup/../backup/work-pre7-19990101.db");
+            let gone = delete_copies(
+                b,
+                f.writer.path(),
+                &[
+                    dotted,
+                    outside.clone(),
+                    link.clone(),
+                    f.dir.path().join("work.db"),
+                ],
+            );
+            assert!(gone.is_empty(), "{gone:?}");
+            assert!(
+                eitri::fs::present_async(&backup).await
+                    && eitri::fs::present_async(&outside).await
+                    && eitri::fs::present_async(&link).await
+            );
+            assert!(eitri::fs::present_async(&f.dir.path().join("work.db")).await);
+            // the plain name of the copy goes
+            assert_eq!(
+                delete_copies(b, f.writer.path(), std::slice::from_ref(&backup)),
+                std::slice::from_ref(&backup)
+            );
+            assert!(
+                !eitri::fs::present_async(&backup).await
+                    && eitri::fs::present_async(&outside).await
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        // backup/ itself is a link to a folder elsewhere: its file is listed under the data folder's name, is a regular
-        // file, and resolves outside, so only the canonical-path check keeps it
-        let elsewhere = tempfile::tempdir().unwrap();
-        let theirs = elsewhere.path().join("work-pre7-19990101.db");
-        put_file(&theirs, "keep me");
-        std::os::unix::fs::symlink(elsewhere.path(), f.dir.path().join("backup")).unwrap();
-        let named = f.dir.path().join("backup/work-pre7-19990101.db");
-        assert!(deletable_copies(f.writer.path()).contains(&named));
-        assert!(delete_copies(f.writer.path(), std::slice::from_ref(&named)).is_empty());
-        assert!(theirs.exists());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            // backup/ itself is a link to a folder elsewhere: its file is listed under the data folder's name, is a regular
+            // file, and resolves outside, so only the canonical-path check keeps it
+            let elsewhere = tempfile::tempdir().unwrap();
+            let theirs = elsewhere.path().join("work-pre7-19990101.db");
+            put_file(b, &theirs, "keep me");
+            eitri::fs::symlink_async(elsewhere.path(), f.dir.path().join("backup"))
+                .await
+                .unwrap();
+            let named = f.dir.path().join("backup/work-pre7-19990101.db");
+            assert!(deletable_copies(b, f.writer.path()).contains(&named));
+            assert!(delete_copies(b, f.writer.path(), std::slice::from_ref(&named)).is_empty());
+            assert!(eitri::fs::present_async(&theirs).await);
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn a_tick_driven_change_deletes_nothing() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        let (backup, export) = f.plant_copies();
-        // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
-        f.allow(&[]);
-        let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list()));
-        let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
-            .await
-            .expect("a notice");
-        assert_eq!(r.excised, 1);
-        assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
-        assert!(backup.exists() && export.exists());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let (backup, export) = f.plant_copies(b);
+            // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
+            f.allow(b, &[]);
+            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
+                .await
+                .expect("a notice");
+            assert_eq!(r.excised, 1);
+            assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
+            assert!(
+                eitri::fs::present_async(&backup).await && eitri::fs::present_async(&export).await
+            );
+        })
     })
+    .unwrap();
 }
 
 #[test]
 fn an_added_deny_entry_excises_what_came_in() {
-    saman::block_on_current(async {
-        let f = fx().await;
-        opted_in(&f).await;
-        let docs = std::path::Path::new(&f.plan)
-            .parent()
-            .unwrap()
-            .to_path_buf();
-        f.deny_entries(json!([{"kind": "folder", "path": docs}]));
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(r.denied_added.len(), 1);
-        // the todo under the denied folder goes; the reading list stays opted in
-        assert_eq!(r.excised, 1);
-        assert_eq!(
-            f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
-            0
-        );
-        // a deny file with a mistake keeps the built-ins and drops every opt-in: the reading list goes too
-        put_file(f.config.join(DENY_FILE), "{not json");
-        let r = apply(&f.writer, f.list()).await.unwrap();
-        assert_eq!(r.removed, [f.reading()]);
-        assert_eq!(r.excised, 1);
-        f.no_canary();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let docs = std::path::Path::new(&f.plan)
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            f.deny_entries(b, json!([{"kind": "folder", "path": docs}]));
+            let r = apply(&f.writer, f.list(b)).await.unwrap();
+            assert_eq!(r.denied_added.len(), 1);
+            // the todo under the denied folder goes; the reading list stays opted in
+            assert_eq!(r.excised, 1);
+            assert_eq!(
+                f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
+                0
+            );
+            // a deny file with a mistake keeps the built-ins and drops every opt-in: the reading list goes too
+            put_file(b, f.config.join(DENY_FILE), "{not json");
+            let r = apply(&f.writer, f.list(b)).await.unwrap();
+            assert_eq!(r.removed, [f.reading(b)]);
+            assert_eq!(r.excised, 1);
+            f.no_canary(b);
+        })
     })
+    .unwrap();
 }
 
 /// The revoke race (call 8), the store's half: a scan's put that is in the writer, with the list it read before the
@@ -469,11 +595,12 @@ fn an_added_deny_entry_excises_what_came_in() {
 /// what the put brought in. The interleaving is held by channels, never by a wait.
 #[test]
 fn a_put_in_the_writer_during_a_revoke_is_excised() {
+    saman::entry(|b| {
     saman::block_on_current(async {
-        let f = fx().await;
-        f.allow(&[&f.reading()]);
-        apply(&f.writer, f.list()).await.unwrap();
-        let r = f.reading().to_string_lossy().into_owned();
+        let f = fx(b).await;
+        f.allow(b, &[&f.reading(b)]);
+        apply(&f.writer, f.list(b)).await.unwrap();
+        let r = f.reading(b).to_string_lossy().into_owned();
         let req: PutParsed = serde_json::from_value(json!({"sources": [
         {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
          "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY, "data": {"path": r, "line": 1}}]}
@@ -482,69 +609,79 @@ fn a_put_in_the_writer_during_a_revoke_is_excised() {
         // the put holds the writer, its spec written and not yet committed
         let (held, in_writer) = tokio::sync::oneshot::channel::<()>();
         let (go, wait) = std::sync::mpsc::channel::<()>();
-        let (writer, before) = (f.writer.clone(), f.list());
+        let (writer, before) = (f.writer.clone(), f.list(b));
         let put = saman::spawn("a put held in the writer", async move {
             writer
                 .write(TxMeta::new("scan:/w", Class::System, "scan"), move |tx| {
-                    let a = parsed::put(tx, &before, req)?;
-                    saman::delivered(held.send(()), "the put's hold");
-                    saman::delivered(wait.recv(), "the put's release");
-                    Ok(a)
+                    // the writer's thread is no runtime's: it takes its own token
+                    saman::entry(|b| {
+                        let a = parsed::put(b, tx, &before, req);
+                        if a.is_ok() {
+                            saman::delivered(held.send(()), "the put's hold");
+                            saman::delivered(saman::recv(b, &wait), "the put's release");
+                        }
+                        a
+                    })
+                    .unwrap()
                 })
                 .await
         });
         in_writer.await.unwrap();
         // the revoke reaches its read while the put is still in the writer
-        f.allow(&[]);
+        f.allow(b, &[]);
         let read = hooks::arm(f.writer.path());
-        let (writer, after) = (f.writer.clone(), f.list());
+        let (writer, after) = (f.writer.clone(), f.list(b));
         let revoke = saman::spawn("the revoke", async move { apply(&writer, after).await });
         read.await.unwrap();
         go.send(()).unwrap();
         let put = put.await.unwrap().unwrap();
         assert!(put.value.refused.is_empty(), "{:?}", put.value.refused);
         let r = revoke.await.unwrap().unwrap();
-        assert_eq!(r.removed, [f.reading()]);
+        assert_eq!(r.removed, [f.reading(b)]);
         assert_eq!(r.excised, 1, "the spec the put brought in is excised");
-        f.no_canary();
+        f.no_canary(b);
     })
+}).unwrap();
 }
 
 #[test]
 fn the_applied_list_is_only_written_here() {
-    // no other source names the key
-    // eitri refuses a link in any component of a path: the checkout's own are resolved first
-    let manifest = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
-    let crates = manifest.parent().unwrap();
-    let here = manifest.join("src/privacy.rs");
-    let mut stack = vec![crates.to_path_buf()];
-    let mut others = Vec::new();
-    while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() && p.file_name().is_some_and(|n| n != "target") {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs")
-                && p != here
-                && eitri::read_string(&p, 16 << 20).is_ok_and(|t| t.contains(APPLIED_KEY))
-            {
-                others.push(p);
+    saman::entry(|b| {
+        // no other source names the key
+        // eitri refuses a link in any component of a path: the checkout's own are resolved first
+        let manifest = eitri::fs::canonicalize(b, env!("CARGO_MANIFEST_DIR")).unwrap();
+        let crates = manifest.parent().unwrap();
+        let here = manifest.join("src/privacy.rs");
+        let mut stack = vec![crates.to_path_buf()];
+        let mut others = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for e in eitri::fs::read_dir(b, &dir).unwrap().flatten() {
+                let p = e.path();
+                if eitri::fs::is_dir(b, &p) && p.file_name().is_some_and(|n| n != "target") {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs")
+                    && p != here
+                    && eitri::read_string(b, &p, 16 << 20).is_ok_and(|t| t.contains(APPLIED_KEY))
+                {
+                    others.push(p);
+                }
             }
         }
-    }
-    assert!(others.is_empty(), "{others:?} name {APPLIED_KEY}");
-    // and the store's guard keeps every class but the user's from the key
-    let mut g = Guard::default();
-    crate::grants::register(&mut g);
-    for class in [Class::Agent, Class::Ext, Class::System] {
+        assert!(others.is_empty(), "{others:?} name {APPLIED_KEY}");
+        // and the store's guard keeps every class but the user's from the key
+        let mut g = Guard::default();
+        crate::grants::register(&mut g);
+        for class in [Class::Agent, Class::Ext, Class::System] {
+            assert_eq!(
+                guard::check_key(&g, &TxMeta::new("x", class, "t"), APPLIED_KEY),
+                Err(WriteError::Refused(PRIVACY_IS_THE_USERS.into()))
+            );
+        }
         assert_eq!(
-            guard::check_key(&g, &TxMeta::new("x", class, "t"), APPLIED_KEY),
-            Err(WriteError::Refused(PRIVACY_IS_THE_USERS.into()))
+            guard::check_key(&g, &meta(), APPLIED_KEY),
+            Ok(()),
+            "the user's"
         );
-    }
-    assert_eq!(
-        guard::check_key(&g, &meta(), APPLIED_KEY),
-        Ok(()),
-        "the user's"
-    );
+    })
+    .unwrap();
 }

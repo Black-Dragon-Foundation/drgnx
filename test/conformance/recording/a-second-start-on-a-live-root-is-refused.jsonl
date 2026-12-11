@@ -1,0 +1,8 @@
+{"scenario": "recording/a-second-start-on-a-live-root-is-refused", "requires": ["v1", "test-hooks"], "doc": "Pattern B (gates on the exit codes and the files). While a recording's hub runs, a second `recording start` with the same NAME, or with another NAME on the same --root, is refused (exit 1, the reason on stderr) and leaves the running hub and its run untouched: stop still ends the first run complete."}
+{"do": "root"}
+{"do": "run", "args": ["recording", "start", "2026-12-06-live", "--mock", "--root", "$ROOT/hr"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 0}
+{"do": "run", "args": ["recording", "start", "2026-12-06-live", "--mock", "--root", "$ROOT/hr2"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 1, "expect_stderr": "already exists"}
+{"do": "run", "args": ["recording", "start", "2026-12-06-other", "--mock", "--root", "$ROOT/hr"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 1, "expect_stderr": "is not empty"}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-other", "exists": false}
+{"do": "run", "args": ["recording", "stop", "2026-12-06-live"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 0}
+{"do": "file", "path": "$ROOT/recs/2026-12-06-live/manifest.json", "contains": "\"status\": \"complete\""}

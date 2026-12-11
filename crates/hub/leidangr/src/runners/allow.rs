@@ -2,7 +2,9 @@
 //!
 //! - **Classes:** `image` (a registry digest a job may pull: an index digest, or a platform digest; an index entry
 //!   allows every platform it lists), `tool` (a pinned tool), `host` (a `host` stage: the job runs on the machine, not
-//!   in a container) and `fetch` (reserved).
+//!   in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
+//!   the full SHA-256 of a changed networked entry the user lets run) and `build-net` (its one value `mine`: every
+//!   `mine` runner may build the project's images from the tree with the network; placement spec, decision 2).
 //! - **Per project.** A project's list never applies to another's: the lookup is keyed by the project first.
 //! - **Only the user** edits a list (`jobs/allow` is a user-class method): a connection that is an agent's is refused
 //!   at the dispatch, whatever the class, `host` included.
@@ -12,9 +14,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::ProjectId;
+use gleipnir::net::host::{AllowEntry, Target, parse_allow, suffix_warning};
 
 /// The classes of an allow-list.
-pub const CLASSES: [&str; 4] = ["image", "tool", "host", "fetch"];
+pub const CLASSES: [&str; 5] = ["image", "tool", "host", "net", "build-net"];
 
 /// Every project's lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,7 +56,13 @@ impl Allow {
     ) -> villa::Result<Vec<String>> {
         if !CLASSES.contains(&class) {
             return Err(villa::Error::invalid(format!(
-                "{class:?} is not an allow class: image, tool, host or fetch"
+                "{class:?} is not an allow class: image, tool, host, net or build-net"
+            )));
+        }
+        if class == "build-net" && on && value != "mine" {
+            return Err(villa::Error::invalid(format!(
+                "{value:?} is not a build-net entry: its one value is `mine` (every `mine` runner may build the \
+                 project's images from the tree with the network)"
             )));
         }
         if value.is_empty() || value.contains(['\0', '\n']) {
@@ -67,11 +76,28 @@ impl Allow {
                  platform digest, or its registry's index digest)"
             )));
         }
+        // a net entry is kept in normal form; an entry that is not readable is still removed as it was written
+        let value = if class == "net" {
+            match net_value(value) {
+                Ok(v) => v,
+                Err(e) if on => return Err(e),
+                Err(_) => value.to_string(),
+            }
+        } else {
+            value.to_string()
+        };
+        let value = value.as_str();
         let set = self
             .rows
             .entry((project.clone(), class.to_string()))
             .or_default();
         if on {
+            // the user's approval of a newer hash of a networked entry replaces the older ones of its NAME
+            if class == "net"
+                && let Some(name) = name_of(value)
+            {
+                set.retain(|e| name_of(e).as_deref() != Some(name.as_str()));
+            }
             set.insert(value.to_string());
         } else {
             set.remove(value);
@@ -92,6 +118,63 @@ impl Allow {
     pub fn image_allowed(&self, project: &ProjectId, platform: &str, index: Option<&str>) -> bool {
         forseti::image_allowed(|e| self.allowed(project, "image", e), platform, index)
     }
+
+    /// Whether PROJECT's `net` list lets a job reach TARGET: an exact entry, or a suffix entry that matches.
+    pub fn net_allowed(&self, project: &ProjectId, target: &Target) -> bool {
+        self.net_entries(project).iter().any(|e| e.matches(target))
+    }
+
+    /// PROJECT's `net` entries that are hosts (exact or suffix), as the proxy reads them; a `NAME@HASH` entry is not one.
+    pub fn net_entries(&self, project: &ProjectId) -> Vec<AllowEntry> {
+        self.list(project, "net")
+            .iter()
+            .filter(|v| !v.contains('@'))
+            .filter_map(|v| parse_allow(v).ok())
+            .collect()
+    }
+
+    /// The warning that `jobs allow` prints for a `net` VALUE that is a suffix of fewer than three labels.
+    pub fn net_warning(value: &str) -> Option<String> {
+        suffix_warning(&parse_allow(value).ok()?)
+    }
+}
+
+/// The `net` entry that lets a changed networked entry NAME run: `NAME@HASH`, HASH the full SHA-256 in lower-case hex.
+pub fn entry_value(name: &str, hash: &str) -> String {
+    format!("{name}@{hash}")
+}
+
+/// The NAME of a `NAME@HASH` `net` entry; none for a host entry.
+fn name_of(entry: &str) -> Option<String> {
+    entry.split_once('@').map(|(name, _)| name.to_string())
+}
+
+/// The formats of a `net` entry, in every refusal.
+const NET_FORMATS: &str = "a `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH` (NAME a networked entry of \
+                           the job pack, HASH its full SHA-256: 64 lower-case hex digits)";
+
+/// VALUE as it is stored in the `net` class: a host entry in normal form (by the one parser, `parse_allow`), or
+/// `NAME@HASH` with the full digest. A refusal names the entry and the formats.
+fn net_value(value: &str) -> villa::Result<String> {
+    if let Some((name, hash)) = value.split_once('@') {
+        let name_ok = !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'));
+        let hash_ok = hash.len() == 64
+            && hash
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        if name_ok && hash_ok {
+            return Ok(entry_value(name, hash));
+        }
+        return Err(villa::Error::invalid(format!(
+            "{value:?} is not a net entry: {NET_FORMATS}"
+        )));
+    }
+    parse_allow(value)
+        .map(|e| e.normal())
+        .map_err(|e| villa::Error::invalid(format!("{e}: {NET_FORMATS}")))
 }
 
 #[cfg(test)]
@@ -159,5 +242,201 @@ mod tests {
         assert_eq!(back, Allow::default());
         assert!(a.set(&p("drgnx"), "bogus", "x", true).is_err());
         assert!(a.set(&p("drgnx"), "host", "", true).is_err());
+    }
+
+    fn at(s: &str) -> Target {
+        gleipnir::net::host::parse_target(s).unwrap()
+    }
+
+    // [D] pure: a `net` entry is one allow entry (exact or suffix) or `NAME@HASH`; each refusal names the formats
+    #[test]
+    fn a_net_entry_is_a_host_port_or_a_suffix_or_a_name_at_hash() {
+        let mut a = Allow::default();
+        let full = "a".repeat(64);
+        for good in [
+            "index.crates.io:443".to_string(),
+            "*.hf.co:443".to_string(),
+            format!("deny-data@{full}"),
+        ] {
+            assert!(a.set(&p("drgnx"), "net", &good, true).is_ok(), "{good}");
+        }
+        for bad in [
+            "index.crates.io",
+            "*.com:443",
+            "*.google.internal:80",
+            "metadata.google.internal:80",
+            "10.0.0.1:443",
+            "https://index.crates.io",
+            "@aaaa",
+            "x@",
+            "x@zz",
+            "bad name@aaaa",
+        ] {
+            let e = a.set(&p("drgnx"), "net", bad, true).unwrap_err();
+            assert!(e.message().contains("NAME@HASH"), "{bad}: {e}");
+        }
+        assert_eq!(a.list(&p("drgnx"), "net").len(), 3);
+    }
+
+    // [D] pure: the old reserved class is not read as a list
+    #[test]
+    fn a_fetch_row_is_dropped_on_read() {
+        assert_eq!(CLASSES, ["image", "tool", "host", "net", "build-net"]);
+        let back =
+            Allow::from_rows([("drgnx".to_string(), "fetch".to_string(), vec!["x:1".into()])]);
+        assert_eq!(back, Allow::default());
+        let mut a = Allow::default();
+        assert!(a.set(&p("drgnx"), "fetch", "x.test:443", true).is_err());
+    }
+
+    // [D] pure
+    #[test]
+    fn another_projects_net_list_does_not_apply() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "index.crates.io:443", true)
+            .unwrap();
+        a.set(&p("drgnx"), "net", "*.hf.co:443", true).unwrap();
+        assert!(a.net_allowed(&p("drgnx"), &at("index.crates.io:443")));
+        assert!(!a.net_allowed(&p("other"), &at("index.crates.io:443")));
+        assert!(!a.net_allowed(&p("other"), &at("x.hf.co:443")));
+        assert!(a.net_entries(&p("other")).is_empty());
+        assert_eq!(a.net_entries(&p("drgnx")).len(), 2);
+    }
+
+    // [D] pure
+    #[test]
+    fn net_allowed_matches_suffix_entries() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "*.hf.co:443", true).unwrap();
+        assert!(a.set(&p("drgnx"), "net", "deny-data@", true).is_err());
+        a.set(
+            &p("drgnx"),
+            "net",
+            &format!("deny-data@{}", "b".repeat(64)),
+            true,
+        )
+        .unwrap();
+        for yes in ["cas-bridge.xethub.hf.co:443", "A.B.hf.co.:443"] {
+            assert!(a.net_allowed(&p("drgnx"), &at(yes)), "{yes}");
+        }
+        for no in ["hf.co:443", "evilhf.co:443", "x.hf.co:80"] {
+            assert!(!a.net_allowed(&p("drgnx"), &at(no)), "{no}");
+        }
+        // a `NAME@HASH` entry is no host
+        assert_eq!(a.net_entries(&p("drgnx")).len(), 1);
+    }
+
+    // [D] pure: `*.HF.co.:443` and `*.hf.co:443` are one row, and either spelling removes it
+    #[test]
+    fn a_net_entry_is_stored_and_removed_in_normal_form() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "*.HF.co.:443", true).unwrap();
+        let list = a.set(&p("drgnx"), "net", "*.hf.co:443", true).unwrap();
+        assert_eq!(list, vec!["*.hf.co:443".to_string()]);
+        let list = a.set(&p("drgnx"), "net", "*.HF.CO:443", false).unwrap();
+        assert!(list.is_empty(), "{list:?}");
+        assert!(Allow::net_warning("*.HF.co.:443").is_some());
+        assert_eq!(Allow::net_warning("*.cdn.hf.co:443"), None);
+    }
+
+    // [D] pure (W3 row try 3: the user's list kept old `NAME@HASH` entries): the user's approval of a newer hash of
+    // a networked entry replaces the older ones of that NAME, in the same write
+    #[test]
+    fn a_newer_hash_of_a_name_replaces_the_older_ones() {
+        let mut a = Allow::default();
+        let old = entry_value("deny-data", &"a".repeat(64));
+        let new = entry_value("deny-data", &"b".repeat(64));
+        a.set(&p("drgnx"), "net", &old, true).unwrap();
+        let list = a.set(&p("drgnx"), "net", &new, true).unwrap();
+        assert_eq!(list, vec![new.clone()]);
+        assert!(!a.allowed(&p("drgnx"), "net", &old));
+        // the same hash again changes nothing
+        assert_eq!(a.set(&p("drgnx"), "net", &new, true).unwrap(), vec![new]);
+    }
+
+    // [D] pure: another NAME, a host entry and another project's list are kept
+    #[test]
+    fn a_new_hash_keeps_every_other_entry() {
+        let mut a = Allow::default();
+        let (h1, h2, h3) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        for v in [
+            entry_value("deny-data", &h1),
+            entry_value("ghostty-vt-tarballs", &h2),
+            "*.hf.co:443".to_string(),
+        ] {
+            a.set(&p("drgnx"), "net", &v, true).unwrap();
+        }
+        a.set(&p("other"), "net", &entry_value("deny-data", &h1), true)
+            .unwrap();
+        let new = entry_value("deny-data", &h3);
+        let list = a.set(&p("drgnx"), "net", &new, true).unwrap();
+        let mut want = vec![
+            "*.hf.co:443".to_string(),
+            new,
+            entry_value("ghostty-vt-tarballs", &h2),
+        ];
+        want.sort();
+        assert_eq!(list, want);
+        assert!(a.allowed(&p("other"), "net", &entry_value("deny-data", &h1)));
+        // a host entry replaces nothing
+        let list = a.set(&p("drgnx"), "net", "x.hf.co:443", true).unwrap();
+        assert_eq!(list.len(), 4, "{list:?}");
+    }
+
+    // [D] pure (the user's question, 2026-12-09): a suffix entry covers the names under it, never the bare name
+    #[test]
+    fn a_suffix_entry_does_not_match_the_bare_name() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "*.huggingface.co:443", true)
+            .unwrap();
+        assert!(a.net_allowed(&p("drgnx"), &at("cdn-lfs.huggingface.co:443")));
+        assert!(!a.net_allowed(&p("drgnx"), &at("huggingface.co:443")));
+        a.set(&p("drgnx"), "net", "huggingface.co:443", true)
+            .unwrap();
+        assert!(a.net_allowed(&p("drgnx"), &at("huggingface.co:443")));
+    }
+
+    // [D] pure: the full 64-digit SHA-256 only
+    #[test]
+    fn a_name_at_hash_needs_the_full_digest() {
+        let mut a = Allow::default();
+        let full = "0123456789abcdef".repeat(4);
+        assert_eq!(entry_value("deny-data", &full), format!("deny-data@{full}"));
+        assert!(
+            a.set(
+                &p("drgnx"),
+                "net",
+                &format!("deny-data@{}", &full[..12]),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            a.set(
+                &p("drgnx"),
+                "net",
+                &format!("deny-data@{}", &full[..63]),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            a.set(&p("drgnx"), "net", &format!("deny-data@{full}0"), true)
+                .is_err()
+        );
+        assert!(
+            a.set(
+                &p("drgnx"),
+                "net",
+                &format!("deny-data@{}", full.to_uppercase()),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            a.set(&p("drgnx"), "net", &format!("deny-data@{full}"), true)
+                .is_ok()
+        );
+        assert!(a.allowed(&p("drgnx"), "net", &entry_value("deny-data", &full)));
     }
 }

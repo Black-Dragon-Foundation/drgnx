@@ -450,7 +450,7 @@ pub async fn fresh_of(
 pub async fn apply(
     store: &CodeStore,
     listed: io::Result<Vec<Listed>>,
-    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+    read: &crate::index::ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<Refresh, StoreError> {

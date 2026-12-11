@@ -51,7 +51,7 @@ struct Harness {
 
 impl skuld::Core for Harness {
     type Event = TraceEv;
-    fn step(&mut self, ev: TraceEv) -> Vec<TraceEv> {
+    fn step(&mut self, _b: &saman::Blocking, ev: TraceEv) -> Vec<TraceEv> {
         self.out.extend(self.core.apply(ev));
         Vec::new()
     }
@@ -65,82 +65,85 @@ impl skuld::Core for Harness {
 /// each command starts after the previous step closed (one shell step at a time).
 #[test]
 fn step_closes_before_or_after_the_last_notifications() {
-    let mut p = Partial::new();
-    let t1 = p.source(
-        "trace 1",
-        vec![
-            started(1, "cat a; sed -n 1,5p b > c"),
-            opened(1, "/w/a", false),
-            opened(1, "/w/b", false),
-            opened(1, "/w/c", true),
-            TraceEv::Ended { trace: 1 },
-        ],
-    );
-    let t2 = p.source(
-        "trace 2",
-        vec![
-            started(2, "wc -l d"),
-            opened(2, "/w/d", false),
-            TraceEv::Ended { trace: 2 },
-        ],
-    );
-    let t3 = p.source(
-        "trace 3",
-        vec![
-            started(3, "./build.sh"),
-            opened(3, "/w/e", false),
-            TraceEv::Over { trace: 3 },
-            TraceEv::Ended { trace: 3 },
-        ],
-    );
-    let steps = p.source(
-        "steps",
-        vec![
-            closed(10, "cat a; sed -n 1,5p b > c"),
-            closed(11, "wc -l d"),
-            closed(12, "./build.sh"),
-        ],
-    );
-    p.before((t1, 0), (steps, 0));
-    p.before((steps, 0), (t2, 0));
-    p.before((t2, 0), (steps, 1));
-    p.before((steps, 1), (t3, 0));
-    p.before((t3, 0), (steps, 2));
-    let r = every_order(&p, Bound::default(), Harness::default, |h, _| {
-        let mut got: Vec<(i64, Seen, Option<String>)> = h
-            .out
-            .iter()
-            .map(|e| (e.step, e.seen.clone(), e.label.clone()))
-            .collect();
-        got.sort_by_key(|g| g.0);
-        let want = vec![
-            (
-                10,
-                Seen {
-                    reads: paths(&["/w/a", "/w/b"]),
-                    writes: paths(&["/w/c"]),
-                },
-                None,
-            ),
-            (
-                11,
-                Seen {
-                    reads: paths(&["/w/d"]),
-                    writes: BTreeSet::new(),
-                },
-                None,
-            ),
-            (12, Seen::default(), Some(LABEL_BUILD.to_string())),
-        ];
-        if got != want {
-            return Err(format!("emitted {got:?}"));
-        }
-        if h.core.pending() != 0 {
-            return Err(format!("{} traces left", h.core.pending()));
-        }
-        Ok(())
-    });
-    assert!(r.orders > 20, "{} orders", r.orders);
+    saman::entry(|b| {
+        let mut p = Partial::new();
+        let t1 = p.source(
+            "trace 1",
+            vec![
+                started(1, "cat a; sed -n 1,5p b > c"),
+                opened(1, "/w/a", false),
+                opened(1, "/w/b", false),
+                opened(1, "/w/c", true),
+                TraceEv::Ended { trace: 1 },
+            ],
+        );
+        let t2 = p.source(
+            "trace 2",
+            vec![
+                started(2, "wc -l d"),
+                opened(2, "/w/d", false),
+                TraceEv::Ended { trace: 2 },
+            ],
+        );
+        let t3 = p.source(
+            "trace 3",
+            vec![
+                started(3, "./build.sh"),
+                opened(3, "/w/e", false),
+                TraceEv::Over { trace: 3 },
+                TraceEv::Ended { trace: 3 },
+            ],
+        );
+        let steps = p.source(
+            "steps",
+            vec![
+                closed(10, "cat a; sed -n 1,5p b > c"),
+                closed(11, "wc -l d"),
+                closed(12, "./build.sh"),
+            ],
+        );
+        p.before((t1, 0), (steps, 0));
+        p.before((steps, 0), (t2, 0));
+        p.before((t2, 0), (steps, 1));
+        p.before((steps, 1), (t3, 0));
+        p.before((t3, 0), (steps, 2));
+        let r = every_order(b, &p, Bound::default(), Harness::default, |h, _| {
+            let mut got: Vec<(i64, Seen, Option<String>)> = h
+                .out
+                .iter()
+                .map(|e| (e.step, e.seen.clone(), e.label.clone()))
+                .collect();
+            got.sort_by_key(|g| g.0);
+            let want = vec![
+                (
+                    10,
+                    Seen {
+                        reads: paths(&["/w/a", "/w/b"]),
+                        writes: paths(&["/w/c"]),
+                    },
+                    None,
+                ),
+                (
+                    11,
+                    Seen {
+                        reads: paths(&["/w/d"]),
+                        writes: BTreeSet::new(),
+                    },
+                    None,
+                ),
+                (12, Seen::default(), Some(LABEL_BUILD.to_string())),
+            ];
+            if got != want {
+                return Err(format!("emitted {got:?}"));
+            }
+            if h.core.pending() != 0 {
+                return Err(format!("{} traces left", h.core.pending()));
+            }
+            Ok(())
+        });
+        assert!(r.orders > 20, "{} orders", r.orders);
+    })
+    .unwrap();
 }
 
 /// Real names from a table (absent: missing), and the paths git ignores.
@@ -161,10 +164,15 @@ impl Fake {
 }
 
 impl Probe for Fake {
-    fn real(&mut self, p: &Path) -> Option<PathBuf> {
+    fn real(&mut self, _b: &saman::Blocking, p: &Path) -> Option<PathBuf> {
         self.real.get(p).cloned()
     }
-    fn ignored(&mut self, _root: &Path, paths: &[PathBuf]) -> BTreeSet<PathBuf> {
+    fn ignored(
+        &mut self,
+        _b: &saman::Blocking,
+        _root: &Path,
+        paths: &[PathBuf],
+    ) -> BTreeSet<PathBuf> {
         paths
             .iter()
             .filter(|p| self.ignored.contains(*p))
@@ -189,88 +197,97 @@ fn rules() -> Rules {
 /// once, a path both read and written as written; every entry is `opened` with no line.
 #[test]
 fn drops_ignored_toolchain_and_system_paths() {
-    let all = [
-        "/ws/drgnx/src/a.rs",
-        "/ws/drgnx/target/debug/x.rlib",
-        "/usr/lib/libc.so.6",
-        "/etc/ld.so.cache",
-        "/hm/u/.cargo/registry/src/x.rs",
-        "/hm/u/.rustup/toolchains/1.93/lib/y",
-        "/hm/u/.local/share/mise/installs/z",
-        "/tools/node/lib/n.js",
-        "/proc/self/status",
-        "/ws/org/notes.md",
-        "/ws/drgnx/out.txt",
-    ];
-    let mut probe = Fake::with(&all);
-    probe.ignored.insert("/ws/drgnx/target/debug/x.rlib".into());
-    let seen = Seen {
-        reads: all.iter().map(PathBuf::from).collect(),
-        writes: paths(&["/ws/drgnx/out.txt"]),
-    };
-    let t = touches(&seen, &rules(), &mut probe);
-    assert_eq!(
-        files(&t),
-        vec![
-            ("/ws/drgnx/out.txt".to_string(), Mode::Write),
-            ("/ws/drgnx/src/a.rs".to_string(), Mode::Read),
-            ("/ws/org/notes.md".to_string(), Mode::Read),
-        ]
-    );
-    assert!(
-        t.iter()
-            .all(|t| t.source == Source::Opened && t.line.is_none())
-    );
+    saman::entry(|b| {
+        let all = [
+            "/ws/drgnx/src/a.rs",
+            "/ws/drgnx/target/debug/x.rlib",
+            "/usr/lib/libc.so.6",
+            "/etc/ld.so.cache",
+            "/hm/u/.cargo/registry/src/x.rs",
+            "/hm/u/.rustup/toolchains/1.93/lib/y",
+            "/hm/u/.local/share/mise/installs/z",
+            "/tools/node/lib/n.js",
+            "/proc/self/status",
+            "/ws/org/notes.md",
+            "/ws/drgnx/out.txt",
+        ];
+        let mut probe = Fake::with(&all);
+        probe.ignored.insert("/ws/drgnx/target/debug/x.rlib".into());
+        let seen = Seen {
+            reads: all.iter().map(PathBuf::from).collect(),
+            writes: paths(&["/ws/drgnx/out.txt"]),
+        };
+        let t = touches(b, &seen, &rules(), &mut probe);
+        assert_eq!(
+            files(&t),
+            vec![
+                ("/ws/drgnx/out.txt".to_string(), Mode::Write),
+                ("/ws/drgnx/src/a.rs".to_string(), Mode::Read),
+                ("/ws/org/notes.md".to_string(), Mode::Read),
+            ]
+        );
+        assert!(
+            t.iter()
+                .all(|t| t.source == Source::Opened && t.line.is_none())
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D (review focus 1). A path is judged by its true name: a link inside a root that leads out of every root
 /// is dropped, and so is a `..` that climbs out; a link that stays inside is kept by its target.
 #[test]
 fn a_link_out_of_the_roots_is_dropped() {
-    let mut probe = Fake::default();
-    probe.real.insert(
-        "/ws/drgnx/elsewhere".into(),
-        "/hm/u/notes/private.txt".into(),
-    );
-    probe
-        .real
-        .insert("/ws/drgnx/link-in".into(), "/ws/org/plan.md".into());
-    probe
-        .real
-        .insert("/elsewhere/x".into(), "/elsewhere/x".into());
-    let seen = Seen {
-        reads: paths(&[
-            "/ws/drgnx/elsewhere",
-            "/ws/drgnx/link-in",
-            "/ws/drgnx/../../elsewhere/x",
-        ]),
-        writes: BTreeSet::new(),
-    };
-    let t = touches(&seen, &rules(), &mut probe);
-    assert_eq!(files(&t), vec![("/ws/org/plan.md".to_string(), Mode::Read)]);
+    saman::entry(|b| {
+        let mut probe = Fake::default();
+        probe.real.insert(
+            "/ws/drgnx/elsewhere".into(),
+            "/hm/u/notes/private.txt".into(),
+        );
+        probe
+            .real
+            .insert("/ws/drgnx/link-in".into(), "/ws/org/plan.md".into());
+        probe
+            .real
+            .insert("/elsewhere/x".into(), "/elsewhere/x".into());
+        let seen = Seen {
+            reads: paths(&[
+                "/ws/drgnx/elsewhere",
+                "/ws/drgnx/link-in",
+                "/ws/drgnx/../../elsewhere/x",
+            ]),
+            writes: BTreeSet::new(),
+        };
+        let t = touches(b, &seen, &rules(), &mut probe);
+        assert_eq!(files(&t), vec![("/ws/org/plan.md".to_string(), Mode::Read)]);
+    })
+    .unwrap();
 }
 
 /// Pattern D. A read whose file does not exist is a failed probe, and a write whose file is gone at the step's close
 /// is dropped too; a write made by the step (it exists now) is kept.
 #[test]
 fn a_failed_probe_is_dropped() {
-    let mut probe = Fake::with(&["/ws/drgnx/Cargo.toml", "/ws/drgnx/c"]);
-    let seen = Seen {
-        reads: paths(&[
-            "/ws/drgnx/Cargo.toml",
-            "/ws/drgnx/missing.el",
-            "/ws/drgnx/missing.elc",
-        ]),
-        writes: paths(&["/ws/drgnx/c", "/ws/drgnx/tmp-gone"]),
-    };
-    let t = touches(&seen, &rules(), &mut probe);
-    assert_eq!(
-        files(&t),
-        vec![
-            ("/ws/drgnx/Cargo.toml".to_string(), Mode::Read),
-            ("/ws/drgnx/c".to_string(), Mode::Write),
-        ]
-    );
+    saman::entry(|b| {
+        let mut probe = Fake::with(&["/ws/drgnx/Cargo.toml", "/ws/drgnx/c"]);
+        let seen = Seen {
+            reads: paths(&[
+                "/ws/drgnx/Cargo.toml",
+                "/ws/drgnx/missing.el",
+                "/ws/drgnx/missing.elc",
+            ]),
+            writes: paths(&["/ws/drgnx/c", "/ws/drgnx/tmp-gone"]),
+        };
+        let t = touches(b, &seen, &rules(), &mut probe);
+        assert_eq!(
+            files(&t),
+            vec![
+                ("/ws/drgnx/Cargo.toml".to_string(), Mode::Read),
+                ("/ws/drgnx/c".to_string(), Mode::Write),
+            ]
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. Over the budget (max(5 %, 50 ms), at most 250 ms), the step keeps nothing it saw and is labelled; its

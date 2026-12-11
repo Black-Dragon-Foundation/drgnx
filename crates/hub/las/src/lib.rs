@@ -17,6 +17,9 @@
 //! The provider-specific files that depend on the session (its worktree, its subscribed kinds) are added by
 //! [`LaunchPlan::with_locks`]; [`hooked`] says which subscribed kinds reach the hooks, and [`unhooked_refusal`]
 //! refuses a session that would run a subscribed kind unhooked.
+//!
+//! [`LaunchPlan::with_style`] adds the writing style (`ai.writing-style`, `docs/guide/writing-style.md`) the same way,
+//! per provider, and says in a [`StyleApplied`] how it reaches the agent.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -26,7 +29,7 @@ use norn::matrix::Effective;
 use runstav::methods::matrix::Role;
 use serde_json::{Value, json};
 
-use hattr::profiles::{AgentProfile, Provider};
+use hattr::profiles::{AgentProfile, Login, Provider};
 
 /// Paths in the worktree that stay read-only through Gleipnir whatever the provider (relative: `launch` joins them).
 pub const PROTECTED_RO: [&str; 6] = [
@@ -96,6 +99,14 @@ const CODEX_LOCK_PROVEN: bool = true;
 /// it then.
 const DSH_LOCK_PROVEN: bool = false;
 
+/// Antigravity CLI's lock is unproven: no source states how to make each of its tools ask the ACP client (its modes, its
+/// permission rules and `--sandbox` are named, not their effect on `session/request_permission`).  Flip it when a
+/// sandboxed launch row shows that every subscribed kind reaches the seam.
+const AGY_LOCK_PROVEN: bool = false;
+
+/// The folder under the home where Antigravity CLI keeps its state (`~/.gemini/antigravity-cli`): the lock's login dir.
+pub const AGY_LOGIN: &str = "antigravity-cli";
+
 /// Codex's requirements layer and its managed (System) config, bound read-only inside the sandbox; the user's own
 /// `/etc` is never touched.
 pub const CODEX_REQUIREMENTS: &str = "/etc/codex/requirements.toml";
@@ -112,12 +123,15 @@ pub const DEFAULT_MODE: &str = "default";
 
 /// The modes the user may switch a session of PROVIDER to: only ones the lock still holds in (`agents/config`).
 /// Claude: `default` and `plan` (plan only reads).  Gemini and Kimi Code: `default` alone (Kimi Code's plan mode is
-/// refused by [`kimi_mode_refused`]).  Codex: none, since its lock pins [`CODEX_MODE`] and every other preset is off
-/// the lock.  DeepSeek Harness: none, since it has no modes and its lock is not proven yet.
+/// refused by [`kimi_mode_refused`]).  Antigravity CLI: `default` alone (its other modes, `accept-edits`, `plan` and
+/// `auto`, are not confirmed to ask the client, and its lock is not proven).  Codex: none, since its lock pins
+/// [`CODEX_MODE`] and every other preset is off the lock.  DeepSeek Harness: none, since it has no modes and its lock
+/// is not proven yet.
 pub fn allowed_modes(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude => &[DEFAULT_MODE, "plan"],
         Provider::Gemini | Provider::Kimi => &[DEFAULT_MODE],
+        Provider::Agy => &[DEFAULT_MODE],
         Provider::Codex | Provider::DeepSeek => &[],
     }
 }
@@ -138,6 +152,122 @@ const GEMINI_SHADOWED: &str =
 /// folder's `agents/`.
 pub const KIMI_HOME: &str = "kimi-code";
 pub const DSH_HOME: &str = "dsh";
+/// The hub-owned home of a gateway Codex profile (`CODEX_HOME`), beside them.
+pub const CODEX_HUB_HOME: &str = "codex";
+/// The hub-owned home of a Kimi Code profile that runs on the user's own sign-in (`login = "user"`): per session like
+/// [`KIMI_HOME`], with the user's `credentials` folder bound in it ([`LoginUse::User`]).
+pub const KIMI_USER_HOME: &str = "kimi-code-user";
+
+/// Whether P is a Kimi Code profile that runs on the user's own Kimi Code sign-in (`login = "user"`): for the user's own
+/// chats only, never a job ([`job_login_refusal`]).
+pub fn kimi_user_login(p: &AgentProfile) -> bool {
+    p.provider() == Some(Provider::Kimi) && p.login == Some(Login::User)
+}
+
+/// The name of P's hub-owned Kimi Code home: its own for a profile on the user's sign-in.
+fn kimi_home_name(p: &AgentProfile) -> &'static str {
+    if kimi_user_login(p) {
+        KIMI_USER_HOME
+    } else {
+        KIMI_HOME
+    }
+}
+
+/// Kimi Code's folder in the user's own home HOME (`~/.kimi-code`).
+pub fn kimi_user_home(home: &Path) -> PathBuf {
+    home.join(".kimi-code")
+}
+
+/// Kimi Code's credentials folder in the user's own home HOME (`~/.kimi-code/credentials`).
+pub fn kimi_user_credentials(home: &Path) -> PathBuf {
+    kimi_user_home(home).join("credentials")
+}
+
+/// The hosts a Kimi Code session on the user's own sign-in reaches: its model service and its sign-in host (Kimi
+/// Code's `DEFAULT_KIMI_CODE_OAUTH_HOST`, `https://auth.kimi.com`; the managed provider's `base_url`,
+/// `https://api.kimi.com/coding/v1`).
+pub const KIMI_LOGIN_HOSTS: [&str; 2] = ["api.kimi.com:443", "auth.kimi.com:443"];
+
+/// BASE (the hub's Kimi Code config) with the sign-in's part of the user's own `config.toml` USER added: its
+/// `default_model`, every provider that has an `oauth` table (its `api_key` and `env` left out) and the models of those
+/// providers.  Nothing else of the user's file (hooks, MCP servers, other providers' keys) is carried.
+pub fn kimi_user_tables(user: &str, base: &str) -> String {
+    let (Ok(user), Ok(mut out)) = (user.parse::<toml::Table>(), base.parse::<toml::Table>()) else {
+        return base.to_string();
+    };
+    let table = |t: &toml::Table, key: &str| match t.get(key) {
+        Some(toml::Value::Table(x)) => x.clone(),
+        _ => toml::Table::new(),
+    };
+    let mut providers = toml::Table::new();
+    for (name, p) in table(&user, "providers") {
+        if let toml::Value::Table(mut p) = p
+            && matches!(p.get("oauth"), Some(toml::Value::Table(_)))
+        {
+            p.remove("api_key");
+            p.remove("env");
+            providers.insert(name, toml::Value::Table(p));
+        }
+    }
+    if providers.is_empty() {
+        return base.to_string();
+    }
+    let models: toml::Table = table(&user, "models")
+        .into_iter()
+        .filter(|(_, m)| {
+            m.get("provider")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|p| providers.contains_key(p))
+        })
+        .collect();
+    if let Some(toml::Value::String(d)) = user.get("default_model")
+        && models.contains_key(d)
+    {
+        out.insert("default_model".into(), toml::Value::String(d.clone()));
+    }
+    out.insert("providers".into(), toml::Value::Table(providers));
+    out.insert("models".into(), toml::Value::Table(models));
+    toml::to_string(&out).unwrap_or_else(|_| base.to_string())
+}
+
+/// Whether P is a gateway Codex profile: one with an `ai` chain that is not `login = "user"`.  It signs in through
+/// the hub's gateway (ACP `authenticate` with the `gateway` method) and runs in the hub-owned Codex home, never
+/// `~/.codex`.
+pub fn codex_gateway(p: &AgentProfile) -> bool {
+    p.provider() == Some(Provider::Codex) && p.ai.is_some() && p.login != Some(Login::User)
+}
+
+/// The refusal of a job's session of P when P runs on the user's own sign-in (a user-login Codex profile): a job
+/// never sees `auth.json`.  `None` for any other profile, and for a session that no job started.
+pub fn job_login_refusal(p: &AgentProfile, job: bool) -> Option<String> {
+    if job && kimi_user_login(p) {
+        return Some(
+            "a job never runs on your Kimi Code sign-in: use a gateway Kimi profile".to_string(),
+        );
+    }
+    (job && p.provider() == Some(Provider::Codex) && !codex_gateway(p)).then(|| {
+        "a job never runs on your ChatGPT sign-in: use a gateway Codex profile".to_string()
+    })
+}
+
+/// What a session sees at the root of its CLI's login dir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeRoot {
+    /// A hub-owned home: the root is the session's own folder, with the shared entries bound inside it, so whatever
+    /// the CLI makes at its root goes with the session.
+    PerSession,
+    /// The user's own home (`~/.codex`, `~/.claude`): only the named entries are shown.
+    Hidden,
+}
+
+/// What a session sees at the root of LOGIN_DIR ([`HomeRoot`]): the hub-owned homes ([`KIMI_HOME`], [`DSH_HOME`],
+/// [`CODEX_HUB_HOME`]) are per session; the user's own are hidden but for their entries.
+pub fn home_root(login_dir: &Path) -> HomeRoot {
+    match login_dir.file_name().and_then(|n| n.to_str()) {
+        Some(KIMI_HOME | KIMI_USER_HOME | DSH_HOME | CODEX_HUB_HOME) => HomeRoot::PerSession,
+        _ => HomeRoot::Hidden,
+    }
+}
 
 /// The flags that put Kimi Code in a mode that does not ask.
 const KIMI_NO_ASK: [&str; 5] = ["--yolo", "-y", "--yes", "--auto-approve", "--auto"];
@@ -178,6 +308,10 @@ pub struct LaunchPlan {
     /// Variables that get the gateway's base URL beside `ANTHROPIC_BASE_URL` on a gateway plan (Kimi Code's
     /// `KIMI_MODEL_BASE_URL`, DeepSeek Harness's `DEEPSEEK_BASE_URL`).
     pub gateway_url_env: Vec<String>,
+    /// The CLI keeps its login in the OS keychain (the Secret Service, on the D-Bus session bus): the session gets a bus
+    /// that reaches `org.freedesktop.secrets` alone (`net::SecretsBus`, bound by `sandbox::session_spec`), never the
+    /// whole bus.  Antigravity CLI only.
+    pub secrets_bus: bool,
 }
 
 /// Where a session's lock puts what it writes, and what it reads of the host.
@@ -189,6 +323,19 @@ pub struct LockAt {
     pub dir: PathBuf,
     /// [`GEMINI_SYSTEM_POLICIES`] (a test's stand-in).
     pub gemini_policies: PathBuf,
+    /// A recording hub's `hooks` folder: Kimi Code's and Codex's config then run `ratatoskr agents hook record-only`
+    /// on each of their events, which writes the payload there (none: the files hold no such hook).
+    pub record: Option<PathBuf>,
+    /// The hub's MCP servers of the session (stdio): Codex's managed file defines each one completely.
+    pub mcp: Vec<McpEntry>,
+}
+
+/// One MCP server the hub gives a session, as a stdio transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpEntry {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
 }
 
 impl LockAt {
@@ -198,7 +345,21 @@ impl LockAt {
             cwd: cwd.to_path_buf(),
             dir: run.join("lock"),
             gemini_policies: PathBuf::from(GEMINI_SYSTEM_POLICIES),
+            record: None,
+            mcp: Vec::new(),
         }
+    }
+
+    /// This lock for a session whose hub MCP servers are SERVERS.
+    pub fn mcp(mut self, servers: Vec<McpEntry>) -> LockAt {
+        self.mcp = servers;
+        self
+    }
+
+    /// This lock in a recording hub, whose hook payloads go to HOOKS.
+    pub fn recording(mut self, hooks: PathBuf) -> LockAt {
+        self.record = Some(hooks);
+        self
     }
 }
 
@@ -297,11 +458,26 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             argv = strip(argv, &[], &["-c", "--config"]);
             env.push(("INITIAL_AGENT_MODE".to_string(), CODEX_MODE.to_string()));
             env.push(("CODEX_CONFIG".to_string(), codex_config(None)));
+            // the hub's MCP servers are complete tables of the managed file (`codex_managed`, `LockAt::mcp`); codex-acp
+            // 2.13 skips a requested server whose name the config already defines, so Codex runs that one entry
+            // a gateway profile: the hub-owned home, and no ChatGPT sign-in offered (it signs in through the gateway)
+            if codex_gateway(p)
+                && let Some(home) = hub_home(CODEX_HUB_HOME)
+            {
+                env.push((
+                    "CODEX_HOME".to_string(),
+                    home.to_string_lossy().into_owned(),
+                ));
+                env.push(("NO_BROWSER".to_string(), "1".to_string()));
+            }
             ro_files.push((
                 PathBuf::from(CODEX_REQUIREMENTS),
                 CODEX_REQUIREMENTS_TOML.as_bytes().to_vec(),
             ));
-            ro_files.push((PathBuf::from(CODEX_MANAGED), codex_managed(false)));
+            ro_files.push((
+                PathBuf::from(CODEX_MANAGED),
+                codex_managed(false, None, &[]),
+            ));
             if CODEX_LOCK_PROVEN {
                 Enforced::Yes
             } else {
@@ -320,12 +496,12 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         Some(Provider::Kimi) => {
             // no mode that does not ask; its one config file is the hub's (`with_locks` writes the ask rules)
             argv = strip(argv, &KIMI_NO_ASK, &[]);
-            if let Some(home) = hub_home(KIMI_HOME) {
+            if let Some(home) = hub_home(kimi_home_name(p)) {
                 env.push((
                     "KIMI_CODE_HOME".to_string(),
                     home.to_string_lossy().into_owned(),
                 ));
-                ro_files.push((home.join("config.toml"), kimi_config(&[])));
+                ro_files.push((home.join("config.toml"), kimi_config(&[], None)));
             }
             Enforced::Yes
         }
@@ -341,13 +517,26 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
                 )
             }
         }
+        Some(Provider::Agy) => {
+            // the hub answers every permission request itself: never the flag that approves them all
+            argv = strip(argv, &["--dangerously-skip-permissions"], &[]);
+            if AGY_LOCK_PROVEN {
+                Enforced::Yes
+            } else {
+                Enforced::No(
+                    "Antigravity CLI's lock is not proven yet (no source says how to make each tool ask the client)",
+                )
+            }
+        }
     };
     let login_dir = p.provider().and_then(|pv| {
         let name = match pv {
             Provider::Claude => ".claude",
+            Provider::Codex if codex_gateway(p) => return hub_home(CODEX_HUB_HOME),
             Provider::Codex => ".codex",
             Provider::Gemini => ".gemini",
-            Provider::Kimi => return hub_home(KIMI_HOME),
+            Provider::Agy => ".gemini/antigravity-cli",
+            Provider::Kimi => return hub_home(kimi_home_name(p)),
             Provider::DeepSeek => return hub_home(DSH_HOME),
         };
         std::env::var_os(stig::HOME_VAR)
@@ -365,6 +554,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         trace: None,
         ro_files,
         gateway_url_env: Vec::new(),
+        secrets_bus: p.provider() == Some(Provider::Agy),
     }
 }
 
@@ -404,22 +594,14 @@ fn hub_home(name: &str) -> Option<PathBuf> {
 /// `.codex/config.toml` in it is not loaded as the user's.  Never `approval_policy = "untrusted"`: Codex 0.165 refuses
 /// a config that has it (`core/src/config/mod.rs:3898-3903`).
 fn codex_config(cwd: Option<&Path>) -> String {
+    // No `mcp_servers` here: the hub's servers are complete tables of the managed file (`codex_managed`), one
+    // definition in one place.
     let mut c = json!({
         "approval_policy": "on-request",
         "approvals_reviewer": "user",
         "sandbox_mode": "read-only",
         "web_search": "disabled",
     });
-    let servers: serde_json::Map<String, Value> = CODEX_MCP_SERVERS
-        .iter()
-        .map(|s| {
-            (
-                s.to_string(),
-                json!({"default_tools_approval_mode": "prompt"}),
-            )
-        })
-        .collect();
-    c["mcp_servers"] = Value::Object(servers);
     if let Some(cwd) = cwd {
         let mut projects = serde_json::Map::new();
         projects.insert(
@@ -445,18 +627,76 @@ allow_managed_hooks_only = true
 ";
 
 /// Codex's managed config: with HOOK, a PreToolUse hook on every tool that calls the `drgnx` server's
-/// [`BEFORE_TOOL`] (Codex fails it open on a timeout or an error; its approvals still fail closed).
-fn codex_managed(hook: bool) -> Vec<u8> {
+/// [`BEFORE_TOOL`] (Codex fails it open on a timeout or an error; its approvals still fail closed).  Each of MCP, the
+/// hub's servers of the session, is one complete table (its stdio transport and the prompt mode of its tools): Codex
+/// checks every layer on its own, so a table with no transport is invalid in any layer, and codex-acp 2.13 skips a
+/// requested server whose name the config defines, so this is the one definition.  The strings are JSON, which is
+/// TOML's basic string.
+fn codex_managed(hook: bool, record: Option<&Path>, mcp: &[McpEntry]) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's managed layer for this session's Codex (read-only inside its sandbox).\n",
     );
+    for s in mcp
+        .iter()
+        .filter(|s| CODEX_MCP_SERVERS.contains(&s.name.as_str()))
+    {
+        t.push_str(&format!(
+            "\n[mcp_servers.{}]\ncommand = {}\nargs = {}\ndefault_tools_approval_mode = \"prompt\"\n",
+            s.name,
+            Value::from(s.command.as_str()),
+            Value::from(s.args.clone()),
+        ));
+    }
     if hook {
         t.push_str(&format!(
             "\n[[hooks.PreToolUse]]\nmatcher = \".*\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"mcp_tool\"\n\
              server = \"drgnx\"\ntool = \"{BEFORE_TOOL}\"\ntimeout = 10\n"
         ));
     }
+    if let Some(dir) = record {
+        let command = record_command("codex", dir);
+        for event in CODEX_RECORD_EVENTS {
+            t.push_str(&format!(
+                "\n[[hooks.{event}]]\nmatcher = \".*\"\n\n[[hooks.{event}.hooks]]\ntype = \"command\"\n\
+                 command = \"{command}\"\ntimeout = 10\n"
+            ));
+        }
+    }
     t.into_bytes()
+}
+
+/// The events of Codex's hooks a recording hub keeps the payloads of.
+const CODEX_RECORD_EVENTS: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "Stop",
+];
+
+/// The events of Kimi Code's hooks a recording hub keeps the payloads of.
+const KIMI_RECORD_EVENTS: [&str; 12] = [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+    "PreCompact",
+    "PostCompact",
+    "Interrupt",
+];
+
+/// The command of a record hook: it writes the payload into DIR (a recording hub's `hooks` folder) and judges nothing.
+fn record_command(kind: &str, dir: &Path) -> String {
+    format!(
+        "ratatoskr agents hook record-only --kind {kind} --record {}",
+        dir.display()
+    )
 }
 
 /// Gemini CLI's main-agent tools of each kind, as its policy names them.
@@ -622,8 +862,8 @@ const GEMINI_POLICY_DROPPED: &str =
     "drgnx's admin policy would not load in Gemini CLI, which would run without it";
 
 /// Whether DIR (Gemini's system policies) holds a `.toml`, which makes Gemini ignore `--admin-policy`.
-fn gemini_shadowed(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
+fn gemini_shadowed(b: &saman::Blocking, dir: &Path) -> bool {
+    eitri::fs::read_dir(b, dir).is_ok_and(|entries| {
         entries
             .flatten()
             .any(|e| e.path().extension().is_some_and(|x| x == "toml"))
@@ -647,7 +887,7 @@ fn kimi_tools(kind: &str) -> &'static [&'static str] {
 /// Kimi Code's config: manual mode, no plan mode at start (`default_plan_mode` would enter it,
 /// `packages/agent-core-v2/src/features/plan/configSection.ts:5-13`), and a user ask rule (which beats its default
 /// approval of reads) for each tool of KINDS.
-fn kimi_config(kinds: &[&str]) -> Vec<u8> {
+fn kimi_config(kinds: &[&str], record: Option<&Path>) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's config for this session's Kimi Code (read-only inside its sandbox).\n\
          default_permission_mode = \"manual\"\n\
@@ -657,6 +897,14 @@ fn kimi_config(kinds: &[&str]) -> Vec<u8> {
         t.push_str(&format!(
             "\n[[permission.rules]]\ntool = \"{tool}\"\ndecision = \"ask\"\nscope = \"user\"\n"
         ));
+    }
+    if let Some(dir) = record {
+        let command = record_command("kimi", dir);
+        for event in KIMI_RECORD_EVENTS {
+            t.push_str(&format!(
+                "\n[[hooks]]\nevent = \"{event}\"\ncommand = \"{command}\"\ntimeout = 10\n"
+            ));
+        }
     }
     t.into_bytes()
 }
@@ -684,7 +932,13 @@ impl LaunchPlan {
     /// kind, its managed hook; Gemini's admin policy (none when no kind is subscribed, and none when a system policy
     /// would shadow it: the lock is then not enforced); Kimi Code's ask rules; DeepSeek Harness's overlay.  Claude's
     /// ask rules are [`LaunchPlan::with_hook_asks`]'s.
-    pub fn with_locks(mut self, p: &AgentProfile, kinds: &[String], at: &LockAt) -> Self {
+    pub fn with_locks(
+        mut self,
+        b: &saman::Blocking,
+        p: &AgentProfile,
+        kinds: &[String],
+        at: &LockAt,
+    ) -> Self {
         let mut kinds: Vec<&str> = kinds
             .iter()
             .map(String::as_str)
@@ -697,13 +951,13 @@ impl LaunchPlan {
                 set_env(&mut self.env, "CODEX_CONFIG", codex_config(Some(&at.cwd)));
                 self.put_file(
                     PathBuf::from(CODEX_MANAGED),
-                    codex_managed(!kinds.is_empty()),
+                    codex_managed(!kinds.is_empty(), at.record.as_deref(), &at.mcp),
                 );
             }
             Some(Provider::Gemini) if !kinds.is_empty() => {
                 let policy = gemini_policy(&kinds);
                 let dropped = gemini_policy_problem(&String::from_utf8_lossy(&policy));
-                if gemini_shadowed(&at.gemini_policies) {
+                if gemini_shadowed(b, &at.gemini_policies) {
                     self.enforced = Enforced::No(GEMINI_SHADOWED);
                 } else if let Some(why) = dropped {
                     // never passed: Gemini would drop it and run on, so the kinds are unhooked and the session refused
@@ -718,7 +972,19 @@ impl LaunchPlan {
             }
             Some(Provider::Kimi) => {
                 if let Some(home) = self.login_dir.clone() {
-                    self.put_file(home.join("config.toml"), kimi_config(&kinds));
+                    let mut config = kimi_config(&kinds, at.record.as_deref());
+                    if kimi_user_login(p)
+                        && let Some(h) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
+                        && let Ok(user) = eitri::fs::read_to_string(
+                            b,
+                            kimi_user_home(Path::new(&h)).join("config.toml"),
+                        )
+                    {
+                        // the sign-in's part of the user's own config only (providers with `oauth`, their models)
+                        config =
+                            kimi_user_tables(&user, &String::from_utf8_lossy(&config)).into_bytes();
+                    }
+                    self.put_file(home.join("config.toml"), config);
                 }
             }
             Some(Provider::DeepSeek) => {
@@ -780,23 +1046,183 @@ impl LaunchPlan {
         self
     }
 
-    /// Makes the hub-owned home of the plan's CLI (Kimi Code's, DeepSeek Harness's: 0700), and an empty file at each
-    /// of its read-only files' paths in it, where the sandbox binds the session's copy.  A no-op for another CLI.
-    pub fn make_home(&self) -> std::io::Result<()> {
-        let Some(home) = self.login_dir.as_ref().filter(|d| {
-            d.file_name()
-                .is_some_and(|n| n == KIMI_HOME || n == DSH_HOME)
-        }) else {
+    /// Makes the hub-owned home of the plan's CLI (Kimi Code's, DeepSeek Harness's, a gateway Codex's: 0700), and an
+    /// empty file at each of its read-only files' paths in it, where the sandbox binds the session's copy.  A no-op
+    /// for another CLI.
+    pub fn make_home(&self, b: &saman::Blocking) -> std::io::Result<()> {
+        let Some(home) = self
+            .login_dir
+            .as_ref()
+            .filter(|d| home_root(d) == HomeRoot::PerSession)
+        else {
             return Ok(());
         };
-        std::fs::create_dir_all(home)?;
-        runstav::paths::private_dir(home)?;
+        eitri::fs::create_dir_all(b, home)?;
+        runstav::paths::private_dir(b, home)?;
         for (path, _) in self.ro_files.iter().filter(|(p, _)| p.starts_with(home)) {
-            if path.symlink_metadata().is_err() {
-                eitri::fs::write(path, b"")?;
+            if eitri::fs::symlink_metadata(b, path).is_err() {
+                eitri::fs::write(b, path, b"")?;
             }
         }
         Ok(())
+    }
+}
+
+/// How a writing style reaches a session of a provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleVia {
+    /// The ACP `systemPrompt` field (Claude Code, Codex), when the agent advertises it.
+    SystemPrompt,
+    /// `_meta.systemPrompt.append`: the Claude Code adapter's own field, for an adapter that has no `systemPrompt` yet.
+    Meta,
+    /// A hub-written read-only instruction file the CLI reads (Kimi Code's `AGENTS.md`, Antigravity's global rule).
+    File,
+    /// An entry of the overlay the CLI boots with (DeepSeek Harness's persona suffix).
+    Overlay,
+    /// A block before the first prompt of the session: the provider has no standing instruction the hub can set.
+    FirstPrompt,
+}
+
+impl StyleVia {
+    /// The word the wire and the session card use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StyleVia::SystemPrompt => "system-prompt",
+            StyleVia::Meta => "meta",
+            StyleVia::File => "file",
+            StyleVia::Overlay => "overlay",
+            StyleVia::FirstPrompt => "first-prompt",
+        }
+    }
+
+    /// The way a connection took the text ([`hermod::Conn::style_route`]).
+    pub fn of_route(route: hermod::StyleRoute) -> StyleVia {
+        match route {
+            hermod::StyleRoute::SystemPrompt => StyleVia::SystemPrompt,
+            hermod::StyleRoute::Meta => StyleVia::Meta,
+            hermod::StyleRoute::FirstPrompt => StyleVia::FirstPrompt,
+        }
+    }
+}
+
+/// A writing style in a session's launch: its name, how it reaches the CLI, and what the connection still has to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleApplied {
+    pub name: String,
+    pub via: StyleVia,
+    /// The text for the ACP connection ([`hermod::Conn::set_style`]) with the fallback for an agent that has no
+    /// `systemPrompt`; none when the style goes in a file or an overlay.
+    pub acp: Option<(String, hermod::StyleFallback)>,
+    /// The style text is also in Claude Code's subagents' system prompt (`append-subagent-system-prompt`).
+    pub subagents: bool,
+}
+
+/// Claude Code's flag for the system prompt of its subagents, as `extraArgs` carries it.
+pub const CLAUDE_SUBAGENT_FLAG: &str = "append-subagent-system-prompt";
+
+/// Antigravity CLI's global rule file of the style, relative to the home: an `always_on` rule is in the system prompt on
+/// every turn (antigravity.google/docs/rules).
+pub const AGY_STYLE_RULE: &str = ".gemini/config/rules/drgnx-writing-style.md";
+
+/// The overlay entry that gives DeepSeek Harness's system prompt the style as its persona suffix (a JSON string is a
+/// YAML string).
+fn dsh_persona(text: &str) -> String {
+    format!(
+        "\n- id: system-prompt\n  config:\n    personaSuffix: {}\n",
+        Value::String(text.to_string())
+    )
+}
+
+impl LaunchPlan {
+    /// The plan with the writing STYLE (none: the plan as it is, and nothing is added) in the way P's CLI takes a standing
+    /// instruction, and what was done.  Call it after [`LaunchPlan::with_locks`] (DeepSeek Harness's entry joins the lock's
+    /// overlay).
+    /// - Claude Code and Codex: the connection sends the text as the ACP `systemPrompt` ([`StyleApplied::acp`]);
+    ///   Claude Code adds `_meta.systemPrompt.append` for an adapter that has no `systemPrompt`, and its subagents get the
+    ///   text through `extraArgs`; Codex falls back to the first prompt.
+    /// - Kimi Code: a read-only `AGENTS.md` in its hub-owned home.
+    /// - DeepSeek Harness: a `personaSuffix` in the `system-prompt` entry of its overlay.
+    /// - Antigravity CLI: a read-only global rule bound inside its sandbox only ([`AGY_STYLE_RULE`]).
+    /// - Any other CLI: a block before the first prompt.
+    pub fn with_style(
+        mut self,
+        p: &AgentProfile,
+        style: Option<&hattr::styles::Style>,
+    ) -> (Self, Option<StyleApplied>) {
+        let Some(style) = style else {
+            return (self, None);
+        };
+        let text = style.text.as_str();
+        let done = |via, acp, subagents| {
+            Some(StyleApplied {
+                name: style.name.clone(),
+                via,
+                acp,
+                subagents,
+            })
+        };
+        let first_prompt = || {
+            done(
+                StyleVia::FirstPrompt,
+                Some((text.to_string(), hermod::StyleFallback::FirstPrompt)),
+                false,
+            )
+        };
+        let applied = match p.provider() {
+            Some(Provider::Claude) => {
+                if let Some(options) = self
+                    .session_meta
+                    .as_mut()
+                    .and_then(|m| m.pointer_mut("/claudeCode/options"))
+                {
+                    let mut args = serde_json::Map::new();
+                    args.insert(CLAUDE_SUBAGENT_FLAG.to_string(), Value::String(text.into()));
+                    options["extraArgs"] = Value::Object(args);
+                }
+                done(
+                    StyleVia::SystemPrompt,
+                    Some((text.to_string(), hermod::StyleFallback::Meta)),
+                    true,
+                )
+            }
+            Some(Provider::Codex) => done(
+                StyleVia::SystemPrompt,
+                Some((text.to_string(), hermod::StyleFallback::FirstPrompt)),
+                false,
+            ),
+            Some(Provider::Kimi) => match self.login_dir.clone() {
+                Some(home) => {
+                    self.put_file(home.join("AGENTS.md"), text.as_bytes().to_vec());
+                    done(StyleVia::File, None, false)
+                }
+                None => first_prompt(),
+            },
+            Some(Provider::DeepSeek) => {
+                let overlay = self
+                    .ro_files
+                    .iter_mut()
+                    .find(|(path, _)| path.file_name().is_some_and(|n| n == "dsh-overlay.yml"));
+                match overlay {
+                    Some((_, bytes)) => {
+                        bytes.extend_from_slice(dsh_persona(text).as_bytes());
+                        done(StyleVia::Overlay, None, false)
+                    }
+                    None => first_prompt(),
+                }
+            }
+            Some(Provider::Agy) => {
+                match std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty()) {
+                    Some(home) => {
+                        let rule = format!("---\ntrigger: always_on\n---\n\n{text}\n");
+                        self.put_file(PathBuf::from(home).join(AGY_STYLE_RULE), rule.into_bytes());
+                        done(StyleVia::File, None, false)
+                    }
+                    None => first_prompt(),
+                }
+            }
+            Some(Provider::Gemini) | None => first_prompt(),
+        };
+        (self, applied)
     }
 }
 
@@ -836,6 +1262,9 @@ pub enum LoginUse {
     /// The folder where it keeps every session it runs, yours too: each sandboxed session gets an empty one of its
     /// own in that place (`sandbox::login_grants`), never yours.
     Own,
+    /// The user's own sign-in, in the user's own home (Kimi Code's `~/.kimi-code/credentials`): bound read-write, since
+    /// the CLI refreshes its token in place, at this place of the session's home.
+    User,
 }
 
 /// What a CLI uses in its login dir LOGIN_DIR during a session, relative to it: what it loads, the token file it
@@ -845,7 +1274,7 @@ pub enum LoginUse {
 /// commands, agents, skills, plugins, `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`, Codex's `config.toml` and rules) is
 /// writable.  Claude's project folder is [`claude_project`]'s.
 pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
-    use LoginUse::{Dir, File, Own, Read};
+    use LoginUse::{Dir, File, Own, Read, User};
     match login_dir.file_name().and_then(|n| n.to_str()) {
         Some(".claude") => &[
             (".credentials.json", File),
@@ -890,12 +1319,26 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
             ("skills", Read),
             ("AGENTS.md", Read),
         ],
-        Some(DSH_HOME) => &[
+        // Kimi Code on the user's own sign-in: the same, but `credentials` is the user's own folder, bound here
+        Some(KIMI_USER_HOME) => &[
+            ("credentials", User),
             ("sessions", Dir),
             ("logs", Dir),
-            ("profiles", Read),
-            ("cordis.patch.yml", Read),
+            ("locks", Dir),
+            ("config.toml", Read),
+            ("mcp.json", Read),
+            ("plugins", Read),
+            ("skills", Read),
+            ("AGENTS.md", Read),
         ],
+        // `profiles` is not shared: dsh writes `profiles/acp/cordis.yml` at every boot, in the session's own root
+        Some(DSH_HOME) => &[("sessions", Dir), ("logs", Dir), ("cordis.patch.yml", Read)],
+        // a gateway Codex session shares nothing: its log and rollouts may hold the session's gateway token
+        Some(CODEX_HUB_HOME) => &[("log", Own), ("sessions", Own)],
+        // Antigravity CLI: the folder it writes its logs in (`log/acp-*.log`) and its installation id, which
+        // `session/new` opens (agy 1.5.20 refuses to start without it). The login is in the OS keychain, not here: the
+        // session reaches it through its keychain bus (`LaunchPlan::secrets_bus`)
+        Some(AGY_LOGIN) => &[("log", Dir), ("installation_id", Read)],
         _ => &[],
     }
 }
@@ -924,19 +1367,23 @@ pub fn claude_project(login_dir: &Path, cwd: &Path) -> Option<PathBuf> {
 
 /// The deny and ask rules of one Claude settings file, `(deny, ask)`; none when it is not a regular file (a link is
 /// not followed), is over [`SETTINGS_MAX`], is outside WITHIN (when given, links resolved) or does not parse.
-fn rules_of(file: &Path, within: Option<&Path>) -> Option<(Vec<String>, Vec<String>)> {
-    let meta = std::fs::symlink_metadata(file).ok()?;
+fn rules_of(
+    b: &saman::Blocking,
+    file: &Path,
+    within: Option<&Path>,
+) -> Option<(Vec<String>, Vec<String>)> {
+    let meta = eitri::fs::symlink_metadata(b, file).ok()?;
     if !meta.is_file() || meta.len() > SETTINGS_MAX {
         return None;
     }
     if let Some(w) = within
-        && !std::fs::canonicalize(file)
+        && !eitri::fs::canonicalize(b, file)
             .ok()?
-            .starts_with(std::fs::canonicalize(w).ok()?)
+            .starts_with(eitri::fs::canonicalize(b, w).ok()?)
     {
         return None;
     }
-    let v: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let v: Value = serde_json::from_slice(&eitri::fs::read(b, file).ok()?).ok()?;
     let perms = v.get("permissions")?.as_object()?;
     let strings = |k: &str| -> Vec<String> {
         perms
@@ -955,13 +1402,17 @@ fn rules_of(file: &Path, within: Option<&Path>) -> Option<(Vec<String>, Vec<Stri
 /// The deny and ask rules of Claude's user settings (`settings.json` in CONFIG_DIR; a link there is followed, as
 /// dotfile managers make one) and of CWD's `.claude/settings.json` and `.claude/settings.local.json` (never through
 /// a link), without duplicates (`drgnx-agents--claude-deny-ask`).
-pub fn claude_deny_ask(config_dir: &Path, cwd: &Path) -> (Vec<String>, Vec<String>) {
-    let user = std::fs::canonicalize(config_dir.join("settings.json"))
+pub fn claude_deny_ask(
+    b: &saman::Blocking,
+    config_dir: &Path,
+    cwd: &Path,
+) -> (Vec<String>, Vec<String>) {
+    let user = eitri::fs::canonicalize(b, config_dir.join("settings.json"))
         .unwrap_or_else(|_| config_dir.join("settings.json"));
     let all = [
-        rules_of(&user, None),
-        rules_of(&cwd.join(".claude/settings.json"), Some(cwd)),
-        rules_of(&cwd.join(".claude/settings.local.json"), Some(cwd)),
+        rules_of(b, &user, None),
+        rules_of(b, &cwd.join(".claude/settings.json"), Some(cwd)),
+        rules_of(b, &cwd.join(".claude/settings.local.json"), Some(cwd)),
     ];
     let (mut deny, mut ask) = (Vec::<String>::new(), Vec::<String>::new());
     for (d, a) in all.into_iter().flatten() {
@@ -1156,6 +1607,19 @@ pub fn hooked(
                 .unwrap_or("Gemini runs them without asking: its admin policy is not applied"),
         ),
         Some(Provider::Kimi) => (&|_: &str| Route::Seam, ""),
+        // no source says that each of its tools asks the client, so no kind is taken to reach the hooks until the
+        // lock is proven
+        Some(Provider::Agy) => (
+            &|_: &str| {
+                if AGY_LOCK_PROVEN {
+                    Route::Seam
+                } else {
+                    Route::Unhooked
+                }
+            },
+            not_enforced
+                .unwrap_or("Antigravity CLI runs them without asking: its lock is not proven"),
+        ),
         Some(Provider::DeepSeek) => (
             &|_: &str| {
                 if has_arg("--patch") {
@@ -1268,6 +1732,10 @@ pub async fn verify(
                 .map_err(|e| LockBroken(format!("`default` mode refused: {e}")))
         }
         Some(Provider::Claude) => conn
+            .set_mode(sid, "default")
+            .await
+            .map_err(|e| LockBroken(format!("`default` mode refused: {e}"))),
+        Some(Provider::Agy) => conn
             .set_mode(sid, "default")
             .await
             .map_err(|e| LockBroken(format!("`default` mode refused: {e}"))),

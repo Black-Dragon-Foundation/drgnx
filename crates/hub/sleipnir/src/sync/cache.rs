@@ -56,6 +56,8 @@ pub struct SuiteCache {
     /// Above this many bytes the guard trims the cache between jobs (a compiler cache's default is
     /// [`forseti::disk::COMPILER_CACHE_GB`]); none: only its age and the floor decide.
     pub budget_bytes: Option<u64>,
+    /// The variable that sets the tool's own size limit (the preset's `size-env`): [`size_vars`] sets it.
+    pub size_env: Option<String>,
 }
 
 impl From<&forseti::CacheSpec> for SuiteCache {
@@ -65,8 +67,23 @@ impl From<&forseti::CacheSpec> for SuiteCache {
             inside: c.inside.clone(),
             sharing: c.sharing,
             budget_bytes: c.budget_bytes(),
+            size_env: c.size_env.clone(),
         }
     }
+}
+
+/// The variables that give each of SUITE_CACHES with a `size-env` and a budget its share, in MiB (`<n>M`, the form
+/// sccache and ccache read): the tool trims at write time in its own order, and the guard removes the whole cache only
+/// when it is far over (runner disk spec §5.3).
+pub fn size_vars(suite_caches: &[SuiteCache]) -> Vec<(String, String)> {
+    suite_caches
+        .iter()
+        .filter_map(|c| {
+            let var = c.size_env.as_ref()?;
+            let mib = c.budget_bytes? >> 20;
+            Some((var.clone(), format!("{mib}M")))
+        })
+        .collect()
 }
 
 /// What `mounts_for` needs to know of a job.
@@ -153,9 +170,78 @@ pub fn mounts_for(
     out
 }
 
+/// The caches of a job with a network (an entry with `hosts`): every one is `private`, whatever the pack said, so what
+/// a networked run reads or writes is its own and never another job's (no `shared` or `locked` cache carries what the
+/// network brought, or an attacker's bytes, to the next job).
+pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
+    caches
+        .into_iter()
+        .map(|c| SuiteCache {
+            sharing: Sharing::Private,
+            ..c
+        })
+        .collect()
+}
+
+/// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)
+/// with their items in REG: a private cache's `keep` is `0s`, so it is gone with its job, never kept for another.
+pub fn remove_private(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    job: &CacheJob,
+    suite_caches: &[SuiteCache],
+) -> villa::Result<()> {
+    let private: Vec<SuiteCache> = suite_caches
+        .iter()
+        .filter(|c| c.sharing == Sharing::Private)
+        .cloned()
+        .collect();
+    let failed = |m: &Mount, e: std::io::Error| {
+        villa::Error::io(format!("the private cache {}: {e}", m.host.display()))
+    };
+    for m in mounts_for(job, &[], &private) {
+        let rel = m
+            .host
+            .strip_prefix(reg.root())
+            .map_err(|_| villa::Error::refused("a cache outside the runner folder"))?
+            .to_path_buf();
+        let id = format!("cache:{}", rel.display());
+        if reg.state(&id).is_none() {
+            // never registered (the job ended before its caches were): only its folder, if any
+            match super::guard::remove_beneath(b, reg.root(), &rel) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&m, e)),
+                _ => continue,
+            }
+        }
+        // the item goes as every removal does: the intent recorded, the folder renamed into trash, the trash emptied
+        let evict = forseti::disk::plan::Evict {
+            id: id.clone(),
+            step: 0,
+            why: forseti::disk::plan::Why::Ordered("a private cache ends with its job".into()),
+            score: None,
+            rule: "disk.kinds.cache.keep".into(),
+        };
+        super::guard::trash(b, reg, &id, &evict)
+            .and_then(|_| super::guard::empty(b, reg, &id))
+            .map_err(|e| failed(&m, e))?;
+    }
+    Ok(())
+}
+
+/// Whether a fetch build of ROLE starts from a cache seed (what an earlier fetch of the project left): only where the
+/// pins are checked after it. A gate's fetch with no `pins` (HAS_PINS false), with `pinned = "none"` (PINNED_NONE) or of
+/// the `files` preset (FILES) has no seed, so nothing an author's fetch left reaches a gate's.
+pub fn fetch_seeded(role: Role, has_pins: bool, pinned_none: bool, files: bool) -> bool {
+    match role {
+        Role::Author => true,
+        Role::Gate => has_pins && !pinned_none && !files,
+    }
+}
+
 /// Each cache of MOUNTS (`mounts_for`'s for JOB and SUITE_CACHES, in that order after the target dir) in REG's
 /// register, used at NOW, with its declared budget: `cache:<path under the runner folder>`.
 pub fn register(
+    b: &saman::Blocking,
     reg: &mut Register,
     job: &CacheJob,
     suite_caches: &[SuiteCache],
@@ -170,6 +256,7 @@ pub fn register(
             .map_err(|_| villa::Error::refused("a cache outside the runner folder"))?
             .to_path_buf();
         reg.add(
+            b,
             DiskItem {
                 id: format!("cache:{}", rel.display()),
                 kind: ItemKind::Cache,
@@ -263,12 +350,14 @@ mod tests {
                 inside: "/cargo".into(),
                 sharing: Sharing::Shared,
                 budget_bytes: Some(10 << 30),
+                size_env: None,
             },
             SuiteCache {
                 name: "dnf".into(),
                 inside: "/var/cache/dnf".into(),
                 sharing: Sharing::Private,
                 budget_bytes: None,
+                size_env: None,
             },
         ]
     }
@@ -278,33 +367,89 @@ mod tests {
     // work tree all say so
     #[test]
     fn no_cache_dir_has_a_repository_above_it() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("runner");
-        let target = root.join("jobs/a.1/outputs");
-        let all = |root: &Path| -> Vec<PathBuf> {
-            let mut dirs = vec![];
-            for t in TRUSTS {
-                for role in [Role::Gate, Role::Author] {
-                    let job = role_job(root, t, role, "a.1", &target);
-                    dirs.extend(mounts_for(&job, &caches()).into_iter().map(|m| m.host));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("runner");
+            let target = root.join("jobs/a.1/outputs");
+            let all = |root: &Path| -> Vec<PathBuf> {
+                let mut dirs = vec![];
+                for t in TRUSTS {
+                    for role in [Role::Gate, Role::Author] {
+                        let job = role_job(root, t, role, "a.1", &target);
+                        dirs.extend(mounts_for(&job, &caches()).into_iter().map(|m| m.host));
+                    }
                 }
+                dirs
+            };
+            let dirs = all(&root);
+            assert!(dirs.len() >= 12, "{}", dirs.len());
+            for dir in &dirs {
+                eitri::fs::create_dir_all(b, dir).unwrap();
+                assert_eq!(super::super::git::git_above(b, dir), None, "{dir:?}");
             }
-            dirs
-        };
-        let dirs = all(&root);
-        assert!(dirs.len() >= 12, "{}", dirs.len());
-        for dir in &dirs {
-            std::fs::create_dir_all(dir).unwrap();
-            assert_eq!(super::super::git::git_above(dir), None, "{dir:?}");
-        }
-        std::fs::create_dir_all(root.join(".git")).unwrap();
-        for dir in &dirs {
-            assert_eq!(
-                super::super::git::git_above(dir),
-                Some(root.clone()),
-                "{dir:?}"
+            eitri::fs::create_dir_all(b, root.join(".git")).unwrap();
+            for dir in &dirs {
+                assert_eq!(
+                    super::super::git::git_above(b, dir),
+                    Some(root.clone()),
+                    "{dir:?}"
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root: a networked job's caches are private (one folder of the attempt's own, empty at its start), and
+    // its folders are gone when the attempt ends; a shared cache of another job stays
+    #[test]
+    fn a_networked_stages_cache_is_empty_at_start_and_gone_at_end() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("runner");
+            let target = root.join("jobs/a.1/outputs");
+            let mut shared = caches();
+            shared.remove(1);
+            assert_eq!(shared[0].sharing, Sharing::Shared);
+            let nets = for_network(shared.clone());
+            assert!(
+                nets.iter().all(|c| c.sharing == Sharing::Private),
+                "{nets:?}"
             );
-        }
+            let job = job(&root, JobTrust::Private, "a.1", &target);
+            let mounts = mounts_for(&job, &nets);
+            let host = &mounts.last().unwrap().host;
+            assert!(host.ends_with("cargo-home@a.1"), "{host:?}");
+            eitri::fs::create_dir_all(b, host).unwrap();
+            assert!(eitri::fs::read_dir(b, host).unwrap().next().is_none());
+            eitri::fs::write(b, host.join("pkg"), "x").unwrap();
+            // another job's shared cache, in the same project
+            let other = dir(&root, "drgnx", JobTrust::Private, Role::Gate, "cargo-home");
+            eitri::fs::create_dir_all(b, &other).unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            remove_private(b, &mut reg, &job, &nets).unwrap();
+            assert!(
+                !eitri::fs::present(b, host),
+                "the private cache outlived its attempt"
+            );
+            assert!(eitri::fs::present(b, &other));
+        })
+        .unwrap();
+    }
+
+    // [D] pure: a gate's fetch has a cache seed only where its pins are checked after it
+    #[test]
+    fn a_gate_fetch_without_pins_gets_no_seed() {
+        assert!(!fetch_seeded(Role::Gate, false, false, false), "no pins");
+        assert!(
+            !fetch_seeded(Role::Gate, true, true, false),
+            "pinned = none"
+        );
+        assert!(!fetch_seeded(Role::Gate, true, false, true), "files");
+        assert!(fetch_seeded(Role::Gate, true, false, false));
+        assert!(
+            fetch_seeded(Role::Author, false, true, true),
+            "an author's own run"
+        );
     }
 
     // [D] pure
@@ -438,48 +583,54 @@ mod tests {
     // registers them under, for a shared cache and for a private one
     #[test]
     fn a_running_jobs_caches_have_the_ids_the_guard_registers() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let target = root.join("slots-target/abc");
-        let j = job(root, JobTrust::Public, "a.1", &target);
-        let ms = mounts_for(&j, &caches());
-        let mut reg = Register::open(root).unwrap();
-        register(&mut reg, &j, &caches(), &ms, 7).unwrap();
-        let mut registered: Vec<String> = reg.items().into_iter().map(|i| i.id).collect();
-        registered.sort();
-        let mut kept = item_ids("drgnx", JobTrust::Public, Role::Gate, "a.1", &caches());
-        kept.sort();
-        assert_eq!(kept, registered);
-        assert_eq!(kept.len(), 2, "{kept:?}");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let target = root.join("slots-target/abc");
+            let j = job(root, JobTrust::Public, "a.1", &target);
+            let ms = mounts_for(&j, &caches());
+            let mut reg = Register::open(b, root).unwrap();
+            register(b, &mut reg, &j, &caches(), &ms, 7).unwrap();
+            let mut registered: Vec<String> = reg.items().into_iter().map(|i| i.id).collect();
+            registered.sort();
+            let mut kept = item_ids("drgnx", JobTrust::Public, Role::Gate, "a.1", &caches());
+            kept.sort();
+            assert_eq!(kept, registered);
+            assert_eq!(kept.len(), 2, "{kept:?}");
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn each_cache_registers_with_its_budget() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let target = root.join("slots-target/abc");
-        let j = job(root, JobTrust::Public, "a.1", &target);
-        let ms = mounts_for(&j, &caches());
-        let mut reg = Register::open(root).unwrap();
-        register(&mut reg, &j, &caches(), &ms, 7).unwrap();
-        let items = reg.items();
-        assert_eq!(items.len(), 2, "{items:?}");
-        let (cargo, rel) = reg.get("cache:cache/drgnx/public/gate/cargo-home").unwrap();
-        assert_eq!(rel, Path::new("cache/drgnx/public/gate/cargo-home"));
-        assert_eq!(
-            (cargo.kind, cargo.budget_bytes, cargo.trust, cargo.last_used),
-            (ItemKind::Cache, Some(10 << 30), JobTrust::Public, 7)
-        );
-        let dnf = items
-            .iter()
-            .find(|i| i.name.as_deref() == Some("dnf"))
-            .unwrap();
-        assert_eq!(dnf.budget_bytes, None);
-        // a mount outside the runner folder is refused
-        let other = Path::new("/elsewhere");
-        let far = mounts_for(&job(other, JobTrust::Public, "a.1", &target), &caches());
-        assert!(register(&mut reg, &j, &caches(), &far, 8).is_err());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let target = root.join("slots-target/abc");
+            let j = job(root, JobTrust::Public, "a.1", &target);
+            let ms = mounts_for(&j, &caches());
+            let mut reg = Register::open(b, root).unwrap();
+            register(b, &mut reg, &j, &caches(), &ms, 7).unwrap();
+            let items = reg.items();
+            assert_eq!(items.len(), 2, "{items:?}");
+            let (cargo, rel) = reg.get("cache:cache/drgnx/public/gate/cargo-home").unwrap();
+            assert_eq!(rel, Path::new("cache/drgnx/public/gate/cargo-home"));
+            assert_eq!(
+                (cargo.kind, cargo.budget_bytes, cargo.trust, cargo.last_used),
+                (ItemKind::Cache, Some(10 << 30), JobTrust::Public, 7)
+            );
+            let dnf = items
+                .iter()
+                .find(|i| i.name.as_deref() == Some("dnf"))
+                .unwrap();
+            assert_eq!(dnf.budget_bytes, None);
+            // a mount outside the runner folder is refused
+            let other = Path::new("/elsewhere");
+            let far = mounts_for(&job(other, JobTrust::Public, "a.1", &target), &caches());
+            assert!(register(b, &mut reg, &j, &caches(), &far, 8).is_err());
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -538,6 +689,7 @@ mod tests {
             inside: "/store".into(),
             sharing: Sharing::Locked,
             budget_bytes: None,
+            size_env: None,
         }];
         let a = mounts_for(
             &role_job(root, JobTrust::Private, Role::Gate, "a.1", &target),
@@ -564,8 +716,76 @@ mod tests {
             budget_gib: None,
             env: vec![],
             readonly_env: vec![],
+            size_env: None,
+            stats: None,
         };
         let c = SuiteCache::from(&spec);
         assert_eq!(c.budget_bytes, Some(forseti::disk::COMPILER_CACHE_GB << 30));
+    }
+
+    // [D] pure (runner disk spec §5.3): a cache whose preset names its tool's size variable gets it, set to its
+    // budget; one with no variable or no budget gets nothing
+    #[test]
+    fn a_cache_with_size_env_gets_its_share() {
+        let spec = forseti::CacheSpec {
+            name: "objects".into(),
+            inside: "/objects".into(),
+            kind: Some("compiler".into()),
+            sharing: Sharing::Shared,
+            budget_gib: Some(10),
+            env: vec![],
+            readonly_env: vec![],
+            size_env: Some("SCCACHE_CACHE_SIZE".into()),
+            stats: None,
+        };
+        let mut all = vec![SuiteCache::from(&spec)];
+        all.extend(caches());
+        assert_eq!(
+            size_vars(&all),
+            [("SCCACHE_CACHE_SIZE".to_string(), "10240M".to_string())]
+        );
+        // a networked job's private copy keeps its limit
+        assert_eq!(size_vars(&for_network(all.clone())), size_vars(&all));
+        let unbudgeted = SuiteCache {
+            budget_bytes: None,
+            ..all[0].clone()
+        };
+        assert!(size_vars(&[unbudgeted]).is_empty());
+    }
+
+    // [D] tmpfs root (spec §4, `keep = "0s"`): a private cache is registered and goes, folder and item, when its job
+    // ends, whether the job had a network or not; a shared cache stays
+    #[test]
+    fn a_private_cache_goes_when_its_job_ends() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("runner");
+            eitri::fs::create_dir_all(b, &root).unwrap();
+            let target = root.join("jobs/a.1/outputs");
+            let all = caches();
+            let job = job(&root, JobTrust::Private, "a.1", &target);
+            let mounts = mounts_for(&job, &all);
+            for m in &mounts {
+                eitri::fs::create_dir_all(b, &m.host).unwrap();
+                eitri::fs::write(b, m.host.join("pkg"), "x").unwrap();
+            }
+            let mut reg = Register::open(b, &root).unwrap();
+            register(b, &mut reg, &job, &all, &mounts, 100).unwrap();
+            let ids = item_ids("drgnx", JobTrust::Private, Role::Gate, "a.1", &all);
+            assert!(ids.iter().all(|i| reg.get(i).is_some()), "{ids:?}");
+            remove_private(b, &mut reg, &job, &all).unwrap();
+            let private = &mounts.last().unwrap().host;
+            assert!(
+                !eitri::fs::present(b, private),
+                "the private cache outlived its job"
+            );
+            assert!(reg.get(&ids[1]).is_none(), "its item went with it");
+            assert!(
+                eitri::fs::present(b, mounts[1].host.join("pkg")),
+                "the shared cache stays"
+            );
+            assert!(reg.get(&ids[0]).is_some());
+        })
+        .unwrap();
     }
 }

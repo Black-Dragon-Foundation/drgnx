@@ -16,6 +16,8 @@ test-hooks = ["runtime"]
 
 [dependencies]
 tokio = { workspace = true, optional = true }
+# real::thread_cpu: the calling thread's CPU clock (clock_gettime), a budget of CPU work
+rustix = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 skuld = { path = "../skuld", version = "0.1.0" }

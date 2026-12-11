@@ -20,12 +20,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub mod allow;
-pub mod artifacts;
+pub mod artifact;
 pub mod attempts;
 pub mod check;
 pub mod checks;
 pub mod cloud;
 pub mod disk;
+pub mod disk_policy;
 pub mod frozen;
 pub mod graph;
 pub mod green;
@@ -37,12 +38,15 @@ pub mod jobpack;
 pub mod keys;
 pub mod link;
 pub mod local;
+#[cfg(all(unix, not(target_os = "android"), feature = "test-hooks"))]
+pub mod played;
 pub mod projects;
 pub mod queue;
 pub mod redact;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod registry;
 pub mod returned;
+pub mod sizing_table;
 pub mod ssh_config;
 pub mod sync;
 pub mod telemetry;

@@ -1,0 +1,55 @@
+# Memory and research
+
+What your agents learn is kept as records, not as loose files. A memory file in `kb/memory/` and a research file in
+`docs/research/<repo>/` are mirrors: drgnx writes them from the records, and a hand edit of one is held, not applied.
+You still read them, search them and commit them like any file.
+
+## What an agent can do
+
+An agent bound to a role has these tools:
+
+| Tool | What it does |
+|---|---|
+| `memory_write` | Saves a memory: a name, a one-line description, a body that stands alone, and a type. |
+| `memory_forget` | Forgets a memory (it keeps its history and is not recalled), or drops a candidate. It needs a reason. |
+| `memory_read` | Reads one memory or the list. Confirming a candidate is yours, not the agent's. |
+| `memory_recall` | Recalls memories for a question: rules, facts and a task's dead ends, each with its authority. |
+| `recap_write`, `dead_end_add` | A task's recap, and an approach that was tried and rejected. |
+| `entity_write` | Names a thing memories talk about, with its aliases, so a description finds it. |
+| `research_write`, `source_add`, `finding_add` | A research with numbered sources, and graded findings that cite them. |
+| `research_recall`, `why` | Findings for a question with their grade and sources; what a record rests on. |
+
+An agent's memory is a fact. A rule needs your own words, and only you can forget or replace a rule. A body that leans
+on outside context ("as noted above", "it works") is refused: a memory must make sense alone. A secret in any field is
+refused.
+
+## Candidates
+
+When you correct an agent, its stop hook asks it, once for each correction, to propose what lasts as a candidate
+(`memory_write` with `candidate`). A candidate is never recalled until you confirm it.
+
+```
+ratatoskr memory candidates          # what waits for you
+ratatoskr memory show ID
+ratatoskr memory confirm ID
+ratatoskr memory forget ID "why"     # also drops a candidate
+ratatoskr memory list
+ratatoskr memory check [--recall FILE]
+```
+
+`check` runs the weekly check now: an anchor that is gone or changed, a fact left unconfirmed for 30 days whose files
+changed, a source read long ago behind an accepted spec, weakly grounded records. The hub also runs it once a week and
+writes each finding as a note on its record. With `--recall FILE` (lines of `{"question": …, "expected": [ids]}`) it
+prints recall@5, the share of expected memories found in the first five answers.
+
+## The hook
+
+`ratatoskr agents setup` adds three more events:
+- `session-start` gives the agent the memory brief: the rules, what is true of you, the facts for the work, and the
+  task's latest recap and dead ends;
+- `prompt` gives it what memory recalls for your prompt (a short prompt asks nothing);
+- `pre-compact` marks where the next recap starts.
+
+When an agent edits a memory or research file with Edit or Write, the hook does not let the write reach the file: the hub
+makes it a record write as that agent, under the same rules, and the agent is told so. With no hub running, the write goes
+through and the hook's log says `unrouted-memory-write`.

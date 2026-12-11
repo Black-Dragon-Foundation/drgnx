@@ -8,16 +8,22 @@
 mod codec;
 mod frame;
 pub mod telemetry;
+mod testprogress;
 
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
     AttemptInfo, AttemptState, Facts, Frame, Held, JobRef, Key, KeyValue, ManifestEntry, Missing,
-    Nonce, Sha256,
+    Nonce, Sha256, SlowCall,
 };
+pub use testprogress::{RunningTest, TestProgress};
 
 /// The protocol's version. A hub and a runner of different versions don't talk: the hub copies its own bundle to
-/// the runner first, and the old binaries stay while their attempts run.
-pub const PROTO_VERSION: u32 = 1;
+/// the runner first, and the old binaries stay while their attempts run. 2: `inventory` and `committed` name each
+/// artifact's project. 3: artifacts by variant with their kind and content digest; `evicting`; the copy frames
+/// (artifact placement spec §6, §7.2, §9.1). 4: `ready`'s sample time and `pong`'s slow call (serve frame loop
+/// design, item 5). 5: `disk-policy`, `reclaim` and `reclaimed`; the `disk` report's `round`, `policy_hash`, `states`
+/// and `foreign` (runner disk spec §6.2).
+pub const PROTO_VERSION: u32 = 5;
 
 #[cfg(test)]
 mod tests {
@@ -155,6 +161,26 @@ mod tests {
                 trust: forseti::JobTrust::Private,
             }],
             gone: vec!["slot:old".into()],
+            round: 9,
+            policy_hash: "abc123".into(),
+            profile: Some(forseti::Profile::Dedicated),
+            states: std::collections::BTreeMap::from([(
+                "build:s1".to_string(),
+                forseti::disk::state::ItemState::Making,
+            )]),
+            values: std::collections::BTreeMap::from([(
+                "build:s1".to_string(),
+                forseti::disk::value::ItemValue {
+                    per_gb: 12.5,
+                    prior: true,
+                    cost_s: Some(60.0),
+                    uses: 2.0,
+                },
+            )]),
+            foreign: vec![forseti::disk::Foreign {
+                what: "podman images".into(),
+                bytes: 3 << 30,
+            }],
         }
     }
 
@@ -185,6 +211,7 @@ mod tests {
                 missing: vec![Missing {
                     what: "linger".into(),
                     fix: "loginctl enable-linger".into(),
+                    late: false,
                 }],
             },
             Frame::Probe,
@@ -211,6 +238,7 @@ mod tests {
                 slots: vec!["s1".into()],
                 images: vec!["fedora@sha256:00".into()],
                 on_battery: true,
+                sampled_ms: 1_700_000_000_123,
             },
             Frame::Offer {
                 r: r(),
@@ -218,6 +246,7 @@ mod tests {
                 priority: Priority::P3,
                 input_key: "k1".into(),
                 grant_hint: Some(grant),
+                sizing: None,
                 expected: Some(Expected {
                     minutes: 2.0,
                     cpu: 1.0,
@@ -285,6 +314,7 @@ mod tests {
                 image: Some("fedora@sha256:00".into()),
                 env: vec![("CI".into(), "1".into())],
                 net_hosts: vec!["crates.io:443".into()],
+                net: vec!["*.crates.io:443".into()],
                 pins: vec![("registry.corp".into(), "10.0.0.5".parse().unwrap())],
                 parser: "junit".into(),
             },
@@ -320,6 +350,7 @@ mod tests {
             Frame::Log {
                 r: r(),
                 offset: 77,
+                at_ms: 1_700_000_000_123,
                 bytes: b"line\n\x1b[0m".to_vec(),
             },
             Frame::Returned {
@@ -360,7 +391,7 @@ mod tests {
             Frame::Preempting { at: 5 },
             Frame::Draining,
             Frame::Idle { since: 6 },
-            Frame::Disk(disk_report()),
+            Frame::Disk(Box::new(disk_report())),
             Frame::Pins {
                 pins: forseti::disk::Pins {
                     active: ["slot:s1".to_string()].into(),
@@ -397,6 +428,102 @@ mod tests {
                     },
                 ],
             },
+            Frame::DiskPolicy {
+                hash: "abc123".into(),
+                policy: Box::new(forseti::disk::policy::DiskPolicy {
+                    stop_floor: 2 << 30,
+                    hash: "abc123".into(),
+                    ..Default::default()
+                }),
+            },
+            Frame::Reclaim {
+                order: 4,
+                dry_run: true,
+            },
+            Frame::Reclaimed {
+                order: 4,
+                plan: vec![forseti::disk::plan::Evict {
+                    id: "build:s1".into(),
+                    step: 0,
+                    why: forseti::disk::plan::Why::Ordered("reclaim".into()),
+                    score: Some(1.5),
+                    rule: "reclaim".into(),
+                }],
+            },
+            Frame::Inventory {
+                artifacts: vec![Held {
+                    project: "p".into(),
+                    key: "k".repeat(64),
+                    variant: forseti::artifact::Variant::Any,
+                    kind: "fetch".into(),
+                    digest: format!("sha256:{}", "d".repeat(64)),
+                    bytes: 4096,
+                }],
+            },
+            Frame::Committed {
+                project: "p".into(),
+                key: "k".repeat(64),
+                variant: forseti::artifact::Variant::Gate,
+                kind: "image".into(),
+                digest: format!("sha256:{}", "e".repeat(64)),
+                bytes: 1 << 30,
+                cost_s: 312.5,
+            },
+            Frame::Evicting {
+                items: vec![(
+                    "artifact:gate:p:kk".into(),
+                    forseti::disk::plan::Why::Step(1),
+                )],
+            },
+            Frame::Export {
+                copy: "cp1".into(),
+                project: "p".into(),
+                key: "kk".into(),
+                variant: forseti::artifact::Variant::Author,
+                kind: "command".into(),
+                offset: 1 << 20,
+            },
+            Frame::ExportChunk {
+                copy: "cp1".into(),
+                offset: 1 << 20,
+                total: 3 << 20,
+                digest: "sha256:aa".into(),
+                error: None,
+                bytes: vec![7; 64],
+            },
+            Frame::ExportChunk {
+                copy: "cp1".into(),
+                offset: 0,
+                total: 0,
+                digest: String::new(),
+                error: Some("the artifact is gone".into()),
+                bytes: vec![],
+            },
+            Frame::ImportBegin {
+                copy: "cp1".into(),
+                project: "p".into(),
+                key: "kk".into(),
+                variant: forseti::artifact::Variant::Author,
+                kind: "command".into(),
+                total: 3 << 20,
+                digest: "sha256:aa".into(),
+            },
+            Frame::ImportPart {
+                copy: "cp1".into(),
+                have: 1 << 20,
+            },
+            Frame::ImportChunk {
+                copy: "cp1".into(),
+                offset: 1 << 20,
+                total: 3 << 20,
+                bytes: vec![8; 32],
+            },
+            Frame::Imported {
+                copy: "cp1".into(),
+                digest: Some("sha256:aa".into()),
+                error: None,
+            },
+            Frame::CopyCancel { copy: "cp1".into() },
             Frame::TelemetryWatch {
                 id: 4,
                 level: telemetry::Level::Slot,
@@ -463,6 +590,18 @@ mod tests {
                 at: 8,
                 ms: 8_001,
                 now_ms: 8_050,
+                slow: None,
+            },
+            Frame::Pong {
+                at: 9,
+                ms: 9_001,
+                now_ms: 9_050,
+                slow: Some(SlowCall {
+                    label: "launch".into(),
+                    attempt: Some("j1.2".into()),
+                    age_ms: 75_000,
+                    call: 12,
+                }),
             },
             Frame::Bye { why: "done".into() },
         ]
@@ -564,6 +703,7 @@ mod tests {
         let log = Frame::Log {
             r: r(),
             offset: 0,
+            at_ms: 0,
             bytes: b"BYTES".to_vec(),
         };
         let line = log.loggable().unwrap();

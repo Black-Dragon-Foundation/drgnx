@@ -1,10 +1,10 @@
-{"scenario": "work/a-merge-in-an-unwatched-worktree-lands-its-queued-merge", "requires": ["v1", "test-hooks"], "doc": "The ref watcher watches the integration branches' refs themselves (work tracking §5.3): the hub watches the main checkout (a buffer registered in it), which is detached, so no watched tree is on rel/0.1.0. A merge of task/x into rel/0.1.0 made in a linked worktree the hub does not watch moves refs/heads/rel/0.1.0 in the shared git dir, and the queued merge lands. The commits are made at fixed dates, so task/x's head is known ahead."}
+{"scenario": "work/a-merge-in-an-unwatched-worktree-lands-its-queued-merge", "requires": ["v1", "test-hooks"], "doc": "The ref watcher watches the integration branches' refs themselves (work tracking §5.3): the hub watches the main checkout (an editor opened it with streams/open), which is detached, so no watched tree is on rel/0.1.0. A merge of task/x into rel/0.1.0 made in a linked worktree the hub does not watch moves refs/heads/rel/0.1.0 in the shared git dir, and the queued merge lands. The commits are made at fixed dates, so task/x's head is known ahead."}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z && mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b rel/0.1.0 && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && git checkout -q -b task/x && echo x > b.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m x && git checkout -q --detach rel/0.1.0 && git worktree add -q $ROOT/wt rel/0.1.0 && test \"$(git rev-parse task/x)\" = 4958c6dec518dedffca8035d5892bbe1c5ab1856"], "expect_code": 0}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "history/register", "params": {"path": "a.txt", "worktree_root": "$ROOT/work", "buffer_id": "b1"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"tracked": true}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/work", "branch": "rel/0.1.0"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"trunk": "$capture:trunk"}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "queue/write", "params": {"op": "add", "repo": "$ROOT/work", "branch": "task/x", "head": "4958c6dec518dedffca8035d5892bbe1c5ab1856", "target": "rel/0.1.0"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:m"}}}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "queue/list", "params": {}}}

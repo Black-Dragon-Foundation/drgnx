@@ -81,8 +81,8 @@ fn parse(args: Vec<String>) -> villa::Result<Args> {
 const RECORDS_BASELINE: &str = "crates/std/vag/baselines/records_org_scale.json";
 
 /// This machine's name, as the kernel gives it.
-fn hostname() -> String {
-    eitri::fs::read_to_string("/proc/sys/kernel/hostname")
+fn hostname(b: &saman::Blocking) -> String {
+    eitri::fs::read_to_string(b, "/proc/sys/kernel/hostname")
         .unwrap_or_default()
         .trim()
         .to_string()
@@ -91,7 +91,7 @@ fn hostname() -> String {
 /// `cargo xtask measure records_org_scale [--reps N] [--out FILE]`: ratatoskr's `records_org_scale` example (release)
 /// on a generated tree shaped like the org folder, under `target/`; its medians become a report (a baseline the
 /// bars are set from, not a bar).
-fn records_org_scale(args: &[String]) -> villa::Result<ExitCode> {
+fn records_org_scale(b: &saman::Blocking, args: &[String]) -> villa::Result<ExitCode> {
     let (mut reps, mut out) = ("5".to_string(), PathBuf::from(RECORDS_BASELINE));
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -123,7 +123,7 @@ fn records_org_scale(args: &[String]) -> villa::Result<ExitCode> {
         .arg(&tree)
         .arg(&json)
         .arg(&reps)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::io(format!("cannot start cargo: {e}")))?;
     if !run.status.success() {
         return Err(villa::Error::internal(format!(
@@ -132,17 +132,17 @@ fn records_org_scale(args: &[String]) -> villa::Result<ExitCode> {
             String::from_utf8_lossy(&run.stderr)
         )));
     }
-    let text = eitri::fs::read_to_string(&json)?;
+    let text = eitri::fs::read_to_string(b, &json)?;
     let metrics: BTreeMap<String, f64> = serde_json::from_str(&text)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", json.display())))?;
     let report = Report {
         name: "records_org_scale".to_string(),
-        commit: git_commit(),
-        machine: hostname(),
+        commit: git_commit(b),
+        machine: hostname(b),
         metrics,
     };
     report
-        .write_json(&out)
+        .write_json(b, &out)
         .map_err(|e| villa::Error::io(e.to_string()))?;
     out_line(&format!("{}: {:?}", report.name, report.metrics));
     Ok(ExitCode::SUCCESS)
@@ -161,8 +161,8 @@ fn on_island(island: Option<&str>, allowed: &str) -> Result<(), String> {
 }
 
 /// The cores this process may run on, as `Cpus_allowed_list` in `/proc/self/status` says.
-fn cpus_allowed() -> String {
-    eitri::fs::read_sys_to_string("/proc", "/proc/self/status")
+fn cpus_allowed(b: &saman::Blocking) -> String {
+    eitri::fs::read_sys_to_string(b, "/proc", "/proc/self/status")
         .unwrap_or_default()
         .lines()
         .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
@@ -170,14 +170,14 @@ fn cpus_allowed() -> String {
         .unwrap_or_default()
 }
 
-pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     on_island(
         std::env::var("DRGNX_PERF_ISLAND").ok().as_deref(),
-        &cpus_allowed(),
+        &cpus_allowed(b),
     )
     .map_err(villa::Error::refused)?;
     if args.first().map(String::as_str) == Some("records_org_scale") {
-        return records_org_scale(&args[1..]);
+        return records_org_scale(b, &args[1..]);
     }
     let args = parse(args)?;
     let mut child: Option<std::process::Child> = None;
@@ -186,7 +186,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         Target::Spawn(cmd) => {
             let spawned = Command::new(&cmd[0])
                 .args(&cmd[1..])
-                .spawn(Io::Null, Io::Null, Io::Null)
+                .spawn(b, Io::Null, Io::Null, Io::Null)
                 .map_err(|e| villa::Error::io(format!("cannot start `{}`: {e}", cmd[0])))?;
             let pid = spawned.id();
             child = Some(spawned);
@@ -194,7 +194,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
             pid
         }
     };
-    let measured = measure(pid);
+    let measured = measure(b, pid);
     if let Some(mut c) = child {
         // the measured child is ours to end; one that already exited is no failure of the measurement
         annall::done(c.kill(), "end the measured child");
@@ -204,8 +204,8 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
 
     let report = Report {
         name: args.scenario,
-        commit: git_commit(),
-        machine: hostname(),
+        commit: git_commit(b),
+        machine: hostname(b),
         metrics: BTreeMap::from([
             ("pss_kib".to_string(), pss as f64),
             (
@@ -215,7 +215,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         ]),
     };
     report
-        .write_json(&args.out)
+        .write_json(b, &args.out)
         .map_err(|e| villa::Error::io(e.to_string()))?;
     out_line(&format!("{}: {:?}", report.name, report.metrics));
     for (comm, n) in w.per_thread.iter().filter(|(_, n)| *n > 0) {
@@ -225,7 +225,8 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
     let Some(base_path) = args.base else {
         return Ok(ExitCode::SUCCESS);
     };
-    let base = Report::read_json(&base_path).map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let base =
+        Report::read_json(b, &base_path).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let regressions = report.compare(&base, TOLERANCE);
     for r in &regressions {
         err_line(&format!("regression: {r}"));
@@ -237,16 +238,16 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
     })
 }
 
-fn measure(pid: u32) -> villa::Result<(u64, vag::ThreadWakeups)> {
-    let pss = pss_kib(pid).map_err(|e| villa::Error::io(e.to_string()))?;
-    let w = wakeups(pid, WINDOW).map_err(|e| villa::Error::io(e.to_string()))?;
+fn measure(b: &saman::Blocking, pid: u32) -> villa::Result<(u64, vag::ThreadWakeups)> {
+    let pss = pss_kib(b, pid).map_err(|e| villa::Error::io(e.to_string()))?;
+    let w = wakeups(b, pid, WINDOW).map_err(|e| villa::Error::io(e.to_string()))?;
     Ok((pss, w))
 }
 
-fn git_commit() -> String {
+fn git_commit(b: &saman::Blocking) -> String {
     Command::new("git")
         .args(["rev-parse", "--short", "HEAD"])
-        .output()
+        .output(b)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

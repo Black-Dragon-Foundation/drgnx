@@ -1,0 +1,11 @@
+{"scenario": "recording/export-neutralizes-hook-paths", "requires": ["v1"], "doc": "Pattern B (gates on the files). `recording export --hooks` of a folder of hook payloads: the first payload's cwd becomes $WT, the run's roots their names and the user's home $HOME, so the exported file holds none of the run's or the user's paths. The refusal of a payload that keeps another user's path is a unit test."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/recs/2026-12-06-x/manifest.json", "mode": "600", "text": "{\"format\":\"drgnx-recording\",\"version\":1,\"status\":\"complete\",\"provenance\":\"live\",\"roots\":{\"@STATE\":\"$ROOT/hr/state/drgnx\",\"@DATA\":\"$ROOT/hr/data\"}}\n"}
+{"do": "write_file", "path": "$ROOT/hooks/000001-SessionStart.json", "mode": "600", "text": "{\"cwd\":\"$ROOT/scratch/wt\",\"state\":\"$ROOT/hr/state/drgnx/x\"}\n"}
+{"do": "write_file", "path": "$ROOT/hooks/000002-Stop.json", "mode": "600", "text": "{\"cwd\":\"$ROOT/scratch/wt\",\"data\":\"$ROOT/hr/data/y\"}\n"}
+{"do": "run", "args": ["recording", "export", "2026-12-06-x", "--to", "$ROOT/out", "--hooks", "$ROOT/hooks"], "env": {"DRGNX_RECORDINGS": "$ROOT/recs"}, "expect_code": 0}
+{"do": "file", "path": "$ROOT/out/000001-SessionStart.json", "contains": "\"cwd\":\"$WT\""}
+{"do": "file", "path": "$ROOT/out/000001-SessionStart.json", "contains": "@STATE/x"}
+{"do": "file", "path": "$ROOT/out/000001-SessionStart.json", "lacks": "hr/state"}
+{"do": "file", "path": "$ROOT/out/000002-Stop.json", "lacks": "hr/data"}
+{"do": "file", "path": "$ROOT/out/000001-SessionStart.json", "lacks": "$ROOT"}

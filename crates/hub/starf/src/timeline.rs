@@ -56,20 +56,35 @@ impl SnapState {
     }
 
     /// GONE's snapshots were removed at the cap.
-    fn pruned(&self, gone: &[String]) {
+    fn pruned(&self, b: &saman::Blocking, gone: &[String]) {
         saman::lock(&self.pruned).extend(gone.iter().cloned());
         for sid in gone {
             if let Some(m) = self.marker(sid) {
-                let made = m.parent().map(std::fs::create_dir_all).transpose();
-                if let Err(e) = made.and_then(|_| eitri::fs::write(&m, b"")) {
+                let made = m
+                    .parent()
+                    .map(|p| eitri::fs::create_dir_all(b, p))
+                    .transpose();
+                if let Err(e) = made.and_then(|_| eitri::fs::write(b, &m, b"")) {
                     tracing::warn!(sid, "the pruned mark was not kept: {e}");
                 }
             }
         }
     }
 
-    fn is_pruned(&self, sid: &str) -> bool {
-        saman::lock(&self.pruned).contains(sid) || self.marker(sid).is_some_and(|m| m.exists())
+    fn is_pruned(&self, b: &saman::Blocking, sid: &str) -> bool {
+        saman::lock(&self.pruned).contains(sid)
+            || self.marker(sid).is_some_and(|m| eitri::fs::present(b, &m))
+    }
+
+    /// [`SnapState::is_pruned`] for an async caller.
+    async fn is_pruned_async(&self, sid: &str) -> bool {
+        if saman::lock(&self.pruned).contains(sid) {
+            return true;
+        }
+        match self.marker(sid) {
+            Some(m) => eitri::fs::present_async(m).await,
+            None => false,
+        }
     }
 }
 
@@ -82,18 +97,28 @@ pub struct Timeline {
 impl Timeline {
     /// Step row S as the wire has it: `revertible` while it has an edit history record and its session's
     /// checkpoints are kept.
-    pub fn wire(&self, s: table::Step) -> Step {
+    pub fn wire(&self, b: &saman::Blocking, s: table::Step) -> Step {
         let mut w = step_of(s);
-        w.revertible &= !self.state.is_pruned(&w.session);
+        w.revertible &= !self.state.is_pruned(b, &w.session);
         w
     }
 
     /// [`Timeline::wire`] for a hub whose checkpoints' folder is known: the sessions pruned before a restart are read.
-    pub fn wire_for(&self, front: &dyn Host, s: table::Step) -> Step {
+    pub fn wire_for(&self, b: &saman::Blocking, front: &dyn Host, s: table::Step) -> Step {
         if let Some(d) = front.dirs().get() {
             self.state.attach(&d.hub.join("checkpoints"));
         }
-        self.wire(s)
+        self.wire(b, s)
+    }
+
+    /// [`Timeline::wire_for`] for an async caller.
+    pub async fn wire_for_async(&self, front: &dyn Host, s: table::Step) -> Step {
+        if let Some(d) = front.dirs().get() {
+            self.state.attach(&d.hub.join("checkpoints"));
+        }
+        let mut w = step_of(s);
+        w.revertible &= !self.state.is_pruned_async(&w.session).await;
+        w
     }
 
     /// SID's task is done: its snapshots may go when the cap needs room.
@@ -106,10 +131,18 @@ impl Timeline {
 }
 
 /// An edit step's checkpoint, taken once: by the step writer when it writes the step's anchors, or by the session
-/// before it serves the agent's next write, whichever comes first ([`Snap::before_write`]).  The writer holds it while
-/// it takes its own, so no write is served meanwhile.
+/// before it serves the agent's next write, whichever comes first ([`Snap::before_write`]).  The writer takes its turn
+/// of the cell while it takes its own, so no write is served meanwhile: each takes its turn on a blocking thread, for the
+/// whole of its snapshot, and never across an await. The cell's mark is locked for a short look or change only.
 #[derive(Clone, Debug, Default)]
-pub struct EditCell(Arc<tokio::sync::Mutex<Mark>>);
+pub struct EditCell(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    mark: std::sync::Mutex<Mark>,
+    /// The turn of whoever takes a tree for the cell.
+    step: saman::Serial,
+}
 
 #[derive(Debug, Default)]
 enum Mark {
@@ -125,14 +158,49 @@ enum Mark {
 impl EditCell {
     /// The writer is done with it: nothing more to take.
     pub fn is_done(&self) -> bool {
-        self.0.try_lock().is_ok_and(|m| matches!(*m, Mark::Done))
+        self.0
+            .mark
+            .try_lock()
+            .is_ok_and(|m| matches!(*m, Mark::Done))
+    }
+
+    /// The tree before a later write, for [`Snap::before_write`]: GIVEN (the tree of an earlier cell of the same call) or
+    /// the one MAKE takes, kept in the cell, when nobody took it yet; GIVEN again when the cell is taken or done. The
+    /// cell's mark is locked for a look and for the change, never across MAKE (a snapshot of the worktree).
+    fn take_before(
+        &self,
+        b: &saman::Blocking,
+        given: Option<String>,
+        make: impl FnOnce(&saman::Blocking) -> villa::Result<String>,
+    ) -> villa::Result<Option<String>> {
+        let _turn = self.0.step.enter(b);
+        if !matches!(*saman::lock(&self.0.mark), Mark::Open) {
+            return Ok(given);
+        }
+        let t = match given {
+            Some(t) => t,
+            None => make(b)?,
+        };
+        let mut m = saman::lock(&self.0.mark);
+        if matches!(*m, Mark::Open) {
+            *m = Mark::Before(t.clone());
+        }
+        Ok(Some(t))
+    }
+
+    /// The writer takes the cell: the tree kept before a later write, when there is one; the cell is done from now on.
+    fn finish(&self) -> Option<String> {
+        match std::mem::replace(&mut *saman::lock(&self.0.mark), Mark::Done) {
+            Mark::Before(t) => Some(t),
+            _ => None,
+        }
     }
 
     /// Its step's row was never written, so no step keeps a tree taken for it: none is taken from now on.  A tree
     /// taken already stays held by its ref (the edit steps closed before one write share it) until the session's refs
     /// are pruned.
     pub async fn close(&self) {
-        *self.0.lock().await = Mark::Done;
+        *saman::lock(&self.0.mark) = Mark::Done;
     }
 }
 
@@ -175,7 +243,7 @@ impl Snap {
             return None;
         }
         let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
-        crate::clock::blocking(move || snapshot::turn_tree(&root, &wt, &sid_))
+        crate::clock::blocking(move |b| snapshot::turn_tree(b, &root, &wt, &sid_))
             .await
             .ok()?
             .map_err(|e| tracing::warn!(sid, "turn snapshot not taken: {e}"))
@@ -191,24 +259,27 @@ impl Snap {
         }
         let mut tree: Option<String> = None;
         for c in cells {
-            let mut m = c.0.lock().await;
-            if !matches!(*m, Mark::Open) {
-                continue;
-            }
-            if tree.is_none() {
-                let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
-                match crate::clock::blocking(move || snapshot::write_tree_before(&root, &wt, &sid_))
-                    .await
-                {
-                    Ok(Ok(t)) => tree = Some(t),
-                    Ok(Err(e)) => {
-                        tracing::warn!(sid, "the tree before a write is not taken: {e}");
-                        return;
-                    }
-                    Err(_) => return,
+            // the cell is taken on the blocking thread, for the whole of the snapshot: the writer that holds it is waited for
+            let (root, wt, sid_, given) = (
+                self.root.clone(),
+                worktree.to_path_buf(),
+                sid.to_string(),
+                tree.take(),
+            );
+            match crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
+                c.take_before(b, given, |b| {
+                    snapshot::write_tree_before(b, &root, &wt, &sid_)
+                })
+            })
+            .await
+            {
+                Ok(Ok(t)) => tree = t,
+                Ok(Err(e)) => {
+                    tracing::warn!(sid, "the tree before a write is not taken: {e}");
+                    return;
                 }
+                Err(_) => return,
             }
-            *m = Mark::Before(tree.clone().unwrap_or_default());
         }
     }
 
@@ -225,53 +296,54 @@ impl Snap {
         (turn, cell): (Option<&str>, Option<&EditCell>),
         editors: &crate::settings::agents::Editors,
     ) -> Option<String> {
-        let mut held = match cell {
-            Some(c) => Some(c.0.lock().await),
-            None => None,
-        };
-        let before = match held
-            .as_deref_mut()
-            .map(|m| std::mem::replace(m, Mark::Done))
-        {
-            Some(Mark::Before(t)) => Some(t),
-            _ => None,
-        };
-        if self.state.stopped.load(Ordering::Relaxed) {
-            return None;
-        }
-        let (root, wt, sid_, turn) = (
+        let stopped = self.state.stopped.load(Ordering::Relaxed);
+        let (root, wt, sid_, turn, cell) = (
             self.root.clone(),
             worktree.to_path_buf(),
             sid.to_string(),
             turn.map(str::to_string),
+            cell.cloned(),
         );
-        let tree = crate::clock::blocking(move || match (before, turn) {
-            (Some(t), _) => snapshot::put_write_tree(&root, &wt, &sid_, seq, &t).map(|()| t),
-            (None, Some(t)) => snapshot::put_turn_tree(&root, &wt, &sid_, seq, &t).map(|()| t),
-            (None, None) => snapshot::take(&root, &wt, &sid_, seq, &[]),
+        // the cell is taken on the blocking thread, for the whole of the snapshot: no write is served meanwhile (the
+        // writer's own tree is the one the step keeps, so the cell is done whatever comes of it)
+        let tree = crate::clock::blocking(move |b| {
+            // the cell's turn for the whole of the snapshot: no write is served meanwhile
+            let _turn = cell.as_ref().map(|c| c.0.step.enter(b));
+            let before = cell.as_ref().and_then(EditCell::finish);
+            if stopped {
+                return None;
+            }
+            Some(match (before, turn) {
+                (Some(t), _) => snapshot::put_write_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t),
+                (None, Some(t)) => {
+                    snapshot::put_turn_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t)
+                }
+                (None, None) => snapshot::take(b, &root, &wt, &sid_, seq, &[]),
+            })
         })
         .await
-        .ok()?
+        .ok()??
         .map_err(|e| tracing::warn!(sid, "snapshot not taken: {e}"))
         .ok()?;
-        drop(held);
         let cap = self.settings.current().loaded.values.agents_checkpoint_cap;
         let (root, finished) = (self.root.clone(), saman::lock(&self.state.finished).clone());
-        let pruned = crate::clock::blocking(move || {
-            let repos: Vec<PathBuf> = std::fs::read_dir(&root)
+        let state = Arc::clone(&self.state);
+        let pruned = crate::clock::blocking(move |b| {
+            let repos: Vec<PathBuf> = eitri::fs::read_dir(b, &root)
                 .into_iter()
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "git"))
                 .collect();
-            snapshot::prune(&repos, cap, &finished)
+            let pruned = snapshot::prune(b, &repos, cap, &finished);
+            if let snapshot::Pruned::Freed(gone) = &pruned {
+                state.pruned(b, gone);
+            }
+            pruned
         })
         .await
         .ok()?;
-        if let snapshot::Pruned::Freed(gone) = &pruned {
-            self.state.pruned(gone);
-        }
         if pruned == snapshot::Pruned::Stop {
             self.state.stopped.store(true, Ordering::Relaxed);
             editors.broadcast(
@@ -290,7 +362,7 @@ impl Snap {
     /// The step snapshot of WORKTREE when the user's hold on SID's wheel began: the base the give measures from.
     pub async fn wheel_held(&self, sid: &str, worktree: &Path) -> Option<String> {
         let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
-        crate::clock::blocking(move || snapshot::take_held(&root, &wt, &sid_))
+        crate::clock::blocking(move |b| snapshot::take_held(b, &root, &wt, &sid_))
             .await
             .ok()?
             .map_err(|e| tracing::warn!(sid, "wheel snapshot not taken: {e}"))
@@ -305,7 +377,7 @@ impl Snap {
             sid.to_string(),
             base.to_string(),
         );
-        crate::clock::blocking(move || snapshot::diff_now(&root, &wt, &sid_, &base))
+        crate::clock::blocking(move |b| snapshot::diff_now(b, &root, &wt, &sid_, &base))
             .await
             .ok()?
             .map_err(|e| tracing::warn!(sid, "the changes since the hold not read: {e}"))
@@ -465,15 +537,15 @@ pub async fn get(front: &dyn Host, _: &Caller, p: TimelineParams) -> Result<Time
         })
         .await
         .map_err(internal)?;
-    let mut steps: Vec<Step> = steps
-        .into_iter()
-        .zip(details)
-        .map(|(s, (d, hooks))| Step {
+    let mut wired: Vec<Step> = Vec::with_capacity(steps.len());
+    for (s, (d, hooks)) in steps.into_iter().zip(details) {
+        wired.push(Step {
             detail: d.as_ref().map(crate::work::detail::wire),
             hooks,
-            ..front.timelines().wire_for(front, s)
-        })
-        .collect();
+            ..front.timelines().wire_for_async(front, s).await
+        });
+    }
+    let mut steps = wired;
     let next = if back.is_some() {
         None
     } else if steps.len() as i64 > PAGE {
@@ -537,54 +609,103 @@ mod tests {
     /// record is revertible until its session's checkpoints are pruned, and one without never is.
     #[test]
     fn step_carries_acp_head_and_revertible() {
-        let t = Timeline::default();
-        let w = t.wire(row(Some(5)));
-        assert_eq!(
-            (
-                w.acp.as_deref(),
-                w.head.as_deref(),
-                w.history_op,
-                w.undone_by,
-                w.revertible
-            ),
-            (Some("acp-2"), Some(HEAD), Some(5), Some(9), true)
-        );
-        let j = serde_json::to_value(&w).unwrap();
-        assert_eq!(
-            (&j["acp"], &j["head"], &j["revertible"]),
-            (
-                &serde_json::json!("acp-2"),
-                &serde_json::json!(HEAD),
-                &serde_json::json!(true)
-            )
-        );
-        // a step from before the history began
-        let old = t.wire(row(None));
-        assert!(!old.revertible);
-        assert!(
-            serde_json::to_value(&old)
-                .unwrap()
-                .get("history_op")
-                .is_none()
-        );
-        // the session's checkpoints were pruned at the cap
-        t.state.pruned(&["a1".to_string()]);
-        assert!(!t.wire(row(Some(5))).revertible);
+        saman::entry(|b| {
+            let t = Timeline::default();
+            let w = t.wire(b, row(Some(5)));
+            assert_eq!(
+                (
+                    w.acp.as_deref(),
+                    w.head.as_deref(),
+                    w.history_op,
+                    w.undone_by,
+                    w.revertible
+                ),
+                (Some("acp-2"), Some(HEAD), Some(5), Some(9), true)
+            );
+            let j = serde_json::to_value(&w).unwrap();
+            assert_eq!(
+                (&j["acp"], &j["head"], &j["revertible"]),
+                (
+                    &serde_json::json!("acp-2"),
+                    &serde_json::json!(HEAD),
+                    &serde_json::json!(true)
+                )
+            );
+            // a step from before the history began
+            let old = t.wire(b, row(None));
+            assert!(!old.revertible);
+            assert!(
+                serde_json::to_value(&old)
+                    .unwrap()
+                    .get("history_op")
+                    .is_none()
+            );
+            // the session's checkpoints were pruned at the cap
+            t.state.pruned(b, &["a1".to_string()]);
+            assert!(!t.wire(b, row(Some(5))).revertible);
+        })
+        .unwrap();
     }
 
     /// Pattern D: the sessions whose snapshots the cap removed are still unrevertible after the hub restarted.
     #[test]
     fn pruned_sessions_stay_pruned_across_a_restart() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("checkpoints");
-        let before = Timeline::default();
-        before.state.attach(&root);
-        before.state.pruned(&["a1".to_string()]);
-        let after = Timeline::default();
-        after.state.attach(&root);
-        assert!(!after.wire(row(Some(5))).revertible);
-        let other = Timeline::default();
-        other.state.attach(&d.path().join("elsewhere"));
-        assert!(other.wire(row(Some(5))).revertible);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("checkpoints");
+            let before = Timeline::default();
+            before.state.attach(&root);
+            before.state.pruned(b, &["a1".to_string()]);
+            let after = Timeline::default();
+            after.state.attach(&root);
+            assert!(!after.wire(b, row(Some(5))).revertible);
+            let other = Timeline::default();
+            other.state.attach(&d.path().join("elsewhere"));
+            assert!(other.wire(b, row(Some(5))).revertible);
+        })
+        .unwrap();
+    }
+
+    /// The tree before a later write is taken once: two callers at once make one tree, and the cell keeps it. The first
+    /// call's `make` is held until the second call has begun (or a bound of spins passes: a call that must wait for the
+    /// first ends the hold).
+    #[test]
+    fn two_callers_at_once_take_the_tree_before_a_write_once() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        saman::entry(|b| {
+            let cell = EditCell::default();
+            let (begun, made) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (cell, begun, made) = (cell.clone(), begun.clone(), made.clone());
+                    saman::spawn_thread("cell-take", move |b| {
+                        begun.fetch_add(1, SeqCst);
+                        cell.take_before(b, None, |_| {
+                            made.fetch_add(1, SeqCst);
+                            for _ in 0..5_000_000 {
+                                if begun.load(SeqCst) == 2 {
+                                    break;
+                                }
+                                std::hint::spin_loop();
+                            }
+                            Ok("tree".to_string())
+                        })
+                    })
+                    .unwrap()
+                })
+                .collect();
+            let got: Vec<_> = callers
+                .into_iter()
+                .map(|c| saman::join(b, c).expect("a caller ends").unwrap())
+                .collect();
+            assert_eq!(made.load(SeqCst), 1, "the tree was made once");
+            assert_eq!(
+                got.iter().flatten().count(),
+                1,
+                "one caller got the tree: {got:?}"
+            );
+            assert_eq!(cell.finish().as_deref(), Some("tree"), "the cell kept it");
+        })
+        .unwrap();
     }
 }

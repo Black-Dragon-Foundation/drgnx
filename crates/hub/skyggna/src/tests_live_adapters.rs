@@ -157,8 +157,13 @@ impl Terminals for Procs {
                 cmd.current_dir(cwd);
             }
             let io = crate::proc::Io::Inherit;
-            let c = cmd
-                .spawn(io.clone(), io.clone(), io)
+            let spawned = saman::blocking::FS
+                .run("tests-spawn", move |b| {
+                    cmd.spawn(b, io.clone(), io.clone(), io)
+                })
+                .await
+                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let c = spawned
                 .map_err(|e| format!("{program}: {e}"))
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let pid = i64::from(c.id());
@@ -207,13 +212,13 @@ fn launcher(id: &str, found: &Found, dir: &Path, env: &[(String, String)]) -> Ar
 }
 
 /// The adapter ID found on `PATH` (delve, lldb-dap).
-fn on_path(id: &str) -> Found {
+fn on_path(b: &saman::Blocking, id: &str) -> Found {
     let table = Table::builtin();
     let env = adapters::Env {
         path: std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect(),
         tools: PathBuf::new(),
     };
-    adapters::find(table.by_id(id).unwrap(), &env)
+    adapters::find(b, table.by_id(id).unwrap(), &env)
         .unwrap_or_else(|| panic!("{id} is not on PATH (run in the adapter image)"))
 }
 
@@ -233,25 +238,33 @@ fn js_debug() -> Found {
     )
 }
 
-fn live_dir(name: &str) -> PathBuf {
+fn live_dir(b: &saman::Blocking, name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("drgnx-live-adapters-{name}-{}", std::process::id()));
-    annall::done(std::fs::remove_dir_all(&d), "std::fs::remove_dir_all");
-    std::fs::create_dir_all(&d).unwrap();
-    std::fs::canonicalize(&d).unwrap()
+    annall::done(eitri::fs::remove_dir_all(b, &d), "std::fs::remove_dir_all");
+    eitri::fs::create_dir_all(b, &d).unwrap();
+    eitri::fs::canonicalize(b, &d).unwrap()
 }
 
-fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+async fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
     let p = dir.join(name);
-    eitri::fs::write(&p, text).unwrap();
+    eitri::fs::write_async(&p, text).await.unwrap();
     p
 }
 
-/// Runs PROGRAM with ARGS in DIR; panics with its output when it fails.
-fn run(dir: &Path, program: &str, args: &[&str]) {
+/// Runs PROGRAM with ARGS in DIR (on a blocking thread); panics with its output when it fails.
+async fn run(dir: &Path, program: &str, args: &[&str]) {
+    let (dir, program) = (dir.to_path_buf(), program.to_owned());
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| run_on(b, &dir, &program, &args))
+        .await
+        .unwrap();
+}
+
+fn run_on(b: &saman::Blocking, dir: &Path, program: &str, args: &[String]) {
     let o = crate::proc::Command::new(program)
         .args(args)
         .current_dir(dir)
-        .output()
+        .output(b)
         .unwrap_or_else(|e| panic!("{program}: {e}"));
     assert!(
         o.status.success(),
@@ -290,8 +303,8 @@ fn int_of(value: &str) -> i64 {
 }
 
 /// Whether PID runs (not gone, a zombie or stopped by a tracer).
-fn running(pid: u32) -> bool {
-    let Ok(stat) = eitri::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+async fn running_on(pid: u32) -> bool {
+    let Ok(stat) = eitri::fs::read_to_string_async(format!("/proc/{pid}/stat")).await else {
         return false;
     };
     let state = stat
@@ -403,10 +416,10 @@ fn line_of(f: &Value) -> u32 {
     u32::try_from(f["line"].as_i64().unwrap_or(0)).unwrap_or(0)
 }
 
-fn path_is(f: &Value, file: &Path) -> bool {
-    f["path"]
-        .as_str()
-        .is_some_and(|p| Path::new(p) == file || std::fs::canonicalize(p).is_ok_and(|c| c == file))
+fn path_is(b: &saman::Blocking, f: &Value, file: &Path) -> bool {
+    f["path"].as_str().is_some_and(|p| {
+        Path::new(p) == file || eitri::fs::canonicalize(b, p).is_ok_and(|c| c == file)
+    })
 }
 
 /// Whether frame F is an exception filter's stop: reason `exception`, or (CodeLLDB, whose filters are breakpoints on
@@ -419,7 +432,7 @@ fn an_exception_stop(f: &Value) -> bool {
 }
 
 /// The spec §13 scenario; its report.
-async fn scenario(s: Scn) -> Value {
+async fn scenario(b2: &saman::Blocking, s: Scn) -> Value {
     let ev = Arc::new(Events::default());
     let seen: Seen = Arc::default();
     let terms = Arc::new(Procs::default());
@@ -434,7 +447,8 @@ async fn scenario(s: Scn) -> Value {
         add(&d, &root, child, *line, None, None, None).await;
     }
     if let Some(f) = s.filter {
-        d.store(&root, |st| st.set_filters(&ty, vec![f.to_owned()]));
+        d.store_on(&root, |st| st.set_filters(&ty, vec![f.to_owned()]))
+            .await;
     }
     let start = Start {
         name: s.id.into(),
@@ -457,7 +471,7 @@ async fn scenario(s: Scn) -> Value {
     let (c, f) = ev.stop(0).await;
     report["first_stop_ms"] = json!(t0.elapsed().as_millis());
     assert!(
-        path_is(&f, &s.file) && line_of(&f) == l.hit,
+        path_is(b2, &f, &s.file) && line_of(&f) == l.hit,
         "hit count: {f}"
     );
     let sid = f["session"].as_str().unwrap().to_owned();
@@ -485,7 +499,7 @@ async fn scenario(s: Scn) -> Value {
     // the condition
     let (c, f) = ev.stop(c).await;
     assert!(
-        path_is(&f, &s.file) && line_of(&f) == l.cond,
+        path_is(b2, &f, &s.file) && line_of(&f) == l.cond,
         "condition: {f}"
     );
     let stop = d.stop_of(&sid).unwrap();
@@ -564,7 +578,7 @@ async fn scenario(s: Scn) -> Value {
     let (c, f) = ev.stop(c).await;
     let out = line_of(&f);
     assert!(
-        path_is(&f, &s.file) && (out == l.cond || out == l.log),
+        path_is(b2, &f, &s.file) && (out == l.cond || out == l.log),
         "step out: {f}"
     );
     report["step_out_line"] = json!(if out == l.cond {
@@ -576,7 +590,7 @@ async fn scenario(s: Scn) -> Value {
     let (c, f) = ev.stop(c).await;
     let over = if out == l.cond { l.log } else { l.hit };
     assert!(
-        path_is(&f, &s.file) && line_of(&f) == over,
+        path_is(b2, &f, &s.file) && line_of(&f) == over,
         "step over: {f}"
     );
     // the value set went into the program: add(100, 3)
@@ -593,7 +607,7 @@ async fn scenario(s: Scn) -> Value {
     assert!(an_exception_stop(&f), "exception: {f}");
     if let Some(line) = l.exc {
         assert!(
-            path_is(&f, &s.file) && line_of(&f) == line,
+            path_is(b2, &f, &s.file) && line_of(&f) == line,
             "exception: {f}"
         );
     }
@@ -616,7 +630,7 @@ async fn scenario(s: Scn) -> Value {
             .await
             .unwrap();
         let (_, f) = ev.stop(c).await;
-        assert!(path_is(&f, child) && line_of(&f) == *line, "child: {f}");
+        assert!(path_is(b2, &f, child) && line_of(&f) == *line, "child: {f}");
         let csid = f["session"].as_str().unwrap().to_owned();
         let parent = d
             .list()
@@ -662,26 +676,36 @@ async fn scenario(s: Scn) -> Value {
     assert!(d.list().is_empty(), "sessions left: {:?}", d.list());
     if let Some(pid) = pid {
         for _ in 0..250 {
-            if !running(pid) {
+            if !running_on(pid).await {
                 break;
             }
             crate::clock::sleep(Duration::from_millis(20)).await;
         }
-        assert!(!running(pid), "the debuggee {pid} runs on after Stop");
+        assert!(
+            !running_on(pid).await,
+            "the debuggee {pid} runs on after Stop"
+        );
     }
     annall::err_line(&format!("T10-REPORT {report}"));
     report
 }
 
-/// Attach to PROGRAM (already running) with CONFIG (its pid filled in), stop at FILE:LINE, Stop: the program runs on.
+/// A place in a source file: its FILE and LINE.
+#[derive(Clone, Copy)]
+struct Spot<'a> {
+    file: &'a Path,
+    line: u32,
+}
+
+/// Attach to PROGRAM (already running) with CONFIG (its pid filled in), stop at SPOT, Stop: the program runs on.
 async fn attach(
+    b: &saman::Blocking,
     id: &'static str,
     found: Found,
     dir: &Path,
     mut prog: std::process::Child,
     config: Value,
-    file: &Path,
-    line: u32,
+    Spot { file, line }: Spot<'_>,
 ) {
     let pid = prog.id();
     let ev = Arc::new(Events::default());
@@ -704,7 +728,7 @@ async fn attach(
     });
     let sid = d.start(1, &root, start, tap).await.unwrap();
     let (_, f) = ev.stop(0).await;
-    assert!(path_is(&f, file) && line_of(&f) == line, "attach: {f}");
+    assert!(path_is(b, &f, file) && line_of(&f) == line, "attach: {f}");
     let caps = caps_report(&caps_of(&ev, &sid));
     d.control(
         &sid,
@@ -717,7 +741,7 @@ async fn attach(
     assert!(d.list().is_empty(), "sessions left: {:?}", d.list());
     // it runs on, untraced, for a while
     crate::clock::sleep(Duration::from_millis(500)).await;
-    let alive = prog.try_wait().unwrap().is_none() && running(pid);
+    let alive = prog.try_wait().unwrap().is_none() && running_on(pid).await;
     annall::done(prog.kill(), "tests_live_adapters");
     annall::done(prog.wait(), "tests_live_adapters");
     assert!(
@@ -762,13 +786,14 @@ const CHILD_PY: &str = "n = 0\nn += 1\nprint(n)\n";
 #[test]
 #[ignore = "live: debugpy in the adapter image (see the module's doc)"]
 fn debugpy_runs_the_scenario_with_a_subprocess_child() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("py");
-    let file = write(&dir, "prog.py", PY);
-    let child = write(&dir, "child.py", CHILD_PY);
+    let dir = live_dir(b, "py");
+    let file = write(&dir, "prog.py", PY).await;
+    let child = write(&dir, "child.py", CHILD_PY).await;
     let config = json!({"type": "debugpy", "request": "launch", "name": "py", "program": file, "cwd": dir,
                         "justMyCode": true, "subProcess": true});
-    scenario(Scn {
+    scenario(b, Scn {
         id: "debugpy",
         found: python(),
         dir: dir.clone(),
@@ -788,31 +813,36 @@ fn debugpy_runs_the_scenario_with_a_subprocess_child() {
     })
     .await;
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: debugpy and gdb in the adapter image, with ptrace (see the module's doc)"]
 fn debugpy_attaches_to_a_pid_and_stop_leaves_it_running() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("pya");
+    let dir = live_dir(b, "pya");
     let file = write(
         &dir,
         "loop.py",
         "import time\nn = 0\nwhile True:\n    n += 1\n    time.sleep(0.05)\n",
-    );
+    )
+    .await;
     let Found::Python(py) = python() else {
         unreachable!()
     };
     let prog = crate::proc::Command::new(&py)
         .arg(&file)
         .current_dir(&dir)
-        .spawn(crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
+        .spawn(b, crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
         .unwrap();
     crate::clock::sleep(Duration::from_millis(500)).await;
     let config = json!({"type": "debugpy", "request": "attach", "name": "pya", "processId": prog.id(),
                         "justMyCode": true});
-    attach("debugpy", python(), &dir, prog, config, &file, 4).await;
+    let spot = Spot { file: &file, line: 4 };
+    attach(b, "debugpy", python(), &dir, prog, config, spot).await;
 })
+}).unwrap();
 }
 
 const GO: &str = "package main
@@ -849,9 +879,10 @@ func main() {
 #[test]
 #[ignore = "live: delve in the adapter image, with ptrace (see the module's doc)"]
 fn delve_runs_the_scenario() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("go");
-    let file = write(&dir, "main.go", GO);
+    let dir = live_dir(b, "go");
+    let file = write(&dir, "main.go", GO).await;
     let d = dir.display();
     let env = vec![
         ("GOCACHE".to_owned(), format!("{d}/gocache")),
@@ -862,9 +893,9 @@ fn delve_runs_the_scenario() {
     ];
     let config = json!({"type": "go", "request": "launch", "name": "go", "mode": "debug", "program": file,
                         "cwd": dir, "output": dir.join("debug_bin")});
-    scenario(Scn {
+    scenario(b, Scn {
         id: "delve",
-        found: on_path("delve"),
+        found: on_path(b, "delve"),
         dir: dir.clone(),
         file,
         config,
@@ -882,6 +913,7 @@ fn delve_runs_the_scenario() {
     })
     .await;
 })
+}).unwrap();
 }
 
 const CPP: &str = r#"#include <cstdio>
@@ -918,15 +950,16 @@ int main() {
 #[test]
 #[ignore = "live: lldb-dap and clang in the adapter image, with ptrace (see the module's doc)"]
 fn lldb_dap_runs_the_scenario_in_a_terminal() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("cpp");
-    let file = write(&dir, "prog.cpp", CPP);
-    run(&dir, "clang++", &["-g", "-O0", "-o", "prog", "prog.cpp"]);
+    let dir = live_dir(b, "cpp");
+    let file = write(&dir, "prog.cpp", CPP).await;
+    run(&dir, "clang++", &["-g", "-O0", "-o", "prog", "prog.cpp"]).await;
     let config = json!({"type": "lldb-dap", "request": "launch", "name": "cpp", "program": dir.join("prog"),
                         "cwd": dir, "disableASLR": false, "runInTerminal": true});
-    let r = scenario(Scn {
+    let r = scenario(b, Scn {
         id: "lldb-dap",
-        found: on_path("lldb-dap"),
+        found: on_path(b, "lldb-dap"),
         dir: dir.clone(),
         file,
         config,
@@ -949,37 +982,33 @@ fn lldb_dap_runs_the_scenario_in_a_terminal() {
         "runInTerminal was not used"
     );
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: lldb-dap and clang in the adapter image, with ptrace (see the module's doc)"]
 fn lldb_dap_attaches_to_a_pid_and_stop_leaves_it_running() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("ca");
+    let dir = live_dir(b, "ca");
     let file = write(
         &dir,
         "loop.c",
         "#include <unistd.h>\nint main(void) {\n  volatile int n = 0;\n  for (;;) {\n    n++;\n    usleep(50000);\n  }\n}\n",
-    );
-    run(&dir, "clang", &["-g", "-O0", "-o", "loop", "loop.c"]);
+    )
+    .await;
+    run(&dir, "clang", &["-g", "-O0", "-o", "loop", "loop.c"]).await;
     let prog = crate::proc::Command::new(dir.join("loop"))
         .current_dir(&dir)
-        .spawn(crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
+        .spawn(b, crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
         .unwrap();
     crate::clock::sleep(Duration::from_millis(300)).await;
     let config = json!({"type": "lldb-dap", "request": "attach", "name": "ca", "pid": prog.id(),
                         "program": dir.join("loop")});
-    attach(
-        "lldb-dap",
-        on_path("lldb-dap"),
-        &dir,
-        prog,
-        config,
-        &file,
-        5,
-    )
-    .await;
+    let spot = Spot { file: &file, line: 5 };
+    attach(b, "lldb-dap", on_path(b, "lldb-dap"), &dir, prog, config, spot).await;
 })
+}).unwrap();
 }
 
 const JS: &str = "function add(a, b) {
@@ -1009,13 +1038,14 @@ main();
 #[test]
 #[ignore = "live: js-debug in the adapter image (see the module's doc)"]
 fn js_debug_runs_the_scenario_with_a_forked_child() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("js");
-    let file = write(&dir, "prog.js", JS);
-    let child = write(&dir, "child.js", "let n = 0;\nn += 1;\nconsole.log(n);\n");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+    let dir = live_dir(b, "js");
+    let file = write(&dir, "prog.js", JS).await;
+    let child = write(&dir, "child.js", "let n = 0;\nn += 1;\nconsole.log(n);\n").await;
     let config =
         json!({"type": "pwa-node", "request": "launch", "name": "js", "program": file, "cwd": dir});
-    scenario(Scn {
+    scenario(b, Scn {
         id: "js-debug",
         found: js_debug(),
         dir: dir.clone(),
@@ -1035,6 +1065,8 @@ fn js_debug_runs_the_scenario_with_a_forked_child() {
     })
     .await;
 })
+    })
+    .unwrap();
 }
 
 /// Probes (spec §19.2's per-adapter table): how long one costs, and its value's text. PROBES iterations of a loop, the
@@ -1106,50 +1138,58 @@ const PROBES: u32 = 500;
 #[test]
 #[ignore = "live: debugpy in the adapter image (see the module's doc)"]
 fn debugpy_probe_cost() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("py-probe");
+    let dir = live_dir(b, "py-probe");
     let file = write(
         &dir,
         "probe.py",
         &format!(
             "def main():\n    total = 0\n    for i in range({PROBES}):\n        v = {{\"i\": i, \"s\": [i, 2]}}\n        total += i\n    print(total)\n\n\nmain()\n"
         ),
-    );
+    )
+    .await;
     let config = json!({"type": "debugpy", "request": "launch", "name": "pyp", "program": file, "cwd": dir,
                         "justMyCode": true});
     probes("debugpy", python(), &dir, config, &[], &file, 5).await;
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: js-debug in the adapter image (see the module's doc)"]
 fn js_debug_probe_cost() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("js-probe");
+    let dir = live_dir(b, "js-probe");
     let file = write(
         &dir,
         "probe.js",
         &format!(
             "let total = 0;\nfor (let i = 0; i < {PROBES}; i++) {{\n  const v = {{ i: i, s: [i, 2] }};\n  total += i;\n}}\nconsole.log(total);\n"
         ),
-    );
+    )
+    .await;
     let config = json!({"type": "pwa-node", "request": "launch", "name": "jsp", "program": file, "cwd": dir});
     probes("js-debug", js_debug(), &dir, config, &[], &file, 4).await;
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: delve in the adapter image, with ptrace (see the module's doc)"]
 fn delve_probe_cost() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("go-probe");
+    let dir = live_dir(b, "go-probe");
     let file = write(
         &dir,
         "main.go",
         &format!(
             "package main\n\nimport \"fmt\"\n\ntype V struct {{\n\tI int\n\tS []int\n}}\n\nfunc main() {{\n\ttotal := 0\n\tfor i := 0; i < {PROBES}; i++ {{\n\t\tv := V{{I: i, S: []int{{i, 2}}}}\n\t\ttotal += v.I\n\t}}\n\tfmt.Println(total)\n}}\n"
         ),
-    );
+    )
+    .await;
     let d = dir.display();
     let env = vec![
         ("GOCACHE".to_owned(), format!("{d}/gocache")),
@@ -1160,27 +1200,31 @@ fn delve_probe_cost() {
     ];
     let config = json!({"type": "go", "request": "launch", "name": "gop", "mode": "debug", "program": file,
                         "cwd": dir, "output": dir.join("debug_bin")});
-    probes("delve", on_path("delve"), &dir, config, &env, &file, 14).await;
+    probes("delve", on_path(b, "delve"), &dir, config, &env, &file, 14).await;
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: lldb-dap and clang in the adapter image, with ptrace (see the module's doc)"]
 fn lldb_dap_probe_cost() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("c-probe");
+    let dir = live_dir(b, "c-probe");
     let file = write(
         &dir,
         "probe.c",
         &format!(
             "#include <stdio.h>\nstruct V {{ int i; int s[2]; }};\nint main(void) {{\n  int total = 0;\n  for (int i = 0; i < {PROBES}; i++) {{\n    struct V v = {{ i, {{ i, 2 }} }};\n    total += v.i;\n  }}\n  printf(\"%d\\n\", total);\n  return 0;\n}}\n"
         ),
-    );
-    run(&dir, "clang", &["-g", "-O0", "-o", "probe", "probe.c"]);
+    )
+    .await;
+    run(&dir, "clang", &["-g", "-O0", "-o", "probe", "probe.c"]).await;
     let config = json!({"type": "lldb-dap", "request": "launch", "name": "cp", "program": dir.join("probe"),
                         "cwd": dir, "disableASLR": false});
-    probes("lldb-dap", on_path("lldb-dap"), &dir, config, &[], &file, 7).await;
+    probes("lldb-dap", on_path(b, "lldb-dap"), &dir, config, &[], &file, 7).await;
 })
+}).unwrap();
 }
 
 fn codelldb() -> Found {
@@ -1194,13 +1238,14 @@ fn codelldb() -> Found {
 #[test]
 #[ignore = "live: CodeLLDB and clang in the adapter image, with ptrace (see the module's doc)"]
 fn codelldb_runs_the_scenario() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("codelldb");
-    let file = write(&dir, "prog.cpp", CPP);
-    run(&dir, "clang++", &["-g", "-O0", "-o", "prog", "prog.cpp"]);
+    let dir = live_dir(b, "codelldb");
+    let file = write(&dir, "prog.cpp", CPP).await;
+    run(&dir, "clang++", &["-g", "-O0", "-o", "prog", "prog.cpp"]).await;
     let config = json!({"type": "lldb", "request": "launch", "name": "cpp", "program": dir.join("prog"),
                         "cwd": dir});
-    scenario(Scn {
+    scenario(b, Scn {
         id: "codelldb",
         found: codelldb(),
         dir: dir.clone(),
@@ -1220,14 +1265,15 @@ fn codelldb_runs_the_scenario() {
     })
     .await;
 })
+}).unwrap();
 }
 
 /// Break on Value Change with a native adapter: stopped in the loop, a data breakpoint on `count`; the next stop is
 /// its change (0 → 1), with the adapter's reason reported.
-async fn breaks_on_value_change(id: &'static str, found: Found, ty: &str) {
-    let dir = live_dir(&format!("{id}-data"));
-    let file = write(&dir, "prog.cpp", CPP);
-    run(&dir, "clang++", &["-g", "-O0", "-o", "prog", "prog.cpp"]);
+async fn breaks_on_value_change(b: &saman::Blocking, id: &'static str, found: Found, ty: &str) {
+    let dir = live_dir(b, &format!("{id}-data"));
+    let file = write(&dir, "prog.cpp", CPP).await;
+    run(&dir, "clang++", &["-g", "-O0", "-o", "prog", "prog.cpp"]).await;
     let config = json!({"type": ty, "request": "launch", "name": "data", "program": dir.join("prog"),
                         "cwd": dir, "disableASLR": false});
     let ev = Arc::new(Events::default());
@@ -1289,31 +1335,39 @@ async fn breaks_on_value_change(id: &'static str, found: Found, ty: &str) {
 #[test]
 #[ignore = "live: CodeLLDB and clang in the adapter image, with ptrace (see the module's doc)"]
 fn codelldb_breaks_on_value_change() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        breaks_on_value_change("codelldb", codelldb(), "lldb").await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            breaks_on_value_change(b, "codelldb", codelldb(), "lldb").await;
+        })
     })
+    .unwrap();
 }
 
 #[test]
 #[ignore = "live: lldb-dap and clang in the adapter image, with ptrace (see the module's doc)"]
 fn lldb_dap_breaks_on_value_change() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        breaks_on_value_change("lldb-dap", on_path("lldb-dap"), "lldb-dap").await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            breaks_on_value_change(b, "lldb-dap", on_path(b, "lldb-dap"), "lldb-dap").await;
+        })
     })
+    .unwrap();
 }
 
 /// Hot reload (D8): stopped in the loop, `lib.val` is saved returning 2 and reloaded; the next call returns it.
 #[test]
 #[ignore = "live: debugpy in the adapter image (see the module's doc)"]
 fn debugpy_hot_reloads_a_saved_function() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("py-reload");
-    let lib = write(&dir, "lib.py", "def val():\n    return 1\n");
+    let dir = live_dir(b, "py-reload");
+    let lib = write(&dir, "lib.py", "def val():\n    return 1\n").await;
     let file = write(
         &dir,
         "prog.py",
         "import lib\nx = 0\nfor i in range(3):\n    x = lib.val()\n    print(x)\n",
-    );
+    )
+    .await;
     let config = json!({"type": "debugpy", "request": "launch", "name": "pyr", "program": file, "cwd": dir,
                         "justMyCode": true});
     let ev = Arc::new(Events::default());
@@ -1342,7 +1396,7 @@ fn debugpy_hot_reloads_a_saved_function() {
     let (c, _) = ev.stop(c).await;
     let x = local(&d.stop_of(&sid).unwrap(), "x").0;
     assert_eq!(int_of(&x), 1);
-    eitri::fs::write(&lib, "def val():\n    return 2\n").unwrap();
+    eitri::fs::write_async(&lib, "def val():\n    return 2\n").await.unwrap();
     let out = super::hot_reload::hot_reload(&d, &sid, &lib.display().to_string())
         .await
         .unwrap();
@@ -1364,6 +1418,7 @@ fn debugpy_hot_reloads_a_saved_function() {
     ev.next(0, "debug-ended", |e| e["session"] == json!(sid))
         .await;
 })
+}).unwrap();
 }
 
 /// The heap graph live (spec §19.7 D7): a ring of three nodes (a → b → c → a) and `shared` = b, stopped on LINE; the
@@ -1463,13 +1518,15 @@ const HEAP_PY: &str = "class Node:\n    def __init__(self, v):\n        self.v =
 #[test]
 #[ignore = "live: debugpy in the adapter image"]
 fn heap_graph_debugpy() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-py");
-    let file = write(&dir, "heap.py", HEAP_PY);
+    let dir = live_dir(b, "heap-py");
+    let file = write(&dir, "heap.py", HEAP_PY).await;
     let config = json!({"type": "debugpy", "request": "launch", "name": "hp", "program": file, "cwd": dir,
                         "justMyCode": true});
     heap_graph("debugpy", python(), &dir, config, &[], &file, 11, "next").await;
 })
+}).unwrap();
 }
 
 const HEAP_JS: &str = "class Node {\n  constructor(v) { this.v = v; this.next = null; }\n}\nfunction main() {\n  const a = new Node(1), b = new Node(2), c = new Node(3);\n  a.next = b; b.next = c; c.next = a;\n  const shared = b;\n  console.log(a.v, shared.v);\n}\nmain();\n";
@@ -1477,13 +1534,16 @@ const HEAP_JS: &str = "class Node {\n  constructor(v) { this.v = v; this.next = 
 #[test]
 #[ignore = "live: js-debug in the adapter image"]
 fn heap_graph_js_debug() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-js");
-    let file = write(&dir, "heap.js", HEAP_JS);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+    let dir = live_dir(b, "heap-js");
+    let file = write(&dir, "heap.js", HEAP_JS).await;
     let config =
         json!({"type": "pwa-node", "request": "launch", "name": "hj", "program": file, "cwd": dir});
     heap_graph("js-debug", js_debug(), &dir, config, &[], &file, 8, "next").await;
 })
+    })
+    .unwrap();
 }
 
 const HEAP_GO: &str = "package main\n\nimport \"fmt\"\n\ntype Node struct {\n\tV    int\n\tNext *Node\n}\n\nfunc main() {\n\ta, b, c := &Node{V: 1}, &Node{V: 2}, &Node{V: 3}\n\ta.Next, b.Next, c.Next = b, c, a\n\tshared := b\n\tfmt.Println(a.V, shared.V)\n}\n";
@@ -1491,9 +1551,10 @@ const HEAP_GO: &str = "package main\n\nimport \"fmt\"\n\ntype Node struct {\n\tV
 #[test]
 #[ignore = "live: delve in the adapter image, with ptrace"]
 fn heap_graph_delve() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-go");
-    let file = write(&dir, "main.go", HEAP_GO);
+    let dir = live_dir(b, "heap-go");
+    let file = write(&dir, "main.go", HEAP_GO).await;
     let d = dir.display();
     let env = vec![
         ("GOCACHE".to_owned(), format!("{d}/gocache")),
@@ -1506,7 +1567,7 @@ fn heap_graph_delve() {
                         "cwd": dir, "output": dir.join("debug_bin")});
     heap_graph(
         "delve",
-        on_path("delve"),
+        on_path(b, "delve"),
         &dir,
         config,
         &env,
@@ -1516,6 +1577,7 @@ fn heap_graph_delve() {
     )
     .await;
 })
+}).unwrap();
 }
 
 const HEAP_CPP: &str = "#include <cstdio>\n\nstruct Node {\n  int v;\n  Node *next;\n};\n\nint main() {\n  Node *a = new Node{1, nullptr}, *b = new Node{2, nullptr}, *c = new Node{3, nullptr};\n  a->next = b; b->next = c; c->next = a;\n  Node *shared = b;\n  std::printf(\"%d %d\\n\", a->v, shared->v);\n  return 0;\n}\n";
@@ -1523,15 +1585,16 @@ const HEAP_CPP: &str = "#include <cstdio>\n\nstruct Node {\n  int v;\n  Node *ne
 #[test]
 #[ignore = "live: lldb-dap and clang in the adapter image, with ptrace"]
 fn heap_graph_lldb_dap() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-lldb");
-    let file = write(&dir, "heap.cpp", HEAP_CPP);
-    run(&dir, "clang++", &["-g", "-O0", "-o", "heap", "heap.cpp"]);
+    let dir = live_dir(b, "heap-lldb");
+    let file = write(&dir, "heap.cpp", HEAP_CPP).await;
+    run(&dir, "clang++", &["-g", "-O0", "-o", "heap", "heap.cpp"]).await;
     let config = json!({"type": "lldb-dap", "request": "launch", "name": "hl", "program": dir.join("heap"),
                         "cwd": dir, "disableASLR": false});
     heap_graph(
         "lldb-dap",
-        on_path("lldb-dap"),
+        on_path(b, "lldb-dap"),
         &dir,
         config,
         &[],
@@ -1541,19 +1604,22 @@ fn heap_graph_lldb_dap() {
     )
     .await;
 })
+}).unwrap();
 }
 
 #[test]
 #[ignore = "live: CodeLLDB and clang in the adapter image, with ptrace"]
 fn heap_graph_codelldb() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-codelldb");
-    let file = write(&dir, "heap.cpp", HEAP_CPP);
-    run(&dir, "clang++", &["-g", "-O0", "-o", "heap", "heap.cpp"]);
+    let dir = live_dir(b, "heap-codelldb");
+    let file = write(&dir, "heap.cpp", HEAP_CPP).await;
+    run(&dir, "clang++", &["-g", "-O0", "-o", "heap", "heap.cpp"]).await;
     let config = json!({"type": "lldb", "request": "launch", "name": "hc", "program": dir.join("heap"),
                         "cwd": dir});
     heap_graph("codelldb", codelldb(), &dir, config, &[], &file, 12, "next").await;
 })
+}).unwrap();
 }
 
 /// The heap graph's hidden map in JavaScript (the user's ruling, 2026-11-13): there while attached, gone after a
@@ -1561,21 +1627,23 @@ fn heap_graph_codelldb() {
 #[test]
 #[ignore = "live: js-debug and node in the adapter image"]
 fn js_debug_detach_leaves_no_hidden_map() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-js-detach");
+    let dir = live_dir(b, "heap-js-detach");
     let out = dir.join("symbols.txt");
     let file = write(
         &dir,
         "tick.js",
         "const fs = require('fs');\nconst out = process.argv[2];\nclass Node { constructor(v) { this.v = v; this.next = null; } }\nlet n = 0;\nfunction tick() {\n  const a = new Node(1), b = new Node(2);\n  a.next = b; b.next = a;\n  n += 1;\n  fs.writeFileSync(out, n + ' ' + Object.getOwnPropertySymbols(globalThis).map(String).join(','));\n}\nsetInterval(tick, 50);\n",
-    );
+    )
+    .await;
     let port = adapters::free_port().unwrap();
     let mut prog = crate::proc::Command::new("node")
         .arg(format!("--inspect=127.0.0.1:{port}"))
         .arg(&file)
         .arg(&out)
         .current_dir(&dir)
-        .spawn(crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
+        .spawn(b, crate::proc::Io::Inherit, crate::proc::Io::Inherit, crate::proc::Io::Inherit)
         .unwrap();
     crate::clock::sleep(Duration::from_millis(800)).await;
     let ev = Arc::new(Events::default());
@@ -1626,7 +1694,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
             .contains("drgnx.ids"),
         "the map is there while attached: {seen}"
     );
-    let at_stop = eitri::fs::read_to_string(&out).unwrap_or_default();
+    let at_stop = eitri::fs::read_to_string_async(&out).await.unwrap_or_default();
     remove(&d, &root, bp).await;
     d.control(
         &sid,
@@ -1638,7 +1706,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
     .unwrap();
     d.shutdown().await;
     crate::clock::sleep(Duration::from_millis(600)).await;
-    let after = eitri::fs::read_to_string(&out).unwrap_or_default();
+    let after = eitri::fs::read_to_string_async(&out).await.unwrap_or_default();
     annall::done(prog.kill(), "tests_live_adapters");
     annall::done(prog.wait(), "tests_live_adapters");
     let n = |s: &str| {
@@ -1656,6 +1724,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
         "the program still sees the map: {after:?}"
     );
 })
+}).unwrap();
 }
 
 /// An open heap graph is read again at each new stop and sent as `debug-heap` to the editor that opened it: a's value
@@ -1663,13 +1732,15 @@ fn js_debug_detach_leaves_no_hidden_map() {
 #[test]
 #[ignore = "live: debugpy in the adapter image"]
 fn an_open_heap_graph_follows_the_stops() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-py-stops");
+    let dir = live_dir(b, "heap-py-stops");
     let file = write(
         &dir,
         "steps.py",
         "class Node:\n    def __init__(self, v):\n        self.v = v\n        self.next = None\n\n\ndef main():\n    a = Node(1)\n    a.next = Node(2)\n    for i in range(3):\n        a.v = i\n        if i == 1:\n            a.next = Node(9)\n\n\nmain()\n",
-    );
+    )
+    .await;
     let ev = Arc::new(Events::default());
     let d = Debug::new(ev.clone(), Arc::new(Procs::default()));
     let root = dir.display().to_string();
@@ -1749,6 +1820,7 @@ fn an_open_heap_graph_follows_the_stops() {
     assert!(d.heaps().close(&first.graph));
     d.shutdown().await;
 })
+}).unwrap();
 }
 
 /// A frame's locals as a graph: the frame first, its locals its fields, `shared` (= a.next) one object with two edges
@@ -1756,13 +1828,15 @@ fn an_open_heap_graph_follows_the_stops() {
 #[test]
 #[ignore = "live: debugpy in the adapter image"]
 fn a_frames_locals_are_a_heap_graph() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let dir = live_dir("heap-py-locals");
+    let dir = live_dir(b, "heap-py-locals");
     let file = write(
         &dir,
         "locals.py",
         "class Node:\n    def __init__(self, v):\n        self.v = v\n        self.next = None\n\n\ndef main():\n    a = Node(1)\n    a.next = Node(2)\n    shared = a.next\n    threshold = 40\n    for i in range(2):\n        a.v = i\n\n\nmain()\n",
-    );
+    )
+    .await;
     let ev = Arc::new(Events::default());
     let d = Debug::new(ev.clone(), Arc::new(Procs::default()));
     let root = dir.display().to_string();
@@ -1837,6 +1911,7 @@ fn a_frames_locals_are_a_heap_graph() {
     );
     d.shutdown().await;
 })
+}).unwrap();
 }
 
 const JAVA: &str = r#"public class Main {
@@ -1854,16 +1929,25 @@ const JAVA: &str = r#"public class Main {
 }
 "#;
 
+/// ADAPTER's parts in TOOLS, read on a blocking thread.
+async fn parts_on(adapter: &adapters::Adapter, tools: &Path) -> Vec<adapters::PartStatus> {
+    let (adapter, tools) = (adapter.clone(), tools.to_path_buf());
+    crate::clock::blocking(move |b| adapters::parts(b, &adapter, &tools))
+        .await
+        .unwrap()
+}
+
 /// The Java adapter's parts in TOOLS, installed through the production installer (the pack's pinned downloads) unless they
 /// already are at their pinned versions. `DRGNX_DEBUG_LIVE_JAVA_TOOLS` names a folder that is kept between runs (the
 /// `lp-java-live.sh` script keys it by the pins); without it they are downloaded into this run's own.
-async fn java_tools() -> PathBuf {
+async fn java_tools(b: &saman::Blocking) -> PathBuf {
     let tools = std::env::var_os("DRGNX_DEBUG_LIVE_JAVA_TOOLS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| live_dir("java-tools"));
+        .unwrap_or_else(|| live_dir(b, "java-tools"));
     let table = Table::builtin();
     let a = table.by_id("java").unwrap();
-    let ok = adapters::parts(a, &tools)
+    let ok = parts_on(a, &tools)
+        .await
         .iter()
         .all(|p| p.installed.is_some() && p.installed == p.pinned);
     if !ok {
@@ -1884,10 +1968,11 @@ async fn java_tools() -> PathBuf {
 #[test]
 #[ignore = "live: the pinned JDK, jdtls and java-debug downloaded (see the module's doc and lp-java-live.sh)"]
 fn java_breaks_steps_and_inspects_through_jdtls() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let tools = java_tools().await;
-    let dir = live_dir("java");
-    let file = write(&dir, "Main.java", JAVA);
+    let tools = java_tools(b).await;
+    let dir = live_dir(b, "java");
+    let file = write(&dir, "Main.java", JAVA).await;
     let table = Table::builtin();
     let adapter = table.by_id("java").unwrap();
     let spec = adapter.start.as_ref().unwrap().lsp_command.clone().unwrap();
@@ -1931,7 +2016,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
         "T10-JAVA first stop after {} ms",
         t0.elapsed().as_millis()
     ));
-    assert!(path_is(&f, &file) && line_of(&f) == 9, "break: {f}");
+    assert!(path_is(b, &f, &file) && line_of(&f) == 9, "break: {f}");
     let sid = f["session"].as_str().unwrap().to_owned();
     let stop = d.stop_of(&sid).unwrap();
     assert_eq!(int_of(&local(&stop, "i").0), 0, "i");
@@ -1940,7 +2025,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
     d.control(&sid, Op::StepIn { thread: None }).await.unwrap();
     let (c, f) = ev.stop(c).await;
     assert!(
-        path_is(&f, &file)
+        path_is(b, &f, &file)
             && (line_of(&f) == 3 || line_of(&f) == 2)
             && f["name"].as_str().is_some_and(|n| n.contains("add")),
         "step in: {f}"
@@ -1951,7 +2036,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
     d.control(&sid, Op::StepOut { thread: None }).await.unwrap();
     let (c, f) = ev.stop(c).await;
     assert!(
-        path_is(&f, &file) && (8..=10).contains(&line_of(&f)),
+        path_is(b, &f, &file) && (8..=10).contains(&line_of(&f)),
         "step out: {f}"
     );
     // the breakpoint again on the next turn: i is 1; then take it away and run to the end
@@ -1988,6 +2073,7 @@ fn java_breaks_steps_and_inspects_through_jdtls() {
     d.shutdown().await;
     assert!(d.list().is_empty(), "sessions left: {:?}", d.list());
 })
+}).unwrap();
 }
 
 const CSHARP: &str = r#"using System;
@@ -2025,13 +2111,14 @@ const CSHARP_PROJECT: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
 
 /// netcoredbg in TOOLS, installed through the production installer (the pack's pinned, hashed download) unless it already is
 /// at its pinned version. `DRGNX_DEBUG_LIVE_CSHARP_TOOLS` names a folder that is kept between runs (`lp-cs-live.sh`).
-async fn csharp_tools() -> PathBuf {
+async fn csharp_tools(b: &saman::Blocking) -> PathBuf {
     let tools = std::env::var_os("DRGNX_DEBUG_LIVE_CSHARP_TOOLS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| live_dir("csharp-tools"));
+        .unwrap_or_else(|| live_dir(b, "csharp-tools"));
     let table = Table::builtin();
     let a = table.by_id("netcoredbg").unwrap();
-    let ok = adapters::parts(a, &tools)
+    let ok = parts_on(a, &tools)
+        .await
         .iter()
         .all(|p| p.installed.is_some() && p.installed == p.pinned);
     if !ok {
@@ -2052,23 +2139,25 @@ async fn csharp_tools() -> PathBuf {
 #[test]
 #[ignore = "live: netcoredbg downloaded and the .NET SDK of the adapter image (see the module's doc and lp-cs-live.sh)"]
 fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let tools = csharp_tools().await;
-    let dir = live_dir("csharp");
-    let file = write(&dir, "Program.cs", CSHARP);
-    write(&dir, "app.csproj", CSHARP_PROJECT);
+    let tools = csharp_tools(b).await;
+    let dir = live_dir(b, "csharp");
+    let file = write(&dir, "Program.cs", CSHARP).await;
+    write(&dir, "app.csproj", CSHARP_PROJECT).await;
     run(
         &dir,
         "dotnet",
         &["build", "-c", "Debug", "-o", "out", "--nologo"],
-    );
+    )
+    .await;
     let table = Table::builtin();
     let adapter = table.by_id("netcoredbg").unwrap();
     let where_ = adapters::Env {
         path: vec![],
         tools: tools.clone(),
     };
-    let found = adapters::find(adapter, &where_).expect("netcoredbg is installed");
+    let found = adapters::find(b, adapter, &where_).expect("netcoredbg is installed");
     let (_, argv) = adapters::command(adapter, &found, &where_, None).unwrap();
     let launcher = Arc::new(Spawned {
         argv,
@@ -2103,7 +2192,7 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
         "T10-CSHARP first stop after {} ms",
         t0.elapsed().as_millis()
     ));
-    assert!(path_is(&f, &file) && line_of(&f) == 16, "break: {f}");
+    assert!(path_is(b, &f, &file) && line_of(&f) == 16, "break: {f}");
     let sid = f["session"].as_str().unwrap().to_owned();
     let stop = d.stop_of(&sid).unwrap();
     assert_eq!(int_of(&local(&stop, "i").0), 0, "i");
@@ -2112,7 +2201,7 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
     d.control(&sid, Op::StepIn { thread: None }).await.unwrap();
     let (c, f) = ev.stop(c).await;
     assert!(
-        path_is(&f, &file)
+        path_is(b, &f, &file)
             && (5..=8).contains(&line_of(&f))
             && f["name"].as_str().is_some_and(|n| n.contains("Add")),
         "step in: {f}"
@@ -2123,7 +2212,7 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
     d.control(&sid, Op::StepOut { thread: None }).await.unwrap();
     let (c, f) = ev.stop(c).await;
     assert!(
-        path_is(&f, &file) && (13..=18).contains(&line_of(&f)),
+        path_is(b, &f, &file) && (13..=18).contains(&line_of(&f)),
         "step out: {f}"
     );
     // the breakpoint again on the next turn: i is 1; then take it away and run to the end
@@ -2166,4 +2255,5 @@ fn csharp_breaks_steps_and_inspects_through_netcoredbg() {
     d.shutdown().await;
     assert!(d.list().is_empty(), "sessions left: {:?}", d.list());
 })
+}).unwrap();
 }

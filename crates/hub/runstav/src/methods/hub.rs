@@ -112,6 +112,27 @@ pub enum WriterState {
     NotReady,
 }
 
+/// One store file's end at open (`urdr::schema::Outcome`), for the doctor and the editor's notices.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StoreOutcome {
+    /// The file kind (`work.db`, `runtime.db`, `streams/streams.db`).
+    pub file: String,
+    /// `migrated`, `rebuilt` or `refused`.
+    pub outcome: String,
+    /// The number the file had (none: unreadable).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
+    /// The number this binary makes.
+    pub to: u64,
+    /// Why, for a rebuilt or refused file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The folder of the backup made first (none for a derived store, or a refusal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
+}
+
 /// work.db as the front's writer has it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -125,10 +146,16 @@ pub struct StoreStatus {
     /// subscriber resyncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
-    /// What the file was made again from (`kv.reset`, e.g. "schema 19 to 20"): no migrations before launch, a file of
-    /// another schema is deleted and the records are imported again. None for a file that was not reset.
+    /// What the file was made again from (`kv.rebuilt`, JSON with the old number and the reason): the schema manager
+    /// backed it up and made it again, and the records are imported again. None for a file that was not rebuilt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reset: Option<String>,
+    pub rebuilt: Option<String>,
+    /// Why work.db is not ready and will not be until the user acts (a refused file: the text names the fix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_ready: Option<String>,
+    /// What the schema manager did to each store file this hub opened and did not find current.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stores: Vec<StoreOutcome>,
     /// Why the file could not be made (it is not tried again until the hub restarts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
@@ -141,10 +168,6 @@ pub struct StoreStatus {
     /// Whether that copy passed its check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_ok: Option<bool>,
-    /// Whether the last night's copies of the edit histories (`history.db`, one per project) were all good (none: no
-    /// copy was made since the hub started).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_backup: Option<bool>,
     /// The graph writer's batches (group commits) since the hub started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batches: Option<u64>,
@@ -154,6 +177,20 @@ pub struct StoreStatus {
     /// The read pool's connections in use now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readers: Option<u64>,
+    /// The start's give-back of free space, a step of the open before the store was served (none: nothing to give back).
+    /// A slow start says why here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gave_back: Option<GaveBack>,
+}
+
+/// What the start's give-back of free space did.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GaveBack {
+    /// The free bytes the file held, which went back to the disk.
+    pub bytes: u64,
+    /// How long the step took, in milliseconds.
+    pub ms: f64,
 }
 
 /// The coordination tools the front serves: the sessions' sockets, and the outside bridges connected now.
@@ -207,12 +244,83 @@ pub struct HubStatus {
     /// What the hub read of `settings.el` and the shipped defaults (none from a Lisp hub).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsStatus>,
+    /// The sessions in a turn, or with a closed step still to be written (what `ratatoskr update` waits for); empty
+    /// when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub busy: Vec<String>,
     /// The run this hub records or replays (`DRGNX_RECORD`, `DRGNX_REPLAY`); absent for a hub that does neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<RecordingStatus>,
     /// Hrafn's file watches: what is watched and which projects run unwatched (none from a Lisp hub).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchStatus>,
+    /// The pressure of the stores whose thread has said it moved: the newest `store-pressure/*` fact of each, read from
+    /// the change bus (each store thread is the one publisher of its own). A store whose pressure never left `normal`
+    /// is not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pressure: Vec<StorePressure>,
+    /// The parts that are down or reduced and still answer (`runners/local`, `search/embed`); empty when every part
+    /// works as it should. Read from each part's own state when asked, never kept here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub degraded: Vec<Degraded>,
+}
+
+/// A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row
+/// here works as it should.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Degraded {
+    /// The part: `runners/local` (this machine's job admission), `search/embed` (the built-in embedder).
+    pub part: String,
+    /// `probe-down` or `probe-missing` (jobs admitted by count), `cpu-fallback` (the embedder lost its GPU).
+    pub kind: String,
+    /// The reason in words.
+    pub why: String,
+}
+
+/// One store thread's pressure (`urdr::pressure`): the state its thread judged from its own commits, and when.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StorePressure {
+    /// The store's file, with its folder (`code/ab12.db`).
+    pub store: String,
+    /// `normal`, `elevated` or `saturated`.
+    pub state: String,
+    /// The reason in words, with its number (none for `normal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Seconds since the thread last measured (none: it has not yet). A reading past a minute is no evidence of the disk
+    /// now: producers no longer wait on it. `search/status` gives it, from the thread's own reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_ago_s: Option<u64>,
+    /// Seconds since the state was entered, as the fact on the bus says it (`hub/status`, `doctor`): the bus carries
+    /// the moves of the state, so this is the age of the move, not of the last measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_s: Option<u64>,
+}
+
+/// The hub's pressure facts: the newest `store-pressure/*` change of each store, from the bus.
+pub const PRESSURE_FACTS: &str = "store-pressure/";
+
+impl StorePressure {
+    /// The entry the fact CHANGE says, at the time of day NOW_MS (milliseconds since the epoch); none for another change.
+    pub fn from_change(change: &straumr::Change, now_ms: u64) -> Option<StorePressure> {
+        match &change.delta {
+            straumr::Delta::Pressure {
+                store,
+                state,
+                why,
+                at_ms,
+            } => Some(StorePressure {
+                store: store.clone(),
+                state: state.clone(),
+                why: why.clone(),
+                seen_ago_s: None,
+                since_s: Some(now_ms.saturating_sub(*at_ms) / 1000),
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// `status.watch`: the inotify budget and each open project's watches.
@@ -337,6 +445,10 @@ pub struct EventsPage {
     pub last: u64,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub events: Vec<EventRow>,
+    /// `true` when the retention removed events after `since`: the client reads the log again from 0 (retention, hub
+    /// supervisor design S4). Absent when its cursor is whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resync: Option<bool>,
 }
 
 /// One variable from the user's login shell.
@@ -452,4 +564,41 @@ pub(crate) fn methods() -> Vec<Method> {
             check: check_env,
         ),
     ]
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    //! test-pattern: pure (no store, no clock, no process): the hub status entry a pressure fact on the bus makes.
+    use super::*;
+
+    /// A pressure fact makes one entry, with the age of the move at the time asked; a change of another kind makes none.
+    #[test]
+    fn a_pressure_fact_is_one_entry_with_the_age_of_its_move() {
+        let fact = straumr::Change::new(
+            straumr::StoreId::from("store-pressure/code/ab.db"),
+            "i1".into(),
+            3,
+            None,
+            straumr::Delta::Pressure {
+                store: "code/ab.db".into(),
+                state: "saturated".into(),
+                why: Some("the WAL holds 80 MiB".into()),
+                at_ms: 10_000,
+            },
+        );
+        let got = StorePressure::from_change(&fact, 52_500).unwrap();
+        assert_eq!(got.store, "code/ab.db");
+        assert_eq!(got.state, "saturated");
+        assert_eq!(got.why.as_deref(), Some("the WAL holds 80 MiB"));
+        assert_eq!((got.since_s, got.seen_ago_s), (Some(42), None));
+        let other = straumr::Change::new(
+            straumr::StoreId::from("docs"),
+            "i1".into(),
+            1,
+            None,
+            straumr::Delta::Snapshot,
+        );
+        assert!(StorePressure::from_change(&other, 0).is_none());
+        assert!(fact.store.as_str().starts_with(PRESSURE_FACTS));
+    }
 }

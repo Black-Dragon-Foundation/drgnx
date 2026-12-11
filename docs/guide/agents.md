@@ -28,19 +28,36 @@ What each CLI gets:
 |---|---|---|---|---|
 | Claude Code, project | `.mcp.json` | `.claude/settings.json` | `.claude/skills/drgnx-*/SKILL.md` | `CLAUDE.md` |
 | Claude Code, `--user` | `~/.claude.json` | `~/.claude/settings.json` | `~/.claude/skills/` | `~/.claude/CLAUDE.md` |
-| opencode, project | `opencode.json` | `.opencode/plugin/drgnx-hook.js` | in the block | `AGENTS.md` |
-| opencode, `--user` | `~/.config/opencode/opencode.json` | its `plugin/drgnx-hook.js` | in the block | its `AGENTS.md` |
-| Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | in the block | `AGENTS.md` |
-| Zed, `--user` | `~/.config/zed/settings.json` | none | none (Zed keeps your rules in its Rules Library) | none |
+| opencode, project | `opencode.json` | `.opencode/plugin/drgnx-hook.js` | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
+| opencode, `--user` | `~/.config/opencode/opencode.json` | its `plugin/drgnx-hook.js` | `~/.agents/skills/` | its `AGENTS.md` |
+| Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
+| Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
 - **Servers.** `drgnx-search` serves the project's folder (with `--user`, the folder the agent starts in). Each
   repository inside the project that the hub serves gets a `drgnx-code` server, named `drgnx-code-NAME` when there are
   several. `drgnx-work` is the hub's work tools (`ratatoskr mcp-bridge --outside`).
+- **After a hub update the servers keep working.** Your agent starts each MCP server once and never starts it again,
+  so a server of the old build runs after `ratatoskr update`. Both kinds are relays: `drgnx-work` and the search
+  servers (`ratatoskr search mcp [ROOT]`) hand every line to the hub, and the hub runs the tools. The relay decodes no
+  answer, so a hub of a newer build changes nothing for it. While the hub restarts, a call waits a few seconds, then
+  answers "drgnx hub restarting; retry". You do not run `/mcp` or restart the agent.
 - **The rules** are five texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
   `drgnx-knowledge` and `drgnx-design`.
-- opencode and Zed both read `AGENTS.md`, so they share one block there (`<!-- drgnx:begin agents, for opencode and
-  Zed … -->`) with the same text from either setup. Setting up the second changes nothing in it, and `--remove` for
-  one leaves it while the other is still set up.
+- **The work loop's skills** are eight more: `drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`,
+  `drgnx-debug`, `drgnx-review`, `drgnx-finish` and `drgnx-remember`. Each is a folder in the open skill format
+  (`SKILL.md`, and for `drgnx-build` and `drgnx-review` the briefs for the agents they dispatch). The block lists every
+  skill by name and description; it never pastes a body. The session-start hook puts a short bootstrap (call
+  `work_next`, read the skill it names) and the memory index into the agent's context.
+- opencode and Zed both read `AGENTS.md` and `.agents/skills`, so they share one block and one set of skill files
+  (`<!-- drgnx:begin agents, for opencode and Zed … -->`) with the same text from either setup. Setting up the second
+  changes nothing in them, and `--remove` for one leaves them while the other is still set up.
+
+```sh
+ratatoskr setups apply drgnx-process --outside [--project DIR | --user] [--kind claude|opencode|zed]… [--yes]
+```
+
+`setups apply` is the same setup for the kinds already set up in the scope (or the kinds you name): it prints the plan
+for each, asks once, and writes the process skills, the block and the hook entries. A second run plans nothing.
 
 `ratatoskr doctor` says, for each CLI set up in your user files or in the folder you run it in, whether its kit is
 current, and names `ratatoskr agents setup` when none is.
@@ -61,6 +78,13 @@ changed entry as drift.
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
 | `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
 | `session-end` | when the session ends | releases the session's claims (`records/release`) |
+| `session-start` | when the session starts | prints the memory brief into the agent's context (see [memory](memory.md)) |
+| `prompt` | when the user sends a prompt | prints what memory recalls for it |
+| `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
+
+A write of a memory or research file with Edit or Write is not refused: the hub makes it a record write, and the hook
+tells the agent so (`route-memory`). Its `stop` also asks once for each correction the user made to propose a candidate
+memory.
 
 Only `pre-bash`, `pre-monitor` and `pre-edit` can refuse; the rest print nothing (`stop` prints one question). Every
 event talks to the running hub over its socket and never starts one.
@@ -79,7 +103,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | sed, awk or perl reading a project file | `deny-read` | Read |
 | sed or perl editing one in place | `deny-edit` | Read, then Edit |
 | a heredoc written into one | `deny-heredoc` | Edit or Write |
-| a loop that sleeps, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
+| a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
 | an Edit or Write of a mirror of the hub's records | `deny-mirror` | `task_write`, `records/write` or `plans/write` |
 
@@ -88,7 +112,8 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   worktrees) count.
 - **The wait rule** refuses a sleep chain in the foreground, and lets a bare `sleep` and a chain that already runs in the
   background through. A command that forwards its work (`ssh`, or a program in `agents.remote-commands`) is not a local
-  wait or build; neither is `cargo fmt`.
+  wait or build; neither is `cargo fmt`. Prose is not read: a heredoc's body and a commit's `-m` text may say
+  "while … do", and a `while read` loop reads a stream.
 - **The relax switch.** `agents.hook-search = "relaxed"` lets the search refusals (`deny-name`, `deny-def`, `deny-body`,
   `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`) through for a session that needs grep: the command runs, and the
   log names the rule as `relaxed-RULE`. The edit, wait, build and mirror refusals stay. Default `enforce`.
@@ -105,7 +130,10 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   (`.claude/tmp`). `*` is any run within a name and `**` any run of folders. A folder that matches covers everything in
   it. The default is `.claude/tmp`, `.git`, `*.log`, `logs`, `log` and `*.output`, and a project may add its own.
 - **It never blocks work.** The hook asks the running hub for its roots and the setting and never starts one. With no
-  hub, or on any error, the command is allowed and the log says why.
+  hub, or on any error, the command is allowed and the log says why. A hub that is busy is not "no hub": the hook has
+  no time limit of its own and waits for the answer for as long as the hub's watchdog says the hub is alive (the agent
+  program's own hook timeout is the only bound). A hub that has gone, or that the watchdog reads as stalled, ends the
+  wait at once.
 
 **Settings** (all global, none per project; the hook reads them from the hub):
 
@@ -118,6 +146,24 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | `agents.hook-generators` | the repository's own generators | commands whose changes to source are not reported as hand edits |
 | `agents.hook-stop-decisions` | none | the agents (`main`, or an agent type) the `stop` event asks to record decisions |
 
+`ratatoskr agents hook EVENT --record DIR` also writes the event's payload, scrubbed, into DIR (for the recordings of
+`docs/develop/recordings.md`); a write that fails never stops the hook.
+
 The log is `<state>/hub/agents-hook.jsonl`, one line per judged event (`event`, the answering `rule` and every rule that
 `fired`). `ratatoskr agents hook stats [--since 2d |
 24h | 2026-11-28] [--json]` counts the refusals by rule, by agent (a subagent by its type) and by session.
+
+## Running a scripted session
+
+`ratatoskr agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` plays a turns file through
+a running hub, as you would by hand: it starts one session of the profile, sends each turn's message, answers each
+permission request with the word the turn lists (`allow`, `allow-always`, `reject`, `reject-always`; a request after a
+cancel is always rejected), stops a turn at `cancel_after_s`, asks the agent to compact for a `compact` turn, and ends
+the session. It never starts a hub: with `--root DIR` it talks to the hub of that root (a recording's hub), else to
+yours. The exit is 0 when every turn ended and every `expect` held, 1 when a turn failed, timed out, hit the `usd` cap
+or the agent exited, and 2 when the session did not start. `--json` prints one object (`exit`, `session`,
+`turn_count`, `turns`).
+
+A provider key goes in only through a pipe: `printf 'openrouter=%s\n' "$KEY" | ratatoskr agents run … --keys-fd 0`.
+The command refuses a terminal or a regular file on that descriptor, sends the key once to the hub's gateway and never
+writes it anywhere.

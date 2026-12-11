@@ -1,0 +1,30 @@
+[package]
+name = "skjal"
+description = "Skjal, the document: a text buffer with its journal, per-pane views and per-writer cursors, and the port to the hub's streams"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+stund.workspace = true
+saman.workspace = true
+skipan = { path = "../../std/skipan", version = "0.1.0" }
+serde_json.workspace = true
+serde.workspace = true
+toml.workspace = true
+eitri.workspace = true
+lykill = { path = "../../std/lykill", version = "0.1.0" }
+vefr = { path = "../../core/vefr", version = "0.1.0" }
+skra = { path = "../../core/skra", version = "0.1.0" }
+
+[dev-dependencies]
+raun.workspace = true
+proptest.workspace = true
+draugr.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -18,6 +18,7 @@ use crate::store::CodeStore;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead};
 use std::path::Path;
+use std::sync::Arc;
 
 /// How many commits the generator looks at.
 pub const HISTORY_LIMIT: usize = 6000;
@@ -164,6 +165,7 @@ fn line_offsets(text: &str) -> Vec<usize> {
 
 /// The targets of one commit, or none.
 fn targets_of(
+    b: &saman::Blocking,
     set: &crate::chunk::ParserSet,
     repo: &Path,
     git: &dyn Git,
@@ -175,7 +177,7 @@ fn targets_of(
         if ch.added || ch.hunks.is_empty() {
             continue;
         }
-        let Ok(bytes) = git.show(repo, &c.id, &ch.path) else {
+        let Ok(bytes) = git.show(b, repo, &c.id, &ch.path) else {
             continue;
         };
         let (lang, _) = classify(&ch.path, &bytes[..bytes.len().min(64 * 1024)]);
@@ -195,7 +197,7 @@ fn targets_of(
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        let (_, symbols) = chunk_file(set, &ch.path, lang, false, &text, BUDGET);
+        let (_, symbols) = chunk_file(b, set, &ch.path, lang, false, &text, BUDGET);
         let lines = line_offsets(&text);
         for (l1, l2) in &ch.hunks {
             let lo = lines
@@ -254,18 +256,35 @@ fn stratum_of(head: &Head, targets: &[(String, String)]) -> &'static str {
     }
 }
 
-/// The questions of REPO's history, answered at HEAD by STORE (a tier-1 index of HEAD's files).
+/// The questions of REPO's history, answered at HEAD by STORE (a tier-1 index of HEAD's files). Git's answers run on
+/// the `GIT` blocking class, so the door is owned.
 pub async fn generate(
     repo: &Path,
-    git: &dyn Git,
+    git: Arc<dyn Git + Send + Sync>,
     store: &CodeStore,
 ) -> villa::Result<Vec<EvalRow>> {
-    let history = git
-        .history(repo, HISTORY_LIMIT)
-        .map_err(|e| villa::Error::io(format!("git history: {e}")))?;
     let head = head_of(store).await.map_err(villa::Error::unavailable)?;
-    let newest = history.iter().map(|c| c.time).max().unwrap_or(0);
     let set = store.parsers().current();
+    let repo = repo.to_path_buf();
+    saman::blocking::GIT
+        .run("hrafn-eval-gen", move |b| {
+            rows_of(b, &repo, &*git, &head, &set)
+        })
+        .await?
+}
+
+/// [`generate`]'s rows, on a blocking thread: REPO's history read through GIT, each commit's targets found in HEAD.
+fn rows_of(
+    b: &saman::Blocking,
+    repo: &Path,
+    git: &dyn Git,
+    head: &Head,
+    set: &crate::chunk::ParserSet,
+) -> villa::Result<Vec<EvalRow>> {
+    let history = git
+        .history(b, repo, HISTORY_LIMIT)
+        .map_err(|e| villa::Error::io(format!("git history: {e}")))?;
+    let newest = history.iter().map(|c| c.time).max().unwrap_or(0);
     let mut rows = Vec::new();
     for c in &history {
         if c.changes.len() > MAX_FILES {
@@ -274,7 +293,7 @@ pub async fn generate(
         let Some(query) = clean_subject(&c.subject, &head.names) else {
             continue;
         };
-        let targets = targets_of(&set, repo, git, &head, c);
+        let targets = targets_of(b, set, repo, git, head, c);
         if targets.is_empty() || targets.len() > MAX_TARGETS {
             continue;
         }
@@ -284,7 +303,7 @@ pub async fn generate(
             _ => "dev",
         };
         rows.push(EvalRow {
-            stratum: stratum_of(&head, &targets).into(),
+            stratum: stratum_of(head, &targets).into(),
             dir: targets[0].0.split('/').next().unwrap_or(".").to_string(),
             age_days: u32::try_from((newest - c.time).max(0) / 86_400).unwrap_or(u32::MAX),
             half: half.into(),
@@ -298,8 +317,8 @@ pub async fn generate(
 
 /// ROWS as JSON lines, one file per half: `DIR/dev.jsonl` and `DIR/test.jsonl`. The files are the frozen sets:
 /// they are never overwritten.
-pub fn write_sets(dir: &Path, rows: &[EvalRow]) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
+pub fn write_sets(b: &saman::Blocking, dir: &Path, rows: &[EvalRow]) -> io::Result<()> {
+    eitri::fs::create_dir_all(b, dir)?;
     for half in ["dev", "test"] {
         let path = dir.join(format!("{half}.jsonl"));
         let mut text = String::new();
@@ -309,20 +328,20 @@ pub fn write_sets(dir: &Path, rows: &[EvalRow]) -> io::Result<()> {
         }
         let frozen =
             |e: String| io::Error::other(format!("{}: {e} (the sets are frozen)", path.display()));
-        if !eitri::create_new(&path, 0o666).map_err(|e| frozen(e.to_string()))? {
+        if !eitri::create_new(b, &path, 0o666).map_err(|e| frozen(e.to_string()))? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{}: it exists (the sets are frozen)", path.display()),
             ));
         }
-        eitri::replace_file(&path, text.as_bytes()).map_err(io::Error::other)?;
+        eitri::replace_file(b, &path, text.as_bytes()).map_err(io::Error::other)?;
     }
     Ok(())
 }
 
 /// A frozen set.
-pub fn read_set(path: &Path) -> io::Result<Vec<EvalRow>> {
-    let f = std::io::BufReader::new(std::fs::File::open(path)?);
+pub fn read_set(b: &saman::Blocking, path: &Path) -> io::Result<Vec<EvalRow>> {
+    let f = std::io::BufReader::new(eitri::fs::open(b, path)?);
     f.lines()
         .filter(|l| l.as_ref().map_or(true, |l| !l.trim().is_empty()))
         .map(|l| {

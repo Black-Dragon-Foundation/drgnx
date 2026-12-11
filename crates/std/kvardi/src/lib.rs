@@ -137,6 +137,47 @@ pub fn clamp_zoom(z: f32) -> f32 {
     }
 }
 
+/// The four zoom levels of [`Scale`], each with its own range.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Level {
+    /// The whole app: 100 % to 200 %.
+    App,
+    /// One window: 50 % to 300 %.
+    Window,
+    /// One pane of text: 50 % to 300 %.
+    Pane,
+    /// One side panel: 50 % to 300 %.
+    Panel,
+}
+
+impl Level {
+    /// The smallest and the largest zoom of the level.
+    pub const fn range(self) -> (f32, f32) {
+        match self {
+            Level::App => (1.0, 2.0),
+            Level::Window | Level::Pane | Level::Panel => (0.5, 3.0),
+        }
+    }
+}
+
+/// Clamp a zoom to the range of LEVEL (the product's 50 % to 300 %, and 100 % to 200 % for the app); a value that is
+/// not a number is 1. [`clamp_zoom`] is the wider limit that every level stays inside.
+pub fn clamp_level(level: Level, z: f32) -> f32 {
+    let (lo, hi) = level.range();
+    if z.is_nan() { 1.0 } else { z.clamp(lo, hi) }
+}
+
+/// The zoom one 10 % step in the direction DIR (positive: in, negative: out) from Z, on the 10 % grid and inside the
+/// range of LEVEL: 1.25 in is 1.3, 1.25 out is 1.2.
+pub fn step_level(level: Level, z: f32, dir: i32) -> f32 {
+    let tenths = if dir >= 0 {
+        (z * 10.0 + 0.001).floor() + 1.0
+    } else {
+        (z * 10.0 - 0.001).ceil() - 1.0
+    };
+    clamp_level(level, tenths / 10.0)
+}
+
 impl Lp {
     /// Physical pixels at SCALE: the length times the effective scale, rounded half away from zero. This is the one
     /// rounding rule, so a length is the same number of pixels in every frame.

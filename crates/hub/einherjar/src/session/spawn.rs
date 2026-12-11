@@ -19,6 +19,8 @@ pub(crate) struct Prepared {
     pub(super) trace: crate::work::trace::TraceMode,
     pub(super) browser: BrowserLaunch,
     pub(super) hooked: Option<runstav::methods::agents::Hooked>,
+    /// The writing style the plan carries, and the ways it reaches the agent (none: no style).
+    pub(super) style: Option<plock::StyleApplied>,
 }
 
 /// What a session's browser came to at its launch: the hub's side of it (the session has one), or why it has none
@@ -139,12 +141,12 @@ pub(super) async fn spawn_spec(
         .filter(|(p, _)| !p.starts_with("/etc"))
         .cloned()
         .collect();
-    crate::clock::blocking(move || -> Result<(), String> {
+    crate::clock::blocking(move |b| -> Result<(), String> {
         for (path, bytes) in files {
             if let Some(d) = path.parent() {
-                annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(b, d), "std::fs::create_dir_all");
             }
-            eitri::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            eitri::fs::write(b, &path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
     })
@@ -161,14 +163,24 @@ pub(super) async fn spawn_spec(
     // per-step tracing without the sandbox: the wrapper is this binary by its name, linked in the session dir
     if plan.trace == Some(gleipnir::trace::Scope::Step) {
         let env = runstav::paths::Env::process();
-        let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
-            .map_err(|e| internal(format!("session dir: {e}")))?;
+        let made_for = sid.to_string();
+        let run = crate::clock::blocking(move |b| {
+            runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
+            )
+        })
+        .await
+        .map_err(|e| internal(format!("session dir: {e}")))?
+        .map_err(|e| internal(format!("session dir: {e}")))?;
         let link = run.join(gleipnir::trace::WRAPPER_NAME);
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
         let at = link.clone();
-        crate::clock::blocking(move || -> Result<(), String> {
-            annall::done(std::fs::remove_file(&at), "std::fs::remove_file");
-            std::os::unix::fs::symlink(&exe, &at).map_err(|e| format!("{}: {e}", at.display()))
+        crate::clock::blocking(move |b| -> Result<(), String> {
+            annall::done(eitri::fs::remove_file(b, &at), "std::fs::remove_file");
+            eitri::fs::symlink(b, &exe, &at).map_err(|e| format!("{}: {e}", at.display()))
         })
         .await
         .map_err(|e| internal(e.to_string()))?
@@ -197,7 +209,9 @@ pub(super) async fn spawn_spec(
     if cell != norn::matrix::Verdict::Never && std::env::var_os("DRGNX_TEST_BROWSER").is_some() {
         let (hub, far) = std::os::unix::net::UnixStream::pair()
             .map_err(|e| internal(format!("the browser's socketpair: {e}")))?;
-        let secret = crate::browser::Secret::new()
+        let secret = crate::clock::blocking(crate::browser::Secret::new)
+            .await
+            .map_err(|e| internal(format!("the browser's secret: {e}")))?
             .map_err(|e| internal(format!("the browser's secret: {e}")))?;
         browser.hub = Some(super::super::net::BrowserHub {
             hub,
@@ -254,18 +268,28 @@ pub(super) async fn spawn_spec(
     let mut spec = launched.spec;
     let mut browser = BrowserLaunch { hub: None, why };
     if let (Some(hub), Some(secret)) = (launched.browser, secret) {
-        let unit =
-            crate::exec::unit::systemd_user().then(|| crate::exec::unit::session_unit_name(sid));
-        if unit.is_some() {
-            let memory = front
-                .settings()
-                .current()
-                .loaded
-                .values
-                .agents_session_memory
-                .clone();
-            spec = crate::exec::unit::session_scope(spec, sid, &memory);
-        }
+        let memory = front
+            .settings()
+            .current()
+            .loaded
+            .values
+            .agents_session_memory
+            .clone();
+        let (own_sid, own_spec) = (sid.to_owned(), spec.clone());
+        let scoped = crate::clock::blocking(move |b| {
+            crate::exec::unit::systemd_user(b).then(|| {
+                (
+                    crate::exec::unit::session_scope(b, own_spec, &own_sid, &memory),
+                    crate::exec::unit::session_unit_name(&own_sid),
+                )
+            })
+        })
+        .await
+        .map_err(|e| refuse(&e.to_string()))?;
+        let unit = scoped.map(|(scoped_spec, name)| {
+            spec = scoped_spec;
+            name
+        });
         browser.hub = Some(super::super::net::BrowserHub {
             hub,
             secret,
@@ -292,8 +316,8 @@ pub(super) async fn browser_shape(
     let cur = front.settings().current();
     let data = runstav::paths::data_dir(&runstav::paths::Env::process());
     let looked = cur.clone();
-    let found = crate::clock::blocking(move || {
-        crate::browser::resolve::resolve(&looked.loaded.values, &data)
+    let found = crate::clock::blocking(move |b| {
+        crate::browser::resolve::resolve(b, &looked.loaded.values, &data)
     })
     .await
     .unwrap_or_else(|e| {
@@ -301,8 +325,14 @@ pub(super) async fn browser_shape(
             fix: format!("the browser lookup failed: {e}"),
         })
     });
-    let secret = match crate::browser::Secret::new() {
-        Ok(s) => s,
+    let secret = match crate::clock::blocking(crate::browser::Secret::new).await {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            return (
+                None,
+                Some(format!("no random bytes for the CDP secret: {e}")),
+            );
+        }
         Err(e) => {
             return (
                 None,
@@ -400,15 +430,48 @@ pub(super) fn kept_env(front: &dyn Host, sid: &str, meta: &Value) -> Vec<(String
         .collect()
 }
 
+/// The writing style of a session: OVER (the session's own choice: a style's name, `""` for none) else the setting
+/// `ai.writing-style` in effect for PROJECT.  A name that no style has is refused and names the styles that exist.  The
+/// style's file is read on the FS class.
+pub(super) async fn resolve_style(
+    front: &dyn Host,
+    project: Option<&str>,
+    over: Option<&str>,
+) -> Result<Option<hattr::styles::Style>, Error> {
+    let name = match over {
+        Some(n) => n.to_string(),
+        None => front
+            .settings()
+            .effective("ai.writing-style", project)
+            .and_then(|(v, _)| v.as_str().map(str::to_string))
+            .unwrap_or_default(),
+    };
+    saman::blocking::FS
+        .run("einherjar-style", move |b| {
+            hattr::styles::of_setting(b, &name)
+        })
+        .await
+        .map_err(|e| internal(format!("the writing style was not read: {e}")))?
+        .map_err(|e| invalid("style", e.message()))
+}
+
+/// What a session's start kept of its style: the session's own choice (`style` of `agents/start`), in its notes.
+pub(super) fn style_of_meta(meta: &Value) -> Option<String> {
+    meta.get("style")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 /// Everything before the process: the matrix's cells, the provider's lock plan, the refusal of a lock that is not
-/// enforced for a worker or a manager under any preset but the autonomous one, and the spawn spec.
+/// enforced for a worker or a manager under any preset but the autonomous one, and the spawn spec.  STYLE is the
+/// session's own choice of writing style (see [`resolve_style`]).
 pub(crate) async fn prepare(
     front: &dyn Host,
     profile: &AgentProfile,
     role: Role,
     sid: &str,
     cwd: &Path,
-    job: Option<&str>,
+    (job, style, mcp): (Option<&str>, Option<&str>, &[hermod::McpServer]),
     module_env: &[(String, String)],
 ) -> Result<Prepared, Error> {
     // while replaying a run, the agent is the ACP replayer of the recording (the rest of the launch is as live)
@@ -439,7 +502,10 @@ pub(crate) async fn prepare(
     if profile.provider() == Some(crate::settings::profiles::Provider::Claude)
         && let Some(home) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
     {
-        let (deny, ask) = plock::claude_deny_ask(&PathBuf::from(home).join(".claude"), cwd);
+        let (config, at) = (PathBuf::from(home).join(".claude"), cwd.to_path_buf());
+        let (deny, ask) = crate::clock::blocking(move |b| plock::claude_deny_ask(b, &config, &at))
+            .await
+            .map_err(|e| internal(format!("the Claude settings were not read: {e}")))?;
         plan = plan.with_claude_rules(deny, ask);
     }
     // the kinds the before-tool hooks and rules of its plugin set at launch subscribe to: the lock makes the agent
@@ -447,17 +513,46 @@ pub(crate) async fn prepare(
     let project = session_project(front, sid, cwd).await?;
     let kinds = crate::hook_points::subscribed_kinds(front.plugins(), project.as_deref());
     let env = runstav::paths::Env::process();
-    let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
-        .map_err(|e| internal(format!("session dir: {e}")))?;
-    plan = plan
-        .with_hook_asks(&kinds)
-        .with_locks(profile, &kinds, &plock::LockAt::new(cwd, &run))
+    let made_for = sid.to_string();
+    let run = crate::clock::blocking(move |b| {
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &made_for)
+    })
+    .await
+    .map_err(|e| internal(format!("session dir: {e}")))?
+    .map_err(|e| internal(format!("session dir: {e}")))?;
+    // a recording hub: Kimi Code's and Codex's hook payloads go to the run's `hooks` folder
+    // the hub's MCP servers: Codex's managed file defines each one completely (the lock's `LockAt::mcp`)
+    let mut at = plock::LockAt::new(cwd, &run).mcp(mcp_entries(mcp));
+    if let Some(rec) = spegill::status()
+        && rec.mode == runstav::methods::hub::RecordingMode::Record
+    {
+        at = at.recording(PathBuf::from(rec.dir).join("hooks"));
+    }
+    let asked = plan.with_hook_asks(&kinds);
+    let (locked_for, lock_kinds) = (profile.clone(), kinds.clone());
+    plan = crate::clock::blocking(move |b| asked.with_locks(b, &locked_for, &lock_kinds, &at))
+        .await
+        .map_err(|e| internal(format!("the session's lock files: {e}")))?
         .with_gateway_env(profile);
-    plan.make_home()
-        .map_err(|e| internal(format!("{}'s home: {e}", profile.name)))?;
+    // the writing style: the session's own choice, else the setting of its project
+    let style_text = resolve_style(front, project.as_deref(), style).await?;
+    let (styled, style_applied) = plan.with_style(profile, style_text.as_ref());
+    let name = profile.name.clone();
+    plan = crate::clock::blocking(move |b| {
+        styled
+            .make_home(b)
+            .map(|()| styled)
+            .map_err(|e| internal(format!("{name}'s home: {e}")))
+    })
+    .await
+    .map_err(|e| internal(format!("{}'s home: {e}", profile.name)))??;
     let hooked = plock::hooked(profile, &kinds, &plan);
     // a subscribed kind the agent would run unhooked: never started, whatever the role or preset
     if let Some(why) = plock::unhooked_refusal(profile, hooked.as_ref()) {
+        return Err(refuse(&why));
+    }
+    // a job never runs on the user's own sign-in (a user-login Codex profile): it never sees `auth.json`
+    if let Some(why) = plock::job_login_refusal(profile, job.is_some()) {
         return Err(refuse(&why));
     }
     if gateway.is_some() {
@@ -493,7 +588,14 @@ pub(crate) async fn prepare(
             profile.name
         )));
     }
-    let scratch = launch::scratch_dir(&runstav::paths::Env::process(), sid).unwrap_or_default();
+    let made_for = sid.to_string();
+    let scratch = crate::clock::blocking(move |b| {
+        launch::scratch_dir(b, &runstav::paths::Env::process(), &made_for)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or_default();
     project_read_allowed(launch::kind(role, cwd, &scratch), &eff)?;
     if launch::kind(role, cwd, &scratch) == launch::Kind::Chat {
         // its edits of the checkout go through the pair door only: Claude's own edit tools are off from the start
@@ -518,6 +620,7 @@ pub(crate) async fn prepare(
         trace,
         browser,
         hooked,
+        style: style_applied,
     })
 }
 
@@ -674,8 +777,15 @@ pub async fn open_with(
     let role = start_role(p.role, p.task.is_some() || p.job.is_some());
     let cwd = match &p.cwd {
         Some(c) => PathBuf::from(c.as_str()),
-        None => launch::scratch_dir(&runstav::paths::Env::process(), &sid)
-            .map_err(|r| internal(format!("scratch directory: {}", r.message)))?,
+        None => {
+            let made_for = sid.clone();
+            crate::clock::blocking(move |b| {
+                launch::scratch_dir(b, &runstav::paths::Env::process(), &made_for)
+            })
+            .await
+            .map_err(|e| internal(format!("scratch directory: {e}")))?
+            .map_err(|r| internal(format!("scratch directory: {}", r.message)))?
+        }
     };
     // a session on a task acts under the task's plan and project (the matrix's layers) from its first step
     if let Some(t) = &p.task
@@ -695,6 +805,7 @@ pub async fn open_with(
             p.task.as_ref().map(|t| t.as_str()),
             p.job.as_ref().map(|j| j.as_str()),
             &module_env,
+            p.style.as_ref().map(|s| s.as_str()),
         ),
     )
     .await;
@@ -751,7 +862,9 @@ pub async fn open_with(
             .iter()
             .map(|(name, value)| json!({"name": name, "value": value}))
             .collect();
-        let meta = json!({"about": s.about, "document": s.document, "env": env});
+        // and its own choice of writing style, which a resume reads again (the setting is read again too)
+        let meta = json!({"about": s.about, "document": s.document, "env": env,
+            "style": p.style.as_ref().map(|s| s.as_str())});
         if let Err(e) = store::write_meta(db, &s.id, &meta).await {
             tracing::warn!(sid = s.id, "the session's notes not kept: {e}");
         }
@@ -774,6 +887,25 @@ pub(super) fn mcp_names(mcp: &[hermod::McpServer]) -> Vec<String> {
                 .get("name")?
                 .as_str()
                 .map(String::from)
+        })
+        .collect()
+}
+
+/// The stdio servers of MCP as the lock's files carry them (name, command, arguments).
+pub(super) fn mcp_entries(mcp: &[hermod::McpServer]) -> Vec<plock::McpEntry> {
+    mcp.iter()
+        .filter_map(|m| {
+            let v = serde_json::to_value(m).ok()?;
+            Some(plock::McpEntry {
+                name: v.get("name")?.as_str()?.to_string(),
+                command: v.get("command")?.as_str()?.to_string(),
+                args: v
+                    .get("args")?
+                    .as_array()?
+                    .iter()
+                    .map(|a| a.as_str().map(String::from))
+                    .collect::<Option<Vec<_>>>()?,
+            })
         })
         .collect()
 }
@@ -823,7 +955,7 @@ pub(super) async fn bridge(
     };
     let env = runstav::paths::Env::process();
     let installed = runstav::paths::data_dir(&env).join("bin").join("ratatoskr");
-    let command = if installed.exists() {
+    let command = if eitri::fs::present_async(&installed).await {
         installed
     } else {
         std::env::current_exe().unwrap_or(installed)
@@ -852,6 +984,15 @@ pub(super) async fn bridge(
         .collect()
 }
 
+/// What a launch is for: its task, its job, the editor modules' environment and the session's own writing style (a
+/// style's name, `""` for none; none: the setting decides).
+pub type LaunchFor<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    &'a [(String, String)],
+    Option<&'a str>,
+);
+
 /// PROFILE's agent in CWD: started in its sandbox, initialized, on a conversation ATTACH names (a new one; the
 /// recorded one by `session/resume`, else `session/load` when the agent can only load; or a fork, which falls back to a
 /// new conversation at Summary level when the agent cannot fork or the fork fails) and its lock verified, after a fork
@@ -863,7 +1004,7 @@ pub async fn launch(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    plan: (Option<&str>, Option<&str>, &[(String, String)]),
+    plan: LaunchFor<'_>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
     // the session's MCP session is opened first (below) and is the session's, not the attempt's: it stays through a
     // failed attempt and the Resume-to-New fallback, and closes at the session's end
@@ -894,6 +1035,53 @@ pub async fn launch(
     }
 }
 
+/// The `_meta` of a gateway Codex session's `authenticate` (codex-acp's `gateway` method): the session's gateway URL
+/// with `/v1` (the relay's port inside the sandbox, else the gateway's own URL), its token as the provider's
+/// `Authorization`, and `drgnx` as the provider's name.  None for any other session, or one without a token.
+fn gateway_signin(profile: &AgentProfile, prep: &Prepared) -> Option<Value> {
+    if !plock::codex_gateway(profile) {
+        return None;
+    }
+    signin_meta(prep.plan.gateway, &prep.plan.env, prep.gateway.as_ref()?)
+}
+
+/// [`gateway_signin`]'s `_meta` for TOKEN: on a RELAYED (sandboxed) launch the relay's port inside the sandbox, else
+/// the gateway's own URL, the last `ANTHROPIC_BASE_URL` of ENV (none: None).
+pub(super) fn signin_meta(relayed: bool, env: &[(String, String)], token: &str) -> Option<Value> {
+    let base = if relayed {
+        format!("http://127.0.0.1:{}", dromi::GATEWAY_PORT)
+    } else {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k == "ANTHROPIC_BASE_URL")
+            .map(|(_, v)| v.trim_end_matches('/').to_string())?
+    };
+    Some(json!({"gateway": {
+        "baseUrl": format!("{base}/v1"),
+        "headers": {"Authorization": format!("Bearer {token}")},
+        "providerName": "drgnx",
+    }}))
+}
+
+/// Why a gateway Codex session's agent cannot sign in: AUTH (its `authMethods`, as JSON) offers no `gateway` method.
+/// The reason names the agent and its version (NAME, VERSION).
+pub(super) fn gateway_offer_refusal(
+    name: Option<&str>,
+    version: Option<&str>,
+    auth: &Value,
+) -> Option<String> {
+    let offered = auth
+        .as_array()
+        .is_some_and(|a| a.iter().any(|m| m["id"] == "gateway"));
+    (!offered).then(|| {
+        format!(
+            "{} {} offers no gateway sign-in: the hub's codex-acp pin is wrong",
+            name.unwrap_or("the agent"),
+            version.unwrap_or("(no version)")
+        )
+    })
+}
+
 /// The marker of the error of a launch whose agent exited at the ACP v2 `initialize` (an `Error::path`).
 pub(super) const V2_EXITED: &str = "acp-v2-exited";
 
@@ -906,7 +1094,7 @@ pub(super) async fn launch_once(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    plan: (Option<&str>, Option<&str>, &[(String, String)]),
+    plan: LaunchFor<'_>,
     v2: bool,
     fallback: Option<String>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
@@ -927,7 +1115,7 @@ pub(super) async fn launch_steps(
     sid: &str,
     cwd: &Path,
     attach: &Attach,
-    (task, job, module_env): (Option<&str>, Option<&str>, &[(String, String)]),
+    (task, job, module_env, style): LaunchFor<'_>,
     opened: bool,
     v2: bool,
     fallback: Option<String>,
@@ -954,15 +1142,31 @@ pub(super) async fn launch_steps(
     let mcp = bridge(front, profile, who_of(role, profile), sid, cwd, task, job).await;
     stages.at("the MCP bridge");
     let mcp_servers = mcp_names(&mcp);
-    let prep = match prepare(front, profile, role, sid, cwd, job, module_env).await {
+    let prep = match prepare(
+        front,
+        profile,
+        role,
+        sid,
+        cwd,
+        (job, style, &mcp),
+        module_env,
+    )
+    .await
+    {
         Ok(p) => p,
         Err(e) => return Err(e),
     };
     stages.at("prepared");
-    // the provider proxy the spec's relay reaches, bound before the spawn; a start that fails below drops it, and its
+    // a gateway Codex session signs in through the gateway with its own token (`gateway_signin`)
+    let signin = gateway_signin(profile, &prep);
+    // the provider proxy the spec's relay reaches, bound before the spawn; a start that fails below ends it, and its
     // socket with it.  So are the browser's web proxy and CDP broker, for a session with the browser
     let mut net = super::super::net::start_session(front, profile, sid, SESSION_NET)
+        .await
         .map_err(|e| internal(format!("the session's provider proxy: {e}")))?;
+    // the steps after the network: a step that fails ends it (its sockets removed on a blocking thread), and a launch
+    // that succeeds hands it to the session
+    let steps = async {
     let with_browser = prep.browser.hub.is_some();
     if let Some(hub) = prep.browser.hub {
         let n = net
@@ -974,20 +1178,79 @@ pub(super) async fn launch_steps(
     }
     // the trace supervisor's socket, served before the spawn too (a traced session); an untraced one labels its steps
     let env = runstav::paths::Env::process();
-    let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
-        .map_err(|e| internal(format!("session dir: {e}")))?;
+    let made_for = sid.to_string();
+    let run = crate::clock::blocking(move |b| {
+        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &made_for)
+    })
+    .await
+    .map_err(|e| internal(format!("session dir: {e}")))?
+    .map_err(|e| internal(format!("session dir: {e}")))?;
+    // the keychain bus the spec's `DBUS_SESSION_BUS_ADDRESS` names (a sandboxed Linux launch whose plan asks for it),
+    // served before the spawn and gone with the session's network
+    if prep.plan.secrets_bus && SANDBOXED_LAUNCH && cfg!(target_os = "linux") {
+        use super::super::net::{SECRETS_PROXY, SecretsBus, on_path, session_bus};
+        let n = net
+            .as_mut()
+            .ok_or_else(|| internal("a session with the keychain bus needs its network"))?;
+        let shell = front.shell_env();
+        let vars: Vec<(&str, Option<String>)> =
+            ["DBUS_SESSION_BUS_ADDRESS", stig::Xdg::Runtime.var()]
+                .into_iter()
+                .map(|k| (k, shell.var_os(k).and_then(|v| v.into_string().ok())))
+                .collect();
+        let upstream = crate::clock::blocking(move |b| {
+            session_bus(b, |k| {
+                vars.iter().find(|(n, _)| *n == k).and_then(|(_, v)| v.clone())
+            })
+        })
+        .await
+        .map_err(|e| internal(format!("the session bus lookup: {e}")))?
+        .map_err(|e| refuse(&e.to_string()))?;
+        let search_path = shell.var_os("PATH");
+        let program = crate::clock::blocking(move |b| on_path(b, search_path, SECRETS_PROXY))
+            .await
+            .map_err(|e| internal(format!("the {SECRETS_PROXY} lookup: {e}")))?
+            .ok_or_else(|| {
+            refuse(&format!(
+                "{} keeps its login in the keychain, which a session reaches through {SECRETS_PROXY}: install it (Fedora, Debian and Ubuntu: the package xdg-dbus-proxy)",
+                profile.name
+            ))
+        })?;
+        let bus = SecretsBus::start(&run, &[program.into()], &upstream)
+            .await
+            .map_err(|e| refuse(&e.to_string()))?;
+        n.set_secrets(bus);
+    }
     front
         .traces()
         .open(front, sid, cwd, &run, prep.trace.clone())
+        .await
         .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
     // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
+    // the spec goes in and comes back: a spec with `pass_fds` is never cloned
+    let (tap, spec) = {
+        let (sid, job, name, spec, cwd) = (
+            sid.to_owned(),
+            job.map(str::to_owned),
+            profile.name.clone(),
+            prep.spec,
+            cwd.to_path_buf(),
+        );
+        crate::clock::blocking(move |b| {
+            let tap = crate::recording::acp_tap(b, &sid, job.as_deref(), &name, &spec, &cwd);
+            (tap, spec)
+        })
+        .await
+        .map_err(|e| internal(format!("the recording's tap: {e}")))?
+    };
     let opts = ConnOpts {
-        tap: crate::recording::acp_tap(sid, job, &profile.name, &prep.spec, cwd),
+        tap,
         // ACP v2 is a draft: only a profile that asks for it (`:acp-v2 auto`, the default of claude and codex) does
         v2,
+        gateway_auth: signin.is_some(),
         ..ConnOpts::default()
     };
-    let (conn, rx) = Conn::spawn(prep.spec, opts)
+    let (conn, rx) = Conn::spawn(spec, opts)
         .await
         .map_err(|e| internal(e.to_string()))?;
     stages.at("the agent spawned");
@@ -997,7 +1260,7 @@ pub(super) async fn launch_steps(
     // host is layered and ready.
     if let Some(fd) = prep.status {
         let stderr = conn.stderr();
-        let read = crate::clock::blocking(move || {
+        let read = crate::clock::blocking(move |_b| {
             gleipnir::inner::read_status_for(
                 fd,
                 &|| stderr.get(),
@@ -1019,6 +1282,10 @@ pub(super) async fn launch_steps(
         }
     }
     let meta = prep.plan.session_meta.clone();
+    let style_acp = prep
+        .style
+        .as_ref()
+        .and_then(|s| s.acp.as_ref().map(|(t, f)| (t.as_str(), f)));
     // what `initialize` settled (its version, why it is v1 when v2 was asked), and whether the agent exited there
     let settled = Mutex::new((None::<hermod::Proto>, None::<String>));
     let exited_at_init = AtomicBool::new(false);
@@ -1035,8 +1302,32 @@ pub(super) async fn launch_steps(
             r => r?,
         };
         *lock(&settled) = (Some(info.proto), info.v2_fallback.clone());
+        // the writing style for every session this connection opens: by the ACP field when the agent has it
+        if let Some((text, fallback)) = style_acp {
+            conn.set_style(text, *fallback);
+        }
         stages.at("the agent initialized");
+        if let Some(meta) = &signin {
+            let auth = serde_json::to_value(&info.auth).unwrap_or(Value::Null);
+            if let Some(why) =
+                gateway_offer_refusal(info.name.as_deref(), info.version.as_deref(), &auth)
+            {
+                return Err(hermod::Error::Decode(why));
+            }
+            conn.authenticate_with("gateway", meta.clone()).await?;
+            stages.at("signed in through the gateway");
+        }
         let caps = serde_json::to_value(&info.caps).ok();
+        // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub calls
+        // `authenticate` only for a gateway Codex session, with its own token; else the agent uses its own login or
+        // the environment)
+        let agent = Some(json!({
+            "name": info.name,
+            "version": info.version,
+            "authMethods": serde_json::to_value(&info.auth).unwrap_or(Value::Null),
+            "proto": if info.proto == hermod::Proto::V2 { "v2" } else { "v1" },
+            "_meta": info.meta,
+        }));
         let mut landed = (None, None);
         let acp = match attach {
             Attach::New => conn.new_session(cwd, mcp.clone(), meta).await?,
@@ -1087,9 +1378,9 @@ pub(super) async fn launch_steps(
                 sid
             }
         };
-        Ok::<_, hermod::Error>((caps, acp, landed))
+        Ok::<_, hermod::Error>((caps, agent, acp, landed))
     };
-    let (capabilities, acp, (level, level_why)) = match init.await {
+    let (capabilities, agent, acp, (level, level_why)) = match init.await {
         Ok(x) => {
             stages.at("the conversation open");
             x
@@ -1118,26 +1409,52 @@ pub(super) async fn launch_steps(
         kill().await;
         return Err(refuse(&format!("{}: {e}", profile.name)));
     }
-    Ok((
+    // how the style reached the agent: by the way the connection took it, else the way the plan made
+    let style = prep.style.map(|s| runstav::methods::agents::SessionStyle {
+        name: s.name,
+        via: conn
+            .style_route()
+            .map_or(s.via, plock::StyleVia::of_route)
+            .as_str()
+            .to_string(),
+        subagents: s.subagents,
+    });
+    Ok::<_, Error>((
         Launched {
+            style,
             conn,
             acp,
             level,
             level_why,
             caps: capabilities,
+            agent,
             proto: proto.map(|p| if p == hermod::Proto::V2 { "v2" } else { "v1" }.to_string()),
             v2_fallback: v2_fallback.map(|m| format!("rejected: {m}")).or(fallback),
             enforced: prep.enforced,
             lock_held: prep.plan.enforced == plock::Enforced::Yes,
             enforced_why: prep.enforced_why,
             gateway: prep.gateway,
-            net,
+            net: None,
             browser_why: prep.browser.why,
             hooked: prep.hooked,
             mcp_servers,
         },
         rx,
     ))
+    }
+    .await;
+    match steps {
+        Ok((mut l, rx)) => {
+            l.net = net;
+            Ok((l, rx))
+        }
+        Err(e) => {
+            if let Some(n) = net {
+                n.end().await;
+            }
+            Err(e)
+        }
+    }
 }
 
 /// The session for IDENT on a launched agent, a process of CELL: idle state, its step writer running.
@@ -1241,6 +1558,7 @@ pub(super) fn assemble(
     let panel = panel::Panel::new(l.caps.as_ref());
     let hooked = l.hooked;
     let mcp_servers = l.mcp_servers;
+    let style = l.style;
     let s = Arc::new(Session {
         id: i.id,
         started: i.started,
@@ -1271,6 +1589,7 @@ pub(super) fn assemble(
         browser_why: l.browser_why,
         plugins_changed,
         capabilities: l.caps,
+        agent: l.agent,
         proto: l.proto,
         v2_fallback: l.v2_fallback,
         conn: l.conn,
@@ -1308,6 +1627,7 @@ pub(super) fn assemble(
         project: std::sync::OnceLock::new(),
         hooked,
         mcp_servers,
+        style,
         panel,
         history: front.edit_history(),
         identities,

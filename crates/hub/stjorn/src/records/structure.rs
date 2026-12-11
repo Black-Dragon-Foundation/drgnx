@@ -579,17 +579,29 @@ mod tests {
     }
 
     /// A store and a root holding only REL with TEXT, imported.
-    async fn lone(rel: &str, text: &str, only: Option<RecordKind>) -> (Fix, std::path::PathBuf) {
+    async fn lone(
+        b2: &saman::Blocking,
+        rel: &str,
+        text: &str,
+        only: Option<RecordKind>,
+    ) -> (Fix, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("org");
         let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, text).unwrap();
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&p, text).await.unwrap();
         let config = dir.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
-        let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+        eitri::fs::create_dir_all_async(&config).await.unwrap();
+        let at = dir.path().to_path_buf();
+        let (_store, runtime, db) = crate::clock::blocking(move |b| {
+            let (store, runtime) = vitni::runtime_db::open(b, &at).unwrap();
+            (store, runtime, CoordDb::spawn(b, at.join("work.db")))
+        })
+        .await
+        .unwrap();
         let settings = std::sync::Arc::new(hattr::Settings::new());
-        let db = CoordDb::spawn(dir.path().join("work.db"));
         settings.bind_projects(norn::project::Door::new(db.clone()));
         settings.open(config.clone(), runtime);
         let mirrors = super::super::Mirrors::default();
@@ -599,142 +611,164 @@ mod tests {
             root,
             db,
             mirrors,
-            deny: DenyList::load(&dir.path().join("home"), &config),
+            deny: std::sync::Arc::new(DenyList::load(b2, &dir.path().join("home"), &config)),
             settings,
             _store,
             _dir: dir,
+            owners: saman::tree::Tree::strict("records-fixture", saman::tree::Mode::Together),
         };
+        f.start();
         f.import(only, false).await;
         (f, p)
     }
 
-    async fn plan() -> (Fix, std::path::PathBuf) {
-        lone("docs/plans/x/m.md", PLAN, None).await
+    async fn plan(b: &saman::Blocking) -> (Fix, std::path::PathBuf) {
+        lone(b, "docs/plans/x/m.md", PLAN, None).await
     }
 
     #[test]
     fn apply_text_is_one_tx_with_the_callers_actor() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let before = f.count("select count(*) from tx").await;
-            let text = PLAN.replace("- [ ] y", "- [ ] y, and z");
-            let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
-            assert_eq!(f.count("select count(*) from tx").await, before + 1);
-            let tx = a.tx.expect("a change makes a tx");
-            let actor: String =
-                f.db.read(move |c| {
-                    Ok(
-                        c.query_row("select actor from tx where id = ?1", [tx as i64], |r| {
-                            r.get(0)
-                        })?,
-                    )
-                })
-                .await
-                .unwrap();
-            assert_eq!(actor, "agent:s1");
-            assert_eq!(a.updated.len(), 1, "{a:?}");
-            assert!(a.created.is_empty() && a.retired.is_empty(), "{a:?}");
-            // the same text again: nothing to do, no tx
-            let again = apply_text(&f.db, &p, &text, agent()).await.unwrap();
-            assert_eq!(again.tx, None);
-            assert_eq!(f.count("select count(*) from tx").await, before + 1);
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let before = f.count("select count(*) from tx").await;
+                let text = PLAN.replace("- [ ] y", "- [ ] y, and z");
+                let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
+                assert_eq!(f.count("select count(*) from tx").await, before + 1);
+                let tx = a.tx.expect("a change makes a tx");
+                let actor: String =
+                    f.db.read(move |c| {
+                        Ok(
+                            c.query_row("select actor from tx where id = ?1", [tx as i64], |r| {
+                                r.get(0)
+                            })?,
+                        )
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(actor, "agent:s1");
+                assert_eq!(a.updated.len(), 1, "{a:?}");
+                assert!(a.created.is_empty() && a.retired.is_empty(), "{a:?}");
+                // the same text again: nothing to do, no tx
+                let again = apply_text(&f.db, &p, &text, agent()).await.unwrap();
+                assert_eq!(again.tx, None);
+                assert_eq!(f.count("select count(*) from tx").await, before + 1);
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn apply_text_keeps_ids_of_unchanged_pieces_and_retires_removed_ones() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let before = pieces(&f.db, &p).await.unwrap();
-            assert_eq!(before.len(), 3, "{before:?}");
-            let gone = before[2].id.clone();
-            let text = "# P\n\n### Task 1: a\n\n- [ ] x\n";
-            let a = apply_text(&f.db, &p, text, user()).await.unwrap();
-            assert_eq!(a.retired, vec![gone.clone()], "{a:?}");
-            let after = pieces(&f.db, &p).await.unwrap();
-            let ids: Vec<&str> = after.iter().map(|x| x.id.as_str()).collect();
-            assert_eq!(ids, [before[0].id.as_str(), before[1].id.as_str()]);
-            assert!(!ids.contains(&gone.as_str()));
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let before = pieces(&f.db, &p).await.unwrap();
+                assert_eq!(before.len(), 3, "{before:?}");
+                let gone = before[2].id.clone();
+                let text = "# P\n\n### Task 1: a\n\n- [ ] x\n";
+                let a = apply_text(&f.db, &p, text, user()).await.unwrap();
+                assert_eq!(a.retired, vec![gone.clone()], "{a:?}");
+                let after = pieces(&f.db, &p).await.unwrap();
+                let ids: Vec<&str> = after.iter().map(|x| x.id.as_str()).collect();
+                assert_eq!(ids, [before[0].id.as_str(), before[1].id.as_str()]);
+                assert!(!ids.contains(&gone.as_str()));
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn apply_text_refuses_a_user_only_field_from_an_agent() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let text = PLAN.replace("### Task 1: a\n", "### Task 1: a\n\nmatrix: allow-all\n");
-            let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
-            assert_eq!(a.refused.len(), 1, "{a:?}");
-            assert!(a.updated.is_empty(), "{a:?}");
-            assert_eq!(
-                render(&f.db, &p).await.unwrap(),
-                PLAN,
-                "the graph keeps its text"
-            );
-            // the user may
-            let u = apply_text(&f.db, &p, &text, user()).await.unwrap();
-            assert!(u.refused.is_empty() && u.updated.len() == 1, "{u:?}");
-            assert_eq!(render(&f.db, &p).await.unwrap(), text);
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let text = PLAN.replace("### Task 1: a\n", "### Task 1: a\n\nmatrix: allow-all\n");
+                let a = apply_text(&f.db, &p, &text, agent()).await.unwrap();
+                assert_eq!(a.refused.len(), 1, "{a:?}");
+                assert!(a.updated.is_empty(), "{a:?}");
+                assert_eq!(
+                    render(&f.db, &p).await.unwrap(),
+                    PLAN,
+                    "the graph keeps its text"
+                );
+                // the user may
+                let u = apply_text(&f.db, &p, &text, user()).await.unwrap();
+                assert!(u.refused.is_empty() && u.updated.len() == 1, "{u:?}");
+                assert_eq!(render(&f.db, &p).await.unwrap(), text);
+            })
         })
+        .unwrap();
     }
 
     /// RF1: every file of the `saga` round-trip corpus, adopted, renders back byte for byte.
     #[test]
     fn render_of_an_unchanged_graph_is_the_file() {
-        saman::block_on_current(async move {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../saga/tests/fixtures");
-            let mut names: Vec<String> = std::fs::read_dir(&dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text
-                .filter(|n| !n.ends_with(".rs"))
-                .collect();
-            names.sort();
-            assert!(names.len() >= 10, "{names:?}");
-            for name in names {
-                let text = eitri::fs::read_to_string(dir.join(&name)).unwrap();
-                let (rel, only) = match name.as_str() {
-                    "board-a.org" => ("board.org".to_owned(), Some(RecordKind::Board)),
-                    "board-a.md" => ("BUILD-BOARD.md".to_owned(), None),
-                    n if n.starts_with("deferred") => ("DEFERRED.md".to_owned(), None),
-                    n if n.starts_with("ledger") => (
-                        format!("docs/plans/x/{}.ledger.md", n.trim_end_matches(".md")),
-                        None,
-                    ),
-                    n if n.starts_with("plan") => (format!("docs/plans/x/{n}"), None),
-                    n if n.starts_with("spec") => (format!("docs/specs/x/{n}"), None),
-                    n if n.starts_with("decision") => (format!("docs/decisions/{n}"), None),
-                    n => panic!("a fixture this row does not place: {n}"),
-                };
-                let (f, p) = lone(&rel, &text, only).await;
-                assert!(
-                    !pieces(&f.db, &p).await.unwrap().is_empty(),
-                    "{name} adopted"
-                );
-                assert_eq!(render(&f.db, &p).await.unwrap(), text, "{name}");
-            }
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../saga/tests/fixtures");
+                let mut names: Vec<String> = eitri::fs::read_dir_async(&dir)
+                    .await
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    // a `.rs` file there is a fixture's generator (`runners_like.rs`), no corpus text
+                    .filter(|n| !n.ends_with(".rs"))
+                    // memory and research files are adopted as records of their own (`records::memories`)
+                    .filter(|n| !n.starts_with("memory-") && !n.starts_with("research-"))
+                    .collect();
+                names.sort();
+                assert!(names.len() >= 10, "{names:?}");
+                for name in names {
+                    let text = eitri::fs::read_to_string_async(dir.join(&name))
+                        .await
+                        .unwrap();
+                    let (rel, only) = match name.as_str() {
+                        "board-a.org" => ("board.org".to_owned(), Some(RecordKind::Board)),
+                        "board-a.md" => ("BUILD-BOARD.md".to_owned(), None),
+                        n if n.starts_with("deferred") => ("DEFERRED.md".to_owned(), None),
+                        n if n.starts_with("ledger") => (
+                            format!("docs/plans/x/{}.ledger.md", n.trim_end_matches(".md")),
+                            None,
+                        ),
+                        n if n.starts_with("plan") => (format!("docs/plans/x/{n}"), None),
+                        n if n.starts_with("spec") => (format!("docs/specs/x/{n}"), None),
+                        n if n.starts_with("decision") => (format!("docs/decisions/{n}"), None),
+                        n => panic!("a fixture this row does not place: {n}"),
+                    };
+                    let (f, p) = lone(b, &rel, &text, only).await;
+                    assert!(
+                        !pieces(&f.db, &p).await.unwrap().is_empty(),
+                        "{name} adopted"
+                    );
+                    assert_eq!(render(&f.db, &p).await.unwrap(), text, "{name}");
+                }
+            })
         })
+        .unwrap();
     }
 
     #[test]
     fn pieces_lists_keys_in_seq_order() {
-        saman::block_on_current(async move {
-            let (f, p) = plan().await;
-            let got = pieces(&f.db, &p).await.unwrap();
-            let keys: Vec<&str> = got.iter().map(|x| x.key.as_str()).collect();
-            assert_eq!(keys.len(), 3, "{keys:?}");
-            assert_eq!(keys[0], "head");
-            assert!(
-                keys[1].starts_with("task 1") && keys[2].starts_with("task 2"),
-                "{keys:?}"
-            );
-            let seqs: Vec<u32> = got.iter().map(|x| x.seq).collect();
-            assert_eq!(seqs, [0, 1, 2]);
-            assert!(
-                got.iter().all(|x| x.version >= 1 && !x.kind.is_empty()),
-                "{got:?}"
-            );
-            assert_eq!(got[1].role, "task");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (f, p) = plan(b).await;
+                let got = pieces(&f.db, &p).await.unwrap();
+                let keys: Vec<&str> = got.iter().map(|x| x.key.as_str()).collect();
+                assert_eq!(keys.len(), 3, "{keys:?}");
+                assert_eq!(keys[0], "head");
+                assert!(
+                    keys[1].starts_with("task 1") && keys[2].starts_with("task 2"),
+                    "{keys:?}"
+                );
+                let seqs: Vec<u32> = got.iter().map(|x| x.seq).collect();
+                assert_eq!(seqs, [0, 1, 2]);
+                assert!(
+                    got.iter().all(|x| x.version >= 1 && !x.kind.is_empty()),
+                    "{got:?}"
+                );
+                assert_eq!(got[1].role, "task");
+            })
         })
+        .unwrap();
     }
 }

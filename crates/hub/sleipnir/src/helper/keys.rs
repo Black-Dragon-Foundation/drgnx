@@ -228,13 +228,14 @@ impl KeyStore {
 
 /// Binds the socket NAME in DIR, mode 0600, at once: bound under a temporary name and renamed, so whoever sees it
 /// can connect.
-pub fn bind(dir: &Path, name: &str) -> io::Result<UnixListener> {
+pub fn bind(b: &saman::Blocking, dir: &Path, name: &str) -> io::Result<UnixListener> {
     let tmp = dir.join(format!(".{name}.tmp"));
     // a socket left by an earlier helper of this attempt; none is the usual case
-    drop(fs::remove_file(&tmp));
-    let l = UnixListener::bind(&tmp)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    drop(eitri::fs::remove_file(b, &tmp));
+    let l = eitri::socket::listen_unix(b, &tmp)?;
+    eitri::fs::set_permissions(b, &tmp, fs::Permissions::from_mode(0o600))?;
     eitri::rename_socket(
+        b,
         std::path::Path::new(&tmp),
         std::path::Path::new(&dir.join(name)),
     )?;
@@ -260,17 +261,17 @@ fn now_s() -> u64 {
         .unwrap_or(0)
 }
 
-fn append(path: &Path, text: &str) -> io::Result<()> {
-    let mut f = eitri::open_append(std::path::Path::new(&path), Some(0o644))?;
+fn append(b: &saman::Blocking, path: &Path, text: &str) -> io::Result<()> {
+    let mut f = eitri::open_append(b, std::path::Path::new(&path), Some(0o644))?;
     f.write_all(text.as_bytes())
 }
 
 /// Takes keys on L for STORE (`serve`'s side), one thread per connection.
 pub fn serve_hub(l: UnixListener, store: Arc<KeyStore>) {
-    let accept = saman::spawn_thread("job-helper-keys", move || {
+    let accept = saman::spawn_thread("job-helper-keys", move |_b| {
         for s in l.incoming().flatten() {
             let store = store.clone();
-            if let Err(e) = saman::spawn_thread("job-helper-key", move || take_key(s, &store)) {
+            if let Err(e) = saman::spawn_thread("job-helper-key", move |_b| take_key(s, &store)) {
                 annall::eline!("sleipnir job-helper: a key connection: {e}");
             }
         }
@@ -335,7 +336,13 @@ impl Answer {
 
 /// Answers one request line REQ (without its newline) from STORE, waiting up to WAIT for the key; the records go in
 /// DIR. Blocks while it waits.
-pub fn answer(store: &KeyStore, dir: &Path, wait: Duration, req: &str) -> Answer {
+pub fn answer(
+    b: &saman::Blocking,
+    store: &KeyStore,
+    dir: &Path,
+    wait: Duration,
+    req: &str,
+) -> Answer {
     let Some(name) = keyline::requested(req) else {
         return Answer::Text(keyline::not_a_request());
     };
@@ -345,6 +352,7 @@ pub fn answer(store: &KeyStore, dir: &Path, wait: Duration, req: &str) -> Answer
     match built {
         Ok(Ok(l)) => {
             if let Err(e) = append(
+                b,
                 &dir.join(KEY_USE),
                 &format!("{}\n", serde_json::json!({"name": name, "at": now_s()})),
             ) {
@@ -358,7 +366,7 @@ pub fn answer(store: &KeyStore, dir: &Path, wait: Duration, req: &str) -> Answer
         Err(Miss::NotListed) => Answer::Text(keyline::not_listed(name)),
         Err(Miss::TimedOut) => {
             // recorded first: by the time drgnx-key exits 75, the record that classifies it is there
-            if let Err(e) = append(&dir.join(KEY_TIMEOUT), &format!("{name}\n")) {
+            if let Err(e) = append(b, &dir.join(KEY_TIMEOUT), &format!("{name}\n")) {
                 annall::eline!("sleipnir job-helper: the key-timeout record: {e}");
             }
             Answer::Text(keyline::TIMEOUT.to_vec())
@@ -367,14 +375,14 @@ pub fn answer(store: &KeyStore, dir: &Path, wait: Duration, req: &str) -> Answer
 }
 
 /// `serve`'s side: hands NAME's VALUE to the helper listening on SOCK.
-pub fn hand(sock: &Path, name: &str, value: &[u8]) -> io::Result<()> {
+pub fn hand(b: &saman::Blocking, sock: &Path, name: &str, value: &[u8]) -> io::Result<()> {
     if !plain_name(name) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a key name",
         ));
     }
-    let mut s = UnixStream::connect(sock)?;
+    let mut s = eitri::socket::connect_unix(b, sock)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut msg = format!("key {name} {}\n", value.len()).into_bytes();
@@ -395,8 +403,9 @@ pub fn hand(sock: &Path, name: &str, value: &[u8]) -> io::Result<()> {
 }
 
 /// The names in DIR's timeout record.
-pub fn timed_out(dir: &Path) -> Vec<String> {
+pub fn timed_out(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     eitri::read_string(
+        b,
         std::path::Path::new(&dir.join(KEY_TIMEOUT)),
         eitri::SMALL_FILE,
     )
@@ -457,36 +466,40 @@ mod tests {
     /// malformed line and a key that never came are answered in text, the last recorded as a timeout.
     #[test]
     fn requests_are_answered_from_locked_memory() {
-        let d = tempfile::tempdir().unwrap();
-        let s = KeyStore::new(vec!["A".into(), "B".into()]);
-        s.put("A", b"secret-a").unwrap();
-        let a = answer(&s, d.path(), Duration::ZERO, "get A");
-        assert!(matches!(a, Answer::Key(_)));
-        assert_eq!(a.bytes(), b"ok 8\nsecret-a");
-        let uses = eitri::read_string(
-            std::path::Path::new(&d.path().join(KEY_USE)),
-            eitri::SMALL_FILE,
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let s = KeyStore::new(vec!["A".into(), "B".into()]);
+            s.put("A", b"secret-a").unwrap();
+            let a = answer(b, &s, d.path(), Duration::ZERO, "get A");
+            assert!(matches!(a, Answer::Key(_)));
+            assert_eq!(a.bytes(), b"ok 8\nsecret-a");
+            let uses = eitri::read_string(
+                b,
+                std::path::Path::new(&d.path().join(KEY_USE)),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            assert!(uses.contains("\"A\"") && !uses.contains("secret"), "{uses}");
+            for (req, want) in [
+                ("get C", "no the job doesn't name the key C\n"),
+                ("get", "no not `get NAME`\n"),
+                ("get A B", "no not `get NAME`\n"),
+                ("put A", "no not `get NAME`\n"),
+                ("get B", "timeout\n"),
+            ] {
+                assert_eq!(
+                    String::from_utf8_lossy(answer(b, &s, d.path(), Duration::ZERO, req).bytes()),
+                    want,
+                    "{req}"
+                );
+            }
+            assert_eq!(timed_out(b, d.path()), ["B"]);
+            let big = vec![7u8; 9000];
+            let l = Locked::concat(&[b"ok 9000\n", &big]).unwrap();
+            assert_eq!(&l.bytes()[..8], b"ok 9000\n");
+            assert_eq!(&l.bytes()[8..], &big[..]);
+        })
         .unwrap();
-        assert!(uses.contains("\"A\"") && !uses.contains("secret"), "{uses}");
-        for (req, want) in [
-            ("get C", "no the job doesn't name the key C\n"),
-            ("get", "no not `get NAME`\n"),
-            ("get A B", "no not `get NAME`\n"),
-            ("put A", "no not `get NAME`\n"),
-            ("get B", "timeout\n"),
-        ] {
-            assert_eq!(
-                String::from_utf8_lossy(answer(&s, d.path(), Duration::ZERO, req).bytes()),
-                want,
-                "{req}"
-            );
-        }
-        assert_eq!(timed_out(d.path()), ["B"]);
-        let big = vec![7u8; 9000];
-        let l = Locked::concat(&[b"ok 9000\n", &big]).unwrap();
-        assert_eq!(&l.bytes()[..8], b"ok 9000\n");
-        assert_eq!(&l.bytes()[8..], &big[..]);
     }
 
     /// [D] Only the names the spec lists are taken or served; a missing key times out, a listed one is served.

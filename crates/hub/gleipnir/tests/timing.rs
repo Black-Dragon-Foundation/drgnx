@@ -19,20 +19,23 @@ use trace_support::{
 /// The child's entry: does nothing unless this binary was run as a child.
 #[test]
 fn child() {
-    if let Ok(json) = std::env::var(CHILD_ENV) {
-        let c: Kid = serde_json::from_str(&json).expect("the child's description");
-        if c.mode == "opens" {
-            opens(&c);
-            std::process::exit(0);
+    saman::entry(|b| {
+        if let Ok(json) = std::env::var(CHILD_ENV) {
+            let c: Kid = serde_json::from_str(&json).expect("the child's description");
+            if c.mode == "opens" {
+                opens(b, &c);
+                std::process::exit(0);
+            }
+            trace_support::child_main(b, &json);
         }
-        trace_support::child_main(&json);
-    }
+    })
+    .unwrap();
 }
 
 /// N timed opens of the files listed in `file`, round robin; one JSON marker with the loop's time and the per-open
 /// p50 and p95 in ns.
-fn opens(c: &Kid) {
-    let list: Vec<std::ffi::CString> = eitri::read_string(c.file.as_ref().unwrap(), 1 << 20)
+fn opens(b: &saman::Blocking, c: &Kid) {
+    let list: Vec<std::ffi::CString> = eitri::read_string(b, c.file.as_ref().unwrap(), 1 << 20)
         .unwrap()
         .lines()
         .filter(|l| !l.is_empty())
@@ -109,16 +112,16 @@ fn median(mut v: Vec<u64>) -> u64 {
 }
 
 /// Untraced and traced runs, alternating: the medians of (loop, p95) for each arm.
-fn measure() -> ((u64, u64), (u64, u64)) {
-    let s = Sup::new();
+fn measure(b: &saman::Blocking) -> ((u64, u64), (u64, u64)) {
+    let s = Sup::new(b);
     let paths: Vec<String> = (0..50)
         .map(|i| {
-            s.file(&format!("src/f{i}.rs"), "x\n")
+            s.file(b, &format!("src/f{i}.rs"), "x\n")
                 .to_string_lossy()
                 .into_owned()
         })
         .collect();
-    let list = s.file("list.txt", &(paths.join("\n") + "\n"));
+    let list = s.file(b, "list.txt", &(paths.join("\n") + "\n"));
     let (mut off, mut on) = (Vec::new(), Vec::new());
     for _ in 0..REPS {
         off.push(one(&s, &list, false));
@@ -136,29 +139,35 @@ fn measure() -> ((u64, u64), (u64, u64)) {
 #[test]
 #[ignore = "timing: traced minus untraced open p95, on the pinned island"]
 fn notify_round_trip_p95_within_15_us() {
-    let ((_, off), (_, on)) = measure();
-    let added = on.saturating_sub(off);
-    annall::cli_err(&format!(
-        "open p95: untraced {off} ns, traced {on} ns, added {added} ns"
-    ))
+    saman::entry(|b| {
+        let ((_, off), (_, on)) = measure(b);
+        let added = on.saturating_sub(off);
+        annall::cli_err(&format!(
+            "open p95: untraced {off} ns, traced {on} ns, added {added} ns"
+        ))
+        .unwrap();
+        assert!(
+            added <= 15_000,
+            "a notified open adds {added} ns at p95, over 15 µs"
+        );
+    })
     .unwrap();
-    assert!(
-        added <= 15_000,
-        "a notified open adds {added} ns at p95, over 15 µs"
-    );
 }
 
 #[test]
 #[ignore = "timing: 2,000 traced opens against untraced, on the pinned island"]
 fn traced_2000_opens_within_budget() {
-    let ((off, _), (on, _)) = measure();
-    let added = on.saturating_sub(off);
-    annall::cli_err(&format!(
-        "2,000 opens: untraced {off} ns, traced {on} ns, added {added} ns"
-    ))
+    saman::entry(|b| {
+        let ((off, _), (on, _)) = measure(b);
+        let added = on.saturating_sub(off);
+        annall::cli_err(&format!(
+            "2,000 opens: untraced {off} ns, traced {on} ns, added {added} ns"
+        ))
+        .unwrap();
+        assert!(
+            added <= 50_000_000,
+            "2,000 traced opens add {added} ns, over 50 ms"
+        );
+    })
     .unwrap();
-    assert!(
-        added <= 50_000_000,
-        "2,000 traced opens add {added} ns, over 50 ms"
-    );
 }

@@ -17,14 +17,14 @@ pub const DISK_FLOOR_BYTES: u64 = 2 << 30;
 /// … and at least this share of it, in percent.
 pub const DISK_FLOOR_PCT: u64 = 5;
 
-/// The machine is busy, by ROOT.
-pub fn busy(root: &Path) -> bool {
-    load(root).is_some_and(|(load, cpus)| cpus > 0 && load > LOAD_PER_CPU * f64::from(cpus))
+/// The machine is busy, by ROOT. It reads files or runs `sysctl`, so the caller shows the token.
+pub fn busy(b: &saman::Blocking, root: &Path) -> bool {
+    load(b, root).is_some_and(|(load, cpus)| cpus > 0 && load > LOAD_PER_CPU * f64::from(cpus))
 }
 
 /// The free space under STATE is below the floor, by ROOT.
-pub fn below_floor(root: &Path, state: &Path) -> bool {
-    space(root, state).is_some_and(|(avail, total)| avail < floor(total))
+pub fn below_floor(b: &saman::Blocking, root: &Path, state: &Path) -> bool {
+    space(b, root, state).is_some_and(|(avail, total)| avail < floor(total))
 }
 
 /// The floor of a filesystem of TOTAL bytes.
@@ -33,21 +33,21 @@ pub fn floor(total: u64) -> u64 {
 }
 
 /// The 1-minute load average and the online CPUs; none when unknown (never busy then).
-fn load(root: &Path) -> Option<(f64, u32)> {
+fn load(b: &saman::Blocking, root: &Path) -> Option<(f64, u32)> {
     #[cfg(target_os = "macos")]
     if root == Path::new(super::power::SYS) {
         let o = crate::proc::Command::new("sysctl")
             .args(["-n", "vm.loadavg", "hw.logicalcpu"])
-            .output()
+            .output(b)
             .ok()?;
         return sysctl_load(&String::from_utf8_lossy(&o.stdout));
     }
     let avg = if root == Path::new(super::power::SYS) {
-        eitri::fs::read_to_string("/proc/loadavg").ok()?
+        eitri::fs::read_to_string(b, "/proc/loadavg").ok()?
     } else {
-        eitri::fs::read_to_string(root.join("loadavg")).ok()?
+        eitri::fs::read_to_string(b, root.join("loadavg")).ok()?
     };
-    let online = eitri::fs::read_to_string(root.join("devices/system/cpu/online")).ok()?;
+    let online = eitri::fs::read_to_string(b, root.join("devices/system/cpu/online")).ok()?;
     Some((first_load(&avg)?, cpu_count(&online)?))
 }
 
@@ -77,9 +77,9 @@ fn sysctl_load(text: &str) -> Option<(f64, u32)> {
 }
 
 /// Free (to this user) and total bytes of STATE's filesystem; a stand-in ROOT's `statvfs` file holds `AVAIL TOTAL`.
-fn space(root: &Path, state: &Path) -> Option<(u64, u64)> {
+fn space(b: &saman::Blocking, root: &Path, state: &Path) -> Option<(u64, u64)> {
     if root != Path::new(super::power::SYS) {
-        let text = eitri::fs::read_to_string(root.join("statvfs")).ok()?;
+        let text = eitri::fs::read_to_string(b, root.join("statvfs")).ok()?;
         let mut f = text.split_whitespace().map(str::parse::<u64>);
         return Some((f.next()?.ok()?, f.next()?.ok()?));
     }

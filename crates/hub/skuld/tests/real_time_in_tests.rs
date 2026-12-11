@@ -23,7 +23,6 @@
 //!
 //! The check reads the sources as text (comments and string literals blanked); `cargo test --workspace` runs it.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -413,12 +412,17 @@ fn scan(src: &str, whole: bool, mods: &mut Vec<String>) -> Vec<(usize, Kind)> {
 
 /// Every `.rs` file under DIR except what a `REPLACED.md` switches off (reference code that is not compiled): the
 /// whole folder holding it, or the paths (relative to that folder) its `files:` line lists.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    rust_files_skipping(dir, &mut Vec::new(), out);
+fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
+    rust_files_skipping(b, dir, &mut Vec::new(), out);
 }
 
-fn rust_files_skipping(dir: &Path, skip: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
-    if let Ok(text) = read_text(&dir.join("REPLACED.md")) {
+fn rust_files_skipping(
+    b: &saman::Blocking,
+    dir: &Path,
+    skip: &mut Vec<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    if let Ok(text) = read_text(b, &dir.join("REPLACED.md")) {
         match text.lines().find_map(|l| l.strip_prefix("files:")) {
             None => return,
             Some(list) => skip.extend(
@@ -430,14 +434,16 @@ fn rust_files_skipping(dir: &Path, skip: &mut Vec<PathBuf>, out: &mut Vec<PathBu
             ),
         }
     }
-    let Ok(rd) = fs::read_dir(dir) else { return };
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if skip.iter().any(|s| p.starts_with(s)) {
             continue;
         }
-        if p.is_dir() {
-            rust_files_skipping(&p, skip, out);
+        if eitri::fs::is_dir(b, &p) {
+            rust_files_skipping(b, &p, skip, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
@@ -496,18 +502,22 @@ fn exempt(rel: &str) -> bool {
 /// Every banned call in test code across `crates/core/*/{src,tests}` and `crates/hub/*/{src,tests}` of the workspace
 /// at `runtime` (conformance is `crates/hub/conformance`), as `file:line: kind`.  `crates/ui` is not scanned: the UI
 /// crates' tests wait on a real compositor (nh-recorder over a Wayland socket), so real time is what they measure.
-fn find(runtime: &Path) -> Vec<String> {
+fn find(b: &saman::Blocking, runtime: &Path) -> Vec<String> {
     let crates = runtime;
     let mut files = Vec::new();
     let mut members: Vec<PathBuf> = Vec::new();
     for group in ["core", "hub"] {
-        if let Ok(rd) = fs::read_dir(runtime.join("crates").join(group)) {
-            members.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+        if let Ok(rd) = eitri::fs::read_dir(b, runtime.join("crates").join(group)) {
+            members.extend(
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| eitri::fs::is_dir(b, p)),
+            );
         }
     }
     for member in members {
         for sub in ["src", "tests"] {
-            rust_files(&member.join(sub), &mut files);
+            rust_files(b, &member.join(sub), &mut files);
         }
     }
     files.sort();
@@ -515,7 +525,7 @@ fn find(runtime: &Path) -> Vec<String> {
     let mut test_files: Vec<PathBuf> = Vec::new();
     for f in &files {
         let mut mods = Vec::new();
-        scan(&read_text(f).unwrap(), false, &mut mods);
+        scan(&read_text(b, f).unwrap(), false, &mut mods);
         let dir = f.parent().unwrap();
         let own = f.file_stem().unwrap().to_string_lossy().into_owned();
         let base = if own == "mod" || own == "lib" || own == "main" {
@@ -541,8 +551,8 @@ fn find(runtime: &Path) -> Vec<String> {
             continue;
         }
         let whole = rel.contains("/tests/") || rel.ends_with("/tests.rs") || test_files.contains(f);
-        out.extend(marker_problems(&rel, &read_text(f).unwrap()));
-        for (line, kind) in scan(&read_text(f).unwrap(), whole, &mut Vec::new()) {
+        out.extend(marker_problems(&rel, &read_text(b, f).unwrap()));
+        for (line, kind) in scan(&read_text(b, f).unwrap(), whole, &mut Vec::new()) {
             out.push(format!("{rel}:{line}: {}", kind.name()));
         }
     }
@@ -553,41 +563,45 @@ fn find(runtime: &Path) -> Vec<String> {
 /// whole folder, or the files its `files:` line names).
 #[test]
 fn rust_files_skips_replaced_folders() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replaced-walk");
-    if root.exists() {
-        fs::remove_dir_all(&root).unwrap();
-    }
-    let gone = root.join("src/gone");
-    fs::create_dir_all(&gone).unwrap();
-    let put = |p: &Path, text: &str| eitri::replace_file(p, text.as_bytes()).unwrap();
-    put(&root.join("src/live.rs"), "");
-    put(&gone.join("a.rs"), "");
-    put(&gone.join("b.rs"), "");
-    let names = |root: &Path| -> Vec<String> {
-        let mut out = Vec::new();
-        rust_files(&root.join("src"), &mut out);
-        let mut names: Vec<String> = out
-            .iter()
-            .map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    };
-    assert_eq!(
-        names(&root),
-        ["src/gone/a.rs", "src/gone/b.rs", "src/live.rs"]
-    );
-    put(&gone.join("REPLACED.md"), "# Replaced: not compiled\n");
-    assert_eq!(names(&root), ["src/live.rs"]);
-    put(
-        &gone.join("REPLACED.md"),
-        "# Replaced: not compiled\nfiles: a.rs   # b.rs stays\n",
-    );
-    assert_eq!(names(&root), ["src/gone/b.rs", "src/live.rs"]);
+    saman::entry(|b| {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replaced-walk");
+        if eitri::fs::present(b, &root) {
+            eitri::fs::remove_dir_all(b, &root).unwrap();
+        }
+        let gone = root.join("src/gone");
+        eitri::fs::create_dir_all(b, &gone).unwrap();
+        let put = |p: &Path, text: &str| eitri::replace_file(b, p, text.as_bytes()).unwrap();
+        put(&root.join("src/live.rs"), "");
+        put(&gone.join("a.rs"), "");
+        put(&gone.join("b.rs"), "");
+        let names = |root: &Path| -> Vec<String> {
+            let mut out = Vec::new();
+            rust_files(b, &root.join("src"), &mut out);
+            let mut names: Vec<String> = out
+                .iter()
+                .map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(&root),
+            ["src/gone/a.rs", "src/gone/b.rs", "src/live.rs"]
+        );
+        put(&gone.join("REPLACED.md"), "# Replaced: not compiled\n");
+        assert_eq!(names(&root), ["src/live.rs"]);
+        put(
+            &gone.join("REPLACED.md"),
+            "# Replaced: not compiled\nfiles: a.rs   # b.rs stays\n",
+        );
+        assert_eq!(names(&root), ["src/gone/b.rs", "src/live.rs"]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn no_real_time_in_test_code() {
+    saman::entry(|b| {
     let runtime = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -595,12 +609,13 @@ fn no_real_time_in_test_code() {
         .unwrap()
         .parent()
         .unwrap();
-    let sites = find(runtime);
+    let sites = find(b, runtime);
     assert!(
         sites.is_empty(),
         "real time in test code (wait with skuld::wait_until, pause tokio time, or make it a timing test):\n{}",
         sites.join("\n")
     );
+}).unwrap();
 }
 
 /// `test/timing-rust.txt` lists the Rust rows that run in the timing lane (`#[ignore = "timing: ..."]`): real time on purpose.
@@ -620,8 +635,9 @@ const TIMING_ROWS_AT_MOST: usize = 38;
 
 #[test]
 fn the_timing_lane_list_only_shrinks() {
+    saman::entry(|b| {
     let list = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/timing-rust.txt");
-    let rows = read_text(&list)
+    let rows = read_text(b, &list)
         .unwrap_or_else(|e| panic!("{}: {e}", list.display()))
         .lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
@@ -632,6 +648,7 @@ fn the_timing_lane_list_only_shrinks() {
         "test/timing-rust.txt has {rows} rows, {TIMING_ROWS_AT_MOST} at most: a timer's behaviour goes on the virtual clock, \
          only a performance budget joins this list (and lowers TIMING_ROWS_AT_MOST when a row leaves)"
     );
+}).unwrap();
 }
 
 fn sites_of(src: &str, whole: bool) -> Vec<(usize, Kind)> {
@@ -773,8 +790,8 @@ fn comments_strings_and_other_names_are_not_calls() {
 }
 
 /// A source file or list as text: through eitri, at most 16 MiB.
-fn read_text(path: &Path) -> std::io::Result<String> {
-    eitri::read_string(path, 16 << 20).map_err(|e| match e {
+fn read_text(b: &saman::Blocking, path: &Path) -> std::io::Result<String> {
+    eitri::read_string(b, path, 16 << 20).map_err(|e| match e {
         eitri::FsError::Io(e) => e,
         other => std::io::Error::other(other.to_string()),
     })

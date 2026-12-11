@@ -37,11 +37,15 @@ pub struct UnitResult {
     pub tests: u32,
 }
 
-/// What a job's end carries to the pass index: the units it ran. Empty for a job that is no stage's, and for one whose
-/// machine is not the user's own (a shared runner's word is no pass).
+/// What a job's end carries to the store: the units it ran for the pass index (empty for a job that is no stage's, and
+/// for one whose machine is not the user's own: a shared runner's word is no pass), and what it failed with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
+    /// What the attempt failed with, for a verdict that is not a pass ([`Event::Verdict`]).
+    pub failure: Option<super::phase::Failure>,
+    /// What the attempt's compiler cache did for it, as its runner read it ([`Event::Verdict`]).
+    pub cache: Option<super::phase::CacheStats>,
 }
 
 /// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
@@ -72,23 +76,21 @@ impl Store {
         id: &str,
         verdict: Verdict,
         ev: &Evidence,
+        oom: Option<super::transition::OomRun>,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
+        // an `oom` with its re-run facts is the re-run rule's event: back to the queue larger, or ended for its reason
+        let event = match (&verdict, oom) {
+            (Verdict::Oom, Some(run)) => Event::Oom(run),
+            _ => Event::Verdict {
+                verdict,
+                failure: ev.failure.clone(),
+                cache: ev.cache,
+            },
+        };
         Ok(self
-            .apply_cmd(id, Event::Verdict(verdict), ctx, None, None, Some(ev))?
+            .apply_cmd(id, event, ctx, None, None, Some(ev))?
             .effects)
-    }
-
-    /// The job and the time of the pass of UNIT at KEY in STAGE, when there is one.
-    pub fn pass(&self, stage: &str, unit: &str, key: &str) -> Option<(String, u64)> {
-        self.c
-            .query_row(
-                "select job, at from job_unit_pass where stage = ?1 and unit = ?2 and key = ?3",
-                [stage, unit, key],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .ok()
-            .map(|(j, at)| (j, at.max(0) as u64))
     }
 
     /// Keeps the unit list job JOB's stage listed (`NAME DIR DEP…`), beside its row.
@@ -105,74 +107,101 @@ impl Store {
 
     /// Keeps what job JOB listed and what its run will record: the units it runs (a pass of each that passes is its end's
     /// evidence) and the whole-tree key of a stage with `key-paths`.
-    pub fn put_plan(&mut self, job: &str, plan: &Listed) -> villa::Result<()> {
+    pub fn put_plan(&mut self, job_id: &str, plan: &Listed) -> villa::Result<()> {
+        let job = job_id;
         let stage = self.get(job).and_then(|j| j.stage).unwrap_or(StageRef {
             digest: String::new(),
             tree: String::new(),
         });
-        self.c
-            .execute(
+        let (job, digest, tree, body) = (
+            job.to_string(),
+            stage.digest.clone(),
+            stage.tree.clone(),
+            encode(plan)?,
+        );
+        let op = super::store::row_op(move |tx| {
+            tx.execute(
                 "insert or replace into job_listing(job, stage, tree, body) values (?1, ?2, ?3, ?4)",
-                (job, &stage.digest, &stage.tree, encode(plan)?),
+                (&job, &digest, &tree, &body),
             )
             .map_err(db)?;
+            Ok(())
+        });
+        self.keep_plan(job_id, plan, op);
         Ok(())
     }
 
-    /// What job JOB listed and planned to record.
+    /// What job JOB listed and planned to record, while it is live (memory: the owner decides from it).
     pub fn plan_of(&self, job: &str) -> Option<Listed> {
-        let body: String = self
-            .c
-            .query_row("select body from job_listing where job = ?1", [job], |r| {
-                r.get(0)
-            })
-            .ok()?;
-        decode(&body).ok()
+        self.plans.get(job).cloned()
     }
 
-    /// The unit list job JOB listed.
+    /// The unit list job JOB listed, while it is live.
     pub fn listing(&self, job: &str) -> Option<Vec<UnitDef>> {
         self.plan_of(job).map(|p| p.units)
     }
 
-    /// The unit list of the latest job of STAGE at TREE that listed one.
-    pub fn unit_list(&self, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
-        let body: String = self
-            .c
-            .query_row(
-                "select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc limit 1",
-                [stage, tree],
-                |r| r.get(0),
-            )
-            .ok()?;
-        decode::<Listed>(&body).ok().map(|p| p.units)
-    }
-
-    /// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs
-    /// green` asks, any other the keys of every unit). None: the stage lists units and no job of it at this tree has
-    /// listed them.
-    fn keys_at(
-        &self,
+    /// The units of stage ID at TREE (its files FILES) that have no pass at their key within MAX_AGE seconds of NOW: what
+    /// `jobs green` asks. None: the stage lists units and no job of it at this tree has listed them, so no key can be
+    /// made (run the check). The writer reads it after the commit of the batch before.
+    pub fn green_later(
+        &mut self,
         id: &StageId,
         tree: &str,
         files: &[(String, String)],
-        gate: bool,
-    ) -> Option<std::collections::BTreeMap<String, String>> {
-        let units = if id.needs_listing() {
-            self.unit_list(&id.digest(), tree)?
-        } else {
-            vec![]
-        };
-        Some(if gate {
-            id.gate_keys(&units, files)
-        } else {
-            id.unit_keys(&units, files)
-        })
+        now: u64,
+        max_age: Option<u64>,
+    ) -> super::store::Later<Option<Vec<String>>> {
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.later(move |c| green_in(c, &id, &tree, &files, now, max_age))
     }
 
-    /// The units of stage ID at TREE (its files FILES) that have no pass at their key within MAX_AGE seconds of NOW: what
-    /// `jobs green` asks. None: the stage lists units and no job of it at this tree has listed them, so no key can be
-    /// made (run the check).
+    /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
+    pub fn reuse_later(
+        &mut self,
+        id: &StageId,
+        tree: &str,
+        files: &[(String, String)],
+    ) -> super::store::Later<Option<(String, u64)>> {
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.later(move |c| reuse_in(c, &id, &tree, &files))
+    }
+
+    /// The unit list of the latest job of STAGE at TREE that listed one.
+    pub fn unit_list_later(
+        &mut self,
+        stage: &str,
+        tree: &str,
+    ) -> super::store::Later<Option<Vec<UnitDef>>> {
+        let (stage, tree) = (stage.to_string(), tree.to_string());
+        self.later(move |c| unit_list_in(c, &stage, &tree))
+    }
+
+    /// The answer of the unit cache's question (`unitcache::answer`-shaped reads) on the writer's connection: F gets it.
+    pub fn read_later<R: Send + 'static>(
+        &mut self,
+        f: impl FnOnce(&urdr::Connection) -> R + Send + 'static,
+    ) -> super::store::Later<R> {
+        self.later(f)
+    }
+}
+
+/// The readers the tests of the store itself use: the writer answers after the batches before.
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// The job and the time of the pass of UNIT at KEY in STAGE, when there is one.
+    pub fn pass(&self, stage: &str, unit: &str, key: &str) -> Option<(String, u64)> {
+        let (s, u, k) = (stage.to_string(), unit.to_string(), key.to_string());
+        self.read_sync(move |c| pass_in(c, &s, &u, &k))
+    }
+
+    /// The unit list of the latest job of STAGE at TREE that listed one.
+    pub fn unit_list(&self, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
+        let (s, t) = (stage.to_string(), tree.to_string());
+        self.read_sync(move |c| unit_list_in(c, &s, &t))
+    }
+
+    /// See [`Store::green_later`].
     pub fn green(
         &self,
         id: &StageId,
@@ -181,37 +210,110 @@ impl Store {
         now: u64,
         max_age: Option<u64>,
     ) -> Option<Vec<String>> {
-        let keys = self.keys_at(id, tree, files, true)?;
-        let stage = id.digest();
-        Some(
-            keys.into_iter()
-                .filter(|(unit, key)| {
-                    self.pass(&stage, unit, key)
-                        .is_none_or(|(_, at)| !passkey::fresh_enough(at, now, max_age))
-                })
-                .map(|(unit, _)| unit)
-                .collect(),
-        )
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.read_sync(move |c| green_in(c, &id, &tree, &files, now, max_age))
     }
 
-    /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
+    /// See [`Store::reuse_later`].
     pub fn reuse(
         &self,
         id: &StageId,
         tree: &str,
         files: &[(String, String)],
     ) -> Option<(String, u64)> {
-        let keys = self.keys_at(id, tree, files, false)?;
-        let stage = id.digest();
-        let mut latest: Option<(String, u64)> = None;
-        for (unit, key) in &keys {
-            let p = self.pass(&stage, unit, key)?;
-            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
-                latest = Some(p);
-            }
-        }
-        latest
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.read_sync(move |c| reuse_in(c, &id, &tree, &files))
     }
+}
+
+/// The job and the time of the pass of UNIT at KEY in STAGE on C, when there is one.
+pub(in crate::runners) fn pass_in(
+    c: &urdr::Connection,
+    stage: &str,
+    unit: &str,
+    key: &str,
+) -> Option<(String, u64)> {
+    c.query_row(
+        "select job, at from job_unit_pass where stage = ?1 and unit = ?2 and key = ?3",
+        [stage, unit, key],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .ok()
+    .map(|(j, at)| (j, at.max(0) as u64))
+}
+
+/// The unit list of the latest job of STAGE at TREE that listed one, on C.
+pub(super) fn unit_list_in(c: &urdr::Connection, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
+    let body: String = c
+        .query_row(
+            "select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc limit 1",
+            [stage, tree],
+            |r| r.get(0),
+        )
+        .ok()?;
+    decode::<Listed>(&body).ok().map(|p| p.units)
+}
+
+/// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs green`
+/// asks, any other the keys of every unit). None: the stage lists units and no job of it at this tree has listed them.
+fn keys_at(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[(String, String)],
+    gate: bool,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let units = if id.needs_listing() {
+        unit_list_in(c, &id.digest(), tree)?
+    } else {
+        vec![]
+    };
+    Some(if gate {
+        id.gate_keys(&units, files)
+    } else {
+        id.unit_keys(&units, files)
+    })
+}
+
+/// The units of stage ID at TREE that have no pass at their key within MAX_AGE seconds of NOW, on C.
+pub(super) fn green_in(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[(String, String)],
+    now: u64,
+    max_age: Option<u64>,
+) -> Option<Vec<String>> {
+    let keys = keys_at(c, id, tree, files, true)?;
+    let stage = id.digest();
+    Some(
+        keys.into_iter()
+            .filter(|(unit, key)| {
+                pass_in(c, &stage, unit, key)
+                    .is_none_or(|(_, at)| !passkey::fresh_enough(at, now, max_age))
+            })
+            .map(|(unit, _)| unit)
+            .collect(),
+    )
+}
+
+/// The job and time of the pass that answers stage ID at TREE whole, on C.
+pub(super) fn reuse_in(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[(String, String)],
+) -> Option<(String, u64)> {
+    let keys = keys_at(c, id, tree, files, false)?;
+    let stage = id.digest();
+    let mut latest: Option<(String, u64)> = None;
+    for (unit, key) in &keys {
+        let p = pass_in(c, &stage, unit, key)?;
+        if latest.as_ref().is_none_or(|l| p.1 > l.1) {
+            latest = Some(p);
+        }
+    }
+    latest
 }
 
 #[cfg(test)]
@@ -294,174 +396,84 @@ mod tests {
                     tests: 4,
                 },
             ],
+            ..Evidence::default()
         };
-        s.apply_ended(j, verdict, &ev, &ctx(now)).unwrap();
+        s.apply_ended(j, verdict, &ev, None, &ctx(now)).unwrap();
     }
 
     // [D] pure (a file)
     #[test]
     fn a_pass_is_written_in_the_transaction_that_ends_the_job() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Gate);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Red, true, false),
-            200,
-        );
-        let keys = id.unit_keys(&units(), &f);
-        let (job, at) = s
-            .pass(&id.digest(), "a", &keys["a"])
-            .expect("the unit that passed");
-        assert_eq!((job.as_str(), at), ("xj0", 200));
-        assert_eq!(
-            s.pass(&id.digest(), "b", &keys["b"]),
-            None,
-            "the red unit has none"
-        );
-        // one transaction: the end and the pass; the job's own row says it ended
-        assert!(s.get("xj0").unwrap().phase.ended().is_some());
-        // a refused end writes no pass
-        let ev = Evidence {
-            units: vec![UnitResult {
-                unit: "b".into(),
-                key: keys["b"].clone(),
-                passed: true,
-                tests: 1,
-            }],
-        };
-        assert!(
-            s.apply_ended("xj0", Verdict::Pass, &ev, &ctx(300)).is_err(),
-            "the job has ended"
-        );
-        assert_eq!(s.pass(&id.digest(), "b", &keys["b"]), None);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Gate);
+            let f = files("a1", "b1");
+            ran(
+                &mut s,
+                "xj0",
+                &id,
+                "t1",
+                &f,
+                (Verdict::Red, true, false),
+                200,
+            );
+            let keys = id.unit_keys(&units(), &f);
+            let (job, at) = s
+                .pass(&id.digest(), "a", &keys["a"])
+                .expect("the unit that passed");
+            assert_eq!((job.as_str(), at), ("xj0", 200));
+            assert_eq!(
+                s.pass(&id.digest(), "b", &keys["b"]),
+                None,
+                "the red unit has none"
+            );
+            // one transaction: the end and the pass; the job's own row says it ended
+            assert!(s.get("xj0").unwrap().phase.ended().is_some());
+            // a refused end writes no pass
+            let ev = Evidence {
+                units: vec![UnitResult {
+                    unit: "b".into(),
+                    key: keys["b"].clone(),
+                    passed: true,
+                    tests: 1,
+                }],
+                ..Evidence::default()
+            };
+            assert!(
+                s.apply_ended("xj0", Verdict::Pass, &ev, None, &ctx(300))
+                    .is_err(),
+                "the job has ended"
+            );
+            assert_eq!(s.pass(&id.digest(), "b", &keys["b"]), None);
+        })
+        .unwrap();
     }
 
     // [D] pure (a file): an infra end, a timeout or a kill says nothing of its units
     #[test]
     fn an_end_that_is_not_a_pass_or_a_red_records_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Author);
-        let f = files("a1", "b1");
-        let infra = Verdict::Infra("oom".into());
-        ran(&mut s, "xj0", &id, "t1", &f, (infra, true, true), 200);
-        let keys = id.unit_keys(&units(), &f);
-        assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Author);
+            let f = files("a1", "b1");
+            let infra = Verdict::Infra("oom".into());
+            ran(&mut s, "xj0", &id, "t1", &f, (infra, true, true), 200);
+            let keys = id.unit_keys(&units(), &f);
+            assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+        })
+        .unwrap();
     }
 
     // [D] pure (a file): reuse is every unit with a pass at its key, nothing else
     #[test]
     fn a_stage_is_reused_only_when_every_unit_has_a_pass_at_its_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Author);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            200,
-        );
-        assert_eq!(s.reuse(&id, "t1", &f).map(|(j, _)| j), Some("xj0".into()));
-        // b's file changed: its key moved, it has no pass there
-        let g = files("a1", "b2");
-        assert_eq!(s.reuse(&id, "t1", &g), None);
-        // another stage identity never meets this one's passes: a changed env is another stage
-        let other = StageId {
-            entry_hash: "e2".into(),
-            ..stage(Role::Author)
-        };
-        assert_eq!(s.reuse(&other, "t1", &f), None);
-        // and a tree no job ran at has no listing, so it cannot be answered
-        assert_eq!(s.reuse(&id, "t9", &f), None);
-    }
-
-    // [D] pure (a file): a gate asks gate passes only
-    #[test]
-    fn an_authors_pass_is_no_gate_pass() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let author = stage(Role::Author);
-        let gate = stage(Role::Gate);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &author,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            200,
-        );
-        assert_eq!(s.green(&author, "t1", &f, 300, None), Some(vec![]));
-        // the gate's stage has no job at the tree: no listing, so it must run
-        assert_eq!(s.green(&gate, "t1", &f, 300, None), None);
-        ran(
-            &mut s,
-            "xj1",
-            &gate,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            400,
-        );
-        assert_eq!(s.green(&gate, "t1", &f, 500, None), Some(vec![]));
-    }
-
-    // [D] pure (a file)
-    #[test]
-    fn green_names_the_units_without_a_pass_and_counts_max_age() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Gate);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Red, true, false),
-            200,
-        );
-        assert_eq!(
-            s.green(&id, "t1", &f, 250, None),
-            Some(vec!["b".to_string()])
-        );
-        ran(
-            &mut s,
-            "xj1",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            300,
-        );
-        assert_eq!(s.green(&id, "t1", &f, 350, Some(100)), Some(vec![]));
-        assert_eq!(
-            s.green(&id, "t1", &f, 450, Some(100)),
-            Some(vec!["a".to_string(), "b".to_string()]),
-            "a pass older than max-age is missing"
-        );
-    }
-
-    // [D] pure (a file): a restart reads the passes and the list back; a prune takes them with their job
-    #[test]
-    fn passes_survive_a_restart_and_go_with_their_job() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = stage(Role::Gate);
-        let f = files("a1", "b1");
-        {
-            let mut s = store(dir.path());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Author);
+            let f = files("a1", "b1");
             ran(
                 &mut s,
                 "xj0",
@@ -471,14 +483,125 @@ mod tests {
                 (Verdict::Pass, true, true),
                 200,
             );
-        }
-        let mut s = reload(dir.path());
-        assert_eq!(s.green(&id, "t1", &f, 300, None), Some(vec![]));
-        assert_eq!(s.unit_list(&id.digest(), "t1").map(|u| u.len()), Some(2));
-        assert_eq!(s.prune(250).unwrap(), 1);
-        assert_eq!(s.green(&id, "t1", &f, 300, None), None);
-        let keys = id.unit_keys(&units(), &f);
-        assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+            assert_eq!(s.reuse(&id, "t1", &f).map(|(j, _)| j), Some("xj0".into()));
+            // b's file changed: its key moved, it has no pass there
+            let g = files("a1", "b2");
+            assert_eq!(s.reuse(&id, "t1", &g), None);
+            // another stage identity never meets this one's passes: a changed env is another stage
+            let other = StageId {
+                entry_hash: "e2".into(),
+                ..stage(Role::Author)
+            };
+            assert_eq!(s.reuse(&other, "t1", &f), None);
+            // and a tree no job ran at has no listing, so it cannot be answered
+            assert_eq!(s.reuse(&id, "t9", &f), None);
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file): a gate asks gate passes only
+    #[test]
+    fn an_authors_pass_is_no_gate_pass() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let author = stage(Role::Author);
+            let gate = stage(Role::Gate);
+            let f = files("a1", "b1");
+            ran(
+                &mut s,
+                "xj0",
+                &author,
+                "t1",
+                &f,
+                (Verdict::Pass, true, true),
+                200,
+            );
+            assert_eq!(s.green(&author, "t1", &f, 300, None), Some(vec![]));
+            // the gate's stage has no job at the tree: no listing, so it must run
+            assert_eq!(s.green(&gate, "t1", &f, 300, None), None);
+            ran(
+                &mut s,
+                "xj1",
+                &gate,
+                "t1",
+                &f,
+                (Verdict::Pass, true, true),
+                400,
+            );
+            assert_eq!(s.green(&gate, "t1", &f, 500, None), Some(vec![]));
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file)
+    #[test]
+    fn green_names_the_units_without_a_pass_and_counts_max_age() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Gate);
+            let f = files("a1", "b1");
+            ran(
+                &mut s,
+                "xj0",
+                &id,
+                "t1",
+                &f,
+                (Verdict::Red, true, false),
+                200,
+            );
+            assert_eq!(
+                s.green(&id, "t1", &f, 250, None),
+                Some(vec!["b".to_string()])
+            );
+            ran(
+                &mut s,
+                "xj1",
+                &id,
+                "t1",
+                &f,
+                (Verdict::Pass, true, true),
+                300,
+            );
+            assert_eq!(s.green(&id, "t1", &f, 350, Some(100)), Some(vec![]));
+            assert_eq!(
+                s.green(&id, "t1", &f, 450, Some(100)),
+                Some(vec!["a".to_string(), "b".to_string()]),
+                "a pass older than max-age is missing"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file): a restart reads the passes and the list back; a prune takes them with their job
+    #[test]
+    fn passes_survive_a_restart_and_go_with_their_job() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let id = stage(Role::Gate);
+            let f = files("a1", "b1");
+            {
+                let mut s = store(b, dir.path());
+                ran(
+                    &mut s,
+                    "xj0",
+                    &id,
+                    "t1",
+                    &f,
+                    (Verdict::Pass, true, true),
+                    200,
+                );
+            }
+            let mut s = reload(b, dir.path());
+            assert_eq!(s.green(&id, "t1", &f, 300, None), Some(vec![]));
+            assert_eq!(s.unit_list(&id.digest(), "t1").map(|u| u.len()), Some(2));
+            assert_eq!(s.prune(250).unwrap(), 1);
+            assert_eq!(s.green(&id, "t1", &f, 300, None), None);
+            let keys = id.unit_keys(&units(), &f);
+            assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+        })
+        .unwrap();
     }
 
     #[derive(Clone, Debug)]
@@ -507,7 +630,7 @@ mod tests {
             ops in proptest::collection::vec(op(), 1..12)
         ) {
             let dir = tempfile::tempdir().unwrap();
-            let mut s = store(dir.path());
+            let mut s = opened(dir.path());
             let id = stage(Role::Gate);
             let trees = [files("a1", "b1"), files("a2", "b2")];
             // the model: (tree, unit) -> the time of its pass; and the trees with a listing
@@ -529,7 +652,7 @@ mod tests {
                         if a { model.insert((t, "a"), now); }
                         if b { model.insert((t, "b"), now); }
                     }
-                    Op::Restart => s = reload(dir.path()),
+                    Op::Restart => s = reopened(dir.path()),
                     Op::Prune => {
                         // nothing is old enough to go: the cutoff is before the first run
                         s.prune(500).unwrap();

@@ -211,6 +211,21 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "how long the machine's queue holds a job",
     ),
+    (
+        "jobs.quiet-minutes",
+        D,
+        "when the machine's queue calls a running job quiet",
+    ),
+    (
+        "jobs.checks-shown",
+        D,
+        "how many ended checks the checks list shows",
+    ),
+    (
+        "jobs.sizing",
+        A,
+        "a team's choice to make the sizing rules safer (the queue ignores a less safe value)",
+    ),
     ("recordings.root", D, "a folder outside the project"),
     (
         "records.adopt",
@@ -231,6 +246,21 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "work.flake-proof-runs",
         A,
         "how many green runs prove a flake fixed",
+    ),
+    (
+        "merge.coarse-above",
+        A,
+        "a team's choice of the size above which a merge is judged by lines",
+    ),
+    (
+        "streams.retention-days",
+        D,
+        "how long the hub keeps the logs of merged and closed streams",
+    ),
+    (
+        "streams.mirror-remote",
+        D,
+        "the one remote the stream mirror branches are pushed to; a repository's file never names it",
     ),
     (
         "sandbox.proxy-pinned-addresses",
@@ -276,6 +306,40 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "whether dot paths and secret-looking names are left out of the index",
     ),
+    (
+        "ai.writing-style",
+        A,
+        "a team's choice among the styles that exist: it adds no text",
+    ),
+    ("retention.outbox-days", D, "what the hub's stores keep"),
+    ("retention.req-days", D, "what the hub's stores keep"),
+    ("jobs.ended-days", D, "what the hub's stores keep"),
+    ("retention.job-check-days", D, "what the hub's stores keep"),
+    (
+        "retention.disk-evictions-days",
+        D,
+        "what the hub's stores keep",
+    ),
+    (
+        "retention.disk-evictions-rows",
+        D,
+        "what the hub's stores keep",
+    ),
+    (
+        "retention.graph-event-days",
+        D,
+        "what the hub's stores keep",
+    ),
+    ("retention.event-days", D, "what the hub's stores keep"),
+    ("retention.event-rows", D, "what the hub's stores keep"),
+    (
+        "retention.step-detail-days",
+        D,
+        "what the hub's stores keep",
+    ),
+    ("retention.step-days", D, "what the hub's stores keep"),
+    ("retention.spend-days", D, "what the hub's stores keep"),
+    ("retention.message-days", D, "what the hub's stores keep"),
 ];
 
 /// The settings a repository's file may not set, or only to a path inside the project (`TRUST_KEYS`).
@@ -305,5 +369,7 @@ pub fn rules() -> Vec<Rule> {
             Trust::InsideProject => Rule::InsideProject(k.to_string()),
             _ => Rule::Deny(k.to_string()),
         })
+        // the disk keys: a repository may only lower (`crate::disk`)
+        .chain(crate::disk::rules())
         .collect()
 }

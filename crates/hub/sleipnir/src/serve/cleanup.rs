@@ -1,19 +1,16 @@
 //! The cleanup `serve` runs when it starts, at every job end and every ten minutes. It removes only what is this hub's:
 //! containers with both its prefix and its `drgnx.runner=<hub id>` label whose attempt has ended or whose job slice is
-//! gone, its job folders that are collected
-//! or older than 24 h, its own units that no longer run; and bundle versions nothing runs from. Anything of another
-//! hub, another prefix or another scheduler stays, whatever it looks like.
+//! gone, its own units that no longer run, and the job slices of its jobs whose attempts all ended (systemd keeps an
+//! empty slice up until it is stopped). Anything of another hub, another prefix or another scheduler stays,
+//! whatever it looks like. Job folders and runner bundles are the disk engine's (runner disk spec §12): they are register
+//! items ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
 
 use super::attempts::Found;
 use crate::linux::run;
 use crate::proto::AttemptState;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-/// A job folder older than this goes even if its result was never collected.
-pub const FOLDER_MAX_AGE_S: u64 = 24 * 3600;
 
 /// A unit as `systemctl --user list-units` shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,7 +27,6 @@ pub struct Seen {
     pub units: Vec<Unit>,
     /// Every attempt folder under the root, of any hub.
     pub folders: Vec<Found>,
-    pub bundles: Vec<Bundle>,
     /// The job ids whose job slice is up (`<root>-work-<id>.slice` active); none: the slices couldn't be listed.
     pub slices: Option<HashSet<String>>,
 }
@@ -49,17 +45,16 @@ pub struct Bundle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Remove {
     Container(String),
-    Folder(PathBuf),
     /// A unit that ended but is still loaded (failed): reset so it unloads.
     Unit(String),
-    Bundle(String),
+    /// The job slice (its unit name) of an attempt of ours that ended: no job runs in it, but systemd keeps it up.
+    Slice(String),
 }
 
-/// Who is cleaning: the hub, its container prefix, the bundle this `serve` runs from.
+/// Who is cleaning: the hub and its container prefix.
 pub struct Owner<'a> {
     pub hub_id: &'a str,
     pub prefix: &'a str,
-    pub own_bundle: &'a str,
 }
 
 /// An [`Owner`] that owns its words, for a pass on a thread of its own.
@@ -67,7 +62,6 @@ pub struct Owner<'a> {
 pub struct OwnerBuf {
     pub hub_id: String,
     pub prefix: String,
-    pub own_bundle: String,
 }
 
 impl OwnerBuf {
@@ -75,7 +69,6 @@ impl OwnerBuf {
         OwnerBuf {
             hub_id: o.hub_id.into(),
             prefix: o.prefix.into(),
-            own_bundle: o.own_bundle.into(),
         }
     }
 
@@ -83,7 +76,6 @@ impl OwnerBuf {
         Owner {
             hub_id: &self.hub_id,
             prefix: &self.prefix,
-            own_bundle: &self.own_bundle,
         }
     }
 }
@@ -127,31 +119,34 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
             out.push(Remove::Unit(u.name.clone()));
         }
     }
-    for f in seen.folders.iter().filter(ours) {
-        if f.state != AttemptState::Running && (f.collected || f.age_s >= FOLDER_MAX_AGE_S) {
-            out.push(Remove::Folder(f.dir.clone()));
-        }
+    // a job slice that is up for a job of ours whose attempts all ended (serve frame loop design, 7a): systemd keeps an
+    // empty slice up until it is stopped; a job any hub's attempt still runs keeps its slice
+    let mut ended: Vec<&str> = seen
+        .slices
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|job| {
+            let of_job = |f: &&Found| f.meta.r.job == *job;
+            seen.folders.iter().filter(of_job).any(|f| ours(&f))
+                && !seen.folders.iter().filter(of_job).any(|f| running(&f))
+        })
+        .collect();
+    ended.sort_unstable();
+    for job in ended {
+        out.push(Remove::Slice(format!(
+            "{}-work-{job}.slice",
+            crate::serve::SLICE_ROOT
+        )));
     }
-    // only bundles put there before our own go (a newer one is a hub's update, about to serve), and only while
-    // nothing runs from them and no running attempt (any hub's) started from them
-    let own = seen.bundles.iter().find(|b| b.name == owner.own_bundle);
-    for b in &seen.bundles {
-        let held = b.in_use
-            || seen
-                .folders
-                .iter()
-                .any(|f| f.meta.bundle == b.name && f.state == AttemptState::Running);
-        let older = own.is_some_and(|o| b.mtime < o.mtime);
-        if b.name != owner.own_bundle && older && !held {
-            out.push(Remove::Bundle(b.name.clone()));
-        }
-    }
+    // job folders and bundles are the disk engine's (runner disk spec §12): items in the register, removed by value
     out
 }
 
 /// The containers podman lists with our prefix and HUB's label, whatever their state, as `podman ps -a --format json`.
-pub fn containers(prefix: &str, hub: &str) -> serde_json::Value {
+pub fn containers(b: &saman::Blocking, prefix: &str, hub: &str) -> serde_json::Value {
     let out = run::limited(
+        b,
         Path::new("podman"),
         &[
             "ps",
@@ -202,24 +197,27 @@ pub fn live_slices(root: &str, list: &str) -> HashSet<String> {
 
 /// ROOT's job ids whose job slice is up, from systemd; none when it can't be asked (then no container goes for
 /// lack of its slice).
-pub fn slices(root: &str) -> Option<HashSet<String>> {
-    let out = run::systemctl(&[
-        "list-units",
-        "--all",
-        "--plain",
-        "--no-legend",
-        "--full",
-        "--type=slice",
-        &format!("{root}-work-*"),
-    ])
+pub fn slices(b: &saman::Blocking, root: &str) -> Option<HashSet<String>> {
+    let out = run::systemctl(
+        b,
+        &[
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--full",
+            "--type=slice",
+            &format!("{root}-work-*"),
+        ],
+    )
     .ok()
     .filter(|o| o.status.success())?;
     Some(live_slices(root, &String::from_utf8_lossy(&out.stdout)))
 }
 
 /// Our prefix's units, loaded or not.
-pub fn units(prefix: &str) -> Vec<Unit> {
-    crate::linux::unit::list(&format!("{prefix}-"))
+pub fn units(b: &saman::Blocking, prefix: &str) -> Vec<Unit> {
+    crate::linux::unit::list(b, &format!("{prefix}-"))
         .into_iter()
         .map(|u| Unit {
             active: matches!(u.active.as_str(), "active" | "activating" | "reloading"),
@@ -229,15 +227,15 @@ pub fn units(prefix: &str) -> Vec<Unit> {
 }
 
 /// The folders under `<root>/bin`, each with whether a running process's executable is in it.
-pub fn bundles(root: &Path) -> Vec<Bundle> {
+pub fn bundles(b2: &saman::Blocking, root: &Path) -> Vec<Bundle> {
     let bin = root.join("bin");
-    let Ok(rd) = fs::read_dir(&bin) else {
+    let Ok(rd) = eitri::fs::read_dir(b2, &bin) else {
         return vec![];
     };
-    let exes: Vec<PathBuf> = fs::read_dir("/proc")
+    let exes: Vec<PathBuf> = eitri::fs::read_dir(b2, "/proc")
         .map(|d| {
             d.flatten()
-                .filter_map(|e| fs::read_link(e.path().join("exe")).ok())
+                .filter_map(|e| eitri::fs::read_link(b2, e.path().join("exe")).ok())
                 .collect()
         })
         .unwrap_or_default();
@@ -261,22 +259,49 @@ pub fn bundles(root: &Path) -> Vec<Bundle> {
     out
 }
 
+/// Each bundle of BUNDLES in REG's register, kind `version` (`version:<name>`, at `bin/<name>`), made at its mtime: the
+/// disk engine removes the older ones ([`forseti::disk::plan::versions_to_drop`]).
+pub fn register_bundles(
+    b2: &saman::Blocking,
+    reg: &mut crate::sync::register::Register,
+    bundles: &[Bundle],
+) -> villa::Result<()> {
+    for b in bundles {
+        let at = b
+            .mtime
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let item = forseti::disk::DiskItem {
+            id: format!("version:{}", b.name),
+            kind: forseti::disk::ItemKind::Version,
+            owner: String::new(),
+            machine: String::new(),
+            bytes: 0,
+            last_used: at,
+            created: at,
+            name: Some("bundle".into()),
+            budget_bytes: None,
+            trust: forseti::JobTrust::Private,
+        };
+        reg.add(b2, item, &Path::new("bin").join(&b.name))?;
+    }
+    Ok(())
+}
+
 /// Carries out PLAN; what can't be removed is reported on stderr and left.
-pub fn apply(root: &Path, plan: &[Remove]) {
+pub fn apply(b: &saman::Blocking, plan: &[Remove]) {
     for r in plan {
         let done = match r {
             Remove::Container(name) => run::limited(
+                b,
                 Path::new("podman"),
                 &["rm", "-f", "-t", "0", name],
                 &[],
                 run::SYSTEMCTL_LIMIT,
             )
             .map(|_| ()),
-            Remove::Unit(name) => run::systemctl_ok(&["reset-failed", name]).map(|_| ()),
-            Remove::Folder(dir) => fs::remove_dir_all(dir).map_err(villa::Error::from),
-            Remove::Bundle(name) => {
-                fs::remove_dir_all(root.join("bin").join(name)).map_err(villa::Error::from)
-            }
+            Remove::Unit(name) => run::systemctl_ok(b, &["reset-failed", name]).map(|_| ()),
+            Remove::Slice(name) => run::systemctl_ok(b, &["stop", name]).map(|_| ()),
         };
         if let Err(e) = done {
             annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
@@ -308,6 +333,8 @@ mod tests {
                     mem_cap_mib: 256,
                     reserve_mib: 128,
                 },
+                jobs: 1,
+                probe: false,
                 expected: None,
                 bundle: "v1".into(),
                 unit: Some(format!("run-{job}-1")),
@@ -385,20 +412,11 @@ mod tests {
                 folder("hubB", "b1", AttemptState::Finished, true, 90_000),
                 folder("hubB", "b2", AttemptState::Lost, false, 90_000),
             ],
-            bundles: vec![
-                bundle("v0", true, 0),
-                bundle("v1", false, 1),
-                bundle("v2", false, 2),
-                bundle("v3", false, 3),
-                // put there after v3: a hub's update about to serve
-                bundle("v4", false, 4),
-            ],
             slices: None,
         };
         let owner = Owner {
             hub_id: "hubA",
             prefix: "run",
-            own_bundle: "v3",
         };
         assert_eq!(
             plan(&owner, &seen),
@@ -406,16 +424,12 @@ mod tests {
                 Remove::Container("run-a2".into()),
                 Remove::Container("run-px-a2".into()),
                 Remove::Unit("run-a2-1".into()),
-                Remove::Folder("/r/jobs/hubA-a2.1".into()),
-                Remove::Folder("/r/jobs/hubA-a4.1".into()),
-                Remove::Bundle("v2".into()),
             ]
         );
         // hub B, same prefix and root: only B's
         let b = Owner {
             hub_id: "hubB",
             prefix: "run",
-            own_bundle: "v3",
         };
         assert_eq!(
             plan(&b, &seen),
@@ -423,31 +437,84 @@ mod tests {
                 Remove::Container("run-a3".into()),
                 Remove::Container("run-b1".into()),
                 Remove::Unit("run-b1-1".into()),
-                Remove::Folder("/r/jobs/hubB-b1.1".into()),
-                Remove::Folder("/r/jobs/hubB-b2.1".into()),
-                Remove::Bundle("v2".into()),
             ]
         );
-        // another prefix of the same hub sees none of these containers or units; serving from v1, it removes no
-        // bundle: v0 is in use, and every other one came after v1
+        // another prefix of the same hub sees none of these containers or units
         let other = Owner {
             hub_id: "hubA",
             prefix: "flt",
-            own_bundle: "v1",
         };
-        let p = plan(&other, &seen);
-        assert!(p.iter().all(|r| matches!(r, Remove::Folder(_))), "{p:?}");
-        // a serve outside a bundle removes no bundle at all
-        let loose = Owner {
+        assert_eq!(plan(&other, &seen), vec![]);
+    }
+
+    // [D] pure (runner disk spec §12): job folders and bundles are the disk engine's now: the cleanup removes neither,
+    // however old or collected (containers and units stay its; `Remove` has no folder or bundle)
+    #[test]
+    fn cleanup_no_longer_removes_job_folders_or_bundles() {
+        let seen = Seen {
+            folders: vec![
+                folder("hubA", "a2", AttemptState::Finished, true, 10),
+                folder("hubA", "a4", AttemptState::Finished, false, 9 * 86_400),
+            ],
+            ..Seen::default()
+        };
+        let owner = Owner {
             hub_id: "hubA",
             prefix: "run",
-            own_bundle: "",
         };
-        assert!(
-            !plan(&loose, &seen)
-                .iter()
-                .any(|r| matches!(r, Remove::Bundle(_)))
-        );
+        assert_eq!(plan(&owner, &seen), vec![]);
+    }
+
+    // [D] pure (spec §12): an uncollected job folder is a queued job's pin until `keep-uncollected` (3 days); then only
+    // its kind's rules hold it; a collected one goes by `keep`; a running one is active
+    #[test]
+    fn an_uncollected_job_folder_stays_until_keep_uncollected() {
+        let keep = 3 * 86_400;
+        let folders = [
+            folder("hubA", "a1", AttemptState::Running, false, 9 * 86_400),
+            folder("hubA", "a2", AttemptState::Finished, false, 2 * 86_400),
+            folder("hubA", "a3", AttemptState::Finished, false, 4 * 86_400),
+            folder("hubA", "a4", AttemptState::Finished, true, 10),
+        ];
+        let (active, queued) =
+            crate::serve::disk::job_folder_holds(Path::new("/r"), &folders, keep);
+        assert_eq!(active.into_iter().collect::<Vec<_>>(), ["jobs/hubA-a1.1"]);
+        assert_eq!(queued.into_iter().collect::<Vec<_>>(), ["jobs/hubA-a2.1"]);
+    }
+
+    // [D] pure (spec §12, two hubs on one root as in `cleanup_matches_prefix_and_label_only`): the disk is the runner's,
+    // so another hub's uncollected folder is held the same way, read from its own attempt record; its collected one is not
+    #[test]
+    fn another_hubs_uncollected_folder_stays() {
+        let folders = [
+            folder("hubB", "b1", AttemptState::Finished, true, 10),
+            folder("hubB", "b2", AttemptState::Lost, false, 10),
+        ];
+        let (active, queued) =
+            crate::serve::disk::job_folder_holds(Path::new("/r"), &folders, 3 * 86_400);
+        assert!(active.is_empty());
+        assert_eq!(queued.into_iter().collect::<Vec<_>>(), ["jobs/hubB-b2.1"]);
+    }
+
+    // [D] pure (spec §12, kind `version`): the bundle `serve` runs from, every newer one, one a process runs from and one a
+    // running attempt started from stay; of the older ones the newest stays; the rest go, oldest first
+    #[test]
+    fn a_newer_bundle_and_a_held_bundle_stay() {
+        let bundles = [
+            bundle("v0", true, 0),
+            bundle("v1", false, 1),
+            bundle("v2", false, 2),
+            bundle("v2b", false, 3),
+            bundle("v3", false, 4),
+            bundle("v5", false, 5),
+            bundle("v6", false, 6),
+        ];
+        // a running attempt of another hub started from v1
+        let mut running = folder("hubB", "b1", AttemptState::Running, false, 10);
+        running.meta.bundle = "v1".into();
+        let drop = crate::serve::disk::old_bundles("v5", &bundles, &[running], 1);
+        assert_eq!(drop, ["v2", "v2b"]);
+        assert!(crate::serve::disk::old_bundles("", &bundles, &[], 1).is_empty());
     }
 
     fn running_a1() -> Seen {
@@ -464,7 +531,6 @@ mod tests {
     const A: Owner = Owner {
         hub_id: "hubA",
         prefix: "run",
-        own_bundle: "",
     };
 
     /// [D] A labelled container of ours whose job's slice is gone is an orphan (its unit died, or it started outside
@@ -484,6 +550,47 @@ mod tests {
         seen.slices = Some(HashSet::from(["a1".to_string()]));
         assert_eq!(plan(&A, &seen), vec![]);
         seen.slices = None;
+        assert_eq!(plan(&A, &seen), vec![]);
+    }
+
+    /// [D] (serve frame loop design, 7a: the desktop kept 16 empty job slices up) The job slice of a job of ours whose
+    /// attempts all ended (finished or lost) is stopped, after the containers and units.
+    #[test]
+    fn the_cleanup_stops_an_empty_job_slice_of_an_ended_attempt() {
+        let seen = Seen {
+            folders: vec![
+                folder("hubA", "a2", AttemptState::Finished, true, 10),
+                folder("hubA", "a5", AttemptState::Lost, false, 10),
+            ],
+            slices: Some(HashSet::from(["a5".to_string(), "a2".to_string()])),
+            ..Seen::default()
+        };
+        assert_eq!(
+            plan(&A, &seen),
+            vec![
+                Remove::Slice("drgnx-runner-work-a2.slice".into()),
+                Remove::Slice("drgnx-runner-work-a5.slice".into()),
+            ]
+        );
+    }
+
+    /// [D] (7a) A job slice stays while an attempt of its job runs (an earlier attempt's end leaves it up), when its job
+    /// is another hub's, and when no folder names its job.
+    #[test]
+    fn a_running_or_foreign_job_slice_stays() {
+        let seen = Seen {
+            folders: vec![
+                folder("hubA", "a1", AttemptState::Running, false, 10),
+                folder("hubA", "a1", AttemptState::Finished, true, 10),
+                folder("hubB", "b1", AttemptState::Finished, true, 10),
+            ],
+            slices: Some(HashSet::from([
+                "a1".to_string(),
+                "b1".to_string(),
+                "zz".to_string(),
+            ])),
+            ..Seen::default()
+        };
         assert_eq!(plan(&A, &seen), vec![]);
     }
 

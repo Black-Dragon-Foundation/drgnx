@@ -1,0 +1,245 @@
+//! The `jobs.sizing` setting as the hub reads it (job-sizing design §5.9): the user's table (JSON, as the settings stack
+//! hands it) decoded into [`forseti::SizingSettings`], per machine. `forseti` is pure and takes no JSON, so the decode
+//! lives here, beside the queue that asks for it.
+
+use forseti::safety::Level;
+use forseti::trigger::{Bar, Signal, Trigger, Window};
+use forseti::{RerunMode, SizingSettings, WarmReserve};
+use serde_json::Value;
+
+/// A span in seconds: a number, or a text like `15s`, `10m`, `2h`, `30d`.
+fn span_s(v: &Value) -> Result<u64, String> {
+    if let Some(n) = v.as_u64() {
+        return Ok(n);
+    }
+    let t = v
+        .as_str()
+        .ok_or("a span: a number of seconds or a text like \"15s\"")?;
+    let bad = || format!("{t:?} is not a span (\"15s\", \"10m\", \"2h\", \"30d\")");
+    let (digits, unit) = t.split_at(t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len()));
+    let n: u64 = digits.parse().map_err(|_| bad())?;
+    let by = match unit {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return Err(bad()),
+    };
+    Ok(n.saturating_mul(by))
+}
+
+/// A share in percent: a number, or a text like `25%`.
+fn percent(v: &Value) -> Result<f64, String> {
+    if let Some(n) = v.as_f64() {
+        return Ok(n);
+    }
+    v.as_str()
+        .and_then(|t| t.strip_suffix('%'))
+        .and_then(|t| t.trim().parse().ok())
+        .ok_or_else(|| "a share: a number of percent or a text like \"25%\"".to_string())
+}
+
+fn whole(v: &Value) -> Result<u64, String> {
+    v.as_u64().ok_or_else(|| "a whole number".to_string())
+}
+
+fn number(v: &Value) -> Result<f64, String> {
+    v.as_f64().ok_or_else(|| "a number".to_string())
+}
+
+fn level_of(v: &Value) -> Result<Option<Level>, String> {
+    match v.as_str() {
+        Some("off") => Ok(None),
+        Some("tight") => Ok(Some(Level::Tight)),
+        Some("pressure") => Ok(Some(Level::Pressure)),
+        Some("danger") => Ok(Some(Level::Danger)),
+        _ => Err("\"off\", \"tight\", \"pressure\" or \"danger\"".into()),
+    }
+}
+
+/// The keys of TABLE put over trigger T.
+fn trigger_from(t: &mut Trigger, table: &Value) -> Result<(), String> {
+    let obj = table.as_object().ok_or("a table")?;
+    for (k, v) in obj {
+        let at = |e: String| format!("{k}: {e}");
+        match k.as_str() {
+            "value" => {
+                t.bar = match v.as_str() {
+                    Some("builtin") => Bar::Builtin,
+                    Some("admission") => Bar::Admission,
+                    _ => Bar::Percent(percent(v).map_err(at)?),
+                }
+            }
+            "window" => {
+                t.window = match v.as_str() {
+                    Some("avg10") => Window::Avg10,
+                    Some("avg60") => Window::Avg60,
+                    Some("avg300") => Window::Avg300,
+                    _ => return Err(at("\"avg10\", \"avg60\" or \"avg300\"".into())),
+                }
+            }
+            "for" => t.for_s = span_s(v).map_err(at)?,
+            "up-to" => t.up_to = level_of(v).map_err(at)?,
+            "settle" => t.settle_s = Some(span_s(v).map_err(at)?),
+            other => return Err(format!("{other}: not a trigger setting")),
+        }
+    }
+    Ok(())
+}
+
+/// BASE with the keys of the `jobs.sizing` table V put over it (the keys of §5.9; `machine` is [`for_machine`]'s). An
+/// error names the key.
+fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String> {
+    let mut s = base.clone();
+    let obj = v.as_object().ok_or("`jobs.sizing` is a table")?;
+    for (k, v) in obj {
+        let at = |e: String| format!("jobs.sizing.{k}: {e}");
+        match k.as_str() {
+            "cap-margin" => s.cap_margin = number(v).map_err(at)?,
+            "reserve-margin" => s.reserve_margin = number(v).map_err(at)?,
+            "warm-reserve" => {
+                s.warm_reserve = match v.as_str() {
+                    Some("cold") => WarmReserve::Cold,
+                    Some("typical") => WarmReserve::Typical,
+                    Some("auto") => WarmReserve::Auto,
+                    _ => return Err(at("\"cold\", \"typical\" or \"auto\"".into())),
+                }
+            }
+            "warm-hits" => s.warm_hits = whole(v).map_err(at)? as usize,
+            "oom-rerun" => {
+                s.oom_rerun = match v.as_str() {
+                    Some("off") => RerunMode::Off,
+                    Some("once") => RerunMode::Once,
+                    Some("smart") => RerunMode::Smart,
+                    _ => return Err(at("\"off\", \"once\" or \"smart\"".into())),
+                }
+            }
+            "oom-rerun-max" => s.oom_rerun_max = whole(v).map_err(at)? as u32,
+            "oom-bump" => s.oom_bump = number(v).map_err(at)?,
+            "cold-runs" => s.cold_runs = whole(v).map_err(at)?.max(1) as usize,
+            "heavy-units" => s.heavy_units = whole(v).map_err(at)? as usize,
+            "keep-warm" => s.keep_warm = whole(v).map_err(at)? as usize,
+            "keep-for" => s.keep_for_s = span_s(v).map_err(at)?,
+            "probes" => s.probes = whole(v).map_err(at)? as u32,
+            "heavy-share" => s.heavy_share_pct = percent(v).map_err(at)? as u64,
+            "unit-mib" => s.unit_mib = whole(v).map_err(at)?.max(1),
+            "settle" => s.settle_s = span_s(v).map_err(at)?,
+            "danger-settle" => s.danger_settle_s = span_s(v).map_err(at)?,
+            "free-share" => s.free_share_pct = percent(v).map_err(at)? as u64,
+            "evict-max" => s.evict_max = whole(v).map_err(at)? as u32,
+            "triggers" => {
+                let table = v.as_object().ok_or_else(|| at("a table".into()))?;
+                for (name, t) in table {
+                    let signal = Signal::ALL
+                        .into_iter()
+                        .find(|sig| sig.name() == name)
+                        .ok_or_else(|| at(format!("{name}: not a signal")))?;
+                    trigger_from(s.triggers.of_mut(signal), t)
+                        .map_err(|e| at(format!("{name}.{e}")))?;
+                }
+            }
+            "machine" => {}
+            other => return Err(format!("jobs.sizing.{other}: not a sizing setting")),
+        }
+    }
+    Ok(s)
+}
+
+/// The settings of MACHINE from V, the `jobs.sizing` table: its own keys over the defaults, then `machine.<MACHINE>`'s
+/// over those. A null table (nothing set) is the defaults.
+pub fn for_machine(v: &Value, machine: &str) -> villa::Result<SizingSettings> {
+    if v.is_null() {
+        return Ok(SizingSettings::default());
+    }
+    let base = from_value(&SizingSettings::default(), v).map_err(villa::Error::invalid)?;
+    match v.get("machine").and_then(|m| m.get(machine)) {
+        Some(own) => from_value(&base, own).map_err(villa::Error::invalid),
+        None => Ok(base),
+    }
+}
+
+/// The settings of MACHINE from the user's table USER, then a project's table PROJECT (its own settings file) for what
+/// makes the rules safer only ([`SizingSettings::only_safer`]): the project's keys are read over the machine's settings,
+/// so a key it leaves out stays, and a key that is less safe is refused. The names of the refused keys come back.
+pub fn resolve(
+    user: &Value,
+    project: Option<&Value>,
+    machine: &str,
+) -> villa::Result<(SizingSettings, Vec<&'static str>)> {
+    let base = for_machine(user, machine)?;
+    let Some(project) = project.filter(|p| !p.is_null()) else {
+        return Ok((base, vec![]));
+    };
+    let asked = from_value(&base, project).map_err(villa::Error::invalid)?;
+    Ok(base.only_safer(&asked))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // [D] pure: the table of §5.9 decodes; a machine's own keys go over the user's; a wrong key or value names itself
+    #[test]
+    fn the_sizing_table_decodes_per_machine() {
+        let v = json!({
+            "cap-margin": 1.3,
+            "keep-for": "7d",
+            "heavy-share": "30%",
+            "oom-rerun": "once",
+            "triggers": {"psi-full": {"value": "40%", "for": "20s", "up-to": "pressure"}},
+            "machine": {"desktop": {"probes": 2, "triggers": {"psi-some": {"value": "30%", "window": "avg60", "for": "30s", "up-to": "pressure"}}}},
+        });
+        let user = for_machine(&v, "laptop").unwrap();
+        assert_eq!(user.cap_margin, 1.3);
+        assert_eq!(user.keep_for_s, 7 * 86_400);
+        assert_eq!(user.heavy_share_pct, 30);
+        assert_eq!(user.oom_rerun, RerunMode::Once);
+        assert_eq!(user.probes, 1);
+        assert_eq!(user.triggers.psi_full.for_s, 20);
+        let desk = for_machine(&v, "desktop").unwrap();
+        assert_eq!(desk.probes, 2);
+        assert_eq!(desk.cap_margin, 1.3);
+        assert_eq!(desk.triggers.psi_some.for_s, 30);
+        assert_eq!(
+            for_machine(&Value::Null, "x").unwrap(),
+            SizingSettings::default()
+        );
+        let e = for_machine(&json!({"cap-margn": 1}), "x").unwrap_err();
+        assert!(e.to_string().contains("cap-margn"), "{e}");
+        let e = for_machine(&json!({"oom-rerun": "often"}), "x").unwrap_err();
+        assert!(e.to_string().contains("oom-rerun"), "{e}");
+    }
+
+    // [D] pure: a project's table may make the rules safer and never looser than the user's or the machine's own
+    // (design §5.9): a lower `cap-margin`, fewer `cold-runs`, a shorter `settle` and more `probes` are refused by name; a
+    // higher `cap-margin` and more `cold-runs` hold; a key the project leaves out is the machine's
+    #[test]
+    fn a_project_table_cannot_loosen_the_machines() {
+        let user = json!({
+            "cap-margin": 1.3,
+            "machine": {"desktop": {"cap-margin": 1.5, "settle": "30s", "probes": 1}},
+        });
+        // the desktop asks 1.5; the project asks less, and a shorter settle, and more probes: all refused
+        let loose = json!({"cap-margin": 1.2, "settle": "10s", "probes": 4, "cold-runs": 5});
+        let (s, refused) = resolve(&user, Some(&loose), "desktop").unwrap();
+        assert_eq!(s.cap_margin, 1.5, "the machine's own value holds");
+        assert_eq!(s.settle_s, 30);
+        assert_eq!(s.probes, 1);
+        assert_eq!(s.cold_runs, 5, "more cold runs is safer: taken");
+        assert_eq!(refused, ["cap-margin", "settle", "probes"]);
+        // the same table on another machine: the user's 1.3 is the bar
+        let (s, refused) = resolve(&user, Some(&json!({"cap-margin": 1.4})), "laptop").unwrap();
+        assert_eq!(s.cap_margin, 1.4);
+        assert!(refused.is_empty(), "{refused:?}");
+        // no project table, or a null one: the machine's own
+        for none in [None, Some(&Value::Null)] {
+            let (s, refused) = resolve(&user, none, "desktop").unwrap();
+            assert_eq!(s.cap_margin, 1.5);
+            assert!(refused.is_empty());
+        }
+        // a table that does not read is an error naming its key
+        let e = resolve(&user, Some(&json!({"oom-rerun": "often"})), "desktop").unwrap_err();
+        assert!(e.to_string().contains("oom-rerun"), "{e}");
+    }
+}

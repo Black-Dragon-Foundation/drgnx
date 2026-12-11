@@ -1,0 +1,55 @@
+//! The editor's end of the hub link: `erindi`'s [`Hub`](erindi::Hub), the work pool its tasks run on, and the inbox its
+//! events reach the UI thread by. Nothing here waits: a call is queued and answered by a task of the pool, and a task
+//! tells the UI thread by a [`Msg`].
+
+use crate::inbox::Post;
+use erindi::Hub;
+use std::sync::Arc;
+
+/// What the link's tasks tell the UI thread. Each message only says what to read again; the state itself is read from
+/// its owner (the settings, the index's status), never carried here.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Msg {
+    /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
+    Model(Box<glitnir::plan::CostModel>),
+    /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
+    Settings,
+    /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.
+    Index(Box<crate::index::View>),
+    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the next frame lands its result.
+    Saved,
+    /// The link's state changed (`erindi::Hub::watch_state`): the UI thread reads it again.
+    Hub,
+}
+
+/// The hub, the pool and the way to the UI thread. Cheap to clone.
+#[derive(Clone)]
+pub struct Link {
+    hub: Arc<Hub>,
+    pool: saman::Handle,
+    post: Post<Msg>,
+}
+
+impl Link {
+    pub fn new(hub: Hub, pool: saman::Handle, post: Post<Msg>) -> Link {
+        Link {
+            hub: Arc::new(hub),
+            pool,
+            post,
+        }
+    }
+
+    pub fn hub(&self) -> &Hub {
+        &self.hub
+    }
+
+    /// The pool the link's tasks run on.
+    pub fn pool(&self) -> &saman::Handle {
+        &self.pool
+    }
+
+    /// Tells the UI thread.
+    pub fn tell(&self, m: Msg) {
+        self.post.send(m);
+    }
+}

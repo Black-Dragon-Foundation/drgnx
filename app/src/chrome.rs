@@ -1,0 +1,576 @@
+//! The chrome's documents: the window, its title row, tabs, breadcrumb, status bar, dock headers and the notices are Luau
+//! parts (`app/chrome/*.luau`) that the app ships inside itself and the user may override (docs/guide/customising.md).
+//!
+//! Two Luau states hold them. The shipped parts run in a `Builtin` state, from the sources compiled into the binary. An
+//! override is the file `<config>/chrome/<part>.luau`; it runs in a `User` state, and a part it defines replaces the
+//! shipped one of the same name. So:
+//! - a broken override changes nothing: the last good part (an older override, else the shipped part) keeps running, and
+//!   one notice says why (the Luau error with its line);
+//! - an edit of an override applies at once: the folder is watched (`notify`, no polling) and the part loads again;
+//! - `chrome.reset PART` renames the override to `<part>.luau.bak-<stamp>` (it never deletes it) and loads the shipped part;
+//! - `--default-chrome` ([`Mode::Shipped`]) never makes the `User` state, so no file in the folder is read.
+//!
+//! The one store of a part's source is its place: the shipped table here, or the override's file. Nothing keeps a copy.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::fd::BorrowedFd;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use kvardi::Lp;
+use mynd::lua::{Lua, Trust, Watch};
+use mynd::{Args, Documents, InstanceId, List, LpRect, Obj, Placement};
+use tafl::{Engine, Model, Origin};
+use tidindi::{DedupTag, Level, Notice, Notices};
+
+use crate::models::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
+use crate::models::notices::NoticeRow;
+use crate::models::view::{Slot, WindowView};
+use crate::models::workbench::{Group, Tab};
+
+/// The parts the app ships, by name: each is a file of `app/chrome/` and the name of an override's file.
+pub const PARTS: [(&str, &str); 7] = [
+    ("window", include_str!("../chrome/window.luau")),
+    ("title_row", include_str!("../chrome/title_row.luau")),
+    ("tabs", include_str!("../chrome/tabs.luau")),
+    ("breadcrumb", include_str!("../chrome/breadcrumb.luau")),
+    ("status_bar", include_str!("../chrome/status_bar.luau")),
+    ("dock_header", include_str!("../chrome/dock_header.luau")),
+    ("notices", include_str!("../chrome/notices.luau")),
+];
+
+/// The width of the notices' stack (logical px) and the room each toast takes.
+const TOAST_W: f32 = 360.0;
+const TOAST_H: f32 = 84.0;
+/// Where the stack starts: under the title row, at the right, clear of the window's edge.
+const TOAST_TOP: f32 = 44.0;
+const TOAST_EDGE: f32 = 14.0;
+
+/// Whether the user's overrides count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Only the shipped parts (`--default-chrome`): no `User` state is made, no file is read.
+    Shipped,
+    /// The shipped parts and the overrides in this folder.
+    Overrides(PathBuf),
+}
+
+/// What one OS window has open.
+struct Open {
+    window: InstanceId,
+    notices: InstanceId,
+}
+
+/// The documents of every window, the two Luau states that define them, and the watch on the overrides.
+pub struct ChromeDocs {
+    docs: Documents,
+    builtin: Lua,
+    user: Option<Lua>,
+    dir: Option<PathBuf>,
+    watch: Option<Watch>,
+    /// The watch is on the overrides' folder itself (not on a folder above it, while the folder is not made yet).
+    watching_dir: bool,
+    /// The parts whose override is loaded now.
+    overridden: BTreeSet<String>,
+    /// The parts whose last override load failed (their notice is said once, and taken away when one loads).
+    failed: BTreeSet<String>,
+    open: BTreeMap<u64, Open>,
+    notices: Arc<Notices>,
+}
+
+fn source_name(part: &str) -> PathBuf {
+    PathBuf::from(format!("shipped/{part}.luau"))
+}
+
+fn key(part: &str) -> DedupTag {
+    DedupTag(format!("chrome:{part}"))
+}
+
+/// What a probe of a part's first presentation may take (CPU time of the UI thread): a part that takes longer is a load
+/// error, as a formula past its budget is.
+const PROBE_BUDGET: Duration = Duration::from_millis(250);
+
+/// The title of every command of the registry, by id: a control a part builds with no name is named by its command's.
+fn command_titles() -> villa::Result<std::collections::HashMap<String, String>> {
+    Ok(bod::Registry::linked()?
+        .list()
+        .map(|c| (c.id.0.clone(), c.title.clone()))
+        .collect())
+}
+
+/// The model types the parts read.
+fn expose_all(docs: &mut Documents) {
+    docs.expose::<TitleRow>();
+    docs.expose::<StatusBar>();
+    docs.expose::<Crumbs>();
+    docs.expose::<DockHeader>();
+    docs.expose::<Tab>();
+    docs.expose::<Group>();
+    docs.expose::<Slot>();
+    docs.expose::<WindowView>();
+    docs.expose::<NoticeRow>();
+}
+
+/// The first presentation of a T with no data, in a document of its own in DOCS: what it has no name for. A problem the
+/// state noted while it built counts too.
+fn first_presentation<T: Model + Default>(
+    e: &mut Engine,
+    docs: &mut Documents,
+    lua: &Lua,
+) -> Vec<String> {
+    docs.register("chrome-probe", |ui, args| {
+        ui.show(args.obj::<T>(0)?);
+        Ok(())
+    });
+    let obj = e.write(Origin::Model, |w| w.insert(T::default()));
+    let at = Placement {
+        window: 0,
+        rect: whole((1000.0, 600.0)),
+    };
+    let mut said = Vec::new();
+    let opened = lua.bounded(PROBE_BUDGET, || {
+        let i = docs.open(e, "chrome-probe", Args::new().with_obj(obj), at)?;
+        docs.sync(e);
+        Ok::<_, villa::Error>(i)
+    });
+    match opened {
+        Ok(i) => {
+            said.extend(lua.take_problems());
+            if said.is_empty() && !docs.unnamed_controls(e, i).is_empty() {
+                said.push("A control of the part has no name.".to_owned());
+            }
+            docs.close(e, i);
+        }
+        Err(err) => said.push(err.to_string()),
+    }
+    said.extend(lua.take_problems());
+    said
+}
+
+impl ChromeDocs {
+    /// The documents for MODE: every shipped part is loaded, then every override that is there.
+    pub fn new(
+        b: &saman::Blocking,
+        e: &mut Engine,
+        mode: Mode,
+        notices: Arc<Notices>,
+    ) -> villa::Result<ChromeDocs> {
+        let mut docs = Documents::new();
+        expose_all(&mut docs);
+        let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
+        let titles = command_titles()?;
+        builtin.set_command_titles(titles.clone());
+        for (part, src) in PARTS {
+            builtin.load_source(e, &mut docs, &source_name(part), src)?;
+        }
+        let (user, dir) = match mode {
+            Mode::Shipped => (None, None),
+            Mode::Overrides(dir) => {
+                let user = Lua::new(e, &mut docs, Trust::User)?;
+                user.set_command_titles(titles);
+                (Some(user), Some(dir))
+            }
+        };
+        let mut me = ChromeDocs {
+            docs,
+            builtin,
+            user,
+            dir,
+            watch: None,
+            watching_dir: false,
+            overridden: BTreeSet::new(),
+            failed: BTreeSet::new(),
+            open: BTreeMap::new(),
+            notices,
+        };
+        me.load_overrides(b, e);
+        me.rewatch(b);
+        Ok(me)
+    }
+
+    /// The documents, for a frame, a hit and a text.
+    pub fn documents(&mut self) -> &mut Documents {
+        &mut self.docs
+    }
+
+    /// The documents, read only.
+    pub fn docs(&self) -> &Documents {
+        &self.docs
+    }
+
+    /// The override of PART's file, when the mode has a folder.
+    fn path_of(&self, part: &str) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(format!("{part}.luau")))
+    }
+
+    /// Every file of the folder that names a part is loaded; any other `.luau` file is said once and left alone.
+    fn load_overrides(&mut self, b: &saman::Blocking, e: &mut Engine) {
+        let Some(dir) = self.dir.clone() else { return };
+        let Ok(rd) = eitri::fs::read_dir(b, &dir) else {
+            return;
+        };
+        let mut names: Vec<PathBuf> = rd.flatten().map(|f| f.path()).collect();
+        names.sort();
+        for p in names {
+            self.changed_file(b, e, &p);
+        }
+    }
+
+    /// Make the watch again over the override files that are loaded and the folder. A folder that is not there yet is
+    /// not given up: its nearest folder that exists is watched, and the folder is watched as soon as it is made.
+    fn rewatch(&mut self, b: &saman::Blocking) {
+        let (Some(user), Some(dir)) = (self.user.as_mut(), self.dir.clone()) else {
+            return;
+        };
+        self.watching_dir = eitri::fs::is_dir(b, &dir);
+        let target = if self.watching_dir {
+            Some(dir)
+        } else {
+            dir.ancestors()
+                .skip(1)
+                .find(|a| eitri::fs::is_dir(b, a))
+                .map(Path::to_path_buf)
+        };
+        let Some(target) = target else {
+            self.watch = None;
+            return;
+        };
+        match user.watch_dirs(b, &[target]) {
+            Ok(w) => self.watch = Some(w),
+            Err(err) => {
+                self.watch = None;
+                tracing::warn!("the chrome's overrides are not watched: {err}");
+            }
+        }
+    }
+
+    /// Readable when an override file changed ([`ChromeDocs::reload`] reads what changed).
+    pub fn watch_fd(&self) -> Option<BorrowedFd<'_>> {
+        self.watch.as_ref().map(Watch::fd)
+    }
+
+    /// Load again the parts whose files changed since the last call (never waits). True when a part loaded or went.
+    pub fn reload(&mut self, b: &saman::Blocking, e: &mut Engine) -> bool {
+        let Some(w) = self.watch.as_mut() else {
+            return false;
+        };
+        let mut paths = w.changed();
+        if !self.watching_dir {
+            // the folder was not there: something moved on the way to it. Watch what exists now; when the folder is
+            // there, read what it holds (the watch is made first, so a file made meanwhile is not missed).
+            if paths.is_empty() {
+                return false;
+            }
+            self.rewatch(b);
+            if !self.watching_dir {
+                return false;
+            }
+            self.load_overrides(b, e);
+            return !self.overridden.is_empty();
+        }
+        paths.sort();
+        paths.dedup();
+        let mut any = false;
+        for p in paths {
+            any |= self.changed_file(b, e, &p);
+        }
+        any
+    }
+
+    /// File P changed (or was found at the start). A `<part>.luau` is loaded when it exists and unloaded when it does not.
+    fn changed_file(&mut self, b: &saman::Blocking, e: &mut Engine, p: &Path) -> bool {
+        if p.extension().and_then(|x| x.to_str()) != Some("luau") {
+            return false;
+        }
+        let Some(part) = p.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else {
+            return false;
+        };
+        if !PARTS.iter().any(|(n, _)| *n == part) {
+            let names: Vec<&str> = PARTS.iter().map(|(n, _)| *n).collect();
+            self.say(
+                &key(&part),
+                Level::Warning,
+                format!("{part}.luau is no chrome part"),
+                format!(
+                    "The chrome parts are {}. This file is not loaded.",
+                    names.join(", ")
+                ),
+            );
+            return false;
+        }
+        self.load_part(b, e, &part)
+    }
+
+    /// Why the part PART at PATH may not run, or none. The file loads in a scratch state: its own engine (with the model
+    /// it shows), its own documents and its own Luau, all dropped when the check ends, so the app's engine gets nothing.
+    /// The part's first presentation runs there on a model with no data, through the code a window runs: a control with
+    /// no name, a build that fails or runs past [`PROBE_BUDGET`] is the answer. The running state is never touched. A file
+    /// that does not load at all is the real load's to report. A part with no model of its own to show (the window, the
+    /// tabs, the notices) has no first presentation to run.
+    pub fn probe(b: &saman::Blocking, app: &Engine, part: &str, path: &Path) -> Option<String> {
+        if !matches!(
+            part,
+            "title_row" | "status_bar" | "breadcrumb" | "dock_header"
+        ) {
+            return None;
+        }
+        let mut e = Engine::new(app.pool(), Arc::new(crate::displays::Clock));
+        let mut docs = Documents::new();
+        expose_all(&mut docs);
+        let mut lua = Lua::new(&mut e, &mut docs, Trust::User).ok()?;
+        lua.load(b, &mut e, &mut docs, path).ok()?;
+        let said = match part {
+            "title_row" => first_presentation::<TitleRow>(&mut e, &mut docs, &lua),
+            "status_bar" => first_presentation::<StatusBar>(&mut e, &mut docs, &lua),
+            "breadcrumb" => first_presentation::<Crumbs>(&mut e, &mut docs, &lua),
+            _ => first_presentation::<DockHeader>(&mut e, &mut docs, &lua),
+        };
+        said.into_iter().next()
+    }
+
+    /// Part PART's override is loaded again from its file, or taken out when the file is gone.
+    fn load_part(&mut self, b: &saman::Blocking, e: &mut Engine, part: &str) -> bool {
+        let Some(path) = self.path_of(part) else {
+            return false;
+        };
+        if self.user.is_none() {
+            return false;
+        }
+        if eitri::fs::is_file(b, &path)
+            && let Some(why) = Self::probe(b, e, part, &path)
+        {
+            // the part never reached the running state: the last good part keeps running
+            self.failed.insert(part.to_owned());
+            self.say(
+                &key(part),
+                Level::Warning,
+                format!("{part}.luau did not load"),
+                format!("{why} The last good {part} part stays."),
+            );
+            return false;
+        }
+        let Some(user) = self.user.as_mut() else {
+            return false;
+        };
+        if eitri::fs::is_file(b, &path) {
+            match user.load(b, e, &mut self.docs, &path) {
+                Ok(()) => {
+                    self.overridden.insert(part.to_owned());
+                    if self.failed.remove(part) {
+                        self.clear(&key(part));
+                    }
+                    true
+                }
+                Err(err) => {
+                    // the old definitions stay: the last good part keeps running
+                    self.failed.insert(part.to_owned());
+                    self.say(
+                        &key(part),
+                        Level::Warning,
+                        format!("{part}.luau did not load"),
+                        format!("{err} The last good {part} part stays."),
+                    );
+                    false
+                }
+            }
+        } else {
+            self.drop_override(e, part, &path)
+        }
+    }
+
+    /// The override of PART at PATH is out: the shipped part runs again.
+    fn drop_override(&mut self, e: &mut Engine, part: &str, path: &Path) -> bool {
+        let was = self.overridden.remove(part);
+        if self.failed.remove(part) {
+            self.clear(&key(part));
+        }
+        if !was {
+            return false;
+        }
+        if let Some(user) = self.user.as_mut() {
+            user.unload(e, &mut self.docs, path);
+        }
+        if let Some((_, src)) = PARTS.iter().find(|(n, _)| *n == part)
+            && let Err(err) = self
+                .builtin
+                .load_source(e, &mut self.docs, &source_name(part), src)
+        {
+            tracing::error!("the shipped chrome part {part} did not load: {err}");
+        }
+        true
+    }
+
+    /// Put the override of PART aside as `<part>.luau.bak-<STAMP>` (it is never deleted) and run the shipped part. The new
+    /// name is the answer; a part with no file is an error.
+    pub fn reset(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        part: &str,
+        stamp: &str,
+    ) -> villa::Result<PathBuf> {
+        if !PARTS.iter().any(|(n, _)| *n == part) {
+            return Err(villa::Error::not_found(format!(
+                "There is no chrome part called `{part}`."
+            )));
+        }
+        let path = self.path_of(part).ok_or_else(|| {
+            villa::Error::unavailable(
+                "The editor runs with its default chrome: nothing is overridden.",
+            )
+        })?;
+        if !eitri::fs::is_file(b, &path) {
+            return Err(villa::Error::not_found(format!(
+                "The part `{part}` has no override to reset."
+            )));
+        }
+        let aside = path.with_file_name(format!("{part}.luau.bak-{stamp}"));
+        eitri::rename_file(b, &path, &aside)?;
+        self.drop_override(e, part, &path);
+        Ok(aside)
+    }
+
+    /// What the builds since the last call could not raise (a control that came out with no name, a presentation that
+    /// failed): one notice each, which names the control. A control with no name is built with its command's id as its
+    /// name, so no control is ever nameless.
+    pub fn report_problems(&mut self) {
+        let mut all = self.builtin.take_problems();
+        if let Some(u) = &self.user {
+            all.extend(u.take_problems());
+        }
+        for p in all {
+            self.say(
+                &DedupTag(format!("chrome:build:{p}")),
+                Level::Warning,
+                "A chrome part has a problem".to_owned(),
+                p,
+            );
+        }
+    }
+
+    fn say(&self, k: &DedupTag, level: Level, title: String, text: String) {
+        self.notices.post(Notice {
+            source: "chrome".into(),
+            level,
+            title,
+            text,
+            key: Some(k.clone()),
+            ..Notice::default()
+        });
+    }
+
+    fn clear(&self, k: &DedupTag) {
+        self.notices.post(Notice {
+            source: "chrome".into(),
+            key: Some(k.clone()),
+            clear: true,
+            ..Notice::default()
+        });
+    }
+
+    /// OS window W has its documents: the `window` document on VIEW over SIZE (logical px), and the notices' stack.
+    pub fn open_window(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        view: Obj<WindowView>,
+        toasts: List<NoticeRow>,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        let window = self.docs.open(
+            e,
+            "window",
+            Args::new().with_obj(view),
+            Placement {
+                window: w,
+                rect: whole(size),
+            },
+        )?;
+        let notices = self.docs.open(
+            e,
+            "notices",
+            Args::new().with_list(toasts),
+            Placement {
+                window: w,
+                rect: stack(size, 0),
+            },
+        )?;
+        self.open.insert(w, Open { window, notices });
+        Ok(())
+    }
+
+    /// Window W is SIZE now, with TOASTS toasts showing.
+    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: usize) {
+        let Some(o) = self.open.get(&w) else { return };
+        let (win, not) = (o.window, o.notices);
+        for (i, rect) in [(win, whole(size)), (not, stack(size, toasts))] {
+            if let Err(err) = self.docs.place(i, Placement { window: w, rect }) {
+                tracing::warn!("window {w}'s chrome is not placed: {err}");
+            }
+        }
+    }
+
+    /// The instances of window W, bottom first: its `window` and its notices.
+    pub fn roots(&self, w: u64) -> Vec<InstanceId> {
+        self.open
+            .get(&w)
+            .map(|o| vec![o.window, o.notices])
+            .unwrap_or_default()
+    }
+
+    /// The `window` document of W, for a test's look at what it drew.
+    pub fn window_root(&self, w: u64) -> Option<InstanceId> {
+        self.open.get(&w).map(|o| o.window)
+    }
+
+    /// Window W is gone: its documents close.
+    pub fn close_window(&mut self, e: &mut Engine, w: u64) {
+        if let Some(o) = self.open.remove(&w) {
+            self.docs.close(e, o.window);
+            self.docs.close(e, o.notices);
+        }
+    }
+
+    /// The windows that have documents.
+    pub fn windows(&self) -> Vec<u64> {
+        self.open.keys().copied().collect()
+    }
+
+    /// The load errors of the parts, each beside its name (a test reads them; the user reads the notice).
+    pub fn errors(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for lua in [Some(&self.builtin), self.user.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            out.extend(
+                lua.errors()
+                    .iter()
+                    .map(|(p, m)| (p.display().to_string(), m.clone())),
+            );
+        }
+        out
+    }
+
+    /// The parts whose override runs now.
+    pub fn overridden(&self) -> Vec<String> {
+        self.overridden.iter().cloned().collect()
+    }
+}
+
+/// The window's whole area: the `window` document fills it.
+fn whole(size: (f32, f32)) -> LpRect {
+    LpRect::new(Lp(0.0), Lp(0.0), Lp(size.0), Lp(size.1))
+}
+
+/// The notices' stack at the window's top right, as tall as N toasts (no toast: no area, so it takes no click).
+fn stack(size: (f32, f32), n: usize) -> LpRect {
+    let h = TOAST_H * n as f32;
+    LpRect::new(
+        Lp((size.0 - TOAST_W - TOAST_EDGE).max(0.0)),
+        Lp(TOAST_TOP),
+        Lp(if n == 0 { 0.0 } else { TOAST_W }),
+        Lp(h),
+    )
+}

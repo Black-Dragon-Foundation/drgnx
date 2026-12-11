@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "engine_bench_false"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# a bench target that is not benched: `--all-targets` never builds it (its `test` is off by default too)
+[[bench]]
+name = "k"
+path = "benches/k.rs"
+bench = false

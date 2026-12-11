@@ -91,6 +91,9 @@ pub struct Opts {
     /// The `pass_fds` may hold listening sockets: a networked job's own proxy listeners, which its job-exec serves. Off,
     /// a listening socket among them is the hub's, never given to a child, and a debug build refuses it.
     pub pass_listeners: bool,
+    /// Whose process the child's group is (`groups::Owner`): a hub child (the default) is reaped by the next start and
+    /// ended by the forced end; a job's process outlives the hub and is the job store's to adopt or end.
+    pub owner: crate::groups::Owner,
 }
 
 /// A descriptor the child gets at the number `target` (3 or more; each target once). The same `fd` may go to
@@ -159,17 +162,55 @@ pub struct Child {
 /// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
 /// is consumed: its `PassFd`s are dropped once the child is started.
 pub async fn spawn(spec: Spec) -> io::Result<Child> {
-    start(spec)
+    registered(start(spec)?, &Opts::default()).await
+}
+
+/// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
+/// a runtime, in a setup message that the queue's owner runs at once): the child is registered on the caller's thread.
+pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
+    let child = start(spec)?;
+    let opts = Opts::default();
+    if !opts.inherit_group {
+        crate::groups::register(b, child.pid, opts.owner);
+    }
+    Ok(child)
 }
 
 /// [`spawn`] with OPTS: redirected streams, a controlling terminal, niceness, all of stderr.
 pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
-    start_with(spec, opts, |_| {})
+    registered(start_with(spec, opts, |_| {})?, opts).await
+}
+
+/// CHILD registered as a live group of OPTS's owner (the forced end of the hub kills the live groups, `groups`), unless
+/// it stays in its parent's group. The registration reads the child's start time in `/proc`, on saman's `FS` class. A
+/// child that cannot be registered is killed: nothing would end it with the hub.
+async fn registered(child: Child, opts: &Opts) -> io::Result<Child> {
+    if opts.inherit_group {
+        return Ok(child);
+    }
+    let (pid, owner) = (child.pid, opts.owner);
+    match saman::blocking::FS
+        .run("draugr-register", move |b| {
+            crate::groups::register(b, pid, owner)
+        })
+        .await
+    {
+        Ok(()) => Ok(child),
+        Err(e) => {
+            kill_cancelled(-pid);
+            Err(io::Error::other(e))
+        }
+    }
 }
 
 /// [`spawn_with`] for a caller with no runtime: the child is a `std::process::Child` (its pipes the std ones, nothing
-/// keeps its stderr), its group and descriptors as for [`spawn`]. For a worker whose child is a shell on a pty.
-pub fn spawn_std(spec: &Spec, opts: &Opts) -> io::Result<std::process::Child> {
+/// keeps its stderr), its group and descriptors as for [`spawn`]. For a worker whose child is a shell on a pty. The
+/// start waits for the child to exec (and for the spawn lock), so the caller shows the [`saman::Blocking`] token.
+pub fn spawn_std(
+    _b: &saman::Blocking,
+    spec: &Spec,
+    opts: &Opts,
+) -> io::Result<std::process::Child> {
     launch(spec, opts, |_| {}, |mut cmd| hlaup::spawn(|| cmd.spawn()))
 }
 
@@ -205,10 +246,16 @@ pub fn exec(spec: &Spec) -> io::Error {
 /// `--die-with-parent` and `PR_SET_PDEATHSIG` fire when the *forking thread* exits, so a child forked from a pool
 /// thread would be killed when that thread retires.
 pub async fn spawn_pinned(spec: Spec) -> io::Result<Child> {
+    spawn_pinned_with(spec, &Opts::default()).await
+}
+
+/// [`spawn_pinned`] with OPTS (a job's process: `owner: JobStore`).
+pub async fn spawn_pinned_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
     let gone = || io::Error::other("the draugr-spawner thread is gone");
     let (reply, answer) = oneshot::channel();
     let job = Job {
         spec,
+        opts: opts.clone(),
         runtime: Handle::current(),
         reply,
     };
@@ -219,6 +266,7 @@ pub async fn spawn_pinned(spec: Spec) -> io::Result<Child> {
 /// A spawn for the `draugr-spawner` thread: the spec, the caller's runtime and where the child goes.
 struct Job {
     spec: Spec,
+    opts: Opts,
     runtime: Handle,
     reply: oneshot::Sender<io::Result<Child>>,
 }
@@ -235,13 +283,21 @@ fn spawner() -> io::Result<mpsc::Sender<Job>> {
     SPAWNER
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<Job>();
-            saman::spawn_thread("draugr-spawner", move || {
+            saman::spawn_thread("draugr-spawner", move |b| {
                 for job in rx {
                     // a test holds this to keep the spawner from starting a job it has queued
                     #[cfg(test)]
                     drop(saman::lock(&SPAWNER_STALL));
                     let _rt = job.runtime.enter();
-                    if let Err(Ok(child)) = job.reply.send(start(job.spec)) {
+                    let started = start_with(job.spec, &job.opts, |_| {});
+                    // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not
+                    // one of them
+                    if let Ok(child) = &started
+                        && !job.opts.inherit_group
+                    {
+                        crate::groups::register(b, child.pid, job.opts.owner);
+                    }
+                    if let Err(Ok(child)) = job.reply.send(started) {
                         // The caller stopped waiting: nobody owns this child, so its group ends now.
                         kill_cancelled(-child.pid);
                     }
@@ -303,6 +359,7 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
             }
         })
     });
+    // its caller registers it as a live group (`registered`, or the spawner thread)
     Ok(Child {
         inner,
         pid,
@@ -607,6 +664,7 @@ impl Child {
         }
         let status = self.inner.wait().await?;
         self.exited = true;
+        crate::groups::forget(self.pid);
         if let Some(reader) = self.reader.take() {
             // real time, whatever clock a test installed: the grandchild holding stderr open is a real process
             tokio::select! {
@@ -695,11 +753,14 @@ mod tests {
         (r, w)
     }
 
-    /// Everything readable from `r` until EOF, or `None` when no EOF came within 30 s (a writer is still open; the
+    /// Everything readable from `r` until EOF, or the timeout when no EOF came within 30 s (a writer is still open; the
     /// deadline only bounds a failure).
-    fn read_to_eof(r: OwnedFd) -> Option<String> {
+    fn read_to_eof(
+        b: &saman::Blocking,
+        r: OwnedFd,
+    ) -> Result<String, std::sync::mpsc::RecvTimeoutError> {
         let (tx, rx) = std::sync::mpsc::channel();
-        saman::spawn_thread("read-to-eof", move || {
+        saman::spawn_thread("read-to-eof", move |_| {
             let mut s = String::new();
             if let Err(e) = io::Read::read_to_string(&mut std::fs::File::from(r), &mut s) {
                 tracing::debug!(error = %e, "the read ended early");
@@ -709,7 +770,7 @@ mod tests {
             }
         })
         .unwrap();
-        rx.recv_timeout(Duration::from_secs(30)).ok()
+        saman::recv_timeout(b, &rx, Duration::from_secs(30))
     }
 
     fn pass(fd: &Arc<OwnedFd>, target: i32) -> PassFd {
@@ -723,9 +784,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "a hub's listening socket was passed to a child")]
     fn a_hubs_listening_socket_is_never_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock =
+            saman::entry(|b| eitri::socket::listen_unix(b, dir.path().join("s")).unwrap()).unwrap();
         saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let sock = std::os::unix::net::UnixListener::bind(dir.path().join("s")).unwrap();
             let fd = Arc::new(OwnedFd::from(sock.try_clone().unwrap()));
             let mut spec = sh("exit 0", true);
             spec.pass_fds.push(pass(&fd, 3));
@@ -735,55 +797,54 @@ mod tests {
 
     #[test]
     fn passed_fds_arrive_at_their_numbers() {
-        saman::block_on_current(async {
-            // Targets 3, 4, 5, listed out of order.
-            let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
-            let mut spec = sh(
-                "for n in 3 4 5; do echo fd$n > /dev/fd/$n; done; exit 0",
-                true,
-            );
-            for (i, target) in [(0, 5), (1, 3), (2, 4)] {
-                spec.pass_fds.push(PassFd {
-                    fd: Arc::new(pipes[i].1.try_clone().unwrap()),
-                    target,
-                });
-            }
-            let reads: Vec<OwnedFd> = pipes.into_iter().map(|(r, _)| r).collect();
-            let mut child = spawn(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            let got: Vec<_> = reads.into_iter().map(read_to_eof).collect();
-            assert_eq!(
-                got,
-                [
-                    Some("fd5\n".into()),
-                    Some("fd3\n".into()),
-                    Some("fd4\n".into())
-                ]
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                // Targets 3, 4, 5, listed out of order.
+                let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
+                let mut spec = sh(
+                    "for n in 3 4 5; do echo fd$n > /dev/fd/$n; done; exit 0",
+                    true,
+                );
+                for (i, target) in [(0, 5), (1, 3), (2, 4)] {
+                    spec.pass_fds.push(PassFd {
+                        fd: Arc::new(pipes[i].1.try_clone().unwrap()),
+                        target,
+                    });
+                }
+                let reads: Vec<OwnedFd> = pipes.into_iter().map(|(r, _)| r).collect();
+                let mut child = spawn(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                let got: Vec<_> = reads.into_iter().map(|r| read_to_eof(b, r)).collect();
+                assert_eq!(
+                    got,
+                    [Ok("fd5\n".into()), Ok("fd3\n".into()), Ok("fd4\n".into())]
+                );
 
-            // Targets that are the sources' own numbers, rotated: a dup2 in list order would overwrite a source
-            // before it is moved.
-            let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
-            let nums: Vec<i32> = pipes.iter().map(|(_, w)| w.as_raw_fd()).collect();
-            let script = format!(
-                "for n in {} {} {}; do echo fd$n > /dev/fd/$n; done; exit 0",
-                nums[0], nums[1], nums[2]
-            );
-            let mut spec = sh(&script, true);
-            let (reads, writes): (Vec<OwnedFd>, Vec<OwnedFd>) = pipes.into_iter().unzip();
-            let writes: Vec<Arc<OwnedFd>> = writes.into_iter().map(Arc::new).collect();
-            for i in 0..3 {
-                spec.pass_fds.push(pass(&writes[i], nums[(i + 1) % 3]));
-            }
-            drop(writes);
-            let mut child = spawn(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            let got: Vec<_> = reads.into_iter().map(read_to_eof).collect();
-            let want: Vec<_> = (0..3)
-                .map(|i| Some(format!("fd{}\n", nums[(i + 1) % 3])))
-                .collect();
-            assert_eq!(got, want);
+                // Targets that are the sources' own numbers, rotated: a dup2 in list order would overwrite a source
+                // before it is moved.
+                let pipes: Vec<_> = (0..3).map(|_| pipe()).collect();
+                let nums: Vec<i32> = pipes.iter().map(|(_, w)| w.as_raw_fd()).collect();
+                let script = format!(
+                    "for n in {} {} {}; do echo fd$n > /dev/fd/$n; done; exit 0",
+                    nums[0], nums[1], nums[2]
+                );
+                let mut spec = sh(&script, true);
+                let (reads, writes): (Vec<OwnedFd>, Vec<OwnedFd>) = pipes.into_iter().unzip();
+                let writes: Vec<Arc<OwnedFd>> = writes.into_iter().map(Arc::new).collect();
+                for i in 0..3 {
+                    spec.pass_fds.push(pass(&writes[i], nums[(i + 1) % 3]));
+                }
+                drop(writes);
+                let mut child = spawn(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                let got: Vec<_> = reads.into_iter().map(|r| read_to_eof(b, r)).collect();
+                let want: Vec<_> = (0..3)
+                    .map(|i| Ok(format!("fd{}\n", nums[(i + 1) % 3])))
+                    .collect();
+                assert_eq!(got, want);
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -830,21 +891,24 @@ mod tests {
 
     #[test]
     fn spawn_drops_passed_fds() {
-        saman::block_on_current(async {
-            let (r, w) = pipe();
-            let mut spec = sh("exit 0", true);
-            spec.pass_fds.push(PassFd {
-                fd: Arc::new(w),
-                target: 3,
-            });
-            let mut child = spawn(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            assert_eq!(
-                read_to_eof(r).as_deref(),
-                Some(""),
-                "a copy of the write end is still open"
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (r, w) = pipe();
+                let mut spec = sh("exit 0", true);
+                spec.pass_fds.push(PassFd {
+                    fd: Arc::new(w),
+                    target: 3,
+                });
+                let mut child = spawn(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                assert_eq!(
+                    read_to_eof(b, r),
+                    Ok(String::new()),
+                    "a copy of the write end is still open"
+                );
+            })
         })
+        .unwrap();
     }
 
     /// GL-T6-1: another thread closes a held number that is a target; std's exec-report socket may take it, and the
@@ -949,7 +1013,7 @@ mod tests {
                 .to_vec(),
                 ..sh("", false)
             };
-            let mut child = saman::spawn_blocking("pinned-spawn", || {
+            let mut child = saman::spawn_blocking("pinned-spawn", |_| {
                 Handle::current().block_on(spawn_pinned(spec))
             })
             .await
@@ -964,7 +1028,7 @@ mod tests {
                 .expect("the runtime is running");
             let entry = format!("/proc/self/task/{tid}");
             stund::real::timeout(Duration::from_secs(30), async {
-                while std::path::Path::new(&entry).exists() {
+                while eitri::fs::present_async(&std::path::Path::new(&entry)).await {
                     tokio::task::yield_now().await;
                 }
             })
@@ -1019,17 +1083,20 @@ mod tests {
 
     #[test]
     fn pinned_spawn_passes_fds_too() {
-        saman::block_on_current(async {
-            let (r, w) = pipe();
-            let mut spec = sh("echo pinned >&3", true);
-            spec.pass_fds.push(PassFd {
-                fd: Arc::new(w),
-                target: 3,
-            });
-            let mut child = spawn_pinned(spec).await.unwrap();
-            assert!(child.wait().await.unwrap().unwrap().success());
-            assert_eq!(read_to_eof(r).as_deref(), Some("pinned\n"));
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (r, w) = pipe();
+                let mut spec = sh("echo pinned >&3", true);
+                spec.pass_fds.push(PassFd {
+                    fd: Arc::new(w),
+                    target: 3,
+                });
+                let mut child = spawn_pinned(spec).await.unwrap();
+                assert!(child.wait().await.unwrap().unwrap().success());
+                assert_eq!(read_to_eof(b, r), Ok("pinned\n".to_owned()));
+            })
         })
+        .unwrap();
     }
 
     #[test]
@@ -1161,7 +1228,9 @@ mod tests {
     fn a_stream_sent_to_a_file_is_written_there_and_not_piped() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let log = eitri::open_append(&dir.path().join("log"), Some(0o600)).unwrap();
+            let log = eitri::open_append_async(&dir.path().join("log"), Some(0o600))
+                .await
+                .unwrap();
             let fd: OwnedFd = log.into();
             let to = Redirect::To(Arc::new(fd));
             let o = opts(|o| {
@@ -1174,7 +1243,9 @@ mod tests {
             assert!(child.take_stdout().is_none(), "stdout is not a pipe");
             assert!(child.wait().await.unwrap().unwrap().success());
             assert_eq!(child.stderr_tail(), "", "stderr is not kept");
-            let text = eitri::read_string(&dir.path().join("log"), 1 << 20).unwrap();
+            let text = eitri::read_string_async(&dir.path().join("log"), 1 << 20)
+                .await
+                .unwrap();
             assert!(text.contains("out") && text.contains("err"), "{text}");
         })
     }
@@ -1292,7 +1363,9 @@ mod tests {
             pass_fds: vec![],
             new_session: false,
         };
-        let out = crate::run::run(spec, Duration::from_secs(60)).unwrap();
+        let out = saman::entry(|b| crate::run::run(b, spec, Duration::from_secs(60)))
+            .unwrap()
+            .unwrap();
         assert_eq!(out.status.code(), Some(7), "{}", out.stderr_text());
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -1303,22 +1376,26 @@ mod tests {
 
     #[test]
     fn a_std_child_leads_its_group_and_writes_where_it_was_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        let log: OwnedFd = eitri::open_append(&dir.path().join("log"), Some(0o600))
-            .unwrap()
-            .into();
-        let to = Redirect::To(Arc::new(log));
-        let o = opts(|o| {
-            o.stdout = to.clone();
-            o.stderr = to.clone();
-            o.stdin = Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into()));
-        });
-        let mut child = spawn_std(&sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
-        assert!(child.wait().unwrap().success());
-        let text = eitri::read_string(&dir.path().join("log"), 1 << 20).unwrap();
-        assert!(text.contains("std-child"), "{text}");
-        let pgid: i32 = text.lines().last().unwrap().trim().parse().unwrap();
-        assert_eq!(pgid, child.id() as i32, "the child leads its group");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log: OwnedFd = eitri::open_append(b, &dir.path().join("log"), Some(0o600))
+                .unwrap()
+                .into();
+            let to = Redirect::To(Arc::new(log));
+            let o = opts(|o| {
+                o.stdout = to.clone();
+                o.stderr = to.clone();
+                o.stdin = Some(Arc::new(eitri::fs::open(b, "/dev/null").unwrap().into()));
+            });
+            let mut child =
+                spawn_std(b, &sh("echo std-child; ps -o pgid= -p $$", true), &o).unwrap();
+            assert!(child.wait().unwrap().success());
+            let text = eitri::read_string(b, &dir.path().join("log"), 1 << 20).unwrap();
+            assert!(text.contains("std-child"), "{text}");
+            let pgid: i32 = text.lines().last().unwrap().trim().parse().unwrap();
+            assert_eq!(pgid, child.id() as i32, "the child leads its group");
+        })
+        .unwrap();
     }
 
     #[test]

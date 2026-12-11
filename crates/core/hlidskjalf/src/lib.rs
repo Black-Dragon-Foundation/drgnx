@@ -1,14 +1,14 @@
 //! Hlidskjalf ("the high seat"): a buffer text's line model for the minimap, the scroll bar's marks and folding.
 //!
-//! One model per buffer text, keyed by the host (Nidhogg keys it by the text's address, so indirect buffers share
-//! it).  It holds the text's lines (`index`), the marks the owner sends, the fold table, the hidden lines and the
-//! trail of visited positions.  Positions are Emacs's: 1-based characters over the whole text, narrowing ignored.
-//! Marks, folds, hidden ranges and the trail are positions shifted on every edit; lines come from the index.
+//! One model per `vefr::Buffer`, owned by the host that shows it.  It holds the text's lines (`index`), the marks the
+//! owner sends, the fold table, the hidden lines and the trail of visited positions.  Positions are `vefr`'s: 0-based
+//! chars over the whole text, an end exclusive.  Marks, folds, hidden ranges and the trail are positions shifted on
+//! every edit; lines come from the index.
 //!
-//! The first build of a large text runs on a thread of its own from a copy of the text; edits made meanwhile are
-//! kept and replayed when it is installed.  Everything else runs on the host's main thread.
+//! The first build of a large text (`BACKGROUND_BYTES` or more) runs on a thread of its own from a copy of the text;
+//! edits made meanwhile are kept and replayed when it is installed.  Everything else runs on the host's thread.
+//! The hidden ranges are derived: the owner of the folds (`skjal::View.folds`) tells them after each change.
 
-pub mod abi;
 pub mod derived;
 pub mod index;
 pub mod search;
@@ -16,6 +16,7 @@ pub mod sections;
 
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
+use vefr::Buffer;
 
 pub use index::{BLANK, Line, LineIndex, RUNS, Run, Widths};
 use regex_lite::Regex;
@@ -76,6 +77,75 @@ pub struct Stale;
 /// What the build thread hands back: the lines, the MARK sections and the headings found in them.
 type Built = (LineIndex, Vec<Section>, Vec<Section>);
 
+/// A background build reads its text in parts of about this many bytes, and looks for its end between them.
+const BUILD_PART: usize = 1 << 20;
+
+/// TEXT cut after a newline in parts of PART bytes or a little more: every part holds whole lines. A text with no
+/// newline is one part, and an empty text is one empty part.
+fn split_lines(text: &[u8], part: usize) -> Vec<&[u8]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let from = (start + part).min(text.len());
+        let end = text[from - 1..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(text.len(), |at| from + at);
+        parts.push(&text[start..end]);
+        start = end;
+    }
+    if parts.is_empty() {
+        parts.push(text);
+    }
+    parts
+}
+
+/// What a test sees of the builds: a gate that holds a build before it reads, and the bytes the builds read.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct BuildProbe {
+    gate: Arc<std::sync::atomic::AtomicBool>,
+    read: Arc<std::sync::atomic::AtomicU64>,
+    /// The build threads that were started and have not ended.
+    alive: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[cfg(test)]
+impl BuildProbe {
+    /// A build thread starts: counted until the guard ends with the thread.
+    fn launch(&self) -> Launched {
+        self.alive.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Launched(self.clone())
+    }
+
+    fn parsed(&self, bytes: usize) {
+        self.read
+            .fetch_add(bytes as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A build thread in the probe's count.
+#[cfg(test)]
+struct Launched(BuildProbe);
+
+#[cfg(test)]
+impl Launched {
+    fn wait_for_gate(&self) {
+        while self.0.gate.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Launched {
+    fn drop(&mut self) {
+        self.0
+            .alive
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The host's current character widths (`hlid_set_widths`): a model's lines are built with the snapshot current then.
 static WIDTHS: Mutex<Option<Arc<Widths>>> = Mutex::new(None);
 
@@ -95,18 +165,21 @@ pub fn set_widths(ranges: Vec<(u32, u32, u8)>) -> u64 {
     next
 }
 
-/// The most buffers whose widest line a model keeps (hscroll design §3.2: one entry per buffer).
-const WIDEST_KEPT: usize = 8;
+/// A text of this many bytes or more is built on a thread of its own.
+pub const BACKGROUND_BYTES: usize = 1 << 20;
 
 pub struct Model {
-    multibyte: bool,
-    tab_width: u16,
+    tab_width: u32,
     /// The character widths the lines were built with.
     widths: Arc<Widths>,
-    /// The widest line per buffer: (buffer, generation, BEGV, ZV, columns), the latest first.
-    widest: Vec<(u64, u64, u64, u64, u32)>,
+    /// The widest visible line's columns, with the generation it was found at.
+    widest: Option<(u64, u32)>,
     idx: Option<LineIndex>,
     building: Option<(JoinHandle<Built>, Vec<Pending>)>,
+    /// The running build's token: another build, or the end of the model, tells it to stop.
+    build_cancel: saman::Cancel,
+    #[cfg(test)]
+    probe: BuildProbe,
     /// The MARK sections' expression, and the sections found with it (kept with the lines: built and edited with them).
     section_re: Option<Regex>,
     sections: Vec<Section>,
@@ -148,15 +221,18 @@ fn compile(re: &str) -> villa::Result<Regex> {
 }
 
 impl Model {
-    /// A model of the text in PARTS; built on a thread of its own when BACKGROUND.
-    pub fn build(parts: &[&[u8]], multibyte: bool, tab_width: u16, background: bool) -> Model {
+    /// A model of the text in BUF, tabs TAB_WIDTH columns wide; built on a thread of its own from a text of
+    /// [`BACKGROUND_BYTES`] or more.
+    pub fn build(buf: &Buffer, tab_width: u32) -> Model {
         let mut m = Model {
-            multibyte,
             tab_width,
             widths: widths(),
-            widest: Vec::new(),
+            widest: None,
             idx: None,
             building: None,
+            build_cancel: saman::Cancel::new(),
+            #[cfg(test)]
+            probe: BuildProbe::default(),
             section_re: None,
             sections: Vec::new(),
             heading_re: None,
@@ -178,12 +254,15 @@ impl Model {
             edits: 0,
             generation: 0,
         };
-        m.rebuild(parts, background);
+        m.rebuild(buf);
         m
     }
 
     /// Read the text again (lines only: marks, folds and the trail are positions and stay).
-    pub fn rebuild(&mut self, parts: &[&[u8]], background: bool) {
+    pub fn rebuild(&mut self, buf: &Buffer) {
+        let background = buf.len_bytes() >= BACKGROUND_BYTES;
+        // the build that runs reads a text that is gone: it ends, with its copy of it
+        self.build_cancel.cancel();
         self.generation += 1;
         self.text_gen += 1;
         self.widths = widths();
@@ -192,14 +271,41 @@ impl Model {
         if let Some(s) = &mut self.search {
             s.restart();
         }
+        // a text that cannot be read (a mapped file that went) leaves no lines: the model is stale
+        let Ok(text) = buf.rope().to_vec() else {
+            self.building = None;
+            self.idx = None;
+            self.stale = true;
+            return;
+        };
         if background {
-            let text: Vec<u8> = parts.concat();
-            let (mb, tw, ws) = (self.multibyte, self.tab_width, self.widths.clone());
+            let (tw, ws) = (self.tab_width, self.widths.clone());
             let (re, hre) = (self.section_re.clone(), self.heading_re.clone());
-            let h = saman::spawn_thread("hlidskjalf-build", move || {
-                let idx = LineIndex::new(index::parse_with(&[&text], mb, tw, true, &ws));
-                let found = re.map_or_else(Vec::new, |re| sections::scan(&re, &text, 1, mb));
-                let heads = hre.map_or_else(Vec::new, |re| sections::scan(&re, &text, 1, mb));
+            let owned = text.clone();
+            let cancel = saman::Cancel::new();
+            #[cfg(test)]
+            let probe = self.probe.launch();
+            let mine = cancel.clone();
+            let h = saman::spawn_thread("hlidskjalf-build", move |_b| {
+                #[cfg(test)]
+                probe.wait_for_gate();
+                let parts = split_lines(&owned, BUILD_PART);
+                let mut lines = Vec::new();
+                for (n, part) in parts.iter().enumerate() {
+                    // another build began: this one's lines would be dropped, so it ends and frees its copy of the text
+                    if mine.is_cancelled() {
+                        return (LineIndex::new(Vec::new()), Vec::new(), Vec::new());
+                    }
+                    #[cfg(test)]
+                    probe.0.parsed(part.len());
+                    lines.extend(index::parse_with(&[part], tw, n + 1 == parts.len(), &ws));
+                }
+                let idx = LineIndex::new(lines);
+                if mine.is_cancelled() {
+                    return (idx, Vec::new(), Vec::new());
+                }
+                let found = re.map_or_else(Vec::new, |re| sections::scan(&re, &owned, 0));
+                let heads = hre.map_or_else(Vec::new, |re| sections::scan(&re, &owned, 0));
                 (idx, found, heads)
             });
             // no thread to be had: the lines are built here, as when no background build was asked for
@@ -208,29 +314,23 @@ impl Model {
                 self.sections.clear();
                 self.headings.clear();
                 self.building = Some((h, Vec::new()));
+                self.build_cancel = cancel;
                 return;
             }
         }
         self.building = None;
         self.idx = Some(LineIndex::new(index::parse_with(
-            parts,
-            self.multibyte,
+            &[&text],
             self.tab_width,
             true,
             &self.widths,
         )));
-        let text = parts.concat();
         let scan = |re: &Option<Regex>| match re {
-            Some(re) => sections::scan(re, &text, 1, self.multibyte),
+            Some(re) => sections::scan(re, &text, 0),
             None => Vec::new(),
         };
         self.sections = scan(&self.section_re);
         self.headings = scan(&self.heading_re);
-    }
-
-    pub fn set_text_kind(&mut self, multibyte: bool, tab_width: u16) {
-        self.multibyte = multibyte;
-        self.tab_width = tab_width;
     }
 
     /// Whether the lines are being built.
@@ -243,7 +343,7 @@ impl Model {
     }
 
     /// Install a finished build (replaying the edits made meanwhile); WAIT blocks until it finishes.
-    pub fn poll(&mut self, wait: bool) {
+    pub fn poll(&mut self, b: &saman::Blocking, wait: bool) {
         let done = match &self.building {
             Some((h, _)) => wait || h.is_finished(),
             None => false,
@@ -254,14 +354,14 @@ impl Model {
         let (h, log) = self.building.take().expect("building");
         self.generation += 1;
         self.text_gen += 1;
-        match h.join() {
+        match saman::join(b, h) {
             Ok((idx, found, heads)) => {
                 self.idx = Some(idx);
                 self.sections = found;
                 self.headings = heads;
                 for p in log {
                     if self
-                        .edit_lines(p.start, p.old_end, p.new_end, &[&p.seg])
+                        .edit_lines(p.start, p.old_end, p.new_end, &p.seg)
                         .is_err()
                     {
                         self.idx = None;
@@ -278,21 +378,24 @@ impl Model {
     }
 
     /// The line index, when built.
-    pub fn index(&mut self) -> Option<&LineIndex> {
-        self.poll(false);
+    pub fn index(&mut self, b: &saman::Blocking) -> Option<&LineIndex> {
+        self.poll(b, false);
         self.idx.as_ref()
     }
 
-    /// The text changed: the OLD-END − START characters from START were replaced by NEW-END − START ones.  SEG is
-    /// the new text of the whole lines the change touched: from the start of START's line to the end of NEW-END's
-    /// line, its newline included.
+    /// The text changed: the OLD-END − START chars from START were replaced by NEW-END − START ones, and BUF is the
+    /// text now. The model reads the whole lines the change touched from BUF: from the start of START's line to the end
+    /// of NEW-END's line, its newline included. A buffer that does not hold the change (its length is not the old text's
+    /// plus the change) makes the model stale: it then needs [`Model::rebuild`].
     pub fn edit(
         &mut self,
+        b: &saman::Blocking,
         start: u64,
         old_end: u64,
         new_end: u64,
-        seg: &[&[u8]],
+        buf: &Buffer,
     ) -> Result<(), Stale> {
+        let seg = segment(buf, start, new_end);
         self.edits += 1;
         self.generation += 1;
         self.text_gen += 1;
@@ -334,20 +437,20 @@ impl Model {
             s.restart();
         }
         self.hidden_lines = None;
-        self.poll(false);
+        self.poll(b, false);
         if let Some((_, log)) = &mut self.building {
             log.push(Pending {
                 start,
                 old_end,
                 new_end,
-                seg: seg.concat(),
+                seg,
             });
             return Ok(());
         }
         if self.stale || self.idx.is_none() {
             return Err(Stale);
         }
-        let r = self.edit_lines(start, old_end, new_end, seg);
+        let r = self.edit_lines(start, old_end, new_end, &seg);
         if r.is_err() {
             self.idx = None;
             self.stale = true;
@@ -362,31 +465,30 @@ impl Model {
         start: u64,
         old_end: u64,
         new_end: u64,
-        seg: &[&[u8]],
+        seg: &[u8],
     ) -> Result<(), Stale> {
         let idx = self.idx.as_mut().ok_or(Stale)?;
-        if start < 1 || old_end < start || new_end < start || old_end > idx.chars() + 1 {
+        if old_end < start || new_end < start || old_end > idx.chars() {
             return Err(Stale);
         }
-        let l0 = idx.line_at(start - 1);
-        let l1 = idx.line_at(old_end - 1);
+        let l0 = idx.line_at(start);
+        let l1 = idx.line_at(old_end);
         let old_chars = idx.start_of(l1 + 1) - idx.start_of(l0);
         // the segment reaches the end of the text when its last line is the text's last
         let to_end = l1 + 1 == idx.lines();
-        let new = index::parse_with(seg, self.multibyte, self.tab_width, to_end, &self.widths);
+        let new = index::parse_with(&[seg], self.tab_width, to_end, &self.widths);
         let new_chars: u64 = new.iter().map(|l| u64::from(l.len)).sum();
         if new_chars + old_end != old_chars + new_end {
             return Err(Stale);
         }
-        let ls = idx.start_of(l0) + 1;
+        let ls = idx.start_of(l0);
         idx.replace(l0, l1 - l0 + 1, new);
-        let text = seg.concat();
         for (re, list) in [
             (&self.section_re, &mut self.sections),
             (&self.heading_re, &mut self.headings),
         ] {
             if let Some(re) = re {
-                sections::edit(list, re, ls, old_chars, &text, self.multibyte);
+                sections::edit(list, re, ls, old_chars, seg);
             }
         }
         Ok(())
@@ -427,8 +529,8 @@ impl Model {
     }
 
     /// The indentation and heading ranges again, when the lines changed since they were found.
-    fn derive(&mut self) {
-        self.poll(false);
+    fn derive(&mut self, b: &saman::Blocking) {
+        self.poll(b, false);
         if !self.raw_folds.is_empty() {
             self.widen_raw_folds();
         }
@@ -455,21 +557,21 @@ impl Model {
     }
 
     /// The MARK sections whose line starts at BEG or after and before END, in order (none while the lines are built).
-    pub fn sections(&mut self, beg: u64, end: u64) -> &[Section] {
-        self.poll(false);
+    pub fn sections(&mut self, b2: &saman::Blocking, beg: u64, end: u64) -> &[Section] {
+        self.poll(b2, false);
         let a = self.sections.partition_point(|s| s.pos < beg);
         let b = self.sections.partition_point(|s| s.pos < end).max(a);
         &self.sections[a..b]
     }
 
     /// The 0-based line of position POS.
-    pub fn line_of(&mut self, pos: u64) -> Option<u64> {
-        Some(self.index()?.line_at(pos.saturating_sub(1)))
+    pub fn line_of(&mut self, b: &saman::Blocking, pos: u64) -> Option<u64> {
+        Some(self.index(b)?.line_at(pos))
     }
 
     /// The position line LINE (0-based) starts at.
-    pub fn pos_of(&mut self, line: u64) -> Option<u64> {
-        Some(self.index()?.start_of(line) + 1)
+    pub fn pos_of(&mut self, b: &saman::Blocking, line: u64) -> Option<u64> {
+        Some(self.index(b)?.start_of(line))
     }
 
     // ---- marks
@@ -541,8 +643,15 @@ impl Model {
     /// node ending at a line's start ends on the line before), a node of one line dropped, and of the nodes starting
     /// on one line only the largest kept (on a tie, the higher kind).  SOURCE's folds elsewhere stay.  Nodes sent while the lines are built move
     /// with the edits as they are, and are widened once the lines are in.
-    pub fn replace_folds(&mut self, source: u8, beg: u64, end: u64, folds: &[Fold]) {
-        self.poll(false);
+    pub fn replace_folds(
+        &mut self,
+        b: &saman::Blocking,
+        source: u8,
+        beg: u64,
+        end: u64,
+        folds: &[Fold],
+    ) {
+        self.poll(b, false);
         let mut all: Vec<Fold> = self
             .folds
             .iter()
@@ -568,21 +677,25 @@ impl Model {
     /// 0 (text) paints nothing.  A line keeps its first [`RUNS`] runs, within its first [`CLASS_COLUMNS`]
     /// characters.  False, and nothing changed, while the lines are built ([`Model::take_classes_missed`] then
     /// answers true once they are).
-    pub fn replace_classes(&mut self, beg: u64, end: u64, spans: &[Span]) -> bool {
-        self.poll(false);
+    pub fn replace_classes(
+        &mut self,
+        b2: &saman::Blocking,
+        beg: u64,
+        end: u64,
+        spans: &[Span],
+    ) -> bool {
+        self.poll(b2, false);
         let Some(idx) = self.idx.as_mut() else {
             self.classes_missed = true;
             return false;
         };
-        let (b, e) = (beg.max(1) - 1, end.max(beg).max(1) - 1);
+        let (b, e) = (beg, end.max(beg));
         let (first, last) = (idx.line_at(b), idx.line_at(e));
         let lo = idx.start_of(first);
         let hi = idx.start_of(last + 1);
         let mut order: Vec<&Span> = spans
             .iter()
-            .filter(|s| {
-                s.class != 0 && s.end > s.beg && s.end - 1 > lo && s.beg.saturating_sub(1) < hi
-            })
+            .filter(|s| s.class != 0 && s.end > s.beg && s.end > lo && s.beg < hi)
             .collect();
         order.sort_by_key(|s| std::cmp::Reverse(s.end - s.beg));
         let n = (last - first + 1) as usize;
@@ -593,7 +706,7 @@ impl Model {
             class,
         } in &order
         {
-            let (sb, se) = (sb.saturating_sub(1).max(lo), (se - 1).min(hi));
+            let (sb, se) = (sb.max(lo), se.min(hi));
             let mut l = idx.line_at(sb);
             while l <= last && idx.start_of(l) < se {
                 let start = idx.start_of(l);
@@ -636,8 +749,8 @@ impl Model {
 
     /// Whether class runs were refused while the lines were built and the lines are there now; the answer clears it
     /// (the producer then runs over the whole text).
-    pub fn take_classes_missed(&mut self) -> bool {
-        self.poll(false);
+    pub fn take_classes_missed(&mut self, b: &saman::Blocking) -> bool {
+        self.poll(b, false);
         let missed = self.classes_missed && self.idx.is_some();
         if missed {
             self.classes_missed = false;
@@ -650,12 +763,17 @@ impl Model {
         self.folds.iter().any(|f| f.source == source)
     }
 
-    /// Replace SOURCE's folds with LINES, each (first line, last line, kind) with lines from 1 (the hub's ranges of a
-    /// buffer with no parser of its own, design §7.4): each from its first line's start to its last line's end, the
-    /// newline left out; a range past the text's lines is cut to them, one of a single line dropped, and of those
-    /// starting on one line the largest kept.  False, and nothing changed, while the lines are built.
-    pub fn set_fold_lines(&mut self, source: u8, lines: &[(u32, u32, u8)]) -> bool {
-        self.poll(false);
+    /// Replace SOURCE's folds with LINES, each (first line, last line, kind) with lines from 0: each from its first
+    /// line's start to its last line's end, the newline left out; a range past the text's lines is cut to them, one of a
+    /// single line dropped, and of those starting on one line the largest kept.  False, and nothing changed, while the
+    /// lines are built.
+    pub fn set_fold_lines(
+        &mut self,
+        b2: &saman::Blocking,
+        source: u8,
+        lines: &[(u32, u32, u8)],
+    ) -> bool {
+        self.poll(b2, false);
         let Some(idx) = self.idx.as_ref() else {
             return false;
         };
@@ -663,15 +781,12 @@ impl Model {
         let all: Vec<Fold> = lines
             .iter()
             .filter_map(|&(a, b, kind)| {
-                let (a, b) = (
-                    u64::from(a).checked_sub(1)?,
-                    u64::from(b).checked_sub(1)?.min(n.saturating_sub(1)),
-                );
+                let (a, b) = (u64::from(a), u64::from(b).min(n.saturating_sub(1)));
                 (b > a).then(|| {
                     let nl = u64::from(b + 1 < n);
                     Fold {
-                        beg: idx.start_of(a) + 1,
-                        end: idx.start_of(b) + 1 + u64::from(idx.line(b).len) - nl,
+                        beg: idx.start_of(a),
+                        end: idx.start_of(b) + u64::from(idx.line(b).len) - nl,
                         kind,
                         depth: 0,
                         source,
@@ -714,8 +829,13 @@ impl Model {
     }
 
     /// The folds overlapping [BEG, END), in order (the model's own ranges found again first, when the lines changed).
-    pub fn folds(&mut self, beg: u64, end: u64) -> impl Iterator<Item = &Fold> {
-        self.derive();
+    pub fn folds(
+        &mut self,
+        b: &saman::Blocking,
+        beg: u64,
+        end: u64,
+    ) -> impl Iterator<Item = &Fold> {
+        self.derive(b);
         self.folds
             .iter()
             .filter(move |f| f.end > beg && f.beg < end)
@@ -723,32 +843,36 @@ impl Model {
 
     /// The display width in columns of POS's line (`Line::cols`), for the horizontal strip's rows that are cut while
     /// their line fits; `None` before the first build.
-    pub fn cols_at(&mut self, pos: u64) -> Option<u32> {
-        let l = self.line_of(pos)?;
-        Some(self.index()?.line(l).cols)
+    pub fn cols_at(&mut self, b: &saman::Blocking, pos: u64) -> Option<u32> {
+        let l = self.line_of(b, pos)?;
+        Some(self.index(b)?.line(l).cols)
     }
 
     /// Whether POS's visible line is folded: a fold starts on it and the lines after it, up to the next visible line,
     /// are hidden (what a fold arrow shows pointing right, and the terminal's `▸`).
-    pub fn folded_at(&mut self, pos: u64) -> bool {
-        let Some(l) = self.line_of(pos) else {
+    pub fn folded_at(&mut self, b2: &saman::Blocking, pos: u64) -> bool {
+        let Some(l) = self.line_of(b2, pos) else {
             return false;
         };
-        let (Some(a), b) = (self.pos_of(l), self.pos_of(l + 1).unwrap_or(u64::MAX)) else {
+        let (Some(a), b) = (
+            self.pos_of(b2, l),
+            self.pos_of(b2, l + 1).unwrap_or(u64::MAX),
+        ) else {
             return false;
         };
-        self.folds(a, b).any(|f| f.beg >= a && f.beg < b) && !self.hidden_in(a, b).is_empty()
+        self.folds(b2, a, b).any(|f| f.beg >= a && f.beg < b)
+            && !self.hidden_in(b2, a, b).is_empty()
     }
 
     /// The fold to toggle at POS: the largest one that starts on POS's line, else the innermost one holding POS.
-    pub fn fold_at(&mut self, pos: u64) -> Option<Fold> {
-        self.derive();
-        let line = self.line_of(pos);
+    pub fn fold_at(&mut self, b2: &saman::Blocking, pos: u64) -> Option<Fold> {
+        self.derive(b2);
+        let line = self.line_of(b2, pos);
         if let Some(l) = line {
             let mut best: Option<Fold> = None;
             for i in 0..self.folds.len() {
                 let f = self.folds[i];
-                if self.line_of(f.beg) == Some(l)
+                if self.line_of(b2, f.beg) == Some(l)
                     && best.is_none_or(|b| f.end - f.beg > b.end - b.beg)
                 {
                     best = Some(f);
@@ -792,42 +916,43 @@ impl Model {
     }
 
     /// The lines the widest line's queries have walked since the lines were built (the tests' locality measure).
-    pub fn widest_scanned(&mut self) -> u64 {
-        self.index().map_or(0, LineIndex::scanned)
+    pub fn widest_scanned(&mut self, b: &saman::Blocking) -> u64 {
+        self.index(b).map_or(0, LineIndex::scanned)
     }
 
     /// The tab width and the character widths' generation the lines were built with: a host whose own differ builds
     /// the lines again before it trusts [`Model::widest`].
-    pub fn built_with(&self) -> (u16, u64) {
+    pub fn built_with(&self) -> (u32, u64) {
         (self.tab_width, self.widths.generation)
     }
 
-    /// The columns of the widest visible line of BUFFER's accessible part BEGV..ZV (the folded lines left out), `None`
-    /// while the lines are built.  Kept per buffer until the lines or the hidden ones change, so a publish with no edit
-    /// asks nothing of the index; after an edit only the chunks it rewrote walk their lines.
-    pub fn widest(&mut self, buffer: u64, begv: u64, zv: u64) -> Option<u32> {
+    /// The columns of the widest visible line (the folded lines left out), `None` while the lines are built.  Kept until
+    /// the lines or the hidden ones change, so a call with no edit asks nothing of the index; after an edit only the
+    /// chunks it rewrote walk their lines.
+    pub fn widest(&mut self, b: &saman::Blocking) -> Option<u32> {
         let generation = self.generation;
-        if let Some(i) = self.widest.iter().position(|e| e.0 == buffer) {
-            let e = self.widest[i];
-            if (e.1, e.2, e.3) == (generation, begv, zv) {
-                return Some(e.4);
-            }
-            self.widest.remove(i);
+        if let Some((g, cols)) = self.widest
+            && g == generation
+        {
+            return Some(cols);
         }
-        let first = self.line_of(begv)?;
-        let last = self.line_of(zv)?;
-        self.hidden_lines()?;
+        let last = self.index(b)?.lines().saturating_sub(1);
+        self.hidden_lines(b)?;
         let (h, idx) = (self.hidden_lines.as_deref()?, self.idx.as_mut()?);
-        let cols = idx.widest(first, last, h);
-        self.widest.insert(0, (buffer, generation, begv, zv, cols));
-        self.widest.truncate(WIDEST_KEPT);
+        let cols = idx.widest(0, last, h);
+        self.widest = Some((generation, cols));
         Some(cols)
     }
 
     /// The hidden ranges whose start lies in [BEG, END): each one's line (0-based, the line its start is on: the fold's
     /// first line, which stays visible unless another range hides it), how many lines it hides, and its name.
-    pub fn hidden_in(&mut self, beg: u64, end: u64) -> Vec<(u64, u64, Option<Box<str>>)> {
-        self.poll(false);
+    pub fn hidden_in(
+        &mut self,
+        b2: &saman::Blocking,
+        beg: u64,
+        end: u64,
+    ) -> Vec<(u64, u64, Option<Box<str>>)> {
+        self.poll(b2, false);
         let Some(idx) = self.idx.as_ref() else {
             return Vec::new();
         };
@@ -837,8 +962,8 @@ impl Model {
             .zip(&self.hidden_names[a..])
             .take_while(|(r, _)| r.0 < end)
             .filter_map(|(&(b, e), n)| {
-                let head = idx.line_at(b - 1);
-                let z = idx.line_at(e - 1) + 1;
+                let head = idx.line_at(b);
+                let z = idx.line_at(e) + 1;
                 (z > head + 1).then(|| (head, z - head - 1, n.clone()))
             })
             .collect()
@@ -851,15 +976,15 @@ impl Model {
     }
 
     /// The visible lines (the text's lines but the hidden ones), when the lines are built.
-    pub fn visible_lines(&mut self) -> Option<u64> {
-        let hidden: u64 = self.hidden_lines()?.iter().map(|r| r.1 - r.0).sum();
+    pub fn visible_lines(&mut self, b: &saman::Blocking) -> Option<u64> {
+        let hidden: u64 = self.hidden_lines(b)?.iter().map(|r| r.1 - r.0).sum();
         Some(self.idx.as_ref()?.lines() - hidden)
     }
 
     /// The line (0-based) of visible row ROW: past each hidden run that starts at or before it; `None` past the text's
     /// end or while the lines are not built.
-    pub fn visible_line(&mut self, row: u64) -> Option<u64> {
-        self.hidden_lines()?;
+    pub fn visible_line(&mut self, b: &saman::Blocking, row: u64) -> Option<u64> {
+        self.hidden_lines(b)?;
         let (h, idx) = (self.hidden_lines.as_deref()?, self.idx.as_ref()?);
         let mut line = row;
         for r in h {
@@ -873,8 +998,8 @@ impl Model {
 
     /// The lines of at most N visible rows from visible row FIRST (0-based), the hidden lines left out; fewer at the
     /// text's end.
-    pub fn visible_rows(&mut self, first: u64, n: usize) -> Option<Vec<Line>> {
-        self.hidden_lines()?;
+    pub fn visible_rows(&mut self, b: &saman::Blocking, first: u64, n: usize) -> Option<Vec<Line>> {
+        self.hidden_lines(b)?;
         let (h, idx) = (self.hidden_lines.as_deref()?, self.idx.as_ref()?);
         // row FIRST's line: past each hidden run that starts at or before it
         let (mut line, mut i) = (first, 0);
@@ -895,15 +1020,15 @@ impl Model {
         Some(out)
     }
 
-    fn hidden_lines(&mut self) -> Option<&[(u64, u64, u64)]> {
+    fn hidden_lines(&mut self, b2: &saman::Blocking) -> Option<&[(u64, u64, u64)]> {
         if self.hidden_lines.is_none() {
-            self.poll(false);
+            self.poll(b2, false);
             let idx = self.idx.as_ref()?;
             let mut v: Vec<(u64, u64)> = Vec::new();
             for &(b, e) in &self.hidden {
                 // the first line starting after B, through the last starting at or before E
-                let a = idx.line_at(b - 1) + 1;
-                let z = idx.line_at(e - 1) + 1;
+                let a = idx.line_at(b) + 1;
+                let z = idx.line_at(e) + 1;
                 if a < z {
                     match v.last_mut() {
                         Some(last) if a <= last.1 => last.1 = last.1.max(z),
@@ -926,8 +1051,8 @@ impl Model {
     }
 
     /// The visible lines before 0-based LINE, and whether LINE itself is hidden.
-    pub fn visible_before(&mut self, line: u64) -> Option<(u64, bool)> {
-        let h = self.hidden_lines()?;
+    pub fn visible_before(&mut self, b: &saman::Blocking, line: u64) -> Option<(u64, bool)> {
+        let h = self.hidden_lines(b)?;
         let i = h.partition_point(|r| r.0 <= line);
         if i == 0 {
             return Some((line, false));
@@ -940,18 +1065,19 @@ impl Model {
         }
     }
 
-    /// The fraction of the accessible part BEGV..ZV's visible lines before POS (with POS's place in its line), 0 to 1.
-    pub fn fraction(&mut self, pos: u64, begv: u64, zv: u64) -> Option<f64> {
-        let first = self.line_of(begv)?;
-        let last = self.line_of(zv)?;
-        let pos = pos.clamp(begv, zv);
-        let line = self.line_of(pos)?;
-        let (v0, _) = self.visible_before(first)?;
-        let (vl, last_hidden) = self.visible_before(last)?;
-        let (vp, hidden) = self.visible_before(line)?;
-        let idx = self.index()?;
+    /// The fraction of the text's visible lines before POS (with POS's place in its line), 0 to 1.
+    pub fn fraction(&mut self, b: &saman::Blocking, pos: u64) -> Option<f64> {
+        let zv = self.index(b)?.chars();
+        let first = 0;
+        let last = self.line_of(b, zv)?;
+        let pos = pos.min(zv);
+        let line = self.line_of(b, pos)?;
+        let (v0, _) = self.visible_before(b, first)?;
+        let (vl, last_hidden) = self.visible_before(b, last)?;
+        let (vp, hidden) = self.visible_before(b, line)?;
+        let idx = self.index(b)?;
         let ll = idx.line(last);
-        let last_start = idx.start_of(last) + 1;
+        let last_start = idx.start_of(last);
         // the last line counts up to ZV (0 when ZV starts it: a final newline's empty line)
         let last_part = if last_hidden || ll.len == 0 {
             0.0
@@ -966,7 +1092,7 @@ impl Model {
             0.0
         } else {
             let l = idx.line(line);
-            let s = idx.start_of(line) + 1;
+            let s = idx.start_of(line);
             if l.len == 0 {
                 0.0
             } else {
@@ -979,14 +1105,11 @@ impl Model {
     // ---- the trail
 
     /// Note a visit to POS: the trail keeps the last `TRAIL` visits, one per line, newest first.
-    pub fn trail_note(&mut self, pos: u64) {
-        let line = self.line_of(pos);
+    pub fn trail_note(&mut self, b: &saman::Blocking, pos: u64) {
+        let line = self.line_of(b, pos);
         let mut same: Vec<usize> = Vec::new();
         for (i, &t) in self.trail.iter().enumerate() {
-            if t == pos
-                || (line.is_some()
-                    && self.idx.as_ref().map(|x| x.line_at(t.saturating_sub(1))) == line)
-            {
+            if t == pos || (line.is_some() && self.idx.as_ref().map(|x| x.line_at(t)) == line) {
                 same.push(i);
             }
         }
@@ -1021,9 +1144,9 @@ impl Model {
         parts: &[&[u8]],
         budget: std::time::Duration,
     ) -> Option<search::State> {
-        let (mb, tw) = (self.multibyte, self.tab_width);
+        let tw = self.tab_width;
         let s = self.search.as_mut()?;
-        Some(s.step(parts, mb, tw, budget))
+        Some(s.step(parts, tw, budget))
     }
 
     pub fn search(&self) -> Option<&search::Search> {
@@ -1054,6 +1177,18 @@ impl Model {
     }
 }
 
+/// The text of the whole lines of BUF that hold the chars START..NEW_END, each with its newline: what the line index
+/// reads again after an edit.
+fn segment(buf: &Buffer, start: u64, new_end: u64) -> Vec<u8> {
+    let len = buf.len_chars();
+    let row = |at: u64| buf.line_of_char(usize::try_from(at).map_or(len, |a| a.min(len)));
+    let a = buf.line_chars(row(start)).map_or(0, |r| r.start);
+    let b = buf
+        .line_chars(row(new_end))
+        .map_or(len, |r| (r.end + 1).min(len));
+    buf.slice(a..b.max(a)).into_bytes()
+}
+
 /// Node F widened to its whole lines in IDX as a fold of SOURCE: its first line's start to its last line's end, the
 /// newline left out (a node ending at a line's start ends on the line before); `None` for a node within one line.
 fn whole_lines(idx: &LineIndex, f: &Fold, source: u8) -> Option<Fold> {
@@ -1061,17 +1196,91 @@ fn whole_lines(idx: &LineIndex, f: &Fold, source: u8) -> Option<Fold> {
         return None;
     }
     let last = idx.lines().saturating_sub(1);
-    let a = idx.line_at(f.beg.saturating_sub(1)).min(last);
-    let b = idx.line_at(f.end.saturating_sub(2)).min(last);
+    let a = idx.line_at(f.beg).min(last);
+    let b = idx.line_at(f.end.saturating_sub(1)).min(last);
     if b <= a {
         return None;
     }
     let nl = u64::from(b + 1 < idx.lines());
     Some(Fold {
-        beg: idx.start_of(a) + 1,
-        end: idx.start_of(b) + 1 + u64::from(idx.line(b).len) - nl,
+        beg: idx.start_of(a),
+        end: idx.start_of(b) + u64::from(idx.line(b).len) - nl,
         kind: f.kind,
         depth: 0,
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (memory only; the background builds wait at a gate the test opens).
+    use super::*;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    /// The parts hold whole lines and put the text together again, whatever the cut falls on.
+    #[test]
+    fn the_parts_are_whole_lines_that_make_the_text() {
+        for text in ["", "a", "a\n", "ab\ncd\nef", "\n\n\n", "été\nöl\n"] {
+            for part in 1..8 {
+                let parts = split_lines(text.as_bytes(), part);
+                assert_eq!(parts.concat(), text.as_bytes(), "{text:?} by {part}");
+                let (last, whole) = parts.split_last().unwrap();
+                assert!(
+                    whole.iter().all(|p| p.ends_with(b"\n")),
+                    "{text:?} by {part}"
+                );
+                assert!(!last.is_empty() || text.is_empty());
+            }
+        }
+    }
+
+    /// The lines of a build in parts are the lines of the text in one piece.
+    #[test]
+    fn a_build_in_parts_has_the_lines_of_the_whole() {
+        saman::entry(|b| {
+            // over BACKGROUND_BYTES, and so in more than one part
+            let text = "ab\n\tcd\nété\n".repeat(100_000) + "tail";
+            assert!(text.len() > BUILD_PART);
+            let buf = Buffer::from_bytes(text.as_bytes());
+            let mut m = Model::build(&buf, 8);
+            m.poll(b, true);
+            let whole = index::parse_with(&[text.as_bytes()], 8, true, &widths());
+            let idx = m.index(b).unwrap();
+            assert_eq!(idx.lines() as usize, whole.len());
+            assert_eq!(idx.line((whole.len() - 1) as _).len, 4);
+        })
+        .unwrap();
+    }
+
+    /// A rebuild while a build runs ends that build: no build thread keeps a full copy of a text that nobody will read.
+    /// Four builds are held at the gate; only the last reads.
+    #[test]
+    fn a_new_build_ends_the_one_that_runs() {
+        saman::entry(|b| {
+            let text = "line of the text\n".repeat(BACKGROUND_BYTES / 16);
+            assert!(text.len() >= BACKGROUND_BYTES);
+            let buf = Buffer::from_bytes(text.as_bytes());
+            let mut m = Model::build(&buf, 8);
+            // the first build was not held: let it end, then hold the next ones
+            m.poll(b, true);
+            let probe = m.probe.clone();
+            let before = probe.read.load(SeqCst);
+            probe.gate.store(true, SeqCst);
+            for _ in 0..4 {
+                m.rebuild(&buf);
+            }
+            probe.gate.store(false, SeqCst);
+            m.poll(b, true);
+            while probe.alive.load(SeqCst) > 0 {
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                probe.read.load(SeqCst) - before,
+                text.len() as u64,
+                "only the last build read the text"
+            );
+            assert!(m.index(b).is_some_and(|i| i.lines() > 1));
+        })
+        .unwrap();
+    }
 }

@@ -4,6 +4,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
@@ -19,11 +20,29 @@ use crate::slab::Node;
 /// Over this many items, `filter_by` runs on the pool.
 pub(crate) const POOL_OVER: usize = 10_000;
 
-/// A job on the pool: whose result it is (the operator's cell and collection) and its task.
+/// A job on the pool: whose result it is (the operator's or the resource's cell) and its task. Dropping a job drops
+/// its `saman::Task`, which cancels it.
 pub(crate) struct Job {
     op: u32,
-    out: u32,
-    task: saman::Task<Vec<bool>>,
+    task: Pin<Box<dyn Future<Output = Landing>>>,
+}
+
+/// A finished job's result.
+pub(crate) enum Landing {
+    /// `filter_by`'s membership of collection OUT's items.
+    Filter {
+        out: u32,
+        res: villa::Result<Vec<bool>>,
+    },
+    /// A resource's load: a `villa::Result<T>`, boxed.
+    Load { res: Box<dyn Any> },
+}
+
+/// Put TASK on the engine's jobs for cell OP, in place of OP's job before (dropped: cancelled).
+pub(crate) fn push(e: &Engine, op: u32, task: Pin<Box<dyn Future<Output = Landing>>>) {
+    let mut jobs = e.core.jobs.borrow_mut();
+    jobs.retain(|j| j.op != op);
+    jobs.push(Job { op, task });
 }
 
 struct FilterByNode<T, K, KF> {
@@ -99,13 +118,17 @@ where
         let task = core.pool.spawn("tafl-filter-by", async move {
             vals.iter().map(|v| pred(v, &key)).collect::<Vec<bool>>()
         });
-        let mut jobs = core.jobs.borrow_mut();
-        jobs.retain(|j| j.op != my);
-        jobs.push(Job {
-            op: my,
-            out: self.out,
-            task,
-        });
+        let out = self.out;
+        push(
+            r.e,
+            my,
+            Box::pin(async move {
+                Landing::Filter {
+                    out,
+                    res: task.await,
+                }
+            }),
+        );
         self.pending = Some((k, version, items));
         self.last = None;
     }
@@ -225,16 +248,26 @@ where
     }
 }
 
-/// A job's result: kept for its operator's next run, which is marked (and a frame requested).
-fn deliver(e: &Engine, op: u32, out: u32, res: villa::Result<Vec<bool>>) {
+/// A job's result: kept for its cell's next run, which is marked (and a frame requested).
+fn deliver(e: &Engine, op: u32, landing: Landing) {
     let core = &e.core;
-    match res {
-        Ok(bools) => core.lists.borrow_mut()[out as usize].landed = Some(bools),
-        Err(err) => {
+    let live = core.is_live(core.id(op));
+    match landing {
+        Landing::Filter {
+            out,
+            res: Ok(bools),
+        } => {
+            core.lists.borrow_mut()[out as usize].landed = Some(bools);
+        }
+        Landing::Filter { res: Err(err), .. } => {
             tracing::warn!(%err, "a filter job failed; the operator computes again");
         }
+        Landing::Load { res } if live => {
+            core.loads.borrow_mut().insert(op, res);
+        }
+        Landing::Load { .. } => {}
     }
-    if !core.is_live(core.id(op)) {
+    if !live {
         return;
     }
     let mut stack = core.take_vec();
@@ -255,16 +288,16 @@ pub(crate) fn land(e: &mut Engine) {
         let mut jobs = e.core.jobs.borrow_mut();
         let mut i = 0;
         while i < jobs.len() {
-            if let Poll::Ready(res) = Pin::new(&mut jobs[i].task).poll(&mut cx) {
+            if let Poll::Ready(landing) = jobs[i].task.as_mut().poll(&mut cx) {
                 let j = jobs.swap_remove(i);
-                done.push((j.op, j.out, res));
+                done.push((j.op, landing));
             } else {
                 i += 1;
             }
         }
     }
-    for (op, out, res) in done {
-        deliver(e, op, out, res);
+    for (op, landing) in done {
+        deliver(e, op, landing);
     }
 }
 
@@ -277,8 +310,8 @@ pub(crate) fn settle(e: &mut Engine) {
         }
         let pool = e.core.pool.clone();
         for j in jobs {
-            let res = pool.block_on(j.task);
-            deliver(e, j.op, j.out, res);
+            let landing = pool.block_on(j.task);
+            deliver(e, j.op, landing);
         }
     }
 }

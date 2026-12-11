@@ -72,7 +72,7 @@ impl Report {
         i32::from(self.failed > 0 || (require_all && self.unexcused_skips > 0))
     }
 
-    pub(crate) fn write_perf(&self, path: &Path) -> Result<(), String> {
+    pub(crate) fn write_perf(&self, b: &saman::Blocking, path: &Path) -> Result<(), String> {
         let rows: Vec<Value> = self
             .perf
             .iter()
@@ -85,7 +85,7 @@ impl Report {
             .collect();
         let text = serde_json::to_string_pretty(&json!({"measurements": rows}))
             .map_err(|e| e.to_string())?;
-        eitri::fs::write(path, text + "\n")
+        eitri::fs::write(b, path, text + "\n")
             .map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 }

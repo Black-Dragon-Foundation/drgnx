@@ -98,7 +98,7 @@ impl Bench {
 
     /// Write the report (`--out PATH`, else `target/vag/NAME.json` under the working directory) and say each line on
     /// stderr; exit 1 when a bar was missed.
-    pub fn finish(self) -> ExitCode {
+    pub fn finish(self, b: &saman::Blocking) -> ExitCode {
         let args: Vec<String> = std::env::args().collect();
         let out = args
             .iter()
@@ -113,11 +113,11 @@ impl Bench {
         };
         let mut said = Vec::new();
         if let Some(dir) = std::path::Path::new(&out).parent()
-            && let Err(e) = std::fs::create_dir_all(dir)
+            && let Err(e) = eitri::fs::create_dir_all(b, dir)
         {
             said.push(format!("{}: cannot make {}: {e}", self.name, dir.display()));
         }
-        if let Err(e) = report.write_json(&out) {
+        if let Err(e) = report.write_json(b, &out) {
             said.push(format!("{}: cannot write {out}: {e}", self.name));
         }
         let failed = self.missed > 0 || !said.is_empty();

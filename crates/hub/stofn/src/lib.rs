@@ -7,6 +7,7 @@ pub mod caller;
 pub mod errors;
 pub mod exe;
 pub mod gate;
+pub mod git;
 pub mod gitdirs;
 pub mod origin;
 pub mod peer;

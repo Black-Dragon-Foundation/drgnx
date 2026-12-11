@@ -82,23 +82,96 @@ fn one_file_and_one_writer_per_fingerprint() {
     })
 }
 
+/// Pattern D. A `get` that is dropped while its cache opens (a stop aborts the task that asked) leaves the open on its
+/// blocking thread, and the next `get` waits for it and takes its cache: never a second writer, never `Busy`.
+#[test]
+fn a_get_dropped_while_the_cache_opens_leaves_one_writer() {
+    use std::future::Future;
+    saman::block_on_current(async move {
+        for round in 0..30 {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::new(state.path());
+            let id = builtin_identity(&TEST_TINY);
+            {
+                // one poll starts the open on a blocking thread; the future is dropped before the open ends
+                let mut asked = Box::pin(caches.get(&id));
+                std::future::poll_fn(|cx| {
+                    assert!(
+                        asked.as_mut().poll(cx).is_pending(),
+                        "the open ended in one poll"
+                    );
+                    std::task::Poll::Ready(())
+                })
+                .await;
+            }
+            let c = caches
+                .get(&id)
+                .await
+                .unwrap_or_else(|e| panic!("round {round}: the second get was refused: {e}"));
+            assert_eq!(caches.opened().await.len(), 1, "round {round}");
+            drop(c);
+        }
+    })
+}
+
+/// Pattern D. The hub's stop ends every opened cache: what was put is in the file, the cache answers no more, and a
+/// second end finds nothing to do.
+#[test]
+fn the_caches_end_at_the_hubs_stop_with_their_writes_in_the_file() {
+    saman::block_on_current(async move {
+        let state = tempfile::tempdir().unwrap();
+        let caches = Caches::shared(state.path());
+        let c = caches.get(&builtin_identity(&TEST_TINY)).await.unwrap();
+        let dims = TEST_TINY.dims as u32;
+        let rows: Vec<([u8; 32], Vec<f32>)> = (0..3u8)
+            .map(|i| ([i; 32], vec![1.0; TEST_TINY.dims]))
+            .collect();
+        c.put(KeyKind::Chunk, dims, &rows).await.unwrap();
+        assert!(!c.is_closed());
+        caches.close().await;
+        assert!(c.is_closed());
+        assert!(
+            c.put(KeyKind::Chunk, dims, &rows).await.is_err(),
+            "an ended cache takes no write"
+        );
+        let file = rusqlite::Connection::open_with_flags(
+            c.path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let n: i64 = file
+            .query_row("select count(*) from chunk_vec", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 3, "what was put is in the file");
+        caches.close().await;
+    })
+}
+
 /// Pattern D (MP-21). A cache's first open makes every repo store of the state a holder, open or not, so a key only a
 /// closed project uses is not collected before that project's next refresh says what it holds.
 #[test]
 fn first_open_registers_every_repo_store() {
-    saman::block_on_current(async move {
-        let state = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(state.path().join("code")).unwrap();
-        for name in ["alpha", "beta"] {
-            drop(CodeStore::open(&state.path().join("code").join(format!("{name}.db"))).unwrap());
-        }
-        let caches = Caches::shared(state.path());
-        let c = caches
-            .get(&builtin_identity(hrafn_embed::default_model()))
-            .await
-            .unwrap();
-        assert_eq!(holders(c.path()), ["alpha", "beta"]);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let state = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_all_async(state.path().join("code"))
+                .await
+                .unwrap();
+            for name in ["alpha", "beta"] {
+                drop(
+                    CodeStore::open(b, &state.path().join("code").join(format!("{name}.db")))
+                        .unwrap(),
+                );
+            }
+            let caches = Caches::shared(state.path());
+            let c = caches
+                .get(&builtin_identity(hrafn_embed::default_model()))
+                .await
+                .unwrap();
+            assert_eq!(holders(c.path()), ["alpha", "beta"]);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (MP-7). The sweep runs at most once per [`CACHE_SWEEP`]: the first is due at once, the next only an hour

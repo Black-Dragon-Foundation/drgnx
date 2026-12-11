@@ -16,9 +16,8 @@ pub struct Grant {
 /// FILE checked for a grant: a regular file (not a link), still under ROOT once its true name is read. Below ROOT the
 /// path must be its true name (no link, no `..`); above it links are the machine's (macOS's `/var` is
 /// `/private/var`, an atomic Fedora's `/home` is `/var/home`) and ROOT and FILE may name it either way.
-pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
-    let meta = file
-        .symlink_metadata()
+pub fn checked_file(b: &saman::Blocking, root: &Path, file: &Path) -> villa::Result<PathBuf> {
+    let meta = eitri::fs::symlink_metadata(b, file)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", file.display())))?;
     if !meta.file_type().is_file() {
         return Err(villa::Error::invalid(format!(
@@ -26,11 +25,9 @@ pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
             file.display()
         )));
     }
-    let real = file
-        .canonicalize()
+    let real = eitri::fs::canonicalize(b, file)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", file.display())))?;
-    let root = root
-        .canonicalize()
+    let root = eitri::fs::canonicalize(b, root)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", root.display())))?;
     // the part below the root as the true name has it, and as FILE spells it: the same, under a folder that is ROOT
     let true_name = real.strip_prefix(&root).ok().filter(|rel| {
@@ -38,7 +35,7 @@ pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
             && file
                 .ancestors()
                 .nth(rel.components().count())
-                .and_then(|above| above.canonicalize().ok())
+                .and_then(|above| eitri::fs::canonicalize(b, above).ok())
                 .is_some_and(|above| above == root)
     });
     if true_name.is_none() {
@@ -48,7 +45,7 @@ pub fn checked_file(root: &Path, file: &Path) -> villa::Result<PathBuf> {
             root.display()
         )));
     }
-    eitri::open_read(&real)
+    eitri::open_read(b, &real)
         .map_err(std::io::Error::from)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", real.display())))?;
     Ok(real)

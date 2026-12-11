@@ -23,6 +23,9 @@ restart = "queued jobs are kept, running ones end as `lost`"
 
 - A new table has a `[[store]]` row first; a statement that writes it sits in its writer's file. The same table name in
   two databases is two stores, each with its `db`.
+- A store that takes over the tables of an older one lists them in `retired = [...]`: only a step of its `migrations`
+  modules may write them (the step that moves their rows and drops them), and no other store of the same `db` may own
+  one.
 - A raw graph write (`entity::create`, `link::add`, `EntityNew`) is made only from the paths in `[raw_graph]`, and a
   lifecycle kind (`kinds`) only from its store's writer.
 - A transition is a plain `fn transition(…)` taking the transaction. It does not wait, send blocking or `.await`; a
@@ -43,10 +46,46 @@ Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is no
 | `no-poll` | in hub crates, `sleep` or an interval inside a loop |
 | `no-ttl` | in hub crates, a map or list that holds an `Instant` |
 | `no-blocking-in-async` | in hub crates, `std::fs`, `rusqlite`, `block_on` and a blocking `recv`, `join` or `wait` in `async` code |
+| `blocking-without-token` | in hub crates, a call of a `rustix::fs` function or of a `rustix::net` call that waits for the peer (`connect`, `accept`, `recv`, `send` and kin), or a `.spawn()` or `.output()` with no argument, in code with no `&Blocking` in scope (a parameter of the function, or of a closure around the call): a function that blocks takes the token, so its callers must hold one (`docs/develop/standards/concurrency.md`); eitri (the file primitives) and draugr (the process primitives) make these calls behind a public face that takes the token, so all of eitri and the private functions of draugr are not scanned |
 | `sync-transition` | in hub crates, an `async` `transition`, or an `.await`, blocking send, receive or wait inside one |
 | `publish-in-transition` | in hub crates, a `Change` built outside `transition` |
-| `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside `crates/hub/urdr/`: a store is opened through urdr's `open_store` and `open_readonly` (the one place that resets a file of another schema) |
+| `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside `crates/hub/urdr/`: a store is opened through urdr's `open_store` and `open_readonly` (`open_store` is the schema manager's door, below) |
 | `no-content-length-framing` | a string that is a message's header block ending in `Content-Length: …\r\n\r\n` (also in `format!` and `write!`) outside `crates/hub/vor/`: the framing is `vor::frame` (an HTTP head is not one) |
+
+## Schemas
+
+`urdr::schema` is the one door that opens a store file for writing. A file owner declares one `urdr::Schema` constant beside its tables and registers it
+(`inventory::submit!(urdr::schema::Registered(&CHAIN))`):
+
+- `file`: the file kind, exactly as the `db` of its `[[store]]` rows names it;
+- `class`: `Source` (the user's only copy), `Live` (runtime state) or `Derived` (made again from a source);
+- `base`, `steps`: the oldest number the chain migrates from, and the forward steps to the target (the target is the last
+  step's number, else `base`); `create`: the whole schema at the target; `refill`: what fills the store after a rebuild.
+
+What an open does, by number and class: no file is made; the target is kept; between `base` and the target is migrated in
+one `BEGIN IMMEDIATE` transaction after a backup (`VACUUM INTO` and `integrity_check`, under
+`<data>/backup/pre-<commit>/`), with `foreign_key_check`, `quick_check` and a schema compare against `create` before the
+commit; below the base, a failed step or a failed check is a rebuild (backup first for a source or live store, none for
+a derived one); a newer file is a rebuild for a live or derived store and a refusal for a source store. At hub start
+a source store that a rebuild would empty is refused and left as it is; only `ratatoskr update` with the user's answer
+and `ratatoskr store reset NAME` rebuild it. A file of another application (`application_id`) is refused. A backup that
+cannot finish is a refusal, never a change.
+
+Each owner gets three generated tests from `urdr::schema_tests!(CHAIN)`: the committed dump `schema/<file>/<N>.sql` is
+what `create` makes (`UPDATE_SCHEMA_DUMPS=1` writes it), a file built from every committed dump migrates to a schema equal
+to a fresh one, and a second open is `Current`. `cargo xtask standards` adds the static rules:
+
+| Rule | Fails |
+|---|---|
+| `schema-no-store-row` | a `Schema` whose `file` is the `db` of no `[[store]]` row |
+| `schema-dump-missing` | no dump at the target |
+| `schema-step-gap` | steps that do not go base+1, base+2, ... |
+| `schema-create-changed-without-step` | steps from a base whose dump was never frozen |
+| `schema-dump-differs` | a dump whose header names another number than its file |
+| `schema-step-outside-owner` | a `Step` literal outside a schema chain and the store's `migrations` modules |
+
+The store map's Schema column is generated from the newest dump of each file. Formats of wire shapes and records still
+change in place; only the store files migrate.
 
 The layers rows keep the UI crates away from the stores: a UI crate may not depend on `rusqlite` or the hub's storage
 crates (`ui-never-waits`). Clippy's `await_holding_lock` and `await_holding_refcell_ref` are denied workspace-wide.

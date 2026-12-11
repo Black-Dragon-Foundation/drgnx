@@ -6,10 +6,14 @@ tools = ["sh"]
 project = "drgnx"
 
 # The toolchain is the image test/container/Containerfile.rust builds: an `image` artifact whose key follows the files
-# `test/container/image-tag.sh` hashes, so a change to any of them is a new image on every runner.
+# `test/container/image-tag.sh` hashes, so a change to any of them is a new image on every runner. mise installs every
+# developer tool of it (Rust with the musl targets, sccache, cargo-deny, cargo-nextest, zig) at the exact versions of
+# `test/container/mise.toml`, locked by `mise.lock`; Fedora gives only system packages.
 [toolchains.ci-rust]
 image = { artifact = "ci-rust-image" }
 
+# `fmt` is the one stage that still keeps cargo's registry cache: it reads no crate. Every stage that builds reads its crates
+# from the `deps-cargo` artifact (`deps = true`), which a fetch job with a network writes once per Cargo.lock.
 [caches.cargo-home]
 kind = "packages"
 sharing = "shared"
@@ -20,6 +24,7 @@ kind = "compiler"
 sharing = "shared"
 budget-gib = 20
 env = { SCCACHE_DIR = "{cache:sccache}", RUSTC_WRAPPER = "sccache" }
+stats = { command = ["sccache", "--show-stats", "--stats-format", "json"], reader = "cache-json" }
 
 [[artifact]]
 name = "ci-rust-image"
@@ -29,31 +34,111 @@ path = "test/container/Containerfile.rust"
 inputs = [
   "test/container/Containerfile.rust",
   "test/container/rust-packages.sh",
-  "test/container/rust-version",
-  "test/container/nidhogg.sh",
-  "test/container/zig.sh",
+  "test/container/mise.sh",
+  "test/container/mise-tools.sh",
+  "test/container/mise.toml",
+  "test/container/mise.lock",
 ]
 
-# The pack-built grammars and the pinned models the tests read: fetched once per set of pins, then used read-only.
+# What the jobs fetch, each by a job with a network and no secret (docs/guide/job-packs.md, "Fetching what a job needs"):
+# the grammar sources at their pinned commits (`.gitlinks`, kept equal to the packs' pins by vordr's tests), the advisory
+# database `cargo deny` reads, and the pinned model files (`.github/ci/models.files`, kept equal to the MODELS table by
+# hrafn-embed's tests). The crates are `deps-cargo`, which `deps = true` below makes.
+[[artifact]]
+name = "grammar-sources"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = [".gitlinks"]
+hosts = ["github.com:443"]
+steps = [["sh", "-c", '''
+set -eu
+while read -r path url commit; do
+  case "$path" in
+    ""|"#"*) continue ;;
+  esac
+  git init -q "$0/$path"
+  git -C "$0/$path" fetch -q --depth 1 "$url" "$commit"
+  git -C "$0/$path" checkout -q FETCH_HEAD
+  rm -r "$0/$path/.git"
+done < .gitlinks
+''', "{out}"]]
+
+# The advisory database is not pinned by anything in the tree, so the fetch is new after a day (the gate counts a `deny`
+# record for a day too).
+[[artifact]]
+name = "deny-data"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["deny.toml"]
+hosts = ["github.com:443"]
+refresh = "24h"
+pinned = "none"
+steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname = \"stub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n" > "$0/stub/Cargo.toml"; : > "$0/stub/src/lib.rs"; CARGO_HOME="$0/cargo" cargo deny --manifest-path "$0/stub/Cargo.toml" --config deny.toml fetch db; mv "$0/cargo/advisory-dbs" "$0/advisory-dbs"; rm -r "$0/cargo" "$0/stub"', "{out}"]]
+
+# The pack-built grammars and the pinned models the tests read: made once per set of pins, then used read-only. The grammars
+# are built from the fetched sources with the crates `deps-cargo` holds: the step has no network.
 [[artifact]]
 name = "hub-grammars"
 kind = "command"
 toolchain = "ci-rust"
 inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.eld"]
-steps = [["bash", "test/packs/hub-grammars.sh", "{build}"]]
+uses = [
+  { artifact = "grammar-sources", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+]
+steps = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml" && CARGO_HOME="$0" CARGO_NET_OFFLINE=true exec bash test/packs/hub-grammars.sh "$1" "$2"', "{art:deps-cargo}", "{build}", "{art:grammar-sources}"]]
 keep = { from = "{build}", paths = ["."] }
 class = "io-heavy"
 mem = [512, 4096]
 
+# The pinned libghostty-vt tarballs that ghostty-vt-sys's build script reads (it never downloads): fetch.sh checks the
+# sha256 of each against pin.toml. Every stage that compiles the workspace reads them through GHOSTTY_VT_TARBALLS.
 [[artifact]]
-name = "test-models"
+name = "ghostty-vt-tarballs"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
+hosts = ["release.files.ghostty.org:443"]
+steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
+
+# The hub's own agent tools (docs/develop/agent-tools.md): codex-acp with its locked packages, and DeepSeek Harness at the
+# fork's pinned commit, each on the pinned Node. etc/agents/tools/fetch.sh checks every download against its pin; the
+# build of DeepSeek Harness has no network.
+[[artifact]]
+name = "agents-codex-acp"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/codex-acp/package.json", "etc/agents/tools/codex-acp/package-lock.json"]
+hosts = ["nodejs.org:443", "registry.npmjs.org:443"]
+steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
+
+[[artifact]]
+name = "agents-dsh-src"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/dsh/pin.toml"]
+hosts = ["nodejs.org:443", "github.com:443", "registry.npmjs.org:443"]
+steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-src", "{out}"]]
+
+[[artifact]]
+name = "agents-dsh"
 kind = "command"
 toolchain = "ci-rust"
-inputs = [".github/ci/models.sh", ".github/ci/models.txt"]
-steps = [["bash", ".github/ci/models.sh", "{build}"]]
+inputs = ["etc/agents/tools/fetch.sh"]
+uses = [{ artifact = "agents-dsh-src", use = "cow" }]
+steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-build", "{art:agents-dsh-src}", "{build}"]]
 keep = { from = "{build}", paths = ["."] }
 class = "io-heavy"
-mem = [256, 1024]
+mem = [1024, 8192]
+
+[[artifact]]
+name = "test-models"
+kind = "fetch"
+toolchain = "ci-rust"
+preset = "files"
+pins = [".github/ci/models.files"]
+# the file's host, and the hosts it hands the download to (a redirect to a storage host is a second CONNECT)
+hosts = ["huggingface.co:443", "*.huggingface.co:443", "*.hf.co:443"]
 
 [[stage]]
 name = "fmt"
@@ -67,35 +152,41 @@ env = { CARGO_TERM_COLOR = "never" }
 [[stage]]
 name = "clippy"
 toolchain = "ci-rust"
+preset = "cargo"
+deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
-caches = ["cargo-home", "sccache"]
+run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+caches = ["sccache"]
 mem = [2048, 22528]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "build"
 toolchain = "ci-rust"
+preset = "cargo"
+deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
-# two steps, so the largest crate's library and its library test never compile together under the memory cap (22 GiB,
-# -j 12 then -j 8)
 run = [
   "bash", "-c",
-  'cargo build --locked --workspace --lib --bins -j 12 --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j 8 --features ratatoskr/test-hooks,ferja/test-hooks',
+  'cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks',
 ]
-caches = ["cargo-home", "sccache"]
+caches = ["sccache"]
 mem = [2048, 22528]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "nextest"
 toolchain = "ci-rust"
+preset = "cargo"
+deps = true
 units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -103,55 +194,88 @@ needs = ["build"]
 uses = [
   { artifact = "hub-grammars", use = "ro" },
   { artifact = "test-models", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
 run = [
   "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
   "{art:hub-grammars}",
-  "cargo", "nextest", "run", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16",
+  "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "{jobs}",
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
+progress = "nextest"
 select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
-caches = ["cargo-home", "sccache"]
+caches = ["sccache"]
 mem = [2048, 22528]
 expect = { min-ran = 1 }
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "doctest"
 toolchain = "ci-rust"
+preset = "cargo"
+deps = true
 needs = ["build"]
 run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
-caches = ["cargo-home", "sccache"]
-mem = [2048, 8192]
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+caches = ["sccache"]
+mem = [6144, 8192]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# `cargo deny` reads the crate graph from the vendored crates (`deps = true`, offline) and the advisory database from the
+# `deny-data` artifact, which it copies where cargo-deny looks for it: the stage has no network.
 [[stage]]
 name = "deny"
 toolchain = "ci-rust"
-run = ["cargo", "deny", "--locked", "check"]
+preset = "cargo"
+deps = true
+uses = [{ artifact = "deny-data", use = "ro" }]
+run = ["sh", "-c", 'cp -a "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check --disable-fetch', "{art:deny-data}"]
+parser = "exit"
 class = "light"
-caches = ["cargo-home"]
 mem = [256, 1024]
 
 [[stage]]
 name = "xtask"
 toolchain = "ci-rust"
+preset = "cargo"
+deps = true
 run = ["cargo", "xtask", "standards"]
-caches = ["cargo-home", "sccache"]
-mem = [1024, 4096]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+caches = ["sccache"]
+mem = [3072, 4096]
+cores = [2, 4]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The runner bundle (sleipnir, drgnx-key, drgnx-px) is built for the musl target, as `ratatoskr update --from` and a
+# runner's link need it: a change that breaks that build is red here. The script builds ring's C with zig (in the image)
+# and checks that every binary is static; the crates are `deps-cargo`, so the stage has no network.
+[[stage]]
+name = "bundle"
+toolchain = "ci-rust"
+preset = "cargo"
+deps = true
+run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+mem = [6144, 12288]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # A timing run takes the machine's island when it has one: `cargo xtask measure` refuses to run on any other cores.
 [[stage]]
 name = "measure"
 toolchain = "ci-rust"
+preset = "cargo"
+deps = true
 lane = "timing"
 run = ["cargo", "xtask", "measure", "records_org_scale"]
-caches = ["cargo-home", "sccache"]
+caches = ["sccache"]
 mem = [2048, 8192]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}", DRGNX_PERF_ISLAND = "{island}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", DRGNX_PERF_ISLAND = "{island}" }
 
 
 # The conformance rows, one unit per group folder of test/conformance: an edit to one group's scenarios reruns that
@@ -160,21 +284,26 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = 
 [[stage]]
 name = "conformance"
 toolchain = "ci-rust"
+preset = "cargo"
+deps = true
 units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basename "$d"); [ "$g" = fixtures ] || echo "$g test/conformance/$g"; done'], reader = "lines", dialect = "args:--only={name}/*", name = "the group folder" }
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
+parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && exec target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
   "conformance", "{rows}",
 ]
-caches = ["cargo-home", "sccache"]
+caches = ["sccache"]
 class = "io-heavy"
 wall-min = 60
 tools = ["cargo", "bash"]
-mem = [2048, 12288]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", CARGO_TARGET_DIR = "{build}" }
+mem = [8192, 12288]
+cores = [4, 8]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]
@@ -182,4 +311,4 @@ max-age = { deny = "24h" }
 
 [pipelines]
 quick = ["fmt", "clippy", "build"]
-full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask"]
+full = ["fmt", "clippy", "build", "nextest", "conformance", "doctest", "deny", "xtask", "bundle"]

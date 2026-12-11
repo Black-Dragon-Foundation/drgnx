@@ -110,8 +110,35 @@ pub struct SettingsConfirmed {
     pub applied: bool,
 }
 
+/// `config/style`: the writing style in effect.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StyleParams {
+    /// The project's folder: its project files are read too. Without it only the user's levels count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 4096>>,
+}
+
+/// The writing style in effect (`ai.writing-style`, docs/guide/writing-style.md): none when the setting is empty.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StyleAnswer {
+    /// The style's name; absent when there is no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The style's text, for the editor to put into the system message of a `chat` request. The `edit`, `complete` and
+    /// `embed` roles get no style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
+        method!(
+            "config/style", ConfigStyle(StyleParams) -> StyleAnswer,
+            classes: [User], writes: false,
+            doc: "the writing style in effect (the setting `ai.writing-style` for the project): its name and text, for the editor's `chat` request; none when the setting is empty; a name that no style has is refused with the names that exist",
+        ),
         method!(
             "config/settings", ConfigSettings(SettingsParams) -> SettingsApplied,
             classes: [User], writes: false,

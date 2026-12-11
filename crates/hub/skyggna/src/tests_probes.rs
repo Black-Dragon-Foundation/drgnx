@@ -98,7 +98,10 @@ fn the_table_adds_places_edits_and_saves_probes() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join("p.json");
-        let mut p = Probes::open(Some(f.clone()));
+        let opened = f.clone();
+        let mut p = crate::clock::blocking(move |b| Probes::open(b, Some(opened)))
+            .await
+            .unwrap();
         let (path, id) = p
             .apply(Op::Result {
                 path: "/p/stock.py".into(),
@@ -126,7 +129,9 @@ fn the_table_adds_places_edits_and_saves_probes() {
         assert!(p.apply(Op::Remove { id: "p9".into() }).is_err());
         p.disk().unwrap().written().await;
         // saved: the next open has them
-        let again = Probes::open(Some(f));
+        let again = crate::clock::blocking(move |b| Probes::open(b, Some(f)))
+            .await
+            .unwrap();
         assert_eq!(again.list().len(), 2);
         assert!(!again.list()[1].enabled);
         let caps = json!({"supportsLogPoints": true});

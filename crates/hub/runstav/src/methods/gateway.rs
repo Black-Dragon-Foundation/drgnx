@@ -263,6 +263,9 @@ pub struct ProviderConfig {
     pub auth: ProviderAuth,
     /// It speaks Anthropic's Messages API, so an agent's chain may use it.
     pub messages: bool,
+    /// It speaks OpenAI's Responses API (`/v1/responses`), so an agent's chain may use it for a Codex request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub responses: bool,
     pub caps: Bounded<Vec<ProviderCap>, 3>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<ProviderPrice>,

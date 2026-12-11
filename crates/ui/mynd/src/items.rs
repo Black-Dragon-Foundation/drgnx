@@ -1,0 +1,484 @@
+//! Display items: each placed block's `glitnir` prims, with stable ids `(instance, part, sub)`. A card is its shadow,
+//! its surface and its ring; a text is one run; a button is its surface and its label or icon; a field is its ring and
+//! its value (or its hint). Placing walks the laid-out blocks from each root, so the items come in drawing order; a
+//! card and a list clip what is inside them.
+
+use std::sync::Arc;
+
+use glitnir::atlas::Atlases;
+use glitnir::frames::{HAIRLINE, premultiplied};
+use glitnir::geom::Rect;
+use glitnir::path::Path;
+use glitnir::prim::Prim;
+use kvardi::{Lp, Px, Scale};
+use mot::{Theme, Token};
+use stafr::{Fonts, LineCache, Role as TextRole};
+
+use crate::block::{BlockId, Kind, Tree};
+use crate::form::Level;
+use crate::layout::pass::{ICON, PAD, text_style};
+use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
+use crate::spatial::Geom;
+
+/// One placing walk: it fills the layout's places and gives the items.
+pub(crate) struct Emit<'a> {
+    pub tree: &'a Tree,
+    pub lay: &'a mut Layout,
+    pub fonts: &'a Fonts,
+    pub cache: &'a mut LineCache,
+    pub atlases: &'a mut Atlases,
+    pub theme: &'a Theme,
+    pub scale: &'a Scale,
+    /// The content layer's items.
+    pub out: Vec<Prim>,
+    /// Each floating layer's items, in drawing order (`crate::layers`): an overlay card's, or a `place`d child's. Each
+    /// with its origin (device px): its items are in its own coordinates, so a move is the layer's position only.
+    pub floats: Vec<Float>,
+    /// The float the walk is inside, else `None` (the content layer).
+    pub into: Option<usize>,
+    /// The documents' text, which the view blocks draw (and record what they drew in).
+    pub text: &'a mut crate::view::Texts,
+    /// What the frame read for each view block: its focus, its blink, its decorations.
+    pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
+    /// The canvas shape being dragged, drawn again on a layer of its own.
+    pub drag: Option<crate::drag::ShapeDrag>,
+}
+
+/// A floating layer's block, its items and its origin in the window (device px).
+pub(crate) type Float = (BlockId, Vec<Prim>, (i32, i32));
+
+/// A rectangle R (device px) and the CLIP it is drawn inside.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub r: Rect,
+    pub clip: Rect,
+}
+
+impl Emit<'_> {
+    /// Item P into the layer the walk is in, in that layer's coordinates.
+    fn push(&mut self, p: Prim) {
+        match self.into.and_then(|i| self.floats.get_mut(i)) {
+            Some((_, f, (0, 0))) => f.push(p),
+            Some((_, f, (ox, oy))) => f.push(p.translated(-*ox, -*oy)),
+            None => self.out.push(p),
+        }
+    }
+    /// Place B at (X, Y) (logical px) and its children under it; CLIP is what an item of it may show in (device px).
+    /// A `place`d block is at its position in its stack.
+    pub fn place(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        x: f32,
+        y: f32,
+        clip: Rect,
+    ) -> villa::Result<()> {
+        let (x, y) = match self.lay.places.get(&b) {
+            Some((dx, dy)) => (x + dx, y + dy),
+            None => (x, y),
+        };
+        let Some(en) = self.lay.cache.get(&b) else {
+            return Ok(());
+        };
+        let (size, kids, baseline, content) =
+            (en.size, en.kids.clone(), en.baseline, en.content.clone());
+        let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
+        self.lay.placed.insert(
+            b,
+            LayoutPlaced {
+                rect,
+                baseline: baseline.map(|v| Lp(y + v)),
+            },
+        );
+        let px = rect.to_px(self.scale);
+        let tree = self.tree;
+        let kind = tree.get(b).map(|n| &n.kind);
+        // an overlay card and a placed child, with what is inside each, are a floating layer of their own (one inside
+        // it stays in it)
+        let outer = self.into;
+        match kind {
+            Some(Kind::Card(Level::Overlay)) if outer.is_none() => {
+                self.floats.push((b, Vec::new(), (0, 0)));
+                self.into = Some(self.floats.len() - 1);
+            }
+            Some(Kind::Place { .. }) if outer.is_none() => {
+                self.floats.push((b, Vec::new(), (px.x, px.y)));
+                self.into = Some(self.floats.len() - 1);
+            }
+            _ => {}
+        }
+        if !px.intersect(&clip).is_empty() {
+            self.items(b2, b, px, clip, content.as_deref().unwrap_or(""))?;
+        }
+        let inner = match kind {
+            Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
+            _ => clip,
+        };
+        // a split's sides each scroll by their offset, inside their own half
+        let scroll = match kind {
+            Some(Kind::Split { .. }) => Some(
+                self.lay
+                    .splits
+                    .get(&b)
+                    .copied()
+                    .unwrap_or((Lp(0.0), Lp(0.0))),
+            ),
+            _ => None,
+        };
+        for (i, (k, off)) in kids.into_iter().enumerate() {
+            let Some((dx, dy)) = off else { continue };
+            match scroll {
+                Some(s) => {
+                    let size = self.lay.cache.get(&k).map_or((0.0, 0.0), |en| en.size);
+                    let side = LpRect::new(Lp(x + dx), Lp(y + dy), Lp(size.0), Lp(size.1));
+                    let by = if i == 0 { s.0.0 } else { s.1.0 };
+                    let side_clip = side.to_px(self.scale).intersect(&inner);
+                    self.place(b2, k, x + dx, y + dy - by, side_clip)?;
+                }
+                None => self.place(b2, k, x + dx, y + dy, inner)?,
+            }
+        }
+        self.into = outer;
+        Ok(())
+    }
+
+    /// Block B's items at R (device px), inside CLIP; TEXT is what it shows.
+    fn items(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        r: Rect,
+        clip: Rect,
+        text: &str,
+    ) -> villa::Result<()> {
+        let tree = self.tree;
+        let Some(n) = tree.get(b) else {
+            return Ok(());
+        };
+        let (t, s) = (self.theme, self.scale);
+        let name = n.key;
+        // a block's own surface and ring (a chip, a tab, a search box)
+        let radius = n.mods.round.map_or(0.0, |r| t.metric(r).to_px_f32(s));
+        // a card draws its own surface (the `fill` option replaces the level's colour)
+        let own = !matches!(n.kind, Kind::Card(_));
+        if let Some(fill) = n.mods.fill.filter(|_| own) {
+            self.push(Prim::Quad {
+                id: name.item(3),
+                rect: r,
+                radius,
+                fill: t.colour(fill).to_argb(),
+            });
+        }
+        if let Some(ring) = n.mods.ring.filter(|_| own) {
+            self.push(Prim::Ring {
+                id: name.item(4),
+                rect: r,
+                radius,
+                width: hairline(s),
+                argb: t.colour(ring).to_argb(),
+            });
+        }
+        match &n.kind {
+            Kind::Card(level) => {
+                let (radius, shadow, blur, fall, ring) = match level {
+                    Level::Overlay => (
+                        Token::RPop,
+                        Token::ShPop,
+                        Token::ShPopBlur,
+                        Token::ShPopY,
+                        Token::ShPopRing,
+                    ),
+                    _ => (
+                        Token::RCard,
+                        Token::ShCard,
+                        Token::ShCardBlur,
+                        Token::ShCardY,
+                        Token::ShCardRing,
+                    ),
+                };
+                let radius = t.metric(radius).to_px_f32(s);
+                let raised = *level != Level::InBuffer;
+                if raised {
+                    self.push(Prim::Shadow {
+                        id: name.item(0),
+                        rect: r,
+                        radius,
+                        blur: t.metric(blur).to_px_f32(s),
+                        offset: (0.0, t.metric(fall).to_px_f32(s)),
+                        spread: 0.0,
+                        argb: premultiplied(t.colour(shadow)),
+                    });
+                }
+                self.push(Prim::Quad {
+                    id: name.item(1),
+                    rect: r,
+                    radius,
+                    fill: t.colour(n.mods.fill.unwrap_or(level.surface())).to_argb(),
+                });
+                if raised {
+                    self.push(Prim::Ring {
+                        id: name.item(2),
+                        rect: r,
+                        radius,
+                        width: hairline(s),
+                        argb: premultiplied(t.colour(ring)),
+                    });
+                }
+                // a card's own `ring` (a focus ring) lies over its surface
+                if let Some(own_ring) = n.mods.ring {
+                    self.push(Prim::Ring {
+                        id: name.item(4),
+                        rect: r,
+                        radius,
+                        width: hairline(s) * 2,
+                        argb: t.colour(own_ring).to_argb(),
+                    });
+                }
+            }
+            Kind::Text { heading, .. } => {
+                let (role, colour) = text_style(n.mods.style, *heading);
+                let style = (role, n.mods.colour.unwrap_or(colour));
+                self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+            }
+            Kind::Icon(_) => self.icon(
+                name.item(0),
+                text,
+                r,
+                n.mods.colour.unwrap_or(Token::Subtle),
+            ),
+            Kind::Button { icon, .. } => {
+                if !n.mods.flat {
+                    self.push(Prim::Quad {
+                        id: name.item(0),
+                        rect: r,
+                        radius: t.metric(Token::RBtn).to_px_f32(s),
+                        fill: t.colour(Token::Raised).to_argb(),
+                    });
+                }
+                match icon {
+                    Some(i) => self.icon(name.item(1), i.0, r, n.mods.colour.unwrap_or(Token::Fg)),
+                    None => {
+                        let pad = Lp(PAD).to_px(s).0;
+                        self.text(
+                            b2,
+                            name.item(1),
+                            (TextRole::Ui, Token::Fg),
+                            text,
+                            Placed { r, clip },
+                            pad,
+                        )?;
+                    }
+                }
+            }
+            Kind::Input { .. } => {
+                self.push(Prim::Ring {
+                    id: name.item(0),
+                    rect: r,
+                    radius: t.metric(Token::RBtn).to_px_f32(s),
+                    width: hairline(s),
+                    argb: t.colour(Token::Border).to_argb(),
+                });
+                let pad = Lp(PAD / 2.0).to_px(s).0;
+                match n.mods.hint.as_deref() {
+                    Some(hint) if text.is_empty() => {
+                        let muted = (TextRole::Ui, Token::Muted);
+                        self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
+                    }
+                    _ => self.text(
+                        b2,
+                        name.item(1),
+                        (TextRole::Ui, Token::Fg),
+                        text,
+                        Placed { r, clip },
+                        pad,
+                    )?,
+                }
+            }
+            Kind::Canvas { .. } => self.canvas(b2, b, r, clip)?,
+            Kind::View(_) => self.view(b2, b, r, clip)?,
+            Kind::Minimap { view } => self.minimap(b2, b, *view, r, clip)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Canvas B's shapes at R (device px), clipped to R inside CLIP: a rectangle and a circle are quads, a line a path
+    /// one hairline wide, a path a filled path, a text one run. Each shape is an item of its own (the 254th and later
+    /// share the last id: the damage compares an id's items together). A shape being dragged is drawn again on a layer
+    /// of its own, at the drag's offset: moving it moves the layer, never its pixels.
+    fn canvas(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        r: Rect,
+        clip: Rect,
+    ) -> villa::Result<()> {
+        let (Some(n), Some(shapes)) = (self.tree.get(b), self.lay.shapes.get(&b).cloned()) else {
+            return Ok(());
+        };
+        let name = n.key;
+        let inner = r.intersect(&clip);
+        self.push(Prim::Clip {
+            id: name.item(0),
+            rect: inner,
+        });
+        for (i, shape) in shapes.iter().enumerate() {
+            let id = name.item(u8::try_from(i + 1).unwrap_or(254).min(254));
+            if let Some(p) = self.shape(b2, shape, id, r, inner)? {
+                self.push(p);
+            }
+        }
+        self.push(Prim::Unclip { id: name.item(255) });
+        if let Some(d) = self.drag.filter(|d| d.canvas == b)
+            && let Some(shape) = shapes.get(d.index)
+            && let Some(p) = self.shape(b2, shape, name.item(1), r, r)?
+        {
+            let s = self.scale;
+            let dx = Lp(d.to.0.0 - d.from.0.0).to_px(s).0;
+            let dy = Lp(d.to.1.0 - d.from.1.0).to_px(s).0;
+            self.floats.push((b, vec![p], (dx, dy)));
+        }
+        Ok(())
+    }
+
+    /// SHAPE's item as ID, the canvas at R (device px), clipped to CLIP (its text's).
+    fn shape(
+        &mut self,
+        b: &saman::Blocking,
+        shape: &crate::spatial::ShapeSpec,
+        id: u64,
+        r: Rect,
+        clip: Rect,
+    ) -> villa::Result<Option<Prim>> {
+        let (t, s) = (self.theme, self.scale);
+        let at = |p: (Lp, Lp)| (r.x as f32 + p.0.to_px_f32(s), r.y as f32 + p.1.to_px_f32(s));
+        let rect = |x: Lp, y: Lp, w: Lp, h: Lp| {
+            LpRect::new(x, y, w, h).to_px(s).translate(Px(r.x), Px(r.y))
+        };
+        let token = shape.token.unwrap_or(Token::Fg);
+        let fill = t.colour(token).to_argb();
+        Ok(Some(match shape.geom.clone() {
+            Geom::Text(p, text) => {
+                let (x, y) = at(p);
+                let h = self.fonts.metrics(b, TextRole::Ui, s).line_height.0;
+                let (x, y) = (x.round() as i32, y.round() as i32);
+                let tr = Rect::new(Px(x), Px(y), Px((r.x + r.w - x).max(0)), Px(h));
+                return self.text_prim(
+                    b,
+                    id,
+                    (TextRole::Ui, token),
+                    &text,
+                    Placed { r: tr, clip },
+                    0,
+                );
+            }
+            Geom::Path(p) => Prim::Path {
+                id,
+                path: Arc::new(Path {
+                    contours: p
+                        .contours
+                        .iter()
+                        .map(|c| c.iter().map(|q| at((Lp(q.0), Lp(q.1)))).collect())
+                        .collect(),
+                }),
+                fill,
+            },
+            Geom::Rect((x, y), (w, h)) => Prim::Quad {
+                id,
+                rect: rect(x, y, w, h),
+                radius: 0.0,
+                fill,
+            },
+            Geom::Circle((cx, cy), rad) => Prim::Quad {
+                id,
+                rect: rect(
+                    Lp(cx.0 - rad.0),
+                    Lp(cy.0 - rad.0),
+                    Lp(2.0 * rad.0),
+                    Lp(2.0 * rad.0),
+                ),
+                radius: rad.to_px_f32(s),
+                fill,
+            },
+            Geom::Line(a, z) => Prim::Path {
+                id,
+                path: Arc::new(Path::stroke_line(
+                    at(a),
+                    at(z),
+                    HAIRLINE.to_px_f32(s).max(1.0),
+                )),
+                fill,
+            },
+        }))
+    }
+
+    /// TEXT in ROLE and COLOUR as item ID: from INSET past R's left edge, centred in R's height by the font's ascent
+    /// and descent, clipped to R inside CLIP. Its glyphs go into the atlases.
+    fn text(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        style: (TextRole, Token),
+        text: &str,
+        at: Placed,
+        inset: i32,
+    ) -> villa::Result<()> {
+        if let Some(p) = self.text_prim(b, id, style, text, at, inset)? {
+            self.push(p);
+        }
+        Ok(())
+    }
+
+    /// The item [`Emit::text`] pushes, none for no text.
+    fn text_prim(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        (role, colour): (TextRole, Token),
+        text: &str,
+        Placed { r, clip }: Placed,
+        inset: i32,
+    ) -> villa::Result<Option<Prim>> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
+        for g in &run.glyphs {
+            stafr::rasterise(self.fonts, g.key, self.atlases)?;
+        }
+        if let Some(e) = run.ellipsis {
+            stafr::rasterise(self.fonts, e.key, self.atlases)?;
+        }
+        let m = self.fonts.metrics(b, role, self.scale);
+        let mut run = (*run).clone();
+        run.x = r.x + inset;
+        run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
+        run.color = premultiplied(self.theme.colour(colour));
+        run.clip = r.intersect(&clip);
+        Ok(Some(Prim::Text { id, run }))
+    }
+
+    /// Icon NAME as item ID, centred in R, tinted with COLOUR.
+    fn icon(&mut self, id: u64, name: &str, r: Rect, colour: Token) {
+        let size = Lp(ICON).to_px(self.scale).0.max(1);
+        let key = glitnir::icon::key(
+            name,
+            u32::try_from(size).unwrap_or(1),
+            self.scale.effective(),
+        );
+        if !glitnir::icon::ensure(self.atlases, &key) {
+            return;
+        }
+        self.push(Prim::Sprite {
+            id,
+            at: (r.x + (r.w - size) / 2, r.y + (r.h - size) / 2),
+            key,
+            tint: premultiplied(self.theme.colour(colour)),
+        });
+    }
+}
+
+/// A hairline at S: one logical px, at least one device px.
+fn hairline(s: &Scale) -> u32 {
+    u32::try_from(HAIRLINE.to_px(s).0.max(1)).unwrap_or(1)
+}

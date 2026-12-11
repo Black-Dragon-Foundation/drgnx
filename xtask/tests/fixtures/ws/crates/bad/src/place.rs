@@ -1,0 +1,9 @@
+pub const A: &str = "/usr/share/man";
+pub const B: &str = "/etc/os-release";
+pub const C: &str = ".zshrc";
+pub const D: &str = "a/hicolor/b";
+pub const E: &str = "usr/share";
+pub const F: &str = "/run/current-system/sw/bin";
+pub const G: &str = "share/applications";
+pub const H: &str = "fpath";
+pub const I: &str = "/home/x";

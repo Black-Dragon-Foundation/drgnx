@@ -53,3 +53,9 @@ Tests: `the_hello_c_pack_parses`, `each_reserved_field_says_not_built_yet`, `a_l
   `CacheDef` and written in the entry's canonical form, so `runners::check` resolves a stage's caches
   (`forseti::caches::CacheSpec`) from the pack alone. drgnx's own pack is `.drgnx/jobs.toml`; the test
   `crates/hub/vordr/tests/drgnx_pack.rs` lints it and keeps its machine names out.
+
+## Networked entries and fetch artifacts
+
+`networked_checks` (`jobs.rs`) refuses, with a line number: `hosts` on anything but a stage or a fetch artifact; a
+networked entry with `key`, `host` or `features`; a fetch without hosts unless preset `files`; `pinned = "none"`
+without `refresh`. `uses_of` reads `at` and `cow`. `kind = "fetch"` is a valid artifact kind.

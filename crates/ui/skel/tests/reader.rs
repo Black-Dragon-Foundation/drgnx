@@ -30,141 +30,156 @@ mod reader {
 
     #[test]
     fn caps_follow_profile() {
-        for (profile, wm_base, decoration) in [("mutter", 6, 0), ("sway", 5, 1)] {
-            let rec = Recorder::start(profile);
-            let shell = rec.open();
-            let caps = shell.caps();
-            // mutter 49 serves xdg_wm_base 7; the recorder (Smithay 0.7) serves at most 6
-            assert_eq!(caps.xdg_wm_base, wm_base, "{profile}: xdg_wm_base");
-            assert_eq!(caps.xdg_decoration, decoration, "{profile}: xdg_decoration");
-            // every capability is min(what the recorder serves, what the shell supports); absent ones are 0
-            let globals = rec.control(r#"{"cmd":"globals"}"#);
-            let mut c = caps;
-            for (name, _) in skel::caps::GLOBAL_FIELDS {
-                let want =
-                    number(&globals, name).map_or(0, |v| (v as u32).min(supported(name).unwrap()));
-                assert_eq!(*c.field_mut(name).unwrap(), want, "{profile}: {name}");
+        saman::entry(|b| {
+            for (profile, wm_base, decoration) in [("mutter", 6, 0), ("sway", 5, 1)] {
+                let rec = Recorder::start(b, profile);
+                let shell = rec.open(b);
+                let caps = shell.caps();
+                // mutter 49 serves xdg_wm_base 7; the recorder (Smithay 0.7) serves at most 6
+                assert_eq!(caps.xdg_wm_base, wm_base, "{profile}: xdg_wm_base");
+                assert_eq!(caps.xdg_decoration, decoration, "{profile}: xdg_decoration");
+                // every capability is min(what the recorder serves, what the shell supports); absent ones are 0
+                let globals = rec.control(b, r#"{"cmd":"globals"}"#);
+                let mut c = caps;
+                for (name, _) in skel::caps::GLOBAL_FIELDS {
+                    let want = number(&globals, name)
+                        .map_or(0, |v| (v as u32).min(supported(name).unwrap()));
+                    assert_eq!(*c.field_mut(name).unwrap(), want, "{profile}: {name}");
+                }
+                assert!(!caps.ssd && !caps.force_csd);
             }
-            assert!(!caps.ssd && !caps.force_csd);
-        }
+        })
+        .unwrap();
     }
 
     #[test]
     fn ping_answered_while_main_blocks() {
-        let rec = Recorder::start("sway");
-        let shell = rec.open();
-        // the host's thread makes no shell call from the ping to its answer: only the reader can give the pong
-        let reply = rec.control(r#"{"cmd":"ping"}"#);
-        let ms = number(&reply, "pong_ms").unwrap_or_else(|| panic!("no pong: {reply}"));
-        assert!(ms < 100, "pong after {ms} ms");
-        drop(shell);
+        saman::entry(|b| {
+            let rec = Recorder::start(b, "sway");
+            let shell = rec.open(b);
+            // the host's thread makes no shell call from the ping to its answer: only the reader can give the pong
+            let reply = rec.control(b, r#"{"cmd":"ping"}"#);
+            let ms = number(&reply, "pong_ms").unwrap_or_else(|| panic!("no pong: {reply}"));
+            assert!(ms < 100, "pong after {ms} ms");
+            drop(shell);
+        })
+        .unwrap();
     }
 
     #[test]
     fn wake_fd_readable_on_event() {
-        let rec = Recorder::start("sway");
-        let mut shell = rec.open();
-        let surface = shell.surface_new().unwrap();
-        shell.flush().unwrap();
-        // let the surface's own events (main queue) come and go
-        loop {
-            drain(&mut shell);
-            if !readable_within(shell.wake_fd(), 50) {
-                break;
+        saman::entry(|b| {
+            let rec = Recorder::start(b, "sway");
+            let mut shell = rec.open(b);
+            let surface = shell.surface_new().unwrap();
+            shell.flush().unwrap();
+            // let the surface's own events (main queue) come and go
+            loop {
+                drain(&mut shell);
+                if !readable_within(shell.wake_fd(), 50) {
+                    break;
+                }
             }
-        }
-        let reply = rec.control_ok(&format!(r#"{{"cmd":"focus","surface":{surface}}}"#));
-        assert!(reply.contains("\"ok\":true"), "{reply}");
-        assert!(
-            readable_within(shell.wake_fd(), 100),
-            "no wake within 100 ms"
-        );
-        let focus: Vec<Record> = drain(&mut shell)
-            .into_iter()
-            .filter(|e| e.kind() == Kind::Focus)
-            .collect();
-        assert_eq!(focus.len(), 1);
-        assert_eq!(focus[0].window, surface);
-        assert!(matches!(focus[0].event, ShellEvent::Focus(f) if f.r#in == 1));
-        // drained to zero: not readable until the next record
-        assert!(!readable_within(shell.wake_fd(), 0));
+            let reply = rec.control_ok(b, &format!(r#"{{"cmd":"focus","surface":{surface}}}"#));
+            assert!(reply.contains("\"ok\":true"), "{reply}");
+            assert!(
+                readable_within(shell.wake_fd(), 100),
+                "no wake within 100 ms"
+            );
+            let focus: Vec<Record> = drain(&mut shell)
+                .into_iter()
+                .filter(|e| e.kind() == Kind::Focus)
+                .collect();
+            assert_eq!(focus.len(), 1);
+            assert_eq!(focus[0].window, surface);
+            assert!(matches!(focus[0].event, ShellEvent::Focus(f) if f.r#in == 1));
+            // drained to zero: not readable until the next record
+            assert!(!readable_within(shell.wake_fd(), 0));
+        })
+        .unwrap();
     }
 
     #[test]
     fn flush_eagain_retried() {
-        const BATCH: usize = 200; // 8-byte commits: 1.6 KiB, inside libwayland's 4 KiB buffer
-        let rec = Recorder::start("sway");
-        let mut shell = rec.open();
-        let surface = shell.surface_new().unwrap();
-        shell.flush().unwrap();
-        let before = number(&rec.control(r#"{"cmd":"log"}"#), "next").unwrap();
-        shell.set_send_buffer(4096).unwrap();
-        // the recorder stops reading: the socket fills, and a flush meets EAGAIN
-        rec.signal(Signal::STOP);
-        let mut sent = 0;
-        while !shell.flush_pending() {
-            assert!(sent < 200 * BATCH, "no EAGAIN after {sent} commits");
-            for _ in 0..BATCH {
-                shell.surface_commit(surface).unwrap();
-            }
-            sent += BATCH;
+        saman::entry(|b| {
+            const BATCH: usize = 200; // 8-byte commits: 1.6 KiB, inside libwayland's 4 KiB buffer
+            let rec = Recorder::start(b, "sway");
+            let mut shell = rec.open(b);
+            let surface = shell.surface_new().unwrap();
             shell.flush().unwrap();
-        }
-        // a span for the reader's retries: none can succeed while the recorder is stopped, so no event marks it
-        stund::sleep_blocking(Duration::from_millis(100));
-        assert!(
-            shell.flush_pending(),
-            "the retry cannot succeed while the socket is full"
-        );
-        // the recorder reads again; the reader's POLLOUT retry sends the rest without the host flushing
-        rec.signal(Signal::CONT);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut got = 0;
-        while Instant::now() < deadline {
-            let log = rec.control(&format!(r#"{{"cmd":"log","since":{before}}}"#));
-            got = log.matches("\"seq\":").count();
-            if got >= sent {
-                break;
+            let before = number(&rec.control(b, r#"{"cmd":"log"}"#), "next").unwrap();
+            shell.set_send_buffer(4096).unwrap();
+            // the recorder stops reading: the socket fills, and a flush meets EAGAIN
+            rec.signal(Signal::STOP);
+            let mut sent = 0;
+            while !shell.flush_pending() {
+                assert!(sent < 200 * BATCH, "no EAGAIN after {sent} commits");
+                for _ in 0..BATCH {
+                    shell.surface_commit(surface).unwrap();
+                }
+                sent += BATCH;
+                shell.flush().unwrap();
             }
-            stund::sleep_blocking(Duration::from_millis(20));
-        }
-        assert_eq!(got, sent, "commits that reached the recorder");
-        assert!(!shell.flush_pending());
+            // a span for the reader's retries: none can succeed while the recorder is stopped, so no event marks it
+            stund::sleep_blocking(Duration::from_millis(100));
+            assert!(
+                shell.flush_pending(),
+                "the retry cannot succeed while the socket is full"
+            );
+            // the recorder reads again; the reader's POLLOUT retry sends the rest without the host flushing
+            rec.signal(Signal::CONT);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut got = 0;
+            while Instant::now() < deadline {
+                let log = rec.control(b, &format!(r#"{{"cmd":"log","since":{before}}}"#));
+                got = log.matches("\"seq\":").count();
+                if got >= sent {
+                    break;
+                }
+                stund::sleep_blocking(Duration::from_millis(20));
+            }
+            assert_eq!(got, sent, "commits that reached the recorder");
+            assert!(!shell.flush_pending());
+        })
+        .unwrap();
     }
 
     #[test]
     fn disconnect_is_an_event() {
-        let rec = Recorder::start("sway");
-        let mut shell = rec.open();
-        let wake = shell.wake_fd();
-        assert!(wake >= 0);
-        assert!(rec.control(r#"{"cmd":"quit"}"#).contains("\"ok\":true"));
-        assert!(
-            readable_within(wake, 2000),
-            "no wake after the compositor quit"
-        );
-        let mut kinds = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let last = loop {
-            match shell.next_event() {
-                Ok(Some(ev)) => kinds.push(ev.kind()),
-                Ok(None) => {
-                    assert!(Instant::now() < deadline, "no DISCONNECTED: {kinds:?}");
-                    readable_within(wake, 100);
+        saman::entry(|b| {
+            let rec = Recorder::start(b, "sway");
+            let mut shell = rec.open(b);
+            let wake = shell.wake_fd();
+            assert!(wake >= 0);
+            assert!(rec.control(b, r#"{"cmd":"quit"}"#).contains("\"ok\":true"));
+            assert!(
+                readable_within(wake, 2000),
+                "no wake after the compositor quit"
+            );
+            let mut kinds = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let last = loop {
+                match shell.next_event() {
+                    Ok(Some(ev)) => kinds.push(ev.kind()),
+                    Ok(None) => {
+                        assert!(Instant::now() < deadline, "no DISCONNECTED: {kinds:?}");
+                        readable_within(wake, 100);
+                    }
+                    Err(e) => break e,
                 }
-                Err(e) => break e,
-            }
-        };
-        assert_eq!(last, ShellError::Disconnected);
-        assert_eq!(kinds.last(), Some(&Kind::Disconnected), "{kinds:?}");
-        assert_eq!(
-            kinds.iter().filter(|&&k| k == Kind::Disconnected).count(),
-            1
-        );
-        // later calls keep reporting the loss, without a panic or a hang
-        assert_eq!(shell.next_event().err(), Some(ShellError::Disconnected));
-        assert_eq!(shell.dispatch_main(), Err(ShellError::Disconnected));
-        drop(shell);
+            };
+            assert_eq!(last, ShellError::Disconnected);
+            assert_eq!(kinds.last(), Some(&Kind::Disconnected), "{kinds:?}");
+            assert_eq!(
+                kinds.iter().filter(|&&k| k == Kind::Disconnected).count(),
+                1
+            );
+            // later calls keep reporting the loss, without a panic or a hang
+            assert_eq!(shell.next_event().err(), Some(ShellError::Disconnected));
+            assert_eq!(shell.dispatch_main(), Err(ShellError::Disconnected));
+            drop(shell);
+        })
+        .unwrap();
     }
 
     /// Take records until `DISCONNECTED` has been taken (the next call reports the loss), within 3 s.
@@ -210,23 +225,6 @@ mod reader {
             },
             flags: 0,
         }
-    }
-
-    fn publish_one(s: &mut WaylandShell, w: u64) -> ShellResult {
-        let px = [0u8; 4];
-        let frame = SurfaceFrame {
-            window: w,
-            glitnir_root: 0,
-            pixels: &px,
-            w: 1,
-            h: 1,
-            stride: 4,
-            src_x: 0,
-            src_y: 0,
-            flags: NHSHELL_SF_DRAWABLE,
-            alpha_cut: 0,
-        };
-        s.publish(w, &[frame], 0).map(drop)
     }
 
     type Call = fn(&mut WaylandShell, u64) -> ShellResult;
@@ -290,17 +288,7 @@ mod reader {
         ("set_input_region", |s, w| {
             s.set_input_region(w, &[Rect::new(Px(0), Px(0), Px(1), Px(1))])
         }),
-        ("set_child_place", |s, w| {
-            s.set_child_place(w, Some((1, 1)), None)
-        }),
         ("set_mapped", |s, w| s.set_mapped(w, false)),
-        ("set_motion", |s, w| s.set_motion(w, None)),
-        ("set_backdrop", |s, w| s.set_backdrop(w, 0.0)),
-        ("layout_capture", |s, w| {
-            s.layout_capture(w, 1, 1, Rect::new(Px(0), Px(0), Px(1), Px(1)))
-        }),
-        ("layout_leg", |s, w| s.layout_leg(w, 1, None)),
-        ("layout_captured", |s, w| s.layout_captured(w, 1).map(drop)),
         ("window_grabbed", |s, w| s.window_grabbed(w).map(drop)),
         ("set_size", |s, w| s.set_size(w, 10, 10).map(drop)),
         ("present_begin", |s, w| s.present_begin(w, 64, 48).map(drop)),
@@ -328,20 +316,11 @@ mod reader {
             s.text_input_cursor(w, 0, 0, 1, 1)
         }),
         ("text_input_surrounding", |s, w| {
-            s.text_input_surrounding(w, "abc", 1, 1)
+            s.text_input_surrounding(w, &skel::ime::Surrounding::from_bytes("abc", 1, 1))
         }),
         ("text_len", |s, _| s.text_len(1).map(drop)),
         ("take_text", |s, _| s.take_text(1).map(drop)),
-        ("publish", publish_one),
-        ("present_tree", |s, w| s.present_tree(w).map(drop)),
-        ("set_presenter_thread", |s, _| s.set_presenter_thread(false)),
-        ("presenter_stats", |s, _| s.presenter_stats().map(drop)),
-        ("presenter_timing", |s, _| s.presenter_timing().map(drop)),
         ("window_stacking", |s, w| s.window_stacking(w).map(drop)),
-        ("draw_count", |s, w| s.draw_count(w).map(drop)),
-        ("tree_snapshot", |s, w| {
-            s.tree_snapshot(w, &[], true).map(drop)
-        }),
         ("dnd_status", |s, _| {
             s.dnd_status(Some("text/plain"), NHSHELL_DND_COPY, NHSHELL_DND_COPY)
         }),
@@ -354,18 +333,17 @@ mod reader {
         ("set_reconnect", |s, _| s.set_reconnect(true)),
         ("reconnect", |s, _| s.reconnect(50)),
         ("reader_roundtrip", |s, _| {
-            s.reader_roundtrip(Duration::from_secs(1))
+            // the table's calls take no token: this one makes its own (the test's thread is no runtime's)
+            saman::entry(|b| s.reader_roundtrip(b, Duration::from_secs(1))).unwrap()
         }),
         ("window_destroy", |s, w| s.window_destroy(w)),
     ];
 
     /// Calls that cannot fail: the wake descriptor (the host may still be waiting on it), the capabilities, and the
     /// error text itself.  `abandon` is the glue's teardown handle.  The macOS platform calls (`app_call`,
-    /// `app_query`), the main wait (`wait`), NS's input-method offsets (`text_input_offsets`), placing a top-level
-    /// (`move_to`: Wayland clients have no position) and moving a window between the trees (`reparent`: a surface keeps
-    /// its role) and a child's chrome on its own layers (`chrome_on_layers`, `set_chrome`: the host composes it here)
-    /// and a root's cards on their own layers (`cards_on_layers`, `set_cards`: Glitnir composes them) are not this
-    /// backend's: they answer `Unsupported` (or false) whatever the connection's state.
+    /// `app_query`), the main wait (`wait`), placing a top-level (`move_to`: Wayland clients have no position) and
+    /// moving a window between the trees (`reparent`: a surface keeps its role) are not this backend's: they answer
+    /// `Unsupported` whatever the connection's state.
     const NO_ERROR: &[&str] = &[
         "wake_fd",
         "caps",
@@ -375,15 +353,8 @@ mod reader {
         "app_call",
         "app_query",
         "wait",
-        "text_input_offsets",
         "move_to",
         "reparent",
-        "chrome_on_layers",
-        "set_chrome",
-        "cards_on_layers",
-        "set_cards",
-        // the default leaves nothing to commit (only macOS defers a commit)
-        "flush_presents",
         // the host's own timer thread, not the connection's; and the title area, which only macOS has (the default)
         "set_timer",
         "set_title_area",
@@ -403,53 +374,50 @@ mod reader {
     /// After `DISCONNECTED`, every call reports the loss, without a panic or a hang; a plain hangup has no error text.
     #[test]
     fn every_call_after_disconnect_is_an_error() {
-        let missing: Vec<String> = trait_methods()
-            .into_iter()
-            .filter(|m| !NO_ERROR.contains(&m.as_str()) && !CALLS.iter().any(|(n, _)| n == m))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "calls missing from the table: {missing:?}"
-        );
+        saman::entry(|b| {
+            let missing: Vec<String> = trait_methods()
+                .into_iter()
+                .filter(|m| !NO_ERROR.contains(&m.as_str()) && !CALLS.iter().any(|(n, _)| n == m))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "calls missing from the table: {missing:?}"
+            );
 
-        let rec = Recorder::start("mutter");
-        let mut shell = rec.open();
-        let w = mapped_window(&mut shell, 64, 48);
-        let child = shell.child_new(&child_desc(NHSHELL_KIND_CHILD, w)).unwrap();
-        assert!(rec.control(r#"{"cmd":"quit"}"#).contains("\"ok\":true"));
-        wait_lost(&mut shell);
-        assert_eq!(shell.last_error(), "", "a hangup is not a protocol error");
-        assert!(shell.wake_fd() >= 0);
-        for target in [w, child] {
+            let rec = Recorder::start(b, "mutter");
+            let mut shell = rec.open(b);
+            let w = mapped_window(&mut shell, 64, 48);
+            assert!(rec.control(b, r#"{"cmd":"quit"}"#).contains("\"ok\":true"));
+            wait_lost(&mut shell);
+            assert_eq!(shell.last_error(), "", "a hangup is not a protocol error");
+            assert!(shell.wake_fd() >= 0);
             for (name, call) in CALLS {
                 let started = Instant::now();
-                let r = call(&mut shell, target);
-                assert_eq!(
-                    r,
-                    Err(ShellError::Disconnected),
-                    "{name} on window {target}"
-                );
+                let r = call(&mut shell, w);
+                assert_eq!(r, Err(ShellError::Disconnected), "{name} on window {w}");
                 assert!(
                     started.elapsed() < Duration::from_millis(50),
                     "{name} took {:?}",
                     started.elapsed()
                 );
             }
-        }
+        })
+        .unwrap();
     }
 
     /// A selection read waiting on a source that never writes returns `Disconnected` within 100 ms of the connection
     /// dropping (the source lives on: another client).
     #[test]
     fn read_waiting_at_disconnect_returns() {
-        let rec = Recorder::start("sway");
-        let mut shell = rec.open();
+        saman::entry(|b| {
+        let rec = Recorder::start(b, "sway");
+        let mut shell = rec.open(b);
         let surface = shell.surface_new().unwrap();
         shell.flush().unwrap();
-        let reply = rec.control_ok(&format!(r#"{{"cmd":"focus","surface":{surface}}}"#));
+        let reply = rec.control_ok(b, &format!(r#"{{"cmd":"focus","surface":{surface}}}"#));
         assert!(reply.contains("\"ok\":true"), "{reply}");
         wait_event(&mut shell, Kind::Focus);
-        let reply = rec.control(
+        let reply = rec.control(b,
             r#"{"cmd":"offer","kind":"clipboard","types":{"text/plain":"never sent"},"silent":true}"#,
         );
         assert!(reply.contains("\"ok\":true"), "{reply}");
@@ -478,27 +446,31 @@ mod reader {
             "returned {after:?} after the drop"
         );
         wait_lost(&mut shell);
+    }).unwrap();
     }
 
     /// A protocol error ends the connection; its text stays readable after `DISCONNECTED`.
     #[test]
     fn protocol_error_text_kept() {
-        let rec = Recorder::start("sway");
-        let mut shell = rec.open();
-        let w = mapped_window(&mut shell, 64, 48);
-        assert_eq!(shell.last_error(), "");
-        // a configure serial the compositor never sent: xdg_wm_base's invalid_surface_state (4)
-        shell.ack_configure(w, 999_999, 0).unwrap();
-        let _not_under_test = shell.present_bare(w);
-        let _not_under_test_either = shell.flush();
-        wait_lost(&mut shell);
-        let text = shell.last_error();
-        assert!(
-            text.starts_with("xdg_wm_base@")
-                && text.contains(": error 4: wrong configure serial: 999999"),
-            "{text:?}"
-        );
-        // the call stays valid after the loss
-        assert_eq!(shell.last_error(), text);
+        saman::entry(|b| {
+            let rec = Recorder::start(b, "sway");
+            let mut shell = rec.open(b);
+            let w = mapped_window(&mut shell, 64, 48);
+            assert_eq!(shell.last_error(), "");
+            // a configure serial the compositor never sent: xdg_wm_base's invalid_surface_state (4)
+            shell.ack_configure(w, 999_999, 0).unwrap();
+            let _not_under_test = shell.present_bare(w);
+            let _not_under_test_either = shell.flush();
+            wait_lost(&mut shell);
+            let text = shell.last_error();
+            assert!(
+                text.starts_with("xdg_wm_base@")
+                    && text.contains(": error 4: wrong configure serial: 999999"),
+                "{text:?}"
+            );
+            // the call stays valid after the loss
+            assert_eq!(shell.last_error(), text);
+        })
+        .unwrap();
     }
 }

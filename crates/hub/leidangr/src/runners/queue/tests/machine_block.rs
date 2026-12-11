@@ -1,0 +1,226 @@
+//! The machine block and the graph the queue shows: guard lines, the pool, the ladder, the nodes.
+
+use super::*;
+
+/// [D] pure (Task 33): the guard's line of a local job shows under the local machine while the job is under it,
+/// and is gone when the guard lets go
+#[test]
+fn the_machine_block_shows_the_guard_view_of_a_local_job() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let line = super::super::super::waits::guard_line("x1", 180, 25, 3600);
+            assert_eq!(line, "guard x1: silent 3 min, cpu 25%, 60 min left");
+            q.set_guard_line_on_owner("x1", Some(line.clone()));
+            let notes = |q: &Queue| {
+                q.machine_block_on_owner(100)
+                    .into_iter()
+                    .find(|l| l.name == LOCAL)
+                    .unwrap()
+                    .notes
+            };
+            assert!(notes(&q).contains(&line), "{:?}", notes(&q));
+            q.set_guard_line_on_owner("x1", None);
+            assert!(!notes(&q).contains(&line));
+        })
+    })
+    .unwrap();
+}
+
+/// The machine block names this machine once, with the in-process runner (registered as `local`) linked: its jobs and
+/// room join the local line, never a second `local` line (`jobs --once` showed two)
+#[test]
+fn the_machine_block_names_this_machine_once() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            local_runner(&q, &[]);
+            let block = q.machine_block_on_owner(100);
+            let names: Vec<&str> = block.iter().map(|l| l.name.as_str()).collect();
+            assert_eq!(
+                names.iter().filter(|n| **n == LOCAL).count(),
+                1,
+                "{names:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// [D] pure (Task 33): the local machine's block shows the output pool under it, and the memory ladder's state
+#[test]
+fn the_machine_block_shows_the_pool_and_the_ladder() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            use forseti::disk::{DiskItem, DiskReport, ItemKind};
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let gb = 1_000_000_000u64;
+            let item = DiskItem {
+                id: "pool/p/private/author/tc/target/o1".into(),
+                kind: ItemKind::Output,
+                owner: "p".into(),
+                machine: String::new(),
+                bytes: 2 << 30,
+                last_used: 100,
+                created: 100,
+                name: None,
+                budget_bytes: None,
+                trust: forseti::JobTrust::Private,
+            };
+            q.core(move |st| {
+                st.disk.report(
+                    LOCAL,
+                    &DiskReport {
+                        free: 500 * gb,
+                        total: 1000 * gb,
+                        ours: item.bytes,
+                        quota: None,
+                        btrfs_unallocated: None,
+                        classes: vec![],
+                        changed: vec![item],
+                        gone: vec![],
+                        fs: vec![],
+                        ephemeral: false,
+                        hosted: false,
+                        ..Default::default()
+                    },
+                    100,
+                )
+            });
+            let block = q.machine_block_on_owner(100 + 3600);
+            let local = block.iter().find(|l| l.name == LOCAL).unwrap();
+            assert!(
+                local
+                    .notes
+                    .iter()
+                    .any(|n| n == "output pool/p/private/author/tc/target/o1: 2048 MiB, idle 1h"),
+                "{:?}",
+                local.notes
+            );
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
+/// [D] pure (Task 39): a running job's graph has the caches and artifacts it uses and the output folders it holds,
+/// and an eviction order not yet answered `evicts` each item it names
+#[test]
+fn the_graph_has_cache_artifact_lease_and_evicts_nodes() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        saman::block_on_current(async move { graph_nodes_body(b, dir) })
+    })
+    .unwrap();
+}
+
+fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
+    use forseti::disk::{DiskItem, DiskReport, ItemKind};
+    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    add(&q, "r1", 600);
+    hello(&q, "r1", true, 100);
+    ready(&q, "r1", 8000, &[], &[], 100);
+    let mut s = job("x1", Priority::P3, 64);
+    s.place.machine = Machine::Runner("r1".into());
+    s.spec.derived.caches = vec![forseti::CacheSpec {
+        name: "cargo-home".into(),
+        inside: "/cache/cargo-home".into(),
+        kind: None,
+        sharing: Default::default(),
+        budget_gib: None,
+        env: vec![],
+        readonly_env: vec![],
+        size_env: None,
+        stats: None,
+    }];
+    q.submit_on_owner(s, 100);
+    q.tick(100);
+    let r = current(&q, "x1");
+    admitted(&q, "r1", &r, 64, 100);
+    // an artifact nobody built would keep the job queued: it is set on the running job
+    q.core(|st| {
+        st.store
+            .edit("x1", |j| {
+                j.spec.artifacts = vec![forseti::ArtifactUse {
+                    name: "hub-grammars".into(),
+                    kind: "command".into(),
+                    use_: "ro".into(),
+                    at: None,
+                    key: forseti::ArtifactKey("k".repeat(64)),
+                    route: None,
+                    build: None,
+                }];
+                j.place.pack = Some(super::super::super::check::PackJob {
+                    stage: "nextest".into(),
+                    outputs: vec!["target".into()],
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+    });
+    // an order the machine has not answered: below the floor, one old build folder goes
+    let day = 24 * 3600;
+    let gb = 1u64 << 30;
+    let old = DiskItem {
+        id: "build:old".into(),
+        kind: ItemKind::BuildDir,
+        owner: "p".into(),
+        machine: String::new(),
+        bytes: gb,
+        last_used: 100,
+        created: 100,
+        name: None,
+        budget_bytes: None,
+        trust: forseti::JobTrust::Private,
+    };
+    let report = |free_gb: u64, changed: Vec<DiskItem>| DiskReport {
+        free: free_gb * gb,
+        total: 1000 * gb,
+        ours: changed.iter().map(|i| i.bytes).sum(),
+        quota: None,
+        btrfs_unallocated: None,
+        classes: vec![],
+        changed,
+        gone: vec![],
+        fs: vec![],
+        ephemeral: false,
+        hosted: false,
+        ..Default::default()
+    };
+    let now = 100 + 3 * day;
+    let (high, low) = (report(500, vec![old]), report(50, vec![]));
+    // the runner planned the order itself and answered it with its plan
+    q.core(move |st| {
+        st.disk.report("r1", &high, now);
+        st.disk.report("r1", &low, now);
+        let (n, _rx) = st.disk.ask_reclaim("r1", false);
+        st.disk.reclaimed(
+            n,
+            vec![forseti::disk::plan::Evict {
+                id: "build:old".into(),
+                step: 0,
+                why: forseti::disk::plan::Why::Ordered("reclaim".into()),
+                score: None,
+                rule: "reclaim".into(),
+            }],
+        );
+    });
+    q.graph_tick_on_owner(now);
+    let g = q.graph_on_owner();
+    let edge = |from: &str, rel: super::super::super::graph::Rel, to: &str| {
+        g.edges
+            .iter()
+            .any(|e| e.from == from && e.rel == rel && e.to == to)
+    };
+    use super::super::super::graph::Rel;
+    assert!(edge("job:x1", Rel::Uses, "cache:cargo-home"), "{g:?}");
+    assert!(edge("job:x1", Rel::Uses, "artifact:hub-grammars"), "{g:?}");
+    assert!(edge("job:x1", Rel::Holds, "lease:target"), "{g:?}");
+    assert!(
+        edge("waiter:order:1", Rel::Evicts, "disk:build:old"),
+        "{g:?}"
+    );
+}

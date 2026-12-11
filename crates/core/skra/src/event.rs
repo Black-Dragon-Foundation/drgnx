@@ -1,0 +1,665 @@
+//! Events and their encoding (format 1).
+//!
+//! A payload starts with the format version (a varint), a kind byte (`1` an event, `2` a snapshot, `3` a seal) and a
+//! flags byte (bit 0: redacted). Integers are LEB128 varints; strings and paths are a varint byte length and the bytes;
+//! text fields also carry their char count first, so a redacted text (its bytes zeroed in place) still decodes to the
+//! same number of chars. The framing around a payload is in `frame.rs`.
+//!
+//! An event: `id.writer (16 bytes) | id.seq | task (0, or 1 and the id) | time_ms | parents | op`. Each parent is a tag
+//! byte (`0`: same writer as the event, then its seq; `1`: another writer, its 16 bytes, then its seq). The op is a tag
+//! byte and its fields:
+//! `1 Insert doc pos text`, `2 Delete doc pos len text` (the deleted text, for undo), `3 Rename from to`,
+//! `4 Create doc path bytes(u8)`, `5 Remove doc`, `6 Redact target`, `7 Conflict doc base sides lines`,
+//! `8 Resolve conflict keep`.
+//! A snapshot: `at | docs (doc path bytes text)*`. A seal: `first | count | hash (32 bytes) | sig (64 bytes)`.
+
+use std::ops::Range;
+use std::path::PathBuf;
+
+/// The format's version. A payload of another version is `Kind::Invalid`: there is never a second reader.
+pub const FORMAT_VERSION: u16 = 1;
+
+/// A writer: a person, an agent, a machine's outside tool or a git ref, by a 128-bit id the hub's registry assigns.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+pub struct WriterId(pub [u8; 16]);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+pub struct StreamId(pub u64);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+pub struct DocId(pub u64);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
+pub struct TaskId(pub u64);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct EventId {
+    pub writer: WriterId,
+    pub seq: u64,
+}
+
+/// A version: the frontier of events it contains (no event in it is an ancestor of another), sorted.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Version(pub Vec<EventId>);
+
+impl Version {
+    pub fn of(mut ids: Vec<EventId>) -> Version {
+        ids.sort();
+        ids.dedup();
+        Version(ids)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Op {
+    /// `text` inserted at char `pos`.
+    Insert {
+        doc: DocId,
+        pos: usize,
+        text: String,
+    },
+    /// `len` chars deleted at char `pos`; `text` is what they were (undo needs it; redaction zeroes it).
+    Delete {
+        doc: DocId,
+        pos: usize,
+        len: usize,
+        text: String,
+    },
+    /// A new document at `path`. `bytes`: the file is not UTF-8 and is held as bytes, one char per byte (Latin-1).
+    Create {
+        doc: DocId,
+        path: PathBuf,
+        bytes: bool,
+    },
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Remove {
+        doc: DocId,
+    },
+    /// Two sides changed lines `lines` of `doc` from `base`; the sides' events are kept as data until a `Resolve`.
+    Conflict {
+        doc: DocId,
+        base: Version,
+        sides: [Vec<EventId>; 2],
+        lines: Range<u64>,
+    },
+    /// The user kept `keep` of a conflict's events.
+    Resolve {
+        conflict: EventId,
+        keep: Vec<EventId>,
+    },
+    /// `target`'s content was removed from the log (its text bytes zeroed in place).
+    Redact {
+        target: EventId,
+    },
+}
+
+impl Op {
+    /// The document a text op changes.
+    pub fn doc(&self) -> Option<DocId> {
+        match self {
+            Op::Insert { doc, .. } | Op::Delete { doc, .. } => Some(*doc),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Event {
+    pub id: EventId,
+    /// For a text op, the document's frontier the edit was made against; for a path op, the path frontier.
+    pub parents: Version,
+    /// `None`: an edit with no task goes to the trunk.
+    pub task: Option<TaskId>,
+    pub time_ms: u64,
+    pub op: Op,
+}
+
+/// The documents' text at a version: what compaction and checkpoints fold the events before it into.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Snapshot {
+    pub at: Version,
+    /// `(doc, path, bytes, text)`
+    pub docs: Vec<(DocId, PathBuf, bool, String)>,
+}
+
+/// The hub's signature over `count` events from `first`: an Ed25519 signature of `hash`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Seal {
+    pub first: EventId,
+    pub count: u32,
+    pub hash: [u8; 32],
+    pub sig: [u8; 64],
+}
+
+/// What a record holds.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Record {
+    Event(Event),
+    Snapshot(Snapshot),
+    Seal(Seal),
+    /// The editor's journal only: the file of `doc` holds the text up to the event `upto` (the last event the journal had
+    /// when the save took its text; none: it had none). A restart replays the events after `upto` only, so an edit made
+    /// while the save ran is replayed, and none twice.
+    Saved {
+        doc: DocId,
+        upto: Option<EventId>,
+        /// Each writer's next event number at the save: a restart never numbers an event twice.
+        seqs: Vec<(WriterId, u64)>,
+    },
+    /// The editor's journal only: an event from the bus that the document applied to its text. It is in the journal so a
+    /// replay has every position against the text it was made on. The hub skips it (it has the event).
+    Applied(Event),
+    /// The editor's journal only: a save of `doc` is about to replace the file with bytes of hash `hash` (the text up to
+    /// `upto`). Written and synced before the file is replaced; a restart with no `Saved` after it asks the file.
+    Saving {
+        doc: DocId,
+        upto: Option<EventId>,
+        hash: [u8; 32],
+        seqs: Vec<(WriterId, u64)>,
+    },
+    /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
+    End,
+}
+
+pub const KIND_EVENT: u8 = 1;
+pub const KIND_SNAPSHOT: u8 = 2;
+pub const KIND_SEAL: u8 = 3;
+pub const KIND_SAVED: u8 = 4;
+pub const KIND_APPLIED: u8 = 5;
+pub const KIND_SAVING: u8 = 6;
+pub const KIND_END: u8 = 7;
+pub const FLAG_REDACTED: u8 = 1;
+/// What a redacted char decodes to.
+pub const REDACTED: char = '\u{fffd}';
+
+fn put_var(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    put_var(out, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+fn put_text(out: &mut Vec<u8>, s: &str) {
+    put_var(out, s.chars().count() as u64);
+    put_bytes(out, s.as_bytes());
+}
+
+fn put_path(out: &mut Vec<u8>, p: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    put_bytes(out, p.as_os_str().as_bytes());
+}
+
+fn put_id(out: &mut Vec<u8>, id: &EventId) {
+    out.extend_from_slice(&id.writer.0);
+    put_var(out, id.seq);
+}
+
+fn put_ids(out: &mut Vec<u8>, ids: &[EventId]) {
+    put_var(out, ids.len() as u64);
+    for id in ids {
+        put_id(out, id);
+    }
+}
+
+fn put_upto(out: &mut Vec<u8>, upto: &Option<EventId>) {
+    match upto {
+        Some(id) => {
+            out.push(1);
+            put_id(out, id);
+        }
+        None => out.push(0),
+    }
+}
+
+fn put_seqs(out: &mut Vec<u8>, seqs: &[(WriterId, u64)]) {
+    put_var(out, seqs.len() as u64);
+    for (w, n) in seqs {
+        out.extend_from_slice(&w.0);
+        put_var(out, *n);
+    }
+}
+
+fn put_head(out: &mut Vec<u8>, kind: u8) {
+    put_var(out, u64::from(FORMAT_VERSION));
+    out.push(kind);
+    out.push(0);
+}
+
+/// The hash (SHA-256) of a file's bytes, as a `Saving` record holds it.
+pub fn content_hash(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
+}
+
+/// The payload of one record (version, kind, flags, fields), appended to `out`.
+pub fn encode(r: &Record, out: &mut Vec<u8>) {
+    match r {
+        Record::Event(ev) => encode_event(ev, out),
+        Record::Snapshot(s) => {
+            put_head(out, KIND_SNAPSHOT);
+            put_ids(out, &s.at.0);
+            put_var(out, s.docs.len() as u64);
+            for (d, p, b, t) in &s.docs {
+                put_var(out, d.0);
+                put_path(out, p);
+                out.push(u8::from(*b));
+                put_text(out, t);
+            }
+        }
+        Record::Seal(s) => {
+            put_head(out, KIND_SEAL);
+            put_id(out, &s.first);
+            put_var(out, u64::from(s.count));
+            out.extend_from_slice(&s.hash);
+            out.extend_from_slice(&s.sig);
+        }
+        Record::Saved { doc, upto, seqs } => {
+            put_head(out, KIND_SAVED);
+            put_var(out, doc.0);
+            put_upto(out, upto);
+            put_seqs(out, seqs);
+        }
+        Record::Applied(ev) => {
+            let at = out.len();
+            encode_event(ev, out);
+            // the fields of an event under its own kind (the head is the version byte, then the kind)
+            out[at + 1] = KIND_APPLIED;
+        }
+        Record::Saving {
+            doc,
+            upto,
+            hash,
+            seqs,
+        } => {
+            put_head(out, KIND_SAVING);
+            put_var(out, doc.0);
+            put_upto(out, upto);
+            out.extend_from_slice(hash);
+            put_seqs(out, seqs);
+        }
+        Record::End => put_head(out, KIND_END),
+    }
+}
+
+fn encode_event(ev: &Event, out: &mut Vec<u8>) {
+    put_head(out, KIND_EVENT);
+    put_id(out, &ev.id);
+    match ev.task {
+        None => out.push(0),
+        Some(t) => {
+            out.push(1);
+            put_var(out, t.0);
+        }
+    }
+    put_var(out, ev.time_ms);
+    put_var(out, ev.parents.0.len() as u64);
+    for p in &ev.parents.0 {
+        if p.writer == ev.id.writer {
+            out.push(0);
+        } else {
+            out.push(1);
+            out.extend_from_slice(&p.writer.0);
+        }
+        put_var(out, p.seq);
+    }
+    match &ev.op {
+        Op::Insert { doc, pos, text } => {
+            out.push(1);
+            put_var(out, doc.0);
+            put_var(out, *pos as u64);
+            put_text(out, text);
+        }
+        Op::Delete {
+            doc,
+            pos,
+            len,
+            text,
+        } => {
+            out.push(2);
+            put_var(out, doc.0);
+            put_var(out, *pos as u64);
+            put_var(out, *len as u64);
+            put_text(out, text);
+        }
+        Op::Rename { from, to } => {
+            out.push(3);
+            put_path(out, from);
+            put_path(out, to);
+        }
+        Op::Create { doc, path, bytes } => {
+            out.push(4);
+            put_var(out, doc.0);
+            put_path(out, path);
+            out.push(u8::from(*bytes));
+        }
+        Op::Remove { doc } => {
+            out.push(5);
+            put_var(out, doc.0);
+        }
+        Op::Redact { target } => {
+            out.push(6);
+            put_id(out, target);
+        }
+        Op::Conflict {
+            doc,
+            base,
+            sides,
+            lines,
+        } => {
+            out.push(7);
+            put_var(out, doc.0);
+            put_ids(out, &base.0);
+            put_ids(out, &sides[0]);
+            put_ids(out, &sides[1]);
+            put_var(out, lines.start);
+            put_var(out, lines.end);
+        }
+        Op::Resolve { conflict, keep } => {
+            out.push(8);
+            put_id(out, conflict);
+            put_ids(out, keep);
+        }
+    }
+}
+
+struct Reader<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl Reader<'_> {
+    fn u8(&mut self) -> Option<u8> {
+        let v = *self.b.get(self.i)?;
+        self.i += 1;
+        Some(v)
+    }
+
+    fn var(&mut self) -> Option<u64> {
+        let mut v = 0u64;
+        let mut shift = 0;
+        loop {
+            let b = self.u8()?;
+            v |= u64::from(b & 0x7f).checked_shl(shift)?;
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+            shift += 7;
+            if shift > 63 {
+                return None;
+            }
+        }
+    }
+
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let end = self.i.checked_add(n)?;
+        let s = self.b.get(self.i..end)?;
+        self.i = end;
+        Some(s)
+    }
+
+    fn writer(&mut self) -> Option<WriterId> {
+        Some(WriterId(self.take(16)?.try_into().ok()?))
+    }
+
+    fn id(&mut self) -> Option<EventId> {
+        let writer = self.writer()?;
+        Some(EventId {
+            writer,
+            seq: self.var()?,
+        })
+    }
+
+    fn upto(&mut self) -> Option<Option<EventId>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.id()?)),
+            _ => None,
+        }
+    }
+
+    fn seqs(&mut self) -> Option<Vec<(WriterId, u64)>> {
+        let n = self.var()? as usize;
+        let mut out = Vec::with_capacity(n.min(1 << 10));
+        for _ in 0..n {
+            out.push((self.writer()?, self.var()?));
+        }
+        Some(out)
+    }
+
+    fn ids(&mut self) -> Option<Vec<EventId>> {
+        let n = self.var()? as usize;
+        let mut v = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            v.push(self.id()?);
+        }
+        Some(v)
+    }
+
+    fn bytes(&mut self) -> Option<Vec<u8>> {
+        let n = self.var()? as usize;
+        Some(self.take(n)?.to_vec())
+    }
+
+    fn text(&mut self, redacted: bool) -> Option<String> {
+        let chars = self.var()? as usize;
+        let b = self.bytes()?;
+        if redacted {
+            // the bytes are zeroed in place, so each char still has at least one byte
+            if chars > b.len() {
+                return None;
+            }
+            Some(std::iter::repeat_n(REDACTED, chars).collect())
+        } else {
+            let s = String::from_utf8(b).ok()?;
+            (s.chars().count() == chars).then_some(s)
+        }
+    }
+
+    fn path(&mut self) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(self.bytes()?)))
+    }
+
+    /// The version, kind and flags; `Err` for a version this reader does not know.
+    fn head(&mut self) -> Option<Result<(u8, u8), u64>> {
+        let v = self.var()?;
+        if v != u64::from(FORMAT_VERSION) {
+            return Some(Err(v));
+        }
+        Some(Ok((self.u8()?, self.u8()?)))
+    }
+
+    /// The fields of an event before its op; leaves the reader at the op tag.
+    fn event_header(&mut self) -> Option<(EventId, Option<TaskId>, u64, Version)> {
+        let id = self.id()?;
+        let task = match self.u8()? {
+            0 => None,
+            1 => Some(TaskId(self.var()?)),
+            _ => return None,
+        };
+        let time = self.var()?;
+        let n = self.var()? as usize;
+        let mut parents = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            let writer = match self.u8()? {
+                0 => id.writer,
+                1 => self.writer()?,
+                _ => return None,
+            };
+            parents.push(EventId {
+                writer,
+                seq: self.var()?,
+            });
+        }
+        Some((id, task, time, Version(parents)))
+    }
+}
+
+fn bad(why: &str) -> villa::Error {
+    villa::Error::invalid(format!("a stream record is not valid: {why}"))
+}
+
+/// Decodes one record's payload. Never panics: bytes that are no record are `Kind::Invalid`, and so is a payload of
+/// another format version.
+pub fn decode(payload: &[u8]) -> villa::Result<Record> {
+    let mut r = Reader { b: payload, i: 0 };
+    let (kind, flags) = match r.head() {
+        None => return Err(bad("it is cut short")),
+        Some(Err(v)) => {
+            return Err(bad(&format!(
+                "format version {v}, and this reader knows {FORMAT_VERSION}"
+            )));
+        }
+        Some(Ok(h)) => h,
+    };
+    decode_body(&mut r, kind, flags & FLAG_REDACTED != 0).ok_or_else(|| bad("a field is wrong"))
+}
+
+fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
+    match kind {
+        KIND_EVENT | KIND_APPLIED => {
+            let (id, task, time_ms, parents) = r.event_header()?;
+            let op = match r.u8()? {
+                1 => Op::Insert {
+                    doc: DocId(r.var()?),
+                    pos: r.var()? as usize,
+                    text: r.text(red)?,
+                },
+                2 => Op::Delete {
+                    doc: DocId(r.var()?),
+                    pos: r.var()? as usize,
+                    len: r.var()? as usize,
+                    text: r.text(red)?,
+                },
+                3 => Op::Rename {
+                    from: r.path()?,
+                    to: r.path()?,
+                },
+                4 => Op::Create {
+                    doc: DocId(r.var()?),
+                    path: r.path()?,
+                    bytes: r.u8()? != 0,
+                },
+                5 => Op::Remove {
+                    doc: DocId(r.var()?),
+                },
+                6 => Op::Redact { target: r.id()? },
+                7 => Op::Conflict {
+                    doc: DocId(r.var()?),
+                    base: Version(r.ids()?),
+                    sides: [r.ids()?, r.ids()?],
+                    lines: {
+                        let s = r.var()?;
+                        s..r.var()?
+                    },
+                },
+                8 => Op::Resolve {
+                    conflict: r.id()?,
+                    keep: r.ids()?,
+                },
+                _ => return None,
+            };
+            let ev = Event {
+                id,
+                parents,
+                task,
+                time_ms,
+                op,
+            };
+            Some(if kind == KIND_APPLIED {
+                Record::Applied(ev)
+            } else {
+                Record::Event(ev)
+            })
+        }
+        KIND_SNAPSHOT => {
+            let at = Version(r.ids()?);
+            let n = r.var()? as usize;
+            let mut docs = Vec::with_capacity(n.min(1 << 16));
+            for _ in 0..n {
+                let d = DocId(r.var()?);
+                let p = r.path()?;
+                let b = r.u8()? != 0;
+                docs.push((d, p, b, r.text(false)?));
+            }
+            Some(Record::Snapshot(Snapshot { at, docs }))
+        }
+        KIND_SEAL => Some(Record::Seal(Seal {
+            first: r.id()?,
+            count: u32::try_from(r.var()?).ok()?,
+            hash: r.take(32)?.try_into().ok()?,
+            sig: r.take(64)?.try_into().ok()?,
+        })),
+        KIND_SAVED => Some(Record::Saved {
+            doc: DocId(r.var()?),
+            upto: r.upto()?,
+            seqs: r.seqs()?,
+        }),
+        KIND_SAVING => Some(Record::Saving {
+            doc: DocId(r.var()?),
+            upto: r.upto()?,
+            hash: r.take(32)?.try_into().ok()?,
+            seqs: r.seqs()?,
+        }),
+        KIND_END => Some(Record::End),
+        _ => None,
+    }
+}
+
+/// Zeroes the text bytes of the event payload in place and marks it redacted, so it decodes to the same number of
+/// U+FFFD chars. `false` when the payload is no event with a text.
+pub fn redact_payload(payload: &mut [u8]) -> bool {
+    let Some(span) = text_span(payload) else {
+        return false;
+    };
+    for b in &mut payload[span] {
+        *b = 0;
+    }
+    // the flags byte follows the version varint and the kind byte
+    let mut r = Reader { b: payload, i: 0 };
+    if r.var().is_none() || r.u8().is_none() {
+        return false;
+    }
+    let at = r.i;
+    payload[at] |= FLAG_REDACTED;
+    true
+}
+
+/// Where the text bytes of an event payload are (for redaction), if it has text.
+pub fn text_span(payload: &[u8]) -> Option<Range<usize>> {
+    let mut r = Reader { b: payload, i: 0 };
+    let (kind, _) = r.head()?.ok()?;
+    if kind != KIND_EVENT {
+        return None;
+    }
+    r.event_header()?;
+    match r.u8()? {
+        1 => {
+            r.var()?;
+            r.var()?;
+        }
+        2 => {
+            r.var()?;
+            r.var()?;
+            r.var()?;
+        }
+        _ => return None,
+    }
+    r.var()?;
+    let n = r.var()? as usize;
+    let end = r.i.checked_add(n)?;
+    (end <= payload.len()).then_some(r.i..end)
+}

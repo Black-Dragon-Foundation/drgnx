@@ -50,21 +50,21 @@ const SCRIPT: &str = r#"d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c" 
 const SCRIPT_TO_HUB: &str = r#"d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
-pub fn systemd_user() -> bool {
+pub fn systemd_user(b: &saman::Blocking) -> bool {
     let rt = std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from);
-    rt.is_some_and(|d| d.join("systemd").is_dir()) && on_path("systemd-run")
+    rt.is_some_and(|d| eitri::fs::is_dir(b, d.join("systemd"))) && on_path(b, "systemd-run")
 }
 
-fn on_path(program: &str) -> bool {
-    find_on_path(program).is_some()
+fn on_path(b: &saman::Blocking, program: &str) -> bool {
+    find_on_path(b, program).is_some()
 }
 
 /// PROGRAM's file on the PATH.
-pub fn find_on_path(program: &str) -> Option<PathBuf> {
+pub fn find_on_path(b: &saman::Blocking, program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|d| d.join(program))
-        .find(|f| f.is_file())
+        .find(|f| eitri::fs::is_file(b, f))
 }
 
 /// The unit's name for job ID.
@@ -185,7 +185,7 @@ pub fn session_unit_name(sid: &str) -> String {
 /// fds.  Its environment is the spec's with `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (`systemd-run` reaches
 /// the user manager through them; bwrap's `--clearenv` keeps them from the sandbox).  Use it only where
 /// [`systemd_user`] holds.
-pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
+pub fn session_scope(b: &saman::Blocking, spec: Spec, sid: &str, memory: &str) -> Spec {
     let unit = session_unit_name(sid);
     let mut args: Vec<OsString> = [
         "--user",
@@ -214,7 +214,7 @@ pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
         }
     }
     Spec {
-        program: find_on_path("systemd-run").unwrap_or_else(|| PathBuf::from("systemd-run")),
+        program: find_on_path(b, "systemd-run").unwrap_or_else(|| PathBuf::from("systemd-run")),
         args,
         env,
         cwd: spec.cwd,
@@ -224,14 +224,53 @@ pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
     }
 }
 
+/// The process that leads job ID's scope, found by the scope's fixed name ([`unit_name`]) in the job's slice, with its
+/// start time; none when the scope does not live (its cgroup goes with its last process) or no user systemd runs here.
+#[cfg(target_os = "linux")]
+pub fn scope_leader(b: &saman::Blocking, id: &str) -> Option<(i32, u64)> {
+    if !systemd_user(b) {
+        return None;
+    }
+    let scope =
+        crate::runners::local::job_slice_dir(b, id).join(format!("{}.scope", unit_name(id)));
+    leader_in(b, &scope)
+}
+
+/// See the Linux one: no scope elsewhere.
+#[cfg(not(target_os = "linux"))]
+pub fn scope_leader(_id: &str) -> Option<(i32, u64)> {
+    None
+}
+
+/// The process of the cgroup folder DIR (its `cgroup.procs`) that started first, with its start time: a scope's
+/// wrapper shell, which starts before everything it runs. None: no folder, or no process in it.
+pub fn leader_in(b: &saman::Blocking, dir: &Path) -> Option<(i32, u64)> {
+    let procs = eitri::read_string(b, &dir.join("cgroup.procs"), eitri::SMALL_FILE).ok()?;
+    procs
+        .split_whitespace()
+        .filter_map(|p| p.parse::<i32>().ok())
+        .filter_map(|p| draugr::start_time(b, p).ok().map(|t| (p, t)))
+        .min_by_key(|&(_, t)| t)
+}
+
 /// Whether PID is still the process that started at START_TIME (a reused pid is not).
-pub fn same_process(pid: i32, start_time: u64) -> bool {
-    draugr::alive(pid) && draugr::start_time(pid).is_ok_and(|t| t == start_time)
+pub fn same_process(b: &saman::Blocking, pid: i32, start_time: u64) -> bool {
+    draugr::alive(pid) && draugr::start_time(b, pid).is_ok_and(|t| t == start_time)
+}
+
+/// [`same_process`] from async code: the read runs on the FS class (a failed hand-off is "not the same").
+pub async fn same_process_async(pid: i32, start_time: u64) -> bool {
+    saman::blocking::FS
+        .run("leidangr-same-process", move |b| {
+            same_process(b, pid, start_time)
+        })
+        .await
+        .unwrap_or(false)
 }
 
 /// The exit code the wrapper wrote, if it got that far.
-pub fn read_exit(dir: &Path) -> Option<i32> {
-    eitri::fs::read_to_string(dir.join("exit"))
+pub fn read_exit(b: &saman::Blocking, dir: &Path) -> Option<i32> {
+    eitri::fs::read_to_string(b, dir.join("exit"))
         .ok()?
         .trim()
         .parse()
@@ -283,57 +322,63 @@ mod tests {
 
     #[test]
     fn session_scope_argv() {
-        let mut inner = bare(&["--die-with-parent", "x"]);
-        inner.program = "/usr/bin/bwrap".into();
-        inner.env = vec![("A".into(), "1".into())];
-        inner.stdin_null = false;
-        inner.pass_fds = vec![draugr::PassFd {
-            fd: std::sync::Arc::new(std::os::fd::OwnedFd::from(
-                std::fs::File::open("/dev/null").unwrap(),
-            )),
-            target: 5,
-        }];
-        let s = session_scope(inner, "S1", "4G");
-        assert!(s.program.ends_with("systemd-run"), "{:?}", s.program);
-        let args: Vec<String> = s
-            .args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            args,
-            [
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "--unit",
-                "drgnx-session-S1",
-                "-p",
-                "MemoryMax=4G",
-                "-p",
-                "TasksMax=4096",
-                "--",
-                "/usr/bin/bwrap",
-                "--die-with-parent",
-                "x"
-            ]
-        );
-        // the sandbox's own environment and fds, stdin as the session has it
-        assert_eq!(s.env[0], ("A".into(), "1".into()));
-        assert!(s.env.iter().all(|(k, _)| k == "A"
-            || k == stig::SYSTEM_RUNTIME_VAR
-            || k == "DBUS_SESSION_BUS_ADDRESS"));
-        assert!(!s.stdin_null);
-        assert_eq!(s.pass_fds.len(), 1);
-        assert_eq!(s.pass_fds[0].target, 5);
+        saman::entry(|b| {
+            let mut inner = bare(&["--die-with-parent", "x"]);
+            inner.program = "/usr/bin/bwrap".into();
+            inner.env = vec![("A".into(), "1".into())];
+            inner.stdin_null = false;
+            inner.pass_fds = vec![draugr::PassFd {
+                fd: std::sync::Arc::new(std::os::fd::OwnedFd::from(
+                    eitri::fs::open(b, "/dev/null").unwrap(),
+                )),
+                target: 5,
+            }];
+            let s = session_scope(b, inner, "S1", "4G");
+            assert!(s.program.ends_with("systemd-run"), "{:?}", s.program);
+            let args: Vec<String> = s
+                .args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                args,
+                [
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "--unit",
+                    "drgnx-session-S1",
+                    "-p",
+                    "MemoryMax=4G",
+                    "-p",
+                    "TasksMax=4096",
+                    "--",
+                    "/usr/bin/bwrap",
+                    "--die-with-parent",
+                    "x"
+                ]
+            );
+            // the sandbox's own environment and fds, stdin as the session has it
+            assert_eq!(s.env[0], ("A".into(), "1".into()));
+            assert!(s.env.iter().all(|(k, _)| k == "A"
+                || k == stig::SYSTEM_RUNTIME_VAR
+                || k == "DBUS_SESSION_BUS_ADDRESS"));
+            assert!(!s.stdin_null);
+            assert_eq!(s.pass_fds.len(), 1);
+            assert_eq!(s.pass_fds[0].target, 5);
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_exit_file_is_no_exit() {
-        let d = tempfile::tempdir().unwrap();
-        assert_eq!(read_exit(d.path()), None);
-        eitri::fs::write(d.path().join("exit"), "3\n").unwrap();
-        assert_eq!(read_exit(d.path()), Some(3));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            assert_eq!(read_exit(b, d.path()), None);
+            eitri::fs::write(b, d.path().join("exit"), "3\n").unwrap();
+            assert_eq!(read_exit(b, d.path()), Some(3));
+        })
+        .unwrap();
     }
 }

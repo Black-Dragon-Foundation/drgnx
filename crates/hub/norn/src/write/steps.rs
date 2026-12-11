@@ -4,6 +4,59 @@
 use crate::store::{CoordError, WTx};
 use std::fmt;
 
+/// A step of a session with no open step (the session has ended), started before `?1`.
+macro_rules! ended_before {
+    () => {
+        "select id from step where start < ?1 and session not in (select session from step where \"end\" is null)"
+    };
+}
+
+/// A step that no other step names in `history_op` or `undone_by`.
+macro_rules! unnamed {
+    () => {
+        "id not in (select history_op from step where history_op is not null) \
+         and id not in (select undone_by from step where undone_by is not null)"
+    };
+}
+
+/// The detail of the steps of ended sessions that started before BEFORE removed (retention): how many rows.
+pub(crate) fn prune_details(tx: &WTx<'_>, before: f64) -> Result<usize, CoordError> {
+    Ok(tx.sql().execute(
+        concat!(
+            "delete from step_detail where step in (",
+            ended_before!(),
+            ")"
+        ),
+        [before],
+    )?)
+}
+
+/// The steps of ended sessions that started before BEFORE removed with their detail, except a step another step names
+/// (retention): how many steps.
+pub(crate) fn prune_steps(tx: &WTx<'_>, before: f64) -> Result<(usize, usize), CoordError> {
+    let details = tx.sql().execute(
+        concat!(
+            "delete from step_detail where step in (",
+            ended_before!(),
+            " and ",
+            unnamed!(),
+            ")"
+        ),
+        [before],
+    )?;
+    let steps = tx.sql().execute(
+        concat!(
+            "delete from step where id in (",
+            ended_before!(),
+            " and ",
+            unnamed!(),
+            ")"
+        ),
+        [before],
+    )?;
+    Ok((details, steps))
+}
+
 /// What a step was spent on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum StepClass {

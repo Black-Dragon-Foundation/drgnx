@@ -422,6 +422,14 @@ reports what it does with four more tools. Their events feed the Work space:
 | `report_test {command, passed?, failed?, summary?}` | a `test` event, data `{command, passed?, failed?}`. The counts must be whole numbers, 0 or more. With no summary, the summary is `N passed, M failed: COMMAND` |
 | `ask_user {question, options?, task?}` | a message to `user` starting `[escalation]`, sent as a question, so its event is a `question` and it is open until answered. Options are an array of strings (best; `items` declared) or one per line, at most 20; an option holding a `\|` (the separator drgnx writes them with) is refused. Any line of the question starting `Options:` is dropped: that line is drgnx's to write. For one of drgnx's agents, a task it holds (`task`, else its session's) goes to `needs-input`. The answer comes back as a message (`read_inbox`) |
 
+**Edit tools.** An agent outside drgnx edits text through its stream, not the disk, with three tools
+(`OUTSIDE_STREAM_TOOLS` in `norn`): `stream_read` (`streams/text`), `stream_edit` and `stream_write` (`streams/edit`).
+The writer is the agent's session id (kind `outside` for an `ext:` id, else `agent`; machine `hub`) and the events carry
+the stream's task. A path must be one the task declared (exact name, `*` inside one name, or a trailing `/` for a
+folder); an absolute name or one with `..` names nothing. A refusal is a `refused` error saying what is declared. A write
+made on the disk outside these tools is restored, with a notice and a hook note ([streams.md](streams.md), "Worktrees
+and the disk").
+
 **Identity.**
 The identity comes from the connection ([The tools in Ratatoskr](#the-tools-in-ratatoskr-runtimecratesnornsrctools)),
 never from an argument or an environment variable:
@@ -450,10 +458,13 @@ never from an argument or an environment variable:
 
 **What an outside agent may write:** unbound, only its own events and messages, within the report limit. Bound by
 the user (below), also plans, specs and decision records in its project, as the matrix allows.
-- `claim_task`, `update_task` and `complete_task` answer `T is for drgnx's own job agents: the user starts jobs;
-  report your work with report_edit and report_test`, bound or not; `report_submit` answers `report_submit ends a
-  drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
-- Unbound, `plan_read`, `plan_write`, `records_read`, `records_write` and `record_decision` answer `T needs the user's
+- A bound agent may call `claim_task`, `update_task` and `complete_task` (`job::outside_task_gate`): each asks the
+  matrix's `graph.change` on a task it did not make (`complete_task` asks `task.done`), so an Allow reads as an Ask (a
+  card). `claim_task` first asks `write::process::claim_overlap`, the check a dispatch asks: a task of the same wave
+  that is claimed or dispatched, and owns a path the task owns, refuses the claim. `report_submit` answers
+  `report_submit ends a drgnx job's task: …`. Jobs are started by the user and run by drgnx's own agents.
+- Unbound, `claim_task`, `update_task`, `complete_task`, `plan_read`, `plan_write`, `records_read`, `records_write` and
+  `record_decision` answer `T needs the user's
   binding for KIND agents in this folder (ratatoskr outside bind --kind KIND --root DIR --role worker); until then
   report with report_edit and note_add` (`norn::tools::identity::outside_refusal`; DIR is the bridge's folder).
 - `escalate` answers `ask the user with ask_user`.
@@ -468,12 +479,27 @@ methods `outside/bind`, `outside/unbind`, `outside/bindings`, user class only; t
 caller too, because the tools' `Hub::exec` checks no registry class). DIR is resolved to its project's top-level (a
 linked worktree's main repository, `norn::project::resolve`); `/`, the home folder and a folder in no repository are
 refused. A binding is a graph entity of kind `binding`, id `binding:KIND-<12 hex of sha1 of the root>`, data `{kind,
-root, role}`; the guard keeps the kind the user's, and `bindings::role_for` counts it only when every tx that wrote it
-(created, updated, each field) is of class `user`, so a write slipped past the guard is ignored.
+root, role}`; the guard keeps the kind the user's, and `bindings::binding_for` counts it only when every tx that wrote
+it (created, updated, each field) is of class `user`, so a write slipped past the guard is ignored. The kind `any`
+(`--kind any`, id `binding:any-…`) binds every outside agent of the project, whatever kind its bridge says; a binding
+of the bridge's own kind wins over it, and no bridge has the kind `any` (`Identity::outside` refuses it).
 - **Attach.** `mcp/attach` resolves the bridge's folder to its project and reads the role (`outside::attach`). A
   bridge in a project goes into the hub's `Bound` table (by id, each bridge with its guard's ticket; its guard leaves
   when the connection ends). A bound bridge is served the plan and record tools as well
-  (`Sessions::outside_list_for`); the role read here only picks that list.
+  (`Sessions::outside_list_at`); the role read here only picks that list, and the bridge's `--tier core|process|full`
+  (`mcp/attach`'s `tier`, `process` when left out; `norn::tools::tools_for_tier`) picks its size.
+- **One list for sessions and outside agents.** A caller of a tool is one string, the actor: a session's `sid` or an
+  outside agent's `ext:` id (`tools::plan::actor`). The hub side resolves it with `outside::who_for` (a session's columns,
+  or an outside agent's binding read now with the caps) and `manager::gate_in`; `debug::agent::tool` and the
+  record-conflict door (`records::tool_call`) take both. `norn::tools::session_tools(sets, role)` is the one list a hub
+  session is served (`Sessions::list_for` calls it); the unit test
+  `a_session_list_is_the_outside_full_list_plus_the_hub_only_tools` keeps it equal to `tools_for_tier(Full)` plus
+  `HUB_ONLY_TOOLS` and the role's own tools, so a new tool is placed on purpose. The full tier adds the debugger's six
+  tools and the conflict tools (`OUTSIDE_FULL_TOOLS`). The debugger's six (`OUTSIDE_DEBUG_TOOLS`) follow the hub
+  sessions' rule: a `full` bridge gets them only when `Sessions::debug_wanted` holds for its home folder
+  (`norn::tools::outside_tools_at(tier, debug)`). The bridge is served a live list (`mimir::serve_live`) and holds a
+  seat in `Sessions`' table of live bridges (`Sessions::outside_watch`); `Sessions::debug_seen` adds the six to a seat
+  whose folder begins to debug, and its client is told `tools/list_changed`. A tool is never taken back mid-connection.
 - **The folder is checked** (`outside::folder_check`): the bridge process (the connection's peer pid) must work in
   the folder its hello named, both as truenames (symlinks resolved). The hub reads that process's working directory
   (`peer::cwd_of`: `/proc/PID/cwd` on Linux and Android, `proc_pidinfo(PROC_PIDVNODEPATHINFO)` on macOS). A mismatch
@@ -493,8 +519,11 @@ root, role}`; the guard keeps the kind the user's, and `bindings::role_for` coun
   root, and records of no project it wrote itself. The scope is checked before the matrix, so a record outside it
   makes no card.
 - **Its writes** are txs with actor its `ext:KIND:PID-HASH`, class `ext`, session the same id (`coord::tx_meta`), so
-  `graph revert --tx` undoes them and its own records are the ones whose `created_tx` it wrote
-  (`outside::own_record`).
+  `graph revert --tx` undoes them. Ownership is per binding, not per process: a record is "own" when the actor of its
+  `created_tx` is an `ext:KIND:PID-HASH` whose binding for the caller's root, read now, is the caller's binding
+  (`outside::own_record`, `outside::ownership_of`), so another process or kind under the same binding changes it with no
+  card; the user's, a drgnx agent's and another binding's records ask. The per-process id stays in messages, reports
+  and history.
 - **`record_decision`** of a bound agent takes no `task`, must name its sources and an origin of `from-brief` or
   `needs-user`, replaces only a decision it recorded itself, and asks the matrix's `graph.change` on its own record
   (`Hub::gate`); its decision is always proposed. `needs-user` (a decision the user made) is the manager's alone (a
@@ -509,8 +538,8 @@ root, role}`; the guard keeps the kind the user's, and `bindings::role_for` coun
   is refused at the settle, so no grant outlives the card. `once` proposes the change to the editor as the agent's
   (actor and session its `ext:…` id, class `ext`), as any agent's allowed change is; `refuse` changes nothing. The
   agent hears either in its inbox.
-- An id that is its pid alone (`ext:KIND:PID`, no start time) owns no record, so a later process given that pid
-  inherits nothing; `outside/bind` refuses a binding entity another writer made (it would never count).
+- A creator whose id is its pid alone (`ext:KIND:PID`, no start time) made no own record, so a later process given
+  that pid inherits nothing; `outside/bind` refuses a binding entity another writer made (it would never count).
 - Two bridges of one process share an id: the latest attach still connected is the one the table answers (its folder
   and its process are the ones checked).
 
@@ -1009,8 +1038,8 @@ the two trees' base commits (`worktree_base.base_commit`, else the edit history'
 the row is written after a session starts, unordered with its agent's first edit; `git merge-base` and `git show` in the repository's main
 checkout, never in an agent's tree) and the two files on disk, read beneath each worktree without following links, so
 uncommitted work counts. A check runs only when both sides changed P from the merge base;
-`predict::check(merge_base, a, b)` is `verdandi::threeway::conflicts` (`git merge-file -p` in a private temporary
-folder, no repository, no config), its answer the number of conflicting hunks.
+`predict::check(merge_base, a, b)` is `spor::coarse::line_conflicts` (the line merge, counted as `git merge-file`
+counts), its answer the number of conflicting hunks.
 
 The predictions are data for the pure `clash::scan`, in `RunState::predictions`: a predicted conflict between two live
 sessions is one `conflict` clash per pair (key `conflict:A:B`, the files found so far, the two sessions as its sides),

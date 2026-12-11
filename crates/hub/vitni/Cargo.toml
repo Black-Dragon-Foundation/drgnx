@@ -21,10 +21,12 @@ villa.workspace = true
 annall.workspace = true
 saman.workspace = true
 tracing.workspace = true
+inventory.workspace = true  # runtime.db's `Schema` in urdr's registry
 
 [dev-dependencies]
 tempfile.workspace = true
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
+stund = { workspace = true, features = ["test-hooks"] }  # `Manual`: the start's busy wait on a clock a test moves
 
 [lints]
 workspace = true

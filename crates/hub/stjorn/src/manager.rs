@@ -221,8 +221,10 @@ async fn slice_of(f: &dyn Host, id: &str, from: u64, n: Option<u64>) -> Result<S
         .await
         .map_err(|e| session::internal(format!("agents/slice: {e}")))?;
     let more = rows.len() as u64 > n;
-    let mut steps: Vec<runstav::methods::timeline::Step> =
-        rows.into_iter().map(|r| f.timeline().wire_for(r)).collect();
+    let mut steps: Vec<runstav::methods::timeline::Step> = Vec::with_capacity(rows.len());
+    for r in rows {
+        steps.push(f.timeline().wire_for(r).await);
+    }
     steps.truncate(n as usize);
     let mids: HashSet<String> = steps.iter().filter_map(|s| s.message_id.clone()).collect();
     let entries = s.entries_for(&mids, SLICE_ENTRIES);
@@ -774,6 +776,21 @@ pub async fn gate(
     amount: Option<f64>,
     facts: &Facts,
 ) -> villa::Result<()> {
+    let base = ActionCtx::of_session(&f.runs().scopes(), manager);
+    gate_in(f, manager, who, base, a, amount, facts).await
+}
+
+/// [`gate`] where the caller's own context is BASE (an outside agent's, from `crate::outside::who_for`: its project,
+/// its session `ext:…`), not the one the runs' scopes give a session.
+pub async fn gate_in(
+    f: &dyn Host,
+    manager: &str,
+    who: &Who,
+    base: ActionCtx,
+    a: Action,
+    amount: Option<f64>,
+    facts: &Facts,
+) -> villa::Result<()> {
     f.matrix().refresh(f);
     let key = (manager.to_owned(), format!("{} {}", a.id(), json!(facts)));
     let waiting = f.manager().st().pending.get(&key).copied();
@@ -790,7 +807,7 @@ pub async fn gate(
             let ctx = ActionCtx {
                 amount,
                 facts: facts.clone(),
-                ..ActionCtx::of_session(&f.runs().scopes(), manager)
+                ..base
             };
             f.matrix()
                 .decide(f.settings(), f.writer(), who.clone(), a, ctx)
@@ -1085,6 +1102,7 @@ async fn agent_start(
                 about: None,
                 document: None,
                 env: None,
+                style: None,
             },
             sid,
             &wsid,
@@ -1285,7 +1303,8 @@ async fn merge(
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
     };
     // the job tree's commit before the merge: the history records what the merge changed
-    let old = eykt::snapshot::head_of(&job_tree);
+    let at = job_tree.to_path_buf();
+    let old = crate::clock::blocking(move |b| eykt::snapshot::head_of(b, &at)).await?;
     match answer {
         Gate::Ask(card) => {
             f.manager().st().gates.insert(tree.branch.clone(), card);

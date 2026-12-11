@@ -69,9 +69,17 @@ nothing else in the process writes it, and no request runs SQLite on its caller'
   - The same key twice in one batch writes once: the second finds the first's row in the same transaction.
   - Without a key, `tx.req` and `tx.answer` stay null: a key nobody can repeat would protect nothing.
   - The unique index `tx_req (actor, req)` is the second guard.
-- **Maintenance** (`maintain(Scrub | Checkpoint)`) runs on the writer thread between batches, outside any
-  transaction: `Scrub` is `VACUUM` then `wal_checkpoint(TRUNCATE)`, `Checkpoint` the checkpoint only. The report
-  says whether the WAL was truncated and, if not, whether readers or another writer kept it.
+- **Maintenance** (`checkpoint()`) runs on the writer thread between batches, outside any transaction:
+  `wal_checkpoint(TRUNCATE)`. The report says whether the WAL was truncated and, if not, that readers kept it. The
+  serving writer never runs `VACUUM`: it rewrites the whole file and holds every queued write. Deleted text does not
+  need it (`secure_delete=ON` zeroes a cell when it is deleted). A start gives free space back instead: when the file
+  holds at least `VACUUM_FREE_MIN` free bytes (256 MiB) and they are a fifth of the file or more, the writer runs
+  `VACUUM` once before it takes its first request (the beat reads `slow` meanwhile). The give-back is a step of the
+  open: `Writer::spawn` returns only after it, so nobody holds a handle, and no reader opens a connection, while the
+  `VACUUM` has the file's exclusive lock (it would hold a reader for the whole run). `spawn` therefore blocks its caller
+  for the open and the give-back: call it on a blocking thread, never on a runtime worker (the hub's `open_store` does;
+  `norn`'s `CoordDb::spawn` takes the blocking token). The step is logged with its free bytes and its time, and
+  `WriterStatus::gave_back` (`hub/status` `store.gave_back`: `bytes`, `ms`) shows it, so a slow start says why.
 - **Tests** reach the thread through `Writer::spawn_with_hooks` (`test-hooks`): a clock, and hooks right before and
   right after `COMMIT`. `writer::crash::kill_between_commit_and_answer` re-runs the test binary as a child that is
   `SIGKILL`ed between `COMMIT` and its answer; the parent's repeat of the same key gets the first answer and writes
@@ -300,7 +308,7 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
   500 `link_stat` rows of retired `session` entities that point at a `file` fold into a `<kind>_total` row whose
   `src` and `dst` are both the file. Other origins and kinds are never read for deletion. A batch with nothing to do
   writes nothing, not even a `tx`. `dry_run` counts on a pool connection.
-- **`graph/scrub`** is `Maintenance::Scrub` on its own (what an excise ends with).
+- **`graph/scrub`** is the writer's `checkpoint()` on its own (what an excise ends with).
 
 **The backups on the disk register.** The hub's `records` source (`R/records/disk.rs`) reports each nightly
 `<data>/backup/work-YYYYMMDD.db` as a `store-backup` item and each records backup
@@ -366,9 +374,10 @@ own daily and weekly copies; the register only removes what is old and unneeded 
 - **`ExciseReport { tx, entities, versions, txs_blanked, blanked }`**, plus `needles` (in memory only, never
   serialized): every value removed of at least 12 bytes (`MIN_NEEDLE`; shorter ones would match unrelated text), as
   stored and JSON-escaped, and the blanked notes.
-- **`scrub(writer)`** is the writer's `maintain(Scrub)` (see "The writer"), run after the excise's commit, never on a
-  second connection: `secure_delete` has zeroed the cells, `VACUUM` rewrites the file without the free pages and
-  FTS5's old segments, and `wal_checkpoint(TRUNCATE)` empties the WAL. A reader's open transaction keeps the WAL
+- **`scrub(writer)`** is the writer's `checkpoint()` (see "The writer"), run after the excise's commit, never on a
+  second connection: `secure_delete` has zeroed the cells (and the excise's `optimize` rewrote FTS5's old segments, so
+  their old pages are zeroed too), and `wal_checkpoint(TRUNCATE)` empties the WAL. No `VACUUM`: the excised text is not
+  in the free pages, and the space goes back at the next start. A reader's open transaction keeps the WAL
   (`wal_truncated: false`, `blocked_by: "readers"`, after the 5 s busy timeout); `scrub` can be run again once
   the readers are gone.
 - **Outside the file.** `kept_copies(work_db)` lists every regular file under `<data>/backup/` (the dated
@@ -418,7 +427,8 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   paths (`HOME` itself) lists them (`Contains`): `~/org`, the user's file and folder entries, and the names a glob
   matches at that moment. The code indexer (Hrafn, in the hub) has one door, `files::list`
   (`crates/hub/hrafn/src/files.rs`), the one place every indexed path passes, with the hub's deny check as its
-  `allow` closure (the opt-ins ignored): a root it denies is refused before its `.drgnx/search.toml` is read, and every
+  `allow` closure (`Fn(&saman::Blocking, &str) -> bool`: the deny check reads files, so it runs on a blocking
+  thread and takes the token; the opt-ins ignored): a root it denies is refused before its `.drgnx/search.toml` is read, and every
   listed file it denies is dropped before anything reads it.
 - **Import and export** (doors 2 and 5): `may_import` and `may_export` are the hub's filters for `graph/import` and
   `graph/export` (`check_record` over the record's source, id and `data`; an unreadable source string is denied).
@@ -674,6 +684,37 @@ records under the org folder, then the ledgers, each a mirror again; the deny-li
 caller names the store, and its test uses a sandbox's). Migrations return once the system is stable, before v1. The sections
 below say what each table holds; the schema numbers in their titles are where the table first appeared.
 
+## Copy-on-write: NOCOW on the derived stores (Hrafn redesign, 2026-12-10)
+
+A store file that is rewritten in place all day is the case that btrfs's copy-on-write likes least: each page written
+goes to a new extent, and a 27 MB store file ended with about 4,500 extents after 4,000 single-row commits, against 2
+for the same file with NOCOW (`chattr +C`; measured on a btrfs disk with a loader that commits all the time). Under `synchronous=FULL` on a busy disk the copy-on-write file also had the long commits (p99 120 to
+158 ms against 8 to 22 ms). NOCOW means no data checksums and no compression for the file, and a snapshot or reflink of
+the file makes it copy-on-write again.
+
+The rule, by the store's `Class` (`urdr::schema`):
+
+| Class | NOCOW | Why |
+|---|---|---|
+| `Derived` (the code index, vectors, history index: `code/*.db` and the others in the registry) | set | made again from its source: it loses nothing that a rebuild does not give back |
+| `Source`, `Live` (`work.db`, `runtime.db`, the decisions, the edit history) | never | the user's data keeps the integrity btrfs gives (checksums, compression), and its `FULL` sync stays |
+
+- `urdr::schema` is the one door that makes a store file, so it is the one place that sets the flag. `make_file` makes
+  the empty file of a derived store through `eitri::create_new_nocow` (`O_EXCL`, then the flag on the empty file; a flag
+  on a file that holds data has no defined effect), then the empty `-wal` and `-shm` the same way, before the first
+  connection opens it. SQLite makes the side files plain at its first write and again after the last connection closes
+  them, so they are made empty and NOCOW at every open of a derived store (a file that is there is left as it is).
+  `eitri` owns the call (`FS_IOC_SETFLAGS`); it sets the flag only on btrfs (`statfs` says so), and on any other file
+  system, and on macOS, it sets nothing and says nothing.
+- A store that exists keeps its state: its file stays copy-on-write until the store is made again (`ratatoskr store
+  reset`, or a rebuild by the schema manager). Only its `-wal` and `-shm`, which are transient, get the flag at the
+  next open.
+- A refused flag (a read-only mount, a missing right) does not stop the store: the file is made copy-on-write and the
+  hub log has the line `NOCOW was refused for a derived store file`.
+- `ratatoskr doctor --json` has `store.nocow`: one entry `{file, path, nocow}` for each derived store file that exists:
+  `true` (the flag is set), `false` (copy-on-write: made before this rule, or a flag refused) or `null` (the file system
+  has no such flag). Source and live stores are not listed.
+
 ## Schema 8: exec, report, proposal and the step table (agent system part 1, Task 4)
 
 `norn::migrate8` moves a schema-7 file to 8 in one `BEGIN IMMEDIATE` transaction (the opening rule runs it after
@@ -900,7 +941,7 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   settles proposed txs the same way (`hist::settle_proposed`). Both are the user's (as scrub, compact, excise,
   grants and import are).
 - **`graph/excise {target: tx | id, fields?, reason, rotate_backups?, transcripts?}`** → the excise report, the
-  scrub's (`vacuumed`, `wal_truncated`, `blocked_by`), and the copies outside `work.db` that hold an excised value:
+  scrub's (`wal_truncated`, `blocked_by`), and the copies outside `work.db` that hold an excised value:
   `backups_holding` (or `backups_removed` with `rotate_backups`) and `transcripts_holding` (or `transcripts_redacted`:
   the hub's `sessions/*.jsonl`, rewritten in place with `transcripts`). Exports are listed with the backups, not
   made again.
@@ -912,8 +953,9 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   `not-allowed`, the registry's class check aside); the store's grant guard refuses any other tx too.
 - **`graph/settings {get} | {set: {only_user_closes, project?}}`** → `{only_user_closes}`: the hub setting
   `work.only-user-closes` (no `kv` row any more): set at the `user` level, or with `project` (a folder) in that
-  project's project-local settings file. norn asks the hub's settings, by the task's project folder, when it
-  decides a `done` (`norn::tracker::set_only_user_closes_source`). The method is the user's connection only; the old
+  project's project-local settings file. norn asks the hub's settings, by the task's project folder, before the write
+  that may close a task (`Coord::closes_for_task`, with the hub's `CloseSource`): the answer is a value in the writer's
+  transaction, which reads no file there. The method is the user's connection only; the old
   `setting:` key guard is gone. **`graph/privacy {reload}`** applies a change of the
   personal-notes opt-ins and deny entries at once (`norn::privacy`, "The opt-in" above); the hub's tick also checks
   both files.

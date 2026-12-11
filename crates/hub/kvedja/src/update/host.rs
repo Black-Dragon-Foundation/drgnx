@@ -1,0 +1,434 @@
+//! The real [`Host`]: the update's ports to the running system. The hub is asked through its socket; the new build, the
+//! runners and the green record are asked through the commands the user would type (the stable path `bin/ratatoskr`), so
+//! the update uses no door that the user has not.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use runstav::methods::hub::HubStatus;
+use runstav::paths::{self, Env};
+use serde_json::{Value, json};
+
+use super::plan::{Applied, StorePlan};
+use super::swap::Layout;
+use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
+use crate::client::Client;
+
+/// How long one quick call to the hub may take.
+const CALL: Duration = Duration::from_secs(10);
+/// How long `ensure` may take for the new hub.
+const START: Duration = Duration::from_secs(60);
+/// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
+const UPGRADE: Duration = Duration::from_secs(3600);
+
+/// The descriptor number the hub's lock has in the `store apply` child ([`Host::hold_lock`]).
+const LOCK_FD: i32 = 3;
+
+pub struct RealHost<'a> {
+    env: &'a Env,
+    json: bool,
+    /// The hub's lock, from [`Host::hold_lock`] to the `start` of a hub: the update is the files' one writer until then.
+    held: std::sync::Mutex<Option<crate::lock::Lock>>,
+}
+
+impl RealHost<'_> {
+    /// The binary that asks the hub things: the install's stable path when it is there, else this one.
+    fn me(&self, b: &saman::Blocking, layout: Option<&Layout>) -> PathBuf {
+        layout
+            .map(Layout::stable)
+            .filter(|p| eitri::fs::present(b, p))
+            .or_else(|| std::env::current_exe().ok())
+            .unwrap_or_else(|| PathBuf::from("ratatoskr"))
+    }
+
+    fn output(
+        &self,
+        b: &saman::Blocking,
+        bin: &Path,
+        args: &[&str],
+        deadline: Duration,
+    ) -> villa::Result<draugr::Output> {
+        stofn::proc::Command::new(bin)
+            .args(args)
+            .deadline(deadline)
+            .output(b)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))
+    }
+
+    fn json_of(
+        &self,
+        b: &saman::Blocking,
+        bin: &Path,
+        args: &[&str],
+        deadline: Duration,
+        ok: &[i32],
+    ) -> villa::Result<Value> {
+        let out = self.output(b, bin, args, deadline)?;
+        if !out.status.code().is_some_and(|c| ok.contains(&c)) {
+            return Err(villa::Error::invalid(format!(
+                "{} {} failed: {}",
+                bin.display(),
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|e| {
+            villa::Error::invalid(format!("{} {}: {e}", bin.display(), args.join(" ")))
+        })
+    }
+
+    /// `ratatoskr jobs green TARGET` (a commit or a worktree folder): the answer, or why the hub could not say.
+    fn ask_green(&self, b: &saman::Blocking, target: &str) -> villa::Result<bool> {
+        let out = self.output(
+            b,
+            &self.me(b, None),
+            &["jobs", "green", target],
+            Duration::from_secs(120),
+        )?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(villa::Error::invalid(format!(
+                "the hub could not say: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))),
+        }
+    }
+
+    fn status(&self, b: &saman::Blocking) -> Option<HubStatus> {
+        let mut c = Client::user(b, self.env, Duration::from_secs(2)).ok()?;
+        let v = c.call("status", json!({}), CALL).ok()?;
+        serde_json::from_value(v).ok()
+    }
+}
+
+impl Host for RealHost<'_> {
+    fn default_commit(&self) -> villa::Result<String> {
+        Err(villa::Error::invalid(
+            "there is no repository to read the tip of main from",
+        ))
+    }
+
+    fn green(&self, b: &saman::Blocking, commit: &str) -> villa::Result<bool> {
+        let first = match self.ask_green(b, commit) {
+            Ok(green) => return Ok(green),
+            Err(e) => e,
+        };
+        // A hub older than this build cannot freeze a commit: it answers for a worktree only. The folder the update
+        // runs in answers for the commit when it holds exactly that commit.
+        let Some(top) = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| clean_worktree_at(b, &cwd, commit))
+        else {
+            return Err(villa::Error::invalid(format!(
+                "{first}; an older hub answers for a worktree only: run the update in a clean worktree at {commit}"
+            )));
+        };
+        self.ask_green(b, &top.to_string_lossy())
+    }
+
+    fn build(&self, commit: &str) -> villa::Result<PathBuf> {
+        Err(villa::Error::invalid(format!(
+            "a build of {commit} comes from the runners' pack job, which is not ready: name a finished build with --from DIR"
+        )))
+    }
+
+    fn version_of(&self, b: &saman::Blocking, bin: &Path) -> villa::Result<Value> {
+        self.json_of(
+            b,
+            bin,
+            &["version", "--json"],
+            Duration::from_secs(10),
+            &[0],
+        )
+    }
+
+    fn plan(&self, b: &saman::Blocking, bin: &Path, extra_bytes: u64) -> villa::Result<StorePlan> {
+        let v = self.json_of(
+            b,
+            bin,
+            &["store", "plan", "--json"],
+            Duration::from_secs(120),
+            &[0, 5],
+        )?;
+        let mut plan: StorePlan = serde_json::from_value(v)
+            .map_err(|e| villa::Error::invalid(format!("store plan: {e}")))?;
+        // the new version takes room too
+        let data = paths::data_dir(self.env);
+        if super::plan::free_bytes(b, &data) < plan.backup_bytes.saturating_add(extra_bytes) {
+            plan.enough_space = false;
+        }
+        Ok(plan)
+    }
+
+    fn apply(
+        &self,
+        b: &saman::Blocking,
+        bin: &Path,
+        accept_loss: bool,
+    ) -> villa::Result<Vec<Applied>> {
+        let lock_fd = LOCK_FD.to_string();
+        let mut args = vec!["store", "apply", "--json", "--held-lock-fd", &lock_fd];
+        if accept_loss {
+            args.push("--accept-loss");
+        }
+        // the child gets the update's lock as it is, and takes none: no hub can start between the backup and the swap
+        let held = {
+            let held = saman::lock(&self.held);
+            let lock = held
+                .as_ref()
+                .ok_or_else(|| villa::Error::invalid("the update does not hold the hub's lock"))?;
+            lock.share()
+                .map_err(|e| villa::Error::io(format!("the hub's lock: {e}")))?
+        };
+        let mut cmd = stofn::proc::Command::new(bin);
+        cmd.args(&args)
+            .deadline(Duration::from_secs(3600))
+            .pass_fd(std::sync::Arc::new(held), LOCK_FD);
+        let out = cmd
+            .output(b)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
+        if !out.status.success() {
+            return Err(villa::Error::invalid(format!(
+                "{} {} failed: {}",
+                bin.display(),
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+            villa::Error::invalid(format!("{} {}: {e}", bin.display(), args.join(" ")))
+        })?;
+        serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
+    }
+
+    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let path = paths::lock_path(&paths::socket_path(b, self.env));
+        let lock = crate::lock::acquire(b, &path, &crate::lock::System)
+            .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
+        *saman::lock(&self.held) = Some(lock);
+        Ok(())
+    }
+
+    fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
+        hub_from(self.status(b), self.lock_free(b))
+    }
+
+    fn lock_free(&self, b: &saman::Blocking) -> bool {
+        let lock = paths::lock_path(&paths::socket_path(b, self.env));
+        matches!(
+            crate::lock::holder(b, &lock, &crate::lock::System),
+            Ok(crate::lock::Holder::Nobody)
+        )
+    }
+
+    fn stop(&self, b: &saman::Blocking) -> villa::Result<()> {
+        match crate::supervise::stop(b, self.env, crate::supervise::STOP_TIMEOUT) {
+            0 => Ok(()),
+            n => Err(villa::Error::invalid(format!("stop exited {n}"))),
+        }
+    }
+
+    fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+        // the files are final: the lock goes, so the hub that starts can take it
+        saman::lock(&self.held).take();
+        let out = self.output(
+            b,
+            &self.me(b, Some(layout)),
+            &["ensure", "--timeout", &START.as_secs().to_string()],
+            START + Duration::from_secs(10),
+        )?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(villa::Error::invalid(format!(
+                "ensure: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    fn check(
+        &self,
+        b: &saman::Blocking,
+        _layout: &Layout,
+        plan: &StorePlan,
+    ) -> villa::Result<Checked> {
+        let st = self
+            .status(b)
+            .ok_or_else(|| villa::Error::not_found("the hub does not answer"))?;
+        let commit = st.runtime.map(|r| r.commit).unwrap_or_default();
+        let mut surprises = Vec::new();
+        for s in st.store.map(|s| s.stores).unwrap_or_default() {
+            let planned = plan
+                .rows
+                .iter()
+                .any(|r| (r.file == s.file || s.file.ends_with(&r.file)) && !r.act.warns());
+            match s.outcome.as_str() {
+                "refused" => surprises.push(format!("{} refused", s.file)),
+                "rebuilt" if !planned => surprises.push(format!("{} rebuilt", s.file)),
+                _ => {}
+            }
+        }
+        Ok(Checked {
+            commit,
+            build_id: None,
+            surprises,
+        })
+    }
+
+    fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
+        super::editor::check(b, layout)
+    }
+
+    fn runners(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Vec<String>> {
+        let v = self.json_of(
+            b,
+            &self.me(b, Some(layout)),
+            &["runner", "list", "--json"],
+            Duration::from_secs(60),
+            &[0],
+        )?;
+        Ok(v.get("runners")
+            .and_then(Value::as_array)
+            .map(|rs| {
+                rs.iter()
+                    .filter_map(|r| r.get("name").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    fn upgrade_runner(
+        &self,
+        b: &saman::Blocking,
+        layout: &Layout,
+        name: &str,
+    ) -> villa::Result<()> {
+        let out = self.output(
+            b,
+            &self.me(b, Some(layout)),
+            &["runner", "upgrade", name],
+            UPGRADE,
+        )?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(villa::Error::invalid(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ))
+        }
+    }
+
+    fn terminal(&self) -> bool {
+        !self.json && std::io::IsTerminal::is_terminal(&std::io::stdin())
+    }
+
+    fn ask(&self, question: &str) -> bool {
+        spurn::terminal::ask(
+            question,
+            &mut std::io::stdin().lock(),
+            &mut annall::raw_out(),
+        )
+    }
+
+    fn pause(&self, duration: Duration) {
+        stund::real::sleep_blocking(duration);
+    }
+
+    fn say(&self, line: &str) {
+        // with `--json` stdout holds the one result; the lines go to stderr
+        if self.json {
+            annall::err_line(line);
+        } else {
+            annall::out_line(line);
+        }
+    }
+
+    fn schemas(&self) -> Vec<&'static urdr::schema::Schema> {
+        urdr::schema::all().collect()
+    }
+
+    /// A signal stops the process; no step before the stop has written anything, and the later steps are not left
+    /// half done by one (the lock and the links are renamed whole). So no step looks.
+    fn interrupted(&self, _at: Step) -> bool {
+        false
+    }
+}
+
+/// The running hub, from what its `status` said and whether its lock stands free. The lock is the truth about a running
+/// hub: an older hub answers a `status` this build cannot read (another shape, no `runtime`), and that is still a hub
+/// that has to be stopped. Its commit is then unknown (empty) and no session is known to be busy.
+pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
+    if lock_free {
+        return None;
+    }
+    let (commit, busy) = match status {
+        Some(st) => (st.runtime.map(|r| r.commit).unwrap_or_default(), st.busy),
+        None => (String::new(), Vec::new()),
+    };
+    Some(HubNow {
+        commit,
+        build_id: None,
+        busy,
+    })
+}
+
+/// The worktree that holds exactly COMMIT, found from CWD: CWD's repository top, when its HEAD is COMMIT and no file
+/// differs from it. A hub older than the by-commit answer of `jobs green` freezes a worktree only, and a worktree
+/// that holds exactly the commit says the same thing about it.
+pub fn clean_worktree_at(b: &saman::Blocking, cwd: &Path, commit: &str) -> Option<PathBuf> {
+    let git = |args: &[&str]| {
+        stofn::git::git(
+            b,
+            cwd,
+            stofn::git::As::Reader,
+            args,
+            None,
+            Some(stofn::git::LOCAL),
+            None,
+        )
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+    };
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    let wanted = git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    let changed = git(&["status", "--porcelain"])?;
+    (wanted == head && changed.is_empty()).then(|| PathBuf::from(top))
+}
+
+/// `update`: the exit code.
+pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
+    let layout = Layout::new(&paths::data_dir(env));
+    let host = RealHost {
+        env,
+        json: args.json,
+        held: Default::default(),
+    };
+    let end = super::run(b, &host, env, &layout, args);
+    if args.json {
+        let doc = match &end {
+            UpdateEnd::Done { warnings } => json!({"ok": true, "warnings": warnings}),
+            UpdateEnd::Refused { at, code, why } => {
+                json!({"ok": false, "code": code, "at": format!("{at:?}"), "why": why})
+            }
+            UpdateEnd::RolledBack { why } => json!({"ok": false, "code": 6, "rolled_back": why}),
+        };
+        annall::out_line(&doc.to_string());
+    } else {
+        match &end {
+            UpdateEnd::Refused { at, why, .. } => {
+                annall::err_line(&format!("ratatoskr update: stopped at {at:?}: {why}"));
+            }
+            UpdateEnd::RolledBack { why } => {
+                annall::err_line(&format!("ratatoskr update: rolled back: {why}"));
+            }
+            UpdateEnd::Done { .. } => {}
+        }
+    }
+    end.code()
+}
+
+#[cfg(test)]
+mod tests;

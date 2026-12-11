@@ -26,7 +26,8 @@ pub enum TrackerTools {
 }
 
 /// Whose CLI a profile starts, so `agents::lock` knows which lock it gets (`:provider
-/// claude|codex|gemini|kimi|deepseek`): Kimi Code's `kimi acp`, DeepSeek Harness's `dsh --profile acp`.
+/// claude|codex|gemini|kimi|deepseek|agy`): Kimi Code's `kimi acp`, DeepSeek Harness's `dsh --profile acp`, Antigravity
+/// CLI's `agy acp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -36,6 +37,8 @@ pub enum Provider {
     Kimi,
     #[serde(rename = "deepseek")]
     DeepSeek,
+    /// Google's Antigravity CLI (`agy acp`), which replaced Gemini CLI for personal Google accounts.
+    Agy,
 }
 
 /// An agent profile (call 6): a name → `(:command LIST :env ("NAME=value"…) :mode M :ai ENV :model M
@@ -65,6 +68,18 @@ pub struct AgentProfile {
     /// `claude` and `codex`, `off` for every other ([`AgentProfile::acp_v2`]).
     #[serde(default)]
     pub acp_v2: Option<AcpV2>,
+    /// `:login user`: a Codex profile that runs on the user's own ChatGPT sign-in (`~/.codex`), for the user's own
+    /// chats only; a job refuses it.  None: a Codex profile with an `ai` chain signs in through the hub's gateway.
+    #[serde(default)]
+    pub login: Option<Login>,
+}
+
+/// Whose sign-in a Codex profile runs on (`:login`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Login {
+    /// The user's own (`~/.codex/auth.json`).
+    User,
 }
 
 /// Whether the hub asks an agent for ACP v2 (`:acp-v2`).  `auto` asks, and an agent that answers 1 gets v1.
@@ -86,7 +101,7 @@ impl AgentProfile {
             })
     }
 
-    /// The provider: `:provider` when set, else the first of claude, codex, gemini, kimi and dsh that a file name in
+    /// The provider: `:provider` when set, else the first of claude, codex, gemini, kimi, dsh and agy that a file name in
     /// the command contains (the Lisp's `drgnx-agents--command-agent`); none for anything else (no lock, "not
     /// enforced").
     pub fn provider(&self) -> Option<Provider> {
@@ -102,6 +117,8 @@ impl AgentProfile {
                     ("gemini", Provider::Gemini),
                     ("kimi", Provider::Kimi),
                     ("dsh", Provider::DeepSeek),
+                    ("agy", Provider::Agy),
+                    ("antigravity", Provider::Agy),
                 ]
                 .into_iter()
                 .find_map(|(k, p)| name.contains(k).then_some(p))

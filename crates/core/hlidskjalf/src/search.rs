@@ -188,7 +188,7 @@ impl Search {
         Some(Search {
             re,
             at: 0,
-            pos: 1,
+            pos: 0,
             hits: Vec::new(),
             count: 0,
             state: State::Running,
@@ -199,7 +199,7 @@ impl Search {
     /// Start over (the text changed).
     pub fn restart(&mut self) {
         self.at = 0;
-        self.pos = 1;
+        self.pos = 0;
         self.hits.clear();
         self.count = 0;
         self.state = State::Running;
@@ -235,15 +235,9 @@ impl Search {
         self.hits.partition_point(|h| h.pos < pos)
     }
 
-    /// Scan the text in PARTS (the whole text, its parts in order; MULTIBYTE as the model's, tabs TAB-WIDTH wide)
-    /// for up to BUDGET, then stop at a line's end.
-    pub fn step(
-        &mut self,
-        parts: &[&[u8]],
-        multibyte: bool,
-        tab_width: u16,
-        budget: Duration,
-    ) -> State {
+    /// Scan the text in PARTS (the whole text, its parts in order; tabs TAB-WIDTH wide) for up to BUDGET, then stop at a
+    /// line's end.
+    pub fn step(&mut self, parts: &[&[u8]], tab_width: u32, budget: Duration) -> State {
         if self.state != State::Running {
             return self.state;
         }
@@ -255,10 +249,6 @@ impl Search {
             let line = line_at(parts, self.at, &mut scratch);
             let len = line.len();
             let body = line.strip_suffix(b"\n").unwrap_or(line);
-            if !multibyte && !body.is_ascii() {
-                self.state = State::Fallback;
-                return self.state;
-            }
             let Ok(s) = std::str::from_utf8(body) else {
                 self.state = State::Fallback;
                 return self.state;
@@ -270,7 +260,7 @@ impl Search {
                     let pos = self.pos + before.chars().count() as u64;
                     let col = before.chars().fold(0u32, |c, ch| {
                         if ch == '\t' {
-                            let tw = u32::from(tab_width.max(1));
+                            let tw = tab_width.max(1);
                             (c / tw + 1) * tw
                         } else {
                             c + 1
@@ -283,7 +273,7 @@ impl Search {
                     });
                 }
             }
-            self.pos += crate::sections::chars(line, multibyte);
+            self.pos += crate::sections::chars(line);
             self.at += len;
             n += 1;
             if n.is_multiple_of(256) && t0.elapsed() >= budget {
@@ -378,7 +368,7 @@ mod tests {
         // the text in two parts, split inside a line, as a gap would
         let b = text.as_bytes();
         let cut = b.len() / 2;
-        let st = s.step(&[&b[..cut], &b[cut..]], true, 8, Duration::from_secs(10));
+        let st = s.step(&[&b[..cut], &b[cut..]], 8, Duration::from_secs(10));
         (st, s.hits.clone())
     }
 
@@ -388,28 +378,23 @@ mod tests {
         let (st, hits) = scan(text, "foo", true, false);
         assert_eq!(st, State::Done);
         let at: Vec<(u64, u64, u32)> = hits.iter().map(|h| (h.pos, h.end, h.col)).collect();
-        assert_eq!(at, [(4, 7, 3), (9, 12, 8), (15, 18, 14)]);
+        assert_eq!(at, [(3, 6, 3), (8, 11, 8), (14, 17, 14)]);
         let (_, hits) = scan(text, "foo", true, true);
         assert_eq!(hits.len(), 4);
         // empty matches are not hits; anchors are the lines'
         let (_, hits) = scan(text, "x*", false, false);
         assert!(hits.is_empty());
         let (_, hits) = scan(text, "^.", false, false);
-        assert_eq!(hits.iter().map(|h| h.pos).collect::<Vec<_>>(), [1, 8, 19]);
+        assert_eq!(hits.iter().map(|h| h.pos).collect::<Vec<_>>(), [0, 7, 18]);
         let (_, hits) = scan(text, "o$", false, false);
-        assert_eq!(hits.iter().map(|h| h.pos).collect::<Vec<_>>(), [6, 17]);
+        assert_eq!(hits.iter().map(|h| h.pos).collect::<Vec<_>>(), [5, 16]);
     }
 
     #[test]
     fn a_text_that_is_not_utf8_is_lisps() {
         let mut s = Search::new("a", true, false).unwrap();
         assert_eq!(
-            s.step(&[b"a\n\xc0\x80a\n"], true, 8, Duration::from_secs(1)),
-            State::Fallback
-        );
-        let mut s = Search::new("a", true, false).unwrap();
-        assert_eq!(
-            s.step(&[b"a\n\xe9a\n"], false, 8, Duration::from_secs(1)),
+            s.step(&[b"a\n\xc0\x80a\n"], 8, Duration::from_secs(1)),
             State::Fallback
         );
     }
@@ -419,13 +404,13 @@ mod tests {
         let text = "foo\n".repeat(20_000);
         let mut s = Search::new("foo", true, false).unwrap();
         assert_eq!(
-            s.step(&[text.as_bytes()], true, 8, Duration::ZERO),
+            s.step(&[text.as_bytes()], 8, Duration::ZERO),
             State::Running
         );
         assert_eq!(s.count(), 256);
-        while s.step(&[text.as_bytes()], true, 8, Duration::ZERO) == State::Running {}
+        while s.step(&[text.as_bytes()], 8, Duration::ZERO) == State::Running {}
         assert_eq!(s.count(), 20_000);
-        assert_eq!(s.index(9), 2);
-        assert_eq!(s.hits(5, 13).len(), 2);
+        assert_eq!(s.index(8), 2);
+        assert_eq!(s.hits(4, 12).len(), 2);
     }
 }

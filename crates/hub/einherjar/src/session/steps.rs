@@ -138,9 +138,9 @@ pub(super) async fn edit_lines(c: &mut ClosedStep, cwd: &std::path::Path) -> Opt
     }
     let d = c.detail.clone()?;
     let (dir, diffs) = (cwd.to_path_buf(), std::mem::take(&mut c.diffs));
-    let (d, r) = crate::clock::blocking(move || {
+    let (d, r) = crate::clock::blocking(move |b| {
         let mut d = d;
-        let r = crate::work::detail::edit_lines_now(&mut d, &dir, diffs);
+        let r = crate::work::detail::edit_lines_now(b, &mut d, &dir, diffs);
         (d, r)
     })
     .await
@@ -197,6 +197,26 @@ pub async fn write_steps(
                     each
                 }
             };
+        // an edit step closed on a file: the conflict predictor checks it against the other worktrees' changes there.
+        // Told before any step's anchor is awaited, so the check's task exists once its row does: a reader (or a test's
+        // barrier) that sees the row never runs between the row and the check.
+        if let Some(predict) = &sink.predict {
+            let files = batch
+                .iter()
+                .zip(&written)
+                .filter_map(|(c, row)| {
+                    let (Ok((id, _, _)), Some(d)) = (row, &c.detail) else {
+                        return None;
+                    };
+                    (*id != 0 && d.kind.as_deref() == Some("edit"))
+                        .then_some(d.path.as_deref())
+                        .flatten()
+                        .filter(|p| !p.is_empty())
+                        .map(|p| ctx.cwd.join(p))
+                })
+                .collect();
+            predict.edited(&ctx.session, files);
+        }
         for ((c, row), edit_col) in batch.into_iter().zip(written).zip(cols) {
             local += 1;
             let (id, seq, log_version) = match row {
@@ -263,12 +283,12 @@ pub async fn write_steps(
             {
                 use crate::work::presence::{self as presence, CallStatus};
                 let (d, cmd, dir) = (c.detail.clone(), c.command.clone(), ctx.cwd.clone());
-                let (mine, mut files) = crate::clock::blocking(move || {
+                let (mine, mut files) = crate::clock::blocking(move |b| {
                     (
                         d.as_ref()
-                            .map(|d| presence::touches_of_detail(d, &dir))
+                            .map(|d| presence::touches_of_detail(b, d, &dir))
                             .unwrap_or_default(),
-                        presence::touches_of_step(None, cmd.as_deref(), &dir),
+                        presence::touches_of_step(b, None, cmd.as_deref(), &dir),
                     )
                 })
                 .await
@@ -309,14 +329,6 @@ pub async fn write_steps(
                         files,
                     });
                 }
-            }
-            // an edit step closed on a file: the conflict predictor checks it against the other worktrees' changes there
-            if let (Some(predict), Some(d)) = (&sink.predict, &c.detail)
-                && id != 0
-                && d.kind.as_deref() == Some("edit")
-                && let Some(p) = d.path.as_deref().filter(|p| !p.is_empty())
-            {
-                predict.edited(&ctx.session, ctx.cwd.join(p));
             }
             // a shell step closed: what its traced command opened goes out once its listener ended too
             if let (Some(traces), Some(cmd)) = (&sink.traces, &c.command)
@@ -442,7 +454,7 @@ pub(super) async fn anchor(
     let head = match &snapshot {
         Some(_) => {
             let wt = ctx.cwd.clone();
-            crate::clock::blocking(move || eykt::snapshot::head_of(&wt))
+            crate::clock::blocking(move |b| eykt::snapshot::head_of(b, &wt))
                 .await
                 .ok()
                 .flatten()
@@ -500,7 +512,7 @@ pub async fn claim_steps(
     let found = match ctx.history.clone() {
         Some(hubs) => {
             let cwd = ctx.cwd.clone();
-            crate::clock::blocking(move || hubs.of_tree(&cwd))
+            crate::clock::blocking(move |b| hubs.of_tree(b, &cwd))
                 .await
                 .ok()
                 .flatten()
@@ -510,15 +522,16 @@ pub async fn claim_steps(
     let _attached = found.as_ref().map(|hub| hub.attach_agent(flight.clone()));
     while let Some(c) = rx.recv().await {
         if let (true, Some(hub)) = (c.open.may_write(), &found) {
-            let named = named_rels(&ctx.cwd, &c);
-            let cause = verdandi::Cause {
+            let named = named_rels(&ctx.cwd, &c).await;
+            let cause = spor::Cause {
                 session: Some(ctx.session.clone()),
                 step: Some(c.open.key.to_string()),
+                task: ctx.task.clone(),
                 ..Default::default()
             };
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
-            let r = crate::clock::blocking(move || {
-                hub.claim(&named, plain_git, &sid, cause, end).err()
+            let r = crate::clock::blocking(move |b| {
+                hub.claim(b, &named, plain_git, &sid, cause, end).err()
             })
             .await;
             if let Ok(Some(e)) = r {
@@ -535,7 +548,7 @@ pub async fn claim_steps(
 }
 
 /// The files step C named (its detail's path, its diffs' paths), relative to CWD; paths outside it are left out.
-pub(super) fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
+pub(super) async fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
     let named = c
         .detail
         .as_ref()
@@ -543,11 +556,11 @@ pub(super) fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
         .into_iter()
         .chain(c.diffs.iter().map(|d| d.0.as_str()));
     let mut rels: Vec<String> = Vec::new();
-    let root = resolve(cwd);
+    let root = resolve_async(cwd).await;
     for p in named {
         let p = Path::new(p);
         let rel = if p.is_absolute() {
-            match resolve(p).strip_prefix(&root) {
+            match resolve_async(p).await.strip_prefix(&root) {
                 Ok(r) => r.to_path_buf(),
                 Err(_) => continue,
             }
@@ -582,7 +595,7 @@ pub(super) fn usage_cost_total(update: &Value) -> Option<f64> {
 pub(super) async fn newest_record(ctx: &StepCtx, end: f64, step: Option<i64>) -> Option<i64> {
     let hubs = ctx.history.clone()?;
     let (cwd, sid) = (ctx.cwd.clone(), ctx.session.clone());
-    crate::clock::blocking(move || hubs.of_tree(&cwd)?.newest_caused(&sid, end, step))
+    crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.newest_caused(b, &sid, end, step))
         .await
         .ok()
         .flatten()

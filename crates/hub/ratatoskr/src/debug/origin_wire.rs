@@ -47,14 +47,13 @@ impl Replay for ForkReplay {
             let front = front
                 .ok_or("the hub is stopping")
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let root = front
-                .debug
-                .debug(&front)
-                .records()
-                .and_then(|r| r.run(&run))
+            let no_run = || villa::Error::invalid(format!("no recorded run {run}"));
+            let rec = front.debug.debug(&front)?.records().ok_or_else(no_run)?;
+            let at = run.clone();
+            let root = crate::clock::blocking(move |b| rec.run(b, &at))
+                .await?
                 .map(|i| PathBuf::from(i.root))
-                .ok_or_else(|| format!("no recorded run {run}"))
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+                .ok_or_else(no_run)?;
             let tree = super::fork_wire::trace(
                 front,
                 run,
@@ -65,7 +64,7 @@ impl Replay for ForkReplay {
             )
             .await?;
             let (path, root2) = (tree.path.clone(), root);
-            let got = crate::clock::blocking(move || origin::read_trace(&path, &root2))
+            let got = crate::clock::blocking(move |b| origin::read_trace(b, &path, &root2))
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             drop(tree);
@@ -100,8 +99,13 @@ fn err(code: ErrorCode, message: impl ToString) -> Error {
 }
 
 /// The files the static candidates are looked for in: the stop's and those of its stack, as they ran.
-fn sources(rec: &super::record::Records, run: &str, stop: u64) -> Vec<(String, String)> {
-    let Ok(past) = rec.past_stop(run, stop, None) else {
+fn sources(
+    b: &saman::Blocking,
+    rec: &super::record::Records,
+    run: &str,
+    stop: u64,
+) -> Vec<(String, String)> {
+    let Ok(past) = rec.past_stop(b, run, stop, None) else {
         return Vec::new();
     };
     let mut paths: Vec<String> = past["source"]["path"]
@@ -120,7 +124,7 @@ fn sources(rec: &super::record::Records, run: &str, stop: u64) -> Vec<(String, S
     paths
         .into_iter()
         .filter_map(|p| {
-            let v = rec.past_stop(run, stop, Some(&p)).ok()?;
+            let v = rec.past_stop(b, run, stop, Some(&p)).ok()?;
             let text = v["source"]["text"].as_str()?.to_owned();
             Some((p, text))
         })
@@ -132,13 +136,17 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
     let rec = front
         .debug
         .debug(front)
+        .map_err(|e| err(ErrorCode::Internal, e))?
         .records()
         .ok_or_else(|| err(ErrorCode::Internal, "runs are not recorded"))?;
-    rec.past_stop(&p.run, p.stop, None)
-        .map_err(|e| err(ErrorCode::InvalidParams, e))?;
-    let n = rec
-        .get(&p.run, 0, 1)
-        .map_err(|e| err(ErrorCode::InvalidParams, e))?;
+    let (r2, at, stop) = (rec.clone(), p.run.clone(), p.stop);
+    let n = crate::clock::blocking(move |b| -> villa::Result<Value> {
+        r2.past_stop(b, &at, stop, None)?;
+        r2.get(b, &at, 0, 1)
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e))?
+    .map_err(|e| err(ErrorCode::InvalidParams, e))?;
     let replay = origins.replay.get().cloned().ok_or_else(|| {
         err(
             ErrorCode::Internal,
@@ -167,7 +175,12 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
         first["state"] = json!("tracing");
         first["level"] = json!(1);
         send(first);
-        let src = || sources(&rec, &run, stop);
+        // the run's files as they ran: read once, on a blocking thread (a recorded run does not change)
+        let (r2, at) = (rec.clone(), run.clone());
+        let files = crate::clock::blocking(move |b| sources(b, &r2, &at, stop))
+            .await
+            .unwrap_or_default();
+        let src = || files.clone();
         let r = origin::trail(
             &set,
             replay.as_ref(),

@@ -1,0 +1,6 @@
+{"scenario": "control/ping-status-and-stacks-answer", "requires": ["v1"], "doc": "The control socket answers ping, status and stacks without a hello, refuses a method it has not, and says the hub is ready with its beats."}
+{"do": "start", "hub": "h"}
+{"do": "control", "hub": "h", "method": "ping", "expect": {"id": 1, "result": {"pong": true, "pid": "$any"}}}
+{"do": "control", "hub": "h", "method": "status", "expect": {"id": 1, "result": {"ready": true, "stalled": false, "beats": "$any", "fds": "$any", "fd_limit": "$any"}}}
+{"do": "control", "hub": "h", "method": "stacks", "expect": {"id": 1, "result": {"path": "$any"}}}
+{"do": "control", "hub": "h", "method": "shutdown", "expect": {"id": 1, "error": {"code": "unknown-method"}}}

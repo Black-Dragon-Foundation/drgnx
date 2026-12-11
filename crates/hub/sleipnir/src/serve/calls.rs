@@ -1,0 +1,323 @@
+//! `serve`'s blocking calls (serve frame loop design, items 2, 3 and 5). The loop is the one owner of `serve`'s state:
+//! it never waits on the machine. Each call that may block (a probe, a machine read, an admission, a launch, a mark, a
+//! sync, the log reads) runs on a blocking class ([`saman::blocking::Class`]) with owned inputs, and its result comes
+//! back to the loop as [`Event::Done`], which the owner applies. A full class refuses the call at once: the owner turns
+//! that into the frame's normal refusal, never a wait.
+//!
+//! - **One call at a time per attempt.** A call for an attempt holds it: a frame for that attempt waits in the
+//!   attempt's own queue, in order, and the owner hands the frames on when the call ends. Frames for other attempts,
+//!   and pings, go on.
+//! - **A stuck call shows.** A `pong` names the oldest call in flight ([`SlowCall`]); the owner's own beat
+//!   (`serve-owner`) is read by a watchdog thread that writes one line to `serve`'s log when the loop itself stands
+//!   still past its budget.
+//! - **No loop, no thread.** A `Serve` driven by hand (a unit test, no events) runs each call where it is asked for,
+//!   in order, as before; the loop's tests drive the classes.
+
+use super::{Event, Next, Serve};
+use crate::proto::{Frame, JobRef, SlowCall};
+use saman::blocking::Class;
+use std::any::Any;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+use stund::Instant;
+
+/// The probes of the machine and of this runner's folder: the contract, the hello's attempt scan, the inventory and the
+/// disk report. Start values (the proof run measures them).
+pub(super) static PROBE: Class = Class::new("serve-probe", 1, 4);
+/// The machine reads of `ready` (`/proc`, cgroups, the slots), the telemetry headroom, the watchdog's files.
+pub(super) static SAMPLE: Class = Class::new("serve-sample", 1, 2);
+/// An offer's admission and a grow, under the machine's admission lock (in order).
+pub(super) static ADMIT: Class = Class::new("serve-admit", 1, 16);
+/// An attempt's checkout, preparation, launch and end.
+pub(super) static ATTEMPT: Class = Class::new("serve-attempt", 2, 32);
+/// Marks, kills, pauses, weights, keys to a helper, the island.
+pub(super) static CONTROL: Class = Class::new("serve-control", 2, 64);
+/// The inputs: blobs, bundle chunks and their unpack, the origin fetch.
+pub(super) static SYNC: Class = Class::new("serve-sync", 2, 32);
+/// The log reads of every attempt: one pass at a time.
+pub(super) static PUMP: Class = Class::new("serve-pump", 1, 1);
+/// The disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals (one pass at a time).
+pub(super) static GUARD: Class = Class::new("serve-guard", 1, 2);
+/// The artifact copies: an export's staging and its chunks' reads, an import's chunks' writes and its end.
+pub(super) static COPY: Class = Class::new("serve-copy", 2, 32);
+
+/// The workers that start the calls and wait for their classes (the calls themselves run on the classes' threads).
+const WORKERS: usize = 2;
+
+/// How long the loop may stand still in one frame, event or tick before the watchdog says so.
+pub(super) const OWNER_BUDGET: Duration = Duration::from_secs(1);
+/// How often the watchdog reads the owner's beat.
+const WATCH_EVERY: Duration = Duration::from_millis(250);
+/// What the owner's beat names: [`Serve`]'s three kinds of work, and its start (before the first frame).
+pub(super) const OWNER_LABELS: &[&str] = &["frame", "event", "tick", "start"];
+
+/// What a call holds: an attempt, by job and attempt number (from 1); or an artifact copy ([`copy_key`]).
+pub(super) type AttemptKey = (String, u32);
+
+/// The key of artifact copy COPY: its frames wait their turn as an attempt's do (attempt 0, which no job has).
+pub(super) fn copy_key(copy: &str) -> AttemptKey {
+    (format!("copy:{copy}"), 0)
+}
+
+/// What the owner does with a call's result.
+/// It gets the owner thread's token: the owner applies it on that thread, where a store or file read may block.
+type Then<W> =
+    Box<dyn FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<Box<dyn Any + Send>>) -> Next>;
+
+/// A call in flight.
+struct Flight<W: Write + 'static> {
+    label: &'static str,
+    /// The attempt it holds.
+    key: Option<AttemptKey>,
+    /// When it started: its age, for the `pong`'s slow call.
+    since: stund::Pace,
+    then: Then<W>,
+}
+
+/// The owner's table of calls in flight (one writer: the owner) and the frames that wait for an attempt.
+pub(super) struct Calls<W: Write + 'static> {
+    exec: Option<saman::Executor>,
+    next: u64,
+    flight: BTreeMap<u64, Flight<W>>,
+    waiting: BTreeMap<AttemptKey, VecDeque<Frame>>,
+}
+
+impl<W: Write + 'static> Default for Calls<W> {
+    fn default() -> Calls<W> {
+        Calls {
+            exec: None,
+            next: 1,
+            flight: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+        }
+    }
+}
+
+impl<W: Write + 'static> Calls<W> {
+    /// The calls end with the loop: one that hangs is left on its thread, never waited for.
+    pub(super) fn shut(&mut self) {
+        if let Some(e) = self.exec.take() {
+            e.shutdown_background();
+        }
+    }
+}
+
+/// The attempt (or copy) a frame from the hub is for; none: the runner's own frame.
+pub(super) fn attempt_of(f: &Frame) -> Option<AttemptKey> {
+    let r: &JobRef = match f {
+        Frame::Export { copy, .. }
+        | Frame::ImportBegin { copy, .. }
+        | Frame::ImportChunk { copy, .. }
+        | Frame::CopyCancel { copy } => return Some(copy_key(copy)),
+        Frame::Offer { r, .. }
+        | Frame::SyncHave { r, .. }
+        | Frame::Blob { r, .. }
+        | Frame::Bundle { r, .. }
+        | Frame::OriginFetch { r, .. }
+        | Frame::Start { r, .. }
+        | Frame::UnitsAsk { r, .. }
+        | Frame::UnitsPlan { r, .. }
+        | Frame::Attach { r, .. }
+        | Frame::Cancel { r }
+        | Frame::Done { r } => r,
+        Frame::Key(k) => &k.r,
+        _ => return None,
+    };
+    Some((r.job.clone(), r.attempt))
+}
+
+impl<W: Write + 'static> Serve<W> {
+    /// WORK on CLASS as the call LABEL, holding attempt KEY (none: no attempt); THEN applies its result on the owner,
+    /// with the owner thread's token.
+    /// On a live loop the call runs on the class and its end comes back as [`Event::Done`]; a full class refuses it,
+    /// and THEN gets that refusal. Driven by hand (no events), WORK runs here at once.
+    pub(super) fn call<T, F, G>(
+        &mut self,
+        class: &'static Class,
+        label: &'static str,
+        key: Option<AttemptKey>,
+        work: F,
+        then: G,
+    ) -> Next
+    where
+        T: Send + 'static,
+        F: FnOnce(&saman::Blocking) -> T + Send + 'static,
+        G: FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<T>) -> Next + 'static,
+    {
+        let Some(tx) = self.events.clone() else {
+            // driven by hand, the work and THEN run on this thread, which no runtime owns
+            return saman::entry(|b| {
+                let done = work(b);
+                then(self, b, Ok(done))
+            })
+            .unwrap_or_else(|e| {
+                annall::eline!("sleipnir serve: the call `{label}` cannot run here: {e}");
+                Next::Go
+            });
+        };
+        let handle = match &self.calls.exec {
+            Some(e) => e.handle(),
+            None => match saman::Executor::new(WORKERS) {
+                Ok(e) => self.calls.exec.insert(e).handle(),
+                Err(e) => {
+                    return saman::entry(|b| then(self, b, Err(e))).unwrap_or_else(|e| {
+                        annall::eline!("sleipnir serve: the call `{label}` cannot end here: {e}");
+                        Next::Go
+                    });
+                }
+            },
+        };
+        let id = self.calls.next;
+        self.calls.next += 1;
+        let then: Then<W> = Box::new(move |s, b, r| {
+            let r = r.and_then(|r| {
+                r.downcast::<T>().map(|r| *r).map_err(|_| {
+                    villa::Error::internal(format!("the call `{label}` answered another type"))
+                })
+            });
+            then(s, b, r)
+        });
+        self.calls.flight.insert(
+            id,
+            Flight {
+                label,
+                key,
+                since: stund::Pace::sent_at(Instant::now()),
+                then,
+            },
+        );
+        handle
+            .spawn("serve-call", async move {
+                let done = class
+                    .run(label, work)
+                    .await
+                    .map(|t| Box::new(t) as Box<dyn Any + Send>);
+                saman::delivered(tx.send(Event::Done(id, done)), "a call's end");
+            })
+            .detach("a call's end comes back as an event");
+        Next::Go
+    }
+
+    /// Call ID ended with DONE: its result applied, then the frames that waited for its attempt handed on.
+    pub(super) fn call_done(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        done: villa::Result<Box<dyn Any + Send>>,
+    ) -> Next {
+        let Some(f) = self.calls.flight.remove(&id) else {
+            return Next::Go;
+        };
+        if (f.then)(self, b, done) == Next::Stop {
+            return Next::Stop;
+        }
+        match f.key {
+            Some(key) => self.hand_on(b, &key),
+            None => Next::Go,
+        }
+    }
+
+    /// Whether a call holds attempt KEY now.
+    pub(super) fn busy(&self, key: &AttemptKey) -> bool {
+        self.calls
+            .flight
+            .values()
+            .any(|f| f.key.as_ref() == Some(key))
+    }
+
+    /// Whether a call LABEL runs now.
+    pub(super) fn running(&self, label: &str) -> bool {
+        self.calls.flight.values().any(|f| f.label == label)
+    }
+
+    /// Whether frame F must wait its attempt's turn (a call holds it, or frames wait before it); then it waits.
+    pub(super) fn waits(&mut self, f: Frame) -> Option<Frame> {
+        let Some(key) = attempt_of(&f) else {
+            return Some(f);
+        };
+        if !self.busy(&key) && !self.calls.waiting.contains_key(&key) {
+            return Some(f);
+        }
+        self.calls.waiting.entry(key).or_default().push_back(f);
+        None
+    }
+
+    /// The frames that waited for attempt KEY, in order, until a call holds it again.
+    fn hand_on(&mut self, b: &saman::Blocking, key: &AttemptKey) -> Next {
+        while !self.busy(key) {
+            let Some(q) = self.calls.waiting.get_mut(key) else {
+                break;
+            };
+            let next = q.pop_front();
+            if q.is_empty() {
+                self.calls.waiting.remove(key);
+            }
+            let Some(f) = next else {
+                break;
+            };
+            if self.dispatch(b, f) == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
+    }
+
+    /// The oldest call in flight, as a `pong` names it.
+    pub(super) fn slow(&self) -> Option<SlowCall> {
+        let (id, f) = self.calls.flight.iter().next()?;
+        Some(SlowCall {
+            label: f.label.to_string(),
+            attempt: f.key.as_ref().map(|(job, a)| match a {
+                0 => job.clone(),
+                _ => format!("{job}.{a}"),
+            }),
+            age_ms: u64::try_from(f.since.since(Instant::now()).as_millis()).unwrap_or(u64::MAX),
+            call: *id,
+        })
+    }
+}
+
+/// Where the owner's watchdog says a stand-still of the loop.
+pub(super) type Say = Box<dyn Fn(&str) + Send>;
+
+/// The owner's beat: busy with a label while the loop handles a frame, an event or a tick, idle while it waits.
+pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
+    saman::beat::Beat::new("serve-owner", OWNER_LABELS, OWNER_BUDGET, false)
+}
+
+/// A thread that reads BEAT and says one line to SAY (`serve`'s log) for each stand-still of the loop past its budget;
+/// it ends with the beat.
+pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Say) -> villa::Result<()> {
+    saman::spawn_thread("serve-watchdog", move |_b| {
+        let mut told: Option<u64> = None;
+        loop {
+            stund::real::sleep_blocking(WATCH_EVERY);
+            let Some(b) = beat.upgrade() else {
+                return;
+            };
+            let now = b.now();
+            drop(b);
+            if let Some(line) = stand_still(&now, &mut told) {
+                say(&line);
+            }
+        }
+    })
+    .map(drop)
+}
+
+/// The line for a beat NOW that stands still past its budget, once per stand-still (TOLD: the progress last told).
+pub(super) fn stand_still(now: &saman::beat::BeatNow, told: &mut Option<u64>) -> Option<String> {
+    if now.state != saman::beat::State::Busy || now.age <= now.budget || *told == Some(now.progress)
+    {
+        return None;
+    }
+    *told = Some(now.progress);
+    Some(format!(
+        "sleipnir serve: the loop has stood still in a {} for {} ms (budget {} ms)",
+        now.label,
+        now.age.as_millis(),
+        now.budget.as_millis()
+    ))
+}

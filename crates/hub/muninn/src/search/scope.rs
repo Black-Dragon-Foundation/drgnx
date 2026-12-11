@@ -84,10 +84,11 @@ impl Added {
 /// `git ARGS` in DIR with the trusted git, read-only: its output, or its first line of complaint. (The history reader
 /// uses it too.)
 pub(super) fn git<S: AsRef<std::ffi::OsStr>>(
+    b: &saman::Blocking,
     dir: &Path,
     args: &[S],
 ) -> Result<Vec<u8>, ScopeError> {
-    let program = git_program().map_err(|e| ScopeError::Git(e.to_string()))?;
+    let program = git_program(b).map_err(|e| ScopeError::Git(e.to_string()))?;
     let call = GitCall {
         place: Place::Trusted { read_only: true },
         allow_protocols: vec![],
@@ -100,7 +101,7 @@ pub(super) fn git<S: AsRef<std::ffi::OsStr>>(
         .env("GIT_OPTIONAL_LOCKS", "0")
         .current_dir(dir)
         .stdin(Stdio::null())
-        .output()
+        .output(b)
         .map_err(|e| ScopeError::Git(e.to_string()))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -116,15 +117,15 @@ pub(super) fn git<S: AsRef<std::ffi::OsStr>>(
 }
 
 /// One line of output, trimmed; none when git answered nothing or failed.
-fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = git(dir, args).ok()?;
+fn git_line(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Option<String> {
+    let out = git(b, dir, args).ok()?;
     let s = String::from_utf8_lossy(&out).trim().to_owned();
     (!s.is_empty()).then_some(s)
 }
 
 /// DIR's repository's top level.
-fn toplevel(dir: &Path) -> Result<PathBuf, ScopeError> {
-    let out = git(dir, &["rev-parse", "--show-toplevel"])?;
+fn toplevel(b: &saman::Blocking, dir: &Path) -> Result<PathBuf, ScopeError> {
+    let out = git(b, dir, &["rev-parse", "--show-toplevel"])?;
     let top = out.strip_suffix(b"\n").unwrap_or(&out);
     if top.is_empty() {
         return Err(ScopeError::NotARepo);
@@ -187,9 +188,15 @@ fn under(top: &Path, rel: &[u8]) -> PathBuf {
 }
 
 /// The files of DIR's repository that KIND (Changed, Staged or Branch) searches; BASE is Branch's chosen base.
-pub fn files(dir: &Path, kind: ScopeKind, base: Option<&str>) -> Result<FileList, ScopeError> {
-    let top = toplevel(dir)?;
+pub fn files(
+    b2: &saman::Blocking,
+    dir: &Path,
+    kind: ScopeKind,
+    base: Option<&str>,
+) -> Result<FileList, ScopeError> {
+    let top = toplevel(b2, dir)?;
     let status = parse_status(&git(
+        b2,
         &top,
         &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
     )?);
@@ -222,7 +229,7 @@ pub fn files(dir: &Path, kind: ScopeKind, base: Option<&str>) -> Result<FileList
             }
             l.against = if staged {
                 None
-            } else if git_line(&top, &["rev-parse", "--verify", "-q", "HEAD"]).is_some() {
+            } else if git_line(b2, &top, &["rev-parse", "--verify", "-q", "HEAD"]).is_some() {
                 Some("HEAD".into())
             } else {
                 Some(EMPTY_TREE.into())
@@ -241,11 +248,15 @@ pub fn files(dir: &Path, kind: ScopeKind, base: Option<&str>) -> Result<FileList
         ScopeKind::Branch => {
             let base = match base {
                 Some(b) => b.to_owned(),
-                None => default_base(&top)?,
+                None => default_base(b2, &top)?,
             };
-            let mb = git_line(&top, &["merge-base", "HEAD", &base])
+            let mb = git_line(b2, &top, &["merge-base", "HEAD", &base])
                 .ok_or_else(|| ScopeError::Git(format!("HEAD and {base} have no merge base")))?;
-            let raw = git(&top, &["diff", "--raw", "-z", "-M", "--no-ext-diff", &mb])?;
+            let raw = git(
+                b2,
+                &top,
+                &["diff", "--raw", "-z", "-M", "--no-ext-diff", &mb],
+            )?;
             let mut it = raw.split(|&b| b == 0);
             while let Some(head) = it.next() {
                 let Some(meta) = head.strip_prefix(b":") else {
@@ -290,29 +301,30 @@ pub fn files(dir: &Path, kind: ScopeKind, base: Option<&str>) -> Result<FileList
 
 /// Branch's base when none is chosen: the upstream, else `main`, else `master`; none on a detached HEAD or an unborn
 /// branch.
-fn default_base(top: &Path) -> Result<String, ScopeError> {
-    if git_line(top, &["symbolic-ref", "-q", "--short", "HEAD"]).is_none() {
+fn default_base(b2: &saman::Blocking, top: &Path) -> Result<String, ScopeError> {
+    if git_line(b2, top, &["symbolic-ref", "-q", "--short", "HEAD"]).is_none() {
         return Err(ScopeError::NeedsBase("HEAD is detached".into()));
     }
-    if git_line(top, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
+    if git_line(b2, top, &["rev-parse", "--verify", "-q", "HEAD"]).is_none() {
         return Err(ScopeError::NeedsBase(
             "the branch has no commits yet".into(),
         ));
     }
-    if let Some(up) = upstream(top) {
+    if let Some(up) = upstream(b2, top) {
         return Ok(up);
     }
     for b in ["main", "master"] {
         let r = format!("refs/heads/{b}");
-        if git_line(top, &["rev-parse", "--verify", "-q", &r]).is_some() {
+        if git_line(b2, top, &["rev-parse", "--verify", "-q", &r]).is_some() {
             return Ok(b.into());
         }
     }
     Err(ScopeError::NeedsBase("no upstream, main or master".into()))
 }
 
-fn upstream(top: &Path) -> Option<String> {
+fn upstream(b: &saman::Blocking, top: &Path) -> Option<String> {
     git_line(
+        b,
         top,
         &[
             "rev-parse",
@@ -395,6 +407,7 @@ pub(super) fn unquote(name: &[u8]) -> Option<Vec<u8>> {
 
 /// `diff -U0` of FILES (under TOP) with ARGS before them: each file's added ranges.
 fn hunks(
+    b: &saman::Blocking,
     top: &Path,
     args: &[&str],
     files: &[&PathBuf],
@@ -420,12 +433,13 @@ fn hunks(
         spec.push(rel.as_os_str());
         argv.push(spec);
     }
-    Ok(parse_hunks(top, &git(top, &argv)?))
+    Ok(parse_hunks(top, &git(b, top, &argv)?))
 }
 
 /// The added lines of each file of LIST, for KIND's `±`. A new file counts whole; a file whose diff has no added
 /// line (deleted lines only) keeps nothing.
 pub fn added_lines(
+    b: &saman::Blocking,
     list: &FileList,
     kind: ScopeKind,
 ) -> Result<HashMap<PathBuf, Added>, ScopeError> {
@@ -460,20 +474,21 @@ pub fn added_lines(
         (ScopeKind::Staged, _) => {
             let (back, staged): (Vec<&PathBuf>, Vec<&PathBuf>) =
                 old.iter().partition(|f| list.unstaged.contains(**f));
-            take(hunks(&list.top, &["--cached"], &staged)?, false);
-            take(hunks(&list.top, &["HEAD"], &back)?, true);
+            take(hunks(b, &list.top, &["--cached"], &staged)?, false);
+            take(hunks(b, &list.top, &["HEAD"], &back)?, true);
         }
-        (_, Some(rev)) => take(hunks(&list.top, &[rev.as_str()], &old)?, false),
+        (_, Some(rev)) => take(hunks(b, &list.top, &[rev.as_str()], &old)?, false),
         (_, None) => {}
     }
     Ok(out)
 }
 
 /// The Branch scope's menu for DIR's repository.
-pub fn bases(dir: &Path) -> Result<ScopeBases, ScopeError> {
-    let top = toplevel(dir)?;
-    let current = git_line(&top, &["symbolic-ref", "-q", "--short", "HEAD"]);
+pub fn bases(b: &saman::Blocking, dir: &Path) -> Result<ScopeBases, ScopeError> {
+    let top = toplevel(b, dir)?;
+    let current = git_line(b, &top, &["symbolic-ref", "-q", "--short", "HEAD"]);
     let refs = git(
+        b,
         &top,
         &[
             "for-each-ref",
@@ -496,8 +511,8 @@ pub fn bases(dir: &Path) -> Result<ScopeBases, ScopeError> {
         .collect();
     Ok(ScopeBases {
         detached: current.is_none(),
-        upstream: current.as_ref().and_then(|_| upstream(&top)),
-        default: default_base(&top).ok(),
+        upstream: current.as_ref().and_then(|_| upstream(b, &top)),
+        default: default_base(b, &top).ok(),
         current,
         recent,
     })

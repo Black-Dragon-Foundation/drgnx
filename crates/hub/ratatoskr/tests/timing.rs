@@ -119,9 +119,14 @@ fn vector(seed: u64) -> Vec<f32> {
 
 /// A store of about CHUNKS chunks (files of synthetic functions) with a vector for each key in its cache (under DIR);
 /// with REFS, the functions call each other ([`callees`]).
-async fn synthetic(dir: &Path, chunks: usize, refs: bool) -> (CodeStore, VectorCache) {
-    let store = CodeStore::open(&dir.join("code.db")).unwrap();
-    let cache = VectorCache::open_writer(&dir.join("vectors"), FP, "{}").unwrap();
+async fn synthetic(
+    b: &saman::Blocking,
+    dir: &Path,
+    chunks: usize,
+    refs: bool,
+) -> (CodeStore, VectorCache) {
+    let store = CodeStore::open(b, &dir.join("code.db")).unwrap();
+    let cache = VectorCache::open_writer(b, &dir.join("vectors"), FP, "{}").unwrap();
     let files = chunks / 2;
     // `refresh` drops the files it is not given: each batch is given all the earlier ones too, as unchanged
     let mut all: Vec<Listed> = Vec::new();
@@ -134,12 +139,12 @@ async fn synthetic(dir: &Path, chunks: usize, refs: bool) -> (CodeStore, VectorC
         refresh(
             &store,
             &all,
-            &|p: &str| {
+            &hrafn::read_with(move |_, p| {
                 texts
                     .get(p)
                     .map(|t| t.as_bytes().to_vec())
                     .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            },
+            }),
             &[&cache],
         )
         .await
@@ -196,7 +201,7 @@ async fn ask(
     vectors: bool,
     rounds: usize,
 ) -> Vec<Duration> {
-    let now = |_: &str| None;
+    let now = hrafn::now_with(|_, _| None);
     let mut times = Vec::new();
     for round in 0..=rounds {
         for (i, text) in QUESTIONS.iter().enumerate() {
@@ -229,10 +234,10 @@ async fn ask(
     times
 }
 
-async fn query_row(chunks: usize, budget: Duration) {
+async fn query_row(b: &saman::Blocking, chunks: usize, budget: Duration) {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
-    let (store, cache) = synthetic(dir.path(), chunks, false).await;
+    let (store, cache) = synthetic(b, dir.path(), chunks, false).await;
     annall::out_line(&format!("{chunks} chunks built in {:?}", built.elapsed()));
     let keyword = ask((&store, &cache), hrafn::View::Base, false, 6).await;
     let full = ask((&store, &cache), hrafn::View::Base, true, 6).await;
@@ -257,17 +262,23 @@ async fn query_row(chunks: usize, budget: Duration) {
 #[test]
 #[ignore = "timing: search/query p95 at 50,000 chunks"]
 fn query_p95_at_50k_chunks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        query_row(50_000, QUERY_P95).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            query_row(b, 50_000, QUERY_P95).await;
+        })
     })
+    .unwrap()
 }
 
 #[test]
 #[ignore = "timing: search/query p95 at 100,000 chunks"]
 fn query_p95_at_100k_chunks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        query_row(100_000, QUERY_P95_100K).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            query_row(b, 100_000, QUERY_P95_100K).await;
+        })
     })
+    .unwrap()
 }
 
 /// The agent tools at 50,000 chunks with references (the plan's estimates; the ledger has the measurements):
@@ -299,127 +310,130 @@ where
 #[test]
 #[ignore = "timing: repo map, usages, symbols and outline at 50,000 chunks"]
 fn agent_tools_at_50k_chunks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        use hrafn::map::{MapAsk, repo_map, usages};
-        use hrafn::symbols::{Find, Match, find, outline};
-        let dir = tempfile::tempdir().unwrap();
-        let built = stund::real::instant();
-        let (store, _cache) = synthetic(dir.path(), 50_000, true).await;
-        let files = 25_000;
-        let refs: i64 = store
-            .handle()
-            .read(|c| Ok(c.query_row("select sum(n) from ref", [], |r| r.get(0))?))
-            .await
-            .unwrap();
-        annall::out_line(&format!(
-            "50000 chunks with {refs} references built in {:?}",
-            built.elapsed()
-        ));
-        let view = hrafn::View::Base;
-        let ask = |budget: usize, focus: Vec<String>| MapAsk {
-            budget,
-            focus,
-            names: vec![],
-            all: false,
-        };
-
-        let started = stund::real::instant();
-        let m = repo_map(&store, view, &ask(2_000, vec![])).await.unwrap();
-        let cold = started.elapsed();
-        assert!(m.built && !m.files.is_empty());
-        annall::out_line(&format!(
-            "map cold: {cold:?} ({} files, ~{} tokens)",
-            m.files.len(),
-            m.tokens
-        ));
-        let cache = hrafn::graph::cache_bytes(&store);
-        annall::out_line(&format!(
-            "graph cache: {:.1} MB",
-            cache as f64 / (1 << 20) as f64
-        ));
-
-        let budgets = [1_000, 2_000, 4_000, 8_000];
-        let warm = timed(20, |r| {
-            let a = ask(
-                budgets[r % 4],
-                vec![format!("src/m{}.rs", (r * 997) % files)],
-            );
-            let s = &store;
-            async move {
-                let m = repo_map(s, view, &a).await.unwrap();
-                assert!(!m.built && m.tokens <= a.budget);
-            }
-        })
-        .await;
-        let used = timed(20, |r| {
-            let name = fn_name((r * r * 31) % 200, r % FNS);
-            let s = &store;
-            async move {
-                usages(s, view, &name, Scope::All, 20).await.unwrap();
-            }
-        })
-        .await;
-        let syms = timed(40, |r| {
-            let (name, mode) = if r % 2 == 0 {
-                (fn_name((r * 613) % files, r % FNS), Match::Exact)
-            } else {
-                (
-                    format!("{}_{}", VERBS[r % 12], NOUNS[r % 16]),
-                    Match::Prefix,
-                )
-            };
-            let s = &store;
-            async move {
-                let f = Find {
-                    name,
-                    mode,
-                    kinds: vec![],
-                    glob: None,
-                    scope: Scope::All,
-                    k: 20,
-                };
-                find(s, view, &f).await.unwrap();
-            }
-        })
-        .await;
-        let outlined = timed(40, |r| {
-            let path = format!("src/m{}.rs", (r * 389) % files);
-            let s = &store;
-            async move {
-                assert_eq!(outline(s, view, &path).await.unwrap().entries.len(), FNS);
-            }
-        })
-        .await;
-        for (what, t) in [
-            ("map warm", &warm),
-            ("usages", &used),
-            ("symbols", &syms),
-            ("outline", &outlined),
-        ] {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            use hrafn::map::{MapAsk, repo_map, usages};
+            use hrafn::symbols::{Find, Match, find, outline};
+            let dir = tempfile::tempdir().unwrap();
+            let built = stund::real::instant();
+            let (store, _cache) = synthetic(b, dir.path(), 50_000, true).await;
+            let files = 25_000;
+            let refs: i64 = store
+                .handle()
+                .read(|c| Ok(c.query_row("select sum(n) from ref", [], |r| r.get(0))?))
+                .await
+                .unwrap();
             annall::out_line(&format!(
-                "{what}: p50 {:?} p95 {:?} max {:?}",
-                percentile(t, 0.5),
-                percentile(t, 0.95),
-                t.last().unwrap()
+                "50000 chunks with {refs} references built in {:?}",
+                built.elapsed()
             ));
-        }
-        let over: Vec<String> = [
-            ("map cold", cold, MAP_COLD),
-            ("map warm p95", percentile(&warm, 0.95), MAP_WARM_P95),
-            ("usages p95", percentile(&used, 0.95), USAGES_P95),
-            ("symbols p95", percentile(&syms, 0.95), SYMBOLS_P95),
-            ("outline p95", percentile(&outlined, 0.95), OUTLINE_P95),
-        ]
-        .iter()
-        .filter(|(_, t, b)| t > b)
-        .map(|(w, t, b)| format!("{w} {t:?} over {b:?}"))
-        .chain(
-            (cache > GRAPH_CACHE_BYTES)
-                .then(|| format!("graph cache {cache} over {GRAPH_CACHE_BYTES}")),
-        )
-        .collect();
-        assert!(over.is_empty(), "{over:?}");
+            let view = hrafn::View::Base;
+            let ask = |budget: usize, focus: Vec<String>| MapAsk {
+                budget,
+                focus,
+                names: vec![],
+                all: false,
+            };
+
+            let started = stund::real::instant();
+            let m = repo_map(&store, view, &ask(2_000, vec![])).await.unwrap();
+            let cold = started.elapsed();
+            assert!(m.built && !m.files.is_empty());
+            annall::out_line(&format!(
+                "map cold: {cold:?} ({} files, ~{} tokens)",
+                m.files.len(),
+                m.tokens
+            ));
+            let cache = hrafn::graph::cache_bytes(&store);
+            annall::out_line(&format!(
+                "graph cache: {:.1} MB",
+                cache as f64 / (1 << 20) as f64
+            ));
+
+            let budgets = [1_000, 2_000, 4_000, 8_000];
+            let warm = timed(20, |r| {
+                let a = ask(
+                    budgets[r % 4],
+                    vec![format!("src/m{}.rs", (r * 997) % files)],
+                );
+                let s = &store;
+                async move {
+                    let m = repo_map(s, view, &a).await.unwrap();
+                    assert!(!m.built && m.tokens <= a.budget);
+                }
+            })
+            .await;
+            let used = timed(20, |r| {
+                let name = fn_name((r * r * 31) % 200, r % FNS);
+                let s = &store;
+                async move {
+                    usages(s, view, &name, Scope::All, 20).await.unwrap();
+                }
+            })
+            .await;
+            let syms = timed(40, |r| {
+                let (name, mode) = if r % 2 == 0 {
+                    (fn_name((r * 613) % files, r % FNS), Match::Exact)
+                } else {
+                    (
+                        format!("{}_{}", VERBS[r % 12], NOUNS[r % 16]),
+                        Match::Prefix,
+                    )
+                };
+                let s = &store;
+                async move {
+                    let f = Find {
+                        name,
+                        mode,
+                        kinds: vec![],
+                        glob: None,
+                        scope: Scope::All,
+                        k: 20,
+                    };
+                    find(s, view, &f).await.unwrap();
+                }
+            })
+            .await;
+            let outlined = timed(40, |r| {
+                let path = format!("src/m{}.rs", (r * 389) % files);
+                let s = &store;
+                async move {
+                    assert_eq!(outline(s, view, &path).await.unwrap().entries.len(), FNS);
+                }
+            })
+            .await;
+            for (what, t) in [
+                ("map warm", &warm),
+                ("usages", &used),
+                ("symbols", &syms),
+                ("outline", &outlined),
+            ] {
+                annall::out_line(&format!(
+                    "{what}: p50 {:?} p95 {:?} max {:?}",
+                    percentile(t, 0.5),
+                    percentile(t, 0.95),
+                    t.last().unwrap()
+                ));
+            }
+            let over: Vec<String> = [
+                ("map cold", cold, MAP_COLD),
+                ("map warm p95", percentile(&warm, 0.95), MAP_WARM_P95),
+                ("usages p95", percentile(&used, 0.95), USAGES_P95),
+                ("symbols p95", percentile(&syms, 0.95), SYMBOLS_P95),
+                ("outline p95", percentile(&outlined, 0.95), OUTLINE_P95),
+            ]
+            .iter()
+            .filter(|(_, t, b)| t > b)
+            .map(|(w, t, b)| format!("{w} {t:?} over {b:?}"))
+            .chain(
+                (cache > GRAPH_CACHE_BYTES)
+                    .then(|| format!("graph cache {cache} over {GRAPH_CACHE_BYTES}")),
+            )
+            .collect();
+            assert!(over.is_empty(), "{over:?}");
+        })
     })
+    .unwrap()
 }
 
 /// A worktree's search (H16 overlay design §7): p95 ≤ 50 ms, and ≤ 1.15× the same query in the base view.
@@ -442,10 +456,10 @@ fn line_text(f: usize, line: usize) -> String {
 #[test]
 #[ignore = "timing: search/query p95 in a worktree's view, report only"]
 fn worktree_search_p95() {
-    saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
-    let (store, cache) = synthetic(dir.path(), 50_000, false).await;
+    let (store, cache) = synthetic(b, dir.path(), 50_000, false).await;
     let files = 25_000;
     let mut trees = Vec::new();
     for n in 0..10 {
@@ -463,8 +477,8 @@ fn worktree_search_p95() {
             let text = line_text(f, line);
             let path = format!("src/m{f}.rs");
             let (chunks, symbols) =
-                hrafn::chunk::chunk_file(
-                    &ratatoskr::parse_worker::test_set(),
+                hrafn::chunk::chunk_file(b,
+                    &ratatoskr::parse_worker::test_set(b),
                     &path,
                     Lang::Rust,
                     false,
@@ -537,11 +551,11 @@ fn worktree_search_p95() {
         percentile(&tree, 0.5),
         t.as_secs_f64() / b.as_secs_f64()
     ));
-})
+})).unwrap()
 }
 
 /// The text files of drgnx's own checkout (this crate's workspace and the Lisp), as a project's listing.
-fn checkout_files() -> Vec<(String, PathBuf)> {
+fn checkout_files(b: &saman::Blocking) -> Vec<(String, PathBuf)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = [
@@ -558,13 +572,13 @@ fn checkout_files() -> Vec<(String, PathBuf)> {
     .map(|d| root.join(d))
     .collect();
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
+        let Ok(rd) = eitri::fs::read_dir(b, &d) else {
             continue;
         };
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            if p.is_dir() {
+            if eitri::fs::is_dir(b, &p) {
                 if name != "target" && !name.starts_with('.') {
                     stack.push(p);
                 }
@@ -596,115 +610,121 @@ fn lang_of(path: &str) -> (Lang, Class) {
 #[test]
 #[ignore = "timing: tier 1 of a drgnx checkout, and one saved file"]
 fn tier1_of_a_checkout_and_one_saved_file() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let files = checkout_files();
-        let texts: HashMap<String, Vec<u8>> = files
-            .iter()
-            .filter_map(|(rel, p)| std::fs::read(p).ok().map(|b| (rel.clone(), b)))
-            .collect();
-        let mut list: Vec<Listed> = texts
-            .iter()
-            .map(|(rel, b)| {
-                let (lang, class) = lang_of(rel);
-                Listed {
-                    path: rel.clone(),
-                    blob: format!("b{}", b.len()),
-                    class,
-                    lang,
-                    generated: false,
-                    embed: true,
-                    size: b.len() as u64,
-                    digest: None,
-                    parsed: true,
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let files = checkout_files(b);
+            let texts: HashMap<String, Vec<u8>> = files
+                .iter()
+                .filter_map(|(rel, p)| eitri::fs::read(b, p).ok().map(|b| (rel.clone(), b)))
+                .collect();
+            let mut list: Vec<Listed> = texts
+                .iter()
+                .map(|(rel, b)| {
+                    let (lang, class) = lang_of(rel);
+                    Listed {
+                        path: rel.clone(),
+                        blob: format!("b{}", b.len()),
+                        class,
+                        lang,
+                        generated: false,
+                        embed: true,
+                        size: b.len() as u64,
+                        digest: None,
+                        parsed: true,
+                    }
+                })
+                .collect();
+            list.sort_by(|a, b| a.path.cmp(&b.path));
+            let dir = tempfile::tempdir().unwrap();
+            let store = CodeStore::open(b, &dir.path().join("code.db")).unwrap();
+            let started = stund::real::instant();
+            let read = {
+                let texts = texts.clone();
+                hrafn::read_with(move |_, p| {
+                    texts
+                        .get(p)
+                        .cloned()
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+                })
+            };
+            let r = refresh(&store, &list, &read, &[]).await.unwrap();
+            let full = started.elapsed();
+            annall::out_line(&format!(
+                "tier 1 of {} files, {} chunks: {full:?}",
+                list.len(),
+                r.chunks_written
+            ));
+            assert!(
+                full <= TIER1_FULL_INDEX,
+                "{full:?} over {TIER1_FULL_INDEX:?}"
+            );
+
+            // one saved file: its blob changes, tier 1 reads it again, and its new name is found by symbol and keyword
+            let mut texts = texts;
+            let target = "core/drgnx-timer.el".to_string();
+            let mut text = texts[&target].clone();
+            text.extend_from_slice(
+                b"\n(defun drgnx-bench-brand-new-symbol () \"A brand new function.\" 1)\n",
+            );
+            texts.insert(target.clone(), text);
+            for l in &mut list {
+                if l.path == target {
+                    l.blob = "changed".into();
                 }
-            })
-            .collect();
-        list.sort_by(|a, b| a.path.cmp(&b.path));
-        let dir = tempfile::tempdir().unwrap();
-        let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
-        let started = stund::real::instant();
-        let read = |p: &str| {
-            texts
-                .get(p)
-                .cloned()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        };
-        let r = refresh(&store, &list, &read, &[]).await.unwrap();
-        let full = started.elapsed();
-        annall::out_line(&format!(
-            "tier 1 of {} files, {} chunks: {full:?}",
-            list.len(),
-            r.chunks_written
-        ));
-        assert!(
-            full <= TIER1_FULL_INDEX,
-            "{full:?} over {TIER1_FULL_INDEX:?}"
-        );
-
-        // one saved file: its blob changes, tier 1 reads it again, and its new name is found by symbol and keyword
-        let mut texts = texts;
-        let target = "core/drgnx-timer.el".to_string();
-        let mut text = texts[&target].clone();
-        text.extend_from_slice(
-            b"\n(defun drgnx-bench-brand-new-symbol () \"A brand new function.\" 1)\n",
-        );
-        texts.insert(target.clone(), text);
-        for l in &mut list {
-            if l.path == target {
-                l.blob = "changed".into();
             }
-        }
-        let read = |p: &str| {
-            texts
-                .get(p)
-                .cloned()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        };
-        let started = stund::real::instant();
-        refresh(&store, &list, &read, &[]).await.unwrap();
-        let a = search(
-            &store,
-            &Query {
-                text: "drgnx-bench-brand-new-symbol".into(),
-                scope: Scope::Code,
-                k: 5,
-                path_weight: hrafn::query::PATH_WEIGHT,
-                dir_weight: hrafn::query::DIR_WEIGHT,
-            },
-            hrafn::View::Base,
-            None,
-            &|_: &str| None,
-        )
-        .await
-        .unwrap();
-        let saved = started.elapsed();
-        annall::out_line(&format!("one saved file, to its symbol found: {saved:?}"));
-        assert_eq!(a.hits[0].path, target);
-        assert!(
-            saved <= ONE_FILE_SEARCHABLE,
-            "{saved:?} over {ONE_FILE_SEARCHABLE:?}"
-        );
+            let read = hrafn::read_with(move |_, p| {
+                texts
+                    .get(p)
+                    .cloned()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+            });
+            let started = stund::real::instant();
+            refresh(&store, &list, &read, &[]).await.unwrap();
+            let a = search(
+                &store,
+                &Query {
+                    text: "drgnx-bench-brand-new-symbol".into(),
+                    scope: Scope::Code,
+                    k: 5,
+                    path_weight: hrafn::query::PATH_WEIGHT,
+                    dir_weight: hrafn::query::DIR_WEIGHT,
+                },
+                hrafn::View::Base,
+                None,
+                &hrafn::now_with(|_, _| None),
+            )
+            .await
+            .unwrap();
+            let saved = started.elapsed();
+            annall::out_line(&format!("one saved file, to its symbol found: {saved:?}"));
+            assert_eq!(a.hits[0].path, target);
+            assert!(
+                saved <= ONE_FILE_SEARCHABLE,
+                "{saved:?} over {ONE_FILE_SEARCHABLE:?}"
+            );
 
-        // what the references add to the store: the pages of `ref` and its index against the rest (reported)
-        let (total, refs): (i64, i64) = store
-            .handle()
-            .read(|c| {
-                let pages: i64 = c.query_row("pragma page_count", [], |r| r.get(0))?;
-                let page: i64 = c.query_row("pragma page_size", [], |r| r.get(0))?;
-                let refs: i64 = c.query_row(
+            // what the references add to the store: the pages of `ref` and its index against the rest (reported)
+            let (total, refs): (i64, i64) = store
+                .handle()
+                .read(|c| {
+                    let pages: i64 = c.query_row("pragma page_count", [], |r| r.get(0))?;
+                    let page: i64 = c.query_row("pragma page_size", [], |r| r.get(0))?;
+                    let refs: i64 = c.query_row(
                     "select coalesce(sum(pgsize), 0) from dbstat where name in ('ref', 'ref_name')",
                     [],
                     |r| r.get(0),
                 )?;
-                Ok((pages * page, refs))
-            })
-            .await
-            .unwrap();
-        annall::out_line(&format!(
-            "store {total} bytes, of which references {refs}: +{:.1} % over the rest",
-            refs as f64 * 100.0 / (total - refs) as f64
-        ));
+                    Ok((pages * page, refs))
+                })
+                .await
+                .unwrap();
+            annall::out_line(&format!(
+                "store {total} bytes, of which references {refs}: +{:.1} % over the rest",
+                refs as f64 * 100.0 / (total - refs) as f64
+            ));
+        })
     })
+    .unwrap()
 }
 
 /// The hub's steps around a Symbol search's index lookup in a git project of 25,000 synthetic files (50,000 chunks,
@@ -714,95 +734,109 @@ fn tier1_of_a_checkout_and_one_saved_file() {
 #[test]
 #[ignore = "timing: the steps of search/usages in a project of 50,000 chunks"]
 fn usages_steps_at_50k_chunks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        use ratatoskr::search::project::{Project, ProjectSpec};
-        let files = 25_000;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("p");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        for f in 0..files {
-            eitri::fs::write(root.join(format!("src/m{f}.rs")), file_text(f, Some(files))).unwrap();
-        }
-        for args in [
-            &["init", "-q"][..],
-            &["add", "-A"],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "commit",
-                "-q",
-                "-m",
-                "one",
-            ],
-        ] {
-            let st = ratatoskr::proc::Command::new("git")
-                .arg("-C")
-                .arg(&root)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(st.success(), "git {args:?}");
-        }
-        let (state, home) = (dir.path().join("state"), dir.path().join("home"));
-        std::fs::create_dir_all(&home).unwrap();
-        let p = Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(&state),
-            root: root.clone(),
-            caches: ratatoskr::search::caches::Caches::new(&state),
-            state,
-            home: home.clone(),
-            config_dir: home.join(".config/drgnx"),
-            parsers: ratatoskr::parse_worker::test_parsers(),
-            config: hrafn::Config::default(),
-            embedders: Vec::new(),
-            power_root: PathBuf::from("/nonexistent"),
-            base: None,
-            #[cfg(feature = "test-hooks")]
-            test_permits: None,
-        })
-        .await
-        .unwrap();
-        let built = stund::real::instant();
-        let r = p.refresh_now().await.unwrap();
-        annall::out_line(&format!(
-            "tier 1: {} chunks in {:?}",
-            r.chunks_written,
-            built.elapsed()
-        ));
-        let name = fn_name(0, 0);
-        let rounds = 100;
-        let fresh = timed(rounds, |_| async {
-            p.fresh_for_query().await.unwrap();
-        })
-        .await;
-        let view = timed(rounds, |_| async {
-            p.view_for(&root, false).await.unwrap();
-        })
-        .await;
-        let lookup = timed(rounds, |_| async {
-            hrafn::map::usages(p.store(), hrafn::View::Base, &name, Scope::All, 100)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            use ratatoskr::search::project::{Project, ProjectSpec};
+            let files = 25_000;
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("p");
+            eitri::fs::create_dir_all_async(root.join("src"))
                 .await
                 .unwrap();
-        })
-        .await;
-        let lag = timed(rounds, |_| async {
-            p.lag_in(None, hrafn::View::Base).await.unwrap();
-        })
-        .await;
-        for (what, t) in [
-            ("fresh_for_query", &fresh),
-            ("view_for", &view),
-            ("usages", &lookup),
-            ("lag", &lag),
-        ] {
+            for f in 0..files {
+                eitri::fs::write_async(
+                    root.join(format!("src/m{f}.rs")),
+                    file_text(f, Some(files)),
+                )
+                .await
+                .unwrap();
+            }
+            for args in [
+                &["init", "-q"][..],
+                &["add", "-A"],
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "one",
+                ],
+            ] {
+                let st = ratatoskr::proc::Command::new("git")
+                    .arg("-C")
+                    .arg(&root)
+                    .args(args)
+                    .status_async()
+                    .await
+                    .unwrap();
+                assert!(st.success(), "git {args:?}");
+            }
+            let (state, home) = (dir.path().join("state"), dir.path().join("home"));
+            eitri::fs::create_dir_all_async(&home).await.unwrap();
+            let p = Project::open(ProjectSpec {
+                door: norn::project::Door::in_dir(b, &state),
+                root: root.clone(),
+                caches: ratatoskr::search::caches::Caches::new(&state),
+                state,
+                home: home.clone(),
+                config_dir: home.join(".config/drgnx"),
+                parsers: ratatoskr::parse_worker::test_parsers(b),
+                config: hrafn::Config::default(),
+                embedders: Vec::new(),
+                power_root: PathBuf::from("/nonexistent"),
+                base: None,
+                #[cfg(feature = "test-hooks")]
+                test_permits: None,
+                // a timing row: the store judges its own disk
+                #[cfg(feature = "test-hooks")]
+                test_pressure: None,
+            })
+            .await
+            .unwrap();
+            let built = stund::real::instant();
+            let r = p.refresh_now().await.unwrap();
             annall::out_line(&format!(
-                "{what}: p50 {:?} p95 {:?} max {:?}",
-                percentile(t, 0.5),
-                percentile(t, 0.95),
-                t.last().unwrap()
+                "tier 1: {} chunks in {:?}",
+                r.chunks_written,
+                built.elapsed()
             ));
-        }
+            let name = fn_name(0, 0);
+            let rounds = 100;
+            let fresh = timed(rounds, |_| async {
+                p.fresh_for_query().await.unwrap();
+            })
+            .await;
+            let view = timed(rounds, |_| async {
+                p.view_for(&root, false).await.unwrap();
+            })
+            .await;
+            let lookup = timed(rounds, |_| async {
+                hrafn::map::usages(p.store(), hrafn::View::Base, &name, Scope::All, 100)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            let lag = timed(rounds, |_| async {
+                p.lag_in(None, hrafn::View::Base).await.unwrap();
+            })
+            .await;
+            for (what, t) in [
+                ("fresh_for_query", &fresh),
+                ("view_for", &view),
+                ("usages", &lookup),
+                ("lag", &lag),
+            ] {
+                annall::out_line(&format!(
+                    "{what}: p50 {:?} p95 {:?} max {:?}",
+                    percentile(t, 0.5),
+                    percentile(t, 0.95),
+                    t.last().unwrap()
+                ));
+            }
+        })
     })
+    .unwrap()
 }

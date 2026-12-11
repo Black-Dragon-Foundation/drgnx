@@ -6,44 +6,41 @@ rust-version = "1.93"
 # Planned licence: Apache-2.0 (a library of the drawing layer). It stays GPL-3.0-or-later until the licence audit clears it:
 # all our own code, no outside contributor, nothing derived from Emacs (see THIRD_PARTY.md for what it adapts).
 license = "GPL-3.0-or-later"
-description = "Glitnir, a small compositor library with a C ABI"
+description = "Glitnir, the editor's compositor library"
 publish = false
-
-[lib]
-crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 stund.workspace = true
 saman.workspace = true
-annall.workspace = true
-eitri.workspace = true
 # The unit types: a length reaches this crate as `kvardi::Px` (the scale-zoom standard)
 kvardi = { path = "../../std/kvardi", version = "0.1.0" }
+# The window frames' colours and radius are theme tokens (`frames`)
+mot = { path = "../../std/mot", version = "0.1.0" }
 # The image decoders (feature `images`, README "Image decoders"): exact pins, no default features (gif: only
 # `std`, without which the crate is empty).
 png = { version = "=0.18.1", default-features = false, optional = true }
 gif = { version = "=0.14.2", default-features = false, features = ["std"], optional = true }
 image-webp = { version = "=0.2.4", default-features = false, optional = true }
-# Sjá, the native view model (README "Sjá"): carried here so every Rust-carrying build (NS's libglitnir.a, the glue's
-# libnhglue.a) has its entry point
-sja = { path = "../sja", version = "0.1.0" }
-# Hlidskjalf, the line model (README "Hlidskjalf"): carried here for the same reason; Emacs's nidhogg-lines.c calls it
+# Hlidskjalf's line model: the minimap's rows come from its runs
 hlidskjalf = { path = "../../core/hlidskjalf", version = "0.1.0" }
-# Smiðja, the workbench model (README "Smiðja"): carried here for the same reason
-smidja = { path = "../smidja", version = "0.1.0" }
 
 [build-dependencies]
 villa.workspace = true
 annall.workspace = true
 
 [dev-dependencies]
-mot = { path = "../../std/mot", version = "0.1.0" }
+eitri.workspace = true
+annall.workspace = true
+vag ={ path = "../../std/vag", version = "0.1.0" }
+
+# The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
+[[bench]]
+name = "plan_calibrate"
+harness = false
 
 [features]
 default = ["images"]
 images = ["dep:png", "dep:gif", "dep:image-webp"]
-# Sjá's test panic and breaker clock (the glue's test-hooks turn it on)
-sja-test-hooks = ["sja/test-hooks"]
 pixman-oracle = []
 
 [lints]

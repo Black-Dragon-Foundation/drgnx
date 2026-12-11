@@ -32,21 +32,34 @@ pub async fn render_decision(
         .map_err(|e| villa_of(fail(e)))?
         .ok_or_else(|| villa::Error::invalid(format!("no decision #{n}")))?;
     let title = e.title.clone().unwrap_or_else(|| format!("Decision {n}"));
-    let repo = e.data["paths"]
-        .as_str()
-        .into_iter()
-        .flat_map(|p| p.split([',', ' ', '\n']))
-        .filter_map(|p| Path::new(p.trim()).components().next())
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .find(|c| root.join(c).join(".git").exists())
-        .or_else(|| root.file_name().map(|f| f.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "org".into());
-    let path = root
-        .join("docs/decisions")
-        .join(repo)
-        .join(format!("{n:04}-{}.md", saga::spec::slug(&title)));
-    let digest = |p: &Path| eitri::fs::read_to_string(p).ok().map(|t| view::digest(&t));
-    let was = digest(&path);
+    // the repository is looked for and the file read on a blocking class: no worker waits for the disk
+    let (files, paths, root_dir) = (
+        super::mirror::Files::of(lane),
+        e.data["paths"].as_str().map(str::to_owned),
+        root.to_path_buf(),
+    );
+    let (path, was) = crate::clock::blocking(move |b| {
+        files.hit();
+        let repo = paths
+            .iter()
+            .flat_map(|p| p.split([',', ' ', '\n']))
+            .filter_map(|p| Path::new(p.trim()).components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .find(|c| eitri::fs::present(b, root_dir.join(c).join(".git")))
+            .or_else(|| {
+                root_dir
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "org".into());
+        let path = root_dir
+            .join("docs/decisions")
+            .join(repo)
+            .join(format!("{n:04}-{}.md", saga::spec::slug(&title)));
+        let was = digest(b, &path);
+        (path, was)
+    })
+    .await?;
     let head = format!("decision:{n}");
     match super::mirror::head(db, &path).await? {
         Some(_) => {
@@ -57,8 +70,19 @@ pub async fn render_decision(
                 .await?;
         }
     }
-    let written = digest(&path) != was;
-    Ok(DecisionView { path, written })
+    let at = path.clone();
+    let after = crate::clock::blocking(move |b| digest(b, &at)).await?;
+    Ok(DecisionView {
+        path,
+        written: after != was,
+    })
+}
+
+/// The digest of the file at P (none: no file, or not text).
+fn digest(b: &saman::Blocking, p: &Path) -> Option<String> {
+    eitri::fs::read_to_string(b, p)
+        .ok()
+        .map(|t| view::digest(&t))
 }
 
 /// Every live decision rendered under the org folder the adopted mirrors live in (the folder above their `docs/`):

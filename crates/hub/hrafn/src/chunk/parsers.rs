@@ -83,7 +83,7 @@ pub struct ParserSet {
 struct NoLaunch;
 
 impl Launch for NoLaunch {
-    fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, _b: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
         Err("no worker launcher".into())
     }
 }
@@ -253,8 +253,9 @@ impl ParserSet {
     }
 
     /// Every pack of this set that reads as text, and why: the built-in kinds (a grammar that is not built, a query that
-    /// does not compile) in their order, then the fetched packs whose worker is dead. What the doctor lists.
-    pub fn unavailable(&self) -> Vec<(String, Unavailable)> {
+    /// does not compile) in their order, then the fetched packs whose worker is dead. What the doctor lists. It waits for
+    /// each fetched pack's turn, as a request does.
+    pub fn unavailable(&self, b: &saman::Blocking) -> Vec<(String, Unavailable)> {
         let mut out = Vec::new();
         for k in Kind::ALL {
             let pack = pack_name(k).to_owned();
@@ -291,7 +292,7 @@ impl ParserSet {
             }
         }
         for p in &self.fetched {
-            if let Some(why) = p.dead() {
+            if let Some(why) = p.dead(b) {
                 out.push((p.pack().to_owned(), Unavailable::Worker(why)));
             }
         }
@@ -410,15 +411,18 @@ impl Parsers {
 /// The set the tests' lock and grammars folder name (`DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`: how a test run points
 /// at libraries built beforehand, `test/packs/hub-grammars.sh`), text-only when they are not set. Tests only.
 #[cfg(test)]
-pub(crate) fn set_from_env() -> ParserSet {
+pub(crate) fn set_from_env(b: &saman::Blocking) -> ParserSet {
     let (Some(lock), Some(grammars)) = (
         std::env::var_os("DRGNX_PACK_LOCK"),
         std::env::var_os("DRGNX_PACK_GRAMMARS"),
     ) else {
         return ParserSet::text_only();
     };
-    let grammars =
-        Grammars::load_lock(std::path::Path::new(&lock), std::path::Path::new(&grammars))
-            .unwrap_or_default();
+    let grammars = Grammars::load_lock(
+        b,
+        std::path::Path::new(&lock),
+        std::path::Path::new(&grammars),
+    )
+    .unwrap_or_default();
     ParserSet::of_grammars(grammars)
 }

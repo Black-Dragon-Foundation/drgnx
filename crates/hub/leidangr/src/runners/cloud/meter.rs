@@ -133,6 +133,14 @@ pub fn needs_login_text(cmd: &str) -> String {
     format!("Run `{cmd}`, then Runners: Retry Cloud")
 }
 
+/// A start [`Meter::gate`] weighs: a SIZE at PRICE_H, busy for BUSY_S and then idle for IDLE_S.
+pub struct StartCost<'a> {
+    pub size: &'a str,
+    pub price_h: f64,
+    pub busy_s: u64,
+    pub idle_s: u64,
+}
+
 impl Meter {
     /// A month's meter with RATES, its records so far adding up to MONTH_SPENT.
     pub fn new(rates: Rates, month_spent: f64) -> Meter {
@@ -255,20 +263,22 @@ impl Meter {
         Some(rec)
     }
 
-    /// Whether a start may go ahead: a SIZE at PRICE_H, busy for BUSY_S and then idle for IDLE_S, with RUNNING's
-    /// machines going on until their idle stops; never with NEEDS_LOGIN (the command the card names).
-    #[allow(clippy::too_many_arguments)]
+    /// Whether start S may go ahead under CAP, with RUNNING's machines going on until their idle stops; never with
+    /// NEEDS_LOGIN (the command the card names).
     pub fn gate(
         &self,
         now: u64,
         cap: f64,
-        size: &str,
-        price_h: f64,
-        busy_s: u64,
-        idle_s: u64,
+        s: StartCost<'_>,
         running: &[RunningCost],
         needs_login: Option<&str>,
     ) -> villa::Result<()> {
+        let StartCost {
+            size,
+            price_h,
+            busy_s,
+            idle_s,
+        } = s;
         if let Some(cmd) = needs_login {
             return Err(villa::Error::unavailable(needs_login_text(cmd)));
         }
@@ -343,19 +353,29 @@ mod tests {
         }
     }
 
+    /// A start of SIZE at PRICE_H, busy for BUSY_S, then idle for 15 min.
+    fn start(size: &str, price_h: f64, busy_s: u64) -> StartCost<'_> {
+        StartCost {
+            size,
+            price_h,
+            busy_s,
+            idle_s: 900,
+        }
+    }
+
     // [D] pure
     #[test]
     fn the_reason_text_is_the_designs() {
         let m = Meter::new(NO_EXTRAS, 41.0);
         // $15/h for 25 min busy and 15 min idle is $10 more: past $50
         assert_eq!(
-            m.gate(0, 50.0, "c7a.4xlarge", 15.0, 1500, 900, &[], None),
+            m.gate(0, 50.0, start("c7a.4xlarge", 15.0, 1500), &[], None),
             Err(villa::Error::invalid(
                 "cloud cap: $41 of $50 used; a c7a.4xlarge for ~40 min would pass it"
             ))
         );
         assert_eq!(
-            m.gate(0, 50.0, "c7a.4xlarge", 1.2, 1500, 900, &[], None),
+            m.gate(0, 50.0, start("c7a.4xlarge", 1.2, 1500), &[], None),
             Ok(())
         );
         // what already runs until its idle stop counts too
@@ -364,13 +384,13 @@ mod tests {
             remaining_s: 3600,
         }];
         assert!(
-            m.gate(0, 50.0, "c7a.4xlarge", 1.2, 1500, 900, &running, None)
+            m.gate(0, 50.0, start("c7a.4xlarge", 1.2, 1500), &running, None)
                 .is_err()
         );
         // at the cap: no new cloud work
         let at = Meter::new(NO_EXTRAS, 50.0);
         assert_eq!(
-            at.gate(0, 50.0, "m7g.large", 0.01, 60, 900, &[], None),
+            at.gate(0, 50.0, start("m7g.large", 0.01, 60), &[], None),
             Err(villa::Error::invalid(
                 "cloud cap: $50 of $50 used; no new cloud work"
             ))
@@ -378,7 +398,7 @@ mod tests {
         // small sums in cents
         let low = Meter::new(NO_EXTRAS, 3.1);
         assert_eq!(
-            low.gate(0, 3.5, "m7g.large", 1.0, 1500, 900, &[], None),
+            low.gate(0, 3.5, start("m7g.large", 1.0, 1500), &[], None),
             Err(villa::Error::invalid(
                 "cloud cap: $3.10 of $3.50 used; a m7g.large for ~40 min would pass it"
             ))
@@ -388,10 +408,7 @@ mod tests {
             m.gate(
                 0,
                 50.0,
-                "m7g.large",
-                0.01,
-                60,
-                900,
+                start("m7g.large", 0.01, 60),
                 &[],
                 Some("aws sso login")
             ),
@@ -480,57 +497,61 @@ mod tests {
     // hub's readers see them
     #[test]
     fn write_records_the_spend_in_the_graph_and_it_reads_back() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let db = norn::store::CoordDb::spawn(dir.path().join("work.db"));
-            let mut m = Meter::new(NO_EXTRAS, 0.0);
-            m.start(started("i-a", 0.36, 0));
-            let hour = m.tick(3600);
-            let last = m.end("i-a", 5400).expect("the last part-hour");
-            for rec in hour.iter().chain([&last]) {
-                write(&db, rec).await.unwrap();
-            }
-            // a write tried again (a retry after a lost answer) replaces its record: no second one
-            write(&db, &hour[0]).await.unwrap();
-            let rows = db
-                .read(|c| norn::read::runners::list(c, "cloud_spend"))
-                .await
-                .unwrap();
-            let names: Vec<&str> = rows.iter().map(|(n, _)| n.as_str()).collect();
-            assert_eq!(names, ["i-a.0", "i-a.3600"], "{rows:?}");
-            let (_, first) = &rows[0];
-            assert_eq!(first["machine"], "i-a");
-            assert_eq!(first["provider"], "aws");
-            assert_eq!(first["region"], "eu-west-1");
-            assert_eq!(first["type"], "c7a.4xlarge");
-            assert_eq!(first["market"], "spot");
-            assert_eq!(
-                (first["from"].as_u64(), first["to"].as_u64()),
-                (Some(0), Some(3600))
-            );
-            assert!(
-                (first["amount"].as_f64().unwrap() - 0.36).abs() < 1e-9,
-                "{first}"
-            );
-            let (_, second) = &rows[1];
-            assert_eq!(
-                (second["from"].as_u64(), second["to"].as_u64()),
-                (Some(3600), Some(5400))
-            );
-            assert!(
-                (second["amount"].as_f64().unwrap() - 0.18).abs() < 1e-9,
-                "{second}"
-            );
-            // the month's spend read back from the graph is what the meter counted
-            let total: f64 = rows
-                .iter()
-                .map(|(_, d)| d["amount"].as_f64().unwrap())
-                .sum();
-            assert!(
-                (total - m.spent(5400)).abs() < 1e-9,
-                "{total} vs {}",
-                m.spent(5400)
-            );
+        saman::entry(|b2| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("work.db");
+                let db = crate::blocking(b2, move |b| norn::store::CoordDb::spawn(b, path));
+                let mut m = Meter::new(NO_EXTRAS, 0.0);
+                m.start(started("i-a", 0.36, 0));
+                let hour = m.tick(3600);
+                let last = m.end("i-a", 5400).expect("the last part-hour");
+                for rec in hour.iter().chain([&last]) {
+                    write(&db, rec).await.unwrap();
+                }
+                // a write tried again (a retry after a lost answer) replaces its record: no second one
+                write(&db, &hour[0]).await.unwrap();
+                let rows = db
+                    .read(|c| norn::read::runners::list(c, "cloud_spend"))
+                    .await
+                    .unwrap();
+                let names: Vec<&str> = rows.iter().map(|(n, _)| n.as_str()).collect();
+                assert_eq!(names, ["i-a.0", "i-a.3600"], "{rows:?}");
+                let (_, first) = &rows[0];
+                assert_eq!(first["machine"], "i-a");
+                assert_eq!(first["provider"], "aws");
+                assert_eq!(first["region"], "eu-west-1");
+                assert_eq!(first["type"], "c7a.4xlarge");
+                assert_eq!(first["market"], "spot");
+                assert_eq!(
+                    (first["from"].as_u64(), first["to"].as_u64()),
+                    (Some(0), Some(3600))
+                );
+                assert!(
+                    (first["amount"].as_f64().unwrap() - 0.36).abs() < 1e-9,
+                    "{first}"
+                );
+                let (_, second) = &rows[1];
+                assert_eq!(
+                    (second["from"].as_u64(), second["to"].as_u64()),
+                    (Some(3600), Some(5400))
+                );
+                assert!(
+                    (second["amount"].as_f64().unwrap() - 0.18).abs() < 1e-9,
+                    "{second}"
+                );
+                // the month's spend read back from the graph is what the meter counted
+                let total: f64 = rows
+                    .iter()
+                    .map(|(_, d)| d["amount"].as_f64().unwrap())
+                    .sum();
+                assert!(
+                    (total - m.spent(5400)).abs() < 1e-9,
+                    "{total} vs {}",
+                    m.spent(5400)
+                );
+            })
         })
+        .unwrap();
     }
 }

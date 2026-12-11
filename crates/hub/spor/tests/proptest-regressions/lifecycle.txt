@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc fda9ffaeba870fd0599c00a6bbc524cf15729638cd2e884ffaeb77b5218c250a # shrinks to cmds = [Fork(0)]
+cc b61db8204d6a12ea726cc83f9c11c32e47fd7a95d583f6e0dc9c560055cba45c # shrinks to cmds = [Take(0), Fork(0), Merge(1, 2), Fork(0), Take(6), Fork(0), Take(1)]
+cc b39200b2f9791fa9abb1fa08c7d391412bc5d8c44116b52750f05d20163d64e6 # shrinks to cmds = [Fork(0), Fork(0), Fork(0), Take(1), Merge(0, 5), Crash(2)]

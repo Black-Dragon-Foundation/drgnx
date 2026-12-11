@@ -45,11 +45,11 @@ fn ssh_config() -> String {
 }
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
-fn sh(runner: &str, script: &str) -> String {
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -60,16 +60,17 @@ fn sh(runner: &str, script: &str) -> String {
 }
 
 /// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
-fn root(runner: &str, name: &str) -> String {
+fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
-        PathBuf::from(&share).join("sleipnir").exists(),
+        eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
         "fleet.sh test puts sleipnir in the share"
     );
-    let home = sh(runner, "echo $HOME");
+    let home = sh(b, runner, "echo $HOME");
     let root = format!("{home}/{name}");
     sh(
+        b,
         runner,
         &format!(
             "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
@@ -80,8 +81,9 @@ fn root(runner: &str, name: &str) -> String {
 }
 
 /// The fake runner's base image, by digest.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -89,13 +91,19 @@ fn image(runner: &str) -> String {
 }
 
 /// `serve` in ROOT on RUNNER over one `ssh`: its stdin and stdout are the control channel.
-fn serve(runner: &str, root: &str, prefix: &str, hub: &str) -> (Channels, ratatoskr::proc::Piped) {
+fn serve(
+    b: &saman::Blocking,
+    runner: &str,
+    root: &str,
+    prefix: &str,
+    hub: &str,
+) -> (Channels, ratatoskr::proc::Piped) {
     let mut child = ratatoskr::proc::Command::new("ssh")
             .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
             .arg(format!(
                 "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub} --profile dedicated"
             ))
-            .spawn_piped()
+            .spawn_piped(b)
             .expect("ssh");
     let control = Channel::new(
         Box::new(child.stdin.take().unwrap()),
@@ -140,7 +148,7 @@ async fn drive<T>(
 }
 
 /// The user's git in DIR: no system or global config, a fixed identity.
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = ratatoskr::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -154,7 +162,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "init.defaultBranch=main",
         ])
         .args(args)
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -176,16 +184,16 @@ fn harness_addr(runner: &str) -> IpAddr {
 fn origin_server(root: PathBuf) -> u16 {
     let l = TcpListener::bind("0.0.0.0:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    saman::spawn_thread("origin-server", move || {
+    saman::spawn_thread("origin-server", move |b| {
         for s in l.incoming().flatten() {
-            serve_one(s, &root);
+            serve_one(b, s, &root);
         }
     })
     .unwrap();
     port
 }
 
-fn serve_one(mut s: TcpStream, root: &Path) {
+fn serve_one(b: &saman::Blocking, mut s: TcpStream, root: &Path) {
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut line = String::new();
     r.read_line(&mut line).unwrap();
@@ -247,7 +255,7 @@ fn serve_one(mut s: TcpStream, root: &Path) {
             cgi.env(var, v);
         }
     }
-    let mut child = cgi.spawn(Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
+    let mut child = cgi.spawn(b, Io::Pipe, Io::Pipe, Io::Inherit).unwrap();
     child.stdin.take().unwrap().write_all(&body).unwrap();
     let out = child.wait_with_output().unwrap();
     let o = out.stdout;
@@ -289,49 +297,51 @@ struct Project {
 }
 
 impl Project {
-    fn new(dir: &Path, runner: &str) -> Project {
+    fn new(b: &saman::Blocking, dir: &Path, runner: &str) -> Project {
         let served = dir.join("served");
-        std::fs::create_dir_all(&served).unwrap();
+        eitri::fs::create_dir_all(b, &served).unwrap();
         let origin = served.join("origin.git");
-        git(dir, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(b, dir, &["init", "-q", "--bare", origin.to_str().unwrap()]);
         let work = dir.join("work");
-        std::fs::create_dir_all(&work).unwrap();
-        git(&work, &["init", "-q"]);
+        eitri::fs::create_dir_all(b, &work).unwrap();
+        git(b, &work, &["init", "-q"]);
         let port = origin_server(served);
         let url = format!("http://{}:{port}/origin.git", harness_addr(runner));
-        git(&work, &["remote", "add", "origin", &url]);
+        git(b, &work, &["remote", "add", "origin", &url]);
         let p = Project {
             origin,
             work,
             blobs: dir.join("blobs"),
         };
-        p.commit("hello.txt", "hello from origin\n");
-        p.push();
+        p.commit(b, "hello.txt", "hello from origin\n");
+        p.push(b);
         p
     }
 
-    fn commit(&self, file: &str, text: &str) {
+    fn commit(&self, b: &saman::Blocking, file: &str, text: &str) {
         let path = self.work.join(file);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
+            eitri::fs::create_dir_all(b, parent).unwrap();
         }
-        eitri::fs::write(path, text).unwrap();
-        git(&self.work, &["add", "-A"]);
-        git(&self.work, &["commit", "-qm", file]);
+        eitri::fs::write(b, path, text).unwrap();
+        git(b, &self.work, &["add", "-A"]);
+        git(b, &self.work, &["commit", "-qm", file]);
     }
 
     /// Pushes to the origin, and the worktree's refs/remotes/origin follow, as after a `git push`.
-    fn push(&self) {
+    fn push(&self, b: &saman::Blocking) {
         let o = self.origin.to_str().unwrap();
-        git(&self.work, &["push", "-q", o, "HEAD:main"]);
+        git(b, &self.work, &["push", "-q", o, "HEAD:main"]);
         git(
+            b,
             &self.work,
             &["fetch", "-q", o, "+refs/heads/*:refs/remotes/origin/*"],
         );
     }
 
-    fn freeze(&self, shared_overlay: bool) -> Frozen {
+    fn freeze(&self, b: &saman::Blocking, shared_overlay: bool) -> Frozen {
         sync::freeze(
+            b,
             &self.work,
             &[],
             Visibility::Public,
@@ -344,21 +354,23 @@ impl Project {
 
 /// A queue on DIR whose one local slot a job holds, and the `shared` runner r1 (serve in ROOT).
 fn queue_shared(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
     hub: &str,
     img: &str,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    queue_on(dir, root, prefix, hub, img, RunnerTrust::Shared)
+    queue_on(b, dir, root, prefix, hub, img, RunnerTrust::Shared)
 }
 
 /// [`queue_shared`] with r1 of TRUST.
 fn queue_on(
+    b: &saman::Blocking,
     dir: &Path,
     root: &str,
     prefix: &str,
@@ -366,21 +378,23 @@ fn queue_on(
     img: &str,
     trust: RunnerTrust,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    let (q, events) = Queue::new(QueueCfg {
-        hub_id: hub.into(),
-        exec_root: dir.join("exec"),
-        local: LocalRunner::new(Admission::Fixed(1), dir),
-        db: None,
-        store: dir.join("runtime.db"),
-    });
-    q.adopt("xbusy", Priority::P1, now());
-    let (channels, child) = serve("r1", root, prefix, hub);
+    let (q, events) = Queue::for_test(
+        b,
+        QueueCfg {
+            hub_id: hub.into(),
+            exec_root: dir.join("exec"),
+            local: LocalRunner::new(b, Admission::Fixed(1), dir),
+            store: dir.join("runtime.db"),
+        },
+    );
+    q.adopt_on_owner("xbusy", Priority::P1, now());
+    let (channels, child) = serve(b, "r1", root, prefix, hub);
     let session = Session::start("r1", channels, q.route(), q.link_events());
-    q.add_runner(
+    q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
             name: "r1".into(),
@@ -454,7 +468,9 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
 /// Waits until r1 is in rotation (its `hello-ok`).
 async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &mut Vec<Outcome>) {
     drive(q, events, outcomes, "r1 ready", |q, _| {
-        q.runner("r1").filter(|r| r.state == "ready").map(|_| ())
+        q.runner_on_owner("r1")
+            .filter(|r| r.state.is_ready())
+            .map(|_| ())
     })
     .await;
 }
@@ -463,7 +479,7 @@ async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &
 fn stays_here(q: &Queue, id: &str, why: &str) {
     for _ in 0..5 {
         q.tick(now());
-        let row = q.row(id).expect("the row");
+        let row = q.row_on_owner(id).expect("the row");
         assert_eq!(
             (row.machine.as_deref(), row.attempt),
             (None, None),
@@ -494,34 +510,45 @@ mod sync_rows {
     use super::*;
 
     /// [C] a public project's job with one commit the origin lacks is `private`, so it never goes to the shared
-    /// runner, and its row says "runs here: 1 commit not on origin". Once pushed, a new job of the project is
+    /// runner, and its row's refusal for that runner says "1 commit not on origin". Once pushed, a new job of the project is
     /// public and is offered to it; the first job's inputs stay as they were frozen.
     #[test]
     #[ignore = "fleet"]
     fn one_unpushed_commit_keeps_a_public_job_off_shared() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flh7", "hubh7");
-            let root = root("r1", "fl-h7");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            p.commit("ahead.txt", "not pushed\n");
-            let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            let ahead = p.freeze(false);
-            assert_eq!(ahead.trust(&[]), forseti::JobTrust::Private);
-            q.submit(job("xahead", "true", ahead, &img), now());
-            stays_here(&q, "xahead", "runs here: 1 commit not on origin");
-            p.push();
-            q.submit(job("xpushed", "true", p.freeze(false), &img), now());
-            let row = drive(&q, &mut events, &mut outcomes, "xpushed offered", |q, _| {
-                q.row("xpushed").filter(|r| r.machine.is_some())
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flh7", "hubh7");
+                let root = root(b, "r1", "fl-h7");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                p.commit(b, "ahead.txt", "not pushed\n");
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                let ahead = p.freeze(b, false);
+                assert_eq!(ahead.trust(&[]), forseti::JobTrust::Private);
+                q.submit_on_owner(job("xahead", "true", ahead, &img), now());
+                stays_here(
+                    &q,
+                    "xahead",
+                    "r1: 1 commit not on origin; runner r1 is shared",
+                );
+                p.push(b);
+                q.submit_on_owner(job("xpushed", "true", p.freeze(b, false), &img), now());
+                let row = drive(&q, &mut events, &mut outcomes, "xpushed offered", |q, _| {
+                    q.row_on_owner("xpushed").filter(|r| r.machine.is_some())
+                })
+                .await;
+                assert_eq!((row.machine.as_deref(), row.attempt), (Some("r1"), Some(1)));
+                stays_here(
+                    &q,
+                    "xahead",
+                    "r1: 1 commit not on origin; runner r1 is shared",
+                );
             })
-            .await;
-            assert_eq!((row.machine.as_deref(), row.attempt), (Some("r1"), Some(1)));
-            stays_here(&q, "xahead", "runs here: 1 commit not on origin");
         })
+        .unwrap()
     }
 
     /// [C] A public job on the shared runner: the runner fetches the commit from the origin itself (into its mirror,
@@ -529,33 +556,38 @@ mod sync_rows {
     #[test]
     #[ignore = "fleet"]
     fn the_shared_runner_fetches_from_origin() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("florigin", "huborigin");
-            let root = root("r1", "fl-origin");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            let f = p.freeze(false);
-            let repo = f.repo.clone();
-            q.submit(job("xorigin", "cat hello.txt", f, &img), now());
-            let r = result(&q, &mut events, &mut outcomes, "xorigin").await;
-            assert_eq!(r["verdict"], "Pass", "{r}");
-            let log =
-                eitri::fs::read_to_string(dir.path().join("exec/xorigin/log")).unwrap_or_default();
-            assert!(log.contains("hello from origin"), "{log}");
-            let refs = sh(
-                "r1",
-                &format!("git --git-dir {root}/git/{repo} for-each-ref --format='%(refname)'"),
-            );
-            assert!(refs.contains("refs/origin/heads/main"), "{refs}");
-            assert!(
-                !refs.contains("refs/hub/"),
-                "nothing came from the hub: {refs}"
-            );
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("florigin", "huborigin");
+                let root = root(b, "r1", "fl-origin");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                let f = p.freeze(b, false);
+                let repo = f.repo.clone();
+                q.submit_on_owner(job("xorigin", "cat hello.txt", f, &img), now());
+                let r = result(&q, &mut events, &mut outcomes, "xorigin").await;
+                assert_eq!(r["verdict"], "Pass", "{r}");
+                let log = eitri::fs::read_to_string_async(dir.path().join("exec/xorigin/log"))
+                    .await
+                    .unwrap_or_default();
+                assert!(log.contains("hello from origin"), "{log}");
+                let refs = sh(
+                    b,
+                    "r1",
+                    &format!("git --git-dir {root}/git/{repo} for-each-ref --format='%(refname)'"),
+                );
+                assert!(refs.contains("refs/origin/heads/main"), "{refs}");
+                assert!(
+                    !refs.contains("refs/hub/"),
+                    "nothing came from the hub: {refs}"
+                );
+            })
         })
+        .unwrap()
     }
 
     /// [C] An uncommitted file keeps a public job off the shared runner while the project's
@@ -564,43 +596,52 @@ mod sync_rows {
     #[test]
     #[ignore = "fleet"]
     fn shared_overlay_off_by_default_and_scanned_when_on() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flover", "hubover");
-            let root = root("r1", "fl-over");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            eitri::fs::write(p.work.join("note.txt"), "overlay!\n").unwrap();
-            let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            q.submit(job("xoff", "cat note.txt", p.freeze(false), &img), now());
-            stays_here(&q, "xoff", "runners.shared-overlay");
-            // split, so the repository's own secret check passes this file
-            let key = concat!("AKIA", "IOSFODNN7EXAMPLE");
-            eitri::fs::write(
-                p.work.join("leak.txt"),
-                format!("aws_access_key_id = {key}\n"),
-            )
-            .unwrap();
-            q.submit(job("xleak", "cat note.txt", p.freeze(true), &img), now());
-            stays_here(&q, "xleak", "leak.txt");
-            std::fs::remove_file(p.work.join("leak.txt")).unwrap();
-            q.submit(job("xon", "cat note.txt", p.freeze(true), &img), now());
-            let r = result(&q, &mut events, &mut outcomes, "xon").await;
-            assert_eq!(r["verdict"], "Pass", "{r}");
-            // a shared runner's result comes back named as the shared runner's, so it is labelled and never counts for a
-            // gate
-            let shared = outcomes.iter().find_map(|o| match o {
-                Outcome::Done { id, shared, .. } if id == "xon" => Some(shared.clone()),
-                _ => None,
-            });
-            assert_eq!(shared, Some(Some("r1".to_string())), "{outcomes:?}");
-            let log =
-                eitri::fs::read_to_string(dir.path().join("exec/xon/log")).unwrap_or_default();
-            assert!(log.contains("overlay!"), "{log}");
-            stays_here(&q, "xoff", "runners.shared-overlay");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flover", "hubover");
+                let root = root(b, "r1", "fl-over");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                eitri::fs::write_async(p.work.join("note.txt"), "overlay!\n")
+                    .await
+                    .unwrap();
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                q.submit_on_owner(job("xoff", "cat note.txt", p.freeze(b, false), &img), now());
+                stays_here(&q, "xoff", "runners.shared-overlay");
+                // split, so the repository's own secret check passes this file
+                let key = concat!("AKIA", "IOSFODNN7EXAMPLE");
+                eitri::fs::write_async(
+                    p.work.join("leak.txt"),
+                    format!("aws_access_key_id = {key}\n"),
+                )
+                .await
+                .unwrap();
+                q.submit_on_owner(job("xleak", "cat note.txt", p.freeze(b, true), &img), now());
+                stays_here(&q, "xleak", "leak.txt");
+                eitri::fs::remove_file_async(p.work.join("leak.txt"))
+                    .await
+                    .unwrap();
+                q.submit_on_owner(job("xon", "cat note.txt", p.freeze(b, true), &img), now());
+                let r = result(&q, &mut events, &mut outcomes, "xon").await;
+                assert_eq!(r["verdict"], "Pass", "{r}");
+                // a shared runner's result comes back named as the shared runner's, so it is labelled and never counts for a
+                // gate
+                let shared = outcomes.iter().find_map(|o| match o {
+                    Outcome::Done { id, shared, .. } if id == "xon" => Some(shared.clone()),
+                    _ => None,
+                });
+                assert_eq!(shared, Some(Some("r1".to_string())), "{outcomes:?}");
+                let log = eitri::fs::read_to_string_async(dir.path().join("exec/xon/log"))
+                    .await
+                    .unwrap_or_default();
+                assert!(log.contains("overlay!"), "{log}");
+                stays_here(&q, "xoff", "runners.shared-overlay");
+            })
         })
+        .unwrap()
     }
 
     /// [C] A job that declares `writes` and `outputs`, on a `mine` runner, runs in a private copy: its change comes
@@ -609,22 +650,22 @@ mod sync_rows {
     #[test]
     #[ignore = "fleet"]
     fn a_runners_changes_and_outputs_come_back() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let (prefix, hub) = ("flret", "hubret");
-            let root = root("r1", "fl-ret");
-            let img = image("r1");
+            let root = root(b, "r1","fl-ret");
+            let img = image(b, "r1");
             let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
+            let p = Project::new(b, dir.path(),"r1");
             let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             let script =
                 "echo 'from the runner' >> hello.txt && mkdir -p dist && echo built > dist/out.txt";
-            let mut s = job("xret", script, p.freeze(false), &img);
+            let mut s = job("xret", script, p.freeze(b,false), &img);
             s.place.writes = vec!["hello.txt".into()];
             s.spec.outputs = vec!["dist/**".into()];
-            q.submit(s, now());
+            q.submit_on_owner(s, now());
             let done = drive(&q, &mut events, &mut outcomes, "xret's result", |_, o| {
                 o.iter().find_map(|o| match o {
                     Outcome::Done { id, .. } if id == "xret" => Some(o.clone()),
@@ -637,12 +678,13 @@ mod sync_rows {
             };
             assert_eq!(result["verdict"], "Pass", "{result}");
             let job_dir = dir.path().join("exec/xret");
-            let patch =
-                eitri::fs::read_to_string(job_dir.join("returned.patch")).unwrap_or_default();
+            let patch = eitri::fs::read_to_string_async(job_dir.join("returned.patch"))
+                .await
+                .unwrap_or_default();
             assert!(patch.contains("+from the runner"), "{patch:?}");
-            assert!(job_dir.join("returned.outputs").exists());
+            assert!(eitri::fs::present_async(&job_dir.join("returned.outputs")).await);
             let back = back.expect("what came back");
-            let lines = returned::take_back(&job_dir, &back, false, &|_, _| Ok(()));
+            let lines = returned::take_back(b, &job_dir,&back, false, &|_, _| Ok(()));
             assert_eq!(
                 lines,
                 vec![
@@ -654,14 +696,19 @@ mod sync_rows {
                 ]
             );
             assert_eq!(
-                eitri::fs::read_to_string(p.work.join("hello.txt")).unwrap(),
+                eitri::fs::read_to_string_async(p.work.join("hello.txt"))
+                    .await
+                    .unwrap(),
                 "hello from origin\nfrom the runner\n"
             );
             assert_eq!(
-                eitri::fs::read_to_string(job_dir.join("outputs/dist/out.txt")).unwrap(),
+                eitri::fs::read_to_string_async(job_dir.join("outputs/dist/out.txt"))
+                    .await
+                    .unwrap(),
                 "built\n"
             );
-        })
+        }))
+        .unwrap()
     }
 }
 
@@ -701,13 +748,14 @@ mod pool_rows {
 
     /// Submits S and waits for its result: the verdict.
     async fn run(
+        b: &saman::Blocking,
         q: &Queue,
         events: &mut UnboundedReceiver<LinkEvent>,
         outcomes: &mut Vec<Outcome>,
         s: Submit,
     ) -> String {
         let id = s.id.clone();
-        q.submit(s, now());
+        q.submit_on_owner(s, now());
         let done = drive(q, events, outcomes, &format!("{id}'s result"), |_, o| {
             o.iter().find_map(|o| match o {
                 Outcome::Done { id: i, result, .. } if *i == id => Some(result.clone()),
@@ -719,7 +767,7 @@ mod pool_rows {
         if verdict != "Pass" {
             // the job's own log, from the runner, says why
             let log = done["log"].as_str().unwrap_or("/dev/null");
-            let text = sh("r1", &format!("tail -c 3000 {log} 2>&1"));
+            let text = sh(b, "r1", &format!("tail -c 3000 {log} 2>&1"));
             panic!("{id} ended {verdict}: {done}\n{text}");
         }
         verdict
@@ -733,42 +781,45 @@ mod pool_rows {
     #[test]
     #[ignore = "fleet"]
     fn fleet_two_worktrees_reuse_one_folder_and_rebuild_only_the_changed_unit() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flpl1", "hubpl1");
-            let root = root("r1", "fl-pl1");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            p.commit("u1", "one\n");
-            p.commit("u2", "two\n");
-            let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            let first = format!("{BUILD}; [ \"$(cat $OUT/log)\" = \"built u1\nbuilt u2\" ]");
-            let a = pooled(
-                "xpl1a",
-                &first,
-                p.freeze(false),
-                &img,
-                "/src/a",
-                Reuse::Always,
-            );
-            assert_eq!(run(&q, &mut events, &mut outcomes, a).await, "Pass");
-            // another worktree, u2 changed: only u2 is built again, in the same folder
-            p.commit("u2", "two, changed\n");
-            let second =
-                format!("{BUILD}; [ \"$(cat $OUT/log)\" = \"built u1\nbuilt u2\nbuilt u2\" ]");
-            let b = pooled(
-                "xpl1b",
-                &second,
-                p.freeze(false),
-                &img,
-                "/src/b",
-                Reuse::Always,
-            );
-            assert_eq!(run(&q, &mut events, &mut outcomes, b).await, "Pass");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flpl1", "hubpl1");
+                let root = root(b, "r1", "fl-pl1");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                p.commit(b, "u1", "one\n");
+                p.commit(b, "u2", "two\n");
+                let (q, mut events, _child) =
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                let first = format!("{BUILD}; [ \"$(cat $OUT/log)\" = \"built u1\nbuilt u2\" ]");
+                let a = pooled(
+                    "xpl1a",
+                    &first,
+                    p.freeze(b, false),
+                    &img,
+                    "/src/a",
+                    Reuse::Always,
+                );
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, a).await, "Pass");
+                // another worktree, u2 changed: only u2 is built again, in the same folder
+                p.commit(b, "u2", "two, changed\n");
+                let second =
+                    format!("{BUILD}; [ \"$(cat $OUT/log)\" = \"built u1\nbuilt u2\nbuilt u2\" ]");
+                let other = pooled(
+                    "xpl1b",
+                    &second,
+                    p.freeze(b, false),
+                    &img,
+                    "/src/b",
+                    Reuse::Always,
+                );
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, other).await, "Pass");
+            })
         })
+        .unwrap()
     }
 
     /// [C] a worktree whose files are older than the folder's output never tests stale code: A's file is older than the
@@ -776,104 +827,108 @@ mod pool_rows {
     #[test]
     #[ignore = "fleet"]
     fn fleet_a_worktree_older_than_the_folder_never_tests_stale_code() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let (prefix, hub) = ("flpl2", "hubpl2");
-            let root = root("r1", "fl-pl2");
-            let img = image("r1");
+            let root = root(b, "r1","fl-pl2");
+            let img = image(b, "r1");
             let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
+            let p = Project::new(b, dir.path(),"r1");
             let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             // a tool that trusts mtimes: it rebuilds only when its source is newer than its output
             let tool = "if [ ! -e $OUT/built ] || [ f.txt -nt $OUT/built ]; then cp f.txt $OUT/built; fi; \
                         [ \"$(cat $OUT/built)\" = \"$(cat f.txt)\" ]";
-            p.commit("f.txt", "A code\n");
+            p.commit(b, "f.txt", "A code\n");
             let a0 = pooled(
                 "xpl2a0",
                 tool,
-                p.freeze(false),
+                p.freeze(b,false),
                 &img,
                 "/src/a",
                 Reuse::Always,
             );
-            assert_eq!(run(&q, &mut events, &mut outcomes, a0).await, "Pass");
-            p.commit("f.txt", "B code\n");
+            assert_eq!(run(b, &q,&mut events, &mut outcomes, a0).await, "Pass");
+            p.commit(b, "f.txt", "B code\n");
             let b1 = pooled(
                 "xpl2b1",
                 tool,
-                p.freeze(false),
+                p.freeze(b,false),
                 &img,
                 "/src/b",
                 Reuse::Always,
             );
-            assert_eq!(run(&q, &mut events, &mut outcomes, b1).await, "Pass");
+            assert_eq!(run(b, &q,&mut events, &mut outcomes, b1).await, "Pass");
             // A's file has the age it had before B built: only the manifest says it differs from what was built
-            p.commit("f.txt", "A code\n");
+            p.commit(b, "f.txt", "A code\n");
             let a2 = pooled(
                 "xpl2a2",
                 tool,
-                p.freeze(false),
+                p.freeze(b,false),
                 &img,
                 "/src/a",
                 Reuse::Always,
             );
             assert_eq!(
-                run(&q, &mut events, &mut outcomes, a2).await,
+                run(b, &q,&mut events, &mut outcomes, a2).await,
                 "Pass",
                 "A's job tested the code B built"
             );
-        })
+        }))
+        .unwrap()
     }
 
     /// [C] an output tied to lock files is reused only with the same lock files: a changed lock takes another folder.
     #[test]
     #[ignore = "fleet"]
     fn fleet_node_modules_is_reused_only_with_the_same_lock() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flpl3", "hubpl3");
-            let root = root("r1", "fl-pl3");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            let lock = || Reuse::Lock(vec!["lock.txt".into()]);
-            p.commit("lock.txt", "v1\n");
-            let install = "[ ! -e $OUT/installed ] && echo yes > $OUT/installed";
-            let first = pooled("xpl3a", install, p.freeze(false), &img, "/src/a", lock());
-            assert_eq!(run(&q, &mut events, &mut outcomes, first).await, "Pass");
-            // the same lock (another file changed): nothing to install, the folder is reused
-            p.commit("other.txt", "x\n");
-            let same = pooled(
-                "xpl3b",
-                "[ -e $OUT/installed ]",
-                p.freeze(false),
-                &img,
-                "/src/b",
-                lock(),
-            );
-            assert_eq!(run(&q, &mut events, &mut outcomes, same).await, "Pass");
-            // a changed lock: a folder of its own, empty
-            p.commit("lock.txt", "v2\n");
-            let other = pooled("xpl3c", install, p.freeze(false), &img, "/src/c", lock());
-            assert_eq!(run(&q, &mut events, &mut outcomes, other).await, "Pass");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flpl3", "hubpl3");
+                let root = root(b, "r1", "fl-pl3");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                let (q, mut events, _child) =
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                let lock = || Reuse::Lock(vec!["lock.txt".into()]);
+                p.commit(b, "lock.txt", "v1\n");
+                let install = "[ ! -e $OUT/installed ] && echo yes > $OUT/installed";
+                let first = pooled("xpl3a", install, p.freeze(b, false), &img, "/src/a", lock());
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, first).await, "Pass");
+                // the same lock (another file changed): nothing to install, the folder is reused
+                p.commit(b, "other.txt", "x\n");
+                let same = pooled(
+                    "xpl3b",
+                    "[ -e $OUT/installed ]",
+                    p.freeze(b, false),
+                    &img,
+                    "/src/b",
+                    lock(),
+                );
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, same).await, "Pass");
+                // a changed lock: a folder of its own, empty
+                p.commit(b, "lock.txt", "v2\n");
+                let other = pooled("xpl3c", install, p.freeze(b, false), &img, "/src/c", lock());
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, other).await, "Pass");
+            })
         })
+        .unwrap()
     }
 
     /// A stage job like [`pooled`] whose pass is recorded per unit: its units are the two folders `u1` and `u2`, listed
     /// by the runner in the job's container as `lines`, and its "tool" counts its own runs in `$OUT/log` (it expects
     /// N earlier ones).
-    fn recorded(id: &str, n: u32, frozen: Frozen, img: &str) -> Submit {
+    fn recorded(b: &saman::Blocking, id: &str, n: u32, frozen: Frozen, img: &str) -> Submit {
         use ratatoskr::runners::check::PackJob;
         use ratatoskr::runners::frozen::FrozenFiles;
         use ratatoskr::runners::unitcache::UnitCache;
         let script =
             format!("[ \"$(cat $OUT/log 2>/dev/null | wc -l)\" = {n} ] && echo ran >> $OUT/log");
-        let files = FrozenFiles::new(&frozen).unwrap().listing().to_vec();
+        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
         let mut s = pooled(id, &script, frozen.clone(), img, "/src/a", Reuse::Always);
         s.place.pack = Some(PackJob {
             stage: "units".into(),
@@ -905,39 +960,42 @@ mod pool_rows {
     #[test]
     #[ignore = "fleet"]
     fn fleet_a_second_check_of_an_unchanged_tree_runs_no_unit() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flun1", "hubun1");
-            let root = root("r1", "fl-un1");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            p.commit("u1/f", "one\n");
-            p.commit("u2/f", "two\n");
-            let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            // the first check runs the stage once (no earlier run) and records both units
-            let first = recorded("xun1a", 0, p.freeze(false), &img);
-            assert_eq!(run(&q, &mut events, &mut outcomes, first).await, "Pass");
-            // the same tree: every unit has a record, so the stage does not run (it would find one earlier run, not
-            // the zero it expects, and end red)
-            let second = recorded("xun1b", 0, p.freeze(false), &img);
-            assert_eq!(run(&q, &mut events, &mut outcomes, second).await, "Pass");
-            // one unit changed: the stage runs again, after exactly the one earlier run
-            p.commit("u2/f", "two, changed\n");
-            let third = recorded("xun1c", 1, p.freeze(false), &img);
-            assert_eq!(run(&q, &mut events, &mut outcomes, third).await, "Pass");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flun1", "hubun1");
+                let root = root(b, "r1", "fl-un1");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                p.commit(b, "u1/f", "one\n");
+                p.commit(b, "u2/f", "two\n");
+                let (q, mut events, _child) =
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                // the first check runs the stage once (no earlier run) and records both units
+                let first = recorded(b, "xun1a", 0, p.freeze(b, false), &img);
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, first).await, "Pass");
+                // the same tree: every unit has a record, so the stage does not run (it would find one earlier run, not
+                // the zero it expects, and end red)
+                let second = recorded(b, "xun1b", 0, p.freeze(b, false), &img);
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, second).await, "Pass");
+                // one unit changed: the stage runs again, after exactly the one earlier run
+                p.commit(b, "u2/f", "two, changed\n");
+                let third = recorded(b, "xun1c", 1, p.freeze(b, false), &img);
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, third).await, "Pass");
+            })
         })
+        .unwrap()
     }
 
     /// A stage job like [`recorded`] whose stage has `key-paths` (one claimed folder per unit, `g1` and `g2`) and a
     /// selector dialect: SCRIPT gets the names of the units that run as its arguments.
-    fn grouped(id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
+    fn grouped(b: &saman::Blocking, id: &str, script: &str, frozen: Frozen, img: &str) -> Submit {
         use ratatoskr::runners::check::PackJob;
         use ratatoskr::runners::frozen::FrozenFiles;
         use ratatoskr::runners::unitcache::UnitCache;
-        let files = FrozenFiles::new(&frozen).unwrap().listing().to_vec();
+        let files = FrozenFiles::new(b, &frozen).unwrap().listing().to_vec();
         let mut s = pooled(id, script, frozen.clone(), img, "/src/a", Reuse::Always);
         let template: Vec<String> = ["sh", "-c", script, "sh", "{rows}"]
             .map(String::from)
@@ -980,28 +1038,31 @@ mod pool_rows {
     #[test]
     #[ignore = "fleet"]
     fn fleet_a_scenario_edit_reruns_one_conformance_group() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flkp1", "hubkp1");
-            let root = root("r1", "fl-kp1");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            p.commit("g1/f", "one\n");
-            p.commit("g2/f", "two\n");
-            let (q, mut events, _child) =
-                queue_on(dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            let first = grouped("xkp1a", "true", p.freeze(false), &img);
-            assert_eq!(run(&q, &mut events, &mut outcomes, first).await, "Pass");
-            // every group has a record: nothing runs (this script would end red if it did)
-            let second = grouped("xkp1b", "false", p.freeze(false), &img);
-            assert_eq!(run(&q, &mut events, &mut outcomes, second).await, "Pass");
-            // g2's scenario changed: the stage runs, and only g2 is asked for
-            p.commit("g2/f", "two, changed\n");
-            let third = grouped("xkp1c", "[ \"$*\" = g2 ]", p.freeze(false), &img);
-            assert_eq!(run(&q, &mut events, &mut outcomes, third).await, "Pass");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flkp1", "hubkp1");
+                let root = root(b, "r1", "fl-kp1");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                p.commit(b, "g1/f", "one\n");
+                p.commit(b, "g2/f", "two\n");
+                let (q, mut events, _child) =
+                    queue_on(b, dir.path(), &root, prefix, hub, &img, RunnerTrust::Mine);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                let first = grouped(b, "xkp1a", "true", p.freeze(b, false), &img);
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, first).await, "Pass");
+                // every group has a record: nothing runs (this script would end red if it did)
+                let second = grouped(b, "xkp1b", "false", p.freeze(b, false), &img);
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, second).await, "Pass");
+                // g2's scenario changed: the stage runs, and only g2 is asked for
+                p.commit(b, "g2/f", "two, changed\n");
+                let third = grouped(b, "xkp1c", "[ \"$*\" = g2 ]", p.freeze(b, false), &img);
+                assert_eq!(run(b, &q, &mut events, &mut outcomes, third).await, "Pass");
+            })
         })
+        .unwrap()
     }
 }
 
@@ -1047,83 +1108,86 @@ mod telemetry_rows {
     #[test]
     #[ignore = "fleet"]
     fn fleet_runner_top_shows_a_running_job_and_its_slot() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("fltop", "hubtop");
-            let root = root("r1", "fl-top");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let p = Project::new(dir.path(), "r1");
-            // shared: the runner fetches the pushed commit from the origin itself (a `mine` runner's job is sent as a
-            // bundle, built on the caller's thread)
-            let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
-            let mut outcomes = vec![];
-            ready(&q, &mut events, &mut outcomes).await;
-            let (jobs, job_batches) = keeping();
-            let (slots, slot_batches) = keeping();
-            let (machine, machine_batches) = keeping();
-            let watches = [
-                q.telemetry_watch("r1", Level::Job, vec![], 50, jobs),
-                q.telemetry_watch("r1", Level::Slot, vec![], 50, slots),
-                q.telemetry_watch("r1", Level::Runner, vec![], 50, machine),
-            ]
-            .map(|w| w.expect("watch"));
-            q.submit(job("xtop", "sleep 20", p.freeze(false), &img), now());
-            drive(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "the job's memory seen",
-                |_, _| seen(&job_batches, "job", |id| id == "xtop", "mem_mib"),
-            )
-            .await;
-            let slot = drive(&q, &mut events, &mut outcomes, "its slot seen", |_, _| {
-                seen(&slot_batches, "slot", |_| true, "mem_mib").filter(|s| {
-                    s.values
-                        .iter()
-                        .any(|v| v.metric == "jobs" && v.value == 1.0)
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("fltop", "hubtop");
+                let root = root(b, "r1", "fl-top");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let p = Project::new(b, dir.path(), "r1");
+                // shared: the runner fetches the pushed commit from the origin itself (a `mine` runner's job is sent as a
+                // bundle, built on the caller's thread)
+                let (q, mut events, _child) = queue_shared(b, dir.path(), &root, prefix, hub, &img);
+                let mut outcomes = vec![];
+                ready(&q, &mut events, &mut outcomes).await;
+                let (jobs, job_batches) = keeping();
+                let (slots, slot_batches) = keeping();
+                let (machine, machine_batches) = keeping();
+                let watches = [
+                    q.telemetry_watch_on_owner("r1", Level::Job, vec![], 50, jobs),
+                    q.telemetry_watch_on_owner("r1", Level::Slot, vec![], 50, slots),
+                    q.telemetry_watch_on_owner("r1", Level::Runner, vec![], 50, machine),
+                ]
+                .map(|w| w.expect("watch"));
+                q.submit_on_owner(job("xtop", "sleep 20", p.freeze(b, false), &img), now());
+                drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "the job's memory seen",
+                    |_, _| seen(&job_batches, "job", |id| id == "xtop", "mem_mib"),
+                )
+                .await;
+                let slot = drive(&q, &mut events, &mut outcomes, "its slot seen", |_, _| {
+                    seen(&slot_batches, "slot", |_| true, "mem_mib").filter(|s| {
+                        s.values
+                            .iter()
+                            .any(|v| v.metric == "jobs" && v.value == 1.0)
+                    })
                 })
+                .await;
+                assert!(!slot.id.is_empty(), "{slot:?}");
+                assert!(
+                    seen(
+                        &machine_batches,
+                        "runner",
+                        |id| id == "runner",
+                        "mem_avail_mib"
+                    )
+                    .is_some(),
+                    "the machine's series came too"
+                );
+                let at = stund::wall()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64;
+                let mut rx = q
+                    .telemetry_range_on_owner(
+                        "r1",
+                        sleipnir::proto::telemetry::Range {
+                            level: Level::Job,
+                            ids: vec!["xtop".into()],
+                            from: at - 60_000,
+                            to: at + 1000,
+                            step_ms: 0,
+                        },
+                    )
+                    .expect("ask the history");
+                let h = drive(&q, &mut events, &mut outcomes, "the history", |_, _| {
+                    rx.try_recv().ok()
+                })
+                .await;
+                assert!(
+                    h.series
+                        .iter()
+                        .any(|s| s.id == "xtop" && s.metric == "mem_mib"),
+                    "{h:?}"
+                );
+                for w in watches {
+                    q.telemetry_unwatch(w);
+                }
             })
-            .await;
-            assert!(!slot.id.is_empty(), "{slot:?}");
-            assert!(
-                seen(
-                    &machine_batches,
-                    "runner",
-                    |id| id == "runner",
-                    "mem_avail_mib"
-                )
-                .is_some(),
-                "the machine's series came too"
-            );
-            let at = stund::wall()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64;
-            let mut rx = q
-                .telemetry_range(
-                    "r1",
-                    sleipnir::proto::telemetry::Range {
-                        level: Level::Job,
-                        ids: vec!["xtop".into()],
-                        from: at - 60_000,
-                        to: at + 1000,
-                        step_ms: 0,
-                    },
-                )
-                .expect("ask the history");
-            let h = drive(&q, &mut events, &mut outcomes, "the history", |_, _| {
-                rx.try_recv().ok()
-            })
-            .await;
-            assert!(
-                h.series
-                    .iter()
-                    .any(|s| s.id == "xtop" && s.metric == "mem_mib"),
-                "{h:?}"
-            );
-            for w in watches {
-                q.telemetry_unwatch(w);
-            }
         })
+        .unwrap()
     }
 }

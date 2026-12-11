@@ -1,0 +1,6 @@
+{"scenario": "style/config-style-is-empty-with-no-style", "requires": ["v1", "test-hooks"], "doc": "[C] config/style with the setting empty (the default) answers no name and no text."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "config/style", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"name": "$absent", "text": "$absent"}}, "within_ms": 10000}

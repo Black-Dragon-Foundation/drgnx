@@ -3,7 +3,7 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn ov(wb: &mut Workbench, w: WinId, k: OverlayKind) -> OverlayId {
+fn ov(wb: &mut Draft, w: WinId, k: OverlayKind) -> OverlayId {
     wb.overlay(w, k, "", U).unwrap().1
 }
 
@@ -35,7 +35,8 @@ fn f6_cycles_left_center_groups_right_bottom_skipping_hidden() {
 
 #[test]
 fn f6_on_a_folded_side_opens_its_overlay() {
-    let (mut wb, w) = wb_at(1500, 900);
+    // 1400 px: the right folds (the centre would be 668 < 760), the left stays open
+    let (mut wb, w) = wb_at(1400, 900);
     let g = ag(&wb, w);
     wb.focus(w, FocusTarget::Group(g), U).unwrap();
     wb.cycle_region(w, Dir::Next, U).unwrap();
@@ -51,7 +52,7 @@ fn f6_on_a_folded_side_opens_its_overlay() {
 
 #[test]
 fn the_rail_and_strips_are_never_focus() {
-    let (mut wb, w) = wb_at(1500, 900);
+    let (mut wb, w) = wb_at(1400, 900);
     assert!(wb.focus(w, FocusTarget::Region(Region::Rail), U).is_err());
     wb.focus(w, FocusTarget::Region(Region::Right), U).unwrap();
     assert!(
@@ -161,7 +162,7 @@ fn overlays_never_take_region_space_or_enter_undo() {
     let before = wb.realisation(w).unwrap();
     ov(&mut wb, w, OverlayKind::Palette);
     ov(&mut wb, w, OverlayKind::Card);
-    wb.show_context(w, Target::Detail, true, U).unwrap();
+    wb.show_context(w, tgt("detail", None), true, U).unwrap();
     let after = wb.realisation(w).unwrap();
     assert_eq!(after.regions, before.regions);
     assert_eq!(after.tree, before.tree);

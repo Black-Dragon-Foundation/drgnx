@@ -101,7 +101,7 @@ local text.
   the ones it lacks go to it as texts. (`:trusted t` on a `tei` or `ollama` provider off this machine lets it be sent
   text too.)
 - **Its identity** is the first fingerprint its `/v1/info` serves, and its `max_batch` is the source's.
-- **The certificate is pinned on first use** in `runtime.db`'s `kv` (`vectors.pin.<provider>`). A later handshake
+- **The certificate is pinned on first use** in `search.db` (a `pin` row for the provider). A later handshake
   with another certificate fails with "the server's certificate changed; check it and run Search: forget server pin"
   and nothing is asked of the server; `search/forget-pin {provider}` forgets the pin, and the next answer pins anew.
 - A remote is never held by this machine's battery or load, and one that is down is backed off like any source (1, 5, 30

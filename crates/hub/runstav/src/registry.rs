@@ -19,9 +19,9 @@ pub const PROTO: u32 = 1;
 pub const PROTO_MIN: u32 = 1;
 /// The records layout: 2 is JSON (design 4.5).
 pub const RECORDS: u32 = 2;
-/// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of any other schema is
-/// deleted and made again when the hub starts.
-pub const SCHEMA: u32 = 20;
+/// The work.db schema this code knows: the one number (`norn::schema::SCHEMA` is this). A file of schema 20 is moved
+/// forward by the schema manager (a backup first); a file of any other schema is refused.
+pub const SCHEMA: u32 = 21;
 
 /// What a connection proved (design 4.2): `user` a valid `hello` proof, `agent` the agent socket it came in on,
 /// `service` nothing.
@@ -365,139 +365,138 @@ mod tests {
 
     #[test]
     fn the_registry_is_sorted_and_complete() {
-        let names: Vec<&str> = registry().iter().map(|m| m.name).collect();
-        let mut sorted = names.clone();
-        sorted.sort();
-        sorted.dedup();
-        assert_eq!(names, sorted);
-        // every method of the registry is in the committed methods.json, and nothing else is: the count is
-        // whatever that file says, so a new method breaks nothing here
-        let committed: serde_json::Value = serde_json::from_str(
-            &crate::testfs::read(repo("crates/hub/protocol/methods.json")).expect("methods.json"),
-        )
-        .expect("methods.json is JSON");
-        let listed: Vec<&str> = committed["methods"]
-            .as_array()
-            .expect("methods")
-            .iter()
-            .map(|m| m["name"].as_str().expect("a name"))
-            .collect();
-        assert_eq!(names, listed);
-        assert!(find("job/start-task").is_some_and(|m| m.writes));
-        assert!(find("job/status").is_some_and(|m| !m.writes));
-        assert!(find("sandbox/global").is_none());
-        let writes: Vec<&str> = registry()
-            .iter()
-            .filter(|m| m.writes)
-            .map(|m| m.name)
-            .collect();
-        let mut want = vec![
-            "agents/config",
-            "agents/do",
-            "agents/grants/revoke",
-            // a past session resumed: a session starts
-            "agents/history/resume",
-            "agents/huddle/start",
-            "agents/kill",
-            "agents/pause",
-            "agents/permission",
-            // a session that exited or was closed: its agent starts again
-            "agents/resume",
-            "agents/send",
-            "agents/start",
-            "agents/stop",
-            "agents/wheel/give",
-            "agents/wheel/take",
-        ];
-        want.extend(FRONT_WRITES);
-        want.extend(CORE_WRITES);
-        // Hrafn's: the index and the consented download change what the hub holds
-        want.extend(["search/index", "search/model-download"]);
-        // vector packs: an export writes a file, an import writes the cache
-        want.extend(["search/export", "search/import"]);
-        // managing indexing (the user's): a state kept in the store, a store deleted, a pin forgotten
-        want.extend([
-            "search/delete",
-            "search/forget-pin",
-            "search/packs-reload",
-            "search/pause",
-            "search/extra-gpus",
-            "search/resume",
-            "search/stop",
-        ]);
-        // the vector server: a listener, its token
-        want.extend(["embed/serve-start", "embed/serve-stop", "embed/serve-token"]);
-        want.extend([
-            "search/saved/delete",
-            "search/saved/put",
-            "search/saved/share",
-        ]);
-        // the runners': the registry's changes
-        want.extend([
-            "runners/add",
-            "runners/bench",
-            "runners/check",
-            "runners/feature",
-            "runners/remove",
-            "runners/set",
-            "runners/unbench",
-            "runners/upgrade",
-        ]);
-        // the project registry's changes
-        want.extend(["jobs/allow", "jobs/project-add", "jobs/project-remove"]);
-        // paragraph comments: a thread, a reply, a resolve
-        want.extend(["comments/add", "comments/reply", "comments/resolve"]);
-        // say's: a planning session, the proposal it writes, its end
-        want.extend(["say/end", "say/revise", "say/start"]);
-        // the plugins': an approval and a switch-off change what the hub may run
-        want.extend(["plugins/approve", "plugins/disable"]);
-        // the edit history's: the editor's buffers, as the user's operations
-        want.extend([
-            "history/batch",
-            "history/register",
-            "history/resync",
-            "history/unregister",
-        ]);
-        // one hunk staged in git's index
-        want.extend(["git/stage-hunk"]);
-        // a model installed from a folder (its install row, and the files placed)
-        want.extend(["search/model-import"]);
-        // a file's folds and pinned regions, as Urdr anchor records
-        want.extend(["folds/save"]);
-        // the Source Control view's: the index, the working tree, commits, branches, stashes and the remotes
-        want.extend([
-            "git/checkout",
-            "git/commit",
-            "git/delete-branch",
-            "git/discard",
-            "git/remote",
-            "git/remote-stop",
-            "git/stage",
-            "git/stash",
-            "git/undo-commit",
-            "git/unstage",
-        ]);
-        // a revert to here: the files, the steps, the conversation and a commit; and one hunk of a record
-        want.extend(["history/revert/apply", "history/revert/hunk"]);
-        // a fork from here, its drop, and the text taken across or redone
-        want.extend([
-            "history/fork",
-            "history/fork/drop",
-            "history/redo",
-            "history/take",
-        ]);
-        want.extend(
-            registry()
+        saman::entry(|b| {
+            let names: Vec<&str> = registry().iter().map(|m| m.name).collect();
+            let mut sorted = names.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(names, sorted);
+            // every method of the registry is in the committed methods.json, and nothing else is: the count is
+            // whatever that file says, so a new method breaks nothing here
+            let committed: serde_json::Value = serde_json::from_str(
+                &crate::testfs::read(b, repo("crates/hub/protocol/methods.json"))
+                    .expect("methods.json"),
+            )
+            .expect("methods.json is JSON");
+            let listed: Vec<&str> = committed["methods"]
+                .as_array()
+                .expect("methods")
                 .iter()
+                .map(|m| m["name"].as_str().expect("a name"))
+                .collect();
+            assert_eq!(names, listed);
+            assert!(find("job/start-task").is_some_and(|m| m.writes));
+            assert!(find("job/status").is_some_and(|m| !m.writes));
+            assert!(find("sandbox/global").is_none());
+            let writes: Vec<&str> = registry()
+                .iter()
+                .filter(|m| m.writes)
                 .map(|m| m.name)
-                .filter(|n| n.starts_with("job/") && *n != "job/status"),
-        );
-        want.sort();
-        assert_eq!(writes, want);
+                .collect();
+            let mut want = vec![
+                "agents/config",
+                "agents/do",
+                "agents/grants/revoke",
+                // a past session resumed: a session starts
+                "agents/history/resume",
+                "agents/huddle/start",
+                "agents/kill",
+                "agents/pause",
+                "agents/permission",
+                // a session that exited or was closed: its agent starts again
+                "agents/resume",
+                "agents/send",
+                "agents/start",
+                "agents/stop",
+                "agents/wheel/give",
+                "agents/wheel/take",
+            ];
+            want.extend(FRONT_WRITES);
+            want.extend(CORE_WRITES);
+            // Hrafn's: the index and the consented download change what the hub holds
+            want.extend(["search/index", "search/model-download"]);
+            // vector packs: an export writes a file, an import writes the cache
+            want.extend(["search/export", "search/import"]);
+            // managing indexing (the user's): a state kept in the store, a store deleted, a pin forgotten
+            want.extend([
+                "search/delete",
+                "search/forget-pin",
+                "search/packs-reload",
+                "search/pause",
+                "search/extra-gpus",
+                "search/resume",
+                "search/stop",
+            ]);
+            // the vector server: a listener, its token
+            want.extend(["embed/serve-start", "embed/serve-stop", "embed/serve-token"]);
+            want.extend([
+                "search/saved/delete",
+                "search/saved/put",
+                "search/saved/share",
+            ]);
+            // the runners': the registry's changes
+            want.extend([
+                "runners/add",
+                "runners/bench",
+                "runners/check",
+                "runners/feature",
+                "runners/remove",
+                "runners/set",
+                "runners/unbench",
+                "runners/upgrade",
+            ]);
+            // the project registry's changes
+            want.extend(["jobs/allow", "jobs/project-add", "jobs/project-remove"]);
+            // paragraph comments: a thread, a reply, a resolve
+            want.extend(["comments/add", "comments/reply", "comments/resolve"]);
+            // say's: a planning session, the proposal it writes, its end
+            want.extend(["say/end", "say/revise", "say/start"]);
+            // the plugins': an approval and a switch-off change what the hub may run
+            want.extend(["plugins/approve", "plugins/disable"]);
+            // one hunk staged in git's index
+            want.extend(["git/stage-hunk"]);
+            // a model installed from a folder (its install row, and the files placed)
+            want.extend(["search/model-import"]);
+            // a file's folds and pinned regions, as Urdr anchor records
+            want.extend(["folds/save"]);
+            // the Source Control view's: the index, the working tree, commits, branches, stashes and the remotes
+            want.extend([
+                "git/checkout",
+                "git/commit",
+                "git/delete-branch",
+                "git/discard",
+                "git/remote",
+                "git/remote-stop",
+                "git/stage",
+                "git/stash",
+                "git/undo-commit",
+                "git/unstage",
+            ]);
+            // a revert to here: the files, the steps, the conversation and a commit; and one hunk of a record
+            want.extend(["history/revert/apply", "history/revert/hunk"]);
+            // a stream forked or a project's streams opened: the stream store gets a row (and a `stream:` entity)
+            want.extend(["streams/fork", "streams/open"]);
+            // a fork from here, its drop, and the text taken across or redone
+            want.extend([
+                "history/fork",
+                "history/fork/drop",
+                "history/redo",
+                "history/take",
+            ]);
+            want.extend(
+                registry()
+                    .iter()
+                    .map(|m| m.name)
+                    .filter(|n| n.starts_with("job/") && *n != "job/status"),
+            );
+            want.sort();
+            assert_eq!(writes, want);
+        })
+        .unwrap();
     }
 
     /// The methods the front writes work.db for: the editor's five and the graph store's.
-    const FRONT_WRITES: [&str; 19] = [
+    const FRONT_WRITES: [&str; 20] = [
         "cards/settle",
         "messages/send",
         "messages/mark",
@@ -517,6 +516,7 @@ mod tests {
         "graph/settings",
         "graph/privacy",
         "tasks/write",
+        "tasks/approve",
         // the settings' history (unified-settings Task 24)
         "settings/record",
         // the editor's answer to an agent's settings change (unified-settings Task 32)
@@ -524,7 +524,7 @@ mod tests {
     ];
 
     /// The agent core's methods that write (agent system part 1, Task 0), besides `agents/*` and `job/*`.
-    const CORE_WRITES: [&str; 25] = [
+    const CORE_WRITES: [&str; 26] = [
         "agents/move",
         "agents/role",
         "exec/bump",
@@ -551,6 +551,8 @@ mod tests {
         "queue/write",
         // the flake register (work tracking §5.6)
         "flakes/write",
+        // memories forgotten or confirmed, a hooked file write made a record write (work tracking §5.12)
+        "memory/write",
         // the user's bindings of outside agents
         "outside/bind",
         "outside/unbind",
@@ -704,25 +706,29 @@ mod tests {
 
     #[test]
     fn methods_json_is_the_registry() {
-        let path = repo("crates/hub/protocol/methods.json");
-        let now = methods_json_text();
-        if update() {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            crate::testfs::write(&path, &now).unwrap();
-        }
-        let committed = crate::testfs::read(&path).unwrap_or_default();
-        assert!(
-            committed == now,
-            "{} is out of date: UPDATE_METHODS_JSON=1 cargo test -p runstav registry",
-            path.display()
-        );
+        saman::entry(|b| {
+            let path = repo("crates/hub/protocol/methods.json");
+            let now = methods_json_text();
+            if update() {
+                eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+                crate::testfs::write(b, &path, &now).unwrap();
+            }
+            let committed = crate::testfs::read(b, &path).unwrap_or_default();
+            assert!(
+                committed == now,
+                "{} is out of date: UPDATE_METHODS_JSON=1 cargo test -p runstav registry",
+                path.display()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_docs_table_is_the_registry() {
+        saman::entry(|b2| {
         let path = repo("docs/develop/hub.md");
         let (begin, end) = ("<!-- hub-methods:begin -->\n", "<!-- hub-methods:end -->");
-        let text = crate::testfs::read(&path).unwrap();
+        let text = crate::testfs::read(b2, &path).unwrap();
         let (b, e) = (text.find(begin), text.find(end));
         assert!(
             b.is_some() && e.is_some(),
@@ -731,7 +737,7 @@ mod tests {
         let (b, e) = (b.unwrap() + begin.len(), e.unwrap());
         let table = markdown_table();
         if update() && text[b..e] != table {
-            crate::testfs::write(&path, format!("{}{table}{}", &text[..b], &text[e..])).unwrap();
+            crate::testfs::write(b2, &path, format!("{}{table}{}", &text[..b], &text[e..])).unwrap();
             return;
         }
         assert!(
@@ -739,28 +745,32 @@ mod tests {
             "the table in {} is out of date: UPDATE_METHODS_JSON=1 cargo test -p runstav registry\n{table}",
             path.display()
         );
+    }).unwrap();
     }
 
     #[test]
     fn classes_match_the_hand_written_matrix() {
-        let text = crate::testfs::read(repo("test/conformance/class-matrix.json")).unwrap();
-        let matrix: BTreeMap<String, Vec<Class>> = serde_json::from_str(&text).unwrap();
-        let ours: BTreeMap<String, Vec<Class>> = registry()
-            .iter()
-            .map(|m| {
-                let mut c = m.classes.to_vec();
-                c.sort();
-                (m.name.to_string(), c)
-            })
-            .collect();
-        let matrix: BTreeMap<String, Vec<Class>> = matrix
-            .into_iter()
-            .map(|(k, mut v)| {
-                v.sort();
-                (k, v)
-            })
-            .collect();
-        assert_eq!(ours, matrix);
+        saman::entry(|b| {
+            let text = crate::testfs::read(b, repo("test/conformance/class-matrix.json")).unwrap();
+            let matrix: BTreeMap<String, Vec<Class>> = serde_json::from_str(&text).unwrap();
+            let ours: BTreeMap<String, Vec<Class>> = registry()
+                .iter()
+                .map(|m| {
+                    let mut c = m.classes.to_vec();
+                    c.sort();
+                    (m.name.to_string(), c)
+                })
+                .collect();
+            let matrix: BTreeMap<String, Vec<Class>> = matrix
+                .into_iter()
+                .map(|(k, mut v)| {
+                    v.sort();
+                    (k, v)
+                })
+                .collect();
+            assert_eq!(ours, matrix);
+        })
+        .unwrap();
     }
 
     fn required(schema: &Value) -> Vec<String> {
@@ -793,6 +803,8 @@ mod tests {
                 "plans/write",
                 "queue/write",
                 "flakes/write",
+                "memory/write",
+                "memory/read",
                 "reports/get",
             ]
             .contains(&m.name)

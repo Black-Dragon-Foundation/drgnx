@@ -3,37 +3,29 @@
 //! queue sleeps until the earliest, then asks the store to run what is due ([`Store::run_due`]): [`Event::Clock`] goes to
 //! the jobs whose time has come, never to every live job on every tick. A job whose time has not come is not looked at.
 
-use super::store::{Store, db};
+use super::store::Store;
 use super::transition::{Ctx, Effect, Event};
 
 impl Store {
     /// When the earliest time any job waits for comes (a ready job's deadline, a detached job's grace, a stop's wait); none
     /// when no job waits for a time.
     pub fn next_due(&self) -> Option<u64> {
-        self.c
-            .query_row(
-                "select min(due_at) from job where due_at is not null",
-                [],
-                |r| r.get::<_, Option<i64>>(0),
-            )
-            .ok()
-            .flatten()
+        self.jobs
+            .values()
+            .filter_map(|e| e.due)
+            .min()
             .map(|t| t.max(0) as u64)
     }
 
     /// The clock reached CTX's now: [`Event::Clock`] to each job whose time has come (and to no other), each in its own
     /// transaction; what they cause.
     pub fn run_due(&mut self, ctx: &Ctx) -> villa::Result<Vec<(String, Effect)>> {
-        let due: Vec<String> = {
-            let mut st = self
-                .c
-                .prepare("select id from job where due_at is not null and due_at <= ?1 order by id")
-                .map_err(db)?;
-            st.query_map([ctx.now as i64], |r| r.get::<_, String>(0))
-                .map_err(db)?
-                .collect::<Result<_, _>>()
-                .map_err(db)?
-        };
+        let due: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|(_, e)| e.due.is_some_and(|d| d <= ctx.now as i64))
+            .map(|(id, _)| id.clone())
+            .collect();
         let mut out = vec![];
         for id in due {
             out.extend(self.apply(&id, Event::Clock, ctx)?);
@@ -60,7 +52,7 @@ mod tests {
             ),
             refusal(
                 "local",
-                WaitReason::Pinned,
+                WaitReason::Pinned("local".into()),
                 super::super::phase::Class::Never,
             ),
         ])
@@ -76,71 +68,77 @@ mod tests {
     // [D] pure (a file): each of the three times is the job's own, and the earliest is the queue's next wake
     #[test]
     fn the_next_due_time_is_the_earliest_deadline_grace_or_stop_wait() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        assert_eq!(s.next_due(), None, "no job waits for a time");
-        // xj0 waits on a machine that may come back: it ends once the clock is past its deadline (its entry's + the
-        // limit)
-        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        s.apply("xj0", Event::Waits(unreachable_runner()), &ctx(100))
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            assert_eq!(s.next_due(), None, "no job waits for a time");
+            // xj0 waits on a machine that may come back: it ends once the clock is past its deadline (its entry's + the
+            // limit)
+            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+            s.apply("xj0", Event::Waits(unreachable_runner()), &ctx(100))
+                .unwrap();
+            assert_eq!(s.next_due(), Some(100 + LIMIT_S + 1));
+            // xj1 is detached with its grace until 700
+            s.submit(job("xj1", &[]), &ctx(100)).unwrap();
+            s.apply("xj1", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
+                .unwrap();
+            s.apply(
+                "xj1",
+                Event::LinkLost {
+                    grace_until: Some(700),
+                },
+                &ctx(120),
+            )
             .unwrap();
-        assert_eq!(s.next_due(), Some(100 + LIMIT_S + 1));
-        // xj1 is detached with its grace until 700
-        s.submit(job("xj1", &[]), &ctx(100)).unwrap();
-        s.apply("xj1", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
-            .unwrap();
-        s.apply(
-            "xj1",
-            Event::LinkLost {
-                grace_until: Some(700),
-            },
-            &ctx(120),
-        )
+            assert_eq!(s.next_due(), Some(700));
+            // xj2 is stopping on a runner since 130: its end is awaited until 130 + 30
+            s.submit(job("xj2", &[]), &ctx(100)).unwrap();
+            s.apply("xj2", placed(Site::Runner("r1".into()), 1, 125), &ctx(125))
+                .unwrap();
+            s.apply("xj2", stop(130), &ctx(130)).unwrap();
+            assert_eq!(s.next_due(), Some(160));
+            // and what is due is read back after a restart
+            assert_eq!(reload(b, dir.path()).next_due(), Some(160));
+        })
         .unwrap();
-        assert_eq!(s.next_due(), Some(700));
-        // xj2 is stopping on a runner since 130: its end is awaited until 130 + 30
-        s.submit(job("xj2", &[]), &ctx(100)).unwrap();
-        s.apply("xj2", placed(Site::Runner("r1".into()), 1, 125), &ctx(125))
-            .unwrap();
-        s.apply("xj2", stop(130), &ctx(130)).unwrap();
-        assert_eq!(s.next_due(), Some(160));
-        // and what is due is read back after a restart
-        assert_eq!(reload(dir.path()).next_due(), Some(160));
     }
 
     // [D] pure (a file): only the jobs whose time has come are looked at
     #[test]
     fn run_due_gives_the_clock_to_the_jobs_that_are_due_and_to_no_other() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-        s.apply("xj0", Event::Waits(unreachable_runner()), &ctx(100))
-            .unwrap();
-        s.submit(job("xj1", &[]), &ctx(100)).unwrap();
-        s.apply("xj1", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
-            .unwrap();
-        s.apply("xj1", stop(120), &ctx(120)).unwrap();
-        let before = s.jobs();
-        assert!(s.run_due(&ctx(149)).unwrap().is_empty(), "nothing is due");
-        assert_eq!(s.jobs(), before, "no job was touched");
-        // the stop wait of xj1 ends at 150; xj0's deadline is an hour away
-        let fx = s.run_due(&ctx(150)).unwrap();
-        assert!(
-            fx.iter()
-                .any(|(j, e)| j == "xj1" && matches!(e, Effect::Ended(_))),
-            "{fx:?}"
-        );
-        assert!(s.get("xj1").unwrap().phase.ended().is_some());
-        assert!(
-            matches!(s.get("xj0").unwrap().phase, Phase::Ready { .. }),
-            "xj0 is not due"
-        );
-        assert_eq!(s.next_due(), Some(100 + LIMIT_S + 1));
-        assert!(s.run_due(&ctx(100 + LIMIT_S)).unwrap().is_empty());
-        s.run_due(&ctx(100 + LIMIT_S + 1)).unwrap();
-        assert!(s.get("xj0").unwrap().phase.ended().is_some());
-        assert_eq!(s.next_due(), None);
-        assert!(s.run_due(&ctx(100 + LIMIT_S + 2)).unwrap().is_empty());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+            s.apply("xj0", Event::Waits(unreachable_runner()), &ctx(100))
+                .unwrap();
+            s.submit(job("xj1", &[]), &ctx(100)).unwrap();
+            s.apply("xj1", placed(Site::Runner("r1".into()), 1, 110), &ctx(110))
+                .unwrap();
+            s.apply("xj1", stop(120), &ctx(120)).unwrap();
+            let before = s.jobs();
+            assert!(s.run_due(&ctx(149)).unwrap().is_empty(), "nothing is due");
+            assert_eq!(s.jobs(), before, "no job was touched");
+            // the stop wait of xj1 ends at 150; xj0's deadline is an hour away
+            let fx = s.run_due(&ctx(150)).unwrap();
+            assert!(
+                fx.iter()
+                    .any(|(j, e)| j == "xj1" && matches!(e, Effect::Ended(_))),
+                "{fx:?}"
+            );
+            assert!(s.get("xj1").unwrap().phase.ended().is_some());
+            assert!(
+                matches!(s.get("xj0").unwrap().phase, Phase::Ready { .. }),
+                "xj0 is not due"
+            );
+            assert_eq!(s.next_due(), Some(100 + LIMIT_S + 1));
+            assert!(s.run_due(&ctx(100 + LIMIT_S)).unwrap().is_empty());
+            s.run_due(&ctx(100 + LIMIT_S + 1)).unwrap();
+            assert!(s.get("xj0").unwrap().phase.ended().is_some());
+            assert_eq!(s.next_due(), None);
+            assert!(s.run_due(&ctx(100 + LIMIT_S + 2)).unwrap().is_empty());
+        })
+        .unwrap();
     }
 
     #[derive(Clone, Debug)]
@@ -174,8 +172,8 @@ mod tests {
         ) {
             let a_dir = tempfile::tempdir().unwrap();
             let b_dir = tempfile::tempdir().unwrap();
-            let mut polled = store(a_dir.path());
-            let mut due = store(b_dir.path());
+            let mut polled = opened(a_dir.path());
+            let mut due = opened(b_dir.path());
             let mut now = 100u64;
             for op in ops {
                 let id = |i: u8| format!("xj{i}");

@@ -65,12 +65,15 @@ pub struct Scan {
 /// The job's processes now: session SID, or MARKER (`NAME=VALUE`) on a process of ours born at or after BORN (the
 /// command's start); not ME.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn scan(me: i32, sid: i32, born: u64, marker: &str) -> Scan {
+pub fn scan(b: &saman::Blocking, me: i32, sid: i32, born: u64, marker: &str) -> Scan {
     // SAFETY: getuid has no failure
     let uid = unsafe { libc::getuid() };
-    let procs: Vec<Proc> = os::pids().into_iter().filter_map(os::proc_of).collect();
+    let procs: Vec<Proc> = os::pids(b)
+        .into_iter()
+        .filter_map(|pid| os::proc_of(b, pid))
+        .collect();
     let chosen = select(&procs, me, sid, uid, born, |pid| {
-        os::environ(pid).iter().any(|e| e == marker)
+        os::environ(b, pid).iter().any(|e| e == marker)
     });
     Scan {
         pids: chosen.iter().map(|p| p.pid).collect(),
@@ -89,8 +92,8 @@ pub fn kill_all(pids: &[i32]) {
 
 /// The start time of PID, for [`Proc::start`] and the attempt's own.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn start_of(pid: i32) -> u64 {
-    reserve::start_time(pid as u32).unwrap_or(0)
+pub fn start_of(b: &saman::Blocking, pid: i32) -> u64 {
+    reserve::start_time(b, pid as u32).unwrap_or(0)
 }
 
 /// The leftovers of HUB's attempts among MARKED (a pid and its marker's value, `<hub>/<job>/<attempt>`): those whose
@@ -111,17 +114,17 @@ pub fn strays(marked: &[(i32, String)], hub: &str, runs: impl Fn(&str, u32) -> b
 
 /// This user's processes (not ME) that carry the marker, with its value.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub fn marked(me: i32) -> Vec<(i32, String)> {
+pub fn marked(b: &saman::Blocking, me: i32) -> Vec<(i32, String)> {
     // SAFETY: getuid has no failure
     let uid = unsafe { libc::getuid() };
     let want = format!("{MARKER}=");
-    os::pids()
+    os::pids(b)
         .into_iter()
         .filter(|p| *p != me && *p > 1)
-        .filter_map(os::proc_of)
+        .filter_map(|pid| os::proc_of(b, pid))
         .filter(|p| p.uid == uid)
         .filter_map(|p| {
-            let v = os::environ(p.pid)
+            let v = os::environ(b, p.pid)
                 .into_iter()
                 .find_map(|e| e.strip_prefix(&want).map(String::from))?;
             Some((p.pid, v))
@@ -144,7 +147,8 @@ mod os {
         buf
     }
 
-    pub fn proc_of(pid: i32) -> Option<Proc> {
+    /// The token as on Linux, where the same read is of `/proc` files.
+    pub fn proc_of(_b: &saman::Blocking, pid: i32) -> Option<Proc> {
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         // SAFETY: a buffer of SIZE bytes for one proc_bsdinfo
@@ -224,11 +228,10 @@ mod os {
 #[cfg(target_os = "linux")]
 mod os {
     use super::Proc;
-    use std::fs;
     use std::os::unix::fs::MetadataExt;
 
-    pub fn pids() -> Vec<i32> {
-        fs::read_dir("/proc")
+    pub fn pids(b: &saman::Blocking) -> Vec<i32> {
+        eitri::fs::read_dir(b, "/proc")
             .map(|rd| {
                 rd.flatten()
                     .filter_map(|e| e.file_name().to_str()?.parse().ok())
@@ -237,9 +240,10 @@ mod os {
             .unwrap_or_default()
     }
 
-    pub fn proc_of(pid: i32) -> Option<Proc> {
+    pub fn proc_of(b: &saman::Blocking, pid: i32) -> Option<Proc> {
         let dir = format!("/proc/{pid}");
         let stat = eitri::read_string(
+            b,
             std::path::Path::new(&format!("{dir}/stat")),
             eitri::SMALL_FILE,
         )
@@ -250,6 +254,7 @@ mod os {
             return None;
         }
         let statm = eitri::read_string(
+            b,
             std::path::Path::new(&format!("{dir}/statm")),
             eitri::SMALL_FILE,
         )
@@ -260,14 +265,14 @@ mod os {
         Some(Proc {
             pid,
             sid: rest.get(3)?.parse().ok()?,
-            uid: fs::metadata(&dir).ok()?.uid(),
+            uid: eitri::fs::metadata(b, &dir).ok()?.uid(),
             start: rest.get(19)?.parse().ok()?,
             bytes: resident * page,
         })
     }
 
-    pub fn environ(pid: i32) -> Vec<String> {
-        fs::read(format!("/proc/{pid}/environ"))
+    pub fn environ(b2: &saman::Blocking, pid: i32) -> Vec<String> {
+        eitri::fs::read(b2, format!("/proc/{pid}/environ"))
             .map(|b| {
                 b.split(|c| *c == 0)
                     .filter(|s| !s.is_empty())
@@ -365,35 +370,39 @@ mod tests {
     /// no stranger.
     #[test]
     fn a_scan_reads_the_live_process_table() {
-        let me = std::process::id() as i32;
-        // SAFETY: getsid(0) of this process
-        let sid = unsafe { libc::getsid(0) };
-        let marker = format!("{MARKER}=t-{me}");
-        let pool = saman::Executor::new(1).unwrap();
-        // one child in this session, one that left it carrying the marker, one that left it without
-        let start = |marked: bool, own_session: bool| {
-            let tag = format!("t-{me}");
-            let env: &[(&str, &str)] = if marked {
-                &[(MARKER, tag.as_str())]
-            } else {
-                &[]
+        saman::entry(|b| {
+            let me = std::process::id() as i32;
+            // SAFETY: getsid(0) of this process
+            let sid = unsafe { libc::getsid(0) };
+            let marker = format!("{MARKER}=t-{me}");
+            let pool = saman::Executor::new(1).unwrap();
+            // one child in this session, one that left it carrying the marker, one that left it without
+            let start = |marked: bool, own_session: bool| {
+                let tag = format!("t-{me}");
+                let env: &[(&str, &str)] = if marked {
+                    &[(MARKER, tag.as_str())]
+                } else {
+                    &[]
+                };
+                let mut spec =
+                    crate::linux::run::spec(b, std::path::Path::new("sleep"), &["30"], env);
+                spec.new_session = own_session;
+                pool.block_on(draugr::spawn(spec)).unwrap()
             };
-            let mut spec = crate::linux::run::spec(std::path::Path::new("sleep"), &["30"], env);
-            spec.new_session = own_session;
-            pool.block_on(draugr::spawn(spec)).unwrap()
-        };
-        let mut stay = start(false, false);
-        let (mut marked, mut other) = (start(true, true), start(false, true));
-        let s = scan(me, sid, start_of(me), &marker);
-        for c in [&mut stay, &mut marked, &mut other] {
-            // the group is killed at once and reaped
-            pool.block_on(c.wait_deadline(Duration::ZERO)).unwrap();
-        }
-        assert!(!s.pids.contains(&me));
-        assert!(s.pids.contains(&stay.id()), "{:?}", s.pids);
-        assert!(s.pids.contains(&marked.id()), "{:?}", s.pids);
-        assert!(!s.pids.contains(&other.id()), "{:?}", s.pids);
-        assert!(s.bytes > 0);
+            let mut stay = start(false, false);
+            let (mut marked, mut other) = (start(true, true), start(false, true));
+            let s = scan(b, me, sid, start_of(b, me), &marker);
+            for c in [&mut stay, &mut marked, &mut other] {
+                // the group is killed at once and reaped
+                pool.block_on(c.wait_deadline(Duration::ZERO)).unwrap();
+            }
+            assert!(!s.pids.contains(&me));
+            assert!(s.pids.contains(&stay.id()), "{:?}", s.pids);
+            assert!(s.pids.contains(&marked.id()), "{:?}", s.pids);
+            assert!(!s.pids.contains(&other.id()), "{:?}", s.pids);
+            assert!(s.bytes > 0);
+        })
+        .unwrap();
     }
 
     /// [D] `KERN_PROCARGS2`'s environment follows exactly argc argument strings, an empty one among them, after the

@@ -76,6 +76,25 @@ pub const ENTITY_KINDS: &[&str] = &[
     "flake",
     // work tracking §5.10: a review of a spec or plan, `data {of, by, findings, settled}`, linked `reviews` to it
     "review",
+    // work tracking §5.12, §5.15: memory and research as records. A `memory` is a rule, fact or observation with a
+    // validity (`crate::lifecycle::validity`); a `recap` is a session's summary of a segment; a `dead_end` is an
+    // approach tried and rejected; an `entity` is a crate, service or machine with aliases; a `source` is one URL,
+    // paper or file read; a `research` is one piece of work; a `finding` is one claim with its evidence and grade
+    "memory",
+    "recap",
+    "dead_end",
+    "entity",
+    "source",
+    "research",
+    "finding",
+    // work tracking §5.13: the loop as records. A `dispatch` sends a task to an implementer's session with its model
+    // tier and fix round, an `impl_report` is that implementer's report, a `review_package` is what a reviewer is
+    // given (the diff, the brief, the runs and the test-file edits), a `review_finding` is one thing the review found
+    // (`crate::lifecycle::finding`)
+    "dispatch",
+    "impl_report",
+    "review_package",
+    "review_finding",
 ];
 
 const ANY: &[&str] = &["*"];
@@ -137,8 +156,8 @@ pub const LINKS: &[LinkKind] = &[
     link("about", &["decision", "note"], ANY, false),
     link(
         "supersedes",
-        &["decision", "task"],
-        &["decision", "task"],
+        &["decision", "task", "memory", "source", "finding"],
+        &["decision", "task", "memory", "source", "finding"],
         false,
     ),
     link("renamed_to", &["file"], &["file"], false),
@@ -178,6 +197,33 @@ pub const LINKS: &[LinkKind] = &[
     link("stream_of", &["stream"], TASK, false),
     // a spec moves to proposed with a review linked to it (work tracking §5.10)
     link("reviews", &["review"], &["spec", "plan"], false),
+    // memory and research (§5.12, §5.15). A `[[name]]` with no memory yet is not a link: it waits in the memory's
+    // `data.wanted` until the memory is written
+    link(
+        "anchors",
+        &["memory", "finding", "recap", "dead_end"],
+        &["file", "symbol", "commit"],
+        false,
+    ),
+    link(
+        "rests_on",
+        &["spec", "decision", "ruling", "memory"],
+        &["finding"],
+        false,
+    ),
+    link("cites", &["finding"], &["source"], false),
+    link("supports", &["finding"], &["finding"], false),
+    link("contradicts", &["finding"], &["finding"], false),
+    link("derived_from", &["memory"], &["memory", "finding"], false),
+    link("mentions", &["memory", "finding"], &["entity"], false),
+    link("found_in", &["finding"], &["research"], false),
+    link("recap_of", &["recap"], TASK, false),
+    link("dead_end_of", &["dead_end"], TASK, false),
+    // the loop's records belong to a task (§5.13)
+    link("dispatch_of", &["dispatch"], TASK, false),
+    link("impl_report_of", &["impl_report"], TASK, false),
+    link("package_of", &["review_package"], TASK, false),
+    link("finding_of", &["review_finding"], TASK, false),
 ];
 
 /// Whether KIND is one of [`ENTITY_KINDS`].
@@ -251,7 +297,18 @@ mod tests {
                 "move",
                 "lane",
                 "flake",
-                "review"
+                "review",
+                "memory",
+                "recap",
+                "dead_end",
+                "entity",
+                "source",
+                "research",
+                "finding",
+                "dispatch",
+                "impl_report",
+                "review_package",
+                "review_finding"
             ]
         );
         let rows: Vec<(&str, Vec<&str>, Vec<&str>, bool)> = LINKS
@@ -308,8 +365,8 @@ mod tests {
             ("about", vec!["decision", "note"], vec!["*"], false),
             (
                 "supersedes",
-                vec!["decision", "task"],
-                vec!["decision", "task"],
+                vec!["decision", "task", "memory", "source", "finding"],
+                vec!["decision", "task", "memory", "source", "finding"],
                 false,
             ),
             ("renamed_to", vec!["file"], vec!["file"], false),
@@ -348,6 +405,35 @@ mod tests {
             ),
             ("stream_of", vec!["stream"], vec!["task"], false),
             ("reviews", vec!["review"], vec!["spec", "plan"], false),
+            (
+                "anchors",
+                vec!["memory", "finding", "recap", "dead_end"],
+                vec!["file", "symbol", "commit"],
+                false,
+            ),
+            (
+                "rests_on",
+                vec!["spec", "decision", "ruling", "memory"],
+                vec!["finding"],
+                false,
+            ),
+            ("cites", vec!["finding"], vec!["source"], false),
+            ("supports", vec!["finding"], vec!["finding"], false),
+            ("contradicts", vec!["finding"], vec!["finding"], false),
+            (
+                "derived_from",
+                vec!["memory"],
+                vec!["memory", "finding"],
+                false,
+            ),
+            ("mentions", vec!["memory", "finding"], vec!["entity"], false),
+            ("found_in", vec!["finding"], vec!["research"], false),
+            ("recap_of", vec!["recap"], vec!["task"], false),
+            ("dead_end_of", vec!["dead_end"], vec!["task"], false),
+            ("dispatch_of", vec!["dispatch"], vec!["task"], false),
+            ("impl_report_of", vec!["impl_report"], vec!["task"], false),
+            ("package_of", vec!["review_package"], vec!["task"], false),
+            ("finding_of", vec!["review_finding"], vec!["task"], false),
         ];
         assert_eq!(rows, expect);
         // Every named end is an entity kind, and only the two readiness links affect ready.

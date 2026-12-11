@@ -26,6 +26,14 @@ change to the package needs the version bump it deserves.
   `r_dropped` (the handle is gone: dropped, collected, or its extension unloaded; called once per handle). The extension
   never sees a rep, and the editor never sees a handle.
 
+**Documents and views** (`buffers`, `views`): the API keeps no list of documents. The editor gives `Editor::set_surface` its
+document owner, a `skjal::surface::Surface` (the owner, `mynd::Documents`, implements it; the API names a document or a view by the number the owner gave it), and
+every call goes through it; without one each call is `unavailable`. `buffers.text` reads at most 1048576 chars,
+`views.projection` at most 10000 rows. `buffers.edit` is an edit by the extension's own writer, the id the hub's writer
+registry gave it (`Editor::assign_extension_writer`, kind `Extension`); an extension with no such id is refused as
+`unavailable`, and the editor makes no id of its own. `buffers.writers` names an extension's writer `ext/<name>`.
+`views.cursors` gives the user's selections as `{ anchor, head }` in chars.
+
 **Who is calling.** Every `Api` method gets the `Caller` first: the extension's id, and the origin of the request it is
 serving (an agent that has an extension act stays the agent). The editor (`sattr::editor::Editor`) decides on it:
 namespaced command ids, notice keys and ids owned per extension (and a cap of 20), settings through

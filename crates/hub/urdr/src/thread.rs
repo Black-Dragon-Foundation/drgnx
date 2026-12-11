@@ -1,34 +1,180 @@
 //! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
 
-use crate::{Connection, Error, Mode, Result, StoreSpec, open_store};
+use crate::pressure::{Event, Gauge, Limits, Reading};
+use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
+use saman::owner::ThreadEnd;
+use saman::tree::End;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stund::Instant;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const QUEUE: usize = 256;
+
+/// How many background requests wait for the thread at most, the one that runs not counted: a background caller that
+/// finds the room taken waits for it (its own backpressure), an interactive caller never does.
+pub(crate) const BACKGROUND: usize = 32;
+
+/// The WAL size (bytes) from which the thread checkpoints it between two requests (about 1000 pages: SQLite's own
+/// automatic threshold, which runs inside the commit that crosses it and so makes that commit, and every request behind it,
+/// wait for the disk).
+const WAL_SOFT: u64 = 4 << 20;
+
+/// `journal_size_limit`: the WAL a checkpoint resets is cut back to this size.
+const WAL_LIMIT: i64 = 64 << 20;
+
+/// Whose request it is. The thread takes every waiting interactive request before a background one: a request of the
+/// editor, a query or the control plane waits for the one request that runs, never for the work behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// What a user waits for (the default of every handle).
+    Interactive,
+    /// What tier 1, tier 2 and the sweeps write: it yields to the interactive lane ([`Handle::background`]).
+    Background,
+}
 
 /// What a [`Handle::write_then`] runs after the transaction: the committed value, or none.
 type Then<R> = Box<dyn FnOnce(Option<&R>) + Send>;
 
+/// A request's closure: it runs on the store thread with the connection and the thread's beat (for a `COMMIT`). It
+/// answers the measurement of its own work, when it made one (a commit's time): the thread feeds it to its pressure gauge,
+/// the one writer of that state.
+type Run = Box<dyn FnOnce(&Connection, &saman::beat::Beat) -> Option<Event> + Send>;
+
+/// A request on the thread's channel or in its queues.
+struct Req {
+    /// Where it was asked from (the `read` or `write` call's place).
+    at: &'static std::panic::Location<'static>,
+    /// Whether it writes.
+    write: bool,
+    run: Run,
+    /// When the handle sent it: the time since is the age of a background request, the pressure's evidence.
+    queued: stund::Pace,
+}
+
 enum Job {
-    /// A request: where it was asked from (the `read` or `write` call's place), and what to run.
-    Run(
-        &'static std::panic::Location<'static>,
-        Box<dyn FnOnce(&Connection) + Send>,
-    ),
+    /// A request, for a lane.
+    Run(Lane, Req),
     Stop,
+}
+
+/// The requests the thread has taken from its channel and not run: one queue for each lane.
+#[derive(Default)]
+struct Waiting {
+    interactive: std::collections::VecDeque<Req>,
+    background: std::collections::VecDeque<Req>,
+    /// The stop was taken: nothing more is read, what waits runs, then the thread ends.
+    stopping: bool,
+}
+
+impl Waiting {
+    fn take(&mut self, job: Job) {
+        match job {
+            Job::Run(Lane::Interactive, req) => self.interactive.push_back(req),
+            Job::Run(Lane::Background, req) => self.background.push_back(req),
+            Job::Stop => self.stopping = true,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.interactive.is_empty() && self.background.is_empty()
+    }
+}
+
+/// The WAL file of the store at PATH: its size in bytes (none: no WAL).
+fn wal_bytes(b: &saman::Blocking, path: &std::path::Path) -> u64 {
+    let mut name = path.as_os_str().to_owned();
+    name.push("-wal");
+    eitri::fs::metadata(b, std::path::PathBuf::from(name)).map_or(0, |m| m.len())
+}
+
+/// The store thread's one writer of its pressure: EVENT goes to the GAUGE, and the reading is published when the pressure
+/// moved (a reading that only got newer wakes nobody). A change is one log line.
+fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
+    let now = Instant::now();
+    let mut moved = false;
+    out.watch.send_if_modified(|r| {
+        moved = gauge.observe(now, event);
+        *r = gauge.reading();
+        moved
+    });
+    if moved {
+        let reading = gauge.reading();
+        tracing::info!(store = out.name.as_str(), state = %reading.text(), "the store's pressure changed");
+        // the fact on the change bus, when the hub made this store a publisher: one change for each move of the pressure
+        if let Some(owner) = out.bus.get() {
+            let at = stund::wall()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            owner.transition(straumr::Delta::Pressure {
+                store: out.name.clone(),
+                state: reading.pressure.name().to_owned(),
+                why: reading.pressure.why().map(|w| w.text()),
+                at_ms: at,
+            });
+        }
+    }
+}
+
+/// Where the store thread says its pressure: the watch every reader holds, and the change bus once the hub gives one.
+struct Out {
+    watch: watch::Sender<Reading>,
+    /// The store's folder and file (`code/ab12.db`): its name in the fact.
+    name: String,
+    bus: Arc<std::sync::OnceLock<straumr::Volatile>>,
+}
+
+/// The checkpoint of the WAL, between two requests of the thread (the beat says `maintain`): PASSIVE, so a reader that
+/// holds the WAL never makes it wait; what it could not copy stays for the next one.
+fn checkpoint(conn: &Connection, beat: &saman::beat::Beat) {
+    beat.slow(MAINTAIN);
+    if let Err(e) = conn.execute_batch("pragma wal_checkpoint(passive)") {
+        tracing::debug!(error = %e, "urdr: a checkpoint did not run");
+    }
+    beat.busy(0);
 }
 
 /// What the store thread runs now: where its request came from and since when.
 type Running = Arc<Mutex<Option<(&'static std::panic::Location<'static>, Instant)>>>;
 
-/// Owns the store thread. `shutdown` (or drop) stops it; pending requests fail with `Error::Closed`.
+/// Owns the store thread. `shutdown` ends it and waits (a blocking call: off the runtime); a drop without it only reports
+/// and asks the thread to end, and never waits. Pending requests fail with `Error::Closed`.
 pub struct Store {
     tx: mpsc::Sender<Job>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    /// The thread and its end: the ask, the thread's own end signal, the join.
+    thread: ThreadEnd,
+    /// The thread's heartbeat (see [`Store::beat`]).
+    beat: Arc<saman::beat::Beat>,
 }
+
+/// A thread's beat named NAME: not critical (the thread does not know its place in the hub). The owner that opened the
+/// store and knows its stall stops the hub's work says so: `store.beat().set_critical(true)`.
+pub(crate) fn beat_of(name: &'static str) -> Arc<saman::beat::Beat> {
+    saman::beat::Beat::new(name, &["request", "commit", "maintain"], BUDGET, false)
+}
+
+/// The label of a `COMMIT` in the beat (see [`beat_of`]).
+pub(crate) const COMMIT: usize = 1;
+
+/// The label of the writer's maintenance (`VACUUM`, the checkpoint) in the beat (see [`beat_of`]).
+pub(crate) const MAINTAIN: usize = 2;
+
+/// `COMMIT` on CONN, the beat saying so: a commit takes as long as the disk takes (the fsync), so it is no stall
+/// (`State::Slow`: the control plane reports its age). The request goes on as `Busy` after it.
+pub(crate) fn commit(
+    conn: &Connection,
+    beat: &saman::beat::Beat,
+) -> std::result::Result<(), crate::SqliteError> {
+    beat.slow(COMMIT);
+    let ended = conn.execute_batch("COMMIT");
+    beat.busy(0);
+    ended
+}
+
+/// How long a store's request may run before the watchdog counts the thread as stalled.
+const BUDGET: Duration = Duration::from_secs(5);
 
 /// A cheap, cloneable way to send closures to the store thread.
 #[derive(Clone)]
@@ -36,58 +182,240 @@ pub struct Handle {
     tx: mpsc::Sender<Job>,
     writable: bool,
     running: Running,
+    /// The lane of this handle's requests.
+    lane: Lane,
+    /// The room of the background lane: a background request holds one permit until it has run.
+    room: Arc<tokio::sync::Semaphore>,
+    /// How many checkpoints the thread has run (a fact for `doctor`).
+    checkpoints: Arc<std::sync::atomic::AtomicU64>,
+    /// What the thread says of its disk ([`Handle::pressure`]): the thread is its one writer.
+    pressure: watch::Receiver<Reading>,
+    /// The thread's owner of its pressure fact on the bus, once the hub gives a bus ([`Handle::publish_pressure`]).
+    sink: Arc<std::sync::OnceLock<straumr::Volatile>>,
+    /// The store's folder and file (`code/ab12.db`): the name of its fact.
+    name: Arc<str>,
 }
 
 impl Store {
     /// Open the file (migrating a read-write one) on the caller, then move the connection to its own thread.
-    pub fn spawn(spec: StoreSpec) -> Result<(Store, Handle)> {
+    pub fn spawn(b: &saman::Blocking, spec: StoreSpec) -> Result<(Store, Handle)> {
+        Store::spawn_with(b, spec, Limits::DEFAULT)
+    }
+
+    /// [`Store::spawn`] judging its pressure by LIMITS (a test's small numbers).
+    pub(crate) fn spawn_with(
+        b: &saman::Blocking,
+        spec: StoreSpec,
+        limits: Limits,
+    ) -> Result<(Store, Handle)> {
         let writable = !matches!(spec.mode, Mode::ReadOnly);
-        let conn = open_store(&spec)?;
+        let conn = open_store(b, &spec)?;
+        if writable {
+            // the WAL is checkpointed by this thread between two requests, never inside a commit (`WAL_SOFT`)
+            conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+            conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;
+        }
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         let running: Running = Arc::default();
         let seen = running.clone();
-        let thread = saman::spawn_thread("urdr", move || {
-            while let Some(Job::Run(at, job)) = rx.blocking_recv() {
-                *saman::lock(&seen) = Some((at, Instant::now()));
-                job(&conn);
-                *saman::lock(&seen) = None;
+        let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
+        let mine = beat.clone();
+        let checkpoints = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let counted = checkpoints.clone();
+        let path = spec.path.clone();
+        // the store's folder and file (`code/ab12.db`): its name in the pressure's fact
+        let name = {
+            let part = |p: Option<&std::ffi::OsStr>| {
+                p.map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            match path.parent().and_then(std::path::Path::file_name) {
+                Some(dir) => format!("{}/{}", part(Some(dir)), part(path.file_name())),
+                None => part(path.file_name()),
             }
-        })
+        };
+        let (pressure_tx, pressure) = watch::channel(Reading::UNSEEN);
+        let sink = Arc::new(std::sync::OnceLock::new());
+        let out = Out {
+            watch: pressure_tx,
+            name: name.clone(),
+            bus: sink.clone(),
+        };
+        let asker = tx.clone();
+        let thread = ThreadEnd::start(
+            "urdr",
+            move || {
+                // a full queue refuses: the caller asks again once the thread has taken some
+                if asker.try_send(Job::Stop).is_err() {
+                    tracing::debug!("the urdr store's queue is full: the stop is asked again");
+                }
+            },
+            move |b| {
+                // a panic of a request reads as `Dead`, a quiet end as `Idle`
+                let _alive = mine.guard();
+                // the pressure: this thread is its one writer, and a restart starts it `Normal` again
+                let mut gauge = Gauge::new(limits);
+                let mut waiting = Waiting::default();
+                // a write left the WAL past `WAL_SOFT`: a checkpoint is due (an event of a request, never a timer)
+                let mut due = false;
+                loop {
+                    // what has come is taken in, so that the next request is chosen by lane
+                    while !waiting.stopping {
+                        match rx.try_recv() {
+                            Ok(job) => waiting.take(job),
+                            Err(mpsc::error::TryRecvError::Empty) => break,
+                            Err(mpsc::error::TryRecvError::Disconnected) => {
+                                waiting.stopping = true;
+                            }
+                        }
+                    }
+                    let next = waiting.interactive.pop_front();
+                    let next = match next {
+                        Some(req) => Some(req),
+                        None if due => {
+                            due = false;
+                            counted.fetch_add(1, Ordering::Relaxed);
+                            checkpoint(&conn, &mine);
+                            feed(&mut gauge, &out, Event::Wal(wal_bytes(b, &path)));
+                            continue;
+                        }
+                        None => {
+                            let depth = waiting.background.len();
+                            let req = waiting.background.pop_front();
+                            if let Some(req) = &req {
+                                // what a background request waited, and how many wait with it: the pressure's evidence
+                                let age = req.queued.since(Instant::now());
+                                feed(&mut gauge, &out, Event::QueueAge(age));
+                                feed(&mut gauge, &out, Event::Depth(depth));
+                            }
+                            req
+                        }
+                    };
+                    let Some(Req {
+                        at,
+                        write,
+                        run: job,
+                        ..
+                    }) = next
+                    else {
+                        if waiting.stopping {
+                            break;
+                        }
+                        match rx.blocking_recv() {
+                            Some(job) => waiting.take(job),
+                            None => waiting.stopping = true,
+                        }
+                        continue;
+                    };
+                    *saman::lock(&seen) = Some((at, Instant::now()));
+                    mine.busy(0);
+                    let measured = job(&conn, &mine);
+                    mine.idle();
+                    *saman::lock(&seen) = None;
+                    if let Some(event) = measured {
+                        feed(&mut gauge, &out, event);
+                    }
+                    if write {
+                        let wal = wal_bytes(b, &path);
+                        feed(&mut gauge, &out, Event::Wal(wal));
+                        if wal > WAL_SOFT {
+                            due = true;
+                        }
+                    }
+                }
+                debug_assert!(waiting.is_empty());
+                // the connection closes with this thread; the thread's end signal comes only after that
+                drop(conn);
+            },
+        )
         .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
         let handle = Handle {
             tx: tx.clone(),
             writable,
             running,
+            lane: Lane::Interactive,
+            room: Arc::new(tokio::sync::Semaphore::new(BACKGROUND)),
+            checkpoints,
+            pressure,
+            sink,
+            name: name.into(),
         };
-        Ok((
-            Store {
-                tx,
-                thread: Some(thread),
-            },
-            handle,
-        ))
+        Ok((Store { tx, thread, beat }, handle))
     }
 
-    /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.
+    /// The thread's heartbeat: `Busy` with label `request` while a request runs, `Idle` between them, `Dead` when the
+    /// thread panics. The hub's control thread reads it (`saman::beat`).
+    pub fn beat(&self) -> Arc<saman::beat::Beat> {
+        self.beat.clone()
+    }
+
+    /// A handle that asks the thread to stop, and says when it has, with no runtime ([`Stopper`]): the hub's forced end.
+    pub fn stopper(&self) -> Stopper {
+        self.thread.stopper()
+    }
+
+    /// Stop the thread and wait for it, which closes the connection: the one end of a store (a drop only reports).
+    /// Blocking: not for an async worker. The stop waits for room in a full queue, so it is always delivered.
     pub fn shutdown(mut self) {
         saman::delivered(self.tx.blocking_send(Job::Stop), "urdr store stop");
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
+        if self.thread.end_unbounded() == End::Panicked {
             tracing::warn!("the urdr store thread panicked outside a request");
         }
     }
 }
 
-impl Drop for Store {
-    fn drop(&mut self) {
-        if self.thread.is_some() {
-            saman::delivered(self.tx.try_send(Job::Stop), "urdr store stop");
+impl Handle {
+    /// This handle's requests on the background lane: the thread runs every waiting interactive request first, and at most
+    /// `BACKGROUND` background requests wait; a caller that finds the room taken waits for it. For the producers of the
+    /// store (tier 1, tier 2, the sweeps): never for a request someone waits on.
+    pub fn background(&self) -> Handle {
+        Handle {
+            lane: Lane::Background,
+            ..self.clone()
         }
     }
-}
 
-impl Handle {
+    /// How many checkpoints the thread has run between two requests.
+    pub fn checkpoints(&self) -> u64 {
+        self.checkpoints.load(Ordering::Relaxed)
+    }
+
+    /// What the thread says of its disk now: the pressure and when the thread last measured it ([`Reading`]). The thread
+    /// is the state's one writer; nothing here asks the disk.
+    pub fn pressure(&self) -> Reading {
+        *self.pressure.borrow()
+    }
+
+    /// A receiver of the thread's readings, for a producer that waits on the pressure: it reads the value
+    /// (`borrow_and_update`) before it waits for `changed`, so a change in between is not lost. The receiver is told when
+    /// the pressure moves, never for a reading that only got newer.
+    pub fn pressure_watch(&self) -> watch::Receiver<Reading> {
+        self.pressure.clone()
+    }
+
+    /// The store's pressure is the fact `store-pressure/<folder>/<file>` on BUS from now on: the store thread publishes one
+    /// change for each move of its pressure (never a repeat), as the owner of that fact (made for this run of the hub).
+    /// A store whose pressure never leaves `normal` publishes nothing: the fact is absent. Once only; a second call
+    /// changes nothing.
+    pub fn publish_pressure(&self, bus: &straumr::Bus) {
+        // two handles of one store race here: the first sets the owner, the other's is dropped before it publishes
+        if self.sink.get().is_none() {
+            let fact = format!("store-pressure/{}", self.name);
+            let owner = straumr::Volatile::new(bus, &fact, crate::migrate::new_instance());
+            if self.sink.set(owner).is_err() {
+                tracing::debug!(fact, "the store's pressure fact has an owner already");
+            }
+        }
+    }
+
+    /// The thread takes EVENT as a measurement of its own (a test's way to put a store under pressure without a slow disk).
+    #[cfg(feature = "test-hooks")]
+    #[track_caller]
+    pub fn observe(&self, event: Event) -> impl std::future::Future<Output = Result<()>> + Send {
+        let at = std::panic::Location::caller();
+        self.submit(at, |_| Ok(()), false, None, Some(event))
+    }
+
     /// How many requests wait on the channel now (the one running is not counted).
     pub fn queued(&self) -> usize {
         self.tx.max_capacity() - self.tx.capacity()
@@ -107,7 +435,7 @@ impl Handle {
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
     ) -> impl std::future::Future<Output = Result<R>> + Send {
         let at = std::panic::Location::caller();
-        self.submit(at, f, false, None)
+        self.submit(at, f, false, None, None)
     }
 
     /// Run `f` on the store thread inside `BEGIN IMMEDIATE`; committed on `Ok`, rolled back on `Err` or panic.
@@ -122,7 +450,7 @@ impl Handle {
             if !writable {
                 return Err(Error::ReadOnly);
             }
-            self.submit(at, f, true, None).await
+            self.submit(at, f, true, None, None).await
         }
     }
 
@@ -142,60 +470,86 @@ impl Handle {
                 then(None);
                 return Err(Error::ReadOnly);
             }
-            self.submit(at, f, true, Some(Box::new(then))).await
+            self.submit(at, f, true, Some(Box::new(then)), None).await
         }
     }
 
+    /// REPORT is a measurement the request hands its thread (a test's); a commit's time is reported by the commit itself.
     async fn submit<R: Send + 'static>(
         &self,
         at: &'static std::panic::Location<'static>,
         f: impl FnOnce(&Connection) -> Result<R> + Send + 'static,
         in_txn: bool,
         then: Option<Then<R>>,
+        report: Option<Event>,
     ) -> Result<R> {
         #[cfg(feature = "test-hooks")]
         let _waiting = crate::wait::begin();
+        // a background request holds its room until it has run (or was dropped unrun)
+        let room = match self.lane {
+            Lane::Interactive => None,
+            Lane::Background => Some(
+                Arc::clone(&self.room)
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| Error::Closed)?,
+            ),
+        };
         let (reply, answer) = oneshot::channel();
         let job = Job::Run(
-            at,
-            Box::new(move |conn: &Connection| {
-                let out = catch_unwind(AssertUnwindSafe(|| {
-                    if !in_txn {
-                        return f(conn);
-                    }
-                    conn.execute_batch("BEGIN IMMEDIATE")?;
-                    match f(conn) {
-                        // A failed COMMIT (BUSY, FULL, IOERR, a deferred constraint) may leave the transaction open:
-                        // roll it back, or every later BEGIN IMMEDIATE fails and the write lock stays held.
-                        Ok(v) => conn.execute_batch("COMMIT").map(|()| v).map_err(|e| {
-                            if !conn.is_autocommit() {
-                                rollback(conn);
+            self.lane,
+            Req {
+                at,
+                write: in_txn,
+                queued: stund::Pace::sent_at(Instant::now()),
+                run: Box::new(move |conn: &Connection, beat: &saman::beat::Beat| {
+                    let _room = room;
+                    // how long the COMMIT took: the disk's own time (real time, whatever clock a test installs)
+                    let mut committed = None;
+                    let out = catch_unwind(AssertUnwindSafe(|| {
+                        if !in_txn {
+                            return f(conn);
+                        }
+                        conn.execute_batch("BEGIN IMMEDIATE")?;
+                        match f(conn) {
+                            // A failed COMMIT (BUSY, FULL, IOERR, a deferred constraint) may leave the transaction open:
+                            // roll it back, or every later BEGIN IMMEDIATE fails and the write lock stays held.
+                            Ok(v) => {
+                                let began = stund::real::instant();
+                                let ended = commit(conn, beat);
+                                committed = Some(Event::Commit(began.elapsed()));
+                                ended.map(|()| v).map_err(|e| {
+                                    if !conn.is_autocommit() {
+                                        rollback(conn);
+                                    }
+                                    Error::from(e)
+                                })
                             }
-                            Error::from(e)
-                        }),
-                        Err(e) => {
-                            rollback(conn);
-                            Err(e)
+                            Err(e) => {
+                                rollback(conn);
+                                Err(e)
+                            }
+                        }
+                    }));
+                    if out.is_err() && in_txn {
+                        rollback(conn);
+                    }
+                    if let Some(then) = then {
+                        let value = match &out {
+                            Ok(Ok(v)) => Some(v),
+                            _ => None,
+                        };
+                        if catch_unwind(AssertUnwindSafe(|| then(value))).is_err() {
+                            tracing::warn!("a store closure's follow-up panicked");
                         }
                     }
-                }));
-                if out.is_err() && in_txn {
-                    rollback(conn);
-                }
-                if let Some(then) = then {
-                    let value = match &out {
-                        Ok(Ok(v)) => Some(v),
-                        _ => None,
-                    };
-                    if catch_unwind(AssertUnwindSafe(|| then(value))).is_err() {
-                        tracing::warn!("a store closure's follow-up panicked");
-                    }
-                }
-                saman::delivered(
-                    reply.send(out.unwrap_or(Err(Error::Panicked))),
-                    "urdr store reply",
-                );
-            }),
+                    saman::delivered(
+                        reply.send(out.unwrap_or(Err(Error::Panicked))),
+                        "urdr store reply",
+                    );
+                    committed.or(report)
+                }),
+            },
         );
         self.tx.send(job).await.map_err(|_| Error::Closed)?;
         answer.await.map_err(|_| Error::Closed)?
@@ -215,7 +569,7 @@ mod tests {
     /// when nothing runs.
     #[test]
     fn the_thread_says_what_it_runs_and_since_when() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("t.db"),
@@ -223,51 +577,156 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(1, "create table t(x);")],
+                schema: Some(&TABLE_T),
             };
-            let (store, h) = Store::spawn(spec).unwrap();
-            assert!(h.running().is_none(), "idle at first");
-            let (held, holding) = std::sync::mpsc::channel::<()>();
-            let (release, released) = std::sync::mpsc::channel::<()>();
-            let h2 = h.clone();
-            let job = saman::spawn("urdr-test", async move {
-                h2.read(move |_| {
-                    saman::delivered(held.send(()), "test: the job started");
-                    released.recv().expect("the test releases the job");
-                    Ok(())
+            let (store, h) = Store::spawn(b, spec).unwrap();
+            saman::block_on_current(async {
+                assert!(h.running().is_none(), "idle at first");
+                let (held, holding) = std::sync::mpsc::channel::<()>();
+                let (release, released) = std::sync::mpsc::channel::<()>();
+                let h2 = h.clone();
+                let job = saman::spawn("urdr-test", async move {
+                    h2.read(move |_| {
+                        saman::delivered(held.send(()), "test: the job started");
+                        // the store's own thread: no runtime owns it, so it takes a token of its own
+                        saman::entry(|b| saman::recv(b, &released))
+                            .unwrap()
+                            .expect("the test releases the job");
+                        Ok(())
+                    })
+                    .await
+                });
+                saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
+                    .await
+                    .unwrap();
+                let (at, age) = h.running().expect("the job runs");
+                // the request came from this file (`file!()` is the path `Location` reports, wherever the crate sits)
+                assert!(at.starts_with(concat!(file!(), ":")), "{at}");
+                assert!(age < std::time::Duration::from_secs(60));
+                release.send(()).unwrap();
+                job.await.unwrap().unwrap();
+                // idle again once it ended (the thread notes it just after the reply)
+                let h = saman::spawn_blocking("urdr-test", move |_b| {
+                    skuld::wait_until("the thread is idle again", 30, || {
+                        h.running().is_none().then_some(())
+                    });
+                    h
                 })
                 .await
-            });
-            saman::spawn_blocking("urdr-test", move || holding.recv().unwrap())
-                .await
                 .unwrap();
-            let (at, age) = h.running().expect("the job runs");
-            // the request came from this file (`file!()` is the path `Location` reports, wherever the crate sits)
-            assert!(at.starts_with(concat!(file!(), ":")), "{at}");
-            assert!(age < std::time::Duration::from_secs(60));
-            release.send(()).unwrap();
-            job.await.unwrap().unwrap();
-            // idle again once it ended (the thread notes it just after the reply)
-            let h = saman::spawn_blocking("urdr-test", move || {
-                skuld::wait_until("the thread is idle again", 30, || {
-                    h.running().is_none().then_some(())
-                });
-                h
+                drop(h);
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
             })
-            .await
-            .unwrap();
-            drop(h);
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
-                .await
-                .unwrap();
         })
+        .unwrap();
     }
 
-    use crate::{Mode, Store, StoreSpec};
+    /// A store dropped without its end never waits for its thread (a drop reports and asks, on any thread): the thread
+    /// runs its request and ends by itself. The bound is a fail-safe: a drop that waited would not return in it.
+    #[test]
+    fn a_store_dropped_without_its_end_does_not_wait_for_its_thread() {
+        saman::entry(|b| {
+            use std::time::Duration;
+            let dir = tempfile::tempdir().unwrap();
+            let (store, h) = Store::spawn(
+                b,
+                StoreSpec {
+                    path: dir.path().join("t.db"),
+                    mode: Mode::ReadWrite {
+                        file_mode: 0o600,
+                        synchronous_full: false,
+                    },
+                    schema: Some(&TABLE_T),
+                },
+            )
+            .unwrap();
+            let (held, holding) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let request = saman::spawn_thread("urdr-test-request", move |_b| {
+                saman::block_on_current(async move {
+                    h.read(move |_| {
+                        saman::delivered(held.send(()), "test: the job started");
+                        // the store's own thread: no runtime owns it, so it takes a token of its own
+                        saman::entry(|b| saman::recv(b, &released))
+                            .unwrap()
+                            .expect("the test releases the job");
+                        Ok(())
+                    })
+                    .await
+                })
+            })
+            .unwrap();
+            saman::recv_timeout(b, &holding, Duration::from_secs(30)).unwrap();
+            let (dropped_tx, dropped) = std::sync::mpsc::channel::<()>();
+            let dropper = saman::spawn_thread("urdr-test-drop", move |_b| {
+                drop(store);
+                saman::delivered(dropped_tx.send(()), "test: dropped");
+            })
+            .unwrap();
+            let during = saman::recv_timeout(b, &dropped, Duration::from_secs(3));
+            release.send(()).unwrap();
+            saman::join(b, request).unwrap().unwrap();
+            saman::join(b, dropper).unwrap();
+            assert!(
+                during.is_ok(),
+                "the drop waited for the thread that ran its request"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A store opened on the file again after a runtime thread's holder ended the old one (its `shutdown`, on a blocking
+    /// class) never meets the old thread: the close is done before the file opens.
+    #[test]
+    fn a_store_dropped_on_a_runtime_thread_is_ended_by_its_holder_before_the_file_opens_again() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = |path: std::path::PathBuf| StoreSpec {
+                path,
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&TABLE_T),
+            };
+            let file = dir.path().join("t.db");
+            let (store, h) = Store::spawn(b, spec(file.clone())).unwrap();
+            let again = saman::block_on_current(async {
+                drop(h);
+                saman::spawn_blocking("urdr-test-end", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+                assert!(
+                    !saman::live_threads().contains(&"urdr".to_string()),
+                    "the old thread is gone before the file opens again"
+                );
+                saman::spawn_blocking("urdr-test-open", move |b| {
+                    Store::spawn(b, spec(file))
+                        .map(|(again, _h)| again.shutdown())
+                        .is_ok()
+                })
+                .await
+                .unwrap()
+            });
+            assert!(again, "the file opens again");
+        })
+        .unwrap();
+    }
+
+    use crate::{Mode, Schema, Store, StoreSpec};
+
+    static TABLE_T: Schema = Schema::once("t.db", || "create table t(x);".into());
+    static DEFERRED: Schema = Schema::once("a.db", || {
+        "create table p(id integer primary key);
+         create table c(p integer references p(id) deferrable initially deferred);"
+            .into()
+    });
 
     #[test]
     fn reads_never_run_on_the_caller_thread() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
@@ -275,53 +734,56 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(1, "create table t(x);")],
+                schema: Some(&TABLE_T),
             };
-            let (store, handle) = Store::spawn(spec).unwrap();
-            let me = std::thread::current().id();
-            let r = handle
-                .read(|_| Ok(std::thread::current().id()))
-                .await
-                .unwrap();
-            let w = handle
-                .write(|c| {
-                    c.execute("insert into t values (1)", [])?;
-                    Ok(std::thread::current().id())
-                })
-                .await
-                .unwrap();
-            assert_ne!(r, me);
-            assert_eq!(r, w, "one store thread owns the connection");
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 1);
-            // A failing write rolls back.
-            let e = handle
-                .write(|c| {
-                    c.execute("insert into t values (2)", [])?;
-                    Err::<(), _>(crate::Error::Closed)
-                })
-                .await;
-            assert!(e.is_err());
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 1);
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
-                .await
-                .unwrap();
-            assert!(handle.read(|_| Ok(())).await.is_err());
+            let (store, handle) = Store::spawn(b, spec).unwrap();
+            saman::block_on_current(async {
+                let me = std::thread::current().id();
+                let r = handle
+                    .read(|_| Ok(std::thread::current().id()))
+                    .await
+                    .unwrap();
+                let w = handle
+                    .write(|c| {
+                        c.execute("insert into t values (1)", [])?;
+                        Ok(std::thread::current().id())
+                    })
+                    .await
+                    .unwrap();
+                assert_ne!(r, me);
+                assert_eq!(r, w, "one store thread owns the connection");
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 1);
+                // A failing write rolls back.
+                let e = handle
+                    .write(|c| {
+                        c.execute("insert into t values (2)", [])?;
+                        Err::<(), _>(crate::Error::Closed)
+                    })
+                    .await;
+                assert!(e.is_err());
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 1);
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+                assert!(handle.read(|_| Ok(())).await.is_err());
+            })
         })
+        .unwrap();
     }
 
     /// Review m3: a COMMIT that fails with the transaction still open (SQLite keeps it open on a deferred
     /// foreign-key violation, as on BUSY) is rolled back, so the next write starts and commits.
     #[test]
     fn a_failed_commit_leaves_no_open_transaction() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
@@ -329,39 +791,516 @@ mod tests {
                     file_mode: 0o600,
                     synchronous_full: false,
                 },
-                migrations: &[(
-                    1,
-                    "create table p(id integer primary key);
-                     create table c(p integer references p(id) deferrable initially deferred);",
-                )],
+                schema: Some(&DEFERRED),
             };
-            let (store, handle) = Store::spawn(spec).unwrap();
-            handle
-                .read(|c| Ok(c.execute_batch("pragma foreign_keys = on")?))
-                .await
-                .unwrap();
-            let e = handle
-                .write(|c| Ok(c.execute("insert into c values (9)", [])?))
-                .await;
-            assert!(e.is_err(), "the COMMIT must fail: {e:?}");
-            assert!(handle.read(|c| Ok(c.is_autocommit())).await.unwrap());
-            handle
-                .write(|c| Ok(c.execute("insert into p values (1)", [])?))
-                .await
-                .unwrap();
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from p", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 1);
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from c", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 0, "the refused write is gone");
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
-                .await
-                .unwrap();
+            let (store, handle) = Store::spawn(b, spec).unwrap();
+            saman::block_on_current(async {
+                handle
+                    .read(|c| Ok(c.execute_batch("pragma foreign_keys = on")?))
+                    .await
+                    .unwrap();
+                let e = handle
+                    .write(|c| Ok(c.execute("insert into c values (9)", [])?))
+                    .await;
+                assert!(e.is_err(), "the COMMIT must fail: {e:?}");
+                assert!(handle.read(|c| Ok(c.is_autocommit())).await.unwrap());
+                handle
+                    .write(|c| Ok(c.execute("insert into p values (1)", [])?))
+                    .await
+                    .unwrap();
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from p", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 1);
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from c", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 0, "the refused write is gone");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
         })
+        .unwrap();
+    }
+
+    // a COMMIT the disk holds is `Slow` with the label `commit` (no stall, whatever its age), and the request is `Busy`
+    // again after it
+    #[test]
+    fn a_commit_that_waits_reads_slow_and_is_busy_after() {
+        saman::entry(|b2| {
+            use crate::Connection;
+            use crate::thread::{beat_of, commit};
+            let mut conn = Connection::open_in_memory().unwrap();
+            let (held, holding) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            // the table is made first: DDL in autocommit commits at once, and the hook would hold this thread
+            conn.execute_batch("create table t(x); begin immediate; insert into t values (1);")
+                .unwrap();
+            conn.commit_hook(Some(move || {
+                saman::delivered(held.send(()), "test: the commit started");
+                // a bound on a failure only: the test releases the hook as soon as it has looked
+                // the thread that commits: no runtime owns it, so it takes a token of its own
+                saman::delivered(
+                    saman::entry(|b| {
+                        saman::recv_timeout(b, &released, std::time::Duration::from_secs(30))
+                    })
+                    .unwrap(),
+                    "test: the release",
+                );
+                false
+            }))
+            .unwrap();
+            let beat = beat_of("urdr-test-commit");
+            beat.busy(0);
+            let mine = beat.clone();
+            let committing =
+                saman::spawn_thread("urdr-test-commit", move |_b| commit(&conn, &mine)).unwrap();
+            saman::recv(b2, &holding).unwrap();
+            let now = beat.now();
+            assert_eq!((now.state, now.label), (saman::beat::State::Slow, "commit"));
+            release.send(()).unwrap();
+            saman::join(b2, committing).unwrap().unwrap();
+            assert_eq!(beat.now().state, saman::beat::State::Busy);
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    //! The two lanes of a store thread and its checkpoints between requests.
+    //!
+    //! test-pattern: handshake (C): a request holds the thread until the test lets it go; each wait is on a count the
+    //! thread or the handle states (`queued`, the room), never on a sleep.
+
+    use super::*;
+    use crate::Schema;
+
+    static LANES: Schema = Schema::once("l.db", || "create table t(x blob);".into());
+
+    fn open(b: &saman::Blocking) -> (tempfile::TempDir, Store, Handle) {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = StoreSpec {
+            path: dir.path().join("l.db"),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: false,
+            },
+            schema: Some(&LANES),
+        };
+        let (store, h) = Store::spawn(b, spec).unwrap();
+        (dir, store, h)
+    }
+
+    /// A request of H that holds the thread until the sender is used.
+    async fn hold(h: &Handle) -> (std::sync::mpsc::Sender<()>, saman::Task<crate::Result<()>>) {
+        let (held, holding) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let h2 = h.clone();
+        let job = saman::spawn("urdr-test", async move {
+            h2.read(move |_| {
+                saman::delivered(held.send(()), "test: the job started");
+                // the store's own thread: no runtime owns it, so it takes a token of its own
+                saman::entry(|b| saman::recv(b, &released))
+                    .unwrap()
+                    .expect("the test releases the job");
+                Ok(())
+            })
+            .await
+        });
+        saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
+            .await
+            .unwrap();
+        (release, job)
+    }
+
+    /// Until N requests wait on the channel.
+    async fn queued(h: &Handle, n: usize) {
+        let h = h.clone();
+        saman::spawn_blocking("urdr-test", move |_b| {
+            skuld::wait_until("the requests are queued", 10, || {
+                (h.queued() == n).then_some(())
+            });
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A request of H that notes NAME in ORDER when it runs.
+    fn noting(
+        h: &Handle,
+        order: &Arc<Mutex<Vec<&'static str>>>,
+        name: &'static str,
+    ) -> saman::Task<crate::Result<()>> {
+        let (h, order) = (h.clone(), order.clone());
+        saman::spawn("urdr-test", async move {
+            h.read(move |_| {
+                saman::lock(&order).push(name);
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    /// While a request runs, the thread takes every interactive request that waits before a background one that came
+    /// earlier, and keeps the order inside each lane.
+    #[test]
+    fn interactive_requests_run_before_the_background_ones_that_wait() {
+        saman::entry(|b| {
+            let (_dir, store, h) = open(b);
+            saman::block_on_current(async {
+                let order = Arc::new(Mutex::new(Vec::new()));
+                let bg = h.background();
+                let (release, first) = hold(&bg).await;
+                // each request is on the channel before the next is made: the order of arrival is the test's
+                let mut tasks = Vec::new();
+                for (n, (handle, name)) in [(&bg, "b1"), (&h, "i1"), (&bg, "b2"), (&h, "i2")]
+                    .into_iter()
+                    .enumerate()
+                {
+                    tasks.push(noting(handle, &order, name));
+                    queued(&h, n + 1).await;
+                }
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                for t in tasks {
+                    t.await.unwrap().unwrap();
+                }
+                assert_eq!(*saman::lock(&order), ["i1", "i2", "b1", "b2"]);
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    /// A background caller waits for its room (at most `BACKGROUND` requests wait, the one that runs not counted); an
+    /// interactive caller never does.
+    #[test]
+    fn the_background_room_is_bounded_and_the_interactive_lane_has_none() {
+        saman::entry(|b| {
+            let (_dir, store, h) = open(b);
+            saman::block_on_current(async {
+                let bg = h.background();
+                let (release, first) = hold(&bg).await;
+                let order = Arc::new(Mutex::new(Vec::new()));
+                // the held request has one place of the room: BACKGROUND - 1 more fill it, one more waits for a place
+                let mut tasks = Vec::new();
+                for _ in 0..BACKGROUND {
+                    tasks.push(noting(&bg, &order, "b"));
+                }
+                queued(&h, BACKGROUND - 1).await;
+                assert_eq!(bg.room.available_permits(), 0, "the room is taken");
+                let urgent = noting(&h, &order, "i");
+                queued(&h, BACKGROUND).await;
+                assert_eq!(
+                    h.queued(),
+                    BACKGROUND,
+                    "the interactive request was accepted and the waiting background one was not"
+                );
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                urgent.await.unwrap().unwrap();
+                for t in tasks {
+                    t.await.unwrap().unwrap();
+                }
+                assert_eq!(saman::lock(&order).first().copied(), Some("i"));
+                assert_eq!(saman::lock(&order).len(), BACKGROUND + 1);
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    /// The WAL is checkpointed by the thread between two requests when a write left it past `WAL_SOFT`, never by SQLite
+    /// inside a commit (`wal_autocheckpoint` is 0): the thread counts the checkpoints it ran.
+    #[test]
+    fn the_thread_checkpoints_a_large_wal_between_requests_not_in_a_commit() {
+        saman::entry(|b| {
+            let (_dir, store, h) = open(b);
+            saman::block_on_current(async {
+                let auto: i64 = h
+                    .read(|c| Ok(c.query_row("pragma wal_autocheckpoint", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(auto, 0, "SQLite's own checkpoint is off");
+                assert_eq!(h.checkpoints(), 0);
+                for _ in 0..6 {
+                    h.write(|c| {
+                        c.execute("insert into t values (zeroblob(1048576))", [])?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                }
+                // the checkpoint runs after the write that crossed the size, before the next request is taken
+                h.read(|_| Ok(())).await.unwrap();
+                assert!(h.checkpoints() >= 1, "no checkpoint ran");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    //! The store thread's pressure: it measures its own commits, the age and the depth of its background requests, and is
+    //! the one writer of what it publishes.
+    //!
+    //! test-pattern: handshake (C): the thread feeds the gauge after it has answered a request, so each wait is on the
+    //! reading itself (`skuld::wait_until`, bounded), never on a sleep.
+
+    use super::*;
+    use crate::Schema;
+    use crate::pressure::{Pressure, PressureWhy};
+
+    static PRESSURE: Schema = Schema::once("p.db", || "create table t(x);".into());
+
+    fn spec(dir: &std::path::Path) -> StoreSpec {
+        StoreSpec {
+            path: dir.join("p.db"),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: false,
+            },
+            schema: Some(&PRESSURE),
+        }
+    }
+
+    /// Until the reading of H is one that WHAT accepts (at most 10 s).
+    async fn until(h: &Handle, what: &'static str, accept: fn(Reading) -> bool) {
+        let h = h.clone();
+        saman::spawn_blocking("urdr-test", move |_b| {
+            skuld::wait_until(what, 10, || accept(h.pressure()).then_some(()));
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A commit past the limit is `Elevated` with its reason, the watch is told, an interactive read is no evidence, and a
+    /// restart starts `Normal` and unmeasured again (the state is never stored).
+    #[test]
+    fn a_slow_commit_raises_the_pressure_and_a_restart_starts_normal() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                commit_slow: Duration::ZERO,
+                commit_stall: Duration::from_secs(3600),
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            saman::block_on_current(async {
+                let rx = h.pressure_watch();
+                h.read(|_| Ok(())).await.unwrap();
+                assert_eq!(h.pressure(), Reading::UNSEEN, "a read measures no disk");
+                h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                    .await
+                    .unwrap();
+                until(&h, "the commit raised the pressure", |r| {
+                    matches!(
+                        r.pressure,
+                        Pressure::Elevated {
+                            why: PressureWhy::CommitSlow { .. },
+                            ..
+                        }
+                    ) && r.seen_at.is_some()
+                })
+                .await;
+                assert!(rx.has_changed().unwrap(), "the watch was told");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            });
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            assert_eq!(h.pressure(), Reading::UNSEEN, "a restart measures again");
+            store.shutdown();
+        })
+        .unwrap();
+    }
+
+    /// A test that waits for a store's work can take the disk's speed out of the judgement: a store told to judge by
+    /// limits no disk reaches stays `normal` through commits that its own limits would call slow.
+    #[test]
+    fn a_store_told_to_judge_by_other_limits_ignores_a_slow_commit() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let slow = Limits {
+                commit_slow: Duration::ZERO,
+                commit_stall: Duration::from_secs(3600),
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), slow).unwrap();
+            saman::block_on_current(async {
+                h.observe(Event::JudgeBy(Limits::never_moved()))
+                    .await
+                    .unwrap();
+                for _ in 0..4 {
+                    h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                        .await
+                        .unwrap();
+                }
+                // the thread has fed the earlier writes before it takes this request
+                h.read(|_| Ok(())).await.unwrap();
+                let reading = h.pressure();
+                assert!(reading.seen_at.is_some(), "the commits were measured");
+                assert_eq!(reading.pressure, Pressure::Normal, "{reading:?}");
+            });
+            store.shutdown();
+        })
+        .unwrap();
+    }
+
+    /// A store the hub made a publisher gives each move of its pressure as one change on the bus, with the reason and
+    /// the time; a commit that leaves the pressure where it is publishes nothing; before the first move there is no fact.
+    #[test]
+    fn a_store_publishes_each_move_of_its_pressure_once_on_the_bus() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                commit_slow: Duration::ZERO,
+                commit_stall: Duration::from_secs(3600),
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            let folder = dir
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let id = straumr::StoreId::from(format!("store-pressure/{folder}/p.db").as_str());
+            saman::block_on_current(async {
+                h.publish_pressure(&bus);
+                h.publish_pressure(&bus);
+                assert!(bus.last(&id).is_none(), "nothing moved yet");
+                for _ in 0..4 {
+                    h.write(|c| Ok(c.execute("insert into t values (1)", [])?))
+                        .await
+                        .unwrap();
+                }
+                // the thread has fed the earlier writes before it takes this request
+                h.read(|_| Ok(())).await.unwrap();
+                let last = bus.last(&id).expect("the pressure moved once");
+                assert_eq!(last.version, 1, "four slow commits are one move");
+                let straumr::Delta::Pressure {
+                    store: file,
+                    state,
+                    why,
+                    at_ms,
+                } = last.delta
+                else {
+                    panic!("{:?}", last.delta);
+                };
+                assert_eq!(file, format!("{folder}/p.db"));
+                assert_eq!(state, "elevated");
+                assert!(why.is_some_and(|w| w.contains("commits take")));
+                assert!(at_ms > 0);
+            });
+            store.shutdown();
+        })
+        .unwrap();
+    }
+
+    /// A background request that the thread takes is evidence of its queue (its age); an interactive one is not.
+    #[test]
+    fn a_background_request_reports_how_long_it_waited() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                queue_slow: Duration::ZERO,
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            saman::block_on_current(async {
+                h.read(|_| Ok(())).await.unwrap();
+                assert_eq!(h.pressure().pressure, Pressure::Normal);
+                h.background().read(|_| Ok(())).await.unwrap();
+                until(&h, "the age raised the pressure", |r| {
+                    matches!(r.pressure.why(), Some(PressureWhy::QueueAge { .. }))
+                })
+                .await;
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
+    }
+
+    /// Requests that fill the background lane saturate the store (producers wait for room).
+    #[test]
+    fn a_full_background_lane_saturates_the_store() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let limits = Limits {
+                depth_full: 2,
+                ..Limits::DEFAULT
+            };
+            let (store, h) = Store::spawn_with(b, spec(dir.path()), limits).unwrap();
+            saman::block_on_current(async {
+                let bg = h.background();
+                // one request holds the thread; two more wait behind it on the background lane
+                let (held, holding) = std::sync::mpsc::channel::<()>();
+                let (release, released) = std::sync::mpsc::channel::<()>();
+                let first = {
+                    let bg = bg.clone();
+                    saman::spawn("urdr-test", async move {
+                        bg.read(move |_| {
+                            saman::delivered(held.send(()), "test: the job started");
+                            // the store's own thread: no runtime owns it, so it takes a token of its own
+                            saman::entry(|b| saman::recv(b, &released))
+                                .unwrap()
+                                .expect("the test releases the job");
+                            Ok(())
+                        })
+                        .await
+                    })
+                };
+                saman::spawn_blocking("urdr-test", move |b| saman::recv(b, &holding).unwrap())
+                    .await
+                    .unwrap();
+                let waiting: Vec<_> = (0..2)
+                    .map(|_| {
+                        let bg = bg.clone();
+                        saman::spawn("urdr-test", async move { bg.read(|_| Ok(())).await })
+                    })
+                    .collect();
+                let hq = h.clone();
+                saman::spawn_blocking("urdr-test", move |_b| {
+                    skuld::wait_until("both wait", 10, || (hq.queued() == 2).then_some(()));
+                })
+                .await
+                .unwrap();
+                release.send(()).unwrap();
+                first.await.unwrap().unwrap();
+                for t in waiting {
+                    t.await.unwrap().unwrap();
+                }
+                until(&h, "a full lane saturated the store", |r| {
+                    matches!(
+                        r.pressure,
+                        Pressure::Saturated {
+                            why: PressureWhy::BackgroundFull,
+                            ..
+                        }
+                    )
+                })
+                .await;
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
+        })
+        .unwrap();
     }
 }

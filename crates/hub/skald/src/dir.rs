@@ -14,8 +14,8 @@ pub struct Report {
 }
 
 /// The files of the tree under DIR (relative, `/`-separated), and the symlinks among them that leave it.
-fn walk(root: &Path, dir: &Path, problems: &mut Vec<Problem>, depth: usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+fn walk(b: &saman::Blocking, root: &Path, dir: &Path, problems: &mut Vec<Problem>, depth: usize) {
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
     for e in rd.flatten() {
@@ -25,30 +25,39 @@ fn walk(root: &Path, dir: &Path, problems: &mut Vec<Problem>, depth: usize) {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        let Ok(meta) = eitri::fs::symlink_metadata(b, &path) else {
             continue;
         };
         if meta.file_type().is_symlink() {
-            if !inside(root, &path) {
+            if !inside(b, root, &path) {
                 problems.push(p(ProblemKind::Tree, rel, "a symlink leaving the pack"));
             }
         } else if meta.is_dir() && depth < 16 {
-            walk(root, &path, problems, depth + 1);
+            walk(b, root, &path, problems, depth + 1);
         }
     }
 }
 
-fn inside(root: &Path, file: &Path) -> bool {
-    match (root.canonicalize(), file.canonicalize()) {
+fn inside(b: &saman::Blocking, root: &Path, file: &Path) -> bool {
+    match (
+        eitri::fs::canonicalize(b, root),
+        eitri::fs::canonicalize(b, file),
+    ) {
         (Ok(r), Ok(f)) => f.starts_with(r),
         _ => false,
     }
 }
 
 /// Reads REL under DIR for the field AT: a problem when it is missing, or a symlink out of DIR.
-fn file(dir: &Path, rel: &str, at: &str, problems: &mut Vec<Problem>) -> Option<String> {
+fn file(
+    b: &saman::Blocking,
+    dir: &Path,
+    rel: &str,
+    at: &str,
+    problems: &mut Vec<Problem>,
+) -> Option<String> {
     let path: PathBuf = dir.join(rel);
-    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+    let Ok(meta) = eitri::fs::symlink_metadata(b, &path) else {
         problems.push(p(
             ProblemKind::Missing,
             at,
@@ -56,7 +65,7 @@ fn file(dir: &Path, rel: &str, at: &str, problems: &mut Vec<Problem>) -> Option<
         ));
         return None;
     };
-    if meta.file_type().is_symlink() && !inside(dir, &path) {
+    if meta.file_type().is_symlink() && !inside(b, dir, &path) {
         problems.push(p(
             ProblemKind::Tree,
             at,
@@ -68,7 +77,7 @@ fn file(dir: &Path, rel: &str, at: &str, problems: &mut Vec<Problem>) -> Option<
         problems.push(p(ProblemKind::Schema, at, format!("{rel} is over 4 MiB")));
         return None;
     }
-    match eitri::read_string(&path, 4 << 20) {
+    match eitri::read_string(b, &path, 4 << 20) {
         Ok(t) => Some(t),
         Err(e) => {
             problems.push(p(ProblemKind::Missing, at, format!("{rel}: {e}")));
@@ -77,9 +86,9 @@ fn file(dir: &Path, rel: &str, at: &str, problems: &mut Vec<Problem>) -> Option<
     }
 }
 
-pub fn check_dir(dir: &Path, source: Source, claims: &Claims) -> Report {
+pub fn check_dir(b: &saman::Blocking, dir: &Path, source: Source, claims: &Claims) -> Report {
     let mut problems = Vec::new();
-    let manifest = match file_bytes(dir) {
+    let manifest = match file_bytes(b, dir) {
         Err(e) => {
             problems.push(p(ProblemKind::Missing, "pack.eld", e));
             None
@@ -96,7 +105,7 @@ pub fn check_dir(dir: &Path, source: Source, claims: &Claims) -> Report {
             Ok(m) => Some(m),
         },
     };
-    walk(dir, dir, &mut problems, 0);
+    walk(b, dir, dir, &mut problems, 0);
     if let Some(m) = &manifest {
         problems.extend(check(m, source, claims));
         let named = [
@@ -117,14 +126,14 @@ pub fn check_dir(dir: &Path, source: Source, claims: &Claims) -> Report {
             if let Some(rel) = rel
                 && !problems.iter().any(|q| q.path == at)
             {
-                file(dir, rel, at, &mut problems);
+                file(b, dir, rel, at, &mut problems);
             }
         }
         let generic = m.mode.as_ref().is_some_and(|m| m.generic);
         let hl = "queries/highlights.scm";
-        let present = std::fs::symlink_metadata(dir.join(hl)).is_ok();
+        let present = eitri::fs::symlink_metadata(b, dir.join(hl)).is_ok();
         if (generic || present)
-            && let Some(text) = file(dir, hl, hl, &mut problems)
+            && let Some(text) = file(b, dir, hl, hl, &mut problems)
         {
             for why in highlights::check(&text) {
                 problems.push(p(ProblemKind::Highlights, hl, why));
@@ -134,6 +143,6 @@ pub fn check_dir(dir: &Path, source: Source, claims: &Claims) -> Report {
     Report { manifest, problems }
 }
 
-fn file_bytes(dir: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(dir.join("pack.eld")).map_err(|e| format!("pack.eld: {e}"))
+fn file_bytes(b: &saman::Blocking, dir: &Path) -> Result<Vec<u8>, String> {
+    eitri::fs::read(b, dir.join("pack.eld")).map_err(|e| format!("pack.eld: {e}"))
 }

@@ -1,4 +1,5 @@
-//! A plan's one writer ([`write`]): its creation, its title and the status word its tasks give it (the importer's).
+//! A plan's one writer ([`write`]): its creation, its title, its mutations table and the status word its tasks give it
+//! (the importer's).
 //! A plan has no lifecycle of its own (its progress is
 //! its tasks', it holds no lease, waits on nothing and has no bound, so a restart has nothing to finish), so it has
 //! no state enum: only this writer.  If a plan ever gets a status of its own, it gets the full set (a state enum, its
@@ -47,6 +48,12 @@ pub enum PlanOp {
         plan: Ent,
         word: String,
     },
+    /// PLAN's mutations table is ROWS (`data.mutations`, each `{m, task, mutation, row}`): what the process gates read
+    /// for a task's mutations gate. Refused as [`PlanOp::Title`] is.
+    Mutations {
+        plan: Ent,
+        rows: Value,
+    },
 }
 
 /// OP by CALLER, in TX: the plan as it is after it.  A creation's scope is its door's (plans/write, the importer).
@@ -91,6 +98,28 @@ pub fn write(tx: &mut Tx<'_>, op: PlanOp, caller: &Caller) -> Result<Ent, WriteE
                     ..Changes::default()
                 },
             )?;
+            entity::by_n(tx.sql(), plan.n)?
+                .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
+        }
+        PlanOp::Mutations { plan, rows } => {
+            crate::tracker::ops::piece_writable(&plan)?;
+            if !caller.may_write_into(plan.project) {
+                return Err(WriteError::Refused(format!(
+                    "{} is in another project: its mutations are that project's",
+                    plan.id
+                )));
+            }
+            if plan.data.get("mutations") != Some(&rows) {
+                entity::update(
+                    tx,
+                    plan.n,
+                    None,
+                    Changes {
+                        data_patch: Some(serde_json::json!({ "mutations": rows })),
+                        ..Changes::default()
+                    },
+                )?;
+            }
             entity::by_n(tx.sql(), plan.n)?
                 .ok_or_else(|| WriteError::Refused(format!("no such plan: {}", plan.id)))
         }

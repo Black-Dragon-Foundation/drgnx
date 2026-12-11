@@ -58,9 +58,55 @@ struct Replay {
     roots: String,
     speed: String,
     strict: bool,
+    /// The LLM replayer's reaper: ended and joined by [`stop`].
+    child: Mutex<Option<Reaper>>,
 }
 
+/// The LLM replayer's process, owned by a thread that waits for it as soon as it ends (it also ends with this hub:
+/// `--parent`), so a replayer that dies first leaves no zombie. [`stop`] kills it and joins the thread.
+struct Reaper {
+    pid: u32,
+    /// Set by the thread once the process was waited for: its pid is then free, and [`stop`] signals nothing.
+    exited: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// SIGKILL on every platform the hub runs on.
+const SIGKILL: i32 = 9;
+
 static MODE: OnceLock<Mode> = OnceLock::new();
+
+/// What `DRGNX_RECORD_CAPS` asked for, once, when this run records.
+static CAPS: OnceLock<Caps> = OnceLock::new();
+
+/// A recording's limits (`DRGNX_RECORD_CAPS`, a JSON object): `usd` and `minutes` are enforced by the hub;
+/// `weekly_pct` stays a note in the manifest, for a subscription run read by hand (`pace/get` before and after).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Caps {
+    pub usd: Option<f64>,
+    pub minutes: Option<u64>,
+    pub weekly_pct: Option<f64>,
+}
+
+impl Caps {
+    /// The caps a JSON object names; anything else (a bad text, a negative or zero number) is no cap.
+    pub fn parse(text: &str) -> Caps {
+        let Ok(Value::Object(o)) = serde_json::from_str::<Value>(text) else {
+            return Caps::default();
+        };
+        let positive = |k: &str| o.get(k).and_then(Value::as_f64).filter(|n| *n > 0.0);
+        Caps {
+            usd: positive("usd"),
+            minutes: o.get("minutes").and_then(Value::as_u64).filter(|n| *n > 0),
+            weekly_pct: positive("weekly_pct"),
+        }
+    }
+}
+
+/// The caps of this run, when it records.
+pub fn caps() -> Option<Caps> {
+    CAPS.get().copied()
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     saman::lock(m)
@@ -87,14 +133,23 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                     "DRGNX_RECORD_PROVENANCE is {provenance:?}: mock or live"
                 )));
             }
-            let r = Recorder::start(Path::new(dir), Roots::of_env(env), provenance, commit)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            // the manifest is written on a blocking thread
+            let (into, roots) = (PathBuf::from(dir), Roots::of_env(env));
+            let (provenance_owned, commit) = (provenance.to_owned(), commit.to_owned());
+            let r = crate::clock::blocking(move |b| {
+                Recorder::start(b, &into, roots, &provenance_owned, &commit)
+            })
+            .await?
+            .map_err(villa::Error::invalid)?;
             // the caps `bin/drgnx record start` was given, for the manifest and the report (the run enforces them)
-            if let Some(caps) = var(env, "DRGNX_RECORD_CAPS")
-                .and_then(|c| serde_json::from_str::<Value>(c).ok())
-                .filter(Value::is_object)
-            {
-                r.manifest(|m| m["caps"] = caps);
+            if let Some(text) = var(env, "DRGNX_RECORD_CAPS") {
+                if let Some(caps) = serde_json::from_str::<Value>(text)
+                    .ok()
+                    .filter(Value::is_object)
+                {
+                    r.manifest(|m| m["caps"] = caps);
+                }
+                annall::done(CAPS.set(Caps::parse(text)), "recording caps");
             }
             tracing::info!(dir, provenance, "recording this run (DRGNX_RECORD)");
             annall::done(MODE.set(Mode::Record(r)), "recording");
@@ -102,12 +157,26 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
         }
         (None, Some(dir)) => {
             let dir = PathBuf::from(dir);
-            rec::read_manifest(&dir)?;
+            let d = dir.clone();
+            crate::clock::blocking(move |b| rec::read_manifest(b, &d))
+                .await
+                .map_err(|e| villa::Error::invalid(format!("the manifest was not read: {e}")))??;
             let (d, e) = (dir.clone(), env.clone());
-            let (port, mock, scratch) = crate::clock::blocking(move || replayer(&d, &e))
+            let (port, mock, scratch, child) = crate::clock::blocking(move |b| replayer(b, &d, &e))
                 .await
                 .map_err(|e| villa::Error::invalid(format!("the replayer did not start: {e}")))?
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let (pid, exited) = (
+                child.id(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            );
+            let done = exited.clone();
+            let thread = saman::spawn_thread("ratatoskr:recording", move |_b| {
+                let mut child = child;
+                annall::done(child.wait(), "recording");
+                done.store(true, Ordering::SeqCst);
+            })
+            .map_err(|e| villa::Error::invalid(format!("no reaper thread: {}", e.message())))?;
             tracing::info!(dir = %dir.display(), port, "replaying a recorded run (DRGNX_REPLAY)");
             annall::done(
                 MODE.set(Mode::Replay(Replay {
@@ -118,12 +187,40 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                     roots: Roots::of_env(env).to_json().to_string(),
                     speed: var(env, "DRGNX_REPLAY_SPEED").unwrap_or("0").to_owned(),
                     strict: var(env, "DRGNX_REPLAY_STRICT") == Some("1"),
+                    child: Mutex::new(Some(Reaper {
+                        pid,
+                        exited,
+                        thread,
+                    })),
                 })),
                 "recording",
             );
             Ok(())
         }
         (None, None) => Ok(()),
+    }
+}
+
+/// The hub's stop (it blocks: off the runtime): a recording's writer thread ends after the lines sent so far, joined, so
+/// the files are whole; a replay's LLM replayer process is killed and its status read. Nothing to do for a plain run,
+/// and a second stop finds nothing.
+pub fn stop(b: &saman::Blocking) {
+    match MODE.get() {
+        Some(Mode::Record(r)) => r.finish(b),
+        Some(Mode::Replay(r)) => {
+            if let Some(reaper) = lock(&r.child).take() {
+                // a replayer that ended before the stop was waited for already: its pid is free, nothing is signalled
+                if !reaper.exited.load(Ordering::SeqCst) {
+                    use draugr::reap::Signaller;
+                    let pid = i32::try_from(reaper.pid).unwrap_or(-1);
+                    annall::done(draugr::reap::RealSignaller.kill(pid, SIGKILL), "recording");
+                }
+                if saman::join(b, reaper.thread).is_err() {
+                    tracing::error!("the replayer's reaper thread ended in a panic");
+                }
+            }
+        }
+        None => {}
     }
 }
 
@@ -244,7 +341,11 @@ pub fn replay_dirs() -> Option<ReplayDirs> {
 
 /// Start `ratatoskr-mock llm --replay DIR` and read its port; with it, the mock and the replay's scratch directory
 /// (its connection claims cleared: they are this replay's).
-fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
+fn replayer(
+    b: &saman::Blocking,
+    dir: &Path,
+    env: &Env,
+) -> Result<(u16, PathBuf, PathBuf, std::process::Child), String> {
     let mock = var(env, "RATATOSKR_MOCK")
         .map(PathBuf::from)
         .or_else(|| {
@@ -253,7 +354,7 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
                 .parent()
                 .map(|p| p.join("ratatoskr-mock"))
         })
-        .filter(|p| p.is_file())
+        .filter(|p| eitri::fs::is_file(b, p))
         .ok_or("no ratatoskr-mock beside this binary (or at RATATOSKR_MOCK) to replay with")?;
     let scratch = PathBuf::from(
         var(env, "DRGNX_RUN_TMP")
@@ -261,10 +362,10 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
             .unwrap_or("/tmp"),
     )
     .join("replay");
-    std::fs::create_dir_all(&scratch)
+    eitri::fs::create_dir_all(b, &scratch)
         .map_err(|e| format!("cannot make {}: {e}", scratch.display()))?;
     annall::done(
-        std::fs::remove_dir_all(scratch.join("claims")),
+        eitri::fs::remove_dir_all(b, scratch.join("claims")),
         "std::fs::remove_dir_all",
     );
     let speed = var(env, "DRGNX_REPLAY_SPEED").unwrap_or("0");
@@ -279,6 +380,7 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
         .arg("--parent")
         .arg(std::process::id().to_string())
         .spawn(
+            b,
             crate::proc::Io::Null,
             crate::proc::Io::Pipe,
             crate::proc::Io::Inherit,
@@ -295,14 +397,8 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
         .and_then(|p| p.parse().ok());
     match port {
         Some(p) => {
-            // it ends with this hub (`--parent`); its status is read when it does, so it leaves no zombie
-            annall::done(
-                saman::spawn_thread("ratatoskr:recording", move || {
-                    annall::done(child.wait(), "recording");
-                }),
-                "thread",
-            );
-            Ok((p, mock, scratch))
+            // the hub's stop ends it and reads its status ([`stop`]); it also ends with this hub (`--parent`)
+            Ok((p, mock, scratch, child))
         }
         None => {
             annall::done(child.kill(), "recording");
@@ -327,7 +423,9 @@ pub struct Recorder {
     worst_stall_us: AtomicU64,
     scrub: Mutex<Scrub>,
     roots: Roots,
-    lines: Mutex<mpsc::Sender<(String, String)>>,
+    lines: Mutex<Option<mpsc::Sender<Out>>>,
+    /// The writer thread, joined by [`Recorder::finish`] (none for a test's own channel).
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     connections: AtomicU64,
     /// Hub session → its latest connection (its MCP calls go into that stream).
     by_sid: Mutex<HashMap<String, u64>>,
@@ -336,21 +434,33 @@ pub struct Recorder {
     manifest: Mutex<Value>,
 }
 
+/// What the recording's one writer thread ([`write_lines`]) writes: a line of a stream (`acp/<n>.jsonl`), or the whole
+/// manifest again. Every file of the recording is written there, on that thread's own token. `End` is the hub's stop
+/// ([`Recorder::finish`]): every line sent before it is written, then the thread ends (the exchanges still held, each
+/// with a sender, cannot keep it).
+enum Out {
+    Line(String, String),
+    Manifest(String),
+    End,
+}
+
 impl Recorder {
     /// A new run in DIR (made; one that holds a recording already is refused): its manifest, then the writer.
     fn start(
+        b: &saman::Blocking,
         dir: &Path,
         roots: Roots,
         provenance: &str,
         commit: &str,
     ) -> Result<Arc<Recorder>, String> {
-        if dir.join("manifest.json").exists() {
+        if eitri::fs::present(b, dir.join("manifest.json")) {
             return Err(format!(
                 "{} holds a recording already: record into a new directory",
                 dir.display()
             ));
         }
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        eitri::fs::create_dir_all(b, dir)
+            .map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         let build = if cfg!(feature = "test-hooks") {
             "test"
         } else {
@@ -359,22 +469,32 @@ impl Recorder {
         let started = stund::rfc3339(crate::clock::wall_secs() as u64);
         let manifest = rec::manifest(provenance, &started, commit, build, &roots);
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        eitri::fs::write(dir.join("manifest.json"), text + "\n")
+        eitri::fs::write(b, dir.join("manifest.json"), text + "\n")
             .map_err(|e| format!("cannot write {}/manifest.json: {e}", dir.display()))?;
-        let (tx, rx) = mpsc::channel::<(String, String)>();
+        let (tx, rx) = mpsc::channel::<Out>();
         let into = dir.to_path_buf();
-        saman::spawn_thread("recording", move || write_lines(&into, &rx))
+        let writer = saman::spawn_thread("recording", move |b| write_lines(b, &into, &rx))
             .map_err(|e| format!("no writer thread: {}", e.message()))?;
-        Ok(Recorder::open(dir, roots, manifest, tx))
+        let r = Recorder::open(dir, roots, manifest, tx);
+        *lock(&r.writer) = Some(writer);
+        Ok(r)
     }
 
-    /// A recorder in DIR whose lines go to TX (the writer thread's channel, or a test's own).
-    fn open(
-        dir: &Path,
-        roots: Roots,
-        manifest: Value,
-        tx: mpsc::Sender<(String, String)>,
-    ) -> Arc<Recorder> {
+    /// The writer ends after every line sent before this, and is joined: the end marker is the last line it reads, and
+    /// the recorder's sender goes (what writes after it goes nowhere).
+    fn finish(&self, b: &saman::Blocking) {
+        if let Some(tx) = lock(&self.lines).take() {
+            annall::done(tx.send(Out::End), "lines send");
+        }
+        if let Some(writer) = lock(&self.writer).take()
+            && saman::join(b, writer).is_err()
+        {
+            tracing::error!("the recording's writer thread ended in a panic");
+        }
+    }
+
+    /// A recorder in DIR whose lines and manifest go to TX (the writer thread's channel, or a test's own).
+    fn open(dir: &Path, roots: Roots, manifest: Value, tx: mpsc::Sender<Out>) -> Arc<Recorder> {
         Arc::new(Recorder {
             dir: dir.to_path_buf(),
             started: crate::clock::real_now(),
@@ -384,7 +504,8 @@ impl Recorder {
             worst_stall_us: AtomicU64::new(0),
             scrub: Mutex::new(Scrub::default()),
             roots,
-            lines: Mutex::new(tx),
+            lines: Mutex::new(Some(tx)),
+            writer: Mutex::new(None),
             connections: AtomicU64::new(0),
             by_sid: Mutex::new(HashMap::new()),
             acp_sessions: Mutex::new(HashMap::new()),
@@ -409,11 +530,10 @@ impl Recorder {
     /// One `{seq, t_ms, dir, msg}` line of STREAM (`acp/<n>.jsonl`), with SEQ taken already.
     fn write(&self, stream: &str, seq: u64, at: Instant, dir: &str, msg: Value) {
         let line = json!({"seq": seq, "t_ms": self.t_ms(at), "dir": dir, "msg": msg}).to_string();
-        // the receiver gone means the hub is stopping: nothing more is written
-        annall::done(
-            lock(&self.lines).send((stream.to_owned(), line)),
-            "lines send",
-        );
+        // none after the hub's stop ([`stop`]): nothing more is written
+        if let Some(tx) = lock(&self.lines).as_ref() {
+            annall::done(tx.send(Out::Line(stream.to_owned(), line)), "lines send");
+        }
     }
 
     /// A connection's reader thread spent D in the worktree look (git and file reads, on that thread): the worst so
@@ -425,30 +545,52 @@ impl Recorder {
         }
     }
 
-    /// The manifest changed by F, written whole again (to a temporary file, then renamed: never half a manifest).
+    /// The manifest changed by F, handed to the writer thread to be written whole again ([`write_manifest`]). The lock is
+    /// held while it is sent, so the writer gets the versions in the order they were made: the last one written is the
+    /// newest.
     fn manifest(&self, f: impl FnOnce(&mut Value)) {
         let mut m = lock(&self.manifest);
         f(&mut m);
         let text = serde_json::to_string_pretty(&*m).unwrap_or_default() + "\n";
-        let tmp = self.dir.join("manifest.json.tmp");
-        if let Err(e) = eitri::fs::write(&tmp, text)
-            .and_then(|()| eitri::fs::rename(&tmp, self.dir.join("manifest.json")))
-        {
-            tracing::error!("the recording's manifest cannot be written: {e}");
+        // none after the hub's stop ([`stop`]): nothing more is written
+        if let Some(tx) = lock(&self.lines).as_ref() {
+            annall::done(tx.send(Out::Manifest(text)), "manifest send");
         }
     }
 }
 
-/// The writer thread: each line appended to its stream and flushed, so a killed run leaves a usable prefix.
-fn write_lines(dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
+/// TEXT as DIR's whole manifest: to a temporary file, then renamed (never half a manifest).
+fn write_manifest(b: &saman::Blocking, dir: &Path, text: String) {
+    let tmp = dir.join("manifest.json.tmp");
+    if let Err(e) = eitri::fs::write(b, &tmp, text)
+        .and_then(|()| eitri::fs::rename(b, &tmp, dir.join("manifest.json")))
+    {
+        tracing::error!("the recording's manifest cannot be written: {e}");
+    }
+}
+
+/// The writer thread: each line appended to its stream and flushed, so a killed run leaves a usable prefix; each
+/// manifest written whole.
+fn write_lines(b: &saman::Blocking, dir: &Path, rx: &mpsc::Receiver<Out>) {
     let mut files: HashMap<String, File> = HashMap::new();
-    for (stream, line) in rx {
+    for out in rx {
+        let (stream, line) = match out {
+            Out::Line(stream, line) => (stream, line),
+            Out::Manifest(text) => {
+                write_manifest(b, dir, text);
+                continue;
+            }
+            Out::End => return,
+        };
         if !files.contains_key(&stream) {
             let path = dir.join(&stream);
             if let Some(parent) = path.parent() {
-                annall::done(std::fs::create_dir_all(parent), "std::fs::create_dir_all");
+                annall::done(
+                    eitri::fs::create_dir_all(b, parent),
+                    "std::fs::create_dir_all",
+                );
             }
-            match eitri::fs::append(&path, true) {
+            match eitri::fs::append(b, &path, true) {
                 Ok(f) => {
                     files.insert(stream.clone(), f);
                 }
@@ -530,7 +672,8 @@ struct Line {
     begun: stund::Instant,
     last: stund::Instant,
     scrub: Scrub,
-    lines: mpsc::Sender<(String, String)>,
+    /// None when the recorder had stopped before the exchange began.
+    lines: Option<mpsc::Sender<Out>>,
     written: bool,
 }
 
@@ -556,7 +699,9 @@ impl Line {
         self.line.insert("response".into(), Value::Object(response));
         let text = Value::Object(std::mem::take(&mut self.line)).to_string();
         // the receiver gone means the hub is stopping: nothing more is written
-        annall::done(self.lines.send(("llm.jsonl".into(), text)), "lines send");
+        if let Some(tx) = &self.lines {
+            annall::done(tx.send(Out::Line("llm.jsonl".into(), text)), "lines send");
+        }
     }
 }
 
@@ -618,6 +763,7 @@ pub fn is_recording() -> bool {
 /// for PROFILE with SPEC, in the worktree CWD.  Its lines go into `acp/<n>.jsonl`, the manifest names it, and the
 /// session's MCP calls and its worktree's changes are noted in that stream from now on.  None when not recording.
 pub fn acp_tap(
+    b: &saman::Blocking,
     sid: &str,
     job: Option<&str>,
     profile: &str,
@@ -645,10 +791,11 @@ pub fn acp_tap(
         rec: r.clone(),
         n,
         stream: format!("acp/{n}.jsonl"),
+        turn: saman::Serial::new(),
         state: Mutex::new(TapState {
             pending: HashMap::new(),
             opened: false,
-            tree: Tree::of(cwd),
+            tree: Some(Tree::of(b, cwd)),
         }),
     }))
 }
@@ -685,7 +832,11 @@ struct AcpTap {
     rec: Arc<Recorder>,
     n: u64,
     stream: String,
-    /// Held while a line is noted, so the connection's lines take their `seq` in the order they passed.
+    /// Held for the whole of a line and for the exit, so the connection's lines are noted one at a time and take their
+    /// `seq` in the order they passed, and the exit comes after a line that still runs.  The exit waits by this turn
+    /// too (hermod gives it the token): one form of wait for one order, not a second flag and condition beside it.
+    turn: saman::Serial,
+    /// The data, behind short locks only: no guard is alive across a step that takes the token.
     state: Mutex<TapState>,
 }
 
@@ -694,7 +845,9 @@ struct TapState {
     pending: HashMap<String, (String, Option<String>)>,
     /// The connection's first session request was seen (the manifest's `opens_with`).
     opened: bool,
-    tree: Tree,
+    /// None only while the turn's holder reads the worktree with it ([`AcpTap::effects`]), or after that read
+    /// panicked (then the worktree is not looked at again).
+    tree: Option<Tree>,
 }
 
 impl AcpTap {
@@ -740,8 +893,8 @@ impl AcpTap {
     /// The worktree's changes since the last look, as `effects/<n>-<seq>/` (`files/…` scrubbed, `deleted.txt`,
     /// `commits.bundle` of the new commits) and an `effect` line, written before the line that completes the tool call
     /// or the turn: the replayer lands them before it sends that line.  Nothing changed: nothing written.
-    fn effects(&self, tree: &mut Tree, at: Instant) {
-        let (files, head) = scan(&tree.cwd);
+    fn effects(&self, b: &saman::Blocking, tree: &mut Tree, at: Instant) {
+        let (files, head) = scan(b, &tree.cwd);
         let changed: Vec<&String> = files
             .iter()
             .filter(|(k, v)| tree.files.get(*k) != Some(*v))
@@ -759,12 +912,12 @@ impl AcpTap {
         let seq = self.rec.next_seq();
         let rel = format!("effects/{}-{seq}", self.n);
         let out = self.rec.dir.join(&rel);
-        if let Err(e) = std::fs::create_dir_all(&out) {
+        if let Err(e) = eitri::fs::create_dir_all(b, &out) {
             tracing::error!("the recording cannot write {rel}: {e}");
         }
         let scrub = lock(&self.rec.scrub).clone();
         for f in &changed {
-            let Ok(bytes) = std::fs::read(tree.cwd.join(f)) else {
+            let Ok(bytes) = eitri::fs::read(b, tree.cwd.join(f)) else {
                 continue;
             };
             let bytes = match std::str::from_utf8(&bytes) {
@@ -773,9 +926,9 @@ impl AcpTap {
             };
             let to = out.join("files").join(f);
             if let Some(p) = to.parent() {
-                annall::done(std::fs::create_dir_all(p), "std::fs::create_dir_all");
+                annall::done(eitri::fs::create_dir_all(b, p), "std::fs::create_dir_all");
             }
-            if let Err(e) = eitri::fs::write(&to, bytes) {
+            if let Err(e) = eitri::fs::write(b, &to, bytes) {
                 tracing::error!("the recording cannot write {}: {e}", to.display());
             }
         }
@@ -783,7 +936,7 @@ impl AcpTap {
             deleted.sort();
             let list: String = deleted.iter().map(|d| format!("{d}\n")).collect();
             annall::done(
-                eitri::fs::write(out.join("deleted.txt"), list),
+                eitri::fs::write(b, out.join("deleted.txt"), list),
                 "eitri::fs::write",
             );
         }
@@ -794,7 +947,7 @@ impl AcpTap {
             let mut args = vec!["bundle", "create", bundle.as_str(), "HEAD"];
             args.extend(not.as_deref());
             // a head that moved back has no new commits: the replayer moves it only
-            if git(&tree.cwd, &args).is_none() {
+            if git(b, &tree.cwd, &args).is_none() {
                 tracing::info!(effect = %rel, "no commits bundled: the head has no new commits");
             }
             msg["head"] = json!(head);
@@ -816,8 +969,9 @@ fn ends_a_tool_call(msg: &Value) -> bool {
 }
 
 impl hermod::LineTap for AcpTap {
-    fn line(&self, dir: hermod::Dir, line: &str, at: Instant) {
+    fn line(&self, b: &saman::Blocking, dir: hermod::Dir, line: &str, at: Instant) {
         let msg: Value = serde_json::from_str(line).unwrap_or_else(|_| json!(line));
+        let _turn = self.turn.enter(b);
         let mut st = lock(&self.state);
         let mut effects = false;
         match dir {
@@ -858,11 +1012,16 @@ impl hermod::LineTap for AcpTap {
                 effects |= ends_a_tool_call(&msg);
             }
         }
-        if effects {
+        // the tree goes out of the state while the worktree is read, and comes back after: the turn keeps every other
+        // line and the exit out, and no guard is alive across the reads
+        let tree = if effects { st.tree.take() } else { None };
+        drop(st);
+        if let Some(mut tree) = tree {
             let began = crate::clock::real_now();
-            self.effects(&mut st.tree, at);
+            self.effects(b, &mut tree, at);
             self.rec
                 .stalled(crate::clock::real_now().saturating_duration_since(began));
+            lock(&self.state).tree = Some(tree);
         }
         let msg = lock(&self.rec.scrub).value(&msg);
         let seq = self.rec.next_seq();
@@ -873,8 +1032,8 @@ impl hermod::LineTap for AcpTap {
         self.rec.write(&self.stream, seq, at, d, msg);
     }
 
-    fn exit(&self, code: Option<i32>, signal: Option<i32>, stderr: &str) {
-        let _st = lock(&self.state);
+    fn exit(&self, b: &saman::Blocking, code: Option<i32>, signal: Option<i32>, stderr: &str) {
+        let _turn = self.turn.enter(b);
         let stderr = lock(&self.rec.scrub).text(stderr).into_owned();
         let seq = self.rec.next_seq();
         self.rec.write(
@@ -895,8 +1054,8 @@ struct Tree {
 }
 
 impl Tree {
-    fn of(cwd: &Path) -> Tree {
-        let (files, head) = scan(cwd);
+    fn of(b: &saman::Blocking, cwd: &Path) -> Tree {
+        let (files, head) = scan(b, cwd);
         Tree {
             cwd: cwd.to_path_buf(),
             files,
@@ -906,14 +1065,14 @@ impl Tree {
 }
 
 /// `git -C CWD ARGS…`'s output, when it succeeds.
-fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+fn git(b: &saman::Blocking, cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     crate::proc::Command::new("git")
         .arg("-C")
         .arg(cwd)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output(b)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| o.stdout)
@@ -922,12 +1081,14 @@ fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
 /// CWD's files (a repository's tracked and unignored ones, else every file but `.git`'s) and its head commit.
 #[allow(clippy::type_complexity)]
 fn scan(
+    b2: &saman::Blocking,
     cwd: &Path,
 ) -> (
     HashMap<String, (u64, Option<std::time::SystemTime>)>,
     Option<String>,
 ) {
     let names: Vec<String> = match git(
+        b2,
         cwd,
         &[
             "ls-files",
@@ -942,27 +1103,27 @@ fn scan(
             .filter(|n| !n.is_empty())
             .map(|n| String::from_utf8_lossy(n).into_owned())
             .collect(),
-        None => walk(cwd),
+        None => walk(b2, cwd),
     };
     let files = names
         .into_iter()
         .filter_map(|n| {
-            let m = std::fs::symlink_metadata(cwd.join(&n)).ok()?;
+            let m = eitri::fs::symlink_metadata(b2, cwd.join(&n)).ok()?;
             m.is_file().then(|| (n, (m.len(), m.modified().ok())))
         })
         .collect();
-    let head = git(cwd, &["rev-parse", "-q", "--verify", "HEAD"])
+    let head = git(b2, cwd, &["rev-parse", "-q", "--verify", "HEAD"])
         .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
         .filter(|h| !h.is_empty());
     (files, head)
 }
 
 /// Every file under ROOT but `.git`'s, relative, at most [`WALK_MAX`].
-fn walk(root: &Path) -> Vec<String> {
+fn walk(b: &saman::Blocking, root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+        for e in eitri::fs::read_dir(b, &d).into_iter().flatten().flatten() {
             if out.len() >= WALK_MAX {
                 return out;
             }
@@ -994,7 +1155,35 @@ mod tests {
             roots: "{}".into(),
             speed: "0".into(),
             strict,
+            child: Mutex::new(None),
         }
+    }
+
+    /// The next line the recording's writer gets on RX: its stream and text (a manifest is passed over).
+    fn next_line(b: &saman::Blocking, rx: &mpsc::Receiver<Out>) -> (String, String) {
+        loop {
+            match saman::recv(b, rx).expect("the line is written") {
+                Out::Line(stream, text) => return (stream, text),
+                Out::Manifest(_) => {}
+                Out::End => panic!("the recording ended before the line"),
+            }
+        }
+    }
+
+    // Pattern D (pure): the caps the commands set, and nothing wrong taken for a cap.
+    #[test]
+    fn caps_come_from_the_json_object_and_a_bad_one_is_none() {
+        assert_eq!(
+            Caps::parse(r#"{"usd":1.5,"weekly_pct":3,"minutes":20}"#),
+            Caps {
+                usd: Some(1.5),
+                minutes: Some(20),
+                weekly_pct: Some(3.0)
+            }
+        );
+        assert_eq!(Caps::parse(r#"{"usd":0,"minutes":-4}"#), Caps::default());
+        assert_eq!(Caps::parse("not json"), Caps::default());
+        assert_eq!(Caps::parse(r#"{"usd":"5"}"#), Caps::default());
     }
 
     // Pattern D (pure): `DRGNX_REPLAY_STRICT=1` puts `--strict` on every replayed agent's command, and only then.
@@ -1018,25 +1207,28 @@ mod tests {
     // Pattern D (pure): a chunk handed over before any head is timed from the send, not from the handling.
     #[test]
     fn a_first_chunk_is_timed_from_the_send() {
-        let (tx, rx) = mpsc::channel();
-        let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
-        let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
-        let mut x = r.begin(Sent {
-            provider: "p",
-            session: None,
-            path: "/v1/messages",
-            attempt: 1,
-            of: 1,
-            headers: Vec::new(),
-            body: b"{}",
-            client: None,
-            at: sent,
-        });
-        x.chunk(sent + std::time::Duration::from_millis(250), b"data");
-        x.end(sent + std::time::Duration::from_millis(300), End::Complete);
-        let (_, text) = rx.recv().expect("the line is written");
-        let line: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(line["response"]["chunks"][0][0], 250, "{line}");
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+            let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
+            let mut x = r.begin(Sent {
+                provider: "p",
+                session: None,
+                path: "/v1/messages",
+                attempt: 1,
+                of: 1,
+                headers: Vec::new(),
+                body: b"{}",
+                client: None,
+                at: sent,
+            });
+            x.chunk(sent + std::time::Duration::from_millis(250), b"data");
+            x.end(sent + std::time::Duration::from_millis(300), End::Complete);
+            let (_, text) = next_line(b, &rx);
+            let line: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(line["response"]["chunks"][0][0], 250, "{line}");
+        })
+        .unwrap();
     }
 
     // Pattern D (pure): an exchange line keeps the times the gateway handed over (its send, the head, a chunk), however
@@ -1044,32 +1236,204 @@ mod tests {
     // would read about zero.
     #[test]
     fn an_exchange_keeps_the_times_it_was_sent_with() {
-        let (tx, rx) = mpsc::channel();
-        let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
-        let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
-        let mut x = r.begin(Sent {
-            provider: "p",
-            session: None,
-            path: "/v1/messages",
-            attempt: 1,
-            of: 1,
-            headers: Vec::new(),
-            body: b"{}",
-            client: None,
-            at: sent,
-        });
-        x.head(
-            sent + std::time::Duration::from_millis(1000),
-            200,
-            &http::HeaderMap::new(),
-        );
-        x.chunk(sent + std::time::Duration::from_millis(1300), b"data");
-        x.end(sent + std::time::Duration::from_millis(1400), End::Complete);
-        let (stream, text) = rx.recv().expect("the line is written");
-        assert_eq!(stream, "llm.jsonl");
-        let line: Value = serde_json::from_str(&text).unwrap();
-        assert!(line["t_ms"].as_u64().unwrap() >= 700, "{line}");
-        assert_eq!(line["response"]["head_ms"], 1000, "{line}");
-        assert_eq!(line["response"]["chunks"][0][0], 300, "{line}");
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let r = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+            let sent = crate::clock::tap_now() + std::time::Duration::from_millis(700);
+            let mut x = r.begin(Sent {
+                provider: "p",
+                session: None,
+                path: "/v1/messages",
+                attempt: 1,
+                of: 1,
+                headers: Vec::new(),
+                body: b"{}",
+                client: None,
+                at: sent,
+            });
+            x.head(
+                sent + std::time::Duration::from_millis(1000),
+                200,
+                &http::HeaderMap::new(),
+            );
+            x.chunk(sent + std::time::Duration::from_millis(1300), b"data");
+            x.end(sent + std::time::Duration::from_millis(1400), End::Complete);
+            let (stream, text) = next_line(b, &rx);
+            assert_eq!(stream, "llm.jsonl");
+            let line: Value = serde_json::from_str(&text).unwrap();
+            assert!(line["t_ms"].as_u64().unwrap() >= 700, "{line}");
+            assert_eq!(line["response"]["head_ms"], 1000, "{line}");
+            assert_eq!(line["response"]["chunks"][0][0], 300, "{line}");
+        })
+        .unwrap();
+    }
+
+    // Doc B §1.3 (pure): a gateway Codex session's `authenticate` carries the session's gateway token in
+    // `_meta.gateway.headers`; the ACP recording keeps the request, its base URL and provider name, and never the
+    // token: every header value that is not on the allowlist is `$SECRET`.
+    #[test]
+    fn the_gateway_sign_in_header_is_redacted_in_recordings() {
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let tap = bare_tap(tx);
+            let token = "gw0session0token0with0no0known0shape0at0all0xyzzy";
+            let line = json!({"jsonrpc": "2.0", "id": 2, "method": "authenticate", "params": {
+            "methodId": "gateway",
+            "_meta": {"gateway": {"baseUrl": "http://127.0.0.1:3129/v1",
+                                  "headers": {"Authorization": format!("Bearer {token}")},
+                                  "providerName": "drgnx"}}}});
+            hermod::LineTap::line(
+                &*tap,
+                b,
+                hermod::Dir::In,
+                &line.to_string(),
+                crate::clock::real_now(),
+            );
+            let (stream, text) = next_line(b, &rx);
+            assert_eq!(stream, "acp/1.jsonl");
+            assert!(!text.contains(token), "{text}");
+            let got: Value = serde_json::from_str(&text).unwrap();
+            let gateway = got
+                .pointer("/msg/params/_meta/gateway")
+                .unwrap_or_else(|| panic!("the request is kept: {got}"));
+            // the token's header name is of the lint's never list: it is not stored at all
+            assert_eq!(gateway["headers"], json!({}));
+            assert_eq!(gateway["baseUrl"], "http://127.0.0.1:3129/v1");
+            assert_eq!(gateway["providerName"], "drgnx");
+        })
+        .unwrap();
+    }
+
+    /// Connection 1's tap, its lines going to TX, on a worktree that does not exist (no effects are ever found).
+    fn bare_tap(tx: mpsc::Sender<Out>) -> Arc<AcpTap> {
+        let rec = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+        Arc::new(AcpTap {
+            rec,
+            n: 1,
+            stream: "acp/1.jsonl".into(),
+            turn: saman::Serial::new(),
+            state: Mutex::new(TapState {
+                pending: HashMap::new(),
+                opened: false,
+                tree: Some(Tree {
+                    cwd: "/rec/none".into(),
+                    files: HashMap::new(),
+                    head: None,
+                }),
+            }),
+        })
+    }
+
+    /// The written line in TEXT: its `seq` and its message.
+    fn seq_and_msg(text: &str) -> (u64, Value) {
+        let v: Value = serde_json::from_str(text).unwrap();
+        (v["seq"].as_u64().unwrap(), v["msg"].clone())
+    }
+
+    // Pattern C (handshake): the writer's thread (requests in) and the reader's (notifications out) note their lines at
+    // once; each line is noted whole before the next, so the writer gets them in `seq` order, each thread's in the order
+    // it sent them, and none is lost.  Catches: the turn taken out of `line`, or the `seq` taken before the turn (two
+    // lines then reach the writer out of `seq` order), and a line dropped.
+    #[test]
+    fn lines_from_two_threads_are_noted_one_at_a_time_in_arrival_order() {
+        const EACH: u64 = 300;
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let tap = bare_tap(tx);
+            let send = |name: &str, dir: hermod::Dir| {
+                let tap = tap.clone();
+                saman::spawn_thread(name, move |b| {
+                    for i in 0..EACH {
+                        let line = match dir {
+                            hermod::Dir::In => {
+                                json!({"jsonrpc": "2.0", "id": i, "method": "session/prompt"})
+                            }
+                            hermod::Dir::Out => {
+                                json!({"jsonrpc": "2.0", "method": "session/update", "params": {"i": i}})
+                            }
+                        };
+                        hermod::LineTap::line(
+                            &*tap,
+                            b,
+                            dir,
+                            &line.to_string(),
+                            crate::clock::real_now(),
+                        );
+                    }
+                })
+                .unwrap()
+            };
+            let writer = send("tap-in", hermod::Dir::In);
+            let reader = send("tap-out", hermod::Dir::Out);
+            saman::join(b, writer).expect("the writer's thread ends");
+            saman::join(b, reader).expect("the reader's thread ends");
+            let (mut last, mut ins, mut outs) = (0, Vec::new(), Vec::new());
+            for _ in 0..2 * EACH {
+                let got = saman::recv_timeout(b, &rx, std::time::Duration::from_secs(5))
+                    .expect("every line is written");
+                let Out::Line(stream, text) = got else {
+                    panic!("only lines are written here");
+                };
+                assert_eq!(stream, "acp/1.jsonl");
+                let (seq, msg) = seq_and_msg(&text);
+                assert!(seq > last, "seq {seq} after {last}: not in the order noted");
+                last = seq;
+                match msg.get("id") {
+                    Some(id) => ins.push(id.as_u64().unwrap()),
+                    None => outs.push(msg["params"]["i"].as_u64().unwrap()),
+                }
+            }
+            let sent: Vec<u64> = (0..EACH).collect();
+            assert_eq!(ins, sent, "the requests in the order sent");
+            assert_eq!(outs, sent, "the notifications in the order sent");
+        })
+        .unwrap();
+    }
+
+    // Pattern C (handshake): the exit, called while a line runs (the test holds the line's turn in its place), waits
+    // for that line to end and is written after it.  Catches: `exit` without the turn (it then writes and returns while
+    // the line still runs).  No judgement of time: the test waits for the condition "a taker waits for the turn" (the
+    // exit takes the turn, so it is blocked in it and writes nothing); the bound only ends a failure, when no taker
+    // came because `exit` took no turn.
+    #[test]
+    fn the_exit_waits_for_a_line_that_runs() {
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let tap = bare_tap(tx);
+            let running = tap.turn.enter(b);
+            let exiting = tap.clone();
+            let exit = saman::spawn_thread("tap-exit", move |b| {
+                hermod::LineTap::exit(&*exiting, b, Some(0), None, "bye");
+            })
+            .unwrap();
+            assert!(
+                tap.turn.wait_for_taker(std::time::Duration::from_secs(30)),
+                "the exit did not wait for the turn of the running line"
+            );
+            assert!(
+                matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                "the exit is written while a line runs"
+            );
+            assert!(!exit.is_finished(), "the exit returned while a line runs");
+            // the running line ends with its own line written
+            let seq = tap.rec.next_seq();
+            let at = crate::clock::real_now();
+            tap.rec
+                .write(&tap.stream, seq, at, "out", json!({"last": true}));
+            drop(running);
+            saman::join(b, exit).expect("the exit ends");
+            let mut dirs = Vec::new();
+            for _ in 0..2 {
+                let got = saman::recv_timeout(b, &rx, std::time::Duration::from_secs(5))
+                    .expect("both lines are written");
+                let Out::Line(_, text) = got else {
+                    panic!("only lines are written here");
+                };
+                let v: Value = serde_json::from_str(&text).unwrap();
+                dirs.push(v["dir"].as_str().unwrap().to_owned());
+            }
+            assert_eq!(dirs, ["out", "exit"], "the exit after the line that ran");
+        })
+        .unwrap();
     }
 }

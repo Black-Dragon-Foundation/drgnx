@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
@@ -54,39 +53,46 @@ pub struct Inputs {
 
 /// Captures the inputs of the worktree whose top level is `repo`, with the declared gitignored `extra` paths
 /// (relative to `repo`; a directory is taken whole). Every missing extra refuses the capture, all named at once.
-pub fn capture(repo: &Path, extra: &[PathBuf]) -> Result<Inputs> {
-    capture_with(repo, extra, &global_config_files())
+pub fn capture(b: &saman::Blocking, repo: &Path, extra: &[PathBuf]) -> Result<Inputs> {
+    capture_with(b, repo, extra, &global_config_files())
 }
 
 /// `capture`, reading the user's `core.excludesFile` from `global_configs`.
 pub(crate) fn capture_with(
+    b2: &saman::Blocking,
     repo: &Path,
     extra: &[PathBuf],
     global_configs: &[PathBuf],
 ) -> Result<Inputs> {
-    let git = Git::for_worktree(repo)?;
+    let git = Git::for_worktree(b2, repo)?;
     let commit = line(&run(
+        b2,
         "read HEAD",
-        git.cmd(["rev-parse", "--verify", "HEAD^{commit}"]),
+        git.cmd(b2, ["rev-parse", "--verify", "HEAD^{commit}"]),
         None,
     )?);
     let tree = line(&run(
+        b2,
         "read HEAD's tree",
-        git.cmd(["rev-parse", "--verify", "HEAD^{tree}"]),
+        git.cmd(b2, ["rev-parse", "--verify", "HEAD^{tree}"]),
         None,
     )?);
 
     let mut manifest = BTreeMap::new();
     let diff = run(
+        b2,
         "diff against HEAD",
-        git.cmd([
-            "diff",
-            "--no-renames",
-            "--no-ext-diff",
-            "--raw",
-            "-z",
-            "HEAD",
-        ]),
+        git.cmd(
+            b2,
+            [
+                "diff",
+                "--no-renames",
+                "--no-ext-diff",
+                "--raw",
+                "-z",
+                "HEAD",
+            ],
+        ),
         None,
     )?;
     let mut fields = diff.split(|&b| b == 0).filter(|f| !f.is_empty());
@@ -99,7 +105,7 @@ pub(crate) fn capture_with(
         if &f[0][1..] == b"160000" || f[1] == b"160000" {
             return Err(refused(path, "a submodule (its commit can't be sent)"));
         }
-        manifest.insert(path.to_vec(), worktree_entry(repo, path)?);
+        manifest.insert(path.to_vec(), worktree_entry(b2, repo, path)?);
     }
 
     let mut ls = vec![
@@ -108,12 +114,12 @@ pub(crate) fn capture_with(
         "-z".into(),
         "--exclude-standard".into(),
     ];
-    if let Some(file) = excludes_file(&git, global_configs)? {
+    if let Some(file) = excludes_file(b2, &git, global_configs)? {
         let mut c = OsString::from("core.excludesFile=");
         c.push(file);
         ls.splice(0..0, [OsString::from("-c"), c]);
     }
-    let untracked = run("list untracked files", git.cmd(ls), None)?;
+    let untracked = run(b2, "list untracked files", git.cmd(b2, ls), None)?;
     for path in untracked.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         if path.ends_with(b"/") {
             return Err(refused(
@@ -121,7 +127,7 @@ pub(crate) fn capture_with(
                 "a nested repository (its files can't be named)",
             ));
         }
-        manifest.insert(path.to_vec(), worktree_entry(repo, path)?);
+        manifest.insert(path.to_vec(), worktree_entry(b2, repo, path)?);
     }
 
     let mut extras = BTreeMap::new();
@@ -129,12 +135,12 @@ pub(crate) fn capture_with(
     for p in extra {
         let rel = p.as_os_str().as_bytes();
         check_path(rel).map_err(|why| refused(rel, why))?;
-        match fs::symlink_metadata(repo.join(p)) {
+        match eitri::fs::symlink_metadata(b2, repo.join(p)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(p.clone()),
             Err(e) => return Err(e.into()),
-            Ok(m) if m.is_dir() => walk(repo, rel, &mut extras)?,
+            Ok(m) if m.is_dir() => walk(b2, repo, rel, &mut extras)?,
             Ok(_) => {
-                extras.insert(rel.to_vec(), worktree_entry(repo, rel)?);
+                extras.insert(rel.to_vec(), worktree_entry(b2, repo, rel)?);
             }
         }
     }
@@ -180,9 +186,9 @@ pub fn input_key(inputs: &Inputs) -> String {
 }
 
 /// The entry for `rel` as the worktree has it now: gone (or a directory where a file was) is a deletion.
-fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
+fn worktree_entry(b: &saman::Blocking, repo: &Path, rel: &[u8]) -> Result<Entry> {
     let full = repo.join(OsStr::from_bytes(rel));
-    let meta = match fs::symlink_metadata(&full) {
+    let meta = match eitri::fs::symlink_metadata(b, &full) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Ok(Entry::Deleted { path: rel.to_vec() });
         }
@@ -193,7 +199,7 @@ fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
         return Ok(Entry::Deleted { path: rel.to_vec() });
     }
     let (mode, (sha256, size)) = if ft.is_symlink() {
-        let target = fs::read_link(&full)?;
+        let target = eitri::fs::read_link(b, &full)?;
         (MODE_LINK, hash(target.as_os_str().as_bytes())?)
     } else if ft.is_file() {
         let mode = if meta.permissions().mode() & 0o100 != 0 {
@@ -201,7 +207,7 @@ fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
         } else {
             MODE_FILE
         };
-        (mode, hash(fs::File::open(&full)?)?)
+        (mode, hash(eitri::fs::open(b, &full)?)?)
     } else {
         return Err(refused(rel, "neither a file nor a link"));
     };
@@ -214,16 +220,21 @@ fn worktree_entry(repo: &Path, rel: &[u8]) -> Result<Entry> {
 }
 
 /// Every file and link under the directory `rel`, never following a link.
-fn walk(repo: &Path, rel: &[u8], out: &mut BTreeMap<Vec<u8>, Entry>) -> Result<()> {
-    for e in fs::read_dir(repo.join(OsStr::from_bytes(rel)))? {
+fn walk(
+    b: &saman::Blocking,
+    repo: &Path,
+    rel: &[u8],
+    out: &mut BTreeMap<Vec<u8>, Entry>,
+) -> Result<()> {
+    for e in eitri::fs::read_dir(b, repo.join(OsStr::from_bytes(rel)))? {
         let e = e?;
         let mut child = rel.to_vec();
         child.push(b'/');
         child.extend_from_slice(e.file_name().as_bytes());
         if e.file_type()?.is_dir() {
-            walk(repo, &child, out)?;
+            walk(b, repo, &child, out)?;
         } else {
-            let entry = worktree_entry(repo, &child)?;
+            let entry = worktree_entry(b, repo, &child)?;
             out.insert(child, entry);
         }
     }
@@ -250,11 +261,15 @@ fn hash(mut r: impl Read) -> io::Result<([u8; 32], u64)> {
 /// The user's `core.excludesFile`, which git would read from their global config (or the repository's): git runs
 /// here with no global config, and the user's ignored files must still stay out of the overlay. The files are read
 /// as data (`git config --file`); nothing in them runs.
-fn excludes_file(git: &Git, global_configs: &[PathBuf]) -> Result<Option<OsString>> {
+fn excludes_file(
+    b: &saman::Blocking,
+    git: &Git,
+    global_configs: &[PathBuf],
+) -> Result<Option<OsString>> {
     let mut found = None;
     let mut look = |mut args: Vec<OsString>| -> Result<()> {
         args.extend(["--includes", "--path", "--get", "core.excludesFile"].map(OsString::from));
-        let ran = spawn(git.cmd(args), None)?;
+        let ran = spawn(b, git.cmd(b, args), None)?;
         match ran.code {
             Some(0) => found = Some(OsString::from_vec(line(&ran.stdout).into_bytes())),
             Some(1) => {} // not set there
@@ -262,7 +277,7 @@ fn excludes_file(git: &Git, global_configs: &[PathBuf]) -> Result<Option<OsStrin
         }
         Ok(())
     };
-    for f in global_configs.iter().filter(|f| f.is_file()) {
+    for f in global_configs.iter().filter(|f| eitri::fs::is_file(b, f)) {
         look(vec!["config".into(), "--file".into(), f.into()])?;
     }
     look(vec!["config".into(), "--local".into()])?;
@@ -314,196 +329,223 @@ mod tests {
     // [D] pure (a temp repo, real git)
     #[test]
     fn missing_extra_input_refuses_naming_it() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(
-            t.path(),
-            &[(b".gitignore", b"cache/\n"), (b"src.el", b"(x)\n")],
-        );
-        write(&repo, b"cache/grammars/rust.so", b"\x7fELF");
-        let err = capture(
-            &repo,
-            &[
-                PathBuf::from("cache/grammars"),
-                PathBuf::from("cache/absent"),
-                "gone.txt".into(),
-            ],
-        )
-        .unwrap_err();
-        match err {
-            SyncError::Missing(m) => assert_eq!(
-                m,
-                vec![PathBuf::from("cache/absent"), PathBuf::from("gone.txt")]
-            ),
-            other => panic!("expected Missing, got {other}"),
-        }
-        let ok = capture(&repo, &[PathBuf::from("cache/grammars")]).unwrap();
-        assert_eq!(
-            paths(&ok.extras),
-            vec![(&b"cache/grammars/rust.so"[..], false)]
-        );
-        assert!(
-            ok.manifest.is_empty(),
-            "an ignored file is never in the overlay: {:?}",
-            ok.manifest
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(
+                b,
+                t.path(),
+                &[(b".gitignore", b"cache/\n"), (b"src.el", b"(x)\n")],
+            );
+            write(b, &repo, b"cache/grammars/rust.so", b"\x7fELF");
+            let err = capture(
+                b,
+                &repo,
+                &[
+                    PathBuf::from("cache/grammars"),
+                    PathBuf::from("cache/absent"),
+                    "gone.txt".into(),
+                ],
+            )
+            .unwrap_err();
+            match err {
+                SyncError::Missing(m) => assert_eq!(
+                    m,
+                    vec![PathBuf::from("cache/absent"), PathBuf::from("gone.txt")]
+                ),
+                other => panic!("expected Missing, got {other}"),
+            }
+            let ok = capture(b, &repo, &[PathBuf::from("cache/grammars")]).unwrap();
+            assert_eq!(
+                paths(&ok.extras),
+                vec![(&b"cache/grammars/rust.so"[..], false)]
+            );
+            assert!(
+                ok.manifest.is_empty(),
+                "an ignored file is never in the overlay: {:?}",
+                ok.manifest
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git)
     #[test]
     fn overlay_includes_staged_and_untracked_and_deletions() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, commit) = testutil::repo(
-            t.path(),
-            &[
-                (b".gitignore", b"*.log\n"),
-                (b"a", b"a\n"),
-                (b"b", b"b\n"),
-                (b"c", b"c\n"),
-                (b"same", b"same\n"),
-            ],
-        );
-        write(&repo, b"a", b"a changed, not staged\n");
-        write(&repo, b"s", b"staged\n");
-        user_git(&repo, &["add", "s"]);
-        write(&repo, b"u/untracked", b"untracked\n");
-        write(&repo, b"debug.log", b"ignored\n");
-        fs::remove_file(repo.join("b")).unwrap();
-        user_git(&repo, &["rm", "-q", "c"]);
-        // touched, not changed: not in the overlay
-        eitri::replace_file(std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
-        let i = capture(&repo, &[]).unwrap();
-        assert_eq!(i.commit, commit);
-        assert_eq!(
-            paths(&i.manifest),
-            vec![
-                (&b"a"[..], false),
-                (b"b", true),
-                (b"c", true),
-                (b"s", false),
-                (b"u/untracked", false)
-            ]
-        );
-        let Entry::File {
-            mode, size, sha256, ..
-        } = &i.manifest[0]
-        else {
-            panic!()
-        };
-        assert_eq!((*mode, *size), (MODE_FILE, 22));
-        assert_ne!(sha256, &[0; 32]);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, commit) = testutil::repo(
+                b,
+                t.path(),
+                &[
+                    (b".gitignore", b"*.log\n"),
+                    (b"a", b"a\n"),
+                    (b"b", b"b\n"),
+                    (b"c", b"c\n"),
+                    (b"same", b"same\n"),
+                ],
+            );
+            write(b, &repo, b"a", b"a changed, not staged\n");
+            write(b, &repo, b"s", b"staged\n");
+            user_git(b, &repo, &["add", "s"]);
+            write(b, &repo, b"u/untracked", b"untracked\n");
+            write(b, &repo, b"debug.log", b"ignored\n");
+            eitri::fs::remove_file(b, repo.join("b")).unwrap();
+            user_git(b, &repo, &["rm", "-q", "c"]);
+            // touched, not changed: not in the overlay
+            eitri::replace_file(b, std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
+            let i = capture(b, &repo, &[]).unwrap();
+            assert_eq!(i.commit, commit);
+            assert_eq!(
+                paths(&i.manifest),
+                vec![
+                    (&b"a"[..], false),
+                    (b"b", true),
+                    (b"c", true),
+                    (b"s", false),
+                    (b"u/untracked", false)
+                ]
+            );
+            let Entry::File {
+                mode, size, sha256, ..
+            } = &i.manifest[0]
+            else {
+                panic!()
+            };
+            assert_eq!((*mode, *size), (MODE_FILE, 22));
+            assert_ne!(sha256, &[0; 32]);
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git)
     #[test]
     fn same_inputs_same_key() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        write(&repo, b"new", b"new\n");
-        let one = input_key(&capture(&repo, &[]).unwrap());
-        assert_eq!(one, input_key(&capture(&repo, &[]).unwrap()));
-        assert_eq!(one.len(), 64);
-        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
-        assert_eq!(
-            one,
-            input_key(&capture(&repo, &[]).unwrap()),
-            "a rewrite with the same bytes keeps the key"
-        );
-        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"other\n").unwrap();
-        assert_ne!(one, input_key(&capture(&repo, &[]).unwrap()));
-        use std::os::unix::fs::PermissionsExt;
-        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
-        fs::set_permissions(repo.join("new"), fs::Permissions::from_mode(0o755)).unwrap();
-        assert_ne!(
-            one,
-            input_key(&capture(&repo, &[]).unwrap()),
-            "the mode is an input"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            write(b, &repo, b"new", b"new\n");
+            let one = input_key(&capture(b, &repo, &[]).unwrap());
+            assert_eq!(one, input_key(&capture(b, &repo, &[]).unwrap()));
+            assert_eq!(one.len(), 64);
+            eitri::replace_file(b, std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
+            assert_eq!(
+                one,
+                input_key(&capture(b, &repo, &[]).unwrap()),
+                "a rewrite with the same bytes keeps the key"
+            );
+            eitri::replace_file(b, std::path::Path::new(&repo.join("new")), b"other\n").unwrap();
+            assert_ne!(one, input_key(&capture(b, &repo, &[]).unwrap()));
+            use std::os::unix::fs::PermissionsExt;
+            eitri::replace_file(b, std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
+            eitri::fs::set_permissions(b, repo.join("new"), fs::Permissions::from_mode(0o755))
+                .unwrap();
+            assert_ne!(
+                one,
+                input_key(&capture(b, &repo, &[]).unwrap()),
+                "the mode is an input"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (Review Focus 2: names are sent and written byte-exact)
     #[test]
     fn odd_names_round_trip_byte_exact() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, commit) = testutil::repo(
-            t.path(),
-            &[
-                (b"plain", b"p\n"),
-                (b"tab\there", b"t\n"),
-                (b"old \xc3\xa9\n", b"gone\n"),
-            ],
-        );
-        // APFS refuses a name that is not UTF-8 (EILSEQ), so macOS gets a multi-byte one in its place
-        let not_utf8: &[u8] = if cfg!(target_os = "macos") {
-            b"\xc3\xbf\xc3\xbe.bin"
-        } else {
-            b"\xff\xfe.bin"
-        };
-        let odd: [&[u8]; 4] = [b"a b", b"new\nline", not_utf8, b"dir with space/\x01ctl"];
-        for (n, name) in odd.iter().enumerate() {
-            write(&repo, name, format!("odd {n}\n").as_bytes());
-        }
-        write(&repo, b"tab\there", b"t changed\n");
-        fs::remove_file(testutil::path(&repo, b"old \xc3\xa9\n")).unwrap();
-        let i = capture(&repo, &[]).unwrap();
-        let mut want: Vec<(&[u8], bool)> = odd.iter().map(|n| (*n, false)).collect();
-        want.extend([(&b"old \xc3\xa9\n"[..], true), (b"tab\there", false)]);
-        want.sort();
-        assert_eq!(paths(&i.manifest), want);
-
-        let blobs = DirBlobs::of(&t.path().join("blobs"), &repo, &i);
-        let p = slot::paths(&t.path().join("runner"), &key(), 0);
-        slot::update(&p, &repo.join(".git"), &commit, &Overlay::of(&i, &blobs)).unwrap();
-        for (n, name) in odd.iter().enumerate() {
-            assert_eq!(
-                fs::read(testutil::path(&p.slot, name)).unwrap(),
-                format!("odd {n}\n").as_bytes()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, commit) = testutil::repo(
+                b,
+                t.path(),
+                &[
+                    (b"plain", b"p\n"),
+                    (b"tab\there", b"t\n"),
+                    (b"old \xc3\xa9\n", b"gone\n"),
+                ],
             );
-        }
-        assert_eq!(
-            fs::read(testutil::path(&p.slot, b"tab\there")).unwrap(),
-            b"t changed\n"
-        );
-        assert!(!testutil::path(&p.slot, b"old \xc3\xa9\n").exists());
-        assert_eq!(
-            testutil::tree(&p.slot),
-            testutil::tree(&repo)
-                .into_iter()
-                .filter(|(k, _)| !k.starts_with(b".git"))
-                .collect()
-        );
+            // APFS refuses a name that is not UTF-8 (EILSEQ), so macOS gets a multi-byte one in its place
+            let not_utf8: &[u8] = if cfg!(target_os = "macos") {
+                b"\xc3\xbf\xc3\xbe.bin"
+            } else {
+                b"\xff\xfe.bin"
+            };
+            let odd: [&[u8]; 4] = [b"a b", b"new\nline", not_utf8, b"dir with space/\x01ctl"];
+            for (n, name) in odd.iter().enumerate() {
+                write(b, &repo, name, format!("odd {n}\n").as_bytes());
+            }
+            write(b, &repo, b"tab\there", b"t changed\n");
+            eitri::fs::remove_file(b, testutil::path(&repo, b"old \xc3\xa9\n")).unwrap();
+            let i = capture(b, &repo, &[]).unwrap();
+            let mut want: Vec<(&[u8], bool)> = odd.iter().map(|n| (*n, false)).collect();
+            want.extend([(&b"old \xc3\xa9\n"[..], true), (b"tab\there", false)]);
+            want.sort();
+            assert_eq!(paths(&i.manifest), want);
+
+            let blobs = DirBlobs::of(b, &t.path().join("blobs"), &repo, &i);
+            let p = slot::paths(&t.path().join("runner"), &key(), 0);
+            slot::update(b, &p, &repo.join(".git"), &commit, &Overlay::of(&i, &blobs)).unwrap();
+            for (n, name) in odd.iter().enumerate() {
+                assert_eq!(
+                    eitri::fs::read(b, testutil::path(&p.slot, name)).unwrap(),
+                    format!("odd {n}\n").as_bytes()
+                );
+            }
+            assert_eq!(
+                eitri::fs::read(b, testutil::path(&p.slot, b"tab\there")).unwrap(),
+                b"t changed\n"
+            );
+            assert!(!eitri::fs::present(
+                b,
+                testutil::path(&p.slot, b"old \xc3\xa9\n")
+            ));
+            assert_eq!(
+                testutil::tree(b, &p.slot),
+                testutil::tree(b, &repo)
+                    .into_iter()
+                    .filter(|(k, _)| !k.starts_with(b".git"))
+                    .collect()
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: a nested repository's files can't be named, so the capture refuses it rather than skip it
     #[test]
     fn a_nested_repository_is_refused_naming_it() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        fs::create_dir(repo.join("vendored")).unwrap();
-        user_git(&repo.join("vendored"), &["init", "-q"]);
-        write(&repo, b"vendored/x", b"x\n");
-        match capture(&repo, &[]).unwrap_err() {
-            SyncError::Refused { path, .. } => assert_eq!(path, b"vendored/"),
-            other => panic!("expected Refused, got {other}"),
-        }
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            eitri::fs::create_dir(b, repo.join("vendored")).unwrap();
+            user_git(b, &repo.join("vendored"), &["init", "-q"]);
+            write(b, &repo, b"vendored/x", b"x\n");
+            match capture(b, &repo, &[]).unwrap_err() {
+                SyncError::Refused { path, .. } => assert_eq!(path, b"vendored/"),
+                other => panic!("expected Refused, got {other}"),
+            }
+        })
+        .unwrap();
     }
 
     // [D] pure: the user's global excludes still apply on the hub, although git runs with no global config
     #[test]
     fn the_users_global_excludes_still_apply() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        let ignore = t.path().join("global-ignore");
-        eitri::replace_file(std::path::Path::new(&ignore), "*.secret\n".as_bytes()).unwrap();
-        let global = t.path().join("gitconfig");
-        eitri::replace_file(
-            std::path::Path::new(&global),
-            format!("[core]\n\texcludesFile = {}\n", ignore.display()).as_bytes(),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            let ignore = t.path().join("global-ignore");
+            eitri::replace_file(b, std::path::Path::new(&ignore), "*.secret\n".as_bytes()).unwrap();
+            let global = t.path().join("gitconfig");
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&global),
+                format!("[core]\n\texcludesFile = {}\n", ignore.display()).as_bytes(),
+            )
+            .unwrap();
+            write(b, &repo, b"key.secret", b"hush\n");
+            write(b, &repo, b"kept", b"kept\n");
+            let i = capture_with(b, &repo, &[], &[global]).unwrap();
+            assert_eq!(paths(&i.manifest), vec![(&b"kept"[..], false)]);
+        })
         .unwrap();
-        write(&repo, b"key.secret", b"hush\n");
-        write(&repo, b"kept", b"kept\n");
-        let i = capture_with(&repo, &[], &[global]).unwrap();
-        assert_eq!(paths(&i.manifest), vec![(&b"kept"[..], false)]);
     }
 
     fn key() -> SlotFamily {

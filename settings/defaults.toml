@@ -9,6 +9,7 @@
 
 # Providers drgnx knows without configuration, in order. Fields: id, name, kind, url, key_env (the variable that holds
 # the key, never the key), caps, messages (it serves Anthropic's Messages API, so the agent gateway can carry it),
+# responses (it serves OpenAI's Responses API, Codex's wire, so the gateway can carry a Codex agent's requests),
 # auth ("x-api-key": the key goes in that header; else `Authorization: Bearer`). A provider in the user's
 # `ai.providers` may add `price = [IN, OUT]`, US dollars per million tokens, for the gateway's spend.
 
@@ -20,6 +21,7 @@ url = "https://openrouter.ai/api/v1"
 key_env = "OPENROUTER_API_KEY"
 caps = ["chat", "fim", "embed"]
 messages = true
+responses = true
 
 [[ai.presets]]
 id = "ollama"
@@ -325,6 +327,8 @@ as_of = "2026-11-01"
 [ai]
 providers = {}
 roles = []
+# the writing style every agent session and the chat role gets (a name in `styles/`, or the user's own file); empty: none
+writing-style = ""
 
 [runners]
 send = "heavy"
@@ -339,6 +343,14 @@ mac-toolchains = []
 [jobs]
 # seconds a job may wait for what may never come (an hour); a wait behind other jobs has no limit
 wait-limit = 3600
+# minutes a running job may show no life (no CPU, no output, no test progress) before it is called quiet
+quiet-minutes = 10
+# how many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200)
+checks-shown = 20
+# days an ended job is kept, with its history
+ended-days = 7
+# how the runners size a job (job-sizing design §5.9); empty: every default of `forseti::SizingSettings`
+sizing = {}
 
 [records]
 adopt = true
@@ -347,6 +359,30 @@ adopt = true
 only-user-closes = false
 integration-branches = ["rel/0.1.0", "main"]
 flake-proof-runs = 3
+
+[merge]
+# bytes (8 MiB): a file above this is judged by lines when two streams merge
+coarse-above = 8388608
+
+[streams]
+# days a merged or closed stream is kept before its log is compacted
+retention-days = 90
+
+# how long the tables that grow keep their rows (days, or rows where the key says so); each store's owner prunes at its
+# start and once a day, and a row that is still needed stays whatever the key says
+[retention]
+outbox-days = 7
+req-days = 7
+job-check-days = 7
+disk-evictions-days = 30
+disk-evictions-rows = 50000
+graph-event-days = 14
+event-days = 30
+event-rows = 100000
+step-detail-days = 90
+step-days = 180
+spend-days = 90
+message-days = 180
 
 [sandbox]
 proxy-pinned-addresses = {}
@@ -358,3 +394,354 @@ off = false
 battery-engine = false
 rerank = false
 ignore-rules = "index"
+
+# The editor's settings. The hub reads none of them: it defines them from these tables (`skipan::define_shipped`) so that
+# it is their one writer (`settings/set`) and announces a change on the bus store `settings`; the editor defines the same
+# keys from the same tables. `app/tests/fonts.rs` holds the font rows equal to `stafr::FontSettings::default()`.
+
+[[setting]]
+name = "ui.zoom"
+kind = "float"
+default = 1.0
+min = 1.0
+max = 2.0
+doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
+
+[[setting]]
+name = "ui.theme"
+kind = "str"
+default = "dark"
+doc = "The theme: dark, light or high-contrast. A change shows at once."
+
+[[setting]]
+name = "font.ui.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the interface text: a name, or a generic one (sans, monospace)."
+
+[[setting]]
+name = "font.ui.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of the interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of the interface text, 100 to 900."
+
+[[setting]]
+name = "font.ui.italic"
+kind = "bool"
+default = false
+doc = "Whether the interface text is italic."
+
+[[setting]]
+name = "font.ui.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-strong.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the strong interface text."
+
+[[setting]]
+name = "font.ui-strong.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of the strong interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-strong.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of the strong interface text, 100 to 900."
+
+[[setting]]
+name = "font.ui-strong.italic"
+kind = "bool"
+default = false
+doc = "Whether the strong interface text is italic."
+
+[[setting]]
+name = "font.ui-strong.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of strong interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-italic.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of the italic interface text."
+
+[[setting]]
+name = "font.ui-italic.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of the italic interface text, in logical pixels."
+
+[[setting]]
+name = "font.ui-italic.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of the italic interface text, 100 to 900."
+
+[[setting]]
+name = "font.ui-italic.italic"
+kind = "bool"
+default = true
+doc = "Whether the italic interface text is italic."
+
+[[setting]]
+name = "font.ui-italic.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of italic interface text, in logical pixels."
+
+[[setting]]
+name = "font.code.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of code."
+
+[[setting]]
+name = "font.code.size"
+kind = "float"
+default = 13.5
+min = 4.0
+max = 200.0
+doc = "The size of code, in logical pixels."
+
+[[setting]]
+name = "font.code.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of code, 100 to 900."
+
+[[setting]]
+name = "font.code.italic"
+kind = "bool"
+default = false
+doc = "Whether code is italic."
+
+[[setting]]
+name = "font.code.line-height"
+kind = "float"
+default = 21.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of code, in logical pixels."
+
+[[setting]]
+name = "font.small-code.family"
+kind = "str"
+default = "JetBrains Mono"
+doc = "The family of small code."
+
+[[setting]]
+name = "font.small-code.size"
+kind = "float"
+default = 12.0
+min = 4.0
+max = 200.0
+doc = "The size of small code, in logical pixels."
+
+[[setting]]
+name = "font.small-code.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of small code, 100 to 900."
+
+[[setting]]
+name = "font.small-code.italic"
+kind = "bool"
+default = false
+doc = "Whether small code is italic."
+
+[[setting]]
+name = "font.small-code.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of small code, in logical pixels."
+
+[[setting]]
+name = "font.heading.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of headings."
+
+[[setting]]
+name = "font.heading.size"
+kind = "float"
+default = 15.0
+min = 4.0
+max = 200.0
+doc = "The size of headings, in logical pixels."
+
+[[setting]]
+name = "font.heading.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of headings, 100 to 900."
+
+[[setting]]
+name = "font.heading.italic"
+kind = "bool"
+default = false
+doc = "Whether headings are italic."
+
+[[setting]]
+name = "font.heading.line-height"
+kind = "float"
+default = 22.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a heading, in logical pixels."
+
+[[setting]]
+name = "font.caption.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of captions."
+
+[[setting]]
+name = "font.caption.size"
+kind = "float"
+default = 11.0
+min = 4.0
+max = 200.0
+doc = "The size of captions, in logical pixels."
+
+[[setting]]
+name = "font.caption.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of captions, 100 to 900."
+
+[[setting]]
+name = "font.caption.italic"
+kind = "bool"
+default = false
+doc = "Whether captions are italic."
+
+[[setting]]
+name = "font.caption.line-height"
+kind = "float"
+default = 15.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a caption, in logical pixels."
+
+[[setting]]
+name = "font.title.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of window titles."
+
+[[setting]]
+name = "font.title.size"
+kind = "float"
+default = 13.0
+min = 4.0
+max = 200.0
+doc = "The size of window titles, in logical pixels."
+
+[[setting]]
+name = "font.title.weight"
+kind = "int"
+default = 600
+min = 100
+max = 900
+doc = "The weight of window titles, 100 to 900."
+
+[[setting]]
+name = "font.title.italic"
+kind = "bool"
+default = false
+doc = "Whether window titles are italic."
+
+[[setting]]
+name = "font.title.line-height"
+kind = "float"
+default = 18.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of a window title, in logical pixels."
+
+[[setting]]
+name = "text.antialias"
+kind = "str"
+default = "auto"
+doc = "How text is smoothed: auto (subpixel on opaque layers of an unrotated output that reports its subpixels, else grey), lcd, or grey."
+
+[[setting]]
+name = "text.gamma"
+kind = "float"
+default = 1.0
+min = 0.5
+max = 3.0
+doc = "The gamma text coverage is blended with; 1.0 is FreeType's linear coverage."
+
+[[setting]]
+name = "text.stem-darkening"
+kind = "bool"
+default = false
+doc = "Whether thin strokes of small text are made a little darker, as macOS does."
+
+[[setting]]
+name = "text.lcd-order"
+kind = "str"
+default = "auto"
+doc = "The order of the screen's subpixels for subpixel text: auto (what the output reports), rgb, bgr, vrgb or vbgr."
+
+[[setting]]
+name = "render.gpu"
+kind = "str"
+default = "auto"
+doc = "When the GPU draws: auto (only an effect or an animation that the CPU cannot hold at the frame rate), never, or always."
+
+[[setting]]
+name = "render.flash-damage"
+kind = "bool"
+default = false
+doc = "Tint every changed rectangle for a moment by what drew it (CPU, compositor or GPU), to find needless redraws."
+
+[[setting]]
+name = "view.highlight-above"
+kind = "int"
+default = 52428800
+min = 0
+doc = "The size in bytes above which a file shows no syntax colour (50 MiB). The editor tells why, once per session."

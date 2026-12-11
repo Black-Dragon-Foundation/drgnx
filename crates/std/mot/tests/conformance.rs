@@ -39,6 +39,64 @@ fn the_look_is_in_the_themes() {
 }
 
 #[test]
+fn every_theme_has_the_three_shadows_of_the_look() {
+    // look.css: --sh-card, --sh-pop, --sh-modal (a ring and a blurred drop each)
+    let shadows = [
+        (
+            Token::ShCard,
+            Token::ShCardRing,
+            Token::ShCardY,
+            Token::ShCardBlur,
+        ),
+        (
+            Token::ShPop,
+            Token::ShPopRing,
+            Token::ShPopY,
+            Token::ShPopBlur,
+        ),
+        (
+            Token::ShModal,
+            Token::ShModalRing,
+            Token::ShModalY,
+            Token::ShModalBlur,
+        ),
+    ];
+    let themes = Theme::builtin();
+    for t in &themes {
+        for (drop, ring, y, blur) in shadows {
+            for tok in [drop, ring, y, blur] {
+                assert!(t.has(tok), "{} has no {}", t.name(), tok.name());
+            }
+        }
+        assert!(
+            t.has(Token::ShRingW) && t.has(Token::ShModalRingW),
+            "{}",
+            t.name()
+        );
+    }
+    // dark: the card's drop is 0 1px 3px at 45 %, the modal's 0 16px 48px at 50 %
+    let dark = &themes[0];
+    assert_eq!(dark.colour(Token::ShCard).a, 115);
+    assert_eq!(dark.metric(Token::ShCardY), Lp(1.0));
+    assert_eq!(dark.metric(Token::ShCardBlur), Lp(3.0));
+    assert_eq!(dark.colour(Token::ShModal).a, 128);
+    assert_eq!(dark.metric(Token::ShModalY), Lp(16.0));
+    assert_eq!(dark.metric(Token::ShModalBlur), Lp(48.0));
+    // light: the same lengths, a blue-black at lower strength
+    let light = &themes[1];
+    assert_eq!(light.colour(Token::ShModal), Rgba::new(0, 0, 6, 0x38));
+    assert!(light.colour(Token::ShModal).a < dark.colour(Token::ShModal).a);
+    // high contrast: rings only, 1 px, and 2 px for a modal; the drops are clear
+    let hc = &themes[2];
+    assert_eq!(hc.colour(Token::ShModal).a, 0);
+    assert_eq!(
+        hc.colour(Token::ShCardRing),
+        Rgba::new(0x8c, 0x90, 0x9a, 255)
+    );
+    assert_eq!(hc.metric(Token::ShModalRingW), Lp(2.0));
+}
+
+#[test]
 fn a_theme_that_is_wrong_is_refused_with_the_reason() {
     let ok = include_str!("../themes/dark.eld");
     let refused = |text: &str, why: &str| {
@@ -80,14 +138,18 @@ fn a_theme_that_is_wrong_is_refused_with_the_reason() {
 
 #[test]
 fn a_theme_file_loads_from_disk() {
-    let sb = raun::Sandbox::new();
-    let path = sb.home().join("mine.eld");
-    eitri::replace_file(&path, include_str!("../themes/light.eld").as_bytes()).expect("written");
-    let t = Theme::load(&path).expect("loads");
-    assert_eq!(t.name(), "light");
-    assert_eq!(t.colour(Token::Editor), Rgba::new(255, 255, 255, 255));
-    let e = Theme::load(&sb.home().join("none.eld")).expect_err("missing");
-    assert_eq!(e.kind(), villa::Kind::Io);
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("mine.eld");
+        eitri::replace_file(b, &path, include_str!("../themes/light.eld").as_bytes())
+            .expect("written");
+        let t = Theme::load(b, &path).expect("loads");
+        assert_eq!(t.name(), "light");
+        assert_eq!(t.colour(Token::Editor), Rgba::new(255, 255, 255, 255));
+        let e = Theme::load(b, &sb.home().join("none.eld")).expect_err("missing");
+        assert_eq!(e.kind(), villa::Kind::Io);
+    })
+    .unwrap();
 }
 
 #[test]

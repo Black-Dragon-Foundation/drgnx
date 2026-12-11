@@ -21,7 +21,9 @@ use bifrost::engine::{
 use bifrost::keys::Keys;
 use bifrost::listen;
 use bifrost::upstream::{Upstream, UpstreamOpts};
-use bifrost::{Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Restrictions, Step};
+use bifrost::{
+    Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Restrictions, Step, Wires,
+};
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, RETRY_AFTER};
 use http::{HeaderMap, Request};
@@ -42,20 +44,20 @@ const EDITOR: &str = "editor-token-0123456789abcdef0123456789abcdef0123456789abc
 
 // ------------------------------------------------------------------------------------------ the provider
 
-fn mock_bin() -> PathBuf {
+fn mock_bin(b: &saman::Blocking) -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));
     assert!(
-        bin.exists(),
+        eitri::fs::present(b, &bin),
         "{} is missing: build it first (cargo build -p domr --bin ratatoskr-mock) or name it in RATATOSKR_MOCK",
         bin.display()
     );
     bin
 }
 
-/// `ratatoskr-mock llm` with `script`, on 127.0.0.1; killed when dropped.
+/// `ratatoskr-mock llm` with `script`, on 127.0.0.1; asked to end when dropped (its keeper thread ends the child and its
+/// group; the child also ends with its parent process, which is this test's).
 struct Mock {
-    stop: Option<std::sync::mpsc::Sender<()>>,
-    keeper: Option<std::thread::JoinHandle<()>>,
+    keeper: Option<saman::owner::ThreadEnd>,
     port: u16,
     log: PathBuf,
     /// The mock's stdout lines after the port line (`--print-closed`: `MOCK-LLM-CLOSED` per hang-up).
@@ -64,42 +66,48 @@ struct Mock {
 }
 
 impl Mock {
-    fn start(script: Value) -> Self {
+    fn start(b2: &saman::Blocking, script: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let script_path = dir.path().join("script.json");
-        eitri::replace_file(&script_path, script.to_string().as_bytes()).unwrap();
+        eitri::replace_file(b2, &script_path, script.to_string().as_bytes()).unwrap();
         let log = dir.path().join("log.jsonl");
         let pid = std::process::id().to_string();
         let (script_arg, log_arg) = (script_path.clone(), log.clone());
         let (ready, started) = std::sync::mpsc::channel();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        // the ask: the sender goes, and the child's thread sees its end
+        let stop = std::sync::Mutex::new(Some(stop));
         // the child lives on a thread of its own: `TestChild` runs a reactor, which a test's runtime cannot host
-        let keeper = saman::spawn_thread("mock-child", move || {
-            let mut child = raun::proc::TestChild::start(
-                &mock_bin(),
-                &[
-                    "llm".as_ref(),
-                    "--script".as_ref(),
-                    script_arg.as_os_str(),
-                    "--log".as_ref(),
-                    log_arg.as_os_str(),
-                    "--parent".as_ref(),
-                    pid.as_ref(),
-                    "--print-closed".as_ref(),
-                ],
-                &[],
-            )
-            .unwrap();
-            let line = child.read_line().unwrap();
-            let out = child.take_stdout().unwrap();
-            saman::delivered(ready.send((line, out)), "mock start");
-            // until the `Mock` drops its end: then the child and its group end
-            let gone = stopped.recv().is_err();
-            tracing::debug!(gone, "mock stopped");
-            drop(child);
-        })
+        let keeper = saman::owner::ThreadEnd::start(
+            "mock-child",
+            move || drop(saman::lock(&stop).take()),
+            move |b| {
+                let mut child = raun::proc::TestChild::start(
+                    &mock_bin(b),
+                    &[
+                        "llm".as_ref(),
+                        "--script".as_ref(),
+                        script_arg.as_os_str(),
+                        "--log".as_ref(),
+                        log_arg.as_os_str(),
+                        "--parent".as_ref(),
+                        pid.as_ref(),
+                        "--print-closed".as_ref(),
+                    ],
+                    &[],
+                )
+                .unwrap();
+                let line = child.read_line().unwrap();
+                let out = child.take_stdout().unwrap();
+                saman::delivered(ready.send((line, out)), "mock start");
+                // until the `Mock` drops its end: then the child and its group end
+                let gone = saman::recv(b, &stopped).is_err();
+                tracing::debug!(gone, "mock stopped");
+                drop(child);
+            },
+        )
         .unwrap();
-        let (line, out) = started.recv().unwrap();
+        let (line, out) = saman::recv(b2, &started).unwrap();
         let port = line
             .trim()
             .strip_prefix("MOCK-LLM-PORT ")
@@ -107,7 +115,7 @@ impl Mock {
             .unwrap_or_else(|| panic!("ratatoskr-mock said {line:?}"));
         // the rest of its stdout, line by line, until it ends with the process
         let (tx, said) = mpsc::unbounded_channel();
-        saman::spawn_thread("mock-stdout", move || {
+        saman::spawn_thread("mock-stdout", move |_b| {
             for line in out.lines().map_while(Result::ok) {
                 if tx.send(line).is_err() {
                     break;
@@ -116,7 +124,6 @@ impl Mock {
         })
         .unwrap();
         Self {
-            stop: Some(stop),
             keeper: Some(keeper),
             port,
             log,
@@ -140,8 +147,8 @@ impl Mock {
         format!("http://127.0.0.1:{}{prefix}", self.port)
     }
 
-    fn log(&self) -> Vec<Value> {
-        eitri::read_string(&self.log, 64 << 20)
+    fn log(&self, b: &saman::Blocking) -> Vec<Value> {
+        eitri::read_string(b, &self.log, 64 << 20)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str(l).ok())
@@ -149,26 +156,36 @@ impl Mock {
     }
 
     /// The requests it was sent, in order: `{method, path, headers, body}`.
-    fn requests(&self) -> Vec<Value> {
-        self.log()
+    fn requests(&self, b: &saman::Blocking) -> Vec<Value> {
+        self.log(b)
             .into_iter()
             .filter_map(|v| v.get("request").cloned())
             .collect()
     }
 
-    fn paths(&self) -> Vec<String> {
-        self.requests()
+    fn paths(&self, b: &saman::Blocking) -> Vec<String> {
+        self.requests(b)
             .iter()
             .map(|r| r["path"].as_str().unwrap().to_owned())
             .collect()
     }
 }
 
+impl Mock {
+    /// The mock ended now: its keeper ends the child's group and is waited for, so the port is closed when this returns.
+    fn end(mut self) {
+        if let Some(mut keeper) = self.keeper.take() {
+            let end = keeper.end(Duration::from_secs(10));
+            assert!(end.is_clean(), "the mock's keeper ended {end:?}");
+        }
+    }
+}
+
 impl Drop for Mock {
+    /// The keeper's thread is asked to end and not waited for: the child ends with it, or with this test's process.
     fn drop(&mut self) {
-        drop(self.stop.take());
         if let Some(keeper) = self.keeper.take() {
-            drop(keeper.join());
+            keeper.detach();
         }
     }
 }
@@ -235,7 +252,10 @@ fn provider(id: &str, kind: Kind, base: &str, auth: Auth) -> Provider {
         kind,
         base: base.parse().unwrap(),
         auth,
-        messages: true,
+        wires: Wires {
+            messages: true,
+            responses: false,
+        },
         caps: Caps::default(),
         price: None,
     }
@@ -451,8 +471,9 @@ const MESSAGE_STOP: &str = "event: message_stop\ndata: {\"type\":\"message_stop\
 
 #[test]
 fn a_stream_passes_through_and_the_first_chunk_goes_first() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+        let mock = Mock::start(b, json!([
             {"path": "/a/v1/messages", "chunks": [[0, MESSAGE_START], [1500, MESSAGE_DELTA]]}
         ]));
         let mut gw = Gw::start(
@@ -492,14 +513,17 @@ fn a_stream_passes_through_and_the_first_chunk_goes_first() {
         let row = gw.row().await;
         assert_eq!((row.input, row.output, row.status), (10, 5, 200));
     });
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_rate_limit_moves_to_the_next_provider() {
+    saman::entry(|b| {
     saman::Executor::new(2)
         .unwrap()
         .block_on(async {
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/a/", "status": 429, "body": "{\"error\":\"slow down\"}", "headers": {"Retry-After": "3"}},
         {"path": "/b/", "body": "{\"id\":\"from-b\"}"}
     ]));
@@ -521,24 +545,26 @@ fn a_rate_limit_moves_to_the_next_provider() {
         fallbacks(&gw.pending()),
         vec![("a".to_string(), "b".to_string(), "HTTP 429".to_string())]
     );
-    assert_eq!(mock.paths(), vec!["/a/v1/messages", "/b/v1/messages"]);
+    assert_eq!(mock.paths(b), vec!["/a/v1/messages", "/b/v1/messages"]);
     // each step's own model
     let bodies: Vec<Value> = mock
-        .requests()
+        .requests(b)
         .iter()
         .map(|r| serde_json::from_str(r["body"].as_str().unwrap()).unwrap())
         .collect();
     assert_eq!(bodies[0]["model"], "a-model");
     assert_eq!(bodies[1]["model"], "b-model");
         });
+}).unwrap();
 }
 
 #[test]
 fn the_last_provider_429_is_passed_through_with_retry_after() {
-    saman::Executor::new(2).unwrap().block_on(async {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
         let refusal =
             "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"later\"}}";
-        let mock = Mock::start(json!([
+        let mock = Mock::start(b, json!([
             {"path": "/a/", "status": 500, "body": "{}"},
             {"path": "/b/", "status": 429, "body": refusal, "headers": {"Retry-After": "7"}}
         ]));
@@ -572,45 +598,53 @@ fn the_last_provider_429_is_passed_through_with_retry_after() {
         );
         assert_eq!((row.provider.as_str(), row.status), ("b", 429));
     });
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_dead_or_failing_provider_moves_on_too() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([
-            {"path": "/f/", "status": 503, "body": "{}"},
-            {"path": "/g/", "body": "{\"ok\":true}"}
-        ]));
-        let mut gw = Gw::start(
-            vec![
-                provider("dead", Kind::Anthropic, &dead_url(), Auth::None),
-                provider("failing", Kind::Anthropic, &mock.url("/f"), Auth::None),
-                provider("good", Kind::Anthropic, &mock.url("/g"), Auth::None),
-            ],
-            vec![(AGENT, agent(&["dead", "failing", "good"], None))],
-            &[],
-            0.0,
-        )
-        .await;
-        let reply = gw.call(AGENT, "/v1/messages", "{}").await;
-        assert_eq!(reply.status, 200);
-        assert_eq!(reply.body, "{\"ok\":true}");
-        let moves = fallbacks(&gw.pending());
-        assert_eq!(moves.len(), 2, "{moves:?}");
-        assert_eq!(
-            (moves[0].0.as_str(), moves[0].1.as_str()),
-            ("dead", "failing")
-        );
-        assert!(moves[0].2.starts_with("no answer ("), "{moves:?}");
-        assert_eq!(
-            moves[1],
-            (
-                "failing".to_string(),
-                "good".to_string(),
-                "HTTP 503".to_string()
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(
+                b,
+                json!([
+                    {"path": "/f/", "status": 503, "body": "{}"},
+                    {"path": "/g/", "body": "{\"ok\":true}"}
+                ]),
+            );
+            let mut gw = Gw::start(
+                vec![
+                    provider("dead", Kind::Anthropic, &dead_url(), Auth::None),
+                    provider("failing", Kind::Anthropic, &mock.url("/f"), Auth::None),
+                    provider("good", Kind::Anthropic, &mock.url("/g"), Auth::None),
+                ],
+                vec![(AGENT, agent(&["dead", "failing", "good"], None))],
+                &[],
+                0.0,
             )
-        );
-    });
+            .await;
+            let reply = gw.call(AGENT, "/v1/messages", "{}").await;
+            assert_eq!(reply.status, 200);
+            assert_eq!(reply.body, "{\"ok\":true}");
+            let moves = fallbacks(&gw.pending());
+            assert_eq!(moves.len(), 2, "{moves:?}");
+            assert_eq!(
+                (moves[0].0.as_str(), moves[0].1.as_str()),
+                ("dead", "failing")
+            );
+            assert!(moves[0].2.starts_with("no answer ("), "{moves:?}");
+            assert_eq!(
+                moves[1],
+                (
+                    "failing".to_string(),
+                    "good".to_string(),
+                    "HTTP 503".to_string()
+                )
+            );
+        });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -619,7 +653,7 @@ fn when_every_provider_fails_the_agent_hears_why() {
         .unwrap()
         .block_on(async {
     let mut nomsg = provider("nomsg", Kind::Openai, &dead_url(), Auth::None);
-    nomsg.messages = false;
+    nomsg.wires.messages = false;
     let mut gw = Gw::start(
         vec![
             nomsg,
@@ -660,12 +694,13 @@ fn when_every_provider_fails_the_agent_hears_why() {
 
 #[test]
 fn no_fallback_once_the_answer_started() {
-    saman::Executor::new(2)
+    saman::entry(|b| {
+        saman::Executor::new(2)
         .unwrap()
         .block_on(async {
     let overloaded =
         "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n";
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/a/", "chunks": [[0, MESSAGE_START], [100, overloaded]], "no_end": true},
         {"path": "/b/", "body": "{\"from\":\"b\"}"}
     ]));
@@ -699,14 +734,17 @@ fn no_fallback_once_the_answer_started() {
     let row = gw.row().await;
     assert_eq!(row.provider, "a");
     assert!(fallbacks(&gw.pending()).is_empty());
-    assert_eq!(mock.paths(), vec!["/a/v1/messages"], "b was never asked");
+    assert_eq!(mock.paths(b), vec!["/a/v1/messages"], "b was never asked");
         });
+    })
+    .unwrap();
 }
 
 #[test]
 fn spend_is_recorded_once_per_request() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+        let mock = Mock::start(b, json!([
             {"path": "/a/", "chunks": [[0, MESSAGE_START], [20, MESSAGE_DELTA], [20, MESSAGE_STOP]]}
         ]));
         let mut priced = provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None);
@@ -738,71 +776,159 @@ fn spend_is_recorded_once_per_request() {
             row.cost
         );
     });
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_skipped_step_records_nothing() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(
+                b,
+                json!([
+                    {"path": "/a/", "body": "{\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}"}
+                ]),
+            );
+            let mut gw = Gw::start(
+                vec![
+                    provider("nokey", Kind::Anthropic, &mock.url("/n"), Auth::XApiKey),
+                    provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None),
+                ],
+                vec![(AGENT, agent(&["nokey", "a"], None))],
+                &[],
+                0.0,
+            )
+            .await;
+            assert_eq!(gw.call(AGENT, "/v1/messages", "{}").await.status, 200);
+            let row = gw.row().await;
+            let book = gw.book.clone();
+            gw.settled().await;
+            assert_eq!(book.rows(), vec![row.clone()]);
+            assert_eq!((row.provider.as_str(), row.input, row.output), ("a", 4, 2));
+            assert_eq!(mock.paths(b), vec!["/a/v1/messages"]);
+        });
+    })
+    .unwrap();
+}
+
+/// A provider that speaks the Responses wire as well (OpenRouter's shape: `…/api/v1`).
+fn responses(id: &str, base: &str) -> Provider {
+    let mut p = provider(id, Kind::Openai, base, Auth::None);
+    p.wires.responses = true;
+    p
+}
+
+// Doc B §1.2 step 3: a Responses request goes only to the steps whose provider speaks it; a Messages-only step is
+// passed over, never sent the request, and the answer and its spend row are the first Responses step's.
+#[test]
+fn a_responses_request_skips_steps_without_the_wire() {
+    saman::entry(|b| {
     saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([
-            {"path": "/a/", "body": "{\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}"}
+        let mock = Mock::start(b, json!([
+            {"path": "/m/", "body": "{\"wrong\":\"a Messages-only provider\"}"},
+            {"path": "/r/", "body": "{\"id\":\"resp-1\",\"usage\":{\"input_tokens\":9,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":3}}"}
         ]));
         let mut gw = Gw::start(
             vec![
-                provider("nokey", Kind::Anthropic, &mock.url("/n"), Auth::XApiKey),
-                provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None),
+                provider("m", Kind::Anthropic, &mock.url("/m"), Auth::None),
+                responses("r", &mock.url("/r/api/v1")),
             ],
-            vec![(AGENT, agent(&["nokey", "a"], None))],
+            vec![(AGENT, agent(&["m", "r"], None))],
             &[],
             0.0,
         )
         .await;
-        assert_eq!(gw.call(AGENT, "/v1/messages", "{}").await.status, 200);
+        let reply = gw
+            .call(AGENT, "/v1/responses", "{\"model\":\"x\",\"input\":\"hi\"}")
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.json()["id"], "resp-1");
+        assert_eq!(mock.paths(b), vec!["/r/api/v1/responses"]);
         let row = gw.row().await;
-        let book = gw.book.clone();
-        gw.settled().await;
-        assert_eq!(book.rows(), vec![row.clone()]);
-        assert_eq!((row.provider.as_str(), row.input, row.output), ("a", 4, 2));
-        assert_eq!(mock.paths(), vec!["/a/v1/messages"]);
+        assert_eq!(
+            (row.provider.as_str(), row.input, row.output, row.status),
+            ("r", 9, 3, 200)
+        );
+        // the Messages request on the same chain still goes to the Messages step first
+        let reply = gw.call(AGENT, "/v1/messages", "{}").await;
+        assert_eq!(reply.json()["wrong"], "a Messages-only provider");
     });
+}).unwrap();
+}
+
+// Doc B §1.2 step 3: a chain with no step that speaks the Responses wire is refused before any provider is asked,
+// with the reason, in the shape of `gateway/no-usable-step-is-refused`.
+#[test]
+fn no_responses_step_is_refused_with_the_reason() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(b, json!([{"path": "/m/", "body": "{}"}]));
+            let gw = Gw::start(
+                vec![provider("m", Kind::Anthropic, &mock.url("/m"), Auth::None)],
+                vec![(AGENT, agent(&["m"], None))],
+                &[],
+                0.0,
+            )
+            .await;
+            let reply = gw.call(AGENT, "/v1/responses", "{\"input\":\"hi\"}").await;
+            assert_eq!(reply.status, 400, "{}", reply.body);
+            let error = reply.json();
+            assert_eq!(error["error"]["type"], "invalid_request_error");
+            assert_eq!(
+                error["error"]["message"],
+                "no provider of this agent's chain speaks the Responses API"
+            );
+            assert!(mock.paths(b).is_empty(), "{:?}", mock.paths(b));
+            let book = gw.book.clone();
+            gw.settled().await;
+            assert!(book.rows().is_empty());
+        });
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_budget_stops_new_requests_at_equal() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([{"path": "/a/", "body": "{}"}]));
-        let mut gw = Gw::start(
-            vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
-            vec![(AGENT, agent(&["a"], Some(1.0)))],
-            &[],
-            1.0,
-        )
-        .await;
-        let reply = gw.call(AGENT, "/v1/messages", "{}").await;
-        assert_eq!(reply.status, 429);
-        let error = reply.json();
-        assert_eq!(error["error"]["type"], "budget_exceeded");
-        assert_eq!(
-            error["error"]["message"],
-            "the job's budget (1 USD) is spent"
-        );
-        assert_eq!(
-            gw.pending(),
-            vec![GatewayEvent::Budget {
-                job: "j1".into(),
-                spent: 1.0,
-                budget: 1.0
-            }]
-        );
-        assert!(mock.requests().is_empty());
-    });
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(b, json!([{"path": "/a/", "body": "{}"}]));
+            let mut gw = Gw::start(
+                vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
+                vec![(AGENT, agent(&["a"], Some(1.0)))],
+                &[],
+                1.0,
+            )
+            .await;
+            let reply = gw.call(AGENT, "/v1/messages", "{}").await;
+            assert_eq!(reply.status, 429);
+            let error = reply.json();
+            assert_eq!(error["error"]["type"], "budget_exceeded");
+            assert_eq!(
+                error["error"]["message"],
+                "the job's budget (1 USD) is spent"
+            );
+            assert_eq!(
+                gw.pending(),
+                vec![GatewayEvent::Budget {
+                    job: "j1".into(),
+                    spent: 1.0,
+                    budget: 1.0
+                }]
+            );
+            assert!(mock.requests(b).is_empty());
+        });
+    })
+    .unwrap();
 }
 
 #[test]
 fn budget_event_after_the_crossing_request() {
-    saman::Executor::new(2)
+    saman::entry(|b| {
+        saman::Executor::new(2)
         .unwrap()
         .block_on(async {
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/a/", "body": "{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"cost\":0.6}}"}
     ]));
     let mut gw = Gw::start(
@@ -824,8 +950,53 @@ fn budget_event_after_the_crossing_request() {
         _ => unreachable!(),
     }
     assert_eq!(gw.call(AGENT, "/v1/messages", "{}").await.status, 429);
-    assert_eq!(mock.requests().len(), 1);
+    assert_eq!(mock.requests(b).len(), 1);
         });
+    })
+    .unwrap();
+}
+
+/// A recording's budget is the run's: two registrations that spend 0.6 each pass a 1.0 cap one request each, and the
+/// third request, whoever sends it, is refused with the cap named.
+#[test]
+fn a_run_budget_refuses_past_its_sum_over_two_registrations() {
+    saman::entry(|b| {
+    saman::Executor::new(2).unwrap().block_on(async {
+        let mock = Mock::start(b, json!([
+            {"path": "/a/", "body": "{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"cost\":0.6}}"}
+        ]));
+        let mut gw = Gw::start(
+            vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
+            vec![
+                (AGENT, agent(&["a"], None)),
+                (OTHER, agent(&["a"], None)),
+            ],
+            &[],
+            0.0,
+        )
+        .await;
+        gw.gw.set_run_budget(1.0);
+        assert_eq!(gw.call(AGENT, "/v1/messages", "{}").await.status, 200);
+        gw.row().await;
+        assert_eq!(
+            gw.call(OTHER, "/v1/messages", "{}").await.status,
+            200,
+            "0.6 is under the cap"
+        );
+        gw.row().await;
+        let third = gw.call(AGENT, "/v1/messages", "{}").await;
+        assert_eq!(third.status, 429, "{}", third.body);
+        let error = third.json();
+        assert_eq!(error["error"]["type"], "budget_exceeded");
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("recording cap")),
+            "{error}"
+        );
+        assert_eq!(mock.requests(b).len(), 2, "the third never reached the provider");
+    });
+}).unwrap();
 }
 
 /// The spend row is committed after the answer: a request that comes before that commit lands is judged against the
@@ -833,10 +1004,11 @@ fn budget_event_after_the_crossing_request() {
 /// commit.
 #[test]
 fn a_request_racing_the_spend_commit_sees_the_spend() {
-    saman::Executor::new(2)
+    saman::entry(|b| {
+        saman::Executor::new(2)
         .unwrap()
         .block_on(async {
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/a/", "body": "{\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"cost\":0.6}}"}
     ]));
     let gw = Gw::start(
@@ -873,57 +1045,65 @@ fn a_request_racing_the_spend_commit_sees_the_spend() {
         status, 429,
         "the second request passed the budget before the first's row landed: {body}"
     );
-    assert_eq!(mock.requests().len(), 1);
+    assert_eq!(mock.requests(b).len(), 1);
         });
+    })
+    .unwrap();
 }
 
 // The mock's child ends with the `Mock`: its port answers no more.
 #[test]
 fn the_mock_child_ends_when_the_mock_drops() {
-    let mock = Mock::start(json!([{"path": "/a/", "chunks": []}]));
-    let port = mock.port;
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
-    drop(mock);
-    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    saman::entry(|b| {
+        let mock = Mock::start(b, json!([{"path": "/a/", "chunks": []}]));
+        let port = mock.port;
+        assert!(eitri::socket::connect_tcp(b, ("127.0.0.1", port)).is_ok());
+        mock.end();
+        assert!(eitri::socket::connect_tcp(b, ("127.0.0.1", port)).is_err());
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_hang_up_stops_the_upstream() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mut chunks = vec![json!([0, MESSAGE_START])];
-        chunks.extend((0..40).map(|_| json!([100, ": tick\n\n"])));
-        let mut mock = Mock::start(json!([{"path": "/a/", "chunks": chunks}]));
-        let mut gw = Gw::start(
-            vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
-            vec![(AGENT, agent(&["a"], None))],
-            &[],
-            0.0,
-        )
-        .await;
-        let (mut sender, conn) =
-            open(TcpStream::connect(("127.0.0.1", gw.port)).await.unwrap()).await;
-        let response = sender
-            .send_request(gw.request(AGENT, "/v1/messages", "{}"))
-            .await
-            .unwrap();
-        let mut body = response.into_body();
-        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
-        assert!(text(&first).starts_with("event: message_start"));
-        // the agent hangs up
-        drop(body);
-        drop(sender);
-        drop(conn);
-        // the provider's side of the stream is hung up on, while it still has about 4 s of ticks to send
-        mock.hang_up().await;
-        let row = gw.row().await;
-        assert_eq!(
-            (row.provider.as_str(), row.status, row.input),
-            ("a", 200, 10)
-        );
-        let book = gw.book.clone();
-        gw.settled().await;
-        assert_eq!(book.rows().len(), 1);
-    });
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mut chunks = vec![json!([0, MESSAGE_START])];
+            chunks.extend((0..40).map(|_| json!([100, ": tick\n\n"])));
+            let mut mock = Mock::start(b, json!([{"path": "/a/", "chunks": chunks}]));
+            let mut gw = Gw::start(
+                vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
+                vec![(AGENT, agent(&["a"], None))],
+                &[],
+                0.0,
+            )
+            .await;
+            let (mut sender, conn) =
+                open(TcpStream::connect(("127.0.0.1", gw.port)).await.unwrap()).await;
+            let response = sender
+                .send_request(gw.request(AGENT, "/v1/messages", "{}"))
+                .await
+                .unwrap();
+            let mut body = response.into_body();
+            let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert!(text(&first).starts_with("event: message_start"));
+            // the agent hangs up
+            drop(body);
+            drop(sender);
+            drop(conn);
+            // the provider's side of the stream is hung up on, while it still has about 4 s of ticks to send
+            mock.hang_up().await;
+            let row = gw.row().await;
+            assert_eq!(
+                (row.provider.as_str(), row.status, row.input),
+                ("a", 200, 10)
+            );
+            let book = gw.book.clone();
+            gw.settled().await;
+            assert_eq!(book.rows().len(), 1);
+        });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -959,77 +1139,83 @@ fn no_key_sends_need_keys_once_a_minute() {
 
 #[test]
 fn the_key_never_reaches_the_agent() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        // a string no other run or test holds: this process, and this test
-        let canary = format!(
-            "sk-canary-{}-the-key-never-reaches-the-agent",
-            std::process::id()
-        );
-        let mock = Mock::start(json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
-        let gw = Gw::start(
-            vec![
-                provider("a", Kind::Anthropic, &mock.url("/a"), Auth::Bearer),
-                provider("d", Kind::Anthropic, &dead_url(), Auth::XApiKey),
-            ],
-            vec![(AGENT, agent(&["a"], None)), (OTHER, agent(&["d"], None))],
-            &[("a", canary.as_str()), ("d", canary.as_str())],
-            0.0,
-        )
-        .await;
-        let answered = gw.call(AGENT, "/v1/messages", "{}").await;
-        assert_eq!(answered.status, 200);
-        let failed = gw.call(OTHER, "/v1/messages", "{}").await;
-        assert_eq!(failed.status, 502);
-        for reply in [&answered, &failed] {
-            let seen = format!("{:?}{}", reply.headers, reply.body);
-            assert!(!seen.contains(&canary), "the key reached the agent: {seen}");
-        }
-        // the provider got it, as the provider's auth header
-        assert_eq!(
-            mock.requests()[0]["headers"]["authorization"],
-            format!("Bearer {canary}")
-        );
-    });
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            // a string no other run or test holds: this process, and this test
+            let canary = format!(
+                "sk-canary-{}-the-key-never-reaches-the-agent",
+                std::process::id()
+            );
+            let mock = Mock::start(b, json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
+            let gw = Gw::start(
+                vec![
+                    provider("a", Kind::Anthropic, &mock.url("/a"), Auth::Bearer),
+                    provider("d", Kind::Anthropic, &dead_url(), Auth::XApiKey),
+                ],
+                vec![(AGENT, agent(&["a"], None)), (OTHER, agent(&["d"], None))],
+                &[("a", canary.as_str()), ("d", canary.as_str())],
+                0.0,
+            )
+            .await;
+            let answered = gw.call(AGENT, "/v1/messages", "{}").await;
+            assert_eq!(answered.status, 200);
+            let failed = gw.call(OTHER, "/v1/messages", "{}").await;
+            assert_eq!(failed.status, 502);
+            for reply in [&answered, &failed] {
+                let seen = format!("{:?}{}", reply.headers, reply.body);
+                assert!(!seen.contains(&canary), "the key reached the agent: {seen}");
+            }
+            // the provider got it, as the provider's auth header
+            assert_eq!(
+                mock.requests(b)[0]["headers"]["authorization"],
+                format!("Bearer {canary}")
+            );
+        });
+    })
+    .unwrap();
 }
 
 // ------------------------------------------------------------------------------------------ connections
 
 #[test]
 fn keep_alive_checks_the_token_on_each_request() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
-        let gw = Gw::start(
-            vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
-            vec![(AGENT, agent(&["a"], None))],
-            &[],
-            0.0,
-        )
-        .await;
-        let (mut sender, _conn) =
-            open(TcpStream::connect(("127.0.0.1", gw.port)).await.unwrap()).await;
-        let first = read(
-            sender
-                .send_request(gw.request(AGENT, "/v1/messages", "{}"))
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(first.status, 200);
-        sender.ready().await.expect("the connection is kept alive");
-        let second = read(
-            sender
-                .send_request(gw.request("not-a-token", "/v1/messages", "{}"))
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(second.status, 401);
-        assert_eq!(
-            second.json()["error"]["message"],
-            "not a drgnx gateway token"
-        );
-        assert_eq!(mock.requests().len(), 1);
-    });
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(b, json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
+            let gw = Gw::start(
+                vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
+                vec![(AGENT, agent(&["a"], None))],
+                &[],
+                0.0,
+            )
+            .await;
+            let (mut sender, _conn) =
+                open(TcpStream::connect(("127.0.0.1", gw.port)).await.unwrap()).await;
+            let first = read(
+                sender
+                    .send_request(gw.request(AGENT, "/v1/messages", "{}"))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(first.status, 200);
+            sender.ready().await.expect("the connection is kept alive");
+            let second = read(
+                sender
+                    .send_request(gw.request("not-a-token", "/v1/messages", "{}"))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(second.status, 401);
+            assert_eq!(
+                second.json()["error"]["message"],
+                "not a drgnx gateway token"
+            );
+            assert_eq!(mock.requests(b).len(), 1);
+        });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1063,8 +1249,9 @@ fn a_refused_body_is_drained() {
 /// connection closes, so the client that is still sending is not reset under its answer.
 #[test]
 fn a_chunked_body_over_the_limit_is_413_and_drained() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+        let mock = Mock::start(b, json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
         let gw = Gw::start(
             vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
             vec![(AGENT, agent(&["a"], None))],
@@ -1100,53 +1287,58 @@ fn a_chunked_body_over_the_limit_is_413_and_drained() {
         assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
         assert!(answer.contains("over 32 MiB"), "{answer}");
         drop(writer.await);
-        assert_eq!(mock.requests().len(), 0);
+        assert_eq!(mock.requests(b).len(), 0);
     });
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_session_token_is_401_on_tcp() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
-        let mut session = agent(&["a"], None);
-        session.listener = ListenerId::Session("s1".into());
-        let gw = Gw::start(
-            vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
-            vec![(SESSION, session), (AGENT, agent(&["a"], None))],
-            &[],
-            0.0,
-        )
-        .await;
-        let on_tcp = gw.call(SESSION, "/v1/messages", "{}").await;
-        assert_eq!(on_tcp.status, 401);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(b, json!([{"path": "/a/", "body": "{\"ok\":true}"}]));
+            let mut session = agent(&["a"], None);
+            session.listener = ListenerId::Session("s1".into());
+            let gw = Gw::start(
+                vec![provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None)],
+                vec![(SESSION, session), (AGENT, agent(&["a"], None))],
+                &[],
+                0.0,
+            )
+            .await;
+            let on_tcp = gw.call(SESSION, "/v1/messages", "{}").await;
+            assert_eq!(on_tcp.status, 401);
 
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("gateway.sock");
-        saman::spawn(
-            "test-server",
-            listen::serve_unix(
-                gw.gw.clone(),
-                UnixListener::bind(&path).unwrap(),
-                ListenerId::Session("s1".into()),
-            ),
-        )
-        .detach("a test server ends with the test");
-        let on_socket = |token: &'static str| {
-            Request::post("/v1/messages")
-                .header(HOST, "localhost")
-                .header(AUTHORIZATION, format!("Bearer {token}"))
-                .body(Full::new(Bytes::from_static(b"{}")))
-                .unwrap()
-        };
-        let (mut sender, _conn) = open(UnixStream::connect(&path).await.unwrap()).await;
-        let reply = read(sender.send_request(on_socket(SESSION)).await.unwrap()).await;
-        assert_eq!(reply.status, 200, "{}", reply.body);
-        // and the loopback listener's token is no token on the session's socket
-        let (mut sender, _conn) = open(UnixStream::connect(&path).await.unwrap()).await;
-        let reply = read(sender.send_request(on_socket(AGENT)).await.unwrap()).await;
-        assert_eq!(reply.status, 401);
-        assert_eq!(mock.requests().len(), 1);
-    });
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("gateway.sock");
+            saman::spawn(
+                "test-server",
+                listen::serve_unix(
+                    gw.gw.clone(),
+                    UnixListener::bind(&path).unwrap(),
+                    ListenerId::Session("s1".into()),
+                ),
+            )
+            .detach("a test server ends with the test");
+            let on_socket = |token: &'static str| {
+                Request::post("/v1/messages")
+                    .header(HOST, "localhost")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Full::new(Bytes::from_static(b"{}")))
+                    .unwrap()
+            };
+            let (mut sender, _conn) = open(UnixStream::connect(&path).await.unwrap()).await;
+            let reply = read(sender.send_request(on_socket(SESSION)).await.unwrap()).await;
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            // and the loopback listener's token is no token on the session's socket
+            let (mut sender, _conn) = open(UnixStream::connect(&path).await.unwrap()).await;
+            let reply = read(sender.send_request(on_socket(AGENT)).await.unwrap()).await;
+            assert_eq!(reply.status, 401);
+            assert_eq!(mock.requests(b).len(), 1);
+        });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1201,10 +1393,11 @@ fn editor_gw_providers(base: &str) -> Vec<Provider> {
 
 #[test]
 fn the_editor_route_passes_the_body_unchanged() {
+    saman::entry(|b| {
     saman::Executor::new(2)
         .unwrap()
         .block_on(async {
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/api/v1/chat/completions", "body": "{\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":1}}"}
     ]));
     let mut providers = editor_gw_providers(&mock.url("/api/v1"));
@@ -1232,7 +1425,7 @@ fn the_editor_route_passes_the_body_unchanged() {
             .await;
         assert_eq!(reply.status, 200, "{}", reply.body);
     }
-    for request in mock.requests() {
+    for request in mock.requests(b) {
         assert_eq!(request["path"], "/api/v1/chat/completions");
         assert_eq!(
             request["body"], sent,
@@ -1240,16 +1433,18 @@ fn the_editor_route_passes_the_body_unchanged() {
         );
         assert_eq!(request["headers"]["authorization"], "Bearer sk-or");
     }
-    assert_eq!(mock.requests().len(), 2);
+    assert_eq!(mock.requests(b).len(), 2);
         });
+}).unwrap();
 }
 
 #[test]
 fn the_editor_route_never_falls_back() {
+    saman::entry(|b| {
     saman::Executor::new(2)
         .unwrap()
         .block_on(async {
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/o/", "status": 429, "body": "{\"error\":\"later\"}", "headers": {"Retry-After": "9"}},
         {"path": "/p2/", "body": "{}"}
     ]));
@@ -1267,19 +1462,21 @@ fn the_editor_route_never_falls_back() {
     assert_eq!(reply.status, 429);
     assert_eq!(reply.headers[RETRY_AFTER], "9");
     assert_eq!(reply.body, "{\"error\":\"later\"}");
-    assert_eq!(mock.paths(), vec!["/o/chat/completions"]);
+    assert_eq!(mock.paths(b), vec!["/o/chat/completions"]);
     assert!(fallbacks(&gw.pending()).is_empty());
         });
+}).unwrap();
 }
 
 #[test]
 fn the_editor_route_streams_sse() {
+    saman::entry(|b| {
     saman::Executor::new(2)
         .unwrap()
         .block_on(async {
     let keep_alive = ": OPENROUTER PROCESSING\n\n";
     let last = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n";
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/api/v1/chat/completions", "chunks": [[0, keep_alive], [1500, last]]}
     ]));
     let mut gw = Gw::start(
@@ -1309,14 +1506,16 @@ fn the_editor_route_streams_sse() {
     let row = gw.row().await;
     assert_eq!((row.input, row.output), (3, 4));
         });
+}).unwrap();
 }
 
 #[test]
 fn the_editor_route_records_a_spend_row_with_no_job() {
-    saman::Executor::new(2)
+    saman::entry(|b| {
+        saman::Executor::new(2)
         .unwrap()
         .block_on(async {
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/ol/api/chat", "body": "{\"done\":true,\"prompt_eval_count\":7,\"eval_count\":3}"}
     ]));
     let mut gw = Gw::start(
@@ -1346,72 +1545,80 @@ fn the_editor_route_records_a_spend_row_with_no_job() {
     gw.settled().await;
     assert_eq!(book.rows(), vec![row]);
         });
+    })
+    .unwrap();
 }
 
 /// A key the hub forgot (`Keys::remove`, `gateway/revoke-key`) is no key for the next request, whoever sends it; another
 /// provider's key keeps working.
 #[test]
 fn a_request_after_a_revoke_is_refused_and_another_providers_key_works() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([{"path": "/", "body": "{}"}]));
-        let mut providers = editor_gw_providers(&mock.url("/api/v1"));
-        providers.push(provider(
-            "other",
-            Kind::Openai,
-            &mock.url("/api/v1"),
-            Auth::Bearer,
-        ));
-        let gw = Gw::start(
-            providers,
-            vec![(EDITOR, Registration::editor())],
-            &[("or", "sk-or"), ("other", "sk-other")],
-            0.0,
-        )
-        .await;
-        assert_eq!(
-            gw.call(EDITOR, "/p/or/chat/completions", "{}").await.status,
-            200
-        );
-        assert!(gw.keys.write().unwrap().remove("or"));
-        let reply = gw.call(EDITOR, "/p/or/chat/completions", "{}").await;
-        assert_eq!(reply.status, 503);
-        assert_eq!(
-            reply.json()["error"]["message"],
-            "no key for or in the drgnx hub"
-        );
-        assert_eq!(
-            gw.call(EDITOR, "/p/other/chat/completions", "{}")
-                .await
-                .status,
-            200
-        );
-    });
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(b, json!([{"path": "/", "body": "{}"}]));
+            let mut providers = editor_gw_providers(&mock.url("/api/v1"));
+            providers.push(provider(
+                "other",
+                Kind::Openai,
+                &mock.url("/api/v1"),
+                Auth::Bearer,
+            ));
+            let gw = Gw::start(
+                providers,
+                vec![(EDITOR, Registration::editor())],
+                &[("or", "sk-or"), ("other", "sk-other")],
+                0.0,
+            )
+            .await;
+            assert_eq!(
+                gw.call(EDITOR, "/p/or/chat/completions", "{}").await.status,
+                200
+            );
+            assert!(gw.keys.write().unwrap().remove("or"));
+            let reply = gw.call(EDITOR, "/p/or/chat/completions", "{}").await;
+            assert_eq!(reply.status, 503);
+            assert_eq!(
+                reply.json()["error"]["message"],
+                "no key for or in the drgnx hub"
+            );
+            assert_eq!(
+                gw.call(EDITOR, "/p/other/chat/completions", "{}")
+                    .await
+                    .status,
+                200
+            );
+        });
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_editor_route_without_a_key_is_503_and_need_keys() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let mock = Mock::start(json!([{"path": "/", "body": "{}"}]));
-        let mut gw = Gw::start(
-            editor_gw_providers(&mock.url("/api/v1")),
-            vec![(EDITOR, Registration::editor())],
-            &[],
-            0.0,
-        )
-        .await;
-        let reply = gw.call(EDITOR, "/p/or/chat/completions", "{}").await;
-        assert_eq!(reply.status, 503);
-        let error = reply.json();
-        assert_eq!(error["error"]["type"], "api_error");
-        assert_eq!(error["error"]["message"], "no key for or in the drgnx hub");
-        assert_eq!(
-            gw.pending(),
-            vec![GatewayEvent::NeedKeys {
-                providers: vec!["or".into()]
-            }]
-        );
-        assert!(mock.requests().is_empty());
-    });
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let mock = Mock::start(b, json!([{"path": "/", "body": "{}"}]));
+            let mut gw = Gw::start(
+                editor_gw_providers(&mock.url("/api/v1")),
+                vec![(EDITOR, Registration::editor())],
+                &[],
+                0.0,
+            )
+            .await;
+            let reply = gw.call(EDITOR, "/p/or/chat/completions", "{}").await;
+            assert_eq!(reply.status, 503);
+            let error = reply.json();
+            assert_eq!(error["error"]["type"], "api_error");
+            assert_eq!(error["error"]["message"], "no key for or in the drgnx hub");
+            assert_eq!(
+                gw.pending(),
+                vec![GatewayEvent::NeedKeys {
+                    providers: vec!["or".into()]
+                }]
+            );
+            assert!(mock.requests(b).is_empty());
+        });
+    })
+    .unwrap();
 }
 
 // ------------------------------------------------------------------------------------------ the tap
@@ -1479,12 +1686,13 @@ impl Exchange for One {
 
 #[test]
 fn a_tap_sees_every_attempt_with_its_chunks() {
+    saman::entry(|b| {
     saman::Executor::new(2)
         .unwrap()
         .block_on(async {
     // Pattern C: the reply is read to its end, and the tap's line ends before the upstream body does, so both lines
     // are complete when the reply is.
-    let mock = Mock::start(json!([
+    let mock = Mock::start(b, json!([
         {"path": "/a/", "status": 429, "body": "{\"error\":\"slow down\"}", "headers": {"Retry-After": "3"}},
         {"path": "/b/", "chunks": [[0, MESSAGE_START], [20, MESSAGE_DELTA], [20, MESSAGE_STOP]]}
     ]));
@@ -1568,64 +1776,68 @@ fn a_tap_sees_every_attempt_with_its_chunks() {
         .expect("the client's own body, as it was rewritten");
     assert!(client.contains("\"model\":\"x\""), "{client}");
         });
+}).unwrap();
 }
 
 #[test]
 fn a_hang_up_is_recorded_as_client_left() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        // Pattern C: the mock says the upstream was hung up on; the gateway ends the tap's line before it drops the
-        // upstream body, so the line is ended by then.
-        let mut chunks = vec![json!([0, MESSAGE_START])];
-        chunks.extend((0..40).map(|_| json!([100, ": tick\n\n"])));
-        let mut mock = Mock::start(json!([{"path": "/p/or/", "chunks": chunks}]));
-        let gw = Gw::start(
-            editor_gw_providers(&mock.url("/p/or")),
-            vec![(EDITOR, Registration::editor())],
-            &[("or", "sk-or-editor")],
-            0.0,
-        )
-        .await;
-        let taps = Taps::default();
-        let seen = taps.0.clone();
-        gw.gw.set_tap(Arc::new(taps));
-        let (mut sender, conn) =
-            open(TcpStream::connect(("127.0.0.1", gw.port)).await.unwrap()).await;
-        let response = sender
-            .send_request(gw.request(EDITOR, "/p/or/chat/completions", "{\"stream\":true}"))
-            .await
-            .unwrap();
-        let mut body = response.into_body();
-        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
-        assert!(text(&first).starts_with("event: message_start"));
-        drop(body);
-        drop(sender);
-        drop(conn);
-        mock.hang_up().await;
-        let seen = saman::lock(&seen).clone();
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        let s = &seen[0];
-        assert_eq!(
-            (
-                s.provider.as_str(),
-                s.path.as_str(),
-                s.attempt,
-                s.of,
-                s.status
-            ),
-            ("or", "/chat/completions", 1, 1, Some(200))
-        );
-        assert!(s.client.is_none(), "the editor's body is sent as it came");
-        match s.end {
-            Some(End::ClientLeft { chunk }) => {
-                assert!(
-                    chunk >= 1 && chunk == s.chunks.len(),
-                    "{chunk} of {:?}",
-                    s.chunks
-                );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            // Pattern C: the mock says the upstream was hung up on; the gateway ends the tap's line before it drops the
+            // upstream body, so the line is ended by then.
+            let mut chunks = vec![json!([0, MESSAGE_START])];
+            chunks.extend((0..40).map(|_| json!([100, ": tick\n\n"])));
+            let mut mock = Mock::start(b, json!([{"path": "/p/or/", "chunks": chunks}]));
+            let gw = Gw::start(
+                editor_gw_providers(&mock.url("/p/or")),
+                vec![(EDITOR, Registration::editor())],
+                &[("or", "sk-or-editor")],
+                0.0,
+            )
+            .await;
+            let taps = Taps::default();
+            let seen = taps.0.clone();
+            gw.gw.set_tap(Arc::new(taps));
+            let (mut sender, conn) =
+                open(TcpStream::connect(("127.0.0.1", gw.port)).await.unwrap()).await;
+            let response = sender
+                .send_request(gw.request(EDITOR, "/p/or/chat/completions", "{\"stream\":true}"))
+                .await
+                .unwrap();
+            let mut body = response.into_body();
+            let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert!(text(&first).starts_with("event: message_start"));
+            drop(body);
+            drop(sender);
+            drop(conn);
+            mock.hang_up().await;
+            let seen = saman::lock(&seen).clone();
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            let s = &seen[0];
+            assert_eq!(
+                (
+                    s.provider.as_str(),
+                    s.path.as_str(),
+                    s.attempt,
+                    s.of,
+                    s.status
+                ),
+                ("or", "/chat/completions", 1, 1, Some(200))
+            );
+            assert!(s.client.is_none(), "the editor's body is sent as it came");
+            match s.end {
+                Some(End::ClientLeft { chunk }) => {
+                    assert!(
+                        chunk >= 1 && chunk == s.chunks.len(),
+                        "{chunk} of {:?}",
+                        s.chunks
+                    );
+                }
+                ref other => panic!("{other:?}"),
             }
-            ref other => panic!("{other:?}"),
-        }
-    });
+        });
+    })
+    .unwrap();
 }
 
 // ------------------------------------------------------------------------------------------ in flight (test-hooks)
@@ -1650,66 +1862,73 @@ impl Ledger for Held {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_request_is_in_flight_until_its_event_is_sent() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        // Pattern C: the client has read its whole answer, and the spend row is held: the request still counts in flight
-        // (its event is not in the channel yet); once the row is let go and the event is sent, nothing does.
-        let mock = Mock::start(json!([
-            {"path": "/a/", "chunks": [[0, MESSAGE_START], [0, MESSAGE_STOP]]}
-        ]));
-        let registry = Arc::new(Mem(
-            [(token_hash(AGENT.as_bytes()), agent(&["a"], None))].into()
-        ));
-        let providers = Arc::new(RwLock::new(
-            [(
-                "a".to_owned(),
-                provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None),
-            )]
-            .into(),
-        ));
-        let ledger = Arc::new(Held(tokio::sync::Semaphore::new(0)));
-        let (tx, mut events) = mpsc::unbounded_channel();
-        let upstream =
-            Upstream::with_proxy(UpstreamOpts::default(), Matcher::builder().build()).unwrap();
-        let gw = Gateway::new(
-            registry,
-            providers,
-            Arc::new(RwLock::new(Keys::new())),
-            ledger.clone(),
-            tx,
-            upstream,
-        );
-        let in_flight = gw.in_flight();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let serving = saman::spawn("test-server", listen::serve_tcp(gw.clone(), listener, port));
-        let (mut sender, _conn) =
-            open(TcpStream::connect(("127.0.0.1", port)).await.unwrap()).await;
-        let request = Request::post("/v1/messages")
-            .header(HOST, format!("127.0.0.1:{port}"))
-            .header(AUTHORIZATION, format!("Bearer {AGENT}"))
-            .header(CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from_static(b"{}")))
-            .unwrap();
-        let reply = read(sender.send_request(request).await.unwrap()).await;
-        assert_eq!(reply.status, 200);
-        assert_eq!(in_flight.get(), 1, "answered, its event not sent");
-        assert!(events.try_recv().is_err());
-        ledger.0.add_permits(1);
-        let event = stund::real::timeout(Duration::from_secs(30), events.recv())
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            // Pattern C: the client has read its whole answer, and the spend row is held: the request still counts in flight
+            // (its event is not in the channel yet); once the row is let go and the event is sent, nothing does.
+            let mock = Mock::start(
+                b,
+                json!([
+                    {"path": "/a/", "chunks": [[0, MESSAGE_START], [0, MESSAGE_STOP]]}
+                ]),
+            );
+            let registry = Arc::new(Mem(
+                [(token_hash(AGENT.as_bytes()), agent(&["a"], None))].into()
+            ));
+            let providers = Arc::new(RwLock::new(
+                [(
+                    "a".to_owned(),
+                    provider("a", Kind::Anthropic, &mock.url("/a"), Auth::None),
+                )]
+                .into(),
+            ));
+            let ledger = Arc::new(Held(tokio::sync::Semaphore::new(0)));
+            let (tx, mut events) = mpsc::unbounded_channel();
+            let upstream =
+                Upstream::with_proxy(UpstreamOpts::default(), Matcher::builder().build()).unwrap();
+            let gw = Gateway::new(
+                registry,
+                providers,
+                Arc::new(RwLock::new(Keys::new())),
+                ledger.clone(),
+                tx,
+                upstream,
+            );
+            let in_flight = gw.in_flight();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let serving =
+                saman::spawn("test-server", listen::serve_tcp(gw.clone(), listener, port));
+            let (mut sender, _conn) =
+                open(TcpStream::connect(("127.0.0.1", port)).await.unwrap()).await;
+            let request = Request::post("/v1/messages")
+                .header(HOST, format!("127.0.0.1:{port}"))
+                .header(AUTHORIZATION, format!("Bearer {AGENT}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Full::new(Bytes::from_static(b"{}")))
+                .unwrap();
+            let reply = read(sender.send_request(request).await.unwrap()).await;
+            assert_eq!(reply.status, 200);
+            assert_eq!(in_flight.get(), 1, "answered, its event not sent");
+            assert!(events.try_recv().is_err());
+            ledger.0.add_permits(1);
+            let event = stund::real::timeout(Duration::from_secs(30), events.recv())
+                .await
+                .expect("the event within 30 s")
+                .expect("the channel is open");
+            assert!(matches!(event, GatewayEvent::Request(_)), "{event:?}");
+            // the count goes once the task that sent the event ends; nothing else holds one
+            drop(serving);
+            drop((sender, gw));
+            stund::real::timeout(Duration::from_secs(30), async {
+                while events.recv().await.is_some() {}
+            })
             .await
-            .expect("the event within 30 s")
-            .expect("the channel is open");
-        assert!(matches!(event, GatewayEvent::Request(_)), "{event:?}");
-        // the count goes once the task that sent the event ends; nothing else holds one
-        drop(serving);
-        drop((sender, gw));
-        stund::real::timeout(Duration::from_secs(30), async {
-            while events.recv().await.is_some() {}
-        })
-        .await
-        .expect("the gateway settled within 30 s");
-        assert_eq!(in_flight.get(), 0);
-    });
+            .expect("the gateway settled within 30 s");
+            assert_eq!(in_flight.get(), 0);
+        });
+    })
+    .unwrap();
 }
 
 /// The same missing key is named again once a minute has passed on the clock, not before and not never.

@@ -88,7 +88,7 @@ pub async fn recover(front: &dyn Host) {
         })
     };
     for job in rows {
-        let Some(done) = front.exec().done(&job) else {
+        let Some(done) = front.exec().done(&job).await else {
             drop_row(job).await;
             continue;
         };
@@ -105,7 +105,18 @@ pub async fn recover(front: &dyn Host) {
         deliver(front, &done).await;
     }
     // a job that ended with no row on file: the hub died between its result and the row
-    for r in front.exec().list(None, false) {
+    let listed = match front.exec().list(None, false).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            // the jobs cannot be read: the sweep is not done, and the log says so (the next start sweeps again)
+            tracing::warn!(
+                "wake: the ended jobs with no row on file are not swept: {}",
+                e.message
+            );
+            return;
+        }
+    };
+    for r in listed {
         let Some(sid) = r.session.clone() else {
             continue;
         };
@@ -119,7 +130,7 @@ pub async fn recover(front: &dyn Host) {
             }
             Err(_) => true,
         };
-        let Some(done) = front.exec().done(&r.id) else {
+        let Some(done) = front.exec().done(&r.id).await else {
             continue;
         };
         if held {
@@ -141,7 +152,7 @@ async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
         return false;
     };
     let (id, key) = (sid.to_owned(), wake_key(job));
-    let entries = crate::clock::blocking(move || store.load(&id))
+    let entries = crate::clock::blocking(move |b| store.load(b, &id))
         .await
         .unwrap_or_default();
     entries.iter().any(|e| {
@@ -160,7 +171,15 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
         // a change or a resync alike: the jobs are read from the store, which is the truth
         changes.next().await;
         let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        for r in front.exec().list(None, true) {
+        let running = match front.exec().list(None, true).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                // an unreadable store is no "no jobs": what was told stays told until a read succeeds
+                tracing::warn!("wake: the running jobs cannot be read: {}", e.message);
+                continue;
+            }
+        };
+        for r in running {
             if let Some(sid) = r.session {
                 now.entry(sid).or_default().push(r.id);
             }

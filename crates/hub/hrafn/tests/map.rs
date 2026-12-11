@@ -69,12 +69,12 @@ async fn index(s: &CodeStore, files: &[(String, String)]) {
     refresh(
         s,
         &l,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
@@ -90,7 +90,9 @@ fn owned(files: &[(&str, &str)]) -> Vec<(String, String)> {
 
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store_on(&dir.path().join("code.db"))
+        .await
+        .unwrap();
     index(&s, &owned(BASE)).await;
     let t = s
         .tree_open("t", "/w/t", "/g/t", DoorKind::Cli)
@@ -102,7 +104,9 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
 /// TREE's version of PATH with TEXT, as the overlay writes it.
 async fn put(s: &CodeStore, t: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols, refs) = hrafn::index::built_refs(crate::set(), &l, text.as_bytes());
+    let (l2, bytes) = (l.clone(), text.as_bytes().to_vec());
+    let (chunks, symbols, refs) =
+        crate::on_class(move |b| hrafn::index::built_refs(b, crate::set(b), &l2, &bytes)).await;
     let row = FileRow {
         path: path.into(),
         blob: Some(l.blob.clone()),
@@ -181,7 +185,9 @@ fn chain() -> Vec<(String, String)> {
 fn the_map_keeps_to_its_budget_and_grows_with_it() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         index(&s, &chain()).await;
         let mut rows = 0;
         for budget in [256, 512, 1024, 4000] {
@@ -259,7 +265,9 @@ fn a_worktree_map_is_its_own() {
 fn usages_of_fields_constants_and_path_calls_are_found() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let files = [
             (
                 "src/spec.rs",
@@ -327,7 +335,9 @@ fn usages_of_fields_constants_and_path_calls_are_found() {
 fn usages_through_assignments_nested_fields_and_path_calls_in_closures() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let files = [
             (
                 "src/engine_limits.rs",
@@ -387,7 +397,9 @@ fn usages_through_assignments_nested_fields_and_path_calls_in_closures() {
 fn usages_of_types_and_qualified_names_are_found() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let s = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let files = [
             (
                 "src/wire.rs",

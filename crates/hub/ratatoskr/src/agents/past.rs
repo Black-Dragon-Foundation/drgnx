@@ -7,7 +7,7 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use runstav::methods::past::{
     PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned, PastSearch,
-    PastStatus,
+    PastSession, PastStatus,
 };
 use runstav::wire::Error;
 use serde_json::json;
@@ -25,21 +25,32 @@ pub use dromi::{Grant, checked_file};
 /// The hub's index and roots as the settings have them: `<state>/hub/history.db` and the home's CLIs that
 /// `agents.history-providers` lists; with `agents.history` off the index is deleted and the answer is
 /// false.
-fn ready(f: &Front) -> Result<bool, Error> {
+async fn ready(f: &Front) -> Result<bool, Error> {
     let dirs = f
         .dirs
         .get()
         .ok_or_else(|| internal("the store is not open"))?;
-    let cur = f.settings.current();
-    let v = &cur.loaded.values;
     let db = dirs.hub.join(DB);
-    if !v.agents_history {
-        f.core.past.off(&db);
+    let roots = {
+        let cur = f.settings.current();
+        let v = &cur.loaded.values;
+        if v.agents_history {
+            Some(
+                Roots::of(&dirs.home, |n| std::env::var(n).ok())
+                    .only(&v.agents_history_providers)
+                    .within(v.agents_history_days),
+            )
+        } else {
+            None
+        }
+    };
+    let Some(roots) = roots else {
+        let me = f.core.past.clone();
+        crate::clock::blocking(move |b| me.off(b, &db))
+            .await
+            .map_err(|e| internal(format!("past sessions off: {e}")))?;
         return Ok(false);
-    }
-    let roots = Roots::of(&dirs.home, |n| std::env::var(n).ok())
-        .only(&v.agents_history_providers)
-        .within(v.agents_history_days);
+    };
     if f.core.past.roots().as_ref() != Some(&roots) {
         f.core.past.configure(db, roots);
     }
@@ -53,11 +64,11 @@ fn off() -> Error {
 
 /// Scan on a blocking thread.
 pub async fn scan_now(f: &Front) -> Result<u64, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Ok(0);
     }
     let me = f.core.past.clone();
-    let (n, _changed) = crate::clock::blocking(move || me.scan_changed())
+    let (n, _changed) = crate::clock::blocking(move |b| me.scan_changed(b))
         .await
         .map_err(|e| internal(format!("the scan: {e}")))?
         .map_err(internal)?;
@@ -66,11 +77,11 @@ pub async fn scan_now(f: &Front) -> Result<u64, Error> {
 
 /// Scan the folders of PATHS (what the OS named) on a blocking thread.
 async fn scan_named(f: &Front, paths: Vec<PathBuf>) -> Result<u64, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Ok(0);
     }
     let me = f.core.past.clone();
-    let (n, _changed) = crate::clock::blocking(move || me.scan_touched(&paths))
+    let (n, _changed) = crate::clock::blocking(move |b| me.scan_touched(b, &paths))
         .await
         .map_err(|e| internal(format!("the scan: {e}")))?
         .map_err(internal)?;
@@ -115,18 +126,18 @@ impl Watch {
     }
 
     /// The OS watches the folders ROOTS keep sessions in, and only those. Whether that changed what is watched.
-    fn set(&mut self, roots: &Roots) -> bool {
+    fn set(&mut self, b: &saman::Blocking, roots: &Roots) -> bool {
         use notify::Watcher as _;
         let mut want: HashSet<(PathBuf, bool)> = HashSet::new();
         let mut each = |dir: PathBuf| {
             let mut at = dir.as_path();
-            if at.is_dir() {
+            if eitri::fs::is_dir(b, at) {
                 want.insert((dir.clone(), true));
                 return;
             }
             while let Some(p) = at.parent() {
                 at = p;
-                if at.is_dir() {
+                if eitri::fs::is_dir(b, at) {
                     want.insert((at.to_path_buf(), false));
                     return;
                 }
@@ -199,12 +210,24 @@ pub async fn follow(f: Arc<Front>) {
     let mut named: Vec<PathBuf> = Vec::new();
     loop {
         if f.dirs.get().is_some() {
-            match ready(&f) {
+            match ready(&f).await {
                 Ok(true) => {
-                    if let (Some(w), Some(roots)) = (watch.as_mut(), f.core.past.roots())
-                        && w.set(&roots)
+                    if let Some(roots) = f.core.past.roots()
+                        && let Some(mut w) = watch.take()
                     {
-                        all = true;
+                        let hop = saman::blocking::FS
+                            .run("past-watch", move |b| {
+                                let changed = w.set(b, &roots);
+                                (w, changed)
+                            })
+                            .await;
+                        match hop {
+                            Ok((w, changed)) => {
+                                watch = Some(w);
+                                all |= changed;
+                            }
+                            Err(e) => tracing::warn!("past sessions: {e}"),
+                        }
                     }
                     let done = if all {
                         scan_now(&f).await
@@ -245,19 +268,32 @@ pub async fn follow(f: Arc<Front>) {
 }
 
 pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Err(off());
     }
-    Ok(PastHits {
-        hits: f.core.past.search(&p.query.0).map_err(internal)?,
-    })
+    let me = f.core.past.clone();
+    let query = p.query.0;
+    let hits = crate::clock::blocking(move |b| me.search(b, &query))
+        .await
+        .map_err(|e| internal(format!("the search: {e}")))?
+        .map_err(internal)?;
+    Ok(PastHits { hits })
+}
+
+/// The session of REF and its file, read from the index on a blocking thread.
+async fn found(f: &Front, p: PastProvider, id: String) -> Result<(PastSession, PathBuf), Error> {
+    let me = f.core.past.clone();
+    crate::clock::blocking(move |b| me.find(b, p, &id))
+        .await
+        .map_err(|e| internal(format!("the session: {e}")))?
+        .map_err(err)
 }
 
 pub async fn open(f: &Front, _: &Caller, p: PastRef) -> Result<PastOpened, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Err(off());
     }
-    let (session, _path) = f.core.past.find(p.provider, &p.id.0).map_err(err)?;
+    let (session, _path) = found(f, p.provider, p.id.0).await?;
     let provider = provider_of(p.provider);
     let view = format!("{VIEW}{}:{}", provider.name(), session.id);
     Ok(PastOpened {
@@ -303,7 +339,7 @@ pub async fn status(
     _: &Caller,
     _: runstav::methods::Empty,
 ) -> Result<PastStatus, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Ok(PastStatus {
             on: false,
             sessions: 0,
@@ -311,7 +347,7 @@ pub async fn status(
         });
     }
     let me = f.core.past.clone();
-    let drift = crate::clock::blocking(move || me.drift())
+    let drift = crate::clock::blocking(move |b| me.drift(b))
         .await
         .map_err(|e| internal(format!("the status: {e}")))?
         .map_err(internal)?;
@@ -323,17 +359,21 @@ pub async fn status(
 }
 
 pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed, Error> {
-    if !ready(f)? {
+    if !ready(f).await? {
         return Err(off());
     }
-    let (session, path) = f.core.past.find(p.provider, &p.id.0).map_err(err)?;
+    let (session, path) = found(f, p.provider, p.id.0).await?;
     let provider = provider_of(p.provider);
     let roots = f.core.past.roots().unwrap_or_default();
     let root = roots
         .root(provider)
         .ok_or_else(|| err("that CLI's folder is not known"))?
         .to_path_buf();
-    let file = checked_file(&root, &path).map_err(err)?;
+    let (checked_root, checked_path) = (root.clone(), path.clone());
+    let file = crate::clock::blocking(move |b| checked_file(b, &checked_root, &checked_path))
+        .await
+        .map_err(|e| internal(format!("the session's file: {e}")))?
+        .map_err(err)?;
     let cwd = session
         .cwd
         .clone()

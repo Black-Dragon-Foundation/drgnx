@@ -1,0 +1,9 @@
+{"scenario": "lifecycle/a-newer-work-db-is-refused", "requires": ["v1"], "doc": "A work.db that a newer hub made is a source store: this hub refuses it, leaves the file as it is, keeps no copy and says in status how to go on. Other methods of the hub still answer."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql", "sql": ["update kv set value = '99' where key = 'schema'", "insert into event (at, kind) values (1.0, 'new')"]}
+{"do": "start", "hub": "h"}
+{"do": "sql_expect", "sql": "select count(*) from event", "rows": [[1]]}
+{"do": "file", "path": "$DATA/backup", "exists": false}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"store": {"writer": "not-ready", "not_ready": "$string"}}}}

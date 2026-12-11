@@ -3,9 +3,9 @@
 use crate::CellId;
 use crate::cell::Value;
 use crate::engine::Engine;
-use crate::model::{Model, ModelRef, Obj};
+use crate::model::{Dyn, Model, ModelRef, Obj};
 use crate::propagate::{ALL, OBJECT};
-use crate::slab::StateNode;
+use crate::slab::{SlabId, StateNode};
 
 /// The read context: exists only while the engine runs a formula. Every read through it is recorded as an edge.
 pub struct Rd<'e> {
@@ -29,6 +29,17 @@ impl Rd<'_> {
             .core
             .read_with(self.e, o.cell, 1u64 << bit, |v: &M| get(v).clone())
     }
+
+    /// Field NAME of the M at O, recorded as (object, field bit) like a typed reader; `None` when M has no such field.
+    pub fn read_dyn<M: Model>(&self, o: ModelRef, name: &str) -> Option<Dyn> {
+        let i = M::schema().fields.iter().position(|f| f.name == name)?;
+        let i = u32::try_from(i).ok()?;
+        Some(
+            self.e
+                .core
+                .read_with(self.e, o.cell, 1u64 << i, |v: &M| M::field_dyn(v, i)),
+        )
+    }
 }
 
 impl Wr<'_> {
@@ -51,6 +62,15 @@ impl Wr<'_> {
     pub fn insert<T: Model>(&mut self, v: T) -> Obj<T> {
         let core = &self.e.core;
         let cell = core.alloc(core.model_slab.get(), Box::new(StateNode(v)), OBJECT, 0);
+        Obj::from_ref(ModelRef { cell, aux: 0 })
+    }
+
+    /// A new model object holding V in slab S: [`Engine::drop_slab`] removes it with the slab (the way a replaced tree's
+    /// objects go).
+    pub fn insert_in<T: Model>(&mut self, s: SlabId, v: T) -> Obj<T> {
+        let core = &self.e.core;
+        let slab = core.slab_idx(s);
+        let cell = core.alloc(slab, Box::new(StateNode(v)), OBJECT, 0);
         Obj::from_ref(ModelRef { cell, aux: 0 })
     }
 }

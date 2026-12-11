@@ -273,6 +273,7 @@ pub(crate) fn seed(st: &mut State, b: &Value) -> Out {
 
 /// The fake-runner container behind an instance: `<prefix>-cloud-<id>`, labelled with the run. Only such names are
 /// ever created or removed.
+#[derive(Clone)]
 pub(crate) struct Podman {
     /// None: instances live in memory only.
     pub sock: Option<String>,
@@ -300,7 +301,7 @@ impl Podman {
         c
     }
 
-    pub fn start(&self, i: &Instance) {
+    pub fn start(&self, b: &saman::Blocking, i: &Instance) {
         let Some(sock) = &self.sock else { return };
         if i.seeded {
             return;
@@ -326,7 +327,9 @@ impl Podman {
             ]);
         }
         cmd.args(&self.run_opts);
-        let out = cmd.args(["--network", &self.network, &self.image]).output();
+        let out = cmd
+            .args(["--network", &self.network, &self.image])
+            .output(b);
         match out {
             Ok(o) if o.status.success() => {}
             Ok(o) => annall::err_line(&format!(
@@ -340,7 +343,7 @@ impl Podman {
         }
     }
 
-    pub fn stop(&self, i: &Instance) {
+    pub fn stop(&self, b: &saman::Blocking, i: &Instance) {
         let Some(sock) = &self.sock else { return };
         let name = self.container(i);
         if i.seeded || !name.starts_with(&format!("{}-cloud-", self.prefix)) {
@@ -348,7 +351,9 @@ impl Podman {
         }
         // best effort: a container that is gone already is as removed
         annall::done(
-            self.cmd(sock).args(["rm", "-f", "-t", "0", &name]).output(),
+            self.cmd(sock)
+                .args(["rm", "-f", "-t", "0", &name])
+                .output(b),
             "remove an instance's container",
         );
     }
@@ -356,19 +361,19 @@ impl Podman {
     /// The instance's console, where the image prints its host keys: the fake runner's `/run/fleet-console` (a
     /// container has no serial port, and systemd as its PID 1 sends nothing to `podman logs`). Empty until the image
     /// has written it; None without containers.
-    pub fn console(&self, i: &Instance) -> Option<String> {
+    pub fn console(&self, b: &saman::Blocking, i: &Instance) -> Option<String> {
         let sock = self.sock.as_ref().filter(|_| !i.seeded)?;
         let out = self
             .cmd(sock)
             .args(["exec", &self.container(i), "cat", "/run/fleet-console"])
-            .output()
+            .output(b)
             .ok()?;
         Some(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
     /// New host keys in the instance's container, its sshd restarted on them; returns once it has. False without
     /// containers.
-    pub fn rotate_hostkeys(&self, i: &Instance) -> bool {
+    pub fn rotate_hostkeys(&self, b: &saman::Blocking, i: &Instance) -> bool {
         let Some(sock) = self.sock.as_ref().filter(|_| !i.seeded) else {
             return false;
         };
@@ -376,7 +381,7 @@ impl Podman {
         let ok = self
             .cmd(sock)
             .args(["exec", &self.container(i), "sh", "-c", script])
-            .status()
+            .status(b)
             .is_ok_and(|s| s.success());
         if !ok {
             annall::err_line(&format!(

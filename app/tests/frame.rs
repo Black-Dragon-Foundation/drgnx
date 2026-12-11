@@ -1,0 +1,467 @@
+//! The app loop and its frames. The unit rows drive [`drgnx::frame::App`] with records; the `window` rows run the
+//! editor's binary against `ritari` (nh-recorder) with a temporary HOME and read the compositor's commit log.
+
+use drgnx::frame::{App, Changed};
+use skel::event::{ConfigureEv, FrameDoneEv, NHSHELL_STATE_SUSPENDED, Record, ShellEvent};
+
+const W: u64 = 7;
+
+fn configure(serial: u32, states: u32) -> Record {
+    Record::new(
+        ShellEvent::Configure(ConfigureEv {
+            w: 640,
+            h: 480,
+            states,
+            serial,
+        }),
+        W,
+        0,
+    )
+}
+
+fn frame_done() -> Record {
+    Record::new(ShellEvent::FrameDone(FrameDoneEv::default()), W, 0)
+}
+
+/// An app with one window that has drawn its first frame and seen it shown.
+fn shown(b: &saman::Blocking) -> App {
+    let mut app = App::new(b).unwrap();
+    app.add_window(W, (1024, 768), 120);
+    assert_eq!(app.step(configure(1, 0)).unwrap(), Changed::Redraw);
+    assert!(app.commit(b).is_some());
+    app.step(frame_done()).unwrap();
+    app
+}
+
+#[test]
+fn a_frame_done_without_a_change_commits_nothing() {
+    saman::entry(|b| {
+        let mut app = shown(b);
+        for _ in 0..50 {
+            assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+            assert!(app.commit(b).is_none());
+        }
+        assert_eq!(app.commits, 1);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_frame_waits_for_the_last_one_to_be_shown() {
+    saman::entry(|b| {
+        let mut app = App::new(b).unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1, 0)).unwrap();
+        let f = app.commit(b).unwrap();
+        assert_eq!(f.window, W);
+        assert_eq!(f.layers.len(), 1);
+        // a new size before the compositor showed the first frame: drawn after it
+        app.step(Record::new(
+            ShellEvent::Configure(ConfigureEv {
+                w: 800,
+                h: 600,
+                states: 0,
+                serial: 2,
+            }),
+            W,
+            0,
+        ))
+        .unwrap();
+        assert!(app.commit(b).is_none());
+        app.step(frame_done()).unwrap();
+        assert!(app.commit(b).is_some());
+        assert_eq!(app.commits, 2);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_suspended_window_commits_nothing() {
+    saman::entry(|b| {
+        let mut app = shown(b);
+        app.step(configure(2, NHSHELL_STATE_SUSPENDED)).unwrap();
+        assert!(app.commit(b).is_none());
+        app.step(configure(3, 0)).unwrap();
+        assert!(app.commit(b).is_some());
+    })
+    .unwrap();
+}
+
+mod window {
+    use std::ffi::OsStr;
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+    use stund::Instant;
+
+    /// A recorder (nh-recorder) on a manual clock: frames only on `present`.
+    struct Recorder {
+        /// Killed when the recorder is dropped.
+        _child: raun::proc::TestChild,
+        dir: tempfile::TempDir,
+    }
+
+    impl Recorder {
+        fn start(profile: &str) -> Recorder {
+            let bin = std::env::var_os("NH_RECORDER")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/nh-recorder")
+                });
+            let dir = tempfile::tempdir().unwrap();
+            let profile = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../crates/ui/ritari/profiles")
+                .join(format!("{profile}.json"));
+            let control = dir.path().join("control");
+            let mut child = raun::proc::TestChild::start(
+                &bin,
+                &[
+                    "--socket".as_ref(),
+                    "wl".as_ref(),
+                    "--clock".as_ref(),
+                    "manual".as_ref(),
+                    "--control".as_ref(),
+                    control.as_ref(),
+                    "--profile".as_ref(),
+                    profile.as_ref(),
+                ],
+                &[(stig::SYSTEM_RUNTIME_VAR, dir.path().as_os_str())],
+            )
+            .expect("spawn nh-recorder");
+            assert_eq!(child.read_line().unwrap(), "READY\n");
+            Recorder { _child: child, dir }
+        }
+
+        fn control(&self, b: &saman::Blocking, req: &str) -> String {
+            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
+            writeln!(s, "{req}").unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            assert!(line.contains("\"ok\":true"), "{req}: {line}");
+            line
+        }
+
+        /// Every toplevel commit so far, as the log has it.
+        fn toplevel_commits(&self, b: &saman::Blocking) -> Vec<serde_json::Value> {
+            let mut log: serde_json::Value =
+                serde_json::from_str(&self.control(b, r#"{"cmd":"log"}"#)).unwrap();
+            let serde_json::Value::Array(all) = log["commits"].take() else {
+                panic!("a log without commits");
+            };
+            all.into_iter()
+                .filter(|c| c["role"] == "toplevel")
+                .collect()
+        }
+
+        /// The toplevel commits that attached a buffer, so far.
+        fn buffer_commits(&self, b: &saman::Blocking) -> usize {
+            self.toplevel_commits(b)
+                .iter()
+                .filter(|c| !c["buffer"].is_null())
+                .count()
+        }
+
+        /// Wait (3 s at most) until `n` toplevel commits with a buffer are in the log.
+        fn wait_buffer_commits(&self, b: &saman::Blocking, n: usize) {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while self.buffer_commits(b) < n {
+                assert!(
+                    Instant::now() < deadline,
+                    "the editor never committed a frame"
+                );
+                stund::sleep_blocking(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// The serial a `configure` reply carries.
+    fn serial(reply: &str) -> u64 {
+        let v: serde_json::Value = serde_json::from_str(reply).unwrap();
+        v["serial"].as_u64().expect("a serial")
+    }
+
+    /// The editor's binary on `rec`, with HOME `home` and the extra environment `env`.
+    fn editor(
+        rec: &Recorder,
+        home: &Path,
+        env: &[(&str, &OsStr)],
+        args: &[&OsStr],
+    ) -> raun::proc::TestChild {
+        let display = rec.dir.path().join("wl");
+        let mut all: Vec<(&str, &OsStr)> = vec![
+            (stig::HOME_VAR, home.as_os_str()),
+            ("WAYLAND_DISPLAY", display.as_os_str()),
+        ];
+        all.extend_from_slice(env);
+        // a test never starts a hub (`ratatoskr ensure`) that would outlive it
+        let mut given: Vec<&OsStr> = vec![OsStr::new("--no-ensure")];
+        given.extend_from_slice(args);
+        raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &given, &all)
+            .expect("spawn drgnx")
+    }
+
+    /// Close the editor's window and wait for it to end (its log is flushed then).
+    fn close(b: &saman::Blocking, rec: &Recorder, mut ed: raun::proc::TestChild) {
+        rec.control(b, r#"{"cmd":"close","surface":"focused"}"#);
+        let st = ed.wait().unwrap();
+        assert!(st.success(), "drgnx ended with {st}");
+    }
+
+    /// The `point` of every trace event in the log under `state`.
+    fn trace_points(b: &saman::Blocking, state: &Path) -> Vec<String> {
+        let text = eitri::read_string(b, &state.join("log/drgnx.log"), 1 << 24).unwrap();
+        text.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| v["fields"]["point"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Every file under `dir`, relative to it.
+    fn files(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in eitri::fs::read_dir(b, &d).unwrap().flatten() {
+                let p = e.path();
+                if eitri::fs::is_dir(b, &p) {
+                    todo.push(p);
+                } else {
+                    out.push(p.strip_prefix(dir).unwrap().to_path_buf());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_first_frame_is_presented_with_no_hub_and_no_file() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let ed = editor(&rec, home.path(), &[], &[]);
+            rec.wait_buffer_commits(b, 1);
+            rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+            close(b, &rec, ed);
+            let points = trace_points(b, &home.path().join(".local/state/drgnx"));
+            let at = |p: &str| points.iter().position(|x| x == p);
+            let (start, commit, shown) = (
+                at("process-start").expect("process-start"),
+                at("first-commit").expect("first-commit"),
+                at("first-presented").expect("first-presented"),
+            );
+            assert!(start < commit && commit < shown, "{points:?}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn idle_window_wakes_zero_times() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            // the hub is there and the link is ready: a link that dials again waits on its backoff, a timed wakeup, and
+            // only a ready one waits on nothing (hub-client.md, "Idle"). The stub is at the socket the editor looks for.
+            let socket = runstav::paths::socket_path(
+                b,
+                &stig::Env::new(&[(stig::HOME_VAR, home.path().to_str().unwrap())], 0),
+            );
+            let pool = saman::Executor::new(1).unwrap();
+            let stub = pool.block_on(erindi::stub::Stub::start_at(&socket, false));
+            let ed = editor(&rec, home.path(), &[], &[]);
+            rec.wait_buffer_commits(b, 1);
+            rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+            let pid = u32::try_from(ed.pid()).unwrap();
+            // the first frame's callback and its log line settle first
+            vag::wakeups(b, pid, Duration::from_secs(1)).unwrap();
+            assert_eq!(stub.connections(), 1, "the link is ready before the count");
+            let w = vag::wakeups(b, pid, Duration::from_secs(10)).unwrap();
+            assert_eq!(w.total, 0, "{:?}", w.per_thread);
+            close(b, &rec, ed);
+            drop(stub);
+            drop(pool);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_minimised_window_does_no_work() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let ed = editor(&rec, home.path(), &[], &[]);
+            rec.wait_buffer_commits(b, 1);
+            rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+            rec.control(b, r#"{"cmd":"occlude"}"#);
+            let hidden = serial(&rec.control(b,
+            r#"{"cmd":"configure","surface":"focused","size":[800,600],"states":["suspended"]}"#,
+        ));
+            // shown again, it draws its new size: the configure that hid it never got a frame of its own
+            let back = serial(&rec.control(
+                b,
+                r#"{"cmd":"configure","surface":"focused","size":[800,600],"states":[]}"#,
+            ));
+            rec.control(b, r#"{"cmd":"unocclude"}"#);
+            rec.wait_buffer_commits(b, 2);
+            close(b, &rec, ed);
+            let acks: Vec<u64> = rec
+                .toplevel_commits(b)
+                .iter()
+                .filter_map(|c| c["ack_serial"].as_u64())
+                .collect();
+            assert!(!acks.contains(&hidden), "a suspended window drew: {acks:?}");
+            assert!(acks.contains(&back), "{acks:?}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_frame_commits_every_layer_atomically() {
+        saman::entry(|b2| {
+            use glitnir::geom::Rect;
+            use glitnir::layer::LayerKind;
+            use kvardi::Px;
+            use skel::api::{NHSHELL_ACK_CONTENT, ShellBackend, WindowDesc};
+            use skel::event::ShellEvent;
+            use skel::shell::{Native, Shell};
+            use std::os::unix::ffi::OsStrExt;
+
+            let rec = Recorder::start("mutter");
+            let display =
+                std::ffi::CString::new(rec.dir.path().join("wl").as_os_str().as_bytes()).unwrap();
+            let mut shell =
+                Native::new(skel::wayland::WaylandShell::open(b2, Some(&display)).unwrap());
+            let id = shell
+                .window(&WindowDesc {
+                    w: 200,
+                    h: 100,
+                    title: "t".into(),
+                    app_id: "drgnx.test".into(),
+                    flags: 0,
+                })
+                .unwrap();
+            // each wait has its own bound, from its own start: one bound over the whole test was used up by the waits before
+            // the last on a loaded machine, though every buffer came back
+            const BOUND: Duration = Duration::from_secs(5);
+            let deadline = Instant::now() + BOUND;
+            let serial = loop {
+                match shell.next_event().map(|r| r.event) {
+                    Some(ShellEvent::Configure(c)) => break c.serial,
+                    Some(_) => {}
+                    None => {
+                        assert!(Instant::now() < deadline, "no configure");
+                        stund::sleep_blocking(Duration::from_millis(5));
+                    }
+                }
+            };
+            shell
+                .backend()
+                .ack_configure(id, serial, NHSHELL_ACK_CONTENT)
+                .unwrap();
+            let root = shell
+                .window_mut(id)
+                .unwrap()
+                .layer(LayerKind::Root, None)
+                .unwrap();
+            // The xdg role's first commit (before the first configure) carries no buffer.
+            let before = rec.toplevel_commits(b2).len();
+            for n in 1..=3 {
+                let deadline = Instant::now() + BOUND;
+                // The compositor releases a replaced buffer after the commit that replaced it, and the log shows that
+                // commit before the release reaches the window. With every buffer held the window is starved: it
+                // posts FRAME_READY when the release comes, so that event, not a clock, says a buffer is free.
+                let b = loop {
+                    match shell.window_mut(id).unwrap().buffer(root, 200, 100) {
+                        Ok((b, _)) => break b,
+                        Err(_) => loop {
+                            match shell.next_event().map(|r| r.event) {
+                                Some(ShellEvent::FrameReady) => break,
+                                Some(_) => {}
+                                None => {
+                                    assert!(Instant::now() < deadline, "no buffer was released");
+                                    stund::sleep_blocking(Duration::from_millis(5));
+                                }
+                            }
+                        },
+                    }
+                };
+                let win = shell.window_mut(id).unwrap();
+                win.set_buffer(root, b, &[Rect::new(Px(0), Px(0), Px(200), Px(100))])
+                    .unwrap();
+                win.commit().unwrap();
+                rec.wait_buffer_commits(b2, n);
+                assert_eq!(
+                    rec.toplevel_commits(b2).len(),
+                    before + n,
+                    "one commit per Window::commit"
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    /// With `render.gpu = always` the editor wakes the GPU (lavapipe in the check image); the driver's shader cache goes
+    /// to the editor's own cache folder, so nothing else appears under `~/.cache`.
+    #[test]
+    fn a_gpu_run_writes_nothing_outside_its_own_cache() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let config = home.path().join(".config/drgnx");
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            eitri::fs::write(b, config.join("settings.toml"), "render.gpu = \"always\"\n").unwrap();
+            let ed = editor(&rec, home.path(), &[], &[]);
+            rec.wait_buffer_commits(b, 1);
+            // two more frames: the device the first one asked for draws them once it is awake
+            for (n, size) in [(2, "[800,600]"), (3, "[640,480]")] {
+                rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
+                rec.control(
+                    b,
+                    &format!(
+                        r#"{{"cmd":"configure","surface":"focused","size":{size},"states":[]}}"#
+                    ),
+                );
+                rec.wait_buffer_commits(b, n);
+            }
+            close(b, &rec, ed);
+            let cache = home.path().join(".cache");
+            let outside: Vec<PathBuf> = eitri::fs::read_dir(b, &cache)
+                .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<PathBuf>>())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| p.file_name() != Some(OsStr::new("drgnx")))
+                .collect();
+            assert!(
+                outside.is_empty(),
+                "the run wrote outside its cache folder: {outside:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn dev_profile_never_touches_the_install() {
+        saman::entry(|b| {
+            let rec = Recorder::start("mutter");
+            let home = tempfile::tempdir().unwrap();
+            let ed = editor(
+                &rec,
+                home.path(),
+                &[],
+                &["--profile".as_ref(), "dev".as_ref()],
+            );
+            rec.wait_buffer_commits(b, 1);
+            close(b, &rec, ed);
+            let written = files(b, home.path());
+            assert!(!written.is_empty());
+            for f in &written {
+                assert!(
+                    f.components().any(|c| c.as_os_str() == "drgnx")
+                        && f.iter().skip_while(|c| *c != "drgnx").nth(1) == Some(OsStr::new("dev")),
+                    "{} is outside the dev profile's folders",
+                    f.display()
+                );
+            }
+        })
+        .unwrap();
+    }
+}

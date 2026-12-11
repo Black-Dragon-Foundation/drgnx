@@ -162,12 +162,12 @@ impl Queue {
 }
 
 /// Whether tips A and B conflict (`git merge-tree` exits 1).  Blocking.
-fn conflict(dir: &Path, a: &str, b: &str) -> bool {
+fn conflict(b2: &saman::Blocking, dir: &Path, a: &str, b: &str) -> bool {
     crate::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["merge-tree", "--write-tree", "--name-only", a, b])
-        .output()
+        .output(b2)
         .is_ok_and(|o| o.status.code() == Some(1))
 }
 
@@ -188,9 +188,9 @@ pub struct Entry<'a> {
 
 /// E's turn in its job's queue, in DIR (the job's tree, HEAD its line).  With shared paths, a clean merge onto the
 /// line joining shared files both sides changed sends the task back for notes.  Blocking (git).
-pub fn turn(queue: &Queue, dir: &Path, e: Entry<'_>) -> villa::Result<Turn> {
+pub fn turn(b: &saman::Blocking, queue: &Queue, dir: &Path, e: Entry<'_>) -> villa::Result<Turn> {
     let (job, task) = (e.job, e.task);
-    let t = turn_of(queue, dir, e)?;
+    let t = turn_of(b, queue, dir, e)?;
     match &t {
         Turn::Merge => queue.say(job, task, "trial merge clean"),
         Turn::Wait(why) => queue.say(job, task, why),
@@ -200,7 +200,7 @@ pub fn turn(queue: &Queue, dir: &Path, e: Entry<'_>) -> villa::Result<Turn> {
     Ok(t)
 }
 
-fn turn_of(queue: &Queue, dir: &Path, e: Entry<'_>) -> villa::Result<Turn> {
+fn turn_of(b2: &saman::Blocking, queue: &Queue, dir: &Path, e: Entry<'_>) -> villa::Result<Turn> {
     let Entry {
         job,
         task,
@@ -215,7 +215,7 @@ fn turn_of(queue: &Queue, dir: &Path, e: Entry<'_>) -> villa::Result<Turn> {
         tip: tip.to_owned(),
         at,
     };
-    let batch = queue.place(job, r, live, size, |a, b| conflict(dir, &a.tip, &b.tip));
+    let batch = queue.place(job, r, live, size, |a, b| conflict(b2, dir, &a.tip, &b.tip));
     let Some(first) = batch.first() else {
         return Ok(Turn::Wait("the queue is empty".into()));
     };
@@ -230,7 +230,7 @@ fn turn_of(queue: &Queue, dir: &Path, e: Entry<'_>) -> villa::Result<Turn> {
         return Ok(Turn::Wait(format!("{} merges first", first.task)));
     }
     if let Some(globs) = shared {
-        let n = crate::orch::notes::needs(dir, tip, "HEAD", globs)?;
+        let n = crate::orch::notes::needs(b2, dir, tip, "HEAD", globs)?;
         if n.hunks.is_empty() && !n.files.is_empty() {
             queue.forget(job, task);
             return Ok(Turn::Back(format!(

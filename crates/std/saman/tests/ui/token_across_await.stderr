@@ -1,0 +1,19 @@
+error: future cannot be sent between threads safely
+  --> tests/ui/token_across_await.rs:11:33
+   |
+11 |     saman::entry(|b| needs_send(hold(b))).unwrap();
+   |                                 ^^^^^^^ future returned by `hold` is not `Send`
+   |
+   = help: within `Blocking`, the trait `Sync` is not implemented for `*const ()`
+note: future is not `Send` as this value is used across an await
+  --> tests/ui/token_across_await.rs:6:28
+   |
+ 5 | async fn hold(b: &saman::Blocking) {
+   |               - has type `&Blocking` which is not `Send`
+ 6 |     std::future::ready(()).await;
+   |                            ^^^^^ await occurs here, with `b` maybe used later
+note: required by a bound in `needs_send`
+  --> tests/ui/token_across_await.rs:3:40
+   |
+ 3 | fn needs_send<F: std::future::Future + Send>(_f: F) {}
+   |                                        ^^^^ required by this bound in `needs_send`

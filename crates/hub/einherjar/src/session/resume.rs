@@ -45,6 +45,11 @@ pub async fn load_cell(
         None
     })?;
     let (r, fx) = life::restart(&kept, now_ms());
+    // a session its launch resumes is being restored from now on, before its cell is listed: its socket already
+    // serves, and what it writes before the launch restores its ask (`attempt`) is held for that ask, not dropped
+    if life::launch_epoch(&fx).is_some() {
+        front.asks().handle().restoring(&rec.0);
+    }
     // a worker a manager started gets back what the manager delegated once, before its cell is in the table (a list
     // that shows it shows it with its grants) and before any launch of it
     if let Ok(cell) = hub.find_cell(&rec.0) {
@@ -64,6 +69,7 @@ pub async fn load_cell(
         if rec.3 == "manager" {
             restart_manager_from_graph(front, &rec, &cell).await;
         }
+        // a launch that fails tells NoRestore itself (run_launch): what it wrote meanwhile stays unlinked
         if let Err(e) = cell.run_launch(front, epoch).await {
             tracing::warn!("session not resumed from its row: {}", e.message);
         }
@@ -265,13 +271,21 @@ impl Session {
 
     /// Whether the session's folder is one the user trusted (`trusted-folders.eld`, [`fylgja::trust`]): fail closed.  A
     /// problem with the file is said once per change to every editor.
-    pub(super) fn cwd_trusted(&self) -> bool {
+    pub(super) async fn cwd_trusted(&self) -> bool {
         let env = runstav::paths::Env::process();
-        let Some(home) = env.vars.get(stig::HOME_VAR) else {
+        let Some(home) = env.vars.get(stig::HOME_VAR).cloned() else {
             return false;
         };
         let file = runstav::paths::state_dir(&env).join("trusted-folders.eld");
-        let answer = self.hub.trust.trusts(&file, Path::new(home), &self.cwd);
+        let (hub, cwd) = (self.hub.clone(), self.cwd.clone());
+        let Ok(answer) = saman::blocking::FS
+            .run("einherjar-trust", move |b| {
+                hub.trust.trusts(b, &file, Path::new(&home), &cwd)
+            })
+            .await
+        else {
+            return false;
+        };
         if let (Some(problem), Some(front)) = (answer.problem, self.hub.get()) {
             tracing::warn!("{problem}");
             front.broadcast(
@@ -341,10 +355,21 @@ impl SessionCell {
         epoch: u64,
     ) -> Result<Option<RestoreLevel>, Error> {
         let mut epoch = epoch;
+        // the session is being restored from here, whatever door launched it (a restart's row, a send, a wake, a retry):
+        // its socket serves while the launch runs, and what it writes before the attempt restores its ask is held for
+        // that ask, not dropped. Every attempt that succeeds restores it; when none does, nothing will (NoRestore)
+        let asks = front.asks().handle();
+        asks.restoring(&self.id);
+        let failed = |e: Error| {
+            asks.send(crate::work::asks::AskEv::NoRestore {
+                session: self.id.clone(),
+            });
+            Err(e)
+        };
         loop {
             let (why, err) = match self.attempt(front, epoch).await {
                 Ok(level) => return Ok(level),
-                Err(Failed::Gone(e)) => return Err(e),
+                Err(Failed::Gone(e)) => return failed(e),
                 Err(Failed::Attempt(why, e)) => (why, e),
             };
             let fx = self.apply(life::Event::LaunchFailed { epoch, why });
@@ -353,7 +378,7 @@ impl SessionCell {
             self.clean_up(&fx, Going::Exited).await;
             match life::launch_epoch(&fx) {
                 Some(next) => epoch = next,
-                None => return Err(err),
+                None => return failed(err),
             }
         }
     }
@@ -431,8 +456,10 @@ impl SessionCell {
         let role_of = serde_json::from_value(json!(role)).unwrap_or(Role::Chat);
         // what the editor's modules added at its start goes again
         let env = kept_env(front, &sid, &meta);
+        // and the session's own choice of writing style (none: the setting in effect now)
+        let style = super::spawn::style_of_meta(&meta);
         let again = |attach: Attach| {
-            let (front, profile, sid, cwd, task, job, env) = (
+            let (front, profile, sid, cwd, task, job, env, style) = (
                 front,
                 profile.clone(),
                 sid.clone(),
@@ -440,6 +467,7 @@ impl SessionCell {
                 task.clone(),
                 job.clone(),
                 env.clone(),
+                style.clone(),
             );
             async move {
                 launch(
@@ -449,7 +477,7 @@ impl SessionCell {
                     &sid,
                     Path::new(&cwd),
                     &attach,
-                    (task.as_deref(), job.as_deref(), &env),
+                    (task.as_deref(), job.as_deref(), &env, style.as_deref()),
                 )
                 .await
             }
@@ -529,10 +557,21 @@ impl SessionCell {
         let kept = match s.store.clone() {
             Some(store) => {
                 let id = sid.clone();
-                crate::clock::blocking(move || store.load(&id)).await.ok()
+                crate::clock::blocking(move |b| store.load(b, &id))
+                    .await
+                    .ok()
             }
             None => None,
         };
+        // `RATATOSKR_TEST_RESTORE_DELAY_MS` (test-hooks): the restore comes that late, as on a loaded machine, while the
+        // session's socket already serves
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = std::env::var("RATATOSKR_TEST_RESTORE_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            crate::clock::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         // the ask it goes on under: its last user message (a worker has none: it takes the ask that dispatched it),
         // told before the session can write (its first prompt, and what its jobs wake it with, come after this)
         s.asks.restoring(&sid);

@@ -15,13 +15,13 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use support::{Client, FAILED_AFTER, Hub, Root};
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
@@ -47,23 +47,25 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 /// A project at `<home>/NAME` of FILES, and a linked worktree of it, `NAME-wt` on branch `topic`, with a new file.
-fn project(root: &Root, name: &str) -> (PathBuf, PathBuf) {
+fn project(b: &saman::Blocking, root: &Root, name: &str) -> (PathBuf, PathBuf) {
     let dir = root.dir.path().join("h").join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    git(&dir, &["init", "-q"]);
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    git(b, &dir, &["init", "-q"]);
     for (p, text) in FILES {
         let f = dir.join(p);
-        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::fs::write(f, text).unwrap();
+        eitri::fs::create_dir_all(b, f.parent().unwrap()).unwrap();
+        eitri::fs::write(b, f, text).unwrap();
     }
-    git(&dir, &["add", "-A"]);
-    git(&dir, &["commit", "-q", "-m", "one"]);
+    git(b, &dir, &["add", "-A"]);
+    git(b, &dir, &["commit", "-q", "-m", "one"]);
     let wt = root.dir.path().join("h").join(format!("{name}-wt"));
     git(
+        b,
         &dir,
         &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
     );
     eitri::fs::write(
+        b,
         wt.join("src/branch.rs"),
         "pub fn branch_only() {\n    make_widget();\n}\n",
     )
@@ -71,18 +73,18 @@ fn project(root: &Root, name: &str) -> (PathBuf, PathBuf) {
     (dir, wt)
 }
 
-fn settings(root: &Root, body: &str) {
+fn settings(b: &saman::Blocking, root: &Root, body: &str) {
     let dir = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&dir).unwrap();
-    eitri::fs::write(dir.join("settings.toml"), format!("{body}\n")).unwrap();
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    eitri::fs::write(b, dir.join("settings.toml"), format!("{body}\n")).unwrap();
 }
 
-fn ready(root: &Root) -> (Hub, Client) {
-    let mut hub = Hub::start(root, 1);
-    let socket = root.socket();
-    hub.wait_ready(&socket);
-    let mut c = Client::open(&socket);
-    c.hello(&socket);
+fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
+    let mut hub = Hub::start(b, root, 1);
+    let socket = root.socket(b);
+    hub.wait_ready(b, &socket);
+    let mut c = Client::open(b, &socket);
+    c.hello(b, &socket);
     (hub, c)
 }
 
@@ -155,413 +157,493 @@ fn user_rules(c: &mut Client, id: u64, name: &str, rules: Value) {
 /// rule touches.
 #[test]
 fn why_names_layer_and_rule() {
-    let root = Root::new();
-    let (proj, _wt) = project(&root, "proj");
-    std::fs::create_dir_all(proj.join(".drgnx")).unwrap();
-    eitri::fs::write(
-        proj.join(".drgnx/search.toml"),
-        "ignore = [\"src/user.rs\"]\n",
-    )
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        eitri::fs::create_dir_all(b, proj.join(".drgnx")).unwrap();
+        eitri::fs::write(
+            b,
+            proj.join(".drgnx/search.toml"),
+            "ignore = [\"src/user.rs\"]\n",
+        )
+        .unwrap();
+        let (hub, mut c) = ready(b, &root);
+        user_rules(
+            &mut c,
+            1,
+            "proj",
+            json!({"ignore": ["core/hub.el"], "no-embed": ["src/widget.rs"]}),
+        );
+        let r = why(&mut c, 2, &proj, "docs/logo.svg");
+        assert_eq!(
+            (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
+            (json!("ignored"), json!("builtin"), json!("ignore")),
+            "{r}"
+        );
+        assert_eq!(r["rule"], "*.svg");
+        let r = why(&mut c, 3, &proj, "src/user.rs");
+        assert_eq!(
+            (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
+            (json!("ignored"), json!("repo"), json!("ignore")),
+            "{r}"
+        );
+        assert_eq!(r["rule"], "src/user.rs");
+        let r = why(&mut c, 4, &proj, "core/hub.el");
+        assert_eq!(
+            (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
+            (json!("ignored"), json!("user"), json!("ignore")),
+            "{r}"
+        );
+        assert_eq!(r["rule"], "core/hub.el");
+        let r = why(&mut c, 5, &proj, "src/widget.rs");
+        assert_eq!(
+            (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
+            (json!("no-embed"), json!("user"), json!("no-embed")),
+            "{r}"
+        );
+        let r = why(&mut c, 6, &proj, "src/secret_key.rs");
+        assert_eq!(r["verdict"], "ignored", "{r}");
+        assert_eq!(r["layer"], "builtin", "{r}");
+        let r = why(&mut c, 7, &proj, "tests/widget_test.rs");
+        assert_eq!(
+            (r["verdict"].clone(), r["list"].clone()),
+            (json!("index"), json!("default")),
+            "{r}"
+        );
+        assert!(r.get("rule").is_none(), "{r}");
+        // a bad path is the caller's error
+        let a = call(
+            &mut c,
+            8,
+            "search/why",
+            json!({"root": proj, "path": "../x"}),
+        );
+        assert_eq!(a["error"]["path"], "path", "{a}");
+        hub.end(b);
+    })
     .unwrap();
-    let (_hub, mut c) = ready(&root);
-    user_rules(
-        &mut c,
-        1,
-        "proj",
-        json!({"ignore": ["core/hub.el"], "no-embed": ["src/widget.rs"]}),
-    );
-    let r = why(&mut c, 2, &proj, "docs/logo.svg");
-    assert_eq!(
-        (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
-        (json!("ignored"), json!("builtin"), json!("ignore")),
-        "{r}"
-    );
-    assert_eq!(r["rule"], "*.svg");
-    let r = why(&mut c, 3, &proj, "src/user.rs");
-    assert_eq!(
-        (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
-        (json!("ignored"), json!("repo"), json!("ignore")),
-        "{r}"
-    );
-    assert_eq!(r["rule"], "src/user.rs");
-    let r = why(&mut c, 4, &proj, "core/hub.el");
-    assert_eq!(
-        (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
-        (json!("ignored"), json!("user"), json!("ignore")),
-        "{r}"
-    );
-    assert_eq!(r["rule"], "core/hub.el");
-    let r = why(&mut c, 5, &proj, "src/widget.rs");
-    assert_eq!(
-        (r["verdict"].clone(), r["layer"].clone(), r["list"].clone()),
-        (json!("no-embed"), json!("user"), json!("no-embed")),
-        "{r}"
-    );
-    let r = why(&mut c, 6, &proj, "src/secret_key.rs");
-    assert_eq!(r["verdict"], "ignored", "{r}");
-    assert_eq!(r["layer"], "builtin", "{r}");
-    let r = why(&mut c, 7, &proj, "tests/widget_test.rs");
-    assert_eq!(
-        (r["verdict"].clone(), r["list"].clone()),
-        (json!("index"), json!("default")),
-        "{r}"
-    );
-    assert!(r.get("rule").is_none(), "{r}");
-    // a bad path is the caller's error
-    let a = call(
-        &mut c,
-        8,
-        "search/why",
-        json!({"root": proj, "path": "../x"}),
-    );
-    assert_eq!(a["error"]["path"], "path", "{a}");
 }
 
 /// Pattern C. The user's layer belongs to the project it was sent for.
 #[test]
 fn user_rules_are_per_project() {
-    let root = Root::new();
-    let (proj, _wt) = project(&root, "proj");
-    let (other, _owt) = project(&root, "other");
-    let (_hub, mut c) = ready(&root);
-    user_rules(&mut c, 1, "proj", json!({"ignore": ["core/hub.el"]}));
-    let mine = why(&mut c, 2, &proj, "core/hub.el");
-    assert_eq!(
-        (mine["verdict"].clone(), mine["layer"].clone()),
-        (json!("ignored"), json!("user")),
-        "{mine}"
-    );
-    let theirs = why(&mut c, 3, &other, "core/hub.el");
-    assert_eq!(theirs["verdict"], "index", "{theirs}");
-    // and a rule the editor takes back is gone at the next question
-    user_rules(&mut c, 4, "proj", json!({}));
-    assert_eq!(why(&mut c, 5, &proj, "core/hub.el")["verdict"], "index");
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (other, _owt) = project(b, &root, "other");
+        let (hub, mut c) = ready(b, &root);
+        user_rules(&mut c, 1, "proj", json!({"ignore": ["core/hub.el"]}));
+        let mine = why(&mut c, 2, &proj, "core/hub.el");
+        assert_eq!(
+            (mine["verdict"].clone(), mine["layer"].clone()),
+            (json!("ignored"), json!("user")),
+            "{mine}"
+        );
+        let theirs = why(&mut c, 3, &other, "core/hub.el");
+        assert_eq!(theirs["verdict"], "index", "{theirs}");
+        // and a rule the editor takes back is gone at the next question
+        user_rules(&mut c, 4, "proj", json!({}));
+        assert_eq!(why(&mut c, 5, &proj, "core/hub.el")["verdict"], "index");
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// Pattern C. Definitions by name and a file's outline, from the index: lines, signature, doc line, nesting; code
 /// before tests; a secret-looking file is never there; the freshness of the answer comes with it.
 #[test]
 fn symbols_and_outline_answer_from_the_index() {
-    let root = Root::new();
-    let (proj, _wt) = project(&root, "proj");
-    let (_hub, mut c) = ready(&root);
-    let a = call(
-        &mut c,
-        1,
-        "search/symbols",
-        json!({"root": proj, "name": "drgnx-hub-call"}),
-    );
-    let r = &a["result"];
-    assert_eq!(r["matched"], "exact", "{a}");
-    let s = &r["symbols"][0];
-    assert_eq!(s["path"], "core/hub.el", "{a}");
-    assert_eq!(
-        (s["line_start"].clone(), s["line_end"].clone()),
-        (json!(3), json!(5))
-    );
-    assert_eq!(s["sig"], "(defun drgnx-hub-call (method)");
-    assert_eq!(s["doc1"], "Send METHOD to the hub.");
-    assert_eq!(r["fresh"]["files_pending"], 0, "{a}");
-    assert_eq!(r["fresh"]["view"]["state"], "base", "{a}");
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        let a = call(
+            &mut c,
+            1,
+            "search/symbols",
+            json!({"root": proj, "name": "drgnx-hub-call"}),
+        );
+        let r = &a["result"];
+        assert_eq!(r["matched"], "exact", "{a}");
+        let s = &r["symbols"][0];
+        assert_eq!(s["path"], "core/hub.el", "{a}");
+        assert_eq!(
+            (s["line_start"].clone(), s["line_end"].clone()),
+            (json!(3), json!(5))
+        );
+        assert_eq!(s["sig"], "(defun drgnx-hub-call (method)");
+        assert_eq!(s["doc1"], "Send METHOD to the hub.");
+        assert_eq!(r["fresh"]["files_pending"], 0, "{a}");
+        assert_eq!(r["fresh"]["view"]["state"], "base", "{a}");
 
-    let a = call(
-        &mut c,
-        2,
-        "search/symbols",
-        json!({"root": proj, "name": "make_wid"}),
-    );
-    let paths: Vec<&str> = a["result"]["symbols"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{a}"))
-        .iter()
-        .map(|s| s["path"].as_str().unwrap())
-        .collect();
-    assert_eq!(paths, ["src/widget.rs", "tests/widget_test.rs"], "{a}");
-    assert_eq!(a["result"]["matched"], "prefix");
+        let a = call(
+            &mut c,
+            2,
+            "search/symbols",
+            json!({"root": proj, "name": "make_wid"}),
+        );
+        let paths: Vec<&str> = a["result"]["symbols"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{a}"))
+            .iter()
+            .map(|s| s["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths, ["src/widget.rs", "tests/widget_test.rs"], "{a}");
+        assert_eq!(a["result"]["matched"], "prefix");
 
-    let a = call(
-        &mut c,
-        3,
-        "search/symbols",
-        json!({"root": proj, "name": "hidden_fn"}),
-    );
-    assert_eq!(a["result"]["symbols"], json!([]), "{a}");
+        let a = call(
+            &mut c,
+            3,
+            "search/symbols",
+            json!({"root": proj, "name": "hidden_fn"}),
+        );
+        assert_eq!(a["result"]["symbols"], json!([]), "{a}");
 
-    let a = call(
-        &mut c,
-        4,
-        "search/outline",
-        json!({"root": proj, "path": "src/widget.rs"}),
-    );
-    let names: Vec<(String, u64)> = a["result"]["entries"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{a}"))
-        .iter()
-        .map(|e| {
-            (
-                e["name"].as_str().unwrap().to_string(),
-                e["depth"].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        names,
-        [
-            ("make_widget".to_string(), 0),
-            ("Widget".to_string(), 0),
-            ("Widget".to_string(), 0),
-            ("size".to_string(), 1)
-        ]
-    );
-    assert_eq!(a["result"]["lang"], "rust");
+        let a = call(
+            &mut c,
+            4,
+            "search/outline",
+            json!({"root": proj, "path": "src/widget.rs"}),
+        );
+        let names: Vec<(String, u64)> = a["result"]["entries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{a}"))
+            .iter()
+            .map(|e| {
+                (
+                    e["name"].as_str().unwrap().to_string(),
+                    e["depth"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("make_widget".to_string(), 0),
+                ("Widget".to_string(), 0),
+                ("Widget".to_string(), 0),
+                ("size".to_string(), 1)
+            ]
+        );
+        assert_eq!(a["result"]["lang"], "rust");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// Pattern C. A file saved just now answers from the bytes on disk through the hub's tools, whether its parse is owed or
+/// done: the first call after the save has the new definition in `symbols` and in `outline`, with no `owed` lag (the
+/// hub's read-time closure, `Project::live_of`, and the lag text of `Hub::fresh`).
+#[test]
+fn a_saved_file_answers_from_the_disk_through_the_tools() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        let a = call(
+            &mut c,
+            1,
+            "search/symbols",
+            json!({"root": proj, "name": "late_widget"}),
+        );
+        assert_eq!(a["result"]["symbols"], json!([]), "not there yet: {a}");
+        let new = format!(
+            "pub fn late_widget() -> u32 {{\n    7\n}}\n\n{}",
+            FILES[1].1
+        );
+        eitri::fs::write(b, proj.join("src/widget.rs"), new).unwrap();
+        let lags = |a: &Value| -> Vec<String> {
+            a["result"]["fresh"]["view"]["lags"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .map(|l| l["why"].as_str().unwrap().to_string())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let a = call(
+            &mut c,
+            2,
+            "search/symbols",
+            json!({"root": proj, "name": "late_widget"}),
+        );
+        let s = &a["result"]["symbols"][0];
+        assert_eq!(s["path"], "src/widget.rs", "{a}");
+        assert_eq!(s["line_start"], 1, "{a}");
+        assert!(!lags(&a).contains(&"owed".to_string()), "{a}");
+        let o = call(
+            &mut c,
+            3,
+            "search/outline",
+            json!({"root": proj, "path": "src/widget.rs"}),
+        );
+        assert_eq!(o["result"]["entries"][0]["name"], "late_widget", "{o}");
+        assert_eq!(o["result"]["entries"][1]["name"], "make_widget", "{o}");
+        assert!(!lags(&o).contains(&"owed".to_string()), "{o}");
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// Pattern C. The map ranks the used definition first and keeps to its budget; the usages of a name come under the
 /// definition that uses them, code before tests, never from a secret-looking file.
 #[test]
 fn map_and_usages_answer_from_the_index() {
-    let root = Root::new();
-    let (proj, _wt) = project(&root, "proj");
-    let (_hub, mut c) = ready(&root);
-    let a = call(
-        &mut c,
-        1,
-        "search/map",
-        json!({"root": proj, "budget": 512}),
-    );
-    let r = &a["result"];
-    assert_eq!(r["files"][0]["path"], "src/widget.rs", "{a}");
-    assert_eq!(r["files"][0]["defs"][0]["name"], "make_widget", "{a}");
-    assert!(r["tokens"].as_u64().unwrap() <= 512, "{a}");
-    assert_eq!(
-        r["files_total"], 3,
-        "the code files (the secret-looking one is never indexed): {a}"
-    );
-    let text = r["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("src/widget.rs:\n   2│ pub fn make_widget() -> Widget\n"),
-        "{text}"
-    );
-    assert!(text.ends_with(", budget 512"), "{text}");
-    assert_eq!(r["fresh"]["view"]["state"], "base", "{a}");
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        let a = call(
+            &mut c,
+            1,
+            "search/map",
+            json!({"root": proj, "budget": 512}),
+        );
+        let r = &a["result"];
+        assert_eq!(r["files"][0]["path"], "src/widget.rs", "{a}");
+        assert_eq!(r["files"][0]["defs"][0]["name"], "make_widget", "{a}");
+        assert!(r["tokens"].as_u64().unwrap() <= 512, "{a}");
+        assert_eq!(
+            r["files_total"], 3,
+            "the code files (the secret-looking one is never indexed): {a}"
+        );
+        let text = r["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("src/widget.rs:\n   2│ pub fn make_widget() -> Widget\n"),
+            "{text}"
+        );
+        assert!(text.ends_with(", budget 512"), "{text}");
+        assert_eq!(r["fresh"]["view"]["state"], "base", "{a}");
 
-    let a = call(
-        &mut c,
-        2,
-        "search/usages",
-        json!({"root": proj, "name": "make_widget"}),
-    );
-    let r = &a["result"];
-    assert_eq!(r["defined"][0]["path"], "src/widget.rs", "{a}");
-    let got: Vec<(String, u64, String)> = r["usages"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{a}"))
-        .iter()
-        .map(|u| {
-            (
-                u["path"].as_str().unwrap().to_string(),
-                u["line"].as_u64().unwrap(),
-                u["enclosing"].as_str().unwrap_or("").to_string(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        got,
-        [
-            ("src/user.rs".to_string(), 2, "use_widget".to_string()),
-            (
-                "tests/widget_test.rs".to_string(),
-                2,
-                "make_widget_test".to_string()
-            ),
-        ],
-        "{a}"
-    );
+        let a = call(
+            &mut c,
+            2,
+            "search/usages",
+            json!({"root": proj, "name": "make_widget"}),
+        );
+        let r = &a["result"];
+        assert_eq!(r["defined"][0]["path"], "src/widget.rs", "{a}");
+        let got: Vec<(String, u64, String)> = r["usages"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{a}"))
+            .iter()
+            .map(|u| {
+                (
+                    u["path"].as_str().unwrap().to_string(),
+                    u["line"].as_u64().unwrap(),
+                    u["enclosing"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("src/user.rs".to_string(), 2, "use_widget".to_string()),
+                (
+                    "tests/widget_test.rs".to_string(),
+                    2,
+                    "make_widget_test".to_string()
+                ),
+            ],
+            "{a}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// Pattern D on the hub's checks. Arguments outside the root or the limits are refused with the field they name.
 #[test]
 fn bad_arguments_are_refused() {
-    let root = Root::new();
-    let (proj, _wt) = project(&root, "proj");
-    let (_hub, mut c) = ready(&root);
-    for (id, method, params, field) in [
-        (
-            1,
-            "search/outline",
-            json!({"root": proj, "path": "../x.rs"}),
-            "path",
-        ),
-        (
-            2,
-            "search/outline",
-            json!({"root": proj, "path": "/etc/passwd"}),
-            "path",
-        ),
-        (
-            3,
-            "search/outline",
-            json!({"root": proj, "path": "src/none.rs"}),
-            "path",
-        ),
-        (
-            4,
-            "search/outline",
-            json!({"root": proj, "path": "src/secret_key.rs"}),
-            "path",
-        ),
-        (
-            5,
-            "search/symbols",
-            json!({"root": proj, "name": ""}),
-            "name",
-        ),
-        (
-            6,
-            "search/symbols",
-            json!({"root": proj, "name": "(", "match": "regex"}),
-            "name",
-        ),
-        (
-            7,
-            "search/symbols",
-            json!({"root": proj, "name": "x", "k": 0}),
-            "k",
-        ),
-        (
-            8,
-            "search/symbols",
-            json!({"root": proj, "name": "x", "path": "../*"}),
-            "path",
-        ),
-        (
-            9,
-            "search/map",
-            json!({"root": proj, "budget": 255}),
-            "budget",
-        ),
-        (
-            10,
-            "search/map",
-            json!({"root": proj, "budget": 32001}),
-            "budget",
-        ),
-        (
-            11,
-            "search/map",
-            json!({"root": proj, "focus": ["../x.rs"]}),
-            "focus",
-        ),
-        (
-            12,
-            "search/map",
-            json!({"root": proj, "focus": ["/etc/passwd"]}),
-            "focus",
-        ),
-        (
-            13,
-            "search/map",
-            json!({"root": proj, "focus": vec!["src/user.rs"; 51]}),
-            "focus",
-        ),
-        (
-            14,
-            "search/map",
-            json!({"root": proj, "names": vec!["x"; 51]}),
-            "names",
-        ),
-        (
-            15,
-            "search/usages",
-            json!({"root": proj, "name": ""}),
-            "name",
-        ),
-        (
-            16,
-            "search/usages",
-            json!({"root": proj, "name": "x", "k": 101}),
-            "k",
-        ),
-    ] {
-        let a = call(&mut c, id, method, params);
-        assert_eq!(a["error"]["path"], field, "{id}: {a}");
-    }
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        for (id, method, params, field) in [
+            (
+                1,
+                "search/outline",
+                json!({"root": proj, "path": "../x.rs"}),
+                "path",
+            ),
+            (
+                2,
+                "search/outline",
+                json!({"root": proj, "path": "/etc/passwd"}),
+                "path",
+            ),
+            (
+                3,
+                "search/outline",
+                json!({"root": proj, "path": "src/none.rs"}),
+                "path",
+            ),
+            (
+                4,
+                "search/outline",
+                json!({"root": proj, "path": "src/secret_key.rs"}),
+                "path",
+            ),
+            (
+                5,
+                "search/symbols",
+                json!({"root": proj, "name": ""}),
+                "name",
+            ),
+            (
+                6,
+                "search/symbols",
+                json!({"root": proj, "name": "(", "match": "regex"}),
+                "name",
+            ),
+            (
+                7,
+                "search/symbols",
+                json!({"root": proj, "name": "x", "k": 0}),
+                "k",
+            ),
+            (
+                8,
+                "search/symbols",
+                json!({"root": proj, "name": "x", "path": "../*"}),
+                "path",
+            ),
+            (
+                9,
+                "search/map",
+                json!({"root": proj, "budget": 255}),
+                "budget",
+            ),
+            (
+                10,
+                "search/map",
+                json!({"root": proj, "budget": 32001}),
+                "budget",
+            ),
+            (
+                11,
+                "search/map",
+                json!({"root": proj, "focus": ["../x.rs"]}),
+                "focus",
+            ),
+            (
+                12,
+                "search/map",
+                json!({"root": proj, "focus": ["/etc/passwd"]}),
+                "focus",
+            ),
+            (
+                13,
+                "search/map",
+                json!({"root": proj, "focus": vec!["src/user.rs"; 51]}),
+                "focus",
+            ),
+            (
+                14,
+                "search/map",
+                json!({"root": proj, "names": vec!["x"; 51]}),
+                "names",
+            ),
+            (
+                15,
+                "search/usages",
+                json!({"root": proj, "name": ""}),
+                "name",
+            ),
+            (
+                16,
+                "search/usages",
+                json!({"root": proj, "name": "x", "k": 101}),
+                "k",
+            ),
+        ] {
+            let a = call(&mut c, id, method, params);
+            assert_eq!(a["error"]["path"], field, "{id}: {a}");
+        }
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// Pattern C. From a linked worktree the tools answer from its view; `base: true` from the base.
 #[test]
 fn a_worktree_root_answers_from_its_view() {
-    let root = Root::new();
-    let (_proj, wt) = project(&root, "proj");
-    let (_hub, mut c) = ready(&root);
-    let mut id = 10;
-    let a = skuld::wait_until(
-        "the worktree's view is seeded",
-        FAILED_AFTER.as_secs(),
-        || {
-            id += 1;
-            let a = call(
-                &mut c,
-                id,
-                "search/symbols",
-                json!({"root": wt, "name": "branch_only"}),
-            );
-            let state = a["result"]["fresh"]["view"]["state"].clone();
-            (state == "live" || state == "unwatched").then_some(a)
-        },
-    );
-    assert_eq!(a["result"]["symbols"][0]["path"], "src/branch.rs", "{a}");
-    assert!(a["result"]["fresh"]["view"]["worktree"].is_string(), "{a}");
-    let b = call(
-        &mut c,
-        2,
-        "search/symbols",
-        json!({"root": wt, "name": "branch_only", "base": true}),
-    );
-    assert_eq!(b["result"]["symbols"], json!([]), "{b}");
-    let o = call(
-        &mut c,
-        3,
-        "search/outline",
-        json!({"root": wt, "path": "src/branch.rs"}),
-    );
-    assert_eq!(o["result"]["entries"][0]["name"], "branch_only", "{o}");
-    // the worktree's new file uses make_widget; the base does not see it
-    let usages = |a: &Value| -> Vec<String> {
-        a["result"]["usages"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{a}"))
-            .iter()
-            .map(|u| u["path"].as_str().unwrap().to_string())
-            .collect()
-    };
-    let u = call(
-        &mut c,
-        4,
-        "search/usages",
-        json!({"root": wt, "name": "make_widget"}),
-    );
-    assert!(usages(&u).contains(&"src/branch.rs".to_string()), "{u}");
-    let u = call(
-        &mut c,
-        5,
-        "search/usages",
-        json!({"root": wt, "name": "make_widget", "base": true}),
-    );
-    assert!(!usages(&u).contains(&"src/branch.rs".to_string()), "{u}");
-    let m = call(&mut c, 6, "search/map", json!({"root": wt}));
-    assert!(m["result"]["fresh"]["view"]["worktree"].is_string(), "{m}");
+    saman::entry(|b2| {
+        let root = Root::new(b2);
+        let (_proj, wt) = project(b2, &root, "proj");
+        let (hub, mut c) = ready(b2, &root);
+        let mut id = 10;
+        let a = skuld::wait_until(
+            "the worktree's view is seeded",
+            FAILED_AFTER.as_secs(),
+            || {
+                id += 1;
+                let a = call(
+                    &mut c,
+                    id,
+                    "search/symbols",
+                    json!({"root": wt, "name": "branch_only"}),
+                );
+                let state = a["result"]["fresh"]["view"]["state"].clone();
+                (state == "live" || state == "unwatched").then_some(a)
+            },
+        );
+        assert_eq!(a["result"]["symbols"][0]["path"], "src/branch.rs", "{a}");
+        assert!(a["result"]["fresh"]["view"]["worktree"].is_string(), "{a}");
+        let b = call(
+            &mut c,
+            2,
+            "search/symbols",
+            json!({"root": wt, "name": "branch_only", "base": true}),
+        );
+        assert_eq!(b["result"]["symbols"], json!([]), "{b}");
+        let o = call(
+            &mut c,
+            3,
+            "search/outline",
+            json!({"root": wt, "path": "src/branch.rs"}),
+        );
+        assert_eq!(o["result"]["entries"][0]["name"], "branch_only", "{o}");
+        // the worktree's new file uses make_widget; the base does not see it
+        let usages = |a: &Value| -> Vec<String> {
+            a["result"]["usages"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{a}"))
+                .iter()
+                .map(|u| u["path"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let u = call(
+            &mut c,
+            4,
+            "search/usages",
+            json!({"root": wt, "name": "make_widget"}),
+        );
+        assert!(usages(&u).contains(&"src/branch.rs".to_string()), "{u}");
+        let u = call(
+            &mut c,
+            5,
+            "search/usages",
+            json!({"root": wt, "name": "make_widget", "base": true}),
+        );
+        assert!(!usages(&u).contains(&"src/branch.rs".to_string()), "{u}");
+        let m = call(&mut c, 6, "search/map", json!({"root": wt}));
+        assert!(m["result"]["fresh"]["view"]["worktree"].is_string(), "{m}");
+        hub.end(b2);
+    })
+    .unwrap();
 }
 
 /// Pattern C. Several names in one call (`names`): each answered under its own name, in the order given, a missing one
 /// with none; the same for usages; the MCP tools say "not found" for it.
 #[test]
 fn symbols_takes_a_list_of_names() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, _wt) = project(&root, "proj");
-        let (_hub, mut c) = ready(&root);
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
+        let root = Root::new(b);
+        settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
         let a = call(
             &mut c,
             1,
@@ -655,88 +737,98 @@ fn symbols_takes_a_list_of_names() {
             "{text}"
         );
         client.cancel().await.unwrap();
-    })
+        hub.end(b);
+    })).unwrap()
 }
 
 /// Pattern D on the checks. `names` and `name` together are refused, as are an empty list and more than 20 names, by the
 /// hub and by the MCP tools.
 #[test]
 fn a_names_list_and_a_name_are_refused_together() {
-    let root = Root::new();
-    let (proj, _wt) = project(&root, "proj");
-    let (_hub, mut c) = ready(&root);
-    let many: Vec<String> = (0..21).map(|i| format!("n{i}")).collect();
-    for (id, method, params, field) in [
-        (
-            1,
-            "search/symbols",
-            json!({"root": proj, "name": "a", "names": ["b"]}),
-            "names",
-        ),
-        (
-            2,
-            "search/symbols",
-            json!({"root": proj, "names": []}),
-            "names",
-        ),
-        (
-            3,
-            "search/symbols",
-            json!({"root": proj, "names": many}),
-            "names",
-        ),
-        (4, "search/symbols", json!({"root": proj}), "name"),
-        (
-            5,
-            "search/usages",
-            json!({"root": proj, "name": "a", "names": ["b"]}),
-            "names",
-        ),
-        (
-            6,
-            "search/usages",
-            json!({"root": proj, "names": [""]}),
-            "names",
-        ),
-    ] {
-        let a = call(&mut c, id, method, params);
-        assert_eq!(a["error"]["path"], field, "{id}: {a}");
-    }
-    for tool in ratatoskr::search::mcp::tools().iter() {
-        if !matches!(tool.name(), "symbols" | "find_usages") {
-            continue;
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        let many: Vec<String> = (0..21).map(|i| format!("n{i}")).collect();
+        for (id, method, params, field) in [
+            (
+                1,
+                "search/symbols",
+                json!({"root": proj, "name": "a", "names": ["b"]}),
+                "names",
+            ),
+            (
+                2,
+                "search/symbols",
+                json!({"root": proj, "names": []}),
+                "names",
+            ),
+            (
+                3,
+                "search/symbols",
+                json!({"root": proj, "names": many}),
+                "names",
+            ),
+            (4, "search/symbols", json!({"root": proj}), "name"),
+            (
+                5,
+                "search/usages",
+                json!({"root": proj, "name": "a", "names": ["b"]}),
+                "names",
+            ),
+            (
+                6,
+                "search/usages",
+                json!({"root": proj, "names": [""]}),
+                "names",
+            ),
+        ] {
+            let a = call(&mut c, id, method, params);
+            assert_eq!(a["error"]["path"], field, "{id}: {a}");
         }
-        let e = tool
-            .check(&json!({"name": "a", "names": ["b"]}))
-            .unwrap_err();
-        assert_eq!(e.path, "names", "{}", tool.name());
-        assert!(tool.check(&json!({"names": ["a", "b"]})).is_ok());
-    }
+        for tool in ratatoskr::search::mcp::tools().iter() {
+            if !matches!(tool.name(), "symbols" | "find_usages") {
+                continue;
+            }
+            let e = tool
+                .check(&json!({"name": "a", "names": ["b"]}))
+                .unwrap_err();
+            assert_eq!(e.path, "names", "{}", tool.name());
+            assert!(tool.check(&json!({"names": ["a", "b"]})).is_ok());
+        }
+        hub.end(b);
+    })
+    .unwrap();
 }
 
 /// The tools a search socket lists, by name.
 /// A session's search tools; `index_list` and `index_status` read the index's state (§11A: agents see it, the user
 /// changes it); `commits` and `commit` ask the history (§11B).
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 14] = [
     "commit",
     "commits",
+    "files",
     "find_usages",
     "index_list",
     "index_status",
     "outline",
     "repo_map",
+    "scope_bases",
     "search",
+    "searches",
+    "symbol_at",
     "symbols",
+    "why",
 ];
 
 /// Pattern C. A session's search socket serves the three tools; their text answers; refusals are tool errors.
 #[test]
 fn the_session_socket_serves_symbols_and_outline() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let root = Root::new();
-    settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-    let (proj, _wt) = project(&root, "proj");
-    let (_hub, mut c) = ready(&root);
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
+    let root = Root::new(b);
+    settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+    let (proj, _wt) = project(b, &root, "proj");
+    let (hub, mut c) = ready(b, &root);
     let a = call(
         &mut c,
         1,
@@ -773,7 +865,7 @@ fn the_session_socket_serves_symbols_and_outline() {
         .await
         .unwrap();
     let text = text_of(&r);
-    let real = std::fs::canonicalize(&proj).unwrap();
+    let real = eitri::fs::canonicalize_async(&proj).await.unwrap();
     assert!(text.contains(&*real.to_string_lossy()), "{text}");
     for verb in ["index_pause", "index_stop", "index_delete"] {
         let r = client
@@ -793,7 +885,7 @@ fn the_session_socket_serves_symbols_and_outline() {
         text.starts_with("src/widget.rs:2-4  function  make_widget  — Makes a widget.\n    pub fn make_widget() -> Widget\n"),
         "{text}"
     );
-    assert!(text.trim_end().ends_with("index: current"), "{text}");
+    assert!(text.trim_end().ends_with("; exact"), "{text}");
     let r = client
         .call_tool(
             CallToolRequestParams::new("outline")
@@ -857,50 +949,212 @@ fn the_session_socket_serves_symbols_and_outline() {
         assert!(refused, "{tool} {bad}");
     }
     client.cancel().await.unwrap();
-})
+    hub.end(b);
+})).unwrap()
+}
+
+/// Pattern C (Task 36 Wave B). The tools a session's socket got in Wave B answer through the real hub: `why`,
+/// `symbol_at`, `scope_bases`, `searches`, `find_usages` with a glob, and `search` with globs.
+#[test]
+fn the_wave_b_tools_answer_through_the_hub() {
+    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
+        let root = Root::new(b);
+        settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        let a = call(
+            &mut c,
+            1,
+            "mcp/session",
+            json!({"agent": "s-b", "cwd": proj, "owner": std::process::id()}),
+        );
+        let sock = PathBuf::from(a["result"]["socket"].as_str().unwrap_or_else(|| panic!("{a}")));
+        let stream = tokio::net::UnixStream::connect(sock.with_file_name("search.sock"))
+            .await
+            .unwrap();
+        let (r, w) = stream.into_split();
+        let client = mcp_on!(r, w);
+        let ask = |tool: &'static str, a: Value| {
+            let client = &client;
+            async move {
+                let r = client
+                    .call_tool(CallToolRequestParams::new(tool).with_arguments(args(a)))
+                    .await
+                    .unwrap();
+                (r.is_error == Some(true), text_of(&r))
+            }
+        };
+        let (err, t) = ask("why", json!({"path": "src/widget.rs"})).await;
+        assert!(!err && t.starts_with("src/widget.rs: indexed"), "{t}");
+        let (err, t) = ask("symbol_at", json!({"file": "src/widget.rs", "line": 3})).await;
+        assert!(!err && t == "src/widget.rs:3: make_widget\n", "{t}");
+        let (err, t) = ask("scope_bases", json!({})).await;
+        assert!(!err && t.starts_with("branch: "), "{t}");
+        let (err, t) = ask("searches", json!({})).await;
+        assert!(!err && t == "no recent searches\n", "{t}");
+        let (err, t) = ask("searches", json!({"kind": "saved"})).await;
+        assert!(!err && t == "no saved searches\n", "{t}");
+        // a glob narrows the usages to the tests' files
+        let (err, t) = ask(
+            "find_usages",
+            json!({"name": "make_widget", "include": ["tests/"]}),
+        )
+        .await;
+        assert!(!err, "{t}");
+        assert!(t.contains("tests/widget_test.rs"), "{t}");
+        assert!(!t.contains("src/user.rs"), "{t}");
+        // include and exclude on the exact group
+        let (err, t) = ask(
+            "search",
+            json!({"query": "make_widget", "mode": "text", "include": ["src/"], "exclude": ["src/user.rs"]}),
+        )
+        .await;
+        assert!(!err && t.contains("src/widget.rs:"), "{t}");
+        assert!(!t.contains("src/user.rs") && !t.contains("tests/"), "{t}");
+        client.cancel().await.unwrap();
+        hub.end(b);
+    })).unwrap()
+}
+
+/// Pattern C (Task 36 Wave B). `search/query` in a worktree takes a git scope: `changed` is the worktree's new file and
+/// nothing else, with and without a glob that keeps it; a glob that does not keep it leaves nothing; the ranked hits
+/// are narrowed as well.
+#[test]
+fn a_git_scope_narrows_a_worktree_query() {
+    saman::entry(|b| {
+    let root = Root::new(b);
+    let (_proj, wt) = project(b, &root, "proj");
+    let (hub, mut c) = ready(b, &root);
+    let mut id = 10;
+    let paths = |a: &Value| -> Vec<String> {
+        // an empty exact group is left out of the answer
+        a["result"]["exact"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|h| h["path"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let a = skuld::wait_until(
+        "the worktree's new file is searched",
+        FAILED_AFTER.as_secs(),
+        || {
+            id += 1;
+            let a = call(
+                &mut c,
+                id,
+                "search/query",
+                json!({"root": wt, "text": "make_widget", "mode": "text", "git_scope": "changed"}),
+            );
+            a["result"]["exact"]
+                .as_array()
+                .is_some_and(|x| !x.is_empty())
+                .then_some(a)
+        },
+    );
+    assert_eq!(paths(&a), ["src/branch.rs"], "{a}");
+    let kept = call(
+        &mut c,
+        2,
+        "search/query",
+        json!({"root": wt, "text": "make_widget", "mode": "text", "git_scope": "changed", "include": ["src/"]}),
+    );
+    assert_eq!(paths(&kept), ["src/branch.rs"], "{kept}");
+    let none = call(
+        &mut c,
+        3,
+        "search/query",
+        json!({"root": wt, "text": "make_widget", "mode": "text", "git_scope": "changed", "exclude": ["src/"]}),
+    );
+    assert_eq!(paths(&none), Vec::<String>::new(), "{none}");
+    // without a scope the files of the base answer as well
+    let all = call(
+        &mut c,
+        4,
+        "search/query",
+        json!({"root": wt, "text": "make_widget", "mode": "text"}),
+    );
+    assert!(paths(&all).len() > 1, "{all}");
+    // the ranked hits: a keyword hit of a file outside the scope is left out
+    let ranked = call(
+        &mut c,
+        5,
+        "search/query",
+        json!({"root": wt, "text": "branch_only", "git_scope": "changed", "exclude": ["src/branch.rs"]}),
+    );
+    let hits = ranked["result"]["hits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{ranked}"));
+    assert!(
+        hits.iter().all(|h| h["path"] != "src/branch.rs"),
+        "{ranked}"
+    );
+    // a base that is no branch is the caller's error
+    let bad = call(
+        &mut c,
+        6,
+        "search/query",
+        json!({"root": wt, "text": "x", "git_scope": "branch", "git_base": "no-such-branch"}),
+    );
+    assert_eq!(bad["error"]["code"], "invalid-params", "{bad}");
+    assert_eq!(bad["error"]["path"], "git_base", "{bad}");
+    let stray = call(
+        &mut c,
+        7,
+        "search/query",
+        json!({"root": wt, "text": "x", "git_base": "main"}),
+    );
+    assert_eq!(stray["error"]["path"], "git_base", "{stray}");
+    hub.end(b);
+}).unwrap();
 }
 
 /// Pattern C. `ratatoskr search mcp ROOT` on stdio serves the same tools and answers as the socket does.
 #[test]
 fn stdio_serves_the_same_tools() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        let (proj, _wt) = project(&root, "proj");
-        let (_hub, _c) = ready(&root);
-        let mut child = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
-            .args(["search", "mcp"])
-            .arg(&proj)
-            .envs(root.vars())
-            .spawn(
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Inherit,
-            )
-            .unwrap();
-        let (out, inp) = (
-            tokio::process::ChildStdout::from_std(child.stdout.take().unwrap()).unwrap(),
-            tokio::process::ChildStdin::from_std(child.stdin.take().unwrap()).unwrap(),
-        );
-        let client = mcp_on!(out, inp);
-        let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(
-            tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-            TOOLS
-        );
-        let r = client
-            .call_tool(
-                CallToolRequestParams::new("symbols")
-                    .with_arguments(args(json!({"name": "drgnx-hub", "match": "prefix"}))),
-            )
-            .await
-            .unwrap();
-        let text = text_of(&r);
-        assert!(
-            text.starts_with("matched: prefix\ncore/hub.el:3-5  function  drgnx-hub-call"),
-            "{text}"
-        );
-        client.cancel().await.unwrap();
-        annall::done(child.kill(), "search_tools");
-        annall::done(child.wait(), "search_tools");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let root = Root::new(b);
+            let (proj, _wt) = project(b, &root, "proj");
+            let (hub, _c) = ready(b, &root);
+            let mut child = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
+                .args(["search", "mcp"])
+                .arg(&proj)
+                .envs(root.vars())
+                .spawn(
+                    b,
+                    ratatoskr::proc::Io::Pipe,
+                    ratatoskr::proc::Io::Pipe,
+                    ratatoskr::proc::Io::Inherit,
+                )
+                .unwrap();
+            let (out, inp) = (
+                tokio::process::ChildStdout::from_std(child.stdout.take().unwrap()).unwrap(),
+                tokio::process::ChildStdin::from_std(child.stdin.take().unwrap()).unwrap(),
+            );
+            let client = mcp_on!(out, inp);
+            let tools = client.list_all_tools().await.unwrap();
+            assert_eq!(
+                tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
+                TOOLS
+            );
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("symbols")
+                        .with_arguments(args(json!({"name": "drgnx-hub", "match": "prefix"}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.starts_with("matched: prefix\ncore/hub.el:3-5  function  drgnx-hub-call"),
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+            annall::done(child.kill(), "search_tools");
+            annall::done(child.wait(), "search_tools");
+            hub.end(b);
+        })
     })
+    .unwrap()
 }

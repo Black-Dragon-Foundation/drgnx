@@ -1,0 +1,421 @@
+//! The app's workbench: what the editor declares to `smidja`, how a window gets its workbench and its documents, how an
+//! intent runs, and what a click on a part of the chrome does (docs/develop/workbench.md).
+//!
+//! The workbench's one store is [`models::workbench`](crate::models::workbench). An intent reads it as a [`Snap`], runs
+//! on a [`smidja::Draft`] inside [`smidja::transact`], and goes back in one write ([`App::intent`]). The chrome's view
+//! models (title row, status bar, breadcrumb, dock headers, each window's view) are written in the same step
+//! ([`App::sync_chrome`]). A click is a hit on the documents' last frame, and the button's own command ([`App::click`]).
+
+use kvardi::Lp;
+use serde_json::{Value, json};
+use smidja::{
+    Decl, Draft, FocusTarget, GroupId, Origin, PanelDecl, Parts, Ref, Refusal, Region, TabId,
+    WinId, WinSize, WorkbenchRead,
+};
+
+use crate::chrome::Mode;
+use crate::frame::{App, Changed, UNTITLED, WindowAct};
+use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
+use crate::models::view::{ChromeObjs, spec_of};
+use crate::models::workbench::Tab;
+
+/// The left dock's width at the start: the approved look's explorer (`docs/specs/drgnx/the-look/window-dark.html`).
+pub const LEFT_WIDTH: u32 = 248;
+
+/// The title of the left dock's card and of the right one's.
+const LEFT_TITLE: &str = "Explorer";
+const RIGHT_TITLE: &str = "Agent";
+
+/// What the editor tells `smidja` it has: the left place that shows the project's files, and the right region's agent
+/// panel. A place or a panel an app adds is one more declaration; `smidja` names none of them.
+pub fn declarations() -> Vec<Decl> {
+    vec![
+        Decl::Place {
+            place: "files".into(),
+            icon: "files".into(),
+            view: None,
+            sections: Vec::new(),
+            home: None,
+            foot: false,
+        },
+        Decl::Panel(PanelDecl {
+            name: "agent".into(),
+            icon: "bot".into(),
+            inspector: false,
+            urgent: true,
+        }),
+    ]
+}
+
+bod::command! {
+    id: "window.close",
+    title: "Close the window",
+    doc: "Close this window. The last window closed ends the editor.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "window": "close" })),
+}
+
+bod::command! {
+    id: "window.minimise",
+    title: "Minimise the window",
+    doc: "Hide this window in the task bar.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "window": "minimise" })),
+}
+
+bod::command! {
+    id: "window.maximise",
+    title: "Maximise or restore the window",
+    doc: "Make this window fill the screen, or put it back at its size.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "window": "maximise" })),
+}
+
+bod::command! {
+    id: "tab.activate",
+    title: "Show a tab",
+    doc: "Make the tab that was clicked the active tab of its group, and focus its group. A click on a tab runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "tab": "activate" })),
+}
+
+bod::command! {
+    id: "tab.close",
+    title: "Close a tab",
+    doc: "Close the tab that was clicked. A click on a tab's close button runs it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "tab": "close" })),
+}
+
+bod::command! {
+    id: "chrome.reset",
+    title: "Reset a chrome part",
+    doc: "Put the override of the chrome part PART (`window`, `title_row`, `tabs`, `breadcrumb`, `status_bar`, `dock_header` or `notices`) aside as `<part>.luau.bak-<stamp>` in the chrome folder, and run the part the editor ships. The file is never deleted.",
+    args: bod::ArgSpec::of(&[("part", "The chrome part's name.")]),
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, args| {
+        let part = args["part"].as_str().ok_or_else(|| {
+            villa::Error::invalid("chrome.reset needs a `part`, the name of a chrome part.")
+        })?;
+        Ok(json!({ "chrome": "reset", "part": part }))
+    },
+}
+
+impl App {
+    /// The chrome's documents are made again for MODE, and every window opens them again: the shipped parts and, in
+    /// [`Mode::Overrides`], the overrides of the folder (`--default-chrome` is [`Mode::Shipped`]).
+    pub fn start_chrome(&mut self, b: &saman::Blocking, mode: Mode) -> villa::Result<()> {
+        let ids: Vec<u64> = self.docs.windows();
+        for id in &ids {
+            self.docs.close_window(&mut self.engine, *id);
+        }
+        self.docs =
+            crate::chrome::ChromeDocs::new(b, &mut self.engine, mode, self.notices.clone())?;
+        for id in ids {
+            let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
+            self.open_docs(id, size)?;
+        }
+        self.all_dirty();
+        Ok(())
+    }
+
+    /// OS window ID has its workbench window and its documents.
+    pub(crate) fn open_window_docs(&mut self, id: u64, size: (i32, i32)) -> villa::Result<()> {
+        let scale = self.displays.scale(id).unwrap_or_default();
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let (win, changes) = smidja::transact(&snap, |d| {
+            if d.kinds().places.is_empty() {
+                for decl in declarations() {
+                    d.declare(decl);
+                }
+            }
+            let w = d.window_new(
+                "main",
+                WinSize::Px {
+                    w: size.0.max(1) as u32,
+                    h: size.1.max(1) as u32,
+                },
+                scale.output,
+                false,
+            );
+            d.resize(w, Region::Left, LEFT_WIDTH, Origin::User)?;
+            Ok(w)
+        })
+        .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
+        self.workbench.write(&mut self.engine, &snap, &changes);
+        self.wins.insert(id, win);
+        self.sync_chrome();
+        self.open_docs(id, size)
+    }
+
+    /// Window ID's documents open on its view.
+    fn open_docs(&mut self, id: u64, size: (i32, i32)) -> villa::Result<()> {
+        let view = self.views.obj(id).ok_or_else(|| {
+            villa::Error::internal(format!("Window {id} has no view of the workbench."))
+        })?;
+        let scale = self.displays.scale(id).unwrap_or_default();
+        // the documents lay out in the zoomed logical px: the window's device px over the effective scale
+        let eff = scale.effective();
+        let at = (
+            size.0 as f32 * scale.output / eff,
+            size.1 as f32 * scale.output / eff,
+        );
+        self.docs
+            .open_window(&mut self.engine, id, view, self.rows.toasts, at)
+    }
+
+    /// OS window ID is gone: its documents, its view and its workbench window go.
+    pub(crate) fn close_window_docs(&mut self, id: u64) {
+        self.docs.close_window(&mut self.engine, id);
+        self.views.close(&mut self.engine, id);
+        self.wins.remove(&id);
+    }
+
+    /// OS window ID is SIZE (logical px) now: its workbench window is that size, so the docks fold and unfold by the one
+    /// rule of the fold (a window that starts small and is then given room shows its docks).
+    pub(crate) fn resize_workbench(&mut self, id: u64, size: (i32, i32)) {
+        let scale = self.displays.scale(id).unwrap_or_default();
+        let size = WinSize::Px {
+            w: size.0.max(1) as u32,
+            h: size.1.max(1) as u32,
+        };
+        if let Err(e) = self.intent(id, |d, w| d.set_window_size(w, size, scale.output)) {
+            tracing::warn!("window {id}: its workbench did not follow its size: {e:?}");
+        }
+    }
+
+    /// The workbench window of OS window ID.
+    pub fn workbench_window(&self, id: u64) -> Option<WinId> {
+        self.wins.get(&id).copied()
+    }
+
+    /// Run an intent F on OS window OS's workbench window, as one transaction: a refusal changes nothing. What changed
+    /// shows at the next frame.
+    pub fn intent<R>(
+        &mut self,
+        os: u64,
+        f: impl FnOnce(&mut Draft, WinId) -> Result<R, Refusal>,
+    ) -> Result<R, Refusal> {
+        let w = self
+            .wins
+            .get(&os)
+            .copied()
+            .ok_or_else(|| Refusal::new("There is no such window."))?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let (r, changes) = smidja::transact(&snap, |d| f(d, w))?;
+        if !changes.is_empty() {
+            self.workbench.write(&mut self.engine, &snap, &changes);
+            self.sync_chrome();
+            self.all_dirty();
+        }
+        Ok(r)
+    }
+
+    /// The chrome's view models and each window's view hold what the stores hold now. It runs in the step that changes a
+    /// source (`open_path`, `poll_hub`, an intent): the view models are write-through copies, never a source.
+    pub(crate) fn sync_chrome(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let draft = snap.read();
+        let parts = self.chrome_parts(snap.parts(), &draft);
+        self.chrome.sync(&mut self.engine, parts);
+        let objs = ChromeObjs {
+            title: self.chrome.title().obj(),
+            status: self.chrome.status().obj(),
+            crumbs: self.chrome.crumbs().obj(),
+            left: self.chrome.left().obj(),
+            right: self.chrome.right().obj(),
+        };
+        for (&os, &w) in &self.wins {
+            if let Some(spec) = spec_of(&draft, w) {
+                self.views
+                    .sync(&mut self.engine, &self.workbench, os, spec, objs);
+            }
+        }
+    }
+
+    /// What the chrome's view models hold: the project, the hub link, the index, the attention count and the focused tab.
+    fn chrome_parts(&mut self, parts: &Parts, draft: &Draft) -> ChromeParts {
+        let project = self
+            .project
+            .as_ref()
+            .map_or_else(|| UNTITLED.to_owned(), crate::project::Project::name);
+        let attention = draft.attention().count;
+        let (hub, tone) = match self.hub_state.get(&self.engine) {
+            s if s.is_ready() => ("hub", "ok"),
+            erindi::State::Connecting { .. } | erindi::State::Handshake { .. } => {
+                ("hub connecting", "muted")
+            }
+            erindi::State::Backoff { .. } => ("hub reconnecting", "warn"),
+            erindi::State::GaveUp { .. } => ("hub down", "error"),
+            _ => ("no hub", "muted"),
+        };
+        let index = self
+            .held
+            .get(&self.engine)
+            .map(|v| format!("index {}", v.state.name()))
+            .unwrap_or_default();
+        ChromeParts {
+            title: TitleRow {
+                project,
+                needs_you: attention,
+                maximised: self.windows.values().any(|w| w.maximised),
+                ..TitleRow::default()
+            },
+            status: StatusBar {
+                hub: hub.to_owned(),
+                hub_tone: tone.to_owned(),
+                index,
+                needs_you: attention,
+                ..StatusBar::default()
+            },
+            crumbs: self.crumbs(parts),
+            left: DockHeader {
+                title: LEFT_TITLE.into(),
+                side: "left".into(),
+            },
+            right: DockHeader {
+                title: RIGHT_TITLE.into(),
+                side: "right".into(),
+            },
+        }
+    }
+
+    /// The breadcrumb of the active tab of the first window's focused group: its file's path under the project.
+    fn crumbs(&self, parts: &Parts) -> Crumbs {
+        let tab = parts.windows.first().and_then(|win| {
+            let smidja::Focus::Center(g) = win.focus.base() else {
+                return None;
+            };
+            let active = parts.groups.get(g)?.active?;
+            parts.tabs.get(&active)
+        });
+        let Some(Ref::File { path, .. }) = tab.map(|t| &t.r) else {
+            return Crumbs::default();
+        };
+        let rel = self
+            .project
+            .as_ref()
+            .and_then(|p| std::path::Path::new(path).strip_prefix(p.root()).ok())
+            .map_or_else(|| path.clone(), |r| r.to_string_lossy().into_owned());
+        Crumbs {
+            path: rel
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / "),
+            symbol: String::new(),
+        }
+    }
+
+    /// A left-button release at AT (window px) in OS window OS: the button under it runs its command.
+    pub fn click(&mut self, os: u64, at: (f32, f32)) -> Changed {
+        let scale = self.displays.scale(os).unwrap_or_default();
+        // the pointer is in the window's logical px; the documents lay out in zoomed ones
+        let k = scale.output / scale.effective();
+        let at = (Lp(at.0 * k), Lp(at.1 * k));
+        let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
+            return Changed::Nothing;
+        };
+        self.press(os, &format!("{cmd}"), arg)
+    }
+
+    /// The command ID of a click on object ARG in OS window OS.
+    pub fn press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
+        match id {
+            "tab.activate" | "tab.close" => {
+                let Some(t) = arg
+                    .and_then(|a| a.downcast::<Tab>())
+                    .and_then(|o| self.workbench.snapshot(&mut self.engine).tab_id(o))
+                else {
+                    return Changed::Nothing;
+                };
+                let close = id == "tab.close";
+                let done = self.intent(os, |d, w| {
+                    if close {
+                        d.close(TabId(t), Origin::User).map(|_| ())
+                    } else {
+                        d.focus(w, FocusTarget::Tab(TabId(t)), Origin::User)
+                            .map(|_| ())
+                    }
+                });
+                match done {
+                    Ok(()) => Changed::Redraw,
+                    Err(r) => {
+                        tracing::debug!("`{id}` was refused: {r}");
+                        Changed::Nothing
+                    }
+                }
+            }
+            "window.close" => self.shell_act(os, WindowAct::Close),
+            "window.minimise" => self.shell_act(os, WindowAct::Minimise),
+            "window.maximise" => {
+                let on = !self.windows.get(&os).is_some_and(|w| w.maximised);
+                self.shell_act(os, WindowAct::Maximise(on))
+            }
+            _ => Changed::Nothing,
+        }
+    }
+
+    fn shell_act(&mut self, os: u64, act: WindowAct) -> Changed {
+        self.shell_acts.push((os, act));
+        Changed::Shell
+    }
+
+    /// Run the chrome command ID (`chrome.reset`) with ARGS, as the user.
+    pub fn chrome_command(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        args: Value,
+    ) -> villa::Result<Changed> {
+        let v = self.registry.run(id, args, &mut bod::Cx::user())?;
+        match v["chrome"].as_str() {
+            Some("reset") => {
+                let part = v["part"].as_str().unwrap_or_default().to_owned();
+                let stamp = stund::wall()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs())
+                    .to_string();
+                self.docs.reset(b, &mut self.engine, &part, &stamp)?;
+                Ok(self.all_dirty())
+            }
+            _ => Err(villa::Error::invalid("A chrome action names no kind.")),
+        }
+    }
+
+    /// The text window ID's `window` document shows now, in reading order (what a screen reader reads).
+    pub fn window_text(&mut self, id: u64) -> String {
+        match self.docs.window_root(id) {
+            Some(root) => {
+                let docs = self.docs.documents();
+                docs.root(root)
+                    .map(|b| docs.text(&mut self.engine, b))
+                    .unwrap_or_default()
+            }
+            None => String::new(),
+        }
+    }
+
+    /// The cards on window ID in reading order, each with the rectangle it was placed at in the last frame (logical px of
+    /// the document).
+    pub fn cards(&self, id: u64) -> Vec<mynd::LpRect> {
+        let docs = self.docs.docs();
+        let Some(root) = self.docs.window_root(id).and_then(|r| docs.root(r)) else {
+            return Vec::new();
+        };
+        docs.find(root, "card")
+            .into_iter()
+            .filter_map(|b| docs.placed(b).map(|p| p.rect))
+            .collect()
+    }
+
+    /// The workbench's group ids of window ID's centre, in reading order.
+    pub fn group_ids(&self, id: u64) -> Vec<GroupId> {
+        self.views.groups(id).into_iter().map(GroupId).collect()
+    }
+}

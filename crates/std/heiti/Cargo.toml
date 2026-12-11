@@ -1,0 +1,24 @@
+[package]
+name = "heiti"
+description = "The command line: one table per program drives the parser, the help, the man pages and the shell completion (the cli standard)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+annall.workspace = true
+eitri = { path = "../../hub/eitri", version = "0.1.0" }
+saman.workspace = true  # the blocking token that the man page's file calls take
+inventory.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+draugr = { path = "../../hub/draugr", version = "0.1.0" }
+stig.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

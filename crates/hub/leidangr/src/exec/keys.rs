@@ -83,9 +83,9 @@ impl JobKeys {
         if !self.names.iter().any(|n| n == name) {
             return Zeroizing::new(keyline::not_listed(name));
         }
-        let Some(value) = self.keys.wait_for(name, self.wait).await else {
+        let Ok(value) = self.keys.wait_for(name, self.wait).await else {
             // recorded first: by the time drgnx-key exits 75, the result reads it
-            self.not_delivered(name);
+            self.not_delivered(name).await;
             return Zeroizing::new(keyline::TIMEOUT.to_vec());
         };
         let v = value.expose_secret().as_bytes();
@@ -116,23 +116,23 @@ impl JobKeys {
 
     /// Key NAME didn't come: the job's result is `infra: key not delivered` (unless it already ended otherwise), and
     /// its log says which key.
-    fn not_delivered(&self, name: &str) {
+    async fn not_delivered(&self, name: &str) {
         let why = self.dir.join("why");
-        if !why.exists() {
-            annall::done(eitri::fs::write(&why, not_delivered()), "eitri::fs::write");
-        }
-        use std::io::Write;
-        if let Ok(mut f) = eitri::fs::append(self.dir.join("log"), true) {
+        if !eitri::fs::present_async(&why).await {
             annall::done(
-                writeln!(
-                    f,
-                    "drgnx: {}: {name} (the hub didn't hold it within {} s)",
-                    not_delivered(),
-                    self.wait.as_secs()
-                ),
-                "writeln",
+                eitri::fs::write_async(&why, not_delivered()).await,
+                "eitri::fs::write",
             );
         }
+        let line = format!(
+            "drgnx: {}: {name} (the hub didn't hold it within {} s)\n",
+            not_delivered(),
+            self.wait.as_secs()
+        );
+        annall::done(
+            eitri::fs::append_async(self.dir.join("log"), true, line).await,
+            "the log's line",
+        );
     }
 }
 
@@ -167,7 +167,7 @@ pub fn static_key_name(podman_arch: &str) -> String {
     format!("drgnx-key-{arch}-linux-musl")
 }
 
-/// A job's key socket: removed, and its answers stopped, when dropped.
+/// A job's key socket: its answers stop when it is dropped; [`Socket::end_async`] also removes the file.
 pub struct Socket {
     path: PathBuf,
     task: crate::clock::Spawned<()>,
@@ -177,28 +177,48 @@ impl Socket {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// The answers stopped and the socket's file removed, on the `FS` class.
+    pub async fn end_async(self) {
+        self.task.abort();
+        let path = self.path.clone();
+        annall::done(
+            saman::blocking::FS
+                .run("leidangr-key-socket-end", move |b| {
+                    annall::done(eitri::fs::remove_file(b, &path), "std::fs::remove_file");
+                })
+                .await,
+            "the key socket's end",
+        );
+    }
 }
 
 impl Drop for Socket {
     fn drop(&mut self) {
         self.task.abort();
-        annall::done(std::fs::remove_file(&self.path), "std::fs::remove_file");
+        // the file goes only here when a panic unwinds; the owner's end ([`Socket::end_async`]) removes it
+        saman::unwinding(|b| {
+            annall::done(
+                eitri::fs::remove_file(b, &self.path),
+                "std::fs::remove_file",
+            );
+        });
     }
 }
 
 /// Binds PATH (mode 0600 before it is seen: bound under a temporary name beside it, then renamed) and answers each of
 /// this user's connections from KEYS: one request line, one answer.
-pub fn serve(path: &Path, keys: Arc<JobKeys>) -> io::Result<Socket> {
+pub fn serve(b: &saman::Blocking, path: &Path, keys: Arc<JobKeys>) -> io::Result<Socket> {
     use std::os::unix::fs::PermissionsExt;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(path.file_name().unwrap_or_default());
     tmp_name.push(".tmp");
     let tmp = dir.join(tmp_name);
-    annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
-    let l = std::os::unix::net::UnixListener::bind(&tmp)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    eitri::fs::rename(&tmp, path)?;
+    annall::done(eitri::fs::remove_file(b, &tmp), "std::fs::remove_file");
+    let l = eitri::socket::listen_unix(b, &tmp)?;
+    eitri::fs::set_permissions(b, &tmp, std::fs::Permissions::from_mode(0o600))?;
+    eitri::fs::rename(b, &tmp, path)?;
     l.set_nonblocking(true)?;
     let l = tokio::net::UnixListener::from_std(l)?;
     let task = crate::clock::spawn("exec:key-socket", async move {
@@ -236,16 +256,26 @@ async fn one(s: tokio::net::UnixStream, keys: &JobKeys) {
 }
 
 /// Copies a keyed job's output OUT into its LOG (appended: a relay's lines may be there already), each chunk through
-/// REDACT, and what it held back at the end.
+/// REDACT, and what it held back at the end. WROTE is told the log's length after each write (the log feed's tell, on
+/// a blocking thread: the feed reads the new bytes).
 pub async fn pump(
     mut out: impl tokio::io::AsyncRead + Unpin,
     log: PathBuf,
     redact: Arc<Mutex<Redactor>>,
+    wrote: impl Fn(&saman::Blocking, u64) + Send + Sync + 'static,
 ) {
     use zeroize::Zeroize;
-    let Ok(mut f) = eitri::fs::append(&log, true).map(tokio::fs::File::from_std) else {
-        return;
+    let wrote = Arc::new(wrote);
+    let tell = |len: u64| {
+        let w = wrote.clone();
+        async move {
+            if let Err(e) = crate::clock::blocking(move |b| w(b, len)).await {
+                tracing::warn!("exec: a keyed job's log growth was not told: {e}");
+            }
+        }
     };
+    // each chunk is appended (and synced) on the FS class: no worker waits on the disk
+    let mut len = tokio::fs::metadata(&log).await.map_or(0, |m| m.len());
     let mut buf = vec![0u8; 16 << 10];
     loop {
         let n = match out.read(&mut buf).await {
@@ -254,13 +284,17 @@ pub async fn pump(
         };
         let masked = lock(&redact).redact(&buf[..n]);
         buf[..n].zeroize();
-        if f.write_all(&masked).await.is_err() || f.flush().await.is_err() {
+        if eitri::fs::append_async(&log, true, &masked).await.is_err() {
             break;
         }
+        len += masked.len() as u64;
+        tell(len).await;
     }
     let rest = lock(&redact).finish();
-    annall::done(f.write_all(&rest).await, "keys");
-    annall::done(f.flush().await, "keys");
+    annall::done(eitri::fs::append_async(&log, true, &rest).await, "keys");
+    if !rest.is_empty() {
+        tell(len + rest.len() as u64).await;
+    }
 }
 
 /// The argv that runs ARGV with each of KEYS in the variable of its name, through `drgnx-key` at BIN.
@@ -276,6 +310,7 @@ pub fn wrapped_argv(bin: &Path, keys: &[String], argv: &[String]) -> Vec<String>
 /// reach are there), else in the job's folder DIR; a path over a socket's limit falls back to the hub's private
 /// temporary folder. None: no path fits.
 pub fn socket_path(
+    b: &saman::Blocking,
     env: &runstav::paths::Env,
     session: Option<&str>,
     dir: &Path,
@@ -283,7 +318,7 @@ pub fn socket_path(
 ) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let fits = |p: &Path| p.as_os_str().as_bytes().len() <= runstav::paths::MAX_SOCKET_PATH;
-    let hub = runstav::paths::socket_path(env);
+    let hub = runstav::paths::socket_path(b, env);
     let name = format!("k-{id}.sock");
     if let Some(sid) = session {
         let p = runstav::paths::session_dir(env, &hub, sid).ok()?.join(name);
@@ -315,8 +350,8 @@ mod tests {
     }
 
     /// One request on the socket at PATH, as `drgnx-key` sends it; the whole answer.
-    fn ask(path: &Path, req: &str) -> Vec<u8> {
-        let mut s = std::os::unix::net::UnixStream::connect(path).unwrap();
+    fn ask(b: &saman::Blocking, path: &Path, req: &str) -> Vec<u8> {
+        let mut s = eitri::socket::connect_unix(b, path).unwrap();
         s.write_all(format!("{req}\n").as_bytes()).unwrap();
         let mut out = vec![];
         std::io::BufReader::new(s).read_to_end(&mut out).unwrap();
@@ -340,16 +375,24 @@ mod tests {
                 Duration::from_secs(5),
             );
             let path = d.path().join("key.sock");
-            let sock = serve(&path, jk.clone()).unwrap();
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            let (at, served) = (path.clone(), jk.clone());
+            let sock = crate::clock::blocking(move |b| serve(b, &at, served))
+                .await
+                .unwrap()
+                .unwrap();
+            let mode = eitri::fs::metadata_async(&path)
+                .await
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
             let p = path.clone();
-            let (a, b, c, e) = crate::clock::blocking(move || {
+            let (a, b, c, e) = crate::clock::blocking(move |b| {
                 (
-                    ask(&p, "get TOKEN"),
-                    ask(&p, "get TOKEN"),
-                    ask(&p, "get OTHER"),
-                    ask(&p, "TOKEN"),
+                    ask(b, &p, "get TOKEN"),
+                    ask(b, &p, "get TOKEN"),
+                    ask(b, &p, "get OTHER"),
+                    ask(b, &p, "TOKEN"),
                 )
             })
             .await
@@ -367,8 +410,8 @@ mod tests {
             let mut r = saman::lock(&jk.redactor()).redact(b"say v-3q8Zk.");
             r.extend(saman::lock(&jk.redactor()).finish());
             assert_eq!(r, b"say *******.");
-            drop(sock);
-            assert!(!path.exists());
+            sock.end_async().await;
+            assert!(!eitri::fs::present_async(&path).await);
         })
     }
 
@@ -398,13 +441,17 @@ mod tests {
             assert!(first.contains("runners/need-keys"), "{first}");
             keys.take([("LATE".to_string(), SecretString::from("l-1".to_string()))]);
             assert_eq!(&late.await.unwrap()[..], b"ok 3\nl-1");
-            assert!(!d.path().join("why").exists());
+            assert!(!eitri::fs::present_async(&d.path().join("why")).await);
             assert_eq!(&jk.answer("get NEVER").await[..], keyline::TIMEOUT);
             assert_eq!(
-                eitri::fs::read_to_string(d.path().join("why")).unwrap(),
+                eitri::fs::read_to_string_async(d.path().join("why"))
+                    .await
+                    .unwrap(),
                 "infra: key not delivered"
             );
-            let log = eitri::fs::read_to_string(d.path().join("log")).unwrap();
+            let log = eitri::fs::read_to_string_async(d.path().join("log"))
+                .await
+                .unwrap();
             assert!(log.contains("NEVER"), "{log}");
         })
     }

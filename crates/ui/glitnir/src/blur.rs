@@ -8,7 +8,7 @@
 //! image, the edge repeats), so recomputing some rows gives what recomputing everything gives.
 
 use crate::geom::Rect;
-use crate::kernels::{Kernels, MAX_RADIUS, Px, bilerp_px, kernels};
+use crate::kernels::{Kernels, MAX_RADIUS, Px, bilerp_px, inverse, kernels};
 use kvardi::Px as DevPx;
 
 /// A larger σ blurs as this one: the widest box the passes have.
@@ -38,6 +38,48 @@ fn radii(sigma_px: f32) -> [usize; 3] {
         r + usize::from(wider > 1),
         r + usize::from(wider > 0),
     ]
+}
+
+/// What the passes work on, for a unit that runs them elsewhere (`logi` on the GPU): the source pixels the image covers
+/// (the region and its margin within the source, out to the grid of 4) and the three box radii, in cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Geometry {
+    pub area: Rect,
+    pub radii: [usize; 3],
+}
+
+/// The passes' geometry for REGION of a source of SRC_SIZE at SIGMA_PX; `None` when nothing is blurred (an empty
+/// region, one that misses the source, or a σ that is not positive).
+pub fn geometry(src_size: (i32, i32), region: Rect, sigma_px: f32) -> Option<Geometry> {
+    let m = margin(sigma_px);
+    let grown = Rect::new(
+        DevPx(region.x - m),
+        DevPx(region.y - m),
+        DevPx(region.w + 2 * m),
+        DevPx(region.h + 2 * m),
+    );
+    let around = grown.intersect(&Rect::new(
+        DevPx(0),
+        DevPx(0),
+        DevPx(src_size.0),
+        DevPx(src_size.1),
+    ));
+    if region.is_empty() || around.is_empty() || sigma_px.is_nan() || sigma_px <= 0.0 {
+        return None;
+    }
+    let (x0, y0) = (around.x & !3, around.y & !3);
+    let x1 = (around.x + around.w + 3) & !3;
+    let y1 = (around.y + around.h + 3) & !3;
+    Some(Geometry {
+        area: Rect::new(DevPx(x0), DevPx(y0), DevPx(x1 - x0), DevPx(y1 - y0)),
+        radii: radii(sigma_px),
+    })
+}
+
+/// A box pass's divisor for radius R: 2¹⁶ / (2R + 1), rounded up (the mean is `(R + sum) · inverse >> 16`). A radius
+/// of 0 is a copy.
+pub fn box_inverse(r: usize) -> u32 {
+    u32::from(inverse(2 * r + 1))
 }
 
 /// The source pixels `update` reads.
@@ -127,23 +169,10 @@ impl Backdrop {
         dirty: &[Rect],
     ) -> Option<Rect> {
         self.recomputed = 0;
-        let m = margin(sigma_px);
-        let grown = Rect::new(
-            DevPx(region.x - m),
-            DevPx(region.y - m),
-            DevPx(region.w + 2 * m),
-            DevPx(region.h + 2 * m),
-        );
-        let around = grown.intersect(&Rect::new(
-            DevPx(0),
-            DevPx(0),
-            DevPx(src.size.0),
-            DevPx(src.size.1),
-        ));
-        if region.is_empty() || around.is_empty() || sigma_px.is_nan() || sigma_px <= 0.0 {
+        let Some(g) = geometry(src.size, region, sigma_px) else {
             self.invalidate();
             return None;
-        }
+        };
         let key = BlurId {
             sigma: sigma_px.to_bits(),
             scale: scale.to_bits(),
@@ -152,11 +181,8 @@ impl Backdrop {
         };
         if self.key != Some(key) {
             self.key = Some(key);
-            self.radii = radii(sigma_px);
-            let (x0, y0) = (around.x & !3, around.y & !3);
-            let x1 = (around.x + around.w + 3) & !3;
-            let y1 = (around.y + around.h + 3) & !3;
-            self.area = Rect::new(DevPx(x0), DevPx(y0), DevPx(x1 - x0), DevPx(y1 - y0));
+            self.radii = g.radii;
+            self.area = g.area;
             self.recompute(k, src, 0, self.cells().1);
             std::mem::swap(&mut self.image, &mut self.scratch.fresh);
             return Some(region);

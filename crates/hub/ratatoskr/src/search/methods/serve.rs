@@ -23,8 +23,9 @@ impl Hub {
                 Some("listen"),
             )
         })?;
-        let mut serving = self.serve.lock().await;
-        if let Some(r) = serving.take() {
+        // the server that runs stops first: its port is the one asked for again
+        let earlier = saman::lock(&self.serve).take();
+        if let Some(r) = earlier {
             r.stop();
         }
         let dirs = self.dirs()?;
@@ -58,12 +59,17 @@ impl Hub {
             cert_sha256: running.cert_sha256().map(str::to_owned),
             token,
         };
-        *serving = Some(running);
+        // a start that raced this one and bound first is the one that stops: the later start is the server that runs
+        let raced = saman::lock(&self.serve).replace(running);
+        if let Some(r) = raced {
+            r.stop();
+        }
         Ok(answer)
     }
 
     pub(super) async fn serve_stop(&self) -> bool {
-        match self.serve.lock().await.take() {
+        let running = saman::lock(&self.serve).take();
+        match running {
             Some(r) => {
                 r.stop();
                 true
@@ -73,16 +79,18 @@ impl Hub {
     }
 
     pub(super) async fn serve_token(&self) -> Result<w::ServeToken, Error> {
-        let serving = self.serve.lock().await;
-        let r = serving.as_ref().ok_or_else(|| {
-            error(
-                ErrorCode::InvalidParams,
-                "no vector server runs: embed serve --listen first",
-                None,
-            )
-        })?;
+        let minter = saman::lock(&self.serve)
+            .as_ref()
+            .map(crate::embed_serve::Running::minter)
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::InvalidParams,
+                    "no vector server runs: embed serve --listen first",
+                    None,
+                )
+            })?;
         Ok(w::ServeToken {
-            token: hulda::Secret::new(r.new_token().map_err(internal)?),
+            token: hulda::Secret::new(minter.new_token_async().await.map_err(internal)?),
         })
     }
 }

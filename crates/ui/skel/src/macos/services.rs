@@ -26,7 +26,7 @@ pub fn request(pb: &NSPasteboard, name: &str) {
 
 /// `take-service-requests`: the queued requests as ((NAME . TEXT) ...), emptied.
 pub fn take_requests_lisp() -> String {
-    use crate::pasteboard::lisp_string;
+    use crate::macos::lisp::lisp_string;
     let all = REQUESTS.with(|r| std::mem::take(&mut *r.borrow_mut()));
     let items: Vec<String> = all
         .iter()

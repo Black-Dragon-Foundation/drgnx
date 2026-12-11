@@ -76,14 +76,14 @@ impl Default for Blocks {
 
 /// DIR, made shared and sticky when missing: every account may add a lock file and none may delete another's (or a
 /// held lock could be deleted and its name locked again). An existing one that is not a sticky directory is refused.
-fn lock_dir(dir: &Path) -> villa::Result<()> {
-    match std::fs::create_dir(dir) {
-        Ok(()) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777))
+fn lock_dir(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+    match eitri::fs::create_dir(b, dir) {
+        Ok(()) => eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o1777))
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(villa::Error::io(format!("{}: {e}", dir.display()))),
     }
-    let m = std::fs::symlink_metadata(dir)
+    let m = eitri::fs::symlink_metadata(b, dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
     if !m.is_dir() || m.permissions().mode() & 0o1000 == 0 {
         return Err(villa::Error::io(format!(
@@ -96,8 +96,8 @@ fn lock_dir(dir: &Path) -> villa::Result<()> {
 
 /// PATH (created open to every account, never through a link), locked exclusively without waiting; none when another
 /// process holds it or the file is not ours to open (another account's, made private: that block is passed over).
-fn lock(path: &Path) -> Option<File> {
-    let f = eitri::open_lock(path, 0o666).ok()?;
+fn lock(b: &saman::Blocking, path: &Path) -> Option<File> {
+    let f = eitri::open_lock(b, path, 0o666).ok()?;
     // the umask narrowed the mode: widen it (only ours can be changed, and only ours needs it)
     annall::done(
         f.set_permissions(std::fs::Permissions::from_mode(0o666)),
@@ -147,16 +147,18 @@ impl Blocks {
     }
 
     /// The first block no session holds whose ports are all free; an error naming the range when there is none.
-    pub fn claim(&self) -> villa::Result<Block> {
-        lock_dir(&self.dir).map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let mut taken = saman::lock(&self.taken);
+    pub fn claim(&self, b: &saman::Blocking) -> villa::Result<Block> {
+        lock_dir(b, &self.dir).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let mut first = self.range.start;
         while first.saturating_add(self.len) <= self.range.end {
-            if !taken.contains(&first)
-                && let Some(lock) = lock(&self.dir.join(format!("block-{first}")))
+            // No lock is held across the file lock and the probe: the exclusive file lock is what keeps two claims of one
+            // block apart, in this process too (each open file has its own lock).
+            let held = saman::lock(&self.taken).contains(&first);
+            if !held
+                && let Some(lock) = lock(b, &self.dir.join(format!("block-{first}")))
                 && (first..first + self.len).all(self.probe)
             {
-                taken.insert(first);
+                saman::lock(&self.taken).insert(first);
                 return Ok(Block {
                     first,
                     len: self.len,
@@ -195,9 +197,10 @@ impl Drop for Block {
 /// of them in one of the process GROUPS (`Ok(true)`), or one that is not (an error naming the port, and the process
 /// when it can be seen). macOS: `lsof`, which sees this account's processes only (another account's listener makes the
 /// adapter's own bind fail instead). Linux: `/proc/net/tcp*` and each listener's socket among this account's
-/// processes' descriptors.
-pub fn owned(port: u16, groups: &[i32]) -> villa::Result<bool> {
-    let pids = listener_pids(port).map_err(|e| villa::Error::invalid(e.to_string()))?;
+/// processes' descriptors. Both wait (a child process, a walk of /proc), so the caller shows the [`saman::Blocking`]
+/// token.
+pub fn owned(b: &saman::Blocking, port: u16, groups: &[i32]) -> villa::Result<bool> {
+    let pids = listener_pids(b, port).map_err(|e| villa::Error::invalid(e.to_string()))?;
     if pids.is_empty() {
         return Ok(false);
     }
@@ -227,8 +230,8 @@ pub fn owned(port: u16, groups: &[i32]) -> villa::Result<bool> {
 /// second bind is possible, on Linux and macOS alike, so the check holds from then on: a second socket asks to bind the
 /// port with SO_REUSEPORT, which the system grants only when every listener on it has set it too, and drops it again (a
 /// socket that is bound and not listening takes no connection).
-pub fn exclusively_owned(port: u16, groups: &[i32]) -> villa::Result<bool> {
-    if !owned(port, groups)? {
+pub fn exclusively_owned(b: &saman::Blocking, port: u16, groups: &[i32]) -> villa::Result<bool> {
+    if !owned(b, port, groups)? {
         return Ok(false);
     }
     if joinable(port).map_err(|e| villa::Error::invalid(e.to_string()))? {
@@ -295,14 +298,15 @@ pub const LSOF_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// CMD's output (stdin closed), or an error once it has run WITHIN without exiting (it is killed then).
 pub fn output_within(
+    b: &saman::Blocking,
     mut cmd: crate::proc::Command,
     within: std::time::Duration,
 ) -> villa::Result<crate::proc::Output> {
     let name = cmd.program().to_string_lossy().into_owned();
     // past WITHIN the child's group is killed (draugr's deadline)
-    cmd.deadline(within).output().map_err(|e| {
+    cmd.deadline(within).output(b).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
-            villa::Error::invalid(format!(
+            villa::Error::timeout(format!(
                 "{name} did not answer within {} ms (killed)",
                 within.as_millis()
             ))
@@ -314,7 +318,7 @@ pub fn output_within(
 
 /// The process of each listener on PORT; `None` where it cannot be seen.
 #[cfg(target_os = "macos")]
-fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
+fn listener_pids(b: &saman::Blocking, port: u16) -> villa::Result<Vec<Option<i32>>> {
     let mut cmd = crate::proc::Command::new("/usr/sbin/lsof");
     // -b -w: no kernel call that can block (a stat of a hung mount); the deadline covers the rest
     cmd.args([
@@ -326,7 +330,7 @@ fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
         "-sTCP:LISTEN",
         "-Fp",
     ]);
-    let out = output_within(cmd, LSOF_WITHIN)?;
+    let out = output_within(b, cmd, LSOF_WITHIN)?;
     // exit 1 with no output: nothing listens
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -337,10 +341,10 @@ fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
 
 /// The process of each listener on PORT; `None` where it cannot be seen.
 #[cfg(not(target_os = "macos"))]
-fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
+fn listener_pids(b: &saman::Blocking, port: u16) -> villa::Result<Vec<Option<i32>>> {
     let mut inodes = vec![];
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(t) = eitri::fs::read_to_string(f) else {
+        let Ok(t) = eitri::fs::read_to_string(b, f) else {
             continue;
         };
         for line in t.lines().skip(1) {
@@ -362,16 +366,17 @@ fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
         return Ok(vec![]);
     }
     let mut found: Vec<Option<i32>> = vec![None; inodes.len()];
-    let procs = std::fs::read_dir("/proc").map_err(|e| villa::Error::io(format!("/proc: {e}")))?;
+    let procs =
+        eitri::fs::read_dir(b, "/proc").map_err(|e| villa::Error::io(format!("/proc: {e}")))?;
     for p in procs.flatten() {
         let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
-        let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else {
+        let Ok(fds) = eitri::fs::read_dir(b, p.path().join("fd")) else {
             continue;
         };
         for fd in fds.flatten() {
-            if let Ok(l) = std::fs::read_link(fd.path())
+            if let Ok(l) = eitri::fs::read_link(b, fd.path())
                 && let Some(i) = inodes.iter().position(|s| l.as_os_str() == s.as_str())
             {
                 found[i] = Some(pid);

@@ -7,8 +7,11 @@
 use crate::admit::Budget;
 
 /// What the pool's size is read from, on every admission tick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PoolInput {
+    /// The biggest measured unit peaks of the pool's jobs, MiB, biggest first ([`crate::estimate::Estimate`]'s
+    /// `units`, all the jobs' together). Empty: every token is worth `unit_mib`.
+    pub units: Vec<u64>,
     /// What the machine can still give ([`crate::admit::budget`]).
     pub budget: Budget,
     /// The CPU the jobs of the pool hold now, which the budget has already taken out (they get it back as tokens).
@@ -26,7 +29,20 @@ pub struct PoolInput {
 /// fewer than one, so a build always progresses.
 pub fn tokens(i: &PoolInput) -> u32 {
     let cpu = (i.budget.cpu + i.pool_cpu).max(0.0).floor() as u64;
-    let mem = (i.budget.mem_mib.max(0) as u64 + i.pool_mib) / i.unit_mib.max(1);
+    let room = i.budget.mem_mib.max(0) as u64 + i.pool_mib;
+    let mem = if i.units.is_empty() {
+        room / i.unit_mib.max(1)
+    } else {
+        // the most tokens whose biggest measured units fit the room: the build's last big crates come together
+        let units: Vec<(String, u64)> = i.units.iter().map(|p| (String::new(), *p)).collect();
+        let fits = |n: u64| {
+            crate::grant::BASE_MIB + crate::grant::top_sum(&units, n as u32, i.unit_mib) <= room
+        };
+        (1..=cpu.max(1))
+            .take_while(|n| fits(*n))
+            .last()
+            .unwrap_or(0)
+    };
     let n = cpu.min(mem).saturating_sub(u64::from(i.waiting_p12_cores));
     u32::try_from(n).unwrap_or(u32::MAX).max(1)
 }
@@ -37,6 +53,7 @@ mod tests {
 
     fn input(cpu: f64, mem_mib: i64) -> PoolInput {
         PoolInput {
+            units: vec![],
             budget: Budget { mem_mib, cpu },
             pool_cpu: 0.0,
             pool_mib: 0,
@@ -66,6 +83,29 @@ mod tests {
         // a rise of the budget is a rise of the pool, and a fall a fall
         assert!(tokens(&input(12.0, 65_536)) > tokens(&input(6.0, 65_536)));
         assert!(tokens(&input(6.0, 65_536)) > tokens(&input(2.0, 65_536)));
+    }
+
+    /// [D] pure (job sizing §5.7): with the biggest units measured, the pool holds the most tokens whose biggest units
+    /// fit the memory the pool may use, not one token per mean unit.
+    #[test]
+    fn tokens_follow_the_biggest_units() {
+        let units = vec![
+            4813, 4096, 2765, 2355, 2048, 1843, 1500, 1200, 900, 700, 500, 300,
+        ];
+        let pool = PoolInput {
+            units,
+            ..input(24.0, 22_528)
+        };
+        assert_eq!(
+            tokens(&pool),
+            10,
+            "256 + the ten biggest = 22476 MiB; the eleventh passes 22528"
+        );
+        let small = PoolInput {
+            units: vec![4813, 4096],
+            ..input(24.0, 3000)
+        };
+        assert_eq!(tokens(&small), 1, "a build always progresses");
     }
 
     /// [D] pure (Task 10a): the cores a waiting P1–P2 job needs come off the pool first; one token stays.

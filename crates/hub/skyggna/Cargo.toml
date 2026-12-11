@@ -32,8 +32,8 @@ rodd = { path = "../../core/rodd", version = "0.1.0" }  # the debug row cards' f
 eitri = { path = "../eitri", version = "0.1.0" }
 stund = { path = "../stund", version = "0.1.0" }
 tree-sitter.workspace = true  # the inline values walk the frame's function
-zstd = { version = "0.14", default-features = false }  # run files: blocks of frames, compressed (runfile)
-xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+zstd = { workspace = true }  # run files: blocks of frames, compressed (runfile)
+xxhash-rust = { workspace = true }
 ring = { version = "0.17", default-features = false, features = ["alloc"] }  # a run file's key (runkey)
 zeroize.workspace = true
 sha2.workspace = true

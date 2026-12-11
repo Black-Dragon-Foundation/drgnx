@@ -41,6 +41,9 @@ pub struct HostFacts {
     pub unprivileged_userns_clone: Option<bool>,
     /// A bwrap only root can change, and the version it prints (any version).
     pub bwrap: Option<(PathBuf, (u32, u32, u32))>,
+    /// The bwrap's `--version` did not finish in time, so `bwrap` is none for lack of an answer, not for lack of a
+    /// bwrap.
+    pub bwrap_late: bool,
     /// The kernel's Landlock ABI (0: none).
     pub landlock_abi: u8,
     pub macos: bool,
@@ -52,25 +55,30 @@ pub struct HostFacts {
 const HOST_FILE_CAP: u64 = 1 << 20;
 
 /// The facts of this host.
-pub fn facts() -> HostFacts {
-    facts_with(None)
+pub fn facts(b: &saman::Blocking) -> HostFacts {
+    facts_with(b, None)
 }
 
 /// [`facts`] with `bwrap_override` as the only bwrap candidate (a test hook; still held to the root-owned rule).
-pub fn facts_with(bwrap_override: Option<&Path>) -> HostFacts {
+pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFacts {
     // `/etc/os-release` is a link on most distributions, which `eitri` refuses: it reads the file the link names
     let read = |p: &str| {
-        let real = std::fs::canonicalize(p).ok()?;
-        eitri::read_string(&real, HOST_FILE_CAP).ok()
+        let real = eitri::fs::canonicalize(b, p).ok()?;
+        eitri::read_string(b, &real, HOST_FILE_CAP).ok()
     };
     let (ids, version) = read("/etc/os-release")
         .map(|t| parse_os_release(&t))
         .unwrap_or_default();
     let (macos, sandbox_exec) = backend::host_macos();
+    let (bwrap, bwrap_late) = match backend::host_bwrap(b, bwrap_override) {
+        backend::Probed::Found(path, version) => (Some((path, version)), false),
+        backend::Probed::Absent => (None, false),
+        backend::Probed::Late => (None, true),
+    };
     HostFacts {
         container: ["/run/.containerenv", "/.dockerenv"]
             .iter()
-            .any(|p| Path::new(p).exists()),
+            .any(|p| eitri::fs::present(b, Path::new(p))),
         os_ids: ids,
         os_version: version,
         apparmor_restrict_userns: read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
@@ -79,7 +87,8 @@ pub fn facts_with(bwrap_override: Option<&Path>) -> HostFacts {
             .and_then(|t| t.trim().parse().ok()),
         unprivileged_userns_clone: read("/proc/sys/kernel/unprivileged_userns_clone")
             .and_then(|t| flag(&t)),
-        bwrap: backend::host_bwrap(bwrap_override),
+        bwrap,
+        bwrap_late,
         landlock_abi: landlock::kernel_abi(),
         macos,
         sandbox_exec,
@@ -133,6 +142,11 @@ const APPARMOR_FIX: &str = "let bwrap make user namespaces with Ubuntu's bwrap-u
     sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict  \
     (https://discourse.ubuntu.com/t/understanding-apparmor-user-namespace-restriction/58007)";
 
+/// Whether the full tier has no bwrap in the facts only because its `--version` did not finish in time.
+fn late_bwrap(f: &HostFacts, tier: Tier) -> bool {
+    tier == Tier::Full && !f.macos && f.bwrap.is_none() && f.bwrap_late
+}
+
 /// Why the sandbox cannot start here, and what to do about it (`None`: nothing to do). `stderr` is what the failed
 /// start printed (`None`: it was not started); `tier` and `need_abi` say what was asked. The first row that matches
 /// wins, and a container comes first.
@@ -166,6 +180,12 @@ pub fn explain(
         return (
             "sandbox-exec was not found where only root can change it".into(),
             Some("it ships with macOS at /usr/bin/sandbox-exec: check that it is there".into()),
+        );
+    }
+    if late_bwrap(f, tier) {
+        return (
+            "the version of bubblewrap (bwrap) did not come in time: nothing is decided".into(),
+            Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
         );
     }
     if full && f.bwrap.is_none() {
@@ -261,6 +281,9 @@ pub struct Check {
     pub container: bool,
     /// What the failed start printed, as `explain` read it (the JSON form only).
     pub stderr: Option<String>,
+    /// The probe did not finish in time: nothing is decided. `ok` is false (a sandbox that was not shown to work is not
+    /// used), and `reason` says that we stopped waiting, not that the sandbox is missing or broken.
+    pub late: bool,
 }
 
 impl Check {
@@ -277,6 +300,21 @@ impl Check {
             landlock_abi: 0,
             container: false,
             stderr: None,
+            late: false,
+        }
+    }
+
+    /// A check that did not finish in time, for a caller that stopped waiting for it after `waited`.
+    pub fn late(waited: Duration) -> Check {
+        Check {
+            late: true,
+            ..Check::failed(
+                format!(
+                    "the sandbox check did not finish within {} ms",
+                    waited.as_millis()
+                ),
+                Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
+            )
         }
     }
 
@@ -291,7 +329,12 @@ impl Check {
             format!("backend {name}: ok ({})", self.layers_text())
         } else {
             let mut out = format!(
-                "not available: {}",
+                "{}: {}",
+                if self.late {
+                    "not decided"
+                } else {
+                    "not available"
+                },
                 self.reason.as_deref().unwrap_or("unknown")
             );
             if let Some(fix) = &self.fix {
@@ -322,6 +365,7 @@ impl Check {
             "landlock_abi": self.landlock_abi,
             "container": self.container,
             "stderr": self.stderr,
+            "late": self.late,
         })
     }
 }
@@ -343,7 +387,21 @@ where
     F: FnOnce(Prepared, Duration) -> Fut,
     Fut: Future<Output = Ran>,
 {
-    let f = facts_with(bwrap_override.as_deref());
+    // the facts read host files: on a blocking class, never on this worker. Without them only the explanation of a
+    // failure is poorer; the run itself still decides.
+    let only = bwrap_override.clone();
+    let f = match saman::blocking::FS
+        .run("gleipnir-check-facts", move |b| {
+            facts_with(b, only.as_deref())
+        })
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(error = %e, "the host's sandbox facts were not read");
+            HostFacts::default()
+        }
+    };
     check_with(f, helper, tier, bwrap_override, timeout, run).await
 }
 
@@ -383,11 +441,22 @@ where
             landlock_abi: f.landlock_abi,
             container: f.container,
             stderr: stderr.map(str::to_string),
+            late: !f.container && !f.macos && late_bwrap(&f, tier),
         }
     };
-    let sandbox = match Sandbox::detect(tier, helper, bwrap_override) {
-        Ok(s) => s,
-        Err(r) => return fail(BackendKind::None, Some(&r.message), None),
+    // the detection finds and checks the programs on disk: on a blocking class, never on this worker
+    let detected = saman::blocking::FS
+        .run("gleipnir-check-detect", move |b| {
+            Sandbox::detect(b, tier, helper, bwrap_override)
+        })
+        .await;
+    let sandbox = match detected {
+        Ok(Ok(s)) => s,
+        Ok(Err(r)) => return fail(BackendKind::None, Some(&r.message), None),
+        Err(e) => {
+            let message = format!("cannot look for the sandbox: {e}");
+            return fail(BackendKind::None, Some(&message), None);
+        }
     };
     let kind = sandbox.kind();
     let ran = match start(&sandbox, tier, timeout, run).await {
@@ -413,6 +482,7 @@ where
                 landlock_abi: f.landlock_abi,
                 container: f.container,
                 stderr: None,
+                late: false,
             },
             exit => {
                 let reason = match exit {
@@ -424,6 +494,8 @@ where
                     ),
                 };
                 let mut c = fail(kind, None, Some(layers));
+                // a probe that did not finish is not decided: we stopped waiting
+                c.late = exit.is_none();
                 c.reason = Some(reason);
                 c.stderr = Some(ran.stderr).filter(|s| !s.is_empty());
                 c.fix = Some("run ratatoskr sandbox check --json and see the stderr".into());
@@ -456,15 +528,19 @@ where
     let target = sandbox
         .target()
         .ok_or_else(|| backend::none::refusal("no backend"))?;
-    let dir =
-        ProbeDir::new().map_err(|e| setup(format!("cannot make the probe's directory: {e}")))?;
+    let dir = saman::blocking::FS
+        .run("gleipnir-check-probe-dir", ProbeDir::new)
+        .await
+        .map_err(|e| setup(format!("cannot make the probe's directory: {e}")))?
+        .map_err(|e| setup(format!("cannot make the probe's directory: {e}")))?;
     let base = &dir.base;
     let linux = target != Target::Macos;
     let session = base.join("s/S1");
     // A real socket for the relay to forward to; held until the probe is over.
     let _listener = if linux {
         Some(
-            std::os::unix::net::UnixListener::bind(session.join("proxy.sock"))
+            eitri::socket::listen_unix_async(session.join("proxy.sock"))
+                .await
                 .map_err(|e| setup(format!("cannot make the probe's socket: {e}")))?,
         )
     } else {
@@ -521,7 +597,13 @@ where
         run_parents: vec![base.join("s")],
         ..Context::default()
     };
-    let valid = validate(spec, &ctx, target)?;
+    // validating reads the spec's paths, which waits on the disk: it runs on a blocking class, never on this worker
+    let valid = saman::blocking::FS
+        .run("gleipnir-check-validate", move |b| {
+            validate(b, spec, &ctx, target)
+        })
+        .await
+        .map_err(|e| setup(format!("cannot validate the probe: {e}")))??;
     let canary = base.join("outside/canary");
     let command = vec![
         "/bin/sh".to_string(),
@@ -530,10 +612,27 @@ where
         "sh".to_string(),
         canary.to_string_lossy().into_owned(),
     ];
+    // the prepare opens every source, which waits on the disk: it runs on a blocking class, never on this worker
+    let probe = sandbox.clone();
     #[cfg(feature = "test-hooks")]
-    let prepared = sandbox.prepare(valid, command, None, crate::backend::TestHooks::default())?;
+    let prepared = saman::blocking::FS
+        .run("gleipnir-check-prepare", move |b| {
+            probe.prepare(
+                b,
+                valid,
+                command,
+                None,
+                crate::backend::TestHooks::default(),
+            )
+        })
+        .await;
     #[cfg(not(feature = "test-hooks"))]
-    let prepared = sandbox.prepare(valid, command, None)?;
+    let prepared = saman::blocking::FS
+        .run("gleipnir-check-prepare", move |b| {
+            probe.prepare(b, valid, command, None)
+        })
+        .await;
+    let prepared = prepared.map_err(|e| setup(format!("cannot prepare the probe: {e}")))??;
     Ok(run(prepared, timeout).await)
 }
 
@@ -549,39 +648,33 @@ fn setup(message: String) -> Refusal {
 /// (a file no spec grants). Removed when dropped.
 struct ProbeDir {
     base: PathBuf,
+    /// The folder's owner: it removes the tree when the probe's dir goes.
+    _tmp: tempfile::TempDir,
 }
 
 impl ProbeDir {
-    fn new() -> std::io::Result<ProbeDir> {
+    fn new(b: &saman::Blocking) -> std::io::Result<ProbeDir> {
         use std::os::unix::fs::DirBuilderExt;
         // A socket path is limited to about 100 bytes: a long TMPDIR falls back to /tmp.
         let mut parent = std::env::temp_dir();
         if parent.as_os_str().len() > 40 {
             parent = PathBuf::from("/tmp");
         }
-        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let raw = parent.join(format!("gleipnir-check-{}-{n}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&raw)?;
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("gleipnir-check-{}-", std::process::id()))
+            .tempdir_in(&parent)?;
         let dir = ProbeDir {
-            base: std::fs::canonicalize(&raw)?,
+            base: eitri::fs::canonicalize(b, tmp.path())?,
+            _tmp: tmp,
         };
         for d in ["w", "t", "s", "s/S1", "outside"] {
             std::fs::DirBuilder::new()
                 .mode(0o700)
                 .create(dir.base.join(d))?;
         }
-        eitri::replace_file(&dir.base.join("outside/canary"), b"canary\n")
+        eitri::replace_file(b, &dir.base.join("outside/canary"), b"canary\n")
             .map_err(std::io::Error::other)?;
         Ok(dir)
-    }
-}
-
-impl Drop for ProbeDir {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.base) {
-            tracing::debug!(dir = %self.base.display(), error = %e, "the probe's folder was not removed");
-        }
     }
 }
 

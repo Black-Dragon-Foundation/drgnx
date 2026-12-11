@@ -13,12 +13,12 @@ struct Fx {
 }
 
 impl Fx {
-    fn new() -> Fx {
+    fn new(b2: &saman::Blocking) -> Fx {
         let dir = tempfile::Builder::new()
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = fs::canonicalize(dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         for d in [
             "home/.claude",
             "home/.codex",
@@ -27,7 +27,7 @@ impl Fx {
             "run",
             "t",
         ] {
-            fs::create_dir_all(b.join(d)).unwrap();
+            eitri::fs::create_dir_all(b2, b.join(d)).unwrap();
         }
         Fx { _dir: dir, b }
     }
@@ -62,6 +62,7 @@ impl Fx {
             trace: None,
             ro_files: Vec::new(),
             gateway_url_env: Vec::new(),
+            secrets_bus: false,
         }
     }
 
@@ -80,25 +81,27 @@ impl Fx {
 
     /// The spec for `shape`, validated for the reduced tier, in `launch_on`'s order: nothing has made the session dir
     /// before the spec is built.
-    fn spec(&self, plan: &LaunchPlan, shape: &SessionShape) -> gleipnir::Spec {
-        self.spec_on(plan, shape, Tier::Reduced, Target::LinuxReduced)
+    fn spec(&self, b: &saman::Blocking, plan: &LaunchPlan, shape: &SessionShape) -> gleipnir::Spec {
+        self.spec_on(b, plan, shape, Tier::Reduced, Target::LinuxReduced)
     }
 
     /// [`Fx::spec`] for TIER and TARGET.
     fn spec_on(
         &self,
+        b: &saman::Blocking,
         plan: &LaunchPlan,
         shape: &SessionShape,
         tier: Tier,
         target: Target,
     ) -> gleipnir::Spec {
         let env = self.env();
-        let ctx = context_for(&env, None);
-        let scratch = scratch_dir(&env, &shape.sid).unwrap();
-        let spec = session_spec(&env, &ctx, plan, shape, &scratch, tier, target)
+        let ctx = context_for(b, &env, None);
+        let scratch = scratch_dir(b, &env, &shape.sid).unwrap();
+        let on = crate::On { b, tier, target };
+        let spec = session_spec(b, on, &env, &ctx, plan, shape, &scratch)
             .unwrap()
             .spec;
-        let valid = gleipnir::validate(spec, &ctx, target).unwrap();
+        let valid = gleipnir::validate(b, spec, &ctx, target).unwrap();
         valid.spec().clone()
     }
 }
@@ -121,79 +124,91 @@ fn claude_folder(project: &Path) -> String {
 /// project's transcripts and auto memory.
 #[test]
 fn a_worker_reads_and_writes_only_what_its_cli_needs_in_its_login_dir() {
-    let fx = Fx::new();
-    let login = fx.p("home/.claude");
-    for d in ["commands", "daemon", "sessions", "projects/-other/memory"] {
-        fs::create_dir_all(login.join(d)).unwrap();
-    }
-    for f in [
-        ".credentials.json",
-        "settings.json",
-        "daemon/control.key",
-        "sessions/9.key",
-        "projects/-other/t.jsonl",
-        "history.jsonl",
-    ] {
-        eitri::fs::write(login.join(f), "{}").unwrap();
-    }
-    let spec = fx.spec(&fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
-    assert_eq!(
-        spec.write,
-        vec![
-            fx.p("wt"),
-            login.join(".credentials.json"),
-            login.join("todos"),
-            login.join("projects").join(claude_folder(&fx.p("wt"))),
-        ]
-    );
-    for r in ["settings.json", "commands"] {
-        assert!(spec.read.contains(&login.join(r)), "{r}: {:?}", spec.read);
-    }
-    let all: Vec<&PathBuf> = spec.read.iter().chain(&spec.write).collect();
-    let others = login.join("projects").join("-other");
-    for never in [
-        fx.p("home"),
-        fx.p("home/.ssh"),
-        fx.p("home/.codex"),
-        login.clone(),
-        login.join("daemon"),
-        login.join("sessions"),
-        login.join("projects"),
-        others,
-        login.join("history.jsonl"),
-    ] {
-        assert!(
-            !all.iter().any(|p| never.starts_with(p)),
-            "{} is bound: {all:?}",
-            never.display()
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let login = fx.p("home/.claude");
+        for d in ["commands", "daemon", "sessions", "projects/-other/memory"] {
+            eitri::fs::create_dir_all(b, login.join(d)).unwrap();
+        }
+        for f in [
+            ".credentials.json",
+            "settings.json",
+            "daemon/control.key",
+            "sessions/9.key",
+            "projects/-other/t.jsonl",
+            "history.jsonl",
+        ] {
+            eitri::fs::write(b, login.join(f), "{}").unwrap();
+        }
+        let spec = fx.spec(b, &fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
+        assert_eq!(
+            spec.write,
+            vec![
+                fx.p("wt"),
+                login.join(".credentials.json"),
+                login.join("todos"),
+                login.join("projects").join(claude_folder(&fx.p("wt"))),
+            ]
         );
-    }
-    assert!(spec.home.is_none());
-    assert_eq!(spec.chdir, fx.p("wt"));
+        for r in ["settings.json", "commands"] {
+            assert!(spec.read.contains(&login.join(r)), "{r}: {:?}", spec.read);
+        }
+        let all: Vec<&PathBuf> = spec.read.iter().chain(&spec.write).collect();
+        let others = login.join("projects").join("-other");
+        for never in [
+            fx.p("home"),
+            fx.p("home/.ssh"),
+            fx.p("home/.codex"),
+            login.clone(),
+            login.join("daemon"),
+            login.join("sessions"),
+            login.join("projects"),
+            others,
+            login.join("history.jsonl"),
+        ] {
+            assert!(
+                !all.iter().any(|p| never.starts_with(p)),
+                "{} is bound: {all:?}",
+                never.display()
+            );
+        }
+        assert!(spec.home.is_none());
+        assert_eq!(spec.chdir, fx.p("wt"));
+    })
+    .unwrap();
 }
 
 /// Pattern D. A file the CLI loads that is a link into your dotfiles is read at its true name, and on the full tier
 /// bound read-only where the CLI looks for it; the folder it lies in is not shown.
 #[test]
 fn a_linked_settings_file_is_read_where_it_really_is() {
-    let fx = Fx::new();
-    fs::create_dir_all(fx.p("home/dotfiles")).unwrap();
-    eitri::fs::write(fx.p("home/dotfiles/settings.json"), "{}").unwrap();
-    let link = fx.p("home/.claude/settings.json");
-    std::os::unix::fs::symlink(fx.p("home/dotfiles/settings.json"), &link).unwrap();
-    let shape = fx.shape(NetCell::ProviderOnly);
-    let reduced = fx.spec(&fx.plan(".claude"), &shape);
-    let real = fx.p("home/dotfiles/settings.json");
-    assert!(reduced.read.contains(&real), "{:?}", reduced.read);
-    assert!(!reduced.read.contains(&link) && !reduced.read.contains(&fx.p("home/dotfiles")));
-    let full = fx.spec_on(&fx.plan(".claude"), &shape, Tier::Full, Target::LinuxBwrap);
-    assert!(
-        full.binds
-            .iter()
-            .any(|b| b.mode == Mode::Ro && b.source == real && b.dest == link),
-        "{:?}",
-        full.binds
-    );
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        eitri::fs::create_dir_all(b, fx.p("home/dotfiles")).unwrap();
+        eitri::fs::write(b, fx.p("home/dotfiles/settings.json"), "{}").unwrap();
+        let link = fx.p("home/.claude/settings.json");
+        eitri::fs::symlink(b, fx.p("home/dotfiles/settings.json"), &link).unwrap();
+        let shape = fx.shape(NetCell::ProviderOnly);
+        let reduced = fx.spec(b, &fx.plan(".claude"), &shape);
+        let real = fx.p("home/dotfiles/settings.json");
+        assert!(reduced.read.contains(&real), "{:?}", reduced.read);
+        assert!(!reduced.read.contains(&link) && !reduced.read.contains(&fx.p("home/dotfiles")));
+        let full = fx.spec_on(
+            b,
+            &fx.plan(".claude"),
+            &shape,
+            Tier::Full,
+            Target::LinuxBwrap,
+        );
+        assert!(
+            full.binds
+                .iter()
+                .any(|b| b.mode == Mode::Ro && b.source == real && b.dest == link),
+            "{:?}",
+            full.binds
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. Codex and Gemini get the same shape: their token file writable in place, what they load readable, and
@@ -202,98 +217,110 @@ fn a_linked_settings_file_is_read_where_it_really_is() {
 /// tier cannot bind and gives none.
 #[test]
 fn each_cli_keeps_its_sessions_in_a_folder_of_its_own() {
-    let fx = Fx::new();
-    eitri::fs::write(fx.p("home/.codex/auth.json"), "{}").unwrap();
-    eitri::fs::write(fx.p("home/.codex/config.toml"), "").unwrap();
-    fs::create_dir_all(fx.p("home/.codex/sessions")).unwrap();
-    fs::create_dir_all(fx.p("home/.gemini/tmp")).unwrap();
-    eitri::fs::write(fx.p("home/.gemini/oauth_creds.json"), "{}").unwrap();
-    eitri::fs::write(fx.p("home/.gemini/settings.json"), "{}").unwrap();
-    let shape = fx.shape(NetCell::ProviderOnly);
-    let (c, g) = (fx.p("home/.codex"), fx.p("home/.gemini"));
-    let own = scratch_path(&fx.env(), "S1").join("login");
-    for (tier, target) in [
-        (Tier::Reduced, Target::LinuxReduced),
-        (Tier::Full, Target::LinuxBwrap),
-    ] {
-        let codex = fx.spec_on(&fx.plan(".codex"), &shape, tier, target);
-        assert_eq!(
-            codex.write,
-            vec![fx.p("wt"), c.join("auth.json"), c.join("log")]
-        );
-        assert!(codex.read.contains(&c.join("config.toml")));
-        let gemini = fx.spec_on(&fx.plan(".gemini"), &shape, tier, target);
-        assert_eq!(gemini.write, vec![fx.p("wt"), g.join("oauth_creds.json")]);
-        assert!(gemini.read.contains(&g.join("settings.json")));
-        for (spec, dir, folder) in [(&codex, &c, "sessions"), (&gemini, &g, "tmp")] {
-            assert!(
-                !spec
-                    .read
-                    .iter()
-                    .chain(&spec.write)
-                    .any(|p| dir.starts_with(p))
+    saman::entry(|b2| {
+        let fx = Fx::new(b2);
+        eitri::fs::write(b2, fx.p("home/.codex/auth.json"), "{}").unwrap();
+        eitri::fs::write(b2, fx.p("home/.codex/config.toml"), "").unwrap();
+        eitri::fs::create_dir_all(b2, fx.p("home/.codex/sessions")).unwrap();
+        eitri::fs::create_dir_all(b2, fx.p("home/.gemini/tmp")).unwrap();
+        eitri::fs::write(b2, fx.p("home/.gemini/oauth_creds.json"), "{}").unwrap();
+        eitri::fs::write(b2, fx.p("home/.gemini/settings.json"), "{}").unwrap();
+        let shape = fx.shape(NetCell::ProviderOnly);
+        let (c, g) = (fx.p("home/.codex"), fx.p("home/.gemini"));
+        let own = scratch_path(&fx.env(), "S1").join("login");
+        for (tier, target) in [
+            (Tier::Reduced, Target::LinuxReduced),
+            (Tier::Full, Target::LinuxBwrap),
+        ] {
+            let codex = fx.spec_on(b2, &fx.plan(".codex"), &shape, tier, target);
+            assert_eq!(
+                codex.write,
+                vec![fx.p("wt"), c.join("auth.json"), c.join("log")]
             );
-            assert!(!spec.read.contains(&dir.join(folder)));
-            let bound = spec.binds.iter().find(|b| b.dest == dir.join(folder));
-            match tier {
-                Tier::Full => assert_eq!(
-                    bound.map(|b| (b.mode, &b.source)),
-                    Some((Mode::Rw, &own.join(folder))),
-                    "{:?}",
-                    spec.binds
-                ),
-                _ => assert!(bound.is_none(), "{:?}", spec.binds),
+            assert!(codex.read.contains(&c.join("config.toml")));
+            let gemini = fx.spec_on(b2, &fx.plan(".gemini"), &shape, tier, target);
+            assert_eq!(gemini.write, vec![fx.p("wt"), g.join("oauth_creds.json")]);
+            assert!(gemini.read.contains(&g.join("settings.json")));
+            for (spec, dir, folder) in [(&codex, &c, "sessions"), (&gemini, &g, "tmp")] {
+                assert!(
+                    !spec
+                        .read
+                        .iter()
+                        .chain(&spec.write)
+                        .any(|p| dir.starts_with(p))
+                );
+                assert!(!spec.read.contains(&dir.join(folder)));
+                let bound = spec.binds.iter().find(|b| b.dest == dir.join(folder));
+                match tier {
+                    Tier::Full => assert_eq!(
+                        bound.map(|b| (b.mode, &b.source)),
+                        Some((Mode::Rw, &own.join(folder))),
+                        "{:?}",
+                        spec.binds
+                    ),
+                    _ => assert!(bound.is_none(), "{:?}", spec.binds),
+                }
             }
         }
-    }
+    })
+    .unwrap();
 }
 
 #[test]
 fn protected_paths_are_bound_read_only() {
-    let fx = Fx::new();
-    let spec = fx.spec(&fx.plan(".codex"), &fx.shape(NetCell::ProviderOnly));
-    let pin = spec.binds.iter().find(|b| b.source == fx.p("wt/.codex"));
-    assert_eq!(pin.map(|b| b.mode), Some(Mode::Ro), "{:?}", spec.binds);
-    assert!(spec.binds.iter().all(|b| b.mode == Mode::Ro));
+    saman::entry(|b2| {
+        let fx = Fx::new(b2);
+        let spec = fx.spec(b2, &fx.plan(".codex"), &fx.shape(NetCell::ProviderOnly));
+        let pin = spec.binds.iter().find(|b| b.source == fx.p("wt/.codex"));
+        assert_eq!(pin.map(|b| b.mode), Some(Mode::Ro), "{:?}", spec.binds);
+        assert!(spec.binds.iter().all(|b| b.mode == Mode::Ro));
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_login_dir_is_the_plans_own_alone() {
-    let fx = Fx::new();
-    let claude = fx.spec(&fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
-    let codex = fx.spec(&fx.plan(".codex"), &fx.shape(NetCell::ProviderOnly));
-    let under = |spec: &gleipnir::Spec, d: &str| {
-        spec.read
-            .iter()
-            .chain(&spec.write)
-            .any(|p| p.starts_with(fx.p(d)))
-    };
-    assert!(under(&claude, "home/.claude"));
-    assert!(!claude.read.contains(&fx.p("home/.claude")));
-    assert!(!claude.write.contains(&fx.p("home/.claude")));
-    assert!(!under(&claude, "home/.codex"));
-    assert!(under(&codex, "home/.codex"));
-    assert!(!codex.read.contains(&fx.p("home/.codex")));
-    assert!(!codex.write.contains(&fx.p("home/.codex")));
-    assert!(!under(&codex, "home/.claude"));
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let claude = fx.spec(b, &fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
+        let codex = fx.spec(b, &fx.plan(".codex"), &fx.shape(NetCell::ProviderOnly));
+        let under = |spec: &gleipnir::Spec, d: &str| {
+            spec.read
+                .iter()
+                .chain(&spec.write)
+                .any(|p| p.starts_with(fx.p(d)))
+        };
+        assert!(under(&claude, "home/.claude"));
+        assert!(!claude.read.contains(&fx.p("home/.claude")));
+        assert!(!claude.write.contains(&fx.p("home/.claude")));
+        assert!(!under(&claude, "home/.codex"));
+        assert!(under(&codex, "home/.codex"));
+        assert!(!codex.read.contains(&fx.p("home/.codex")));
+        assert!(!codex.write.contains(&fx.p("home/.codex")));
+        assert!(!under(&codex, "home/.claude"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn provider_cells_go_through_the_relay_and_open_shares() {
-    let fx = Fx::new();
-    for cell in [NetCell::ProviderOnly, NetCell::ProviderAndPackages] {
-        let spec = fx.spec(&fx.plan(".claude"), &fx.shape(cell));
-        let Net::Isolated { relay, .. } = &spec.net else {
-            panic!("{cell:?} is not isolated: {:?}", spec.net);
-        };
-        assert_eq!(relay.len(), 1);
-        let proxy = format!("http://127.0.0.1:{}", relay[0].port);
-        assert!(spec.env.contains(&("HTTPS_PROXY".into(), proxy)));
-        assert!(spec.sockets.contains(&relay[0].socket));
-    }
-    let open = fx.spec(&fx.plan(".claude"), &fx.shape(NetCell::Open));
-    assert_eq!(open.net, Net::Shared);
-    assert!(open.env.iter().all(|(k, _)| k != "HTTPS_PROXY"));
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        for cell in [NetCell::ProviderOnly, NetCell::ProviderAndPackages] {
+            let spec = fx.spec(b, &fx.plan(".claude"), &fx.shape(cell));
+            let Net::Isolated { relay, .. } = &spec.net else {
+                panic!("{cell:?} is not isolated: {:?}", spec.net);
+            };
+            assert_eq!(relay.len(), 1);
+            let proxy = format!("http://127.0.0.1:{}", relay[0].port);
+            assert!(spec.env.contains(&("HTTPS_PROXY".into(), proxy)));
+            assert!(spec.sockets.contains(&relay[0].socket));
+        }
+        let open = fx.spec(b, &fx.plan(".claude"), &fx.shape(NetCell::Open));
+        assert_eq!(open.net, Net::Shared);
+        assert!(open.env.iter().all(|(k, _)| k != "HTTPS_PROXY"));
+    })
+    .unwrap();
 }
 
 /// A session on the gateway's socket (a sandboxed gateway profile) gets a second relay port, to its `gateway.sock`,
@@ -302,75 +329,85 @@ fn provider_cells_go_through_the_relay_and_open_shares() {
 /// refused.
 #[test]
 fn a_gateway_session_gets_a_second_relay_to_its_gateway_socket() {
-    let fx = Fx::new();
-    let base = |spec: &gleipnir::Spec| -> Vec<String> {
-        spec.env
-            .iter()
-            .filter(|(k, _)| k == "ANTHROPIC_BASE_URL")
-            .map(|(_, v)| v.clone())
-            .collect()
-    };
-    let sub = fx.spec(&fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
-    let Net::Isolated { relay, .. } = &sub.net else {
-        panic!("not isolated: {:?}", sub.net);
-    };
-    assert_eq!(relay.len(), 1);
-    assert!(base(&sub).is_empty());
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let base = |spec: &gleipnir::Spec| -> Vec<String> {
+            spec.env
+                .iter()
+                .filter(|(k, _)| k == "ANTHROPIC_BASE_URL")
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+        let sub = fx.spec(b, &fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
+        let Net::Isolated { relay, .. } = &sub.net else {
+            panic!("not isolated: {:?}", sub.net);
+        };
+        assert_eq!(relay.len(), 1);
+        assert!(base(&sub).is_empty());
 
-    let mut plan = fx.plan(".claude");
-    plan.gateway = true;
-    plan.env.extend([
-        ("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:9".into()),
-        ("ANTHROPIC_AUTH_TOKEN".into(), "tok".into()),
-    ]);
-    let gw = fx.spec(&plan, &fx.shape(NetCell::ProviderOnly));
-    let Net::Isolated { relay, .. } = &gw.net else {
-        panic!("not isolated: {:?}", gw.net);
-    };
-    assert_eq!(relay.len(), 2);
-    let run = gw.run.as_ref().expect("a session dir").source.clone();
-    assert_eq!(relay[0].socket, run.join("proxy.sock"));
-    assert_eq!(relay[1].socket, run.join("gateway.sock"));
-    assert_ne!(relay[0].port, relay[1].port);
-    assert!(gw.sockets.contains(&relay[1].socket));
-    assert_eq!(base(&gw), [format!("http://127.0.0.1:{}", relay[1].port)]);
-    assert!(
-        gw.env
-            .contains(&("NO_PROXY".into(), "127.0.0.1,localhost".into()))
-    );
-    assert!(
-        gw.env
-            .contains(&("ANTHROPIC_AUTH_TOKEN".into(), "tok".into()))
-    );
-    assert!(gw.env.contains(&(
-        "HTTPS_PROXY".into(),
-        format!("http://127.0.0.1:{}", relay[0].port)
-    )));
+        let mut plan = fx.plan(".claude");
+        plan.gateway = true;
+        plan.env.extend([
+            ("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:9".into()),
+            ("ANTHROPIC_AUTH_TOKEN".into(), "tok".into()),
+        ]);
+        let gw = fx.spec(b, &plan, &fx.shape(NetCell::ProviderOnly));
+        let Net::Isolated { relay, .. } = &gw.net else {
+            panic!("not isolated: {:?}", gw.net);
+        };
+        assert_eq!(relay.len(), 2);
+        let run = gw.run.as_ref().expect("a session dir").source.clone();
+        assert_eq!(relay[0].socket, run.join("proxy.sock"));
+        assert_eq!(relay[1].socket, run.join("gateway.sock"));
+        assert_ne!(relay[0].port, relay[1].port);
+        assert!(gw.sockets.contains(&relay[1].socket));
+        assert_eq!(base(&gw), [format!("http://127.0.0.1:{}", relay[1].port)]);
+        assert!(
+            gw.env
+                .contains(&("NO_PROXY".into(), "127.0.0.1,localhost".into()))
+        );
+        assert!(
+            gw.env
+                .contains(&("ANTHROPIC_AUTH_TOKEN".into(), "tok".into()))
+        );
+        assert!(gw.env.contains(&(
+            "HTTPS_PROXY".into(),
+            format!("http://127.0.0.1:{}", relay[0].port)
+        )));
 
-    let env = fx.env();
-    let ctx = context_for(&env, None);
-    let scratch = scratch_dir(&env, "S1").unwrap();
-    let open = session_spec(
-        &env,
-        &ctx,
-        &plan,
-        &fx.shape(NetCell::Open),
-        &scratch,
-        Tier::Reduced,
-        Target::LinuxReduced,
-    );
-    assert!(open.is_err(), "an open gateway session was built");
+        let env = fx.env();
+        let ctx = context_for(b, &env, None);
+        let scratch = scratch_dir(b, &env, "S1").unwrap();
+        let open = session_spec(
+            b,
+            crate::On {
+                b,
+                tier: Tier::Reduced,
+                target: Target::LinuxReduced,
+            },
+            &env,
+            &ctx,
+            &plan,
+            &fx.shape(NetCell::Open),
+            &scratch,
+        );
+        assert!(open.is_err(), "an open gateway session was built");
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_session_dir_is_read_only_and_holds_the_hub_socket() {
-    let fx = Fx::new();
-    let spec = fx.spec(&fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
-    let run = spec.run.expect("a session dir");
-    assert_eq!(run.mode, Mode::Ro);
-    assert!(spec.sockets.contains(&run.source.join("hub.sock")));
-    // The lock's env comes last, after the base.
-    assert_eq!(spec.env.last().unwrap().0, "DRGNX_ROLE_HINT");
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let spec = fx.spec(b, &fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
+        let run = spec.run.expect("a session dir");
+        assert_eq!(run.mode, Mode::Ro);
+        assert!(spec.sockets.contains(&run.source.join("hub.sock")));
+        // The lock's env comes last, after the base.
+        assert_eq!(spec.env.last().unwrap().0, "DRGNX_ROLE_HINT");
+    })
+    .unwrap();
 }
 
 /// `agents/start` and the probe build the spec of a session id nothing has used yet: no MCP session and no agent
@@ -378,68 +415,80 @@ fn the_session_dir_is_read_only_and_holds_the_hub_socket() {
 /// names need not exist yet (the hub binds `mcp.sock` after, and nothing inside needs one at start).
 #[test]
 fn the_spec_makes_the_session_dir_it_binds() {
-    use std::os::unix::fs::PermissionsExt;
-    let fx = Fx::new();
-    let env = fx.env();
-    let dir = paths::session_dir(&env, &paths::socket_path(&env), "S1").unwrap();
-    assert!(fs::symlink_metadata(&dir).is_err(), "made too early");
-    let spec = fx.spec(&fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
-    assert_eq!(spec.run.map(|r| r.source), Some(dir.clone()));
-    let mode = fs::metadata(&dir).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
-    assert!(spec.sockets.iter().all(|s| !s.exists()));
+    saman::entry(|b| {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let dir = paths::session_dir(&env, &paths::socket_path(b, &env), "S1").unwrap();
+        assert!(
+            eitri::fs::symlink_metadata(b, &dir).is_err(),
+            "made too early"
+        );
+        let spec = fx.spec(b, &fx.plan(".claude"), &fx.shape(NetCell::ProviderOnly));
+        assert_eq!(spec.run.map(|r| r.source), Some(dir.clone()));
+        let mode = eitri::fs::metadata(b, &dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        assert!(spec.sockets.iter().all(|s| !eitri::fs::present(b, s)));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_plain_chat_works_in_a_scratch_dir_with_no_home() {
-    let fx = Fx::new();
-    let env = fx.env();
-    let scratch = scratch_dir(&env, "C1").unwrap();
-    assert!(scratch.starts_with(fx.p("t")));
-    let shape = SessionShape {
-        sid: "C1".into(),
-        cwd: scratch.clone(),
-        write: vec![scratch.clone()],
-        read: vec![],
-        net: NetCell::ProviderOnly,
-        sockets: vec![],
-        browser: None,
-        resume: None,
-    };
-    let spec = fx.spec(&fx.plan(".claude"), &shape);
-    assert_eq!(spec.chdir, scratch);
-    let login = fx.p("home/.claude");
-    assert_eq!(
-        spec.write,
-        vec![
-            scratch.clone(),
-            login.join("todos"),
-            login.join("projects").join(claude_folder(&scratch)),
-        ]
-    );
-    assert!(spec.read.iter().all(|p| p != &fx.p("home")));
-    assert!(matches!(spec.net, Net::Isolated { .. }));
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let scratch = scratch_dir(b, &env, "C1").unwrap();
+        assert!(scratch.starts_with(fx.p("t")));
+        let shape = SessionShape {
+            sid: "C1".into(),
+            cwd: scratch.clone(),
+            write: vec![scratch.clone()],
+            read: vec![],
+            net: NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+        };
+        let spec = fx.spec(b, &fx.plan(".claude"), &shape);
+        assert_eq!(spec.chdir, scratch);
+        let login = fx.p("home/.claude");
+        assert_eq!(
+            spec.write,
+            vec![
+                scratch.clone(),
+                login.join("todos"),
+                login.join("projects").join(claude_folder(&scratch)),
+            ]
+        );
+        assert!(spec.read.iter().all(|p| p != &fx.p("home")));
+        assert!(matches!(spec.net, Net::Isolated { .. }));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_chat_is_not_a_worker_and_a_bad_session_id_is_refused() {
-    let fx = Fx::new();
-    let req = SandboxReq {
-        sid: "S1".into(),
-        worktree: fx.p("wt"),
-        read: vec![],
-        net: NetCell::ProviderOnly,
-        role: Role::Chat,
-    };
-    let refused = saman::Executor::new(1).unwrap().block_on(spawn(
-        &fx.env(),
-        &fx.plan(".claude"),
-        &req,
-        None,
-        None,
-    ));
-    assert!(refused.is_err());
-    assert!(scratch_dir(&fx.env(), "../x").is_err());
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let req = SandboxReq {
+            sid: "S1".into(),
+            worktree: fx.p("wt"),
+            read: vec![],
+            net: NetCell::ProviderOnly,
+            role: Role::Chat,
+        };
+        let refused = saman::Executor::new(1).unwrap().block_on(spawn(
+            &fx.env(),
+            &fx.plan(".claude"),
+            &req,
+            None,
+            None,
+        ));
+        assert!(refused.is_err());
+        assert!(scratch_dir(b, &fx.env(), "../x").is_err());
+    })
+    .unwrap();
 }
 
 /// The editor's agents panel and review start a chat with the project as its cwd (with the trailing slash of
@@ -447,102 +496,113 @@ fn a_chat_is_not_a_worker_and_a_bad_session_id_is_refused() {
 /// dir, the network provider-only, and nothing is made in the project.
 #[test]
 fn a_chat_in_a_project_reads_it_and_writes_only_its_scratch() {
-    use las::PROTECTED_RO;
-    let fx = Fx::new();
-    let env = fx.env();
-    let project = fx.p("proj");
-    fs::create_dir_all(project.join(".git/hooks")).unwrap();
-    eitri::fs::write(project.join(".git/config"), "[core]\n").unwrap();
-    let mut plan = fx.plan(".claude");
-    plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
-    let given = PathBuf::from(format!("{}/", project.display()));
-    let (plan, shape) = chat_launch(&env, &plan, "C1", &given).unwrap();
-    let spec = fx.spec(&plan, &shape);
-    let scratch = scratch_path(&env, "C1");
-    assert_eq!(spec.chdir, project);
-    assert!(spec.read.contains(&project), "{:?}", spec.read);
-    // the project's folder in `~/.claude/projects` is yours (its transcripts, its auto memory): never the chat's here
-    let login = fx.p("home/.claude");
-    assert_eq!(spec.write, vec![scratch, login.join("todos")]);
-    assert!(
-        spec.binds.iter().all(|b| !b.dest.starts_with(&login)),
-        "{:?}",
-        spec.binds
-    );
-    for w in &spec.write {
+    saman::entry(|b| {
+        use las::PROTECTED_RO;
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let project = fx.p("proj");
+        eitri::fs::create_dir_all(b, project.join(".git/hooks")).unwrap();
+        eitri::fs::write(b, project.join(".git/config"), "[core]\n").unwrap();
+        let mut plan = fx.plan(".claude");
+        plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
+        let given = PathBuf::from(format!("{}/", project.display()));
+        let (plan, shape) = chat_launch(b, &env, &plan, "C1", &given).unwrap();
+        let spec = fx.spec(b, &plan, &shape);
+        let scratch = scratch_path(&env, "C1");
+        assert_eq!(spec.chdir, project);
+        assert!(spec.read.contains(&project), "{:?}", spec.read);
+        // the project's folder in `~/.claude/projects` is yours (its transcripts, its auto memory): never the chat's here
+        let login = fx.p("home/.claude");
+        assert_eq!(spec.write, vec![scratch, login.join("todos")]);
         assert!(
-            !w.starts_with(&project) && !project.starts_with(w),
-            "{} is writable",
-            w.display()
+            spec.binds.iter().all(|b| !b.dest.starts_with(&login)),
+            "{:?}",
+            spec.binds
         );
-    }
-    assert!(
-        spec.binds
-            .iter()
-            .all(|b| b.mode == Mode::Ro && !b.source.starts_with(&project)),
-        "{:?}",
-        spec.binds
-    );
-    assert!(matches!(spec.net, Net::Isolated { .. }));
-    assert!(spec.env.iter().any(|(k, _)| k == "HTTPS_PROXY"));
-    for rel in PROTECTED_RO {
-        if !rel.starts_with(".git") {
-            assert!(!project.join(rel).exists(), "{rel} was made in the project");
+        for w in &spec.write {
+            assert!(
+                !w.starts_with(&project) && !project.starts_with(w),
+                "{} is writable",
+                w.display()
+            );
         }
-    }
-    // a plain checkout's git folder is inside the project: nothing more is bound but the login dir
-    assert_eq!(
-        spec.read
-            .iter()
-            .filter(|r| !r.starts_with(&project) && **r != login)
-            .count(),
-        0,
-        "{:?}",
-        spec.read
-    );
-    // a linked worktree of a repository elsewhere: its common git folder (which holds its own) is read-only, and
-    // nowhere in the write set or the binds
-    let common = fx.p("repo/.git");
-    let own = common.join("worktrees/lw");
-    for d in ["objects", "refs/heads", "hooks"] {
-        fs::create_dir_all(common.join(d)).unwrap();
-    }
-    fs::create_dir_all(&own).unwrap();
-    eitri::fs::write(own.join("commondir"), "../..\n").unwrap();
-    let linked = fx.p("lw");
-    fs::create_dir_all(&linked).unwrap();
-    eitri::fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
-    let (plan, shape) = chat_launch(&env, &fx.plan(".claude"), "C2", &linked).unwrap();
-    let spec = fx.spec(&plan, &shape);
-    assert_eq!(spec.chdir, linked);
-    // the login dir holds nothing the CLI loads here: none of it is read
-    assert_eq!(spec.read, vec![linked.clone(), common.clone()]);
-    assert_eq!(
-        spec.write,
-        vec![scratch_path(&env, "C2"), login.join("todos")]
-    );
-    for w in &spec.write {
         assert!(
-            !w.starts_with(fx.p("repo")) && !common.starts_with(w),
-            "{} is writable",
-            w.display()
+            spec.binds
+                .iter()
+                .all(|b| b.mode == Mode::Ro && !b.source.starts_with(&project)),
+            "{:?}",
+            spec.binds
         );
-    }
-    assert!(
-        spec.binds
-            .iter()
-            .all(|b| !b.source.starts_with(fx.p("repo")))
-    );
-    // a `.git` file whose folder does not resolve is refused
-    eitri::fs::write(linked.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
-    let refused = chat_launch(&env, &fx.plan(".claude"), "C2", &linked).unwrap_err();
-    assert_eq!(refused.path, Some(linked.join(".git")), "{refused}");
-    // a project that is not a folder is refused, and a chat still never takes the worktree launch
-    assert!(chat_launch(&env, &fx.plan(".claude"), "C1", &fx.p("missing")).is_err());
-    assert_eq!(
-        kind(Role::Chat, &project, &scratch_path(&env, "C1")),
-        Kind::Chat
-    );
+        assert!(matches!(spec.net, Net::Isolated { .. }));
+        assert!(spec.env.iter().any(|(k, _)| k == "HTTPS_PROXY"));
+        for rel in PROTECTED_RO {
+            if !rel.starts_with(".git") {
+                assert!(
+                    !eitri::fs::present(b, project.join(rel)),
+                    "{rel} was made in the project"
+                );
+            }
+        }
+        // a plain checkout's git folder is inside the project: nothing more is bound but the login dir
+        assert_eq!(
+            spec.read
+                .iter()
+                .filter(|r| !r.starts_with(&project) && **r != login)
+                .count(),
+            0,
+            "{:?}",
+            spec.read
+        );
+        // a linked worktree of a repository elsewhere: its common git folder (which holds its own) is read-only, and
+        // nowhere in the write set or the binds
+        let common = fx.p("repo/.git");
+        let own = common.join("worktrees/lw");
+        for d in ["objects", "refs/heads", "hooks"] {
+            eitri::fs::create_dir_all(b, common.join(d)).unwrap();
+        }
+        eitri::fs::create_dir_all(b, &own).unwrap();
+        eitri::fs::write(b, own.join("commondir"), "../..\n").unwrap();
+        let linked = fx.p("lw");
+        eitri::fs::create_dir_all(b, &linked).unwrap();
+        eitri::fs::write(
+            b,
+            linked.join(".git"),
+            format!("gitdir: {}\n", own.display()),
+        )
+        .unwrap();
+        let (plan, shape) = chat_launch(b, &env, &fx.plan(".claude"), "C2", &linked).unwrap();
+        let spec = fx.spec(b, &plan, &shape);
+        assert_eq!(spec.chdir, linked);
+        // the login dir holds nothing the CLI loads here: none of it is read
+        assert_eq!(spec.read, vec![linked.clone(), common.clone()]);
+        assert_eq!(
+            spec.write,
+            vec![scratch_path(&env, "C2"), login.join("todos")]
+        );
+        for w in &spec.write {
+            assert!(
+                !w.starts_with(fx.p("repo")) && !common.starts_with(w),
+                "{} is writable",
+                w.display()
+            );
+        }
+        assert!(
+            spec.binds
+                .iter()
+                .all(|b| !b.source.starts_with(fx.p("repo")))
+        );
+        // a `.git` file whose folder does not resolve is refused
+        eitri::fs::write(b, linked.join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+        let refused = chat_launch(b, &env, &fx.plan(".claude"), "C2", &linked).unwrap_err();
+        assert_eq!(refused.path, Some(linked.join(".git")), "{refused}");
+        // a project that is not a folder is refused, and a chat still never takes the worktree launch
+        assert!(chat_launch(b, &env, &fx.plan(".claude"), "C1", &fx.p("missing")).is_err());
+        assert_eq!(
+            kind(Role::Chat, &project, &scratch_path(&env, "C1")),
+            Kind::Chat
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern D. A chat in your project runs where your own Claude Code keeps that project's transcripts and auto memory
@@ -551,142 +611,164 @@ fn a_chat_in_a_project_reads_it_and_writes_only_its_scratch() {
 /// none.
 #[test]
 fn a_project_chat_keeps_its_claude_project_folder_apart_from_yours() {
-    let fx = Fx::new();
-    let env = fx.env();
-    let project = fx.p("proj");
-    fs::create_dir_all(&project).unwrap();
-    let yours = fx.p("home/.claude/projects").join(claude_folder(&project));
-    fs::create_dir_all(yours.join("memory")).unwrap();
-    let (plan, shape) = chat_launch(&env, &fx.plan(".claude"), "C1", &project).unwrap();
-    let full = fx.spec_on(&plan, &shape, Tier::Full, Target::LinuxBwrap);
-    let own = scratch_path(&env, "C1").join("claude-project");
-    assert!(
-        full.binds
-            .iter()
-            .any(|b| b.mode == Mode::Rw && b.source == own && b.dest == yours),
-        "{:?}",
-        full.binds
-    );
-    assert!(own.is_dir());
-    let reduced = fx.spec(&plan, &shape);
-    for spec in [&full, &reduced] {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let project = fx.p("proj");
+        eitri::fs::create_dir_all(b, &project).unwrap();
+        let yours = fx.p("home/.claude/projects").join(claude_folder(&project));
+        eitri::fs::create_dir_all(b, yours.join("memory")).unwrap();
+        let (plan, shape) = chat_launch(b, &env, &fx.plan(".claude"), "C1", &project).unwrap();
+        let full = fx.spec_on(b, &plan, &shape, Tier::Full, Target::LinuxBwrap);
+        let own = scratch_path(&env, "C1").join("claude-project");
         assert!(
-            !spec
-                .write
+            full.binds
                 .iter()
-                .any(|w| yours.starts_with(w) || w.starts_with(&yours)),
+                .any(|b| b.mode == Mode::Rw && b.source == own && b.dest == yours),
             "{:?}",
-            spec.write
+            full.binds
         );
-    }
-    assert!(reduced.binds.iter().all(|b| b.dest != yours));
+        assert!(eitri::fs::is_dir(b, &own));
+        let reduced = fx.spec(b, &plan, &shape);
+        for spec in [&full, &reduced] {
+            assert!(
+                !spec
+                    .write
+                    .iter()
+                    .any(|w| yours.starts_with(w) || w.starts_with(&yours)),
+                "{:?}",
+                spec.write
+            );
+        }
+        assert!(reduced.binds.iter().all(|b| b.dest != yours));
+    })
+    .unwrap();
 }
 
 /// B3: the lock's real list is relative; it is pinned inside the worktree, missing entries included.
 #[test]
 fn the_real_protected_list_is_pinned_in_the_worktree() {
-    use las::PROTECTED_RO;
-    let fx = Fx::new();
-    fs::create_dir_all(fx.p("wt/.git")).unwrap();
-    let mut plan = fx.plan(".claude");
-    plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
-    let spec = fx.spec(&plan, &fx.shape(NetCell::ProviderOnly));
-    for rel in PROTECTED_RO {
-        let want = fx.p("wt").join(rel);
-        let pin = spec.binds.iter().find(|b| b.source == want);
-        assert_eq!(
-            pin.map(|b| b.mode),
-            Some(Mode::Ro),
-            "{rel}: {:?}",
-            spec.binds
+    saman::entry(|b2| {
+        use las::PROTECTED_RO;
+        let fx = Fx::new(b2);
+        eitri::fs::create_dir_all(b2, fx.p("wt/.git")).unwrap();
+        let mut plan = fx.plan(".claude");
+        plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
+        let spec = fx.spec(b2, &plan, &fx.shape(NetCell::ProviderOnly));
+        for rel in PROTECTED_RO {
+            let want = fx.p("wt").join(rel);
+            let pin = spec.binds.iter().find(|b| b.source == want);
+            assert_eq!(
+                pin.map(|b| b.mode),
+                Some(Mode::Ro),
+                "{rel}: {:?}",
+                spec.binds
+            );
+            assert!(
+                eitri::fs::present(b2, &want),
+                "{rel} is made so it can be pinned"
+            );
+        }
+        assert!(
+            eitri::fs::is_file(b2, fx.p("wt/.envrc")) && eitri::fs::is_dir(b2, fx.p("wt/.claude"))
         );
-        assert!(want.exists(), "{rel} is made so it can be pinned");
-    }
-    assert!(fx.p("wt/.envrc").is_file() && fx.p("wt/.claude").is_dir());
+    })
+    .unwrap();
 }
 
 /// B3: a linked worktree has `.git` as a file, so `.git/hooks` has no place to be pinned; the rest still are.
 #[test]
 fn a_linked_worktrees_missing_hooks_dir_is_left_out() {
-    use las::PROTECTED_RO;
-    let fx = Fx::new();
-    eitri::fs::write(fx.p("wt/.git"), "gitdir: /elsewhere").unwrap();
-    let mut plan = fx.plan(".claude");
-    plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
-    let spec = fx.spec(&plan, &fx.shape(NetCell::ProviderOnly));
-    assert!(spec.binds.iter().all(|b| !b.source.ends_with(".git/hooks")));
-    assert!(spec.binds.iter().any(|b| b.source == fx.p("wt/.envrc")));
+    saman::entry(|b| {
+        use las::PROTECTED_RO;
+        let fx = Fx::new(b);
+        eitri::fs::write(b, fx.p("wt/.git"), "gitdir: /elsewhere").unwrap();
+        let mut plan = fx.plan(".claude");
+        plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
+        let spec = fx.spec(b, &plan, &fx.shape(NetCell::ProviderOnly));
+        assert!(spec.binds.iter().all(|b| !b.source.ends_with(".git/hooks")));
+        assert!(spec.binds.iter().any(|b| b.source == fx.p("wt/.envrc")));
+    })
+    .unwrap();
 }
 
 /// B4: a worktree under `<state>/hub/runs` (inside closed folders) is refused by validation unless the context opens
 /// the run root; the context opens that root and nothing else of the state folder.
 #[test]
 fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
-    let fx = Fx::new();
-    let env = fx.env();
-    let state = paths::state_dir(&env);
-    let wt = state.join("hub/runs/w1");
-    fs::create_dir_all(&wt).unwrap();
-    let shape = SessionShape {
-        sid: "S1".into(),
-        cwd: wt.clone(),
-        write: vec![wt.clone()],
-        read: vec![],
-        net: NetCell::ProviderOnly,
-        sockets: vec![],
-        browser: None,
-        resume: None,
-    };
-    let plan = fx.plan(".claude");
-    let scratch = scratch_dir(&env, &shape.sid).unwrap();
-    let build = |ctx: &gleipnir::Context| {
-        let spec = session_spec(
-            &env,
-            ctx,
-            &plan,
-            &shape,
-            &scratch,
-            Tier::Reduced,
-            Target::LinuxReduced,
-        )
-        .unwrap()
-        .spec;
-        gleipnir::validate(spec, ctx, Target::LinuxReduced)
-    };
-    let ctx = context_for(&env, None);
-    // the run root, the data dir's downloaded browsers and the two hub-owned CLI homes: nothing else of the state folder
-    let mut open = vec![
-        fs::canonicalize(state.join("hub")).unwrap().join("runs"),
-        crate::true_name(&paths::data_dir(&env).join("browsers")).unwrap(),
-        // Kimi Code's and DeepSeek Harness's hub-owned homes
-        crate::true_name(&state.join("agents").join("kimi-code")).unwrap(),
-        crate::true_name(&state.join("agents").join("dsh")).unwrap(),
-    ];
-    open.sort();
-    assert_eq!(ctx.open_inside_closed, open);
-    build(&ctx).expect("the shipped layout validates");
-    let mut shut = ctx.clone();
-    shut.open_inside_closed.clear();
-    let refused =
-        build(&shut).expect_err("the closed folder refuses the tree when nothing is opened");
-    assert_eq!(refused.rule, gleipnir::Rule::Closed, "{refused}");
-    // a folder elsewhere in the state folder is not opened by it
-    let mut other = shape.clone();
-    other.write = vec![state.join("hub")];
-    other.cwd = state.join("hub");
-    assert!(
-        session_spec(
-            &env,
-            &ctx,
-            &plan,
-            &other,
-            &scratch,
-            Tier::Reduced,
-            Target::LinuxReduced
-        )
-        .and_then(|s| gleipnir::validate(s.spec, &ctx, Target::LinuxReduced))
-        .is_err()
-    );
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let state = paths::state_dir(&env);
+        let wt = state.join("hub/runs/w1");
+        eitri::fs::create_dir_all(b, &wt).unwrap();
+        let shape = SessionShape {
+            sid: "S1".into(),
+            cwd: wt.clone(),
+            write: vec![wt.clone()],
+            read: vec![],
+            net: NetCell::ProviderOnly,
+            sockets: vec![],
+            browser: None,
+            resume: None,
+        };
+        let plan = fx.plan(".claude");
+        let scratch = scratch_dir(b, &env, &shape.sid).unwrap();
+        let build = |ctx: &gleipnir::Context| {
+            let on = crate::On {
+                b,
+                tier: Tier::Reduced,
+                target: Target::LinuxReduced,
+            };
+            let spec = session_spec(b, on, &env, ctx, &plan, &shape, &scratch)
+                .unwrap()
+                .spec;
+            gleipnir::validate(b, spec, ctx, Target::LinuxReduced)
+        };
+        let ctx = context_for(b, &env, None);
+        // the run root, the data dir's downloaded browsers and the three hub-owned CLI homes: nothing else of the state
+        // folder
+        let mut open = vec![
+            eitri::fs::canonicalize(b, state.join("hub"))
+                .unwrap()
+                .join("runs"),
+            crate::true_name(b, &paths::data_dir(&env).join("browsers")).unwrap(),
+            // Kimi Code's, DeepSeek Harness's and a gateway Codex's hub-owned homes
+            crate::true_name(b, &state.join("agents").join("kimi-code")).unwrap(),
+            crate::true_name(b, &state.join("agents").join("dsh")).unwrap(),
+            crate::true_name(b, &state.join("agents").join("codex")).unwrap(),
+        ];
+        open.sort();
+        assert_eq!(ctx.open_inside_closed, open);
+        build(&ctx).expect("the shipped layout validates");
+        let mut shut = ctx.clone();
+        shut.open_inside_closed.clear();
+        let refused =
+            build(&shut).expect_err("the closed folder refuses the tree when nothing is opened");
+        assert_eq!(refused.rule, gleipnir::Rule::Closed, "{refused}");
+        // a folder elsewhere in the state folder is not opened by it
+        let mut other = shape.clone();
+        other.write = vec![state.join("hub")];
+        other.cwd = state.join("hub");
+        assert!(
+            session_spec(
+                b,
+                crate::On {
+                    b,
+                    tier: Tier::Reduced,
+                    target: Target::LinuxReduced
+                },
+                &env,
+                &ctx,
+                &plan,
+                &other,
+                &scratch
+            )
+            .and_then(|s| gleipnir::validate(b, s.spec, &ctx, Target::LinuxReduced))
+            .is_err()
+        );
+    })
+    .unwrap();
 }
 
 /// The shipped layout: a plan run's or manager worker's tree is a snapshot, `.git` a copy of the run's store inside
@@ -694,88 +776,101 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
 /// source repository's `.git` is nowhere in the spec, readable or writable.
 #[test]
 fn a_snapshot_workers_git_folder_is_its_own_and_the_source_repo_is_not_given() {
-    use las::PROTECTED_RO;
-    let fx = Fx::new();
-    let env = fx.env();
-    let source = fx.p("repo/.git");
-    fs::create_dir_all(source.join("refs/heads")).unwrap();
-    let wt = paths::state_dir(&env).join("hub/runs/w1");
-    for d in ["objects", "refs/heads", "hooks", "modules/sub/hooks"] {
-        fs::create_dir_all(wt.join(".git").join(d)).unwrap();
-    }
-    eitri::fs::write(wt.join(".git/config"), "[core]\n").unwrap();
-    eitri::fs::write(wt.join(".git/modules/sub/config"), "[core]\n").unwrap();
-    let mut plan = fx.plan(".claude");
-    plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
-    let req = SandboxReq {
-        sid: "S1".into(),
-        worktree: wt.clone(),
-        read: vec![],
-        net: NetCell::ProviderOnly,
-        role: Role::Worker,
-    };
-    let (plan, shape) = worktree_launch(&plan, &req);
-    let spec = fx.spec(&plan, &shape);
-    assert_eq!(spec.write[0], wt);
-    for pinned in [
-        ".git/hooks",
-        ".git/config",
-        ".git/modules/sub/hooks",
-        ".git/modules/sub/config",
-    ] {
-        let pin = spec.binds.iter().find(|b| b.source == wt.join(pinned));
-        assert_eq!(
-            pin.map(|b| b.mode),
-            Some(Mode::Ro),
-            "{pinned}: {:?}",
-            spec.binds
-        );
-    }
-    assert!(
-        spec.binds
-            .iter()
-            .all(|b| b.source != wt.join(".git/objects"))
-    );
-    let named = spec
-        .read
-        .iter()
-        .chain(&spec.write)
-        .chain(spec.binds.iter().map(|b| &b.source));
-    for p in named {
+    saman::entry(|b2| {
+        use las::PROTECTED_RO;
+        let fx = Fx::new(b2);
+        let env = fx.env();
+        let source = fx.p("repo/.git");
+        eitri::fs::create_dir_all(b2, source.join("refs/heads")).unwrap();
+        let wt = paths::state_dir(&env).join("hub/runs/w1");
+        for d in ["objects", "refs/heads", "hooks", "modules/sub/hooks"] {
+            eitri::fs::create_dir_all(b2, wt.join(".git").join(d)).unwrap();
+        }
+        eitri::fs::write(b2, wt.join(".git/config"), "[core]\n").unwrap();
+        eitri::fs::write(b2, wt.join(".git/modules/sub/config"), "[core]\n").unwrap();
+        let mut plan = fx.plan(".claude");
+        plan.protected_ro = PROTECTED_RO.iter().map(PathBuf::from).collect();
+        let req = SandboxReq {
+            sid: "S1".into(),
+            worktree: wt.clone(),
+            read: vec![],
+            net: NetCell::ProviderOnly,
+            role: Role::Worker,
+        };
+        let (plan, shape) = worktree_launch(b2, &plan, &req);
+        let spec = fx.spec(b2, &plan, &shape);
+        assert_eq!(spec.write[0], wt);
+        for pinned in [
+            ".git/hooks",
+            ".git/config",
+            ".git/modules/sub/hooks",
+            ".git/modules/sub/config",
+        ] {
+            let pin = spec.binds.iter().find(|b| b.source == wt.join(pinned));
+            assert_eq!(
+                pin.map(|b| b.mode),
+                Some(Mode::Ro),
+                "{pinned}: {:?}",
+                spec.binds
+            );
+        }
         assert!(
-            !p.starts_with(fx.p("repo")),
-            "{} names the source repository",
-            p.display()
+            spec.binds
+                .iter()
+                .all(|b| b.source != wt.join(".git/objects"))
         );
-    }
-    // the same for a linked worktree of the source (a session the user started in one): its common folder is the
-    // user's repository, so nothing of it is opened or pinned
-    fs::create_dir_all(source.join("worktrees/w2")).unwrap();
-    eitri::fs::write(source.join("worktrees/w2/commondir"), "../..\n").unwrap();
-    let linked = paths::state_dir(&env).join("hub/runs/w2");
-    fs::create_dir_all(&linked).unwrap();
-    eitri::fs::write(
-        linked.join(".git"),
-        format!("gitdir: {}\n", source.join("worktrees/w2").display()),
-    )
-    .unwrap();
-    let req = SandboxReq {
-        worktree: linked.clone(),
-        ..req
-    };
-    let (plan, shape) = worktree_launch(&fx.plan(".claude"), &req);
-    assert_eq!(shape.write, vec![linked]);
-    assert!(
-        plan.protected_ro
+        let named = spec
+            .read
             .iter()
-            .all(|p| !p.starts_with(fx.p("repo")))
-    );
-    // the stubs the hub made for the lock's files go with the session, unless the agent filled them
-    assert!(wt.join(".envrc").is_file() && wt.join("mise.toml").is_file());
-    eitri::fs::write(wt.join("mise.toml"), "[tools]\n").unwrap();
-    crate::remove_stubs(&scratch_path(&env, "S1"), &wt);
-    assert!(!wt.join(".envrc").exists(), "an empty stub is removed");
-    assert!(wt.join("mise.toml").exists(), "a file with content stays");
+            .chain(&spec.write)
+            .chain(spec.binds.iter().map(|b| &b.source));
+        for p in named {
+            assert!(
+                !p.starts_with(fx.p("repo")),
+                "{} names the source repository",
+                p.display()
+            );
+        }
+        // the same for a linked worktree of the source (a session the user started in one): its common folder is the
+        // user's repository, so nothing of it is opened or pinned
+        eitri::fs::create_dir_all(b2, source.join("worktrees/w2")).unwrap();
+        eitri::fs::write(b2, source.join("worktrees/w2/commondir"), "../..\n").unwrap();
+        let linked = paths::state_dir(&env).join("hub/runs/w2");
+        eitri::fs::create_dir_all(b2, &linked).unwrap();
+        eitri::fs::write(
+            b2,
+            linked.join(".git"),
+            format!("gitdir: {}\n", source.join("worktrees/w2").display()),
+        )
+        .unwrap();
+        let req = SandboxReq {
+            worktree: linked.clone(),
+            ..req
+        };
+        let (plan, shape) = worktree_launch(b2, &fx.plan(".claude"), &req);
+        assert_eq!(shape.write, vec![linked]);
+        assert!(
+            plan.protected_ro
+                .iter()
+                .all(|p| !p.starts_with(fx.p("repo")))
+        );
+        // the stubs the hub made for the lock's files go with the session, unless the agent filled them
+        assert!(
+            eitri::fs::is_file(b2, wt.join(".envrc"))
+                && eitri::fs::is_file(b2, wt.join("mise.toml"))
+        );
+        eitri::fs::write(b2, wt.join("mise.toml"), "[tools]\n").unwrap();
+        crate::remove_stubs(b2, &scratch_path(&env, "S1"), &wt);
+        assert!(
+            !eitri::fs::present(b2, wt.join(".envrc")),
+            "an empty stub is removed"
+        );
+        assert!(
+            eitri::fs::present(b2, wt.join("mise.toml")),
+            "a file with content stays"
+        );
+    })
+    .unwrap();
 }
 
 /// A home with the usual toolchain layouts: `~/.local/bin/claude` a link into Claude's versioned install, a mise
@@ -786,20 +881,20 @@ struct Tools {
 }
 
 impl Tools {
-    fn new() -> Tools {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        let fx = Fx::new();
+    fn new(b: &saman::Blocking) -> Tools {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fx::new(b);
         let file = |rel: &str, mode: u32| {
             let p = fx.p(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::fs::write(&p, "x").unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &p, "x").unwrap();
+            eitri::fs::set_permissions(b, &p, fs::Permissions::from_mode(mode)).unwrap();
             p
         };
         let link = |rel: &str, to: &Path| {
             let p = fx.p(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            symlink(to, p).unwrap();
+            eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+            eitri::fs::symlink(b, to, p).unwrap();
         };
         let claude = file("home/.local/share/claude/versions/2.1.0/claude", 0o755);
         link("home/.local/bin/claude", &claude);
@@ -840,6 +935,7 @@ impl Tools {
     /// The session spec for a worker running ARGV under ENV, built and validated for TIER.
     fn spec(
         &self,
+        b: &saman::Blocking,
         env: &Env,
         argv: &[&str],
         tier: Tier,
@@ -848,13 +944,14 @@ impl Tools {
             Tier::Full => Target::LinuxBwrap,
             Tier::Reduced => Target::LinuxReduced,
         };
-        let ctx = context_for(env, None);
+        let ctx = context_for(b, env, None);
         let mut plan = self.fx.plan(".claude");
         plan.argv = argv.iter().map(Into::into).collect();
         let shape = self.fx.shape(NetCell::ProviderOnly);
-        let scratch = scratch_dir(env, &shape.sid).unwrap();
-        let built = session_spec(env, &ctx, &plan, &shape, &scratch, tier, target)?;
-        let valid = gleipnir::validate(built.spec, &ctx, target)?;
+        let scratch = scratch_dir(b, env, &shape.sid).unwrap();
+        let on = crate::On { b, tier, target };
+        let built = session_spec(b, on, env, &ctx, &plan, &shape, &scratch)?;
+        let valid = gleipnir::validate(b, built.spec, &ctx, target)?;
         Ok(crate::SessionSpec {
             spec: valid.spec().clone(),
             program: built.program,
@@ -874,61 +971,67 @@ const TOOL_PATH: [&str; 4] = [
 /// beside cargo's bin dir is not in any root.  The program is its PATH hit, which the sandbox shows.
 #[test]
 fn the_toolchain_roots_are_read_only_and_their_credentials_hidden() {
-    let t = Tools::new();
-    let p = |rel: &str| t.fx.p(rel);
-    let built = t
-        .spec(&t.env(&TOOL_PATH), &["claude", "--acp"], Tier::Full)
-        .unwrap_or_else(|r| panic!("refused: {r}"));
-    let spec = &built.spec;
-    for root in [
-        "home/.local/bin",
-        "home/.local/share/claude/versions",
-        "home/.local/share/mise/installs/node/22.1",
-        "home/.cargo/bin",
-    ] {
-        assert!(spec.read.contains(&p(root)), "{root}: {:?}", spec.read);
-    }
-    for never in [
-        "home",
-        "home/.local",
-        "home/.local/share",
-        "home/.local/share/mise",
-        "home/.local/share/mise/shims",
-        "home/.cargo",
-    ] {
-        assert!(!spec.read.contains(&p(never)), "{never} is bound");
-    }
-    assert!(spec.write.iter().all(|w| !w.starts_with(p("home/.local"))));
-    assert_eq!(
-        spec.hide,
-        vec![p("home/.local/share/mise/installs/node/22.1/etc/npmrc")]
-    );
-    assert!(
-        spec.read
-            .iter()
-            .all(|r| !p("home/.cargo/credentials.toml").starts_with(r))
-    );
-    assert_eq!(built.program, p("home/.local/bin/claude"));
+    saman::entry(|b| {
+        let t = Tools::new(b);
+        let p = |rel: &str| t.fx.p(rel);
+        let built = t
+            .spec(b, &t.env(&TOOL_PATH), &["claude", "--acp"], Tier::Full)
+            .unwrap_or_else(|r| panic!("refused: {r}"));
+        let spec = &built.spec;
+        for root in [
+            "home/.local/bin",
+            "home/.local/share/claude/versions",
+            "home/.local/share/mise/installs/node/22.1",
+            "home/.cargo/bin",
+        ] {
+            assert!(spec.read.contains(&p(root)), "{root}: {:?}", spec.read);
+        }
+        for never in [
+            "home",
+            "home/.local",
+            "home/.local/share",
+            "home/.local/share/mise",
+            "home/.local/share/mise/shims",
+            "home/.cargo",
+        ] {
+            assert!(!spec.read.contains(&p(never)), "{never} is bound");
+        }
+        assert!(spec.write.iter().all(|w| !w.starts_with(p("home/.local"))));
+        assert_eq!(
+            spec.hide,
+            vec![p("home/.local/share/mise/installs/node/22.1/etc/npmrc")]
+        );
+        assert!(
+            spec.read
+                .iter()
+                .all(|r| !p("home/.cargo/credentials.toml").starts_with(r))
+        );
+        assert_eq!(built.program, p("home/.local/bin/claude"));
+    })
+    .unwrap();
 }
 
 /// The reduced tier cannot hide a file inside a root it grants, so a root that holds a credential file is left out
 /// rather than shown with it.
 #[test]
 fn the_reduced_tier_leaves_out_a_root_with_a_credential_file() {
-    let t = Tools::new();
-    let p = |rel: &str| t.fx.p(rel);
-    let spec = t
-        .spec(&t.env(&TOOL_PATH), &["claude"], Tier::Reduced)
-        .unwrap_or_else(|r| panic!("refused: {r}"))
-        .spec;
-    assert!(spec.hide.is_empty(), "{:?}", spec.hide);
-    assert!(
-        !spec
-            .read
-            .contains(&p("home/.local/share/mise/installs/node/22.1"))
-    );
-    assert!(spec.read.contains(&p("home/.local/share/claude/versions")));
-    assert!(spec.read.contains(&p("home/.cargo/bin")));
+    saman::entry(|b| {
+        let t = Tools::new(b);
+        let p = |rel: &str| t.fx.p(rel);
+        let spec = t
+            .spec(b, &t.env(&TOOL_PATH), &["claude"], Tier::Reduced)
+            .unwrap_or_else(|r| panic!("refused: {r}"))
+            .spec;
+        assert!(spec.hide.is_empty(), "{:?}", spec.hide);
+        assert!(
+            !spec
+                .read
+                .contains(&p("home/.local/share/mise/installs/node/22.1"))
+        );
+        assert!(spec.read.contains(&p("home/.local/share/claude/versions")));
+        assert!(spec.read.contains(&p("home/.cargo/bin")));
+    })
+    .unwrap();
 }
 
 /// A program the sandbox would not show is refused before anything starts, and the refusal names its path: a mise
@@ -936,45 +1039,48 @@ fn the_reduced_tier_leaves_out_a_root_with_a_credential_file() {
 /// relative path.  A program on PATH outside the home is the system's; one under a bound root is fine by full path.
 #[test]
 fn a_program_the_sandbox_does_not_show_is_refused_by_its_path() {
-    let t = Tools::new();
-    let p = |rel: &str| t.fx.p(rel);
-    let shims_first = t.env(&[
-        "home/.local/share/mise/shims",
-        "home/.local/share/mise/installs/node/22.1/bin",
-    ]);
-    let r = t.spec(&shims_first, &["node"], Tier::Full).unwrap_err();
-    assert_eq!(r.rule, gleipnir::Rule::Setup, "{r}");
-    assert_eq!(r.path, Some(p("home/.local/share/mise/shims/node")), "{r}");
-    assert!(r.message.contains("shim"), "{r}");
-    let env = t.env(&TOOL_PATH);
-    let cache = p("home/.cache/agent/run");
-    let r = t
-        .spec(&env, &[cache.to_str().unwrap()], Tier::Full)
-        .unwrap_err();
-    assert_eq!(r.path, Some(cache), "{r}");
-    let r = t.spec(&env, &["no-such-agent"], Tier::Full).unwrap_err();
-    assert!(r.message.contains("not found on PATH"), "{r}");
-    let r = t.spec(&env, &["./claude"], Tier::Full).unwrap_err();
-    assert!(r.message.contains("absolute"), "{r}");
-    // a link by its full path leads to its install too; a system program is the system's
-    let full = p("home/.local/bin/claude");
-    let ok = t
-        .spec(&env, &[full.to_str().unwrap()], Tier::Full)
-        .unwrap_or_else(|r| panic!("refused: {r}"));
-    assert_eq!(ok.program, full);
-    assert_eq!(
-        t.spec(&env, &["sh"], Tier::Full).unwrap().program,
-        system_sh()
-    );
+    saman::entry(|b| {
+        let t = Tools::new(b);
+        let p = |rel: &str| t.fx.p(rel);
+        let shims_first = t.env(&[
+            "home/.local/share/mise/shims",
+            "home/.local/share/mise/installs/node/22.1/bin",
+        ]);
+        let r = t.spec(b, &shims_first, &["node"], Tier::Full).unwrap_err();
+        assert_eq!(r.rule, gleipnir::Rule::Setup, "{r}");
+        assert_eq!(r.path, Some(p("home/.local/share/mise/shims/node")), "{r}");
+        assert!(r.message.contains("shim"), "{r}");
+        let env = t.env(&TOOL_PATH);
+        let cache = p("home/.cache/agent/run");
+        let r = t
+            .spec(b, &env, &[cache.to_str().unwrap()], Tier::Full)
+            .unwrap_err();
+        assert_eq!(r.path, Some(cache), "{r}");
+        let r = t.spec(b, &env, &["no-such-agent"], Tier::Full).unwrap_err();
+        assert!(r.message.contains("not found on PATH"), "{r}");
+        let r = t.spec(b, &env, &["./claude"], Tier::Full).unwrap_err();
+        assert!(r.message.contains("absolute"), "{r}");
+        // a link by its full path leads to its install too; a system program is the system's
+        let full = p("home/.local/bin/claude");
+        let ok = t
+            .spec(b, &env, &[full.to_str().unwrap()], Tier::Full)
+            .unwrap_or_else(|r| panic!("refused: {r}"));
+        assert_eq!(ok.program, full);
+        assert_eq!(
+            t.spec(b, &env, &["sh"], Tier::Full).unwrap().program,
+            system_sh(b)
+        );
+    })
+    .unwrap();
 }
 
 /// `sh` as a PATH of `/usr/bin:/bin` finds it, its folder by its true name: `/usr/bin/sh` on a merged `/usr`, `/bin/sh`
 /// where `/bin` is its own folder (macOS, older Linux).
-fn system_sh() -> PathBuf {
+fn system_sh(b: &saman::Blocking) -> PathBuf {
     ["/usr/bin", "/bin"]
         .iter()
-        .find(|d| Path::new(d).join("sh").exists())
-        .and_then(|d| sandbox::true_name(Path::new(d)))
+        .find(|d| eitri::fs::present(b, Path::new(d).join("sh")))
+        .and_then(|d| sandbox::true_name(b, Path::new(d)))
         .unwrap()
         .join("sh")
 }
@@ -983,32 +1089,38 @@ fn system_sh() -> PathBuf {
 /// is shown, a program outside those trees and outside every root is refused, by its path.
 #[test]
 fn a_macos_program_outside_seatbelts_system_reads_is_refused() {
-    let t = Tools::new();
-    let env = t.env(&TOOL_PATH);
-    let ctx = context_for(&env, None);
-    let path = env.vars.get("PATH").unwrap().clone();
-    let tool = |program: &str| {
-        sandbox::toolchain(
-            &env,
-            &ctx,
-            &path,
-            std::ffi::OsStr::new(program),
-            &[],
-            Tier::Full,
-            Target::Macos,
-        )
-    };
-    assert_eq!(tool("sh").unwrap().program, system_sh());
-    let outside = t.fx.p("opt/agent");
-    fs::create_dir_all(outside.parent().unwrap()).unwrap();
-    eitri::fs::write(&outside, "x").unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let r = tool(outside.to_str().unwrap()).unwrap_err();
-    assert_eq!(r.rule, gleipnir::Rule::Setup, "{r}");
-    assert_eq!(r.path, Some(outside), "{r}");
+    saman::entry(|b| {
+        let t = Tools::new(b);
+        let env = t.env(&TOOL_PATH);
+        let ctx = context_for(b, &env, None);
+        let path = env.vars.get("PATH").unwrap().clone();
+        let tool = |program: &str| {
+            sandbox::toolchain(
+                b,
+                &env,
+                &ctx,
+                &path,
+                std::ffi::OsStr::new(program),
+                sandbox::Reach {
+                    granted: &[],
+                    tier: Tier::Full,
+                    target: Target::Macos,
+                },
+            )
+        };
+        assert_eq!(tool("sh").unwrap().program, system_sh(b));
+        let outside = t.fx.p("opt/agent");
+        eitri::fs::create_dir_all(b, outside.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &outside, "x").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            eitri::fs::set_permissions(b, &outside, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let r = tool(outside.to_str().unwrap()).unwrap_err();
+        assert_eq!(r.rule, gleipnir::Rule::Setup, "{r}");
+        assert_eq!(r.path, Some(outside), "{r}");
+    })
+    .unwrap();
 }
 
 /// The launch's sandbox is the one whose check passes (the doctor's check, not bwrap's presence): the full tier, else
@@ -1057,82 +1169,89 @@ fn the_launch_takes_the_tier_whose_check_passes() {
 
 #[test]
 fn the_cdp_secret_is_never_in_argv_or_logs() {
-    let fx = Fx::new();
-    let program = fx.p("chrome/chrome");
-    fs::create_dir_all(program.parent().unwrap()).unwrap();
-    eitri::fs::write(&program, "#!/bin/sh\n").unwrap();
-    let secret = kanna::Secret([0xc3; 32]);
-    let hex = secret.hex();
-    let shape = SessionShape {
-        sockets: vec![],
-        browser: Some(crate::BrowserShape {
-            program,
-            kind: kanna::resolve::Kind::Full,
-            web_port: crate::WEB_PORT,
-            cdp_port: crate::CDP_PORT,
-            local_ports: vec![3000],
-            max_message: 1 << 20,
-            secret,
-        }),
-        ..fx.shape(NetCell::ProviderOnly)
-    };
-    // what a log could show of the launch's inputs: never the secret
-    assert!(!format!("{shape:?}").contains(&hex));
-    let env = fx.env();
-    let ctx = context_for(&env, None);
-    let scratch = scratch_dir(&env, "S1").unwrap();
-    let built = session_spec(
-        &env,
-        &ctx,
-        &fx.plan(".claude"),
-        &shape,
-        &scratch,
-        Tier::Full,
-        Target::LinuxBwrap,
-    )
-    .unwrap();
-    let in_env = built
-        .spec
-        .env
-        .iter()
-        .filter(|(_, v)| v.contains(&hex))
-        .count();
-    assert_eq!(in_env, 2, "the two endpoint names, and nothing else");
-    let b = built.spec.browser.as_ref().unwrap();
-    assert!(b.host_args.iter().all(|a| !a.contains(&hex)));
-    // the prepared launch's argv (bwrap's, the helper's): where this host has a full tier to prepare it on
-    let helper = crate::helper_at(&std::env::current_exe().unwrap());
-    let Ok(sb) = Sandbox::detect(Tier::Full, helper, None) else {
-        annall::err_line("no bubblewrap here: the argv half is the sandbox lane's");
-        return;
-    };
-    // macOS's one backend is Seatbelt, whatever the tier, and the browser is bubblewrap's alone: the launch is
-    // refused, and its refusal (a line a log shows) holds no secret either
-    if sb.kind() != gleipnir::BackendKind::Bwrap {
-        match launch_on(&env, &sb, &fx.plan(".claude"), &shape) {
-            Ok(_) => panic!("a browser on a backend other than bubblewrap was launched"),
-            Err(refused) => assert!(!refused.to_string().contains(&hex), "{refused}"),
-        }
-        return;
-    }
-    let launch = launch_on(&env, &sb, &fx.plan(".claude"), &shape)
-        .unwrap_or_else(|r| panic!("refused: {r}"));
-    let argv = std::iter::once(launch.spec.program.as_os_str())
-        .chain(launch.spec.args.iter().map(|a| a.as_os_str()))
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    assert!(argv.iter().all(|a| !a.contains(&hex)), "{argv:?}");
-    // the hub keeps its end of the socketpair; the host's end is passed to the sandbox
-    assert!(launch.browser.is_some());
-    assert!(
-        launch
+    saman::entry(|b2| {
+        let fx = Fx::new(b2);
+        let program = fx.p("chrome/chrome");
+        eitri::fs::create_dir_all(b2, program.parent().unwrap()).unwrap();
+        eitri::fs::write(b2, &program, "#!/bin/sh\n").unwrap();
+        let secret = kanna::Secret([0xc3; 32]);
+        let hex = secret.hex();
+        let shape = SessionShape {
+            sockets: vec![],
+            browser: Some(crate::BrowserShape {
+                program,
+                kind: kanna::resolve::Kind::Full,
+                web_port: crate::WEB_PORT,
+                cdp_port: crate::CDP_PORT,
+                local_ports: vec![3000],
+                max_message: 1 << 20,
+                secret,
+            }),
+            ..fx.shape(NetCell::ProviderOnly)
+        };
+        // what a log could show of the launch's inputs: never the secret
+        assert!(!format!("{shape:?}").contains(&hex));
+        let env = fx.env();
+        let ctx = context_for(b2, &env, None);
+        let scratch = scratch_dir(b2, &env, "S1").unwrap();
+        let built = session_spec(
+            b2,
+            crate::On {
+                b: b2,
+                tier: Tier::Full,
+                target: Target::LinuxBwrap,
+            },
+            &env,
+            &ctx,
+            &fx.plan(".claude"),
+            &shape,
+            &scratch,
+        )
+        .unwrap();
+        let in_env = built
             .spec
-            .pass_fds
+            .env
             .iter()
-            .any(|p| p.target == gleipnir::bwrap::BROWSER_FD),
-        "{:?}",
-        launch.spec.pass_fds
-    );
+            .filter(|(_, v)| v.contains(&hex))
+            .count();
+        assert_eq!(in_env, 2, "the two endpoint names, and nothing else");
+        let b = built.spec.browser.as_ref().unwrap();
+        assert!(b.host_args.iter().all(|a| !a.contains(&hex)));
+        // the prepared launch's argv (bwrap's, the helper's): where this host has a full tier to prepare it on
+        let helper = crate::helper_at(&std::env::current_exe().unwrap());
+        let Ok(sb) = Sandbox::detect(b2, Tier::Full, helper, None) else {
+            annall::err_line("no bubblewrap here: the argv half is the sandbox lane's");
+            return;
+        };
+        // macOS's one backend is Seatbelt, whatever the tier, and the browser is bubblewrap's alone: the launch is
+        // refused, and its refusal (a line a log shows) holds no secret either
+        if sb.kind() != gleipnir::BackendKind::Bwrap {
+            match launch_on(b2, &env, &sb, &fx.plan(".claude"), &shape) {
+                Ok(_) => panic!("a browser on a backend other than bubblewrap was launched"),
+                Err(refused) => assert!(!refused.to_string().contains(&hex), "{refused}"),
+            }
+            return;
+        }
+        let launch = launch_on(b2, &env, &sb, &fx.plan(".claude"), &shape)
+            .unwrap_or_else(|r| panic!("refused: {r}"));
+        let argv = std::iter::once(launch.spec.program.as_os_str())
+            .chain(launch.spec.args.iter().map(|a| a.as_os_str()))
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(argv.iter().all(|a| !a.contains(&hex)), "{argv:?}");
+        // the hub keeps its end of the socketpair; the host's end is passed to the sandbox
+        assert!(launch.browser.is_some());
+        assert!(
+            launch
+                .spec
+                .pass_fds
+                .iter()
+                .any(|p| p.target == gleipnir::bwrap::BROWSER_FD),
+            "{:?}",
+            launch.spec.pass_fds
+        );
+    })
+    .unwrap();
 }
 
 // Pattern D (pure): a replayed run's sandboxed agent reads the recording and the mock's dir and writes its scratch dir.

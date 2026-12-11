@@ -11,7 +11,7 @@ use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 /// A front whose settings hold the mock profiles, in a folder of its own: `mock-claude` (log `a.log`) and
@@ -27,9 +27,16 @@ pub(crate) struct Fx {
 }
 
 impl Fx {
-    pub fn new() -> Fx {
-        let fx = Fx::at(tempfile::tempdir().unwrap());
-        fx.write_settings(None);
+    pub fn new(b: &saman::Blocking) -> Fx {
+        let fx = Fx::at(b, tempfile::tempdir().unwrap());
+        fx.write_settings(b, None);
+        fx
+    }
+
+    /// [`Fx::new`] from async code: one blocking hop.
+    pub async fn open() -> Fx {
+        let fx = crate::clock::blocking(Fx::new).await.unwrap();
+        fx.front.start_owners();
         fx
     }
 
@@ -37,6 +44,7 @@ impl Fx {
     /// come back as a restart brings them ([`crate::agents::Hub::resume_all`]).
     pub async fn restart(self) -> Fx {
         self.front.core.agents.shutdown().await;
+        self.front.end_now().await;
         let Fx {
             dir,
             front,
@@ -44,28 +52,31 @@ impl Fx {
             _store,
         } = self;
         drop((front, runtime, _store));
-        let fx = Fx::at(dir);
+        let fx = crate::clock::blocking(move |b| Fx::at(b, dir))
+            .await
+            .unwrap();
+        fx.front.start_owners();
         fx.front.refresh_settings().await;
         fx.front.core.agents.resume_all(&fx.front).await;
         fx
     }
 
     /// A hub on DIR (made as `new` makes it, or kept from a hub before it).
-    fn at(dir: tempfile::TempDir) -> Fx {
+    fn at(b: &saman::Blocking, dir: tempfile::TempDir) -> Fx {
         // the graph writer makes work.db at the current schema
         let db = dir.path().join("work.db");
         let p = |s: &str| dir.path().join(s);
         for d in ["config", "work", "state", "home", "hub"] {
-            std::fs::create_dir_all(p(d)).unwrap();
+            eitri::fs::create_dir_all(b, p(d)).unwrap();
         }
         let front = std::sync::Arc::new(Front::new(
             runstav::proof::Cap::generate().unwrap(),
             dir.path().join("hub-x.sock"),
             crate::store::WorkDb::spawn(db.clone()).unwrap(),
-            norn::store::CoordDb::spawn(db),
+            norn::store::CoordDb::spawn(b, db),
         ));
         front.tool_hub.bind(&front);
-        let (store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+        let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
         front.settings.open(p("config"), runtime.clone());
         annall::done(
             front.dirs.set(crate::graph::StoreDirs {
@@ -85,9 +96,28 @@ impl Fx {
     }
 
     /// The settings file with every mock profile but WITHOUT.
-    pub fn write_settings(&self, without: Option<&str>) {
-        let p = |s: &str| self.dir.path().join(s);
-        let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
+    pub fn write_settings(&self, b: &saman::Blocking, without: Option<&str>) {
+        let (file, text) = settings(b, self.dir.path(), without);
+        settings_file(b, &file, text);
+    }
+
+    /// [`Fx::write_settings`] from async code: one blocking hop.
+    pub async fn rewrite_settings(&self, without: Option<&str>) {
+        let (dir, without) = (self.dir.path().to_path_buf(), without.map(str::to_owned));
+        crate::clock::blocking(move |b| {
+            let (file, text) = settings(b, &dir, without.as_deref());
+            settings_file(b, &file, text);
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// The settings file's path and its text under DIR with every mock profile but WITHOUT.
+fn settings(b: &saman::Blocking, dir: &Path, without: Option<&str>) -> (PathBuf, String) {
+    {
+        let p = |s: &str| dir.join(s);
+        let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
                 "[{mock:?}, \"acp\", \"--as\", \"{kind}\", \"--state\", {:?}, \"--log\", {:?}{extra}]",
@@ -123,11 +153,14 @@ impl Fx {
                 )
             })
             .collect();
-        let file = p("config").join("settings.toml");
-        eitri::fs::write(&file, format!("{}\n", list.join("\n"))).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (
+            p("config").join("settings.toml"),
+            format!("{}\n", list.join("\n")),
+        )
     }
+}
 
+impl Fx {
     pub fn work(&self) -> PathBuf {
         self.dir.path().join("work")
     }
@@ -152,20 +185,27 @@ impl Fx {
             &sid,
             &self.work(),
             attach,
-            (None, None, &[]),
+            (None, None, &[], None),
         )
         .await
     }
 
     /// The values of KEY in the mock's LOG, in order.
-    pub fn logged(&self, log: &str, key: &str) -> Vec<Value> {
-        eitri::fs::read_to_string(self.dir.path().join(log))
+    pub async fn logged(&self, log: &str, key: &str) -> Vec<Value> {
+        eitri::fs::read_to_string_async(self.dir.path().join(log))
+            .await
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| v.get(key).cloned())
             .collect()
     }
+}
+
+/// The settings FILE with TEXT, readable by its owner only.
+fn settings_file(b: &saman::Blocking, file: &std::path::Path, text: String) {
+    eitri::fs::write(b, file, text).unwrap();
+    eitri::fs::set_permissions(b, file, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 fn fork_of(source: &str, at: Option<&str>) -> Attach {
@@ -181,16 +221,16 @@ fn fork_of(source: &str, at: Option<&str>) -> Attach {
 #[test]
 fn fork_keeps_the_lock() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
-        let (src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
+        let fx = Fx::open().await;
+        let (mut src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
-        let (l, _rx2) = fx
+        let (mut l, _rx2) = fx
             .launch("mock-claude", &fork_of(&source, None))
             .await
             .expect("a fork");
         assert_eq!(l.level, Some(RestoreLevel::Message));
         assert_ne!(&*l.acp.0, source.as_str());
-        let fork = fx.logged("a.log", "session/fork");
+        let fork = fx.logged("a.log", "session/fork").await;
         assert_eq!(fork.len(), 1, "{fork:?}");
         assert_eq!(fork[0]["from"], json!(source));
         assert!(
@@ -205,27 +245,37 @@ fn fork_keeps_the_lock() {
             panic!("a fork whose lock does not hold launched")
         };
         assert!(e.message.contains("refused"), "{}", e.message);
-        assert_eq!(fx.logged("b.log", "session/fork").len(), 1, "it was a fork");
+        assert_eq!(
+            fx.logged("b.log", "session/fork").await.len(),
+            1,
+            "it was a fork"
+        );
+        src.end_net().await;
+        l.end_net().await;
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn fork_failure_falls_back_to_summary() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
-        let (src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
+        let fx = Fx::open().await;
+        let (mut src, _rx) = fx.launch("mock-claude", &Attach::New).await.unwrap();
         let source = src.acp.0.to_string();
         // the provider's transcript is gone
-        std::fs::remove_file(fx.dir.path().join("state").join(format!("{source}.json"))).unwrap();
+        eitri::fs::remove_file_async(fx.dir.path().join("state").join(format!("{source}.json")))
+            .await
+            .unwrap();
+        src.end_net().await;
         drop(src);
-        let (l, _rx2) = fx
+        let (mut l, _rx2) = fx
             .launch("mock-claude", &fork_of(&source, Some("a-1-1")))
             .await
             .expect("the session lands though its fork does not");
         assert_eq!(l.level, Some(RestoreLevel::Summary));
         assert!(l.level_why.is_some(), "the reason is returned");
-        assert!(fx.logged("a.log", "session/fork").is_empty());
-        let new: Vec<Value> = fx.logged("a.log", "session/new");
+        assert!(fx.logged("a.log", "session/fork").await.is_empty());
+        let new: Vec<Value> = fx.logged("a.log", "session/new").await;
         assert!(
             new.iter().any(|n| n["sessionId"] == json!(&*l.acp.0)),
             "a new conversation: {new:?}"
@@ -235,20 +285,24 @@ fn fork_failure_falls_back_to_summary() {
             .prompt(&l.acp, vec![block], None)
             .await
             .expect("the session is alive");
+        l.end_net().await;
+        fx.front.end_now().await;
     })
 }
 
 #[test]
 fn gemini_lands_as_summary() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
-        let (l, _rx) = fx
+        let fx = Fx::open().await;
+        let (mut l, _rx) = fx
             .launch("mock-gemini", &fork_of("s1", None))
             .await
             .expect("a session");
         assert_eq!(l.level, Some(RestoreLevel::Summary));
         assert!(l.level_why.is_some());
-        assert_eq!(fx.logged("g.log", "session/new").len(), 1);
+        assert_eq!(fx.logged("g.log", "session/new").await.len(), 1);
+        l.end_net().await;
+        fx.front.end_now().await;
     })
 }
 
@@ -257,7 +311,7 @@ fn gemini_lands_as_summary() {
 #[test]
 fn the_queue_is_kept_in_the_sessions_row() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let p: runstav::methods::agents::StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
         let agents = &fx.front.core.agents;
@@ -271,7 +325,7 @@ fn the_queue_is_kept_in_the_sessions_row() {
         let s = agents.find_process(&sid).unwrap();
         // the turn takes "silent 30" on a task of its own: the row holds "later" alone once it has
         let (db, id) = (fx.runtime.clone(), sid.clone());
-        let row = crate::clock::blocking(move || {
+        let row = crate::clock::blocking(move |_b| {
             skuld::wait_until("the queue in the row", 60, || {
                 saman::block_on_current(async {
                     s.commit().await;
@@ -287,12 +341,46 @@ fn the_queue_is_kept_in_the_sessions_row() {
         .unwrap();
         assert!(row.rev > 0, "{row:?}");
         assert!(
-            !fx.dir
-                .path()
-                .join(format!("hub/transcripts/{sid}.queue.json"))
-                .exists()
+            !eitri::fs::present_async(
+                &fx.dir
+                    .path()
+                    .join(format!("hub/transcripts/{sid}.queue.json"))
+            )
+            .await
         );
+        fx.front.end_now().await;
     })
+}
+
+/// `status` names the busy sessions (`ratatoskr update` waits on them and names them when it gives up).
+#[test]
+fn the_status_names_the_busy_sessions() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = Fx::open().await;
+            let p: runstav::methods::agents::StartParams =
+                serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()}))
+                    .unwrap();
+            let sid = fx
+                .front
+                .core
+                .agents
+                .start(&fx.front, p, &crate::runner::user())
+                .await
+                .expect("a session")
+                .id;
+            let s = fx.front.core.agents.find_process(&sid).unwrap();
+            s.steps_written().await;
+            let busy = || fx.front.status(b).busy;
+            assert!(busy().is_empty(), "an idle session");
+            s.flow.sent.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(busy(), vec![sid.clone()]);
+            s.flow.written.send_modify(|w| *w += 1);
+            assert!(busy().is_empty(), "written: idle again");
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
 }
 
 /// A turn counts as busy until its last step is written: restart-when-idle asks [`Agents::busy_count`], and a restart that
@@ -301,7 +389,7 @@ fn the_queue_is_kept_in_the_sessions_row() {
 #[test]
 fn a_session_is_busy_until_its_last_step_is_written() {
     saman::block_on_current(async move {
-        let fx = Fx::new();
+        let fx = Fx::open().await;
         let p: runstav::methods::agents::StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
         let agents = &fx.front.core.agents;
@@ -327,5 +415,43 @@ fn a_session_is_busy_until_its_last_step_is_written() {
         // the writer wrote it
         s.flow.written.send_modify(|w| *w += 1);
         assert_eq!(agents.busy_count(), 0, "written: idle again");
+        fx.front.end_now().await;
     })
+}
+
+/// The hub's end ends each session's network: once `shutdown` returns, the session's `proxy.sock` is gone (the
+/// agent's exit, when it is seen, leaves the network to the hub's end).
+#[test]
+fn the_hubs_end_ends_each_sessions_network() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = Fx::open().await;
+            let p: runstav::methods::agents::StartParams =
+                serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()}))
+                    .unwrap();
+            let agents = &fx.front.core.agents;
+            let sid = agents
+                .start(&fx.front, p, &crate::runner::user())
+                .await
+                .expect("a session")
+                .id;
+            let env = fx.front.shell_env.paths_env();
+            let sock =
+                runstav::paths::session_dir(&env, &runstav::paths::socket_path(b, &env), &sid)
+                    .unwrap()
+                    .join(runstav::paths::SESSION_PROXY_SOCKET);
+            assert!(
+                eitri::fs::symlink_metadata_async(&sock).await.is_ok(),
+                "no proxy socket at {}",
+                sock.display()
+            );
+            agents.shutdown().await;
+            assert!(
+                eitri::fs::symlink_metadata_async(&sock).await.is_err(),
+                "the session's proxy socket stays after the hub's end"
+            );
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
 }

@@ -1,0 +1,14 @@
+{"scenario": "streams/the-journal-answer-gives-the-editor-its-writer-and-documents", "requires": ["v1", "test-hooks"], "doc": "streams/journal answers the user's writer, its next event number in the trunk (the floor of the editor's one counter for the writer) and the document of each path asked (the editor's id for a file the stream has not got, the stream's own for a file it has). The `journal` step types as the editor does with that answer: the hub takes the first text into the trunk, and a second change that follows the document's events lands after it."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "u", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p"], "expect_code": 0}
+{"do": "send", "conn": "u", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
+{"do": "expect", "conn": "u", "json": {"id": 1, "result": {"trunk": "$capture:trunk"}}}
+{"do": "send", "conn": "u", "json": {"id": 2, "method": "streams/journal", "params": {"root": "$ROOT/p", "paths": ["n.txt"]}}}
+{"do": "expect", "conn": "u", "json": {"id": 2, "result": {"writer": "$string", "next_seq": "$number", "docs": [{"path": "n.txt", "doc": "$number"}]}}}
+{"do": "journal", "conn": "u", "id": 3, "root": "$ROOT/p", "path": "n.txt", "at": 0, "inserted": "hello\n"}
+{"do": "poll", "conn": "u", "json": {"id": 4, "method": "streams/text", "params": {"stream": "$trunk", "path": "n.txt"}}, "expect": {"id": 4, "result": {"text": "hello\n"}}, "within_ms": 30000, "every_ms": 200}
+{"do": "journal", "conn": "u", "id": 5, "root": "$ROOT/p", "path": "n.txt", "at": 6, "inserted": "more\n"}
+{"do": "poll", "conn": "u", "json": {"id": 6, "method": "streams/text", "params": {"stream": "$trunk", "path": "n.txt"}}, "expect": {"id": 6, "result": {"text": "hello\nmore\n"}}, "within_ms": 30000, "every_ms": 200}
+{"do": "journal", "conn": "u", "id": 7, "root": "$ROOT/p", "path": "n.txt", "at": 0, "deleted": "hello\n"}
+{"do": "poll", "conn": "u", "json": {"id": 8, "method": "streams/text", "params": {"stream": "$trunk", "path": "n.txt"}}, "expect": {"id": 8, "result": {"text": "more\n"}}, "within_ms": 30000, "every_ms": 200}

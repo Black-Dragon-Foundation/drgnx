@@ -66,7 +66,35 @@ impl State {
             permissions: Vec::new(),
             usage: None,
             commands: Vec::new(),
+            info: Map::new(),
         }
+    }
+
+    /// A message the agent sent that this code does not know (a method, or an update kind outside ACP v1's schema):
+    /// shown as a notice with what it said, never dropped.
+    pub(super) fn unrecognised(&mut self, method: &str, params: &Value) {
+        /// The most bytes of what the agent said that a notice shows.
+        const SHOWN_MAX: usize = 4000;
+        self.seq += 1;
+        self.open = None;
+        let mut shown = params.to_string();
+        if shown.len() > SHOWN_MAX {
+            let mut end = SHOWN_MAX;
+            while !shown.is_char_boundary(end) {
+                end -= 1;
+            }
+            shown.truncate(end);
+            shown.push('…');
+        }
+        let mut rest = Map::new();
+        rest.insert(
+            "text".into(),
+            json!(format!(
+                "the agent sent {method}, which drgnx does not show as an entry: {shown}"
+            )),
+        );
+        rest.insert("method".into(), json!(method));
+        self.push(EntryType::Notice, rest);
     }
 
     /// The session's turn core (the cell's), locked, to read: last in the lock order, so never held across a call that
@@ -785,9 +813,14 @@ impl State {
                     "content",
                     "locations",
                     "rawInput",
+                    "rawOutput",
                 ] {
                     if let Some(v) = u.get(k).filter(|v| !v.is_null()) {
                         let mut v = v.clone();
+                        if k == "rawOutput" {
+                            // as long as an editor may ask for it (`agents/tool-input`'s cap); more is cut, as its text
+                            v = super::super::wire::capped_tool_input(&v).0;
+                        }
                         if k == "content" {
                             // a huge output keeps its head and tail and the whole size
                             match super::super::tool_output::fold(
@@ -804,6 +837,29 @@ impl State {
                             }
                         }
                         e.rest.insert(k.into(), v);
+                    }
+                }
+                // ACP leaves out the status of a new call that is pending (its default, and the typed update drops it
+                // again): the entry always says it
+                if kind == "tool_call" {
+                    e.rest.entry("status").or_insert_with(|| json!("pending"));
+                }
+                // the agent's own `_meta`, beside the provider names the hub reads (Claude's, hermod's marks)
+                if let Some(m) = u.get("_meta").and_then(Value::as_object) {
+                    let own: Vec<(&String, &Value)> = m
+                        .iter()
+                        .filter(|(k, _)| k.as_str() != "claudeCode" && !k.starts_with("_hermod"))
+                        .collect();
+                    if !own.is_empty() {
+                        let slot = e
+                            .rest
+                            .entry("meta".to_string())
+                            .or_insert_with(|| json!({}));
+                        if let Some(slot) = slot.as_object_mut() {
+                            for (k, v) in own {
+                                slot.insert(k.clone(), v.clone());
+                            }
+                        }
                     }
                 }
                 self.touch(idx);
@@ -926,7 +982,28 @@ impl State {
                 rest.insert("text".into(), json!(text_of(u)));
                 self.push(EntryType::Notice, rest);
             }
-            _ => {}
+            // the session's title and what else the agent says of it: a `null` takes the field away, an absent one
+            // leaves it
+            "session_info_update" => {
+                for k in ["title", "updatedAt"] {
+                    match u.get(k) {
+                        Some(Value::Null) => {
+                            self.info.remove(k);
+                        }
+                        Some(v) => {
+                            self.info.insert(k.into(), v.clone());
+                        }
+                        None => {}
+                    }
+                }
+                if let Some(m) = u.get("_meta").filter(|m| !m.is_null()) {
+                    self.info.insert("_meta".into(), m.clone());
+                }
+            }
+            // the connection keeps the mode and the options (`hermod::Conn::reported_mode`, `reported_setup`): one
+            // owner, so nothing is kept here
+            "current_mode_update" | "config_option_update" => {}
+            _ => self.unrecognised("session/update", u),
         }
     }
 }

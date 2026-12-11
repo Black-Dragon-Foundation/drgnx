@@ -1,0 +1,23 @@
+# git: a clone of a repository at a commit, with no `.git` (a submodule, a vendored source). The `.gitlinks` file lists
+# `PATH URL COMMIT` a line; git checks the commit id it fetches. A stage uses the artifact at the path it wants
+# (`uses = [{ artifact = "deps-git", at = "third_party/x" }]`).
+tools = ["git"]
+
+[fetch]
+shape = "vendor"
+pins = [".gitlinks"]
+hosts = ["github.com:443"]
+steps = [["sh", "-c", '''
+set -eu
+while read -r path url commit; do
+  case "$path" in
+    ""|"#"*) continue ;;
+  esac
+  git init -q "$0/$path"
+  git -C "$0/$path" fetch -q --depth 1 "$url" "$commit"
+  git -C "$0/$path" checkout -q FETCH_HEAD
+  rm -r "$0/$path/.git"
+done < .gitlinks
+''', "{out}"]]
+use = { mode = "ro" }
+pinned = "git"

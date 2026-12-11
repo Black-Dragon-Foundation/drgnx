@@ -45,6 +45,8 @@ pub struct RunRecord {
     pub tree: Option<String>,
     pub commit: Option<String>,
     pub worktree: Option<String>,
+    /// The check's tag: what a mutation's run is told by (`mut:m34`).
+    pub tag: Option<String>,
     pub stages: Vec<StageEnded>,
     pub artifacts: Vec<String>,
     pub cost_usd: Option<f64>,
@@ -86,6 +88,21 @@ fn stage_json(s: &StageEnded) -> Value {
         json!(s.ended.saturating_sub(s.started)),
     );
     o.insert("machine".into(), json!(s.machine));
+    if !s.rows.is_empty() {
+        o.insert(
+            "rows".into(),
+            serde_json::to_value(&s.rows).unwrap_or(Value::Null),
+        );
+    }
+    for (k, v) in [
+        ("command", &s.command),
+        ("filter", &s.filter),
+        ("test_set", &s.test_set),
+    ] {
+        if let Some(v) = v {
+            o.insert(k.into(), json!(v));
+        }
+    }
     Value::Object(o)
 }
 
@@ -100,6 +117,7 @@ fn data_of(r: &RunRecord) -> Map<String, Value> {
         ("tree", r.tree.as_ref()),
         ("commit", r.commit.as_ref()),
         ("worktree", r.worktree.as_ref()),
+        ("tag", r.tag.as_ref()),
         ("replay", r.replay.as_ref()),
     ] {
         if let Some(v) = v {
@@ -327,11 +345,81 @@ pub fn run_of(e: &CheckEnded) -> Option<RunRecord> {
         tree: Some(e.tree.clone()),
         commit: e.commit.clone(),
         worktree: e.worktree.clone(),
+        tag: e.tag.clone(),
         stages: e.stages.clone(),
         artifacts: e.artifacts.clone(),
         cost_usd: None,
         replay: None,
         meta: Value::Null,
+    })
+}
+
+/// The run ID with data DATA as a process gate reads it ([`vordr::process::RunView`]): its tree, whether every stage
+/// passed, each stage's tests by name, and the mutation it is the run of (a tag `mut:m34`). None for a run with no
+/// tree (a recording) or with no stages.
+pub fn run_view_of(id: &str, data: &Value) -> Option<vordr::process::RunView> {
+    use forseti::{Row, RowClass};
+    use vordr::process::{RunView, StageVerdict, StageView};
+    let tree = data.get("tree")?.as_str()?.to_owned();
+    let stages: Vec<StageView> = data
+        .get("stages")?
+        .as_array()?
+        .iter()
+        .filter_map(|s| {
+            let verdict = match s.get("verdict")?.as_str()? {
+                "pass" => StageVerdict::Pass,
+                "fail" => StageVerdict::Fail,
+                "infra" => StageVerdict::Infra,
+                _ => StageVerdict::Stopped,
+            };
+            let rows = s
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| {
+                            let name = r.get("name")?.as_str()?;
+                            Some(match r.get("verdict")?.as_str()? {
+                                "pass" => Row::pass(name),
+                                "skip" => Row::skip(name),
+                                "crash" => Row::fail(name, RowClass::Crash),
+                                _ => Row::fail(name, RowClass::Assert),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let text = |k: &str| s.get(k).and_then(Value::as_str).map(str::to_owned);
+            let tests = s.get("tests").and_then(Value::as_array).and_then(|t| {
+                Some((
+                    u32::try_from(t.first()?.as_u64()?).ok()?,
+                    u32::try_from(t.get(1)?.as_u64()?).ok()?,
+                ))
+            });
+            Some(StageView {
+                stage: text("stage")?,
+                verdict,
+                tests,
+                rows,
+                filter: text("filter"),
+                test_set: text("test_set"),
+            })
+        })
+        .collect();
+    if stages.is_empty() {
+        return None;
+    }
+    let mutant = data
+        .get("tag")
+        .and_then(Value::as_str)
+        .and_then(|t| t.strip_prefix("mut:"))
+        .map(str::to_owned);
+    Some(RunView {
+        id: id.to_owned(),
+        tree,
+        pass: stages.iter().all(|s| s.verdict == StageVerdict::Pass),
+        stages,
+        mutant,
     })
 }
 
@@ -351,8 +439,13 @@ pub fn on_check_ended(db: CoordDb) -> impl Fn(&CheckEnded) + Send + Sync + 'stat
     on_check_ended_with(move |r| {
         let db = db.clone();
         crate::clock::spawn("records:run", async move {
-            if let Err(e) = record_run(&db, &r).await {
-                tracing::warn!("a check's run record was not written: {e}");
+            match record_run(&db, &r).await {
+                Ok(id) => {
+                    if let Err(e) = super::process_gates::refresh_linked(&db, &id).await {
+                        tracing::warn!("the process gates of a run were not read: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("a check's run record was not written: {e}"),
             }
         });
     })
@@ -394,6 +487,7 @@ pub fn from_manifest(dir: &Path, m: &Value) -> villa::Result<Option<RunRecord>> 
             .and_then(Value::as_str)
             .map(str::to_owned),
         worktree: None,
+        tag: None,
         stages: Vec::new(),
         artifacts: Vec::new(),
         cost_usd,
@@ -447,9 +541,13 @@ pub async fn compact_runs(db: &CoordDb, older_than_days: u32) -> villa::Result<u
                     "select n from entity where kind = 'run' and retired_tx is null \
                      and json_array_length(json_extract(data, '$.stages')) > 0 \
                      and coalesce(json_extract(data, '$.ended'), json_extract(data, '$.started')) < ?1 \
+                     and not exists (select 1 from link l join entity t on t.n = l.dst \
+                       where l.src = entity.n and l.kind = 'ran_for' and l.tx_to = ?3 \
+                       and t.kind = 'task' and t.retired_tx is null \
+                       and coalesce(t.status, '') not in ('done', 'accepted', 'dropped', 'parked', 'superseded')) \
                      order by n limit ?2",
                 )?;
-                let rows = st.query_map((cutoff as i64, BATCH as i64), |r| r.get(0))?;
+                let rows = st.query_map((cutoff as i64, BATCH as i64, SENTINEL), |r| r.get(0))?;
                 Ok(rows.collect::<Result<_, _>>()?)
             })
             .await

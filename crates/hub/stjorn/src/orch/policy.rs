@@ -37,10 +37,10 @@ impl Policy {
     /// have reads as empty; one that doesn't read is an error.
     pub async fn at(repo: &Path, rev: &str, pack: &Pack) -> villa::Result<Policy> {
         let (repo, rev) = (repo.to_owned(), rev.to_owned());
-        let (frozen, flaky) = crate::clock::blocking(move || {
+        let (frozen, flaky) = crate::clock::blocking(move |b| {
             Ok::<_, villa::Error>((
-                show(&repo, &rev, "test/frozen.eld")?,
-                show(&repo, &rev, "test/flaky.eld")?,
+                show(b, &repo, &rev, "test/frozen.eld")?,
+                show(b, &repo, &rev, "test/flaky.eld")?,
             ))
         })
         .await
@@ -54,12 +54,12 @@ impl Policy {
 }
 
 /// FILE at REV in REPO; empty when REV has no such file.
-fn show(repo: &Path, rev: &str, file: &str) -> villa::Result<String> {
+fn show(b: &saman::Blocking, repo: &Path, rev: &str, file: &str) -> villa::Result<String> {
     let out = crate::proc::Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(["show", &format!("{rev}:{file}")])
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::invalid(format!("git show {rev}:{file}: {e}")))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -69,7 +69,7 @@ fn show(repo: &Path, rev: &str, file: &str) -> villa::Result<String> {
         .arg("-C")
         .arg(repo)
         .args(["cat-file", "-e", &format!("{rev}^{{commit}}")])
-        .status()
+        .status(b)
         .map_err(|e| villa::Error::invalid(format!("git cat-file {rev}: {e}")))?;
     if has_rev.success() {
         Ok(String::new())

@@ -9,6 +9,7 @@ use std::path::Path;
 
 /// The definitions of TEXT (PATH's): name to the line ranges it is defined at.
 fn definitions(
+    b: &saman::Blocking,
     set: &hrafn::chunk::ParserSet,
     path: &str,
     text: &str,
@@ -18,7 +19,8 @@ fn definitions(
     if lang == hrafn::Lang::Text || text.is_empty() {
         return out;
     }
-    let (_, symbols) = hrafn::chunk::chunk_file(set, path, lang, false, text, hrafn::chunk::BUDGET);
+    let (_, symbols) =
+        hrafn::chunk::chunk_file(b, set, path, lang, false, text, hrafn::chunk::BUDGET);
     for s in symbols {
         out.entry(s.name)
             .or_default()
@@ -30,6 +32,7 @@ fn definitions(
 /// What commit C did to the definitions of its file F: `(path, name, change)` (blocking: reads the before and after
 /// texts). A file of no language with definitions has none.
 pub(super) fn of_file(
+    b2: &saman::Blocking,
     set: &hrafn::chunk::ParserSet,
     repo: &Path,
     c: &RawCommit,
@@ -41,19 +44,19 @@ pub(super) fn of_file(
     let before_path = f.old_path.as_deref().unwrap_or(&f.path);
     let before = match (f.status.as_str(), c.parents.first()) {
         ("A", _) | (_, None) => Some(String::new()),
-        (_, Some(p)) => read::show(repo, p, before_path),
+        (_, Some(p)) => read::show(b2, repo, p, before_path),
     };
     let after = if f.status == "D" {
         Some(String::new())
     } else {
-        read::show(repo, &c.sha, &f.path)
+        read::show(b2, repo, &c.sha, &f.path)
     };
     let (Some(before), Some(after)) = (before, after) else {
         return Vec::new();
     };
     let (b, a) = (
-        definitions(set, before_path, &before),
-        definitions(set, &f.path, &after),
+        definitions(b2, set, before_path, &before),
+        definitions(b2, set, &f.path, &after),
     );
     let hit = |ranges: &[(u32, u32)], lines: &[u32]| {
         ranges

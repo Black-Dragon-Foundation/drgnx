@@ -2,7 +2,9 @@
 
 use serde_json::{Map, Value};
 
-pub const VERBS: [&str; 35] = [
+pub const VERBS: [&str; 39] = [
+    "journal",
+    "control",
     "count_events",
     "start",
     "root",
@@ -38,6 +40,8 @@ pub const VERBS: [&str; 35] = [
     "http",
     "expect_http",
     "file_grep",
+    "runner_listen",
+    "runner_accept",
 ];
 
 #[derive(Debug)]
@@ -188,6 +192,7 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
         }
         steps.push(Step { line, verb, obj });
     }
+    no_wall_time(&steps)?;
     Ok(Scenario {
         name: name.to_string(),
         requires,
@@ -199,16 +204,128 @@ pub fn parse(text: &str) -> Result<Scenario, ParseError> {
     })
 }
 
+/// A row never judges by wall time (docs/develop/runtime.md, "No wall-time waits"):
+/// - `expect_silent` and `count_events` name with `after` the `label` of the last `expect`, `expect_next` or `poll` on
+///   their connection: the event that proves the producer is done, so their window only covers the quiet after it;
+/// - a `run` step never sleeps (an unquoted `sleep` in its `sh -c` script, or `sleep` as its program): it waits for a
+///   named state instead, with a bound (`file` with `contains`, `poll`, `expect`, `sql_expect` with `within_ms`, a
+///   `run` of the check itself with `retry_ms`).
+///
+/// The one exception is a quiet window inside a `measure` step: there the window is the quantity measured (a perf row's
+/// idle CPU), not a judgement, so the steps of a `measure` are not held to the rule.
+fn no_wall_time(steps: &[Step]) -> Result<(), ParseError> {
+    use std::collections::HashMap;
+    // per connection: the label of its last expect or poll (None: that step has no label)
+    let mut last: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut labels: Vec<&str> = Vec::new();
+    for s in steps {
+        let conn = s.obj.get("conn").and_then(Value::as_str).unwrap_or("");
+        match s.verb.as_str() {
+            "expect" | "expect_next" | "poll" => {
+                let label = match s.obj.get("label") {
+                    None => None,
+                    Some(Value::String(l)) if !l.is_empty() => Some(l.as_str()),
+                    Some(_) => return Err(err(s.line, "\"label\" is a non-empty name")),
+                };
+                if let Some(l) = label {
+                    if labels.contains(&l) {
+                        return Err(err(s.line, format!("the label {l:?} is used twice")));
+                    }
+                    labels.push(l);
+                }
+                last.insert(conn, label);
+            }
+            "expect_silent" | "count_events" => {
+                let after = s.obj.get("after").and_then(Value::as_str);
+                let proof = last.get(conn).copied().flatten();
+                if after.is_none() || after != proof {
+                    let what = match after {
+                        None => "names no event that proves the quiet".to_string(),
+                        Some(a) => format!(
+                            "names {a:?}, which is not the label of the last expect or poll on {conn:?}"
+                        ),
+                    };
+                    return Err(err(
+                        s.line,
+                        format!(
+                            "{} {what}: a wall-time judgement. Wait for the event that proves the producer is \
+                             done (an expect or poll with a \"label\" on {conn:?}), then name it with \"after\"",
+                            s.verb
+                        ),
+                    ));
+                }
+            }
+            "run" if run_sleeps(&s.obj) => {
+                return Err(err(
+                    s.line,
+                    "a run step that sleeps is a wall-time wait: wait for the named state instead, with a bound \
+                     (a file with \"contains\", a poll, an expect, sql_expect with \"within_ms\", or a run of the \
+                     check itself with \"retry_ms\")",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Does a `run` step's program sleep: `sleep` itself, or an unquoted `sleep` word in its `sh -c` script (a quoted one is
+/// the text of a fixture's own program, written or handed on, not a wait of the row).
+fn run_sleeps(obj: &Map<String, Value>) -> bool {
+    let bin = obj.get("bin").and_then(Value::as_str).unwrap_or("");
+    if bin == "sleep" || bin.ends_with("/sleep") {
+        return true;
+    }
+    let args: Vec<&str> = obj
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let Some(script) = args
+        .iter()
+        .position(|a| *a == "-c")
+        .and_then(|i| args.get(i + 1))
+    else {
+        return false;
+    };
+    let mut quote: Option<char> = None;
+    let mut word = String::new();
+    for c in script.chars().chain([' ']) {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                word.clear();
+            }
+            None if c.is_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/' => {
+                word.push(c)
+            }
+            None => {
+                if word == "sleep" || word.ends_with("/sleep") {
+                    return true;
+                }
+                word.clear();
+            }
+        }
+    }
+    false
+}
+
 /// Every `*.jsonl` under `dir`, parsed, in path order.  A file that does not parse is an error naming file and line.
 /// A folder holding a `REPLACED.md` is reference for a replaced part and not loaded: all of it, or only the paths
 /// (relative to the folder) that its `files:` line lists.
-pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
+pub(crate) fn load_dir(
+    b: &saman::Blocking,
+    dir: &std::path::Path,
+) -> Result<Vec<Scenario>, String> {
     fn walk(
+        b: &saman::Blocking,
         dir: &std::path::Path,
         skip: &mut Vec<std::path::PathBuf>,
         out: &mut Vec<std::path::PathBuf>,
     ) -> std::io::Result<()> {
-        if let Ok(text) = eitri::fs::read_to_string(dir.join("REPLACED.md")) {
+        if let Ok(text) = eitri::fs::read_to_string(b, dir.join("REPLACED.md")) {
             match text.lines().find_map(|l| l.strip_prefix("files:")) {
                 None => return Ok(()),
                 Some(list) => skip.extend(
@@ -220,13 +337,13 @@ pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
                 ),
             }
         }
-        for e in std::fs::read_dir(dir)? {
+        for e in eitri::fs::read_dir(b, dir)? {
             let p = e?.path();
             if skip.iter().any(|s| p.starts_with(s)) {
                 continue;
             }
-            if p.is_dir() {
-                walk(&p, skip, out)?;
+            if eitri::fs::is_dir(b, &p) {
+                walk(b, &p, skip, out)?;
             } else if p.extension().is_some_and(|x| x == "jsonl") {
                 out.push(p);
             }
@@ -234,12 +351,13 @@ pub(crate) fn load_dir(dir: &std::path::Path) -> Result<Vec<Scenario>, String> {
         Ok(())
     }
     let mut files = Vec::new();
-    walk(dir, &mut Vec::new(), &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
+    walk(b, dir, &mut Vec::new(), &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
     files.sort();
     files
         .iter()
         .map(|f| {
-            let text = eitri::fs::read_to_string(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let text =
+                eitri::fs::read_to_string(b, f).map_err(|e| format!("{}: {e}", f.display()))?;
             parse(&text).map_err(|e| format!("{}:{}: {}", f.display(), e.line, e.msg))
         })
         .collect()
@@ -367,8 +485,8 @@ pub fn gate(s: &Scenario, h: &Host) -> Gate {
 
 /// Has this process `CAP_SYS_PTRACE` (bit 19 of `CapEff` in `/proc/self/status`)?  Linux only; on macOS (and Android,
 /// where the harness does not run) nothing to drop: false.
-pub fn ptrace_effective() -> bool {
-    eitri::fs::read_sys_to_string("/proc", "self/status")
+pub fn ptrace_effective(b: &saman::Blocking) -> bool {
+    eitri::fs::read_sys_to_string(b, "/proc", "self/status")
         .ok()
         .and_then(|s| {
             s.lines()
@@ -380,38 +498,38 @@ pub fn ptrace_effective() -> bool {
 
 /// Does this process run in SELinux's `user_t` (the type, third field of `/proc/self/attr/current`)?  False without
 /// SELinux.
-pub fn selinux_user_t() -> bool {
-    eitri::fs::read_sys_to_string("/proc", "self/attr/current")
+pub fn selinux_user_t(b: &saman::Blocking) -> bool {
+    eitri::fs::read_sys_to_string(b, "/proc", "self/attr/current")
         .is_ok_and(|c| c.trim_end_matches(['\0', '\n']).split(':').nth(2) == Some("user_t"))
 }
 
 /// Can `setpriv` run here?
-pub fn setpriv_available() -> bool {
+pub fn setpriv_available(b: &saman::Blocking) -> bool {
     stofn::proc::Command::new("setpriv")
         .arg("--version")
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success())
 }
 
 /// Does `CMD -n true` succeed (passwordless sudo)?
-pub fn probe_sudo(cmd: &str) -> bool {
+pub fn probe_sudo(b: &saman::Blocking, cmd: &str) -> bool {
     stofn::proc::Command::new(cmd)
         .args(["-n", "true"])
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success())
 }
 
 /// Is `podman` on the PATH?
-pub fn podman_available() -> bool {
+pub fn podman_available(b: &saman::Blocking) -> bool {
     std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("podman").is_file()))
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("podman"))))
 }
 
 /// Why podman here is not rootless (`podman info`'s `host.security.rootless`), or `None` when it is.
-pub fn no_rootless() -> Option<String> {
+pub fn no_rootless(b: &saman::Blocking) -> Option<String> {
     let out = stofn::proc::Command::new("podman")
         .args(["info", "--format", "{{.Host.Security.Rootless}}"])
-        .output();
+        .output(b);
     match out {
         Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true" => None,
         Ok(o) if o.status.success() => {
@@ -422,9 +540,9 @@ pub fn no_rootless() -> Option<String> {
 }
 
 /// May another uid be used?  Root can; otherwise passwordless sudo (the command is $SUDO, default `sudo`).
-pub fn sudo_available() -> bool {
+pub fn sudo_available(b: &saman::Blocking) -> bool {
     (unsafe { libc::geteuid() } == 0)
-        || probe_sudo(&std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()))
+        || probe_sudo(b, &std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()))
 }
 
 #[cfg(test)]
@@ -447,10 +565,10 @@ mod tests {
 {"do": "pause", "conn": "c"}
 {"do": "expect", "conn": "c", "json": {"id": 1}, "within_ms": 100}
 {"do": "expect_next", "conn": "c", "json": {"id": 2}}
-{"do": "poll", "conn": "c", "json": {"id": 3, "method": "ping"}, "expect": {"id": 3, "result": "$any"}, "within_ms": 100, "every_ms": 10}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "ping"}, "expect": {"id": 3, "result": "$any"}, "within_ms": 100, "every_ms": 10, "label": "pinged"}
 {"do": "expect_closed", "conn": "c"}
-{"do": "expect_silent", "conn": "c", "for_ms": 50}
-{"do": "count_events", "conn": "c", "for_ms": 50, "at_most": {"agent": 30}, "none": ["agent-entries"], "lacks": "rawInput"}
+{"do": "expect_silent", "conn": "c", "for_ms": 50, "after": "pinged"}
+{"do": "count_events", "conn": "c", "for_ms": 50, "at_most": {"agent": 30}, "none": ["agent-entries"], "lacks": "rawInput", "after": "pinged"}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0}
 {"do": "file", "path": "$CAP", "exists": true, "mode": "0600"}
@@ -468,33 +586,41 @@ mod tests {
 {"do": "expect_http", "conn": "h", "status": 200, "headers": {"content-type": "$any"}, "body_contains": "x", "body_json": {}, "within_ms": 100}
 {"do": "file_grep", "paths": ["$ROOT/**"], "absent": "secret"}
 {"do": "db_digest", "capture": "d"}
+{"do": "journal", "conn": "u", "id": 3, "root": "$ROOT/p", "path": "n.txt", "at": 0, "inserted": "hello\n"}
+{"do": "control", "hub": "h", "method": "ping", "expect": {"result": {"pong": true}}}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
 "#;
 
     /// A folder holding `REPLACED.md` stays as reference: its cases are not loaded (the whole folder, or the files its
     /// `files:` line names).
     #[test]
     fn load_dir_skips_replaced_folders() {
-        let dir = tempfile::tempdir().unwrap();
-        let ok = "{\"scenario\": \"t/ok\"}\n";
-        eitri::fs::write(dir.path().join("ok.jsonl"), ok).unwrap();
-        let gone = dir.path().join("gone");
-        std::fs::create_dir(&gone).unwrap();
-        eitri::fs::write(gone.join("a.jsonl"), "not json\n").unwrap();
-        eitri::fs::write(gone.join("b.jsonl"), "not json\n").unwrap();
-        assert!(
-            load_dir(dir.path()).is_err(),
-            "the bad cases are loaded without a REPLACED.md"
-        );
-        eitri::fs::write(gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
-        let loaded = load_dir(dir.path()).unwrap();
-        assert_eq!(loaded.len(), 1);
-        eitri::fs::write(
-            gone.join("REPLACED.md"),
-            "# Replaced: not compiled\nfiles: a.jsonl   # b.jsonl stays\n",
-        )
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let ok = "{\"scenario\": \"t/ok\"}\n";
+            eitri::fs::write(b, dir.path().join("ok.jsonl"), ok).unwrap();
+            let gone = dir.path().join("gone");
+            eitri::fs::create_dir(b, &gone).unwrap();
+            eitri::fs::write(b, gone.join("a.jsonl"), "not json\n").unwrap();
+            eitri::fs::write(b, gone.join("b.jsonl"), "not json\n").unwrap();
+            assert!(
+                load_dir(b, dir.path()).is_err(),
+                "the bad cases are loaded without a REPLACED.md"
+            );
+            eitri::fs::write(b, gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
+            let loaded = load_dir(b, dir.path()).unwrap();
+            assert_eq!(loaded.len(), 1);
+            eitri::fs::write(
+                b,
+                gone.join("REPLACED.md"),
+                "# Replaced: not compiled\nfiles: a.jsonl   # b.jsonl stays\n",
+            )
+            .unwrap();
+            let e = load_dir(b, dir.path()).unwrap_err();
+            assert!(e.contains("b.jsonl") && !e.contains("a.jsonl"), "{e}");
+        })
         .unwrap();
-        let e = load_dir(dir.path()).unwrap_err();
-        assert!(e.contains("b.jsonl") && !e.contains("a.jsonl"), "{e}");
     }
 
     #[test]
@@ -540,6 +666,118 @@ mod tests {
         .unwrap();
         let verbs: Vec<&str> = s.steps.iter().map(|x| x.verb.as_str()).collect();
         assert_eq!(verbs, ["spawn", "http", "expect_http", "file_grep"]);
+    }
+
+    /// A quiet judged by wall time alone is refused: `expect_silent` and `count_events` name with `after` the labelled
+    /// expect or poll on their connection that proves the producer is done (the last one on it).
+    #[test]
+    fn a_quiet_needs_the_event_that_proves_it() {
+        let head = "{\"scenario\": \"t/q\"}\n\
+                    {\"do\": \"send\", \"conn\": \"c\", \"json\": {\"id\": 1, \"method\": \"ping\"}}\n";
+        let proof =
+            "{\"do\": \"expect\", \"conn\": \"c\", \"json\": {\"id\": 1}, \"label\": \"pong\"}\n";
+        for quiet in [
+            "{\"do\": \"expect_silent\", \"conn\": \"c\", \"for_ms\": 300}\n",
+            "{\"do\": \"count_events\", \"conn\": \"c\", \"for_ms\": 300, \"none\": [\"x\"]}\n",
+        ] {
+            // nothing proves it
+            let e = parse(&format!("{head}{quiet}")).unwrap_err();
+            assert_eq!(e.line, 3, "{quiet}: {}", e.msg);
+            assert!(e.msg.contains("wall-time"), "{}", e.msg);
+            // an expect without a label proves nothing named
+            let bare = "{\"do\": \"expect\", \"conn\": \"c\", \"json\": {\"id\": 1}}\n";
+            assert!(parse(&format!("{head}{bare}{quiet}")).is_err(), "{quiet}");
+            let named = quiet.replace("\"for_ms\"", "\"after\": \"pong\", \"for_ms\"");
+            assert!(parse(&format!("{head}{proof}{named}")).is_ok(), "{named}");
+            // a label of another connection, an unknown one, or one an unlabelled expect followed: refused
+            let other = proof.replace("\"c\"", "\"d\"");
+            assert!(parse(&format!("{head}{other}{named}")).is_err(), "{named}");
+            let unknown = named.replace("pong", "nope");
+            assert!(
+                parse(&format!("{head}{proof}{unknown}")).is_err(),
+                "{unknown}"
+            );
+            assert!(
+                parse(&format!("{head}{proof}{bare}{named}")).is_err(),
+                "the proof must be the last expect on the connection"
+            );
+        }
+        // a window a measure step holds is its quantity, not a judgement: allowed there only
+        let window = "{\"do\": \"expect_silent\", \"conn\": \"q\", \"for_ms\": 10000}";
+        assert!(
+            parse(&format!(
+                "{head}{{\"do\": \"measure\", \"name\": \"idle\", \"steps\": [{window}]}}\n"
+            ))
+            .is_ok(),
+            "a quiet window inside measure"
+        );
+        assert!(
+            parse(&format!("{head}{window}\n")).is_err(),
+            "the same window outside measure"
+        );
+        // a label is a name, and used once
+        let twice = format!("{head}{proof}{proof}");
+        assert!(parse(&twice).is_err(), "a label used twice");
+        assert!(
+            parse(&format!(
+                "{head}{{\"do\": \"expect\", \"conn\": \"c\", \"json\": {{}}, \"label\": 1}}\n"
+            ))
+            .is_err()
+        );
+    }
+
+    /// A `run` step that sleeps is a wall-time wait and is refused; a `sleep` quoted in its script is a fixture
+    /// program's own text (a slow `git` written to a file, a server's reply), and a spawned `sleep` is a process kept.
+    #[test]
+    fn a_run_step_never_sleeps() {
+        let run = |bin: &str, script: &str| {
+            parse(&format!(
+                "{{\"scenario\": \"t/r\"}}\n{}\n",
+                serde_json::json!({"do": "run", "bin": bin, "args": ["-c", script], "expect_code": 0})
+            ))
+        };
+        for waits in [
+            "sleep 0.4",
+            "sleep 2; podman kill x",
+            "for i in `seq 100`; do grep -q x f && exit 0; sleep 0.1; done; exit 1",
+            "setsid sleep 300 & p=$!; /bin/sleep 0.3",
+        ] {
+            let e = run("/bin/sh", waits).unwrap_err();
+            assert_eq!(e.line, 2, "{waits}");
+            assert!(e.msg.contains("wall-time"), "{}", e.msg);
+        }
+        assert!(
+            parse(
+                "{\"scenario\": \"t/r\"}\n{\"do\": \"run\", \"bin\": \"/usr/bin/sleep\", \"args\": [\"1\"]}\n"
+            )
+            .is_err()
+        );
+        for fixture in [
+            "printf '#!/bin/sh\\nsleep 3\\n' > $ROOT/git",
+            "podman run -d x nc -lk -p 1 -e sh -c 'sleep 3; echo held'",
+            "mkdir -p $ROOT/sleepy",
+        ] {
+            assert!(run("/bin/sh", fixture).is_ok(), "{fixture}");
+        }
+        assert!(
+            parse(
+                "{\"scenario\": \"t/r\"}\n{\"do\": \"spawn\", \"capture\": \"s\", \"argv\": [\"sleep\", \"60\"]}\n"
+            )
+            .is_ok()
+        );
+    }
+
+    /// Every row in the tree keeps the wall-time rule (and parses): the plain test gate refuses a new wall-time wait
+    /// without a hub.
+    #[test]
+    fn every_row_keeps_the_wall_time_rule() {
+        saman::entry(|b| {
+            let dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/conformance");
+            let rows = load_dir(b, &dir).unwrap_or_else(|e| panic!("{e}"));
+            assert!(rows.len() > 100, "{} rows", rows.len());
+        })
+        .unwrap();
     }
 
     #[test]
@@ -663,30 +901,33 @@ mod tests {
 
     #[test]
     fn a_sudo_row_is_skipped_without_sudo() {
-        let s = row("\"sudo\"");
-        let without = Host {
-            sudo: probe_sudo("false"),
-            linux: true,
-            ..Host::default()
-        };
-        assert!(
-            !without.sudo,
-            "`false -n true` is the SUDO=false stub: no sudo"
-        );
-        assert_eq!(
-            gate(&s, &without),
-            Gate::Skip {
-                reason: "needs root or passwordless sudo".into(),
-                excused: true
-            }
-        );
-        // where sudo works the row runs, so --require-all has nothing to excuse
-        let with = Host {
-            sudo: probe_sudo("true"),
-            linux: true,
-            ..Host::default()
-        };
-        assert_eq!(gate(&s, &with), Gate::Run);
+        saman::entry(|b| {
+            let s = row("\"sudo\"");
+            let without = Host {
+                sudo: probe_sudo(b, "false"),
+                linux: true,
+                ..Host::default()
+            };
+            assert!(
+                !without.sudo,
+                "`false -n true` is the SUDO=false stub: no sudo"
+            );
+            assert_eq!(
+                gate(&s, &without),
+                Gate::Skip {
+                    reason: "needs root or passwordless sudo".into(),
+                    excused: true
+                }
+            );
+            // where sudo works the row runs, so --require-all has nothing to excuse
+            let with = Host {
+                sudo: probe_sudo(b, "true"),
+                linux: true,
+                ..Host::default()
+            };
+            assert_eq!(gate(&s, &with), Gate::Run);
+        })
+        .unwrap();
     }
 
     #[test]

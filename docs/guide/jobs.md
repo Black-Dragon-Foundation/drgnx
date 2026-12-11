@@ -11,6 +11,7 @@ ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
 ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts
 ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, and its peak memory
 ratatoskr jobs peaks [J] [--top N] [--over 3G]   # the biggest processes by memory peak, by command and unit
+ratatoskr jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
 ```
 
 ## Checks
@@ -36,12 +37,14 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
-- A stage that uses an artifact a runner made runs on that runner, whatever its class: artifacts never move between
-  machines. If that runner is gone, the stage ends at once saying so, instead of waiting.
+- A stage that uses an artifact runs where it is cheapest to run with its artifact present: where the artifact is,
+  or where a copy or a build of it is faster than waiting (see [Runners](runners.md), "Artifacts go where the job
+  runs"). While its artifact is made present, its row says `inputs: …`. If the machine that held it is gone, the stage
+  waits for another way, never for that machine.
 - A job that only you can place ends at once, and so does your check: this machine refuses it (an image build without
-  `build-net` granted here, say) and every runner refuses it for a reason only you end (benched, a missing feature, a
-  login, trust). The end names every machine with the command that ends its refusal: `local: not granted (ratatoskr
-  runner feature local build-net on --project P); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
+  `build-net` for its project, say) and every runner refuses it for a reason only you end (benched, a missing feature, a
+  login, trust). The end names every machine with the command that ends its refusal: `local: not granted (drgnx jobs
+  allow P build-net mine); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
   at all it says `ratatoskr runner add HOST`. A runner that is only away for now (unreachable, draining) keeps the job
   waiting, and the wait names each machine the same way.
 - A wait that may never be met ends after an hour (the setting `jobs.wait-limit`, in seconds: `ratatoskr settings set
@@ -50,7 +53,7 @@ snapshot, whatever you edit meanwhile.
   as infra, naming each machine with when it was last heard from. A job queued behind others (a machine full, the
   head of the queue holding its room, a drain) waits as long as they run: each of them has its own time box, so the
   wait ends when they do, and the job then runs.
-- The hub keeps every job in one store (`runtime.db`), so a restart reads back exactly what waited and what ran. The
+- The hub keeps every job in one store (`jobs.db`), so a restart reads back exactly what waited and what ran. The
   jobs queued when you upgrade to this store are not carried over: start them again.
 - Waits are announced: `--wait` says why a stage waits when the wait starts, when its reason changes to another kind, and
   every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits
@@ -65,7 +68,8 @@ snapshot, whatever you edit meanwhile.
 
 `ratatoskr jobs` (and `--once`) show each waiting job's place under it (`3rd of 7, oldest first; the head needs 8000
 MiB`), and under a machine its notes: the btrfs allocation with an alarm line when under 4 GiB is unallocated (a heavy
-job then waits; `runner disk` shows the balance command).
+job then waits; `runner disk` shows the balance command). A job that waits for disk space says "the disk is below its
+floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
 
 When no machine can take a job because of a missing device, `jobs why` names each machine and what it lacks:
 `desktop: no /dev/kvm; local: no /dev/kvm, gpu`.
@@ -82,6 +86,40 @@ take none of its job slots. They are jobs like any other: they show in the jobs 
 user stops it"), and `stop` ends them. After a hub restart a server whose process still runs is watched again; one
 whose process is gone ends as infra (`hub restarted: the server … was gone`), so you know to start it again.
 
+A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
+that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
+hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a time out, a stop, a lost runner, an
+infra end and the rest. The download of a fetch or an image artifact is a job of its own, kind `input`, in the list and
+for `jobs why` like any job. The list never shows a job as running once the hub has ended it, even in the moment before
+its summary is written, and a hub that starts again writes the summary of every job the last hub left ended without
+one. A job whose runner cannot be heard shows `runner unreachable since 14:02Z`: its attempt runs on until the
+runner's grace ends, then the job ends as `runner lost`.
+
+A running job whose stage names a test reader (`progress = "nextest"`, see "Rows and parsers" in the job packs guide)
+shows how far its tests are: `120/400 tests, 2 failed`. `jobs why J` adds the tests that run slow, with `slow`, and the
+ones on a retry, with `retry N`. Only tests that nextest calls slow show as running: it prints no line when a test
+starts. A job that shows no life for `jobs.quiet-minutes` minutes (10 by default; a change applies at once) shows
+`quiet since 14:02Z` in the list and in `jobs why J`. Life is CPU use above the guard's floor, new log output and test
+progress; the hub reads each with its own clock. A job on this machine that no slice guards (a plain job with no
+systemd slice) has no CPU reading, so only its output counts. `jobs history NAME` also shows the usual time, `p50 N min`:
+the median of the last ten runs, from three runs on.
+
+A stage that uses a compiler cache whose pack entry has a `stats` key (see "Caches" in the job packs guide) says how the
+cache did: `jobs why J` prints `compiler cache: 812 hits, 40 misses (95%)` for the ended job. A job that used no cache, or
+whose cache answered and missed nothing, prints no such line. The counts never change the verdict: a stats command that
+fails, or prints what the reader cannot read, leaves the job with no counts.
+
+### The checks list
+
+`jobs checks` lists every open check and the last ended ones (`--limit N`, 1 to 200; the setting `jobs.checks-shown`
+gives the default, 20). Each row names the check, who asked (a session's id, or `user`), its project, whether it is open
+or ended, and the pipeline's stages in order, each as `name word`. The word is `pass`, `red`, `red-infra` (the machine
+or the hub failed it, not the job), `running` (with a percent when its tests say it, and the seconds it has run),
+`waiting` (with the seconds its history expects), `cached` (an earlier pass answered it) or `not-asked` (the check left
+the stage out). A `*` marks the stages of the critical path: the chain of stages, by what each needs and how long each
+takes, that sets the time of the check. The same rows are a change on the bus: a change of the job store names the checks
+it opened or whose stages ended.
+
 ### This machine's switches
 
 ```
@@ -93,6 +131,46 @@ ratatoskr runner switch --max-job-mib 12288               # the most memory one 
 
 Only your own connection changes them (an agent's session may read). The laptop keeps its 2 GiB for you in laptop-only
 mode, and every try reads the current switches, so a change reaches jobs already waiting.
+
+## How a job is sized
+
+A job is given the memory, the cores and the `{jobs}` its own earlier runs showed it needs ([job packs](job-packs.md),
+"Memory, cores and `{jobs}`"). A stage with no cold run yet (a run that built from nothing) is a *probe*: it reserves its
+whole cap and waits until the machine holds all of it (`jobs why` says `probe`); one probe runs at a time per machine. A
+run that ends `oom` goes back to the queue with a larger cap, or fewer `{jobs}`; it ends `oom` for good when the machine
+cannot give more (`needs more than the machine gives`) or the re-runs the setting allows are used.
+
+The setting `jobs.sizing` is one table (user level; a repository's `.drgnx/settings.toml` may only make the rules
+safer: a higher `cap-margin` or `oom-bump`, more `cold-runs`, a longer `settle`, fewer `probes`). Every key is optional,
+and `[jobs.sizing.machine.NAME]` puts the same keys over the table for one machine:
+
+```toml
+[jobs.sizing]
+cap-margin = 1.2        # the cap is the need times this
+warm-reserve = "auto"   # "cold", "typical" or "auto": a key earns the smaller warm figure after `warm-hits` hits
+oom-rerun = "smart"     # "off", "once" or "smart"; `oom-rerun-max = 3` bounds smart
+probes = 1              # stages with no cold run, at a time, on one machine
+settle = "15s"          # the wait after a pause or an eviction; `danger-settle = "2s"` after a memory fact
+
+[jobs.sizing.triggers.psi-full]   # each signal: value, window, for, up-to ("off", "tight", "pressure" or "danger")
+value = "50%"
+window = "avg10"
+for = "10s"
+up-to = "pressure"
+```
+
+`jobs why J` shows the sizing of a job's key: `estimate: known from this machine: envelope 17000 MiB over the last 3 cold
+runs …` (or `unknown`, `partial`, and a source on another machine or tree-size bucket), the `need` at one job and at the
+`{jobs}` of its last run, the `probe` line while it has no cold run, the `warm mode` with each warm run as a hit or a
+miss, and one `oom re-run` line for each attempt that ended `oom`. Under this machine, `jobs` shows the ladder's trigger
+and its last step (`ladder: pressure by psi-full; last step: evicted a job 10 s ago, settling for 15 s`).
+
+A project's own `.drgnx/settings.toml` may set `jobs.sizing` too, but only to make the rules safer; a lower `cap-margin`,
+for one, is ignored and the hub's log names it.
+
+The signals are `mem-available`, `mem-fall`, `psi-full`, `psi-some` and `app-psi`. A trigger that may evict (`up-to`
+pressure or danger) needs `for` above 0. A key the hub does not know, or a value it cannot read, is named in the
+hub's log and the defaults hold.
 
 ## Who holds what
 
@@ -132,6 +210,12 @@ green asks for this machine's, and a record a runner of another architecture wro
 The pass records are not shared with the shell's result store (`~/drgnx-builder/results`): its keys differ, so the first
 check after the flip runs cold.
 
+## Following a log
+
+`ratatoskr jobs log JOB -f` prints a job's log as the hub pushes it: nothing is polled, each byte is printed once, and
+the command ends with the job (exit 0). If the hub no longer holds the start of the log, the first line is
+`── earlier lines removed ──`. The log shows as it is written, for a job on this machine and for a job on a runner.
+
 ## Other commands
 
 ```
@@ -144,10 +228,26 @@ ratatoskr jobs retire NAME...                              # git worktree remove
 ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
 ratatoskr jobs project list                                # the registered projects: id, name, origin
 ratatoskr jobs project remove ID                           # forget project ID and its clones' mappings
-ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|fetch list; no VALUE: list it
+ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net|build-net list; no VALUE: list it
 ```
 
-PROJECT is the id `project add` printed (features and allow-lists name a project by its id, never by its name).
+A `build-net` entry has one value, `mine`: every `mine` machine may build PROJECT's images from the tree with the
+network ([Runners](runners.md)).
+
+PROJECT is the name or the id of a registered project (`jobs project list`). The hub keeps an allow-list under the
+id, and its answer names the id, so a list added by the name is the list the jobs of that project read. A PROJECT that
+is no registered project is refused, and nothing is stored. Features still name a project by its id.
 An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, or the index digest that lists it
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
+
+A `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH`. A suffix entry covers the names under it and never the
+bare name: `*.huggingface.co:443` lets `cdn-lfs.huggingface.co:443` through, not `huggingface.co:443`; add the bare
+name as its own entry. `NAME@HASH` is your approval of a changed networked entry NAME of the job pack. When you add
+`NAME@HASH`, the list takes out every other `NAME@…` entry of that project in the same write, because only the newest
+hash is the one in the pack; the command says `replaces NAME@OLD` for each one it took out. Entries of other names, and
+host entries, stay.
+
+The allow-lists survive an update, `ratatoskr update --back` and an automatic rollback (exit 6). A back or a rollback
+puts the old `runtime.db` in place, and then writes the current lists into it, so no entry you allowed is lost
+([Update](update.md)).

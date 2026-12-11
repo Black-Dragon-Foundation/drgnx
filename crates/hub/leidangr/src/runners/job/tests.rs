@@ -1,9 +1,9 @@
 //! The store's cases: one per finding of the queue's review (ORG review 2026-11-28) the store's rules answer, and the
 //! rules a wait follows (every machine named, an end when only the user can help, the deadline, the card).
 
-use super::phase::{Class, End, Held, How, Phase, Site, Stop, Why};
+use super::phase::{Class, End, Failure, Held, How, Phase, Site, Stop, Why};
 use super::render;
-use super::store::{Artifact, Store};
+use super::store::Store;
 use super::testkit::*;
 use super::transition::{Effect, Event, transition};
 use forseti::{Verdict, WaitReason};
@@ -24,267 +24,334 @@ fn running_on(s: &mut Store, id: &str, runner: &str, now: u64) {
     s.apply(id, Event::Accepted, &ctx(now)).unwrap();
 }
 
-// [D] tmpfs file (docs/develop/hub.md, "Runners: the job store", durability): the commits are NORMAL, and the one an
-// outward, at-most-once effect follows (a placing: the launch here, the offer sent to a runner) is FULL, durable before
-// the effect runs. So after a power loss the hub holds every job a runner can report (its placing reached the disk
-// before the runner heard of it); what a power loss may drop (an entry, why a job was placed, an acceptance) was
-// followed by nothing outward. One fsync a start, not three (w5f: 29 ms a start).
+// [D] tmpfs file: every commit is `synchronous = FULL` (the writer thread's one connection), and nothing outward follows
+// a placing before the writer acknowledged it. So what a runner reports is in the file a restarted hub reads.
 #[test]
-fn only_a_placing_commits_durably_and_before_its_effect() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    s.submit(job("xa", &[]), &ctx(100)).unwrap();
-    s.submit(job("xb", &[]), &ctx(100)).unwrap();
-    let levels = |s: &mut Store| -> Vec<i64> { s.take_writes().iter().map(|w| w.sync).collect() };
-    assert_eq!(levels(&mut s), [1, 1], "an entry is NORMAL");
-    placed(&mut s, "xa", Site::Local, 101);
-    placed(&mut s, "xb", Site::Runner("r1".into()), 101);
-    assert_eq!(levels(&mut s), [2, 2], "a placing is FULL");
-    s.apply("xb", Event::Accepted, &ctx(102)).unwrap();
-    s.edit("xa", |j| j.placed_why = None).unwrap();
-    assert_eq!(
-        levels(&mut s),
-        [1, 1],
-        "the connection is NORMAL again after a placing"
-    );
-    // what the runner reports is in the file a restarted hub reads
-    let r = reload(t.path());
-    assert_eq!(
-        r.get("xb")
-            .and_then(|j| j.phase.runner().map(str::to_string))
-            .as_deref(),
-        Some("r1")
-    );
+fn a_placing_is_in_the_file_a_restarted_hub_reads() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xb", &[]), &ctx(100)).unwrap();
+        placed(&mut s, "xa", Site::Local, 101);
+        placed(&mut s, "xb", Site::Runner("r1".into()), 101);
+        s.apply("xb", Event::Accepted, &ctx(102)).unwrap();
+        s.edit("xa", |j| j.placed_why = None).unwrap();
+        // what the runner reports is in the file a restarted hub reads
+        let r = reload(b, t.path());
+        assert_eq!(
+            r.get("xb")
+                .and_then(|j| j.phase.runner().map(str::to_string))
+                .as_deref(),
+            Some("r1")
+        );
+    })
+    .unwrap();
 }
 
-/// A store whose build job of artifact KEY passed on RUNNER.
-fn built_on(s: &mut Store, id: &str, key: &str, runner: &str) {
-    let (b, row) = build(id, key);
-    s.put_artifact(&row).unwrap();
-    s.submit(b, &ctx(100)).unwrap();
-    running_on(s, id, runner, 101);
-    s.apply(id, Event::Verdict(Verdict::Pass), &ctx(102))
-        .unwrap();
-}
-
-// [D] pure (temp runtime.db; review finding 1): a build on a runner when the hub restarts comes back detached, its
-// artifact still building, and its pass after the restart makes the artifact present there
+// [D] pure (temp runtime.db; review finding 1): a build on a runner when the hub restarts comes back detached, and
+// passes after the restart (its artifact's copy is the artifact store's, `runners::artifact`)
 #[test]
-fn a_restart_keeps_a_builds_artifact_and_its_pass_makes_it_present() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    let (b, row) = build("xb", "kkk");
-    s.put_artifact(&row).unwrap();
-    s.submit(b, &ctx(100)).unwrap();
-    running_on(&mut s, "xb", "r1", 101);
-    let mut s = reload(t.path());
-    s.restart(&|_| false, &ctx(200)).unwrap();
-    assert!(
-        matches!(phase(&s, "xb"), Phase::Detached { ref runner, .. } if runner == "r1"),
-        "{:?}",
-        s.get("xb")
-    );
-    let author = forseti::Role::Author;
-    assert_eq!(s.artifact("kkk", author), Artifact::Building("xb".into()));
-    s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
-    s.apply("xb", Event::Verdict(Verdict::Pass), &ctx(202))
-        .unwrap();
-    assert_eq!(s.artifact("kkk", author), Artifact::Present("r1".into()));
+fn a_restart_keeps_a_build_detached_and_its_pass_ends_it() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
+        running_on(&mut s, "xb", "r1", 101);
+        let mut s = reload(b, t.path());
+        s.restart(&|_| false, &ctx(200)).unwrap();
+        assert!(
+            matches!(phase(&s, "xb"), Phase::Detached { ref runner, .. } if runner == "r1"),
+            "{:?}",
+            s.get("xb")
+        );
+        s.apply("xb", Event::Reattached, &ctx(201)).unwrap();
+        s.apply("xb", Event::verdict(Verdict::Pass), &ctx(202))
+            .unwrap();
+        assert!(matches!(
+            phase(&s, "xb"),
+            Phase::Ended(End {
+                verdict: Verdict::Pass,
+                ..
+            })
+        ));
+    })
+    .unwrap();
 }
 
 // [D] pure (review finding 2): a need that ends red ends its consumer in the same write, as infra naming it
 #[test]
 fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    s.submit(job("xa", &[]), &ctx(100)).unwrap();
-    s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
-    assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xa".into()])));
-    s.take_writes();
-    placed(&mut s, "xa", Site::Local, 101);
-    s.apply("xa", Event::Verdict(Verdict::Red), &ctx(102))
-        .unwrap();
-    match phase(&s, "xc") {
-        Phase::Ended(End {
-            verdict: Verdict::Infra(_),
-            how: How::Need { job, verdict },
-            ..
-        }) => assert_eq!((job.as_str(), verdict), ("xa", Verdict::Red)),
-        p => panic!("the consumer ends: {p:?}"),
-    }
-    let last = s.take_writes().pop().expect("a write");
-    let ids: Vec<&str> = last.put.iter().map(|j| j.id.as_str()).collect();
-    assert!(
-        ids.contains(&"xa") && ids.contains(&"xc"),
-        "one write: {ids:?}"
-    );
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
+        assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xa".into()])));
+        placed(&mut s, "xa", Site::Local, 101);
+        let before = s.version();
+        s.apply("xa", Event::verdict(Verdict::Red), &ctx(102))
+            .unwrap();
+        match phase(&s, "xc") {
+            Phase::Ended(End {
+                verdict: Verdict::Infra(_),
+                how: How::Need { job, verdict },
+                ..
+            }) => assert_eq!((job.as_str(), verdict), ("xa", Verdict::Red)),
+            p => panic!("the consumer ends: {p:?}"),
+        }
+        assert_eq!(s.version(), before + 1, "one write: one version for both");
+    })
+    .unwrap();
 }
 
 // [D] pure (review finding 2): a need the store doesn't hold is refused at submit, naming it (never read as met)
 #[test]
 fn a_need_the_store_does_not_hold_is_refused() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    let err = s.submit(job("xc", &["xgone"]), &ctx(100));
-    assert!(
-        err.as_ref().is_err_and(|e| e.message().contains("xgone")),
-        "{err:?}"
-    );
-    assert!(s.get("xc").is_none());
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let err = s.submit(job("xc", &["xgone"]), &ctx(100));
+        assert!(
+            err.as_ref().is_err_and(|e| e.message().contains("xgone")),
+            "{err:?}"
+        );
+        assert!(s.get("xc").is_none());
+    })
+    .unwrap();
 }
 
 // [D] pure (temp runtime.db; review finding 2): an ended need is kept in the store across a restart: a consumer
 // submitted after it reads its pass
 #[test]
 fn an_ended_need_is_read_after_a_restart() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    s.submit(job("xa", &[]), &ctx(100)).unwrap();
-    placed(&mut s, "xa", Site::Local, 101);
-    s.apply("xa", Event::Verdict(Verdict::Pass), &ctx(102))
-        .unwrap();
-    let mut s = reload(t.path());
-    s.restart(&|_| false, &ctx(200)).unwrap();
-    s.submit(job("xc", &["xa"]), &ctx(201)).unwrap();
-    assert!(
-        matches!(phase(&s, "xc"), Phase::Ready { .. }),
-        "{:?}",
-        s.get("xc")
-    );
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        placed(&mut s, "xa", Site::Local, 101);
+        s.apply("xa", Event::verdict(Verdict::Pass), &ctx(102))
+            .unwrap();
+        let mut s = reload(b, t.path());
+        s.restart(&|_| false, &ctx(200)).unwrap();
+        s.submit(job("xc", &["xa"]), &ctx(201)).unwrap();
+        assert!(
+            matches!(phase(&s, "xc"), Phase::Ready { .. }),
+            "{:?}",
+            s.get("xc")
+        );
+    })
+    .unwrap();
 }
 
 // [D] pure (review finding 5): a stop on a job offered to a runner cancels it there and answers Stopping, never "no
 // job"; its end arrives as cancelled
 #[test]
 fn a_stop_on_a_runner_cancels_it_there() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    let (b, row) = build("xb", "kkk");
-    s.put_artifact(&row).unwrap();
-    s.submit(b, &ctx(100)).unwrap();
-    placed(&mut s, "xb", Site::Runner("r1".into()), 101);
-    let stop = Stop {
-        by: "you".into(),
-        at: 102,
-    };
-    let fx = s.apply("xb", Event::Stop(stop), &ctx(102)).unwrap();
-    assert!(
-        fx.contains(&(
-            "xb".to_string(),
-            Effect::Cancel {
-                runner: "r1".into(),
-                attempt: 1
-            }
-        )),
-        "{fx:?}"
-    );
-    assert!(
-        matches!(phase(&s, "xb"), Phase::Stopping { .. }),
-        "{:?}",
-        s.get("xb")
-    );
-    s.apply("xb", Event::Verdict(Verdict::Cancelled), &ctx(103))
-        .unwrap();
-    assert!(matches!(
-        phase(&s, "xb"),
-        Phase::Ended(End {
-            verdict: Verdict::Cancelled,
-            ..
-        })
-    ));
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(build("xb", "kkk"), &ctx(100)).unwrap();
+        placed(&mut s, "xb", Site::Runner("r1".into()), 101);
+        let stop = Stop {
+            by: "you".into(),
+            at: 102,
+        };
+        let fx = s.apply("xb", Event::Stop(stop), &ctx(102)).unwrap();
+        assert!(
+            fx.contains(&(
+                "xb".to_string(),
+                Effect::Cancel {
+                    runner: "r1".into(),
+                    attempt: 1
+                }
+            )),
+            "{fx:?}"
+        );
+        assert!(
+            matches!(phase(&s, "xb"), Phase::Stopping { .. }),
+            "{:?}",
+            s.get("xb")
+        );
+        s.apply("xb", Event::verdict(Verdict::Cancelled), &ctx(103))
+            .unwrap();
+        assert!(matches!(
+            phase(&s, "xb"),
+            Phase::Ended(End {
+                verdict: Verdict::Cancelled,
+                ..
+            })
+        ));
+    })
+    .unwrap();
 }
 
 // [D] pure (temp runtime.db; review findings 6 and 5 of the invariants): a job that ran here when the hub stopped and
 // whose unit is gone ends at the restart, and a second restart changes nothing
 #[test]
 fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    s.submit(job("xl", &[]), &ctx(100)).unwrap();
-    placed(&mut s, "xl", Site::Local, 101);
-    let mut s = reload(t.path());
-    s.restart(&|_| false, &ctx(200)).unwrap();
-    let once = phase(&s, "xl");
-    assert!(
-        matches!(
-            once,
-            Phase::Ended(End {
-                how: How::HubRestarted,
-                verdict: Verdict::Infra(_),
-                ..
-            })
-        ),
-        "{once:?}"
-    );
-    let mut s = reload(t.path());
-    s.restart(&|_| false, &ctx(300)).unwrap();
-    assert_eq!(phase(&s, "xl"), once);
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xl", &[]), &ctx(100)).unwrap();
+        placed(&mut s, "xl", Site::Local, 101);
+        // it ran: its start went out
+        s.apply("xl", Event::Started, &ctx(101)).unwrap();
+        let mut s = reload(b, t.path());
+        s.restart(&|_| false, &ctx(200)).unwrap();
+        let once = phase(&s, "xl");
+        assert!(
+            matches!(
+                once,
+                Phase::Ended(End {
+                    how: How::HubRestarted,
+                    verdict: Verdict::Infra(_),
+                    ..
+                })
+            ),
+            "{once:?}"
+        );
+        let mut s = reload(b, t.path());
+        s.restart(&|_| false, &ctx(300)).unwrap();
+        assert_eq!(phase(&s, "xl"), once);
+    })
+    .unwrap();
 }
 
 // [D] pure (temp runtime.db; review finding 7): a stop is kept: across a restart the job stays stopping, never placed
 // again, and ends cancelled once the stop wait passes
 #[test]
 fn a_stop_survives_a_restart() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    s.submit(job("xr", &[]), &ctx(100)).unwrap();
-    running_on(&mut s, "xr", "r1", 101);
-    let stop = Stop {
-        by: "you".into(),
-        at: 102,
-    };
-    s.apply("xr", Event::Stop(stop), &ctx(102)).unwrap();
-    let mut s = reload(t.path());
-    s.restart(&|_| false, &ctx(110)).unwrap();
-    assert!(
-        matches!(phase(&s, "xr"), Phase::Stopping { .. }),
-        "{:?}",
-        s.get("xr")
-    );
-    s.apply("xr", Event::Clock, &ctx(200)).unwrap();
-    assert!(matches!(
-        phase(&s, "xr"),
-        Phase::Ended(End {
-            verdict: Verdict::Cancelled,
-            ..
-        })
-    ));
-}
-
-// [D] pure (review finding 8): a job runs only where every artifact it uses is: with A on r1 and B on r2, nowhere
-#[test]
-fn a_job_runs_only_where_all_its_artifacts_are() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    built_on(&mut s, "xba", "aaa", "r1");
-    built_on(&mut s, "xbb", "bbb", "r2");
-    let one = consumer("xu1", &["aaa"]);
-    let both = consumer("xu2", &["aaa", "bbb"]);
-    assert_eq!(s.hosts_of(&one), Some(["r1".to_string()].into()));
-    assert_eq!(s.hosts_of(&both), Some(Default::default()));
-    // an eviction takes the machine away
-    s.evict_on("r1", "aaa").unwrap();
-    assert_eq!(s.hosts_of(&one), Some(Default::default()));
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xr", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xr", "r1", 101);
+        let stop = Stop {
+            by: "you".into(),
+            at: 102,
+        };
+        s.apply("xr", Event::Stop(stop), &ctx(102)).unwrap();
+        let mut s = reload(b, t.path());
+        s.restart(&|_| false, &ctx(110)).unwrap();
+        assert!(
+            matches!(phase(&s, "xr"), Phase::Stopping { .. }),
+            "{:?}",
+            s.get("xr")
+        );
+        s.apply("xr", Event::Clock, &ctx(200)).unwrap();
+        assert!(matches!(
+            phase(&s, "xr"),
+            Phase::Ended(End {
+                verdict: Verdict::Cancelled,
+                ..
+            })
+        ));
+    })
+    .unwrap();
 }
 
 // [D] pure (review finding 9): an ended job keeps where it ran and when it was submitted: the check's row reads them
 #[test]
 fn an_ended_runner_job_keeps_its_machine() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    s.submit(job("xr", &[]), &ctx(100)).unwrap();
-    running_on(&mut s, "xr", "r1", 101);
-    let fx = s
-        .apply("xr", Event::Verdict(Verdict::Pass), &ctx(150))
-        .unwrap();
-    let j = s.get("xr").unwrap();
-    assert_eq!(j.phase.site(), Some(Site::Runner("r1".into())));
-    assert_eq!(j.submitted, 100);
-    // review finding 10: its attempt's maps are dropped by the one function
-    assert!(
-        fx.contains(&("xr".to_string(), Effect::Forget { attempt: 1 })),
-        "{fx:?}"
-    );
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xr", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xr", "r1", 101);
+        let fx = s
+            .apply("xr", Event::verdict(Verdict::Pass), &ctx(150))
+            .unwrap();
+        let j = s.get("xr").unwrap();
+        assert_eq!(j.phase.site(), Some(Site::Runner("r1".into())));
+        assert_eq!(j.submitted, 100);
+        // review finding 10: its attempt's maps are dropped by the one function
+        assert!(
+            fx.contains(&("xr".to_string(), Effect::Forget { attempt: 1 })),
+            "{fx:?}"
+        );
+    })
+    .unwrap();
+}
+
+// [D] pure: a job's frozen inputs (a manifest of thousands of files, megabytes a job) are kept while it lives and go
+// in the transaction that ends it: after a run of 20 ended jobs the `job_input` table holds none, where it held 3 MB each
+#[test]
+fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let frozen = |key: &str| crate::runners::sync::Frozen {
+            worktree: "/w".into(),
+            repo: "r".into(),
+            commit: "c".into(),
+            tree: "t".into(),
+            manifest: (0..5_000u32)
+                .map(|n| sleipnir::proto::ManifestEntry::Deleted {
+                    path: format!("src/file{n}.rs").into_bytes(),
+                })
+                .collect(),
+            extras: vec![],
+            input_key: key.into(),
+            blobs: "/b".into(),
+            origin_url: None,
+            not_on_origin: 0,
+            visibility: Default::default(),
+            shared_overlay: false,
+            tree_bytes: 0,
+            pack_overlay: vec![],
+            fetched: vec![],
+        };
+        let rows = |s: &Store| -> i64 {
+            s.read_sync(|c| {
+                c.query_row("select count(*) from job_input", [], |r| r.get(0))
+                    .unwrap()
+            })
+        };
+        for n in 0..20u64 {
+            let id = format!("xi{n}");
+            s.enter(job(&id, &[]), Some(&frozen(&id)), &ctx(100))
+                .unwrap();
+            assert!(s.input(&id).is_some(), "a live job's inputs are kept");
+            running_on(&mut s, &id, "r1", 101);
+        }
+        assert_eq!(rows(&s), 20);
+        for n in 0..20u64 {
+            let id = format!("xi{n}");
+            s.apply(&id, Event::verdict(Verdict::Pass), &ctx(150))
+                .unwrap();
+            assert!(s.input(&id).is_none(), "{id}: its inputs went with its end");
+        }
+        assert_eq!(rows(&s), 0, "the table holds nothing of ended jobs");
+    })
+    .unwrap();
+}
+
+// [D] pure (the switch's proof run, 2026-12-06): a job id is content-keyed, so a job the user submits again is the same
+// id. Its attempt number never goes back: a runner keeps the folder of every attempt it ran, and an offer of attempt 1
+// again was refused there ("already holds that job's attempt from another placement") twice a second.
+#[test]
+fn a_job_submitted_again_never_reuses_an_attempt_number() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xs", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xs", "r1", 101);
+        s.apply("xs", Event::verdict(Verdict::Pass), &ctx(150))
+            .unwrap();
+        assert_eq!(s.get("xs").unwrap().attempt, 1);
+        s.submit(job("xs", &[]), &ctx(200)).unwrap();
+        assert_eq!(
+            s.get("xs").unwrap().attempt,
+            1,
+            "the next placement is attempt 2, never 1 again"
+        );
+        // and a restart reads the same
+        drop(s);
+        let again = reload(b, t.path());
+        assert_eq!(again.get("xs").unwrap().attempt, 1);
+    })
+    .unwrap();
 }
 
 // [D] pure (review finding 11): when every machine refuses until the user acts (a bench) or for good (a pin
@@ -298,7 +365,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
             WaitReason::Benched,
             Class::NeedsUser("ratatoskr runner unbench r1".into()),
         ),
-        refusal("local", WaitReason::Pinned, Class::Never),
+        refusal("local", WaitReason::Pinned("local".into()), Class::Never),
     ];
     let (p, fx) = transition(&j, &Event::Waits(Why::Machines(each)), &ctx(101)).unwrap();
     assert!(
@@ -358,48 +425,51 @@ fn a_wait_on_machines_ends_at_its_deadline_naming_each() {
 // it gets its deadline back from then
 #[test]
 fn a_job_behind_a_long_one_waits_past_the_limit_and_runs() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = store(dir.path());
-    s.submit(job("xlong", &[]), &ctx(100)).unwrap();
-    placed(&mut s, "xlong", Site::Local, 100);
-    s.submit(job("xq", &[]), &ctx(100)).unwrap();
-    s.apply("xq", Event::Waits(Why::Machines(vec![full()])), &ctx(101))
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(b, dir.path());
+        s.submit(job("xlong", &[]), &ctx(100)).unwrap();
+        placed(&mut s, "xlong", Site::Local, 100);
+        s.submit(job("xq", &[]), &ctx(100)).unwrap();
+        s.apply("xq", Event::Waits(Why::Machines(vec![full()])), &ctx(101))
+            .unwrap();
+        assert!(
+            matches!(phase(&s, "xq"), Phase::Ready { deadline: None, .. }),
+            "{:?}",
+            phase(&s, "xq")
+        );
+        let late = 101 + 10 * LIMIT_S;
+        s.apply("xq", Event::Clock, &ctx(late)).unwrap();
+        assert!(
+            matches!(phase(&s, "xq"), Phase::Ready { .. }),
+            "{:?}",
+            phase(&s, "xq")
+        );
+        s.apply("xlong", Event::verdict(Verdict::Pass), &ctx(late))
+            .unwrap();
+        placed(&mut s, "xq", Site::Local, late + 1);
+        assert!(phase(&s, "xq").here(), "{:?}", phase(&s, "xq"));
+        // a wait that may never be met counts from its own start
+        let away = refusal(
+            "r1",
+            WaitReason::DesktopUnreachable { since: 0 },
+            Class::Transient,
+        );
+        let j = job("xa", &[]);
+        let (p, _) = transition(&j, &Event::Waits(Why::Machines(vec![full()])), &ctx(200)).unwrap();
+        let waiting = super::phase::Job { phase: p, ..j };
+        let (p, _) = transition(
+            &waiting,
+            &Event::Waits(Why::Machines(vec![away])),
+            &ctx(300),
+        )
         .unwrap();
-    assert!(
-        matches!(phase(&s, "xq"), Phase::Ready { deadline: None, .. }),
-        "{:?}",
-        phase(&s, "xq")
-    );
-    let late = 101 + 10 * LIMIT_S;
-    s.apply("xq", Event::Clock, &ctx(late)).unwrap();
-    assert!(
-        matches!(phase(&s, "xq"), Phase::Ready { .. }),
-        "{:?}",
-        phase(&s, "xq")
-    );
-    s.apply("xlong", Event::Verdict(Verdict::Pass), &ctx(late))
-        .unwrap();
-    placed(&mut s, "xq", Site::Local, late + 1);
-    assert!(phase(&s, "xq").here(), "{:?}", phase(&s, "xq"));
-    // a wait that may never be met counts from its own start
-    let away = refusal(
-        "r1",
-        WaitReason::DesktopUnreachable { since: 0 },
-        Class::Transient,
-    );
-    let j = job("xa", &[]);
-    let (p, _) = transition(&j, &Event::Waits(Why::Machines(vec![full()])), &ctx(200)).unwrap();
-    let waiting = super::phase::Job { phase: p, ..j };
-    let (p, _) = transition(
-        &waiting,
-        &Event::Waits(Why::Machines(vec![away])),
-        &ctx(300),
-    )
+        assert!(
+            matches!(p, Phase::Ready { deadline: Some(d), .. } if d == 300 + LIMIT_S),
+            "{p:?}"
+        );
+    })
     .unwrap();
-    assert!(
-        matches!(p, Phase::Ready { deadline: Some(d), .. } if d == 300 + LIMIT_S),
-        "{p:?}"
-    );
 }
 
 /// This machine full (its room held by jobs ahead).
@@ -469,30 +539,420 @@ fn a_wait_names_every_machine() {
 // there goes on detached
 #[test]
 fn a_canary_ends_at_a_restart_and_a_command_there_is_adopted() {
-    let t = tempfile::tempdir().unwrap();
-    let mut s = store(t.path());
-    let mut canary = job("xc0", &[]);
-    canary.kind = super::phase::Kind::Canary;
-    s.submit(canary, &ctx(100)).unwrap();
-    s.submit(job("xj0", &[]), &ctx(100)).unwrap();
-    running_on(&mut s, "xc0", "r1", 101);
-    running_on(&mut s, "xj0", "r1", 101);
-    let mut s = reload(t.path());
-    s.restart(&|_| true, &ctx(200)).unwrap();
-    let end = phase(&s, "xc0");
-    assert!(
-        matches!(
-            end,
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let mut canary = job("xc0", &[]);
+        canary.kind = super::phase::Kind::Canary;
+        s.submit(canary, &ctx(100)).unwrap();
+        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xc0", "r1", 101);
+        running_on(&mut s, "xj0", "r1", 101);
+        let mut s = reload(b, t.path());
+        s.restart(&|_| true, &ctx(200)).unwrap();
+        let end = phase(&s, "xc0");
+        assert!(
+            matches!(
+                end,
+                Phase::Ended(End {
+                    verdict: Verdict::Infra(_),
+                    ..
+                })
+            ),
+            "{end:?}"
+        );
+        assert!(matches!(phase(&s, "xj0"), Phase::Detached { .. }));
+        // a second restart changes nothing
+        let before = s.jobs();
+        s.restart(&|_| true, &ctx(201)).unwrap();
+        assert_eq!(s.jobs(), before);
+    })
+    .unwrap();
+}
+
+/// An `oom` of the job's attempt ATTEMPT that ran with CAP_MIB and JOBS, under MODE (up to MAX re-runs); the machine
+/// gives at most CEILING_MIB.
+fn oom(
+    cap_mib: u64,
+    jobs: u32,
+    mode: forseti::RerunMode,
+    max: u32,
+    ceiling_mib: u64,
+) -> super::transition::OomRun {
+    super::transition::OomRun {
+        grant: forseti::OomGrant { cap_mib, jobs },
+        want_mib: 0,
+        ceiling_mib,
+        mode,
+        max,
+    }
+}
+
+// [D] pure (a file; job-sizing design §5.6): an `oom` goes back to the queue with its own reason, each attempt with a
+// strictly larger grant than every one before, the grants kept in the job's row (a restart keeps them), and apart from the
+// attempt counter, which counts every attempt
+#[test]
+fn an_oom_goes_back_larger_and_the_grants_survive_a_restart() {
+    saman::entry(|b| {
+        use forseti::RerunMode::Smart;
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xj0", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xj0", "r1", 101);
+        let fx = s
+            .apply("xj0", Event::Oom(oom(4096, 8, Smart, 3, 20_000)), &ctx(110))
+            .unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xj0"),
+                Phase::Ready {
+                    why: Why::New(Some(super::phase::Requeue::Oom)),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xj0")
+        );
+        assert!(
+            fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+            "{fx:?}"
+        );
+        let mut s = reload(b, t.path());
+        let j = s.get("xj0").unwrap();
+        assert_eq!(j.oom_grants.len(), 1, "{:?}", j.oom_grants);
+        assert_eq!(j.attempt, 1, "the attempt counter is its own");
+        // the next attempt (2) ends `oom` too, at a larger cap: back again, two grants, two attempts
+        s.apply(
+            "xj0",
+            super::testkit::placed(Site::Runner("r1".into()), 2, 120),
+            &ctx(120),
+        )
+        .unwrap();
+        s.apply("xj0", Event::Accepted, &ctx(121)).unwrap();
+        s.apply("xj0", Event::Oom(oom(5200, 8, Smart, 3, 20_000)), &ctx(130))
+            .unwrap();
+        let j = s.get("xj0").unwrap();
+        assert_eq!(j.oom_grants.len(), 2);
+        assert_eq!(j.attempt, 2);
+        assert!(matches!(j.phase, Phase::Ready { .. }));
+    })
+    .unwrap();
+}
+
+// [D] pure (a file; job-sizing design §5.6): when neither the cap nor the jobs can change the job ends `oom` with
+// `NeedsMoreThanTheMachine`, in every mode; when the mode's re-runs are used it ends with `OomRerunsUsed`
+#[test]
+fn an_oom_that_cannot_grow_ends_with_its_reason() {
+    saman::entry(|b| {
+        use forseti::RerunMode::{Off, Smart};
+        let end_of = |ev: Event, id: &str| {
+            let t = tempfile::tempdir().unwrap();
+            let mut s = store(b, t.path());
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+            running_on(&mut s, id, "r1", 101);
+            s.apply(id, ev, &ctx(110)).unwrap();
+            match phase(&s, id) {
+                Phase::Ended(End {
+                    verdict: Verdict::Oom,
+                    how: How::Oom(why),
+                    ..
+                }) => why,
+                other => panic!("{other:?}"),
+            }
+        };
+        // at the ceiling with one job: nothing can be larger
+        let why = end_of(Event::Oom(oom(20_000, 1, Smart, 3, 20_000)), "xa0");
+        assert!(
+            matches!(
+                why,
+                forseti::OomEnd::NeedsMoreThanTheMachine {
+                    jobs: 1,
+                    ceiling_mib: 20_000,
+                    ..
+                }
+            ),
+            "{why:?}"
+        );
+        // the mode `off`: the first `oom` is the end
+        let why = end_of(Event::Oom(oom(4096, 8, Off, 3, 20_000)), "xb0");
+        assert_eq!(why, forseti::OomEnd::OomRerunsUsed { attempts: 1 });
+        // a stop wins over a re-run
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xc0", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "xc0", "r1", 101);
+        s.apply(
+            "xc0",
+            Event::Stop(Stop {
+                by: "you".into(),
+                at: 105,
+            }),
+            &ctx(105),
+        )
+        .unwrap();
+        s.apply("xc0", Event::Oom(oom(4096, 8, Smart, 3, 20_000)), &ctx(106))
+            .unwrap();
+        assert!(matches!(
+            phase(&s, "xc0"),
             Phase::Ended(End {
-                verdict: Verdict::Infra(_),
+                verdict: Verdict::Cancelled,
                 ..
             })
-        ),
-        "{end:?}"
+        ));
+    })
+    .unwrap();
+}
+
+// [D] pure (a file; D1): the typed failure of a fetch job is kept in its end and read back after a restart
+#[test]
+fn a_failed_fetch_job_keeps_its_typed_reason() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(build("xf", "fff"), &ctx(100)).unwrap();
+        running_on(&mut s, "xf", "r1", 101);
+        let failure = Failure::Fetch {
+            hosts: vec!["github.com:443".into()],
+            step: 1,
+            steps: 1,
+            exit: Some(6),
+            tail: vec!["curl: (6) could not resolve host".into()],
+        };
+        s.apply(
+            "xf",
+            Event::Verdict {
+                verdict: Verdict::Red,
+                failure: Some(failure.clone()),
+                cache: None,
+            },
+            &ctx(102),
+        )
+        .unwrap();
+        let r = reload(b, t.path());
+        let end = r
+            .get("xf")
+            .and_then(|j| j.phase.ended().cloned())
+            .expect("the job ended");
+        assert_eq!(end.failure, Some(failure));
+    })
+    .unwrap();
+}
+
+// [D] pure (D1): a phase row an older hub wrote, with no `failure`, still decodes, and its end has none
+#[test]
+fn an_old_end_row_without_a_failure_still_reads() {
+    let old = r#"{"Ended":{"verdict":"Red","at":5,"how":{"Ran":"Local"}}}"#;
+    let phase: Phase = serde_json::from_str(old).expect("the old row decodes");
+    let end = phase.ended().expect("ended");
+    assert_eq!((end.at, end.failure.as_ref()), (5, None));
+    // a detached row of an older hub has no `since`
+    let old = r#"{"Detached":{"runner":"r1","attempt":1,"grace_until":9}}"#;
+    let phase: Phase = serde_json::from_str(old).expect("the old detached row decodes");
+    assert!(
+        matches!(phase, Phase::Detached { since: 0, .. }),
+        "{phase:?}"
     );
-    assert!(matches!(phase(&s, "xj0"), Phase::Detached { .. }));
-    // a second restart changes nothing
-    let before = s.jobs();
-    s.restart(&|_| true, &ctx(201)).unwrap();
-    assert_eq!(s.jobs(), before);
+}
+
+// [D] pure (temp runtime.db; artifact placement spec §5.3 step 4, §12): a job placement holds for its inputs stays held on
+// its machine across a restart, its waits change as inputs arrive, the clock ends nothing, a stop ends it, and once its
+// inputs are present it is placed again
+#[test]
+fn a_job_held_for_inputs_keeps_its_machine_and_is_placed_again() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xb", &[]), &ctx(100)).unwrap();
+        for id in ["xa", "xb"] {
+            s.apply(
+                id,
+                Event::HoldInputs {
+                    machine: "r1".into(),
+                    waits: vec!["tool".into(), "img".into()],
+                },
+                &ctx(101),
+            )
+            .unwrap();
+        }
+        let held = |waits: &[&str]| {
+            Phase::Held(Held::Inputs {
+                machine: "r1".into(),
+                waits: waits.iter().map(|w| w.to_string()).collect(),
+            })
+        };
+        assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
+        // the hub restarts: the held job keeps its machine and its waits
+        let mut s = reload(b, t.path());
+        s.restart(&|_| false, &ctx(200)).unwrap();
+        assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
+        s.apply(
+            "xa",
+            Event::HoldInputs {
+                machine: "r1".into(),
+                waits: vec!["img".into()],
+            },
+            &ctx(201),
+        )
+        .unwrap();
+        assert_eq!(phase(&s, "xa"), held(&["img"]));
+        // no deadline runs while it is held: the clock ends nothing
+        s.apply("xa", Event::Clock, &ctx(200 + 10 * LIMIT_S))
+            .unwrap();
+        assert_eq!(phase(&s, "xa"), held(&["img"]));
+        s.apply("xa", Event::InputsReady, &ctx(300)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xa"),
+                Phase::Ready {
+                    why: Why::New(None),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xa")
+        );
+        // a stop ends a held job
+        s.apply(
+            "xb",
+            Event::Stop(Stop {
+                by: "you".into(),
+                at: 301,
+            }),
+            &ctx(301),
+        )
+        .unwrap();
+        assert!(phase(&s, "xb").ended().is_some());
+        // only a held job's inputs come ready
+        assert!(!tried(&mut s, "xa", Event::InputsReady, &ctx(302)));
+    })
+    .unwrap();
+}
+
+// [D] pure (temp jobs.db; the `Starting` phase of the stage 2 design): a placing is stored as starting, with the start
+// row's id as its unit, before its launch or its offer; `Started` makes it running here or offered there, and a second
+// `Started` changes nothing.
+#[test]
+fn a_placing_is_stored_starting_and_its_start_makes_it_run() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xb", &[]), &ctx(100)).unwrap();
+        placed(&mut s, "xa", Site::Local, 101);
+        placed(&mut s, "xb", Site::Runner("r1".into()), 101);
+        assert_eq!(
+            phase(&s, "xa"),
+            Phase::Starting {
+                site: Site::Local,
+                attempt: 1,
+                since: 101,
+                unit: "xa.1".into()
+            }
+        );
+        assert!(phase(&s, "xa").here(), "a start here holds its room");
+        assert_eq!(phase(&s, "xb").runner(), Some("r1"));
+        s.apply("xa", Event::Started, &ctx(102)).unwrap();
+        s.apply("xb", Event::Started, &ctx(102)).unwrap();
+        assert!(matches!(
+            phase(&s, "xa"),
+            Phase::Running {
+                site: Site::Local,
+                attempt: 1
+            }
+        ));
+        assert!(
+            matches!(phase(&s, "xb"), Phase::Offered { ref runner, attempt: 1 } if runner == "r1")
+        );
+        let before = s.jobs();
+        s.apply("xb", Event::Started, &ctx(103)).unwrap();
+        assert_eq!(s.jobs(), before, "a second start changes nothing");
+    })
+    .unwrap();
+}
+
+// [D] pure (temp jobs.db; the restart table of the `Starting` phase, test 11's store half): a start on a runner comes
+// back detached, for the runner's `hello` to reconcile; a start here is adopted when its unit lives, else it goes back
+// to the queue: it never ran, and one process runs at most. A second restart changes nothing.
+#[test]
+fn a_restart_takes_each_starting_job_by_its_table() {
+    saman::entry(|b| {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(b, t.path());
+    for id in ["xr", "xl", "xg"] {
+        s.submit(job(id, &[]), &ctx(100)).unwrap();
+    }
+    placed(&mut s, "xr", Site::Runner("r1".into()), 101);
+    placed(&mut s, "xl", Site::Local, 101);
+    placed(&mut s, "xg", Site::Local, 101);
+    let mut s = reload(b, t.path());
+    s.restart(&|id: &str| id == "xl", &ctx(200)).unwrap();
+    assert!(
+        matches!(phase(&s, "xr"), Phase::Detached { ref runner, attempt: 1, .. } if runner == "r1"),
+        "{:?}",
+        phase(&s, "xr")
+    );
+    assert!(
+        matches!(
+            phase(&s, "xl"),
+            Phase::Running {
+                site: Site::Local,
+                attempt: 1
+            }
+        ),
+        "a live unit is adopted: {:?}",
+        phase(&s, "xl")
+    );
+    assert!(
+        matches!(
+            phase(&s, "xg"),
+            Phase::Ready {
+                why: Why::New(Some(super::phase::Requeue::NotStarted)),
+                ..
+            }
+        ),
+        "no process of it lives: back to the queue: {:?}",
+        phase(&s, "xg")
+    );
+    assert!(s.get("xg").unwrap().room.is_none(), "it holds no room");
+    let once = s.jobs();
+    s.restart(&|id: &str| id == "xl", &ctx(201)).unwrap();
+    assert_eq!(s.jobs(), once, "a second restart changes nothing");
+}).unwrap();
+}
+
+// [D] pure (temp jobs.db): a stop takes a starting job as it takes the phase its start leads to: a cancel on its runner,
+// a kill here.
+#[test]
+fn a_stop_takes_a_starting_job() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xr", &[]), &ctx(100)).unwrap();
+        s.submit(job("xl", &[]), &ctx(100)).unwrap();
+        placed(&mut s, "xr", Site::Runner("r1".into()), 101);
+        placed(&mut s, "xl", Site::Local, 101);
+        let stop = Stop {
+            by: "you".into(),
+            at: 102,
+        };
+        let fx = s.apply("xr", Event::Stop(stop.clone()), &ctx(102)).unwrap();
+        assert!(fx.contains(&(
+            "xr".into(),
+            Effect::Cancel {
+                runner: "r1".into(),
+                attempt: 1
+            }
+        )));
+        let fx = s.apply("xl", Event::Stop(stop), &ctx(102)).unwrap();
+        assert!(fx.contains(&("xl".into(), Effect::Kill)));
+        assert!(matches!(
+            phase(&s, "xl"),
+            Phase::Stopping {
+                site: Site::Local,
+                ..
+            }
+        ));
+    })
+    .unwrap();
 }
