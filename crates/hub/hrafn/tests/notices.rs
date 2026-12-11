@@ -30,7 +30,10 @@ fn an_answer_with_nothing_to_say_says_nothing_extra() {
 #[test]
 fn a_part_that_did_not_answer_is_in_the_line_when_another_part_did() {
     let mut a = answer(Some("m1"));
-    a.say(Notice::new(NoticeKind::EmbedDown, "tei: connection refused"));
+    a.say(Notice::new(
+        NoticeKind::EmbedDown,
+        "tei: connection refused",
+    ));
     a.say(Notice::new(
         NoticeKind::CpuFallback,
         "the built-in model lost its GPU",
@@ -40,14 +43,20 @@ fn a_part_that_did_not_answer_is_in_the_line_when_another_part_did() {
         line.contains("; embed-down: tei: connection refused"),
         "{line}"
     );
-    assert!(line.contains("; cpu-fallback: the built-in model lost its GPU"), "{line}");
+    assert!(
+        line.contains("; cpu-fallback: the built-in model lost its GPU"),
+        "{line}"
+    );
 }
 
 /// With no vectors the reasons for it are in the brackets and any other notice follows with its kind.
 #[test]
 fn with_no_vectors_the_reasons_come_first_and_the_others_follow() {
     let mut a = answer(None);
-    a.say(Notice::new(NoticeKind::NoModel, "built-in model not downloaded"));
+    a.say(Notice::new(
+        NoticeKind::NoModel,
+        "built-in model not downloaded",
+    ));
     a.say(Notice::new(NoticeKind::EmbedDown, "tei: timed out"));
     a.say(Notice::new(NoticeKind::Rerank, "reranker: refused"));
     assert_eq!(

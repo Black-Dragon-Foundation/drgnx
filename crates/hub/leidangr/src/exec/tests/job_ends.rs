@@ -95,10 +95,14 @@ fn a_list_the_store_cannot_give_is_an_error_not_no_jobs() {
 #[test]
 fn a_list_over_a_stopped_queue_is_an_error() {
     saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(b, d.path());
-        assert!(r.shutdown_queue(b).is_some(), "the owner ended");
         saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            // the owner's end blocks: off the runtime, as the hub's stop tree calls it
+            let r = blocking(b, move |b2| {
+                assert!(r.shutdown_queue(b2).is_some(), "the owner ended");
+                r
+            });
             let e = stund::real::timeout(Duration::from_secs(30), r.list(None, false))
                 .await
                 .expect("the list answers")

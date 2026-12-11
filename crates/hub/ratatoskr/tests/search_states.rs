@@ -14,7 +14,11 @@ use serde_json::json;
 fn a_cpu_fallback_is_a_notice_until_the_next_worker_is_ready() {
     let mut f = WorkerFacts::default();
     assert!(f.note(&json!({"ready": {"device": "gpu", "name": "cuda0", "why": "chosen"}})));
-    assert_eq!(cpu_fallback_notice(&f), None, "on its device: nothing to say");
+    assert_eq!(
+        cpu_fallback_notice(&f),
+        None,
+        "on its device: nothing to say"
+    );
 
     assert!(f.note(&json!({"fallback": {"from": "gpu", "reason": "device lost"}})));
     let n = cpu_fallback_notice(&f).expect("the CPU path is a notice");
@@ -23,7 +27,11 @@ fn a_cpu_fallback_is_a_notice_until_the_next_worker_is_ready() {
     assert_eq!(f.fallback_reason().as_deref(), Some("device lost"));
 
     assert!(f.note(&json!({"ready": {"device": "gpu", "name": "cuda0", "why": "chosen"}})));
-    assert_eq!(cpu_fallback_notice(&f), None, "a new worker chose its device anew");
+    assert_eq!(
+        cpu_fallback_notice(&f),
+        None,
+        "a new worker chose its device anew"
+    );
 }
 
 /// A line that is about no fact of the worker is not taken (the reply lines are the call's).
