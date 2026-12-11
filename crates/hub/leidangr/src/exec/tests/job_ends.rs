@@ -57,6 +57,32 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
     .unwrap();
 }
 
+/// [D] (the artifact job of 2026-12-11) The user's stop of a job the queue made itself is taken when its runner holds it
+/// (the phase is `stopping`: the end follows through the link, or at the stop wait), as when it ended at once; a job the
+/// store refuses says the store's own reason, not "no job" for a job the list shows.
+#[test]
+fn the_stop_of_a_queue_made_job_a_runner_holds_is_taken() {
+    use crate::exec::finish::queue_stop_answer;
+    use crate::runners::job::{Site, Stop};
+    let stopping = Phase::Stopping {
+        stop: Stop {
+            by: "you".into(),
+            at: 5,
+        },
+        site: Site::Runner("r1".into()),
+        attempt: 1,
+        since: 5,
+    };
+    let row = queue_stop_answer("xin", Ok(stopping)).expect("the stop is taken");
+    assert_eq!(row.id, "xin");
+    let e = queue_stop_answer(
+        "xin",
+        Err(villa::Error::invalid("job xin has ended: cancelled")),
+    )
+    .expect_err("an ended job is refused");
+    assert!(e.message.contains("has ended"), "{}", e.message);
+}
+
 /// [D] (a dead part shows a state) The list is the job store's. Runners that never opened run nothing, so the list is
 /// empty and true; runners whose queue did not open, or whose store cannot be read, answer an error that names why, never
 /// an empty list that says "no jobs", and the tree-busy question counts jobs it cannot read as busy.

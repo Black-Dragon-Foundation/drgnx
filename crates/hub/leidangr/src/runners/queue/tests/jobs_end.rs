@@ -111,6 +111,36 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
     .unwrap();
 }
 
+// [D] pure (the artifact job of 2026-12-11, `deps-cargo`, on a runner that held nothing for 40 minutes): a runner's
+// `ready` that lists the job's attempt leaves it running; one that does not list it ends it at once, lost on that
+// runner, with its typed reason on the end, and the runner's `ready` after that is no news
+#[test]
+fn a_ready_that_lacks_a_running_job_ends_it_lost() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = fetch_on_r1(&q);
+            ready_listing(&q, "r1", 8000, &[], &[], 110, Some(vec![r.clone()]));
+            let job = stored(&q, &fetch_id()).await;
+            assert!(
+                matches!(job.phase, Phase::Running { .. }),
+                "the runner lists it: {:?}",
+                job.phase
+            );
+            ready_listing(&q, "r1", 8000, &[], &[], 112, Some(vec![]));
+            let job = stored(&q, &fetch_id()).await;
+            let end = job.phase.ended().cloned().expect("the runner lost it");
+            assert!(
+                matches!(end.how, crate::runners::job::How::Lost(_)),
+                "{end:?}"
+            );
+            ready_listing(&q, "r1", 8000, &[], &[], 114, Some(vec![]));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (D7): a runner's `finished` frame whose result carries the compiler cache's hits and misses gives the job's end
 // its cache; the wire says it with the rate in whole percent. A result with none, and one with zero of both, give none.
 #[test]
