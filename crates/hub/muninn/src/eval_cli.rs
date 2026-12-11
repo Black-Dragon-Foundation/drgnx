@@ -1024,7 +1024,7 @@ fn run_set(
             hits: Vec::new(),
             lag: Lag::default(),
             model: None,
-            notice: None,
+            notices: Vec::new(),
         };
         let asked = match &queries {
             Some(src) => src.borrow_mut().embed_query(q),

@@ -101,7 +101,7 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
         .core
         .exec
         .list(None, false)
-        .await
+        .await?
         .into_iter()
         .filter(|r| matches!(r.status, ExecStatus::Queued | ExecStatus::Running))
         .filter(|r| !is_session(c) || r.session == c.sid)
@@ -203,7 +203,7 @@ pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error
             .core
             .exec
             .list(None, false)
-            .await
+            .await?
             .into_iter()
             .filter(|r| !is_session(c) || r.session == c.sid)
             .map(|r| r.id)

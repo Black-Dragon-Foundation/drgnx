@@ -34255,6 +34255,30 @@
             ],
             "type": "object"
           },
+          "Degraded": {
+            "additionalProperties": false,
+            "description": "A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row\nhere works as it should.",
+            "properties": {
+              "kind": {
+                "description": "`probe-down` or `probe-missing` (jobs admitted by count), `cpu-fallback` (the embedder lost its GPU).",
+                "type": "string"
+              },
+              "part": {
+                "description": "The part: `runners/local` (this machine's job admission), `search/embed` (the built-in embedder).",
+                "type": "string"
+              },
+              "why": {
+                "description": "The reason in words.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "part",
+              "kind",
+              "why"
+            ],
+            "type": "object"
+          },
           "EndReason": {
             "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
             "oneOf": [
@@ -34848,6 +34872,17 @@
             "additionalProperties": false,
             "description": "One machine's line in `jobs/status`: what `slot-status.sh` showed.",
             "properties": {
+              "degraded": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Degraded"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set while the machine admits jobs by count because its probe is down or missing."
+              },
               "disk": {
                 "default": [],
                 "description": "The disk classes: `(kind, bytes)`.",
@@ -52385,6 +52420,24 @@
             ],
             "type": "object"
           },
+          "QueryNotice": {
+            "additionalProperties": false,
+            "description": "One notice of an answer: a typed kind and the reason in words.",
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "description": "`no-model`, `embed-down`, `rerank` or `cpu-fallback`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "type": "object"
+          },
           "QueryView": {
             "additionalProperties": false,
             "description": "Which view answered: the base, or a linked worktree's rows over it.",
@@ -52518,12 +52571,12 @@
             },
             "type": "array"
           },
-          "notice": {
-            "description": "Why there are no vectors, or what else the reader should know.",
-            "type": [
-              "string",
-              "null"
-            ]
+          "notices": {
+            "description": "What the reader must know: a part that did not answer (no model, an embedder down, the reranker, the CPU path).\nEmpty: every part that should answer did.",
+            "items": {
+              "$ref": "#/$defs/QueryNotice"
+            },
+            "type": "array"
           },
           "view": {
             "$ref": "#/$defs/QueryView"
@@ -56111,6 +56164,30 @@
       },
       "result": {
         "$defs": {
+          "Degraded": {
+            "additionalProperties": false,
+            "description": "A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row\nhere works as it should.",
+            "properties": {
+              "kind": {
+                "description": "`probe-down` or `probe-missing` (jobs admitted by count), `cpu-fallback` (the embedder lost its GPU).",
+                "type": "string"
+              },
+              "part": {
+                "description": "The part: `runners/local` (this machine's job admission), `search/embed` (the built-in embedder).",
+                "type": "string"
+              },
+              "why": {
+                "description": "The reason in words.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "part",
+              "kind",
+              "why"
+            ],
+            "type": "object"
+          },
           "GatewayStatus": {
             "additionalProperties": false,
             "description": "The gateway the front serves: its loopback port (none until it listens), the registrations held, and what it\ncarried since the hub started (requests answered, those that failed, fallbacks, request and answer bytes); the\nprovider table's size, the ids whose key the hub holds (never a key) and the clear-text warnings.",
@@ -56638,6 +56715,13 @@
             "description": "The sessions in a turn, or with a closed step still to be written (what `ratatoskr update` waits for); empty\nwhen none is.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "degraded": {
+            "description": "The parts that are down or reduced and still answer (`runners/local`, `search/embed`); empty when every part\nworks as it should. Read from each part's own state when asked, never kept here.",
+            "items": {
+              "$ref": "#/$defs/Degraded"
             },
             "type": "array"
           },

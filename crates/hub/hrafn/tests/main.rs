@@ -23,6 +23,7 @@ mod map;
 mod merges;
 mod ngram;
 mod notebook;
+mod notices;
 mod overlay;
 mod parse_key;
 mod plan;

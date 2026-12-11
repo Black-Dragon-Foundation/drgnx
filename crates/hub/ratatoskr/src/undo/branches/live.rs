@@ -242,6 +242,7 @@ fn has_no_task_or_job() {
                 .exec
                 .list(Some(&f.id), false)
                 .await
+                .unwrap()
                 .is_empty()
         );
         let key = format!("session:{}", f.id);

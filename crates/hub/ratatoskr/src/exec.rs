@@ -782,7 +782,7 @@ pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
                 p.session.as_ref().map(|s| s.as_str()),
                 p.running == Some(true),
             )
-            .await,
+            .await?,
     })
 }
 

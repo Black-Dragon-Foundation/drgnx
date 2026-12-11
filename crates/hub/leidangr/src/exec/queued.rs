@@ -202,10 +202,19 @@ impl Inner {
     }
 
     /// The jobs, newest first, as the job store holds them: RUNNING only those the store has not ended.
-    pub(super) async fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
+    pub(super) async fn list(
+        &self,
+        session: Option<&str>,
+        running: bool,
+    ) -> Result<Vec<ExecRow>, Error> {
         // the store's phase is the only truth of a job's status: a job it ended is no running row, whether or not its record
         // (the summary) is written ([`Inner::finish_unrecorded`] writes the ones a restart left)
-        let jobs = self.queue.jobs(running).await.unwrap_or_default();
+        let jobs = self.queue.jobs(running).await.map_err(|e| {
+            error(
+                ErrorCode::Internal,
+                format!("the job store could not be read: {e}"),
+            )
+        })?;
         // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
         // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
         let mut all: Vec<(u64, ExecRow)> = vec![];
@@ -223,7 +232,7 @@ impl Inner {
             })
             .collect();
         rows.sort_by(|a, b| (b.0, &b.1.id).cmp(&(a.0, &a.1.id)));
-        rows.into_iter().map(|(_, r)| r).collect()
+        Ok(rows.into_iter().map(|(_, r)| r).collect())
     }
 
     /// A new job id (`x` + the ms + a counter); a check's id is one with `c` for `j`.

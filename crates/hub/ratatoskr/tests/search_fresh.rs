@@ -13,7 +13,7 @@
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use ratatoskr::clock;
-use ratatoskr::search::project::{Fault, Project, ProjectSpec, Status, Tier2, Wait};
+use ratatoskr::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
 use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use std::path::{Path, PathBuf};
@@ -456,6 +456,34 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
             assert!(took <= Duration::from_millis(150), "in time: {took:?}");
             assert_eq!(done.embedded, 2, "{done:?}");
             assert!(done.left >= 8, "the rest named: {done:?}");
+            assert_eq!(done.why, Some(FreshWhy::Timeout), "{done:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// A dead part shows a state. The only source of the cache's model is down: the query's fresh step leaves every dirty
+/// key without a vector and says why (`SourceDown`), not only how many are left.
+#[test]
+fn a_dirty_set_with_its_source_down_says_the_source_is_down() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            m.down.store(true, Ordering::SeqCst);
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let done =
+                fx.p.embed_dirty(&cache, Duration::from_millis(150))
+                    .await
+                    .unwrap();
+            assert_eq!(done.embedded, 0, "{done:?}");
+            assert!(done.left > 0, "{done:?}");
+            assert!(
+                matches!(done.why, Some(FreshWhy::SourceDown(_))),
+                "the step names the dead source: {done:?}"
+            );
         })
     })
     .unwrap()

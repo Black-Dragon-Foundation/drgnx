@@ -131,17 +131,65 @@ pub struct Hit {
     pub reanchored: bool,
 }
 
+/// What a part that took no part in an answer, or took part in a lesser form, is: a typed kind, never free text alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    /// No embedding model answered: the answer has no vectors.
+    NoModel,
+    /// An embedder that was asked did not answer (down, too slow): its vectors are missing from the answer.
+    EmbedDown,
+    /// The reranker failed or is missing: the fused order stands.
+    Rerank,
+    /// The built-in embedder lost its GPU and runs on the CPU.
+    CpuFallback,
+}
+
+impl NoticeKind {
+    /// The wire's name of the kind.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoticeKind::NoModel => "no-model",
+            NoticeKind::EmbedDown => "embed-down",
+            NoticeKind::Rerank => "rerank",
+            NoticeKind::CpuFallback => "cpu-fallback",
+        }
+    }
+}
+
+/// One thing the reader of an answer must know: its kind, and the reason in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub detail: String,
+}
+
+impl Notice {
+    pub fn new(kind: NoticeKind, detail: impl Into<String>) -> Notice {
+        Notice {
+            kind,
+            detail: detail.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Answer {
     pub hits: Vec<Hit>,
     pub lag: Lag,
     /// The model whose vectors took part; none when the answer is keyword, symbol and path results only.
     pub model: Option<String>,
-    /// What the caller should tell the reader (why there are no vectors).
-    pub notice: Option<String>,
+    /// What the reader must know: why there are no vectors, which part did not answer. Each source adds its own.
+    pub notices: Vec<Notice>,
 }
 
 impl Answer {
+    /// Adds NOTICE, kept in order; the same kind with the same detail is kept once.
+    pub fn say(&mut self, notice: Notice) {
+        if !self.notices.contains(&notice) {
+            self.notices.push(notice);
+        }
+    }
+
     /// The line that ends a text answer, about the vectors: which model answered, and what it still has to embed. What
     /// the view lags in is the gate's to say (`Freshness`, printed by `QueryView::line`): nothing here says "current"
     /// about rows, because this answer did not look.
@@ -156,19 +204,46 @@ impl Answer {
         } else {
             String::new()
         };
+        // every notice is in the line: a part that did not answer is never left out because another one did
+        let said = || -> String {
+            self.notices
+                .iter()
+                .map(|n| format!("; {}: {}", n.kind.as_str(), n.detail))
+                .collect()
+        };
         match &self.model {
-            None => format!(
-                "vectors: not used ({}){stale}",
-                self.notice
-                    .as_deref()
-                    .unwrap_or("no embedding model answered")
-            ),
-            Some(m) if l.files_behind == 0 => format!("vectors: current ({m}){stale}"),
+            None => {
+                // the reasons for no vectors go in the brackets; every other notice follows with its kind
+                let explains =
+                    |k: NoticeKind| matches!(k, NoticeKind::NoModel | NoticeKind::EmbedDown);
+                let why: Vec<&str> = self
+                    .notices
+                    .iter()
+                    .filter(|n| explains(n.kind))
+                    .map(|n| n.detail.as_str())
+                    .collect();
+                let why = if why.is_empty() {
+                    "no embedding model answered".to_string()
+                } else {
+                    why.join("; ")
+                };
+                let rest: String = self
+                    .notices
+                    .iter()
+                    .filter(|n| !explains(n.kind))
+                    .map(|n| format!("; {}: {}", n.kind.as_str(), n.detail))
+                    .collect();
+                format!("vectors: not used ({why}){stale}{rest}")
+            }
+            Some(m) if l.files_behind == 0 => {
+                format!("vectors: current ({m}){stale}{}", said())
+            }
             // the chunks not yet embedded are still found by exact and keyword search, never silently missing
             Some(m) => format!(
-                "vectors: pending: {} chunks in {} files ({m}); their text is still found by exact, keyword and symbol search{stale}",
+                "vectors: pending: {} chunks in {} files ({m}); their text is still found by exact, keyword and symbol search{stale}{}",
                 l.chunks_behind.max(1),
-                l.files_behind
+                l.files_behind,
+                said()
             ),
         }
     }
@@ -1038,14 +1113,19 @@ pub async fn search(
     }
     let model = qvec.map(|(c, _)| c.fp_hex().to_string());
     let lag = lag(store, qvec.map(|(c, _)| c), view).await?;
-    let notice = model
-        .is_none()
-        .then(|| "no embedding model answered".to_string());
+    let notices = if model.is_none() {
+        vec![Notice::new(
+            NoticeKind::NoModel,
+            "no embedding model answered",
+        )]
+    } else {
+        Vec::new()
+    };
     Ok(Answer {
         hits,
         lag,
         model,
-        notice,
+        notices,
     })
 }
 

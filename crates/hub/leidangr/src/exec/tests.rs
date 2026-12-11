@@ -247,9 +247,9 @@ fn a_job_runs_logs_and_summarises() {
             assert_eq!(sum.exit, Some(3));
             assert_eq!(sum.lines, vec!["one".to_string(), "two".to_string()]);
             assert_eq!(r.log_slice(b, &id, 1, 5), vec!["two".to_string()]);
-            assert_eq!(r.list(None, false).await.len(), 1);
-            assert!(r.list(None, true).await.is_empty());
-            assert!(r.list(Some("nobody"), false).await.is_empty());
+            assert_eq!(r.list(None, false).await.unwrap().len(), 1);
+            assert!(r.list(None, true).await.unwrap().is_empty());
+            assert!(r.list(Some("nobody"), false).await.unwrap().is_empty());
         })
     })
     .unwrap();
@@ -389,7 +389,7 @@ fn bad_jobs_are_refused() {
                 .is_err()
             );
             assert!(
-                r.list(None, false).await.is_empty(),
+                r.list(None, false).await.unwrap().is_empty(),
                 "a refused job leaves no folder"
             );
         })
@@ -850,7 +850,7 @@ fn a_user_job_gets_its_name_env_and_nice() {
                 ]
             );
             assert_eq!(
-                r.list(None, false).await[0].name.as_deref(),
+                r.list(None, false).await.unwrap()[0].name.as_deref(),
                 Some("grammars")
             );
         })
@@ -1406,7 +1406,7 @@ fn a_session_job_outside_its_worktree_is_refused() {
                     .contains("needs its worktree")
             );
             assert!(
-                r.list(None, false).await.is_empty(),
+                r.list(None, false).await.unwrap().is_empty(),
                 "a refused job leaves nothing"
             );
         })
@@ -1483,7 +1483,11 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
             assert!(r.is_queued(&second).await && !r.is_queued(&first).await);
             assert_eq!(r.get(&second).await.unwrap().status, ExecStatus::Queued);
             assert_eq!(r.get(&first).await.unwrap().status, ExecStatus::Running);
-            assert_eq!(r.list(None, true).await.len(), 2, "queued counts as live");
+            assert_eq!(
+                r.list(None, true).await.unwrap().len(),
+                2,
+                "queued counts as live"
+            );
             assert_eq!(r.live().ids("S1").len(), 2);
             eitri::fs::write_async(&gate, "").await.unwrap();
             assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);

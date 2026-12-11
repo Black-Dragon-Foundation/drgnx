@@ -758,6 +758,9 @@ pub fn render_status(s: &JobsStatus) -> String {
         }
         line.push('\n');
         out.push_str(&line);
+        if let Some(d) = &m.degraded {
+            out.push_str(&format!("    DEGRADED ({}): {}\n", d.kind, d.why));
+        }
         for n in &m.notes {
             out.push_str(&format!("    {n}\n"));
         }
@@ -1732,6 +1735,7 @@ mod tests {
             island: island.map(String::from),
             disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
             notes: vec![],
+            degraded: None,
         }
     }
 

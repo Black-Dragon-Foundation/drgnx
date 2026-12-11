@@ -1,0 +1,8 @@
+{"scenario": "search/answer-names-the-part-that-did-not-answer", "requires": ["v1"], "doc": "A dead part shows a state, never a silent fallback. With no embedder, a ranked `search/query` still answers from keyword, symbol and path results, and says why it has no vectors: `notices` holds one entry of kind `no-model` with the reason in `detail`, and `lag_line` carries the same reason. The exact modes need no vectors and carry no notice."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'fn alpha() {}\\n' > a.rs && git add a.rs && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "auto"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"notices": {"$contains": [{"kind": "no-model", "detail": "$string"}]}, "lag_line": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"notices": "$absent"}}, "within_ms": 30000}

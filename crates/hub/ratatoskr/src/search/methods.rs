@@ -155,7 +155,7 @@ pub struct Hub {
     download: Downloads,
     /// The entity embedder's chain and its driver (`crate::server`'s tick steps it; Task 192).
     pub embed: Arc<crate::embed::Shared>,
-    /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`None` inside: it did not answer).
+    /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
     serve: Mutex<Option<crate::embed_serve::Running>>,
@@ -202,7 +202,8 @@ fn install_refused(model: &str, r: Refused) -> Error {
 }
 
 /// The servers' probes in flight, by server.
-type Probes = Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Option<Identity>>>>>>;
+type Probes =
+    Mutex<HashMap<String, Arc<tokio::sync::watch::Sender<Option<Result<Identity, String>>>>>>;
 
 /// A probe in flight: its entry goes when it ends, answered or dropped.
 struct Flight<'a> {
@@ -304,7 +305,14 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         lag: wire_lag(&a.lag),
         model: a.model.clone(),
         label: None,
-        notice: a.notice.clone(),
+        notices: a
+            .notices
+            .iter()
+            .map(|n| w::QueryNotice {
+                kind: n.kind.as_str().to_owned(),
+                detail: n.detail.clone(),
+            })
+            .collect(),
         lag_line: a.lag_line(),
         view,
         epoch: 0,
@@ -537,6 +545,20 @@ impl Hub {
         );
     }
 
+    /// `status.degraded`'s rows from search: the built-in embedder on the CPU path after a lost GPU.
+    pub fn degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
+        self.search
+            .get()
+            .and_then(|s| s.cpu_fallback())
+            .map(|why| runstav::methods::hub::Degraded {
+                part: "search/embed".to_string(),
+                kind: "cpu-fallback".to_string(),
+                why: format!("the built-in model lost its GPU and runs on the CPU: {why}"),
+            })
+            .into_iter()
+            .collect()
+    }
+
     /// The built-in model's worker, once its install row says it is installed.
     pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
         self.search.get()?.builtin().await
@@ -761,19 +783,33 @@ impl Hub {
 
     /// The servers that can embed, in the gateway's order, with the model each embeds with.
     fn servers(&self, front: &Front) -> Vec<ProviderEmbedder> {
+        self.servers_why(front).0
+    }
+
+    /// [`Hub::servers`], and why there are none when the gateway cannot say (it is not listening): a query puts that in
+    /// its answer instead of reading it as "no server is set up".
+    fn servers_why(&self, front: &Front) -> (Vec<ProviderEmbedder>, Option<String>) {
         let current = front.settings.current();
         let chain = crate::settings::providers::role_chain(
             &current.loaded.values.ai_roles,
             &crate::settings::defaults().roles,
             "embed",
         );
-        front.gate.embedders(&chain).unwrap_or_default()
+        match front.gate.embedders(&chain) {
+            Ok(v) => (v, None),
+            Err(e) => (Vec::new(), Some(e.message)),
+        }
     }
 
     /// What server S proves of its model now: a probe of it, read at need. Calls that ask while one is in flight take
     /// its answer (which S then takes as its own), so concurrent queries cost the server one probe; nothing is kept
     /// after it answers. None: it does not answer.
     async fn probed(&self, s: &ProviderEmbedder) -> Option<Identity> {
+        self.probed_why(s).await.ok()
+    }
+
+    /// [`Hub::probed`] with the reason a server does not answer: the probe's own error, kept for the answer's notice.
+    async fn probed_why(&self, s: &ProviderEmbedder) -> Result<Identity, String> {
         let key = s.cache_key();
         let (mut rx, mine) = {
             let mut p = saman::lock(&self.probes);
@@ -792,7 +828,7 @@ impl Hub {
                 probes: &self.probes,
                 key,
             };
-            let got = DocEmbedder::probe(s).await.ok();
+            let got = DocEmbedder::probe(s).await.map_err(|e| e.0);
             drop(flight);
             tx.send_replace(Some(got.clone()));
             return got;
@@ -800,15 +836,16 @@ impl Hub {
         // the answer taken out of the watch's guard before any await
         let answered = crate::clock::real(rx.wait_for(Option::is_some))
             .await
-            .map(|v| v.clone().flatten());
+            .map(|v| v.clone());
         match answered {
-            Ok(got) => {
-                if let Some(i) = &got {
+            Ok(Some(got)) => {
+                if let Ok(i) = &got {
                     s.seed(i.clone());
                 }
                 got
             }
-            Err(_) => DocEmbedder::probe(s).await.ok(),
+            // the probe of the call it waited on was dropped: this call probes itself
+            Ok(None) | Err(_) => DocEmbedder::probe(s).await.map_err(|e| e.0),
         }
     }
 
@@ -1198,7 +1235,7 @@ impl Hub {
                 hits: Vec::new(),
                 lag,
                 model: None,
-                notice: None,
+                notices: Vec::new(),
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
             put_exact(&mut out, ex, &of);
@@ -1357,7 +1394,8 @@ impl Hub {
         let mut qvecs: HashMap<Fingerprint, Vec<f32>> = HashMap::new();
         let mut labels: HashMap<Fingerprint, String> = HashMap::new();
         let mut ids: HashMap<Fingerprint, Identity> = HashMap::new();
-        let mut down: Vec<String> = Vec::new();
+        // each part asked that did not answer, with its reason: they reach the answer whether another part answered or not
+        let mut notices: Vec<hrafn::Notice> = Vec::new();
         // the local engine is asked as a server is: first, when it covers enough or is the only way to vectors
         if let Some((_, e)) = self.engine(front).await {
             let id = e.identity();
@@ -1374,7 +1412,10 @@ impl Hub {
                             "search: the local engine did not answer the question: {}",
                             why.0
                         );
-                        down.push(id.label.clone());
+                        notices.push(hrafn::Notice::new(
+                            hrafn::NoticeKind::EmbedDown,
+                            format!("{}: {}", id.label, why.0),
+                        ));
                         false
                     }
                 }
@@ -1384,12 +1425,25 @@ impl Hub {
             labels.insert(id.fp, id.label);
             infos.push((id.fp, lag, up));
         }
-        for s in self.servers(front) {
+        let (servers, gate_down) = self.servers_why(front);
+        if let Some(why) = gate_down {
+            notices.push(hrafn::Notice::new(
+                hrafn::NoticeKind::EmbedDown,
+                format!("the gateway's embedders: {why}"),
+            ));
+        }
+        for s in servers {
             // a server states its model now (a probe of the last few seconds counts): another model under the same
             // URL is another fingerprint, with its own vectors
-            let Some(id) = self.probed(&s).await else {
-                down.push(s.provider().to_owned());
-                continue;
+            let id = match self.probed_why(&s).await {
+                Ok(id) => id,
+                Err(why) => {
+                    notices.push(hrafn::Notice::new(
+                        hrafn::NoticeKind::EmbedDown,
+                        format!("{}: {why}", s.provider()),
+                    ));
+                    continue;
+                }
             };
             let lag = p.lag(Some(&id)).await.map_err(project_error)?;
             ids.insert(id.fp, id.clone());
@@ -1406,7 +1460,10 @@ impl Hub {
                             id.label,
                             e.0
                         );
-                        down.push(id.label.clone());
+                        notices.push(hrafn::Notice::new(
+                            hrafn::NoticeKind::EmbedDown,
+                            format!("{}: {}", id.label, e.0),
+                        ));
                         false
                     }
                 }
@@ -1427,14 +1484,21 @@ impl Hub {
             labels.insert(i.fp, i.label.clone());
             ids.insert(i.fp, i.clone());
         }
-        let mut notice = None;
+        let mut no_model = None;
         let qvec: Option<(Fingerprint, Vec<f32>)> = match chosen {
             Some(m) if qvecs.contains_key(&m) => qvecs.remove(&m).map(|v| (m, v)),
             Some(m) => match &builtin {
                 Some(b) => match b.embed_query(text, None).await {
-                    Ok(v) => Some((m, v)),
+                    Ok(v) => {
+                        // the built-in worker answered: on the CPU, after a lost GPU, it says so in the answer
+                        notices.extend(cpu_fallback_notice(&b.facts()));
+                        Some((m, v))
+                    }
                     Err(e) => {
-                        notice = Some(format!("the built-in model did not answer: {}", e.0));
+                        notices.push(hrafn::Notice::new(
+                            hrafn::NoticeKind::EmbedDown,
+                            format!("the built-in model did not answer: {}", e.0),
+                        ));
                         None
                     }
                 },
@@ -1443,11 +1507,7 @@ impl Hub {
             None => {
                 let engine_wait = saman::lock(&self.engine_wait).clone();
                 let builtin_why = self.builtin_reason(front).await;
-                notice = Some(no_vectors_reason(
-                    engine_wait.as_deref(),
-                    || builtin_why,
-                    &down,
-                ));
+                no_model = Some(no_vectors_reason(engine_wait.as_deref(), || builtin_why));
                 None
             }
         };
@@ -1478,16 +1538,19 @@ impl Hub {
                 .search_fresh_ms
                 .map_or(super::project::FRESH_MS, Duration::from_millis);
             if !within.is_zero() {
-                newer = p
-                    .embed_dirty(cache, within)
-                    .await
-                    .map_err(project_error)?
-                    .left;
+                let fresh = p.embed_dirty(cache, within).await.map_err(project_error)?;
+                newer = fresh.left;
+                // a time limit is the budget, and the lag line counts what it left; a source that is down is a notice
+                if let Some(super::project::FreshWhy::SourceDown(why)) = fresh.why {
+                    notices.push(hrafn::Notice::new(
+                        hrafn::NoticeKind::EmbedDown,
+                        format!("newer chunks have no vectors: {why}"),
+                    ));
+                }
             }
         }
         // `search.rerank`: the local reranker (the engine's GPU lane) reorders the top 30; without it installed or its
         // GPU the answer is the fused one, with a notice
-        let mut rerank_notice = None;
         let reranker = if front.settings.current().loaded.values.search_rerank {
             match self
                 .engine(front)
@@ -1496,10 +1559,10 @@ impl Hub {
             {
                 Some(r) => Some(r),
                 None => {
-                    rerank_notice = Some(
-                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)"
-                            .to_string(),
-                    );
+                    notices.push(hrafn::Notice::new(
+                        hrafn::NoticeKind::Rerank,
+                        "search.rerank is on, but the reranker is not installed or has no GPU engine (ratatoskr search download)",
+                    ));
                     None
                 }
             }
@@ -1519,14 +1582,16 @@ impl Hub {
         )
         .await
         .map_err(internal)?;
-        if let Some(n) = rerank_notice {
-            a.notice = Some(match a.notice.take() {
-                Some(old) => format!("{old}; {n}"),
-                None => n,
-            });
+        // the specific reason for no vectors takes the place of the search's generic one
+        if let Some(why) = no_model
+            && a.model.is_none()
+        {
+            a.notices.retain(|n| n.kind != hrafn::NoticeKind::NoModel);
+            a.notices
+                .insert(0, hrafn::Notice::new(hrafn::NoticeKind::NoModel, why));
         }
-        if a.model.is_none() {
-            a.notice = notice.or(a.notice);
+        for n in notices {
+            a.say(n);
         }
         let view = wire_view(of, &a);
         let mut out = wire_answer(&a, view);
@@ -2522,21 +2587,23 @@ impl Hub {
     }
 }
 
+/// The notice of an answer the built-in worker's vectors took part in, when that worker lost its GPU and runs on the CPU
+/// path ([`WorkerFacts::fallback`]): none while it runs on the device it chose.
+pub fn cpu_fallback_notice(facts: &muninn::search::worker::WorkerFacts) -> Option<hrafn::Notice> {
+    let reason = facts.fallback_reason()?;
+    Some(hrafn::Notice::new(
+        hrafn::NoticeKind::CpuFallback,
+        format!("the built-in model lost its GPU and runs on the CPU: {reason}"),
+    ))
+}
+
 /// What a query's `vectors: not used` notice says: the engine's own wait when the chain names it (it is the source
-/// that would have answered), else the built-in model's state; then the servers that did not answer.
-pub fn no_vectors_reason(
-    engine_wait: Option<&str>,
-    builtin: impl FnOnce() -> String,
-    down: &[String],
-) -> String {
-    let mut why = match engine_wait {
+/// that would have answered), else the built-in model's state. A server that did not answer is a notice of its own.
+pub fn no_vectors_reason(engine_wait: Option<&str>, builtin: impl FnOnce() -> String) -> String {
+    match engine_wait {
         Some(w) => format!("the engine waits: {w}"),
         None => builtin(),
-    };
-    if !down.is_empty() {
-        why = format!("{why}; servers that did not answer: {}", down.join("; "));
     }
-    why
 }
 
 fn tier2_name(t: &Tier2) -> &'static str {
