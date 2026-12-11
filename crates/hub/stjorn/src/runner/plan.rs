@@ -240,10 +240,10 @@ pub fn needs(tasks: &[PlanTask], n: i64) -> villa::Result<Vec<PlanTask>> {
 }
 
 /// The repository of FILE: the nearest directory above it with a `.git`.
-pub fn dominating_repo(file: &Path) -> Option<String> {
+pub fn dominating_repo(b: &saman::Blocking, file: &Path) -> Option<String> {
     let mut dir = file.parent();
     while let Some(d) = dir {
-        if eitri::fs::present(&d.join(".git")) {
+        if eitri::fs::present(b, &d.join(".git")) {
             return Some(dir_with_slash(d.to_path_buf()));
         }
         dir = d.parent();

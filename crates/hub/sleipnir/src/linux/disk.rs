@@ -364,7 +364,7 @@ mod tests {
             };
             free(21);
             assert!(!check(b, &probe, root, &big, None), "above the floor");
-            assert!(!big.join(KILL_REASON).exists());
+            assert!(!eitri::fs::present(b, big.join(KILL_REASON)));
             free(19);
             assert!(
                 !check(b, &probe, root, &small, None),
@@ -378,7 +378,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(reason.trim(), format!("infra: {}", infra::DISK));
-            assert!(!small.join(KILL_REASON).exists());
+            assert!(!eitri::fs::present(b, small.join(KILL_REASON)));
         })
         .unwrap();
     }

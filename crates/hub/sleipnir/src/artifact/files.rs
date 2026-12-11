@@ -592,7 +592,7 @@ mod tests {
         let bad = format!("http://dl.example.test/old {} other.bin\n", sha(b"else"));
         let r = fetch(b2, &bad, t.path(), &["dl.example.test:80".to_string()], &get);
         assert!(r.is_err(), "a wrong sum passed through the proxy");
-        assert!(!t.path().join("other.bin").exists());
+        assert!(!eitri::fs::present(b2, t.path().join("other.bin")));
     }).unwrap();
     }
 

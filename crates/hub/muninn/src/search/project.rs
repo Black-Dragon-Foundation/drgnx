@@ -213,7 +213,7 @@ fn index_locked(b: &saman::Blocking, root: &Path) -> bool {
             })
             .unwrap_or(dot)
     };
-    eitri::fs::present(b, &dir.join("index.lock"))
+    eitri::fs::present(b, dir.join("index.lock"))
 }
 
 /// What a project is opened with.

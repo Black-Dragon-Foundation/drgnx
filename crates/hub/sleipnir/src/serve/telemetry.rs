@@ -1231,7 +1231,7 @@ mod tests {
             let p = self.path(rel);
             eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
             // a file the engine holds open is rewritten where it is, as a kernel file is
-            if p.exists() {
+            if eitri::fs::present(b, &p) {
                 eitri::write_in_place(b, std::path::Path::new(&p), AsRef::<[u8]>::as_ref(&text))
                     .unwrap();
             } else {

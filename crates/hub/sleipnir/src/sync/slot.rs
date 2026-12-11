@@ -1005,7 +1005,10 @@ mod tests {
                     "{f} changed and has a new mtime"
                 );
             }
-            assert!(!p.slot.join("a").exists(), "a deletion is removed");
+            assert!(
+                !eitri::fs::present(b, p.slot.join("a")),
+                "a deletion is removed"
+            );
             assert_eq!(
                 eitri::fs::read(b, p.slot.join("b")).unwrap(),
                 b"b in the overlay\n"
@@ -1147,7 +1150,7 @@ mod tests {
         write(b, &repo, b"dir/new", b"new\n");
         sync(b, t, &repo, &p);
         assert!(
-            !marker.exists(),
+            !eitri::fs::present(b, &marker),
             "a planted program ran: {:?}",
             eitri::read_string(b, std::path::Path::new(&marker), eitri::SMALL_FILE)
         );

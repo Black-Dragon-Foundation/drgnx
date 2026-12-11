@@ -397,7 +397,7 @@ impl Work<'_> {
             std::process::abort();
         }
         if let Some(marker) = &self.test.crash_once
-            && !eitri::fs::present(b, &marker)
+            && !eitri::fs::present(b, marker)
         {
             annall::done(
                 eitri::fs::write(b, marker, b"crashed\n"),

@@ -1178,7 +1178,7 @@ mod tests {
                 plan.iter().any(|e| e.id == item.id),
                 "below the stop floor the folder may go: {plan:?}"
             );
-            assert!(path.exists(), "a plan moves nothing");
+            assert!(eitri::fs::present(b, &path), "a plan moves nothing");
         })
         .unwrap();
     }
@@ -1233,10 +1233,13 @@ mod tests {
             let path = l.path.clone();
             p.release_with(b, l, "w1", &tree, None).unwrap();
             assert!(
-                !path.join("release").exists(),
+                !eitri::fs::present(b, path.join("release")),
                 "over the cap: the first of the drop order went"
             );
-            assert!(path.join("debug/a").exists(), "under the cap after it");
+            assert!(
+                eitri::fs::present(b, path.join("debug/a")),
+                "under the cap after it"
+            );
         })
         .unwrap();
     }
@@ -1271,17 +1274,17 @@ mod tests {
             };
             p.trim(b, &k, n, &how(100 * 1024)).unwrap();
             assert!(
-                !path.join("release").exists(),
+                !eitri::fs::present(b, path.join("release")),
                 "the first of the drop order went"
             );
             assert!(
-                path.join("debug/a").exists(),
+                eitri::fs::present(b, path.join("debug/a")),
                 "the second stays: the folder is under the cap"
             );
             // a cap nothing fits under takes both, in order
             p.trim(b, &k, n, &how(0)).unwrap();
-            assert!(!path.join("debug").exists());
-            assert!(path.exists(), "never removed");
+            assert!(!eitri::fs::present(b, path.join("debug")));
+            assert!(eitri::fs::present(b, &path), "never removed");
         })
         .unwrap();
     }
@@ -1313,7 +1316,7 @@ mod tests {
             };
             let freed = p.trim(b, &k, l.n, &how).unwrap();
             assert_eq!(freed, 0);
-            assert!(l.path.join("deps/old").exists());
+            assert!(eitri::fs::present(b, l.path.join("deps/old")));
         })
         .unwrap();
     }

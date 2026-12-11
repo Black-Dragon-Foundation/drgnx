@@ -470,11 +470,11 @@ mod tests {
             .unwrap();
             // while it is a part the store answers none, and the part is not at the committed name
             assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
-            assert!(!part.done().exists());
+            assert!(!eitri::fs::present(b, part.done()));
             // a build that never commits leaves nothing
             let gone = part.path().to_path_buf();
             part.abandon(b);
-            assert!(!gone.exists());
+            assert!(!eitri::fs::present(b, &gone));
             assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), None);
             // a part a crash left is replaced by the next begin
             let crashed = store
@@ -551,7 +551,7 @@ mod tests {
             .part()
             .unwrap()
             .release();
-        assert!(at.is_dir(), "a released part stays");
+        assert!(eitri::fs::is_dir(b, &at), "a released part stays");
         eitri::replace_file(b, std::path::Path::new(&at.join("f")), "x".as_bytes()).unwrap();
         // the same store, as another process would open it
         let again = Store::at(t.path());
@@ -563,7 +563,7 @@ mod tests {
             .unwrap()
             .commit(b, &mut reg, 3)
             .unwrap();
-        assert!(done.join("f").exists());
+        assert!(eitri::fs::present(b, done.join("f")));
         // once committed, its part is gone: resume answers where the artifact is
         assert!(
             matches!(again.resume(b, "p", Variant::Gate, "command", &k), Ok(Begun::Present(at)) if at == done)
@@ -655,14 +655,13 @@ mod tests {
                 other => panic!("a committed key answers Present: {other:?}"),
             }
             assert_eq!(eitri::fs::read(b, done.join("bin/tool")).unwrap(), tool);
-            assert!(
-                !done
-                    .with_file_name(format!(
-                        "{}.part",
-                        done.file_name().unwrap().to_string_lossy()
-                    ))
-                    .exists()
-            );
+            assert!(!eitri::fs::present(
+                b,
+                done.with_file_name(format!(
+                    "{}.part",
+                    done.file_name().unwrap().to_string_lossy()
+                ))
+            ));
         })
         .unwrap();
     }

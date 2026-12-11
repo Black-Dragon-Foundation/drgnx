@@ -493,7 +493,10 @@ mod tests {
                 eitri::fs::read(b, testutil::path(&p.slot, b"tab\there")).unwrap(),
                 b"t changed\n"
             );
-            assert!(!testutil::path(&p.slot, b"old \xc3\xa9\n").exists());
+            assert!(!eitri::fs::present(
+                b,
+                testutil::path(&p.slot, b"old \xc3\xa9\n")
+            ));
             assert_eq!(
                 testutil::tree(b, &p.slot),
                 testutil::tree(b, &repo)

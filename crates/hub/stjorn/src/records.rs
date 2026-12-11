@@ -129,7 +129,7 @@ fn walk(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     };
     for e in rd.flatten() {
         let p = e.path();
-        if eitri::fs::is_dir(&p) {
+        if eitri::fs::is_dir(b, &p) {
             walk(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "md") {
             out.push(p);
@@ -229,7 +229,8 @@ fn discover(
         ("board.org", RecordKind::Board),
     ] {
         let p = root.join(name);
-        if eitri::fs::is_file(&p) && (kind != RecordKind::Board || only == Some(RecordKind::Board))
+        if eitri::fs::is_file(b2, &p)
+            && (kind != RecordKind::Board || only == Some(RecordKind::Board))
         {
             take(p, kind, &mut out);
         }
@@ -423,11 +424,11 @@ fn lexical(p: &Path) -> PathBuf {
 }
 
 /// P with its longest existing head resolved through links (`canonicalize`) and the rest, which does not exist yet, kept.
-fn canonical_beyond(p: &Path) -> PathBuf {
+fn canonical_beyond(b: &saman::Blocking, p: &Path) -> PathBuf {
     let mut head = p;
     let mut tail = Vec::new();
     loop {
-        if let Ok(mut c) = eitri::fs::canonicalize(&head) {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, &head) {
             c.extend(tail.iter().rev());
             return c;
         }
@@ -455,11 +456,11 @@ fn backup(
     let date = today(at);
     let mut dir = base.join(&date);
     let mut n = 1;
-    while eitri::fs::present(&dir) {
+    while eitri::fs::present(b, &dir) {
         n += 1;
         dir = base.join(format!("{date}-{n}"));
     }
-    let real_dir = canonical_beyond(&dir);
+    let real_dir = canonical_beyond(b, &dir);
     let mut copies = Vec::new();
     for f in found {
         // a file outside the root (a spec a plan names elsewhere) goes under `outside/` by its absolute path: joined
@@ -469,10 +470,10 @@ fn backup(
             Err(_) => Path::new("outside").join(f.path.strip_prefix("/").unwrap_or(&f.path)),
         };
         let to = lexical(&dir.join(&rel));
-        let real_to = canonical_beyond(&to);
+        let real_to = canonical_beyond(b, &to);
         let inside = to.starts_with(&dir) && to != dir && real_to.starts_with(&real_dir);
         let itself = to == lexical(&f.path)
-            || eitri::fs::canonicalize(&f.path).is_ok_and(|real_from| real_from == real_to);
+            || eitri::fs::canonicalize(b, &f.path).is_ok_and(|real_from| real_from == real_to);
         if !inside || itself {
             return Err(err(format!(
                 "backup: {} would be copied {}; nothing imported",
@@ -854,7 +855,7 @@ async fn forget_gone(
                 .map_err(structure::wire_of)?;
         }
         let kind = kind_in(&pieces(db, &path).await?);
-        let leaves = !eitri::fs::present(&path)
+        let leaves = !eitri::fs::present_async(&path).await
             || skip.is_some()
             || matches!(
                 kind,
@@ -868,7 +869,7 @@ async fn forget_gone(
         let at = path.clone();
         if let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await?
             && ledger == path
-            && !eitri::fs::present(&path)
+            && !eitri::fs::present_async(&path).await
         {
             clear_ledger_marks(db, &plan).await?;
         }
@@ -990,13 +991,13 @@ fn sdd_plan_named_by(b: &saman::Blocking, ledger: &Path) -> Option<PathBuf> {
     }
     let named = Path::new(name);
     if named.is_absolute() {
-        return eitri::fs::is_file(&named).then(|| named.to_path_buf());
+        return eitri::fs::is_file(b, &named).then(|| named.to_path_buf());
     }
     ledger
         .parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| eitri::fs::is_file(&c))
+        .find(|c| eitri::fs::is_file(b, &c))
 }
 
 /// The sdd ledger that names the plan PLAN: `.superpowers/sdd/*/progress.md` of the plan's folder or an ancestor.
@@ -1008,7 +1009,9 @@ fn sdd_ledger_of(b: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
         let mut found: Vec<PathBuf> = dirs
             .flatten()
             .map(|d| d.path().join("progress.md"))
-            .filter(|p| eitri::fs::is_file(&p) && sdd_plan_named_by(b, p).as_deref() == Some(plan))
+            .filter(|p| {
+                eitri::fs::is_file(b, &p) && sdd_plan_named_by(b, p).as_deref() == Some(plan)
+            })
             .collect();
         found.sort();
         if let Some(l) = found.into_iter().next() {
@@ -1057,7 +1060,7 @@ fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf
     let name = path.file_name()?.to_str()?;
     let beside = name.strip_suffix(".ledger.md").or_else(|| {
         let s = name.strip_suffix(".md")?;
-        eitri::fs::is_file(&path.with_file_name(format!("{s}.ledger.md"))).then_some(s)
+        eitri::fs::is_file(b, &path.with_file_name(format!("{s}.ledger.md"))).then_some(s)
     });
     match beside {
         Some(stem) => Some((
@@ -1179,7 +1182,7 @@ fn other_ledgers(b: &saman::Blocking, plan: &Path, ledger: &Path) -> Vec<PathBuf
         .strip_suffix(".md")
         .map(|s| plan.with_file_name(format!("{s}.ledger.md")));
     [
-        beside.filter(|p| eitri::fs::is_file(&p)),
+        beside.filter(|p| eitri::fs::is_file(b, &p)),
         sdd_ledger_of(b, plan),
     ]
     .into_iter()
@@ -1202,18 +1205,21 @@ fn plan_spec_of(b2: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
     // `..` makes the plain path another file
     let plain = |p: PathBuf| {
         let l = lexical(&p);
-        match (eitri::fs::canonicalize(&l), eitri::fs::canonicalize(&p)) {
+        match (
+            eitri::fs::canonicalize(b2, &l),
+            eitri::fs::canonicalize(b2, &p),
+        ) {
             (Ok(a), Ok(b)) if a == b => l,
             _ => p,
         }
     };
     if named.is_absolute() {
-        return eitri::fs::is_file(&named).then(|| plain(named.to_path_buf()));
+        return eitri::fs::is_file(b2, &named).then(|| plain(named.to_path_buf()));
     }
     plan.parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| eitri::fs::is_file(&c))
+        .find(|c| eitri::fs::is_file(b2, &c))
         .map(plain)
 }
 
@@ -1400,7 +1406,7 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
         repos.dedup();
         for repo in repos {
             let dir = PathBuf::from(&repo);
-            if repo.is_empty() || !eitri::fs::is_dir(&dir) {
+            if repo.is_empty() || !eitri::fs::is_dir(b, &dir) {
                 continue;
             }
             let shas: Vec<&str> = probe
@@ -1736,7 +1742,9 @@ async fn ledger_branch(
     else {
         return Ok(());
     };
-    let worktree = eitri::fs::is_dir(&Path::new(&top)).then(|| top.clone());
+    let worktree = eitri::fs::is_dir_async(&Path::new(&top))
+        .await
+        .then(|| top.clone());
     let want = json!({
         "branch": name,
         "worktree": worktree,
@@ -2139,8 +2147,11 @@ pub async fn import_core(
     if let Some(one) = one {
         let shown = one.display();
         let (lex, root_lex) = (lexical(one), lexical(root));
-        let under = lex.strip_prefix(&root_lex).is_ok()
-            && canonical_beyond(&lex).starts_with(canonical_beyond(&root_lex));
+        let under = lex.strip_prefix(&root_lex).is_ok() && {
+            let (lex, root_lex) = (lex.clone(), root_lex.clone());
+            on_fs(move |b| canonical_beyond(b, &lex).starts_with(canonical_beyond(b, &root_lex)))
+                .await?
+        };
         if !under {
             return Err(err(format!("{shown} is not under {}", root.display())));
         }

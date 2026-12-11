@@ -166,7 +166,10 @@ mod tests {
                 "the job's own exit, whatever the stats"
             );
             assert_eq!(of_file(b, &f), None);
-            assert!(!f.file.exists(), "a failed stats command leaves no file");
+            assert!(
+                !eitri::fs::present(b, &f.file),
+                "a failed stats command leaves no file"
+            );
         })
         .unwrap();
     }

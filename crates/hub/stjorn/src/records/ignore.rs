@@ -213,11 +213,11 @@ impl GitIgnore {
 }
 
 /// The folder whose git rules the file at PATH answers to: ROOT when given (a mirror's), else the repository holding it.
-pub(super) fn rules_root(root: Option<&Path>, path: &Path) -> Option<PathBuf> {
+pub(super) fn rules_root(b: &saman::Blocking, root: Option<&Path>, path: &Path) -> Option<PathBuf> {
     root.map(Path::to_path_buf).or_else(|| {
         path.ancestors()
             .skip(1)
-            .find(|a| eitri::fs::present(&a.join(".git")))
+            .find(|a| eitri::fs::present(b, &a.join(".git")))
             .map(Path::to_path_buf)
     })
 }
@@ -225,7 +225,7 @@ pub(super) fn rules_root(root: Option<&Path>, path: &Path) -> Option<PathBuf> {
 /// Whether the file at PATH is git-ignored now under ROOT ([`rules_root`]); a file under no such folder, or a root
 /// whose rules cannot be read, says no.
 pub(super) fn git_ignored(b: &saman::Blocking, root: Option<&Path>, path: &Path) -> bool {
-    let Some(root) = rules_root(root, path) else {
+    let Some(root) = rules_root(b, root, path) else {
         return false;
     };
     let Ok(rel) = path.strip_prefix(&root) else {

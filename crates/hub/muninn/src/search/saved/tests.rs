@@ -374,7 +374,7 @@ fn share_creates_the_folder_and_refuses_a_file_it_cannot_read() {
         f.saved.put(b, f.root(), "Mine", text("x"), false).unwrap();
         assert_eq!(f.saved.share(b, f.root(), "Nope"), Err(ShareError::NoSuch));
         f.saved.share(b, f.root(), "Mine").unwrap();
-        assert!(eitri::fs::is_file(b, &f.root().join(PROJECT_FILE)));
+        assert!(eitri::fs::is_file(b, f.root().join(PROJECT_FILE)));
         project_file(b, &f, "(:name \"broken\" :query \"x\"");
         assert!(matches!(
             f.saved.share(b, f.root(), "Mine"),

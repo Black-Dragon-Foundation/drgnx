@@ -347,9 +347,9 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let m = Mirror::ensure(b, t.path(), "r").unwrap();
             assert_eq!(m.git_dir, t.path().join("git/r"));
-            assert!(m.git_dir.join("HEAD").is_file());
+            assert!(eitri::fs::is_file(b, m.git_dir.join("HEAD")));
             assert!(
-                !m.git_dir.join("hooks").exists(),
+                !eitri::fs::present(b, m.git_dir.join("hooks")),
                 "no template, so no sample hook"
             );
             let out = run(

@@ -52,7 +52,7 @@ const SCRIPT_TO_HUB: &str = r#"d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
 pub fn systemd_user(b: &saman::Blocking) -> bool {
     let rt = std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from);
-    rt.is_some_and(|d| eitri::fs::is_dir(b, &d.join("systemd"))) && on_path(b, "systemd-run")
+    rt.is_some_and(|d| eitri::fs::is_dir(b, d.join("systemd"))) && on_path(b, "systemd-run")
 }
 
 fn on_path(b: &saman::Blocking, program: &str) -> bool {
@@ -64,7 +64,7 @@ pub fn find_on_path(b: &saman::Blocking, program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|d| d.join(program))
-        .find(|f| eitri::fs::is_file(b, &f))
+        .find(|f| eitri::fs::is_file(b, f))
 }
 
 /// The unit's name for job ID.

@@ -241,7 +241,7 @@ fn decisions_render_where_the_mirrors_are() {
             "docs/decisions/{}/0001-warm-targets.md",
             f.root.file_name().unwrap().to_string_lossy()
         ));
-        assert!(eitri::fs::is_file(&file), "{}", file.display());
+        assert!(eitri::fs::is_file_async(&file).await, "{}", file.display());
         assert_eq!(
             render_decisions(f.mirrors.lane(), &f.db).await.unwrap(),
             0,

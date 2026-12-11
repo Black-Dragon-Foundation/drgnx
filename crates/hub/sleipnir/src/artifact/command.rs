@@ -182,9 +182,12 @@ mod tests {
                 Some(1),
                 "the failing step's status is the job's"
             );
-            assert!(t.path().join("one").exists(), "the step before it ran");
             assert!(
-                !t.path().join("three").exists(),
+                eitri::fs::present(b, t.path().join("one")),
+                "the step before it ran"
+            );
+            assert!(
+                !eitri::fs::present(b, t.path().join("three")),
                 "the step after it never ran"
             );
             // and the build commits nothing
@@ -214,7 +217,10 @@ mod tests {
             let word = format!("a'; touch {}; echo '", hit.display());
             let argv = container_argv(&[step(&["echo", &word])], &ctx()).unwrap();
             assert!(run(b, &argv).success());
-            assert!(!hit.exists(), "a quote in a word closed nothing");
+            assert!(
+                !eitri::fs::present(b, &hit),
+                "a quote in a word closed nothing"
+            );
         })
         .unwrap();
     }
@@ -329,7 +335,10 @@ mod tests {
             let done = finish(b, part, true, &build, Some(&kept), &mut reg, 9)
                 .unwrap()
                 .unwrap();
-            assert!(done.join("bin/hub").exists() && !done.join("scratch").exists());
+            assert!(
+                eitri::fs::present(b, done.join("bin/hub"))
+                    && !eitri::fs::present(b, done.join("scratch"))
+            );
             assert_eq!(store.path(b, "p", Variant::Gate, "command", &k), Some(done));
         })
         .unwrap();

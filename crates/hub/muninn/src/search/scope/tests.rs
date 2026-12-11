@@ -57,7 +57,7 @@ fn names(l: &FileList) -> Vec<String> {
 }
 
 fn top(b: &saman::Blocking, d: &tempfile::TempDir) -> PathBuf {
-    eitri::fs::canonicalize(b, &d.path()).unwrap()
+    eitri::fs::canonicalize(b, d.path()).unwrap()
 }
 
 #[test]

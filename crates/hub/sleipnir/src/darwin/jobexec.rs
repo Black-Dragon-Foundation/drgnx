@@ -560,8 +560,11 @@ mod tests {
             );
             let (r, stop) = run_unchecked(b, d.path(), &s, refusal(&s));
             assert!(matches!(r.verdict, Verdict::Infra(_)), "{:?}", r.verdict);
-            assert!(!stop && !marker.exists());
-            assert!(d.path().join(crate::linux::result::RESULT).exists());
+            assert!(!stop && !eitri::fs::present(b, &marker));
+            assert!(eitri::fs::present(
+                b,
+                d.path().join(crate::linux::result::RESULT)
+            ));
         })
         .unwrap();
     }

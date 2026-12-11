@@ -533,7 +533,7 @@ mod tests {
                 place(b, from.path(), to.path(), &bad),
                 Err(ImportError::Corrupt { file: "f".into() })
             );
-            assert!(!eitri::fs::present(b, &to.path().join("f")));
+            assert!(!eitri::fs::present(b, to.path().join("f")));
             assert_eq!(
                 place(b, from.path(), to.path(), &ModelFile { name: "g", ..good }),
                 Err(ImportError::Missing { file: "g".into() })

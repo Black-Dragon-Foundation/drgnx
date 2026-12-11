@@ -21,11 +21,13 @@ pub(crate) async fn held(db: &CoordDb) -> villa::Result<Vec<PathBuf>> {
         })
         .await
         .map_err(internal)?;
-    Ok(rows
-        .into_iter()
-        .map(PathBuf::from)
-        .filter(|p| eitri::fs::is_file(&p))
-        .collect())
+    let mut held = Vec::new();
+    for p in rows.into_iter().map(PathBuf::from) {
+        if eitri::fs::is_file_async(&p).await {
+            held.push(p);
+        }
+    }
+    Ok(held)
 }
 
 /// The rows of REMOVED (the copies the user's command deleted) and of every copy that is gone, dropped.
@@ -39,10 +41,12 @@ pub(crate) async fn forget(db: &CoordDb, removed: &[PathBuf]) -> villa::Result<(
         })
         .await
         .map_err(internal)?;
-    let drop: Vec<String> = rows
-        .into_iter()
-        .filter(|p| removed.iter().any(|r| r == Path::new(p)) || !eitri::fs::is_file(&Path::new(p)))
-        .collect();
+    let mut drop: Vec<String> = Vec::new();
+    for p in rows {
+        if removed.iter().any(|r| r == Path::new(&p)) || !eitri::fs::is_file_async(&p).await {
+            drop.push(p);
+        }
+    }
     if drop.is_empty() {
         return Ok(());
     }

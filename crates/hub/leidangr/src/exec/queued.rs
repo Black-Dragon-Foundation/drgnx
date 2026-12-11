@@ -237,7 +237,7 @@ impl Inner {
     fn confine(b: &saman::Blocking, mut spec: ExecSpec) -> Result<ExecSpec, Refusal> {
         let cwd = eitri::fs::canonicalize(b, &spec.cwd)
             .ok()
-            .filter(|c| eitri::fs::is_dir(b, &c))
+            .filter(|c| eitri::fs::is_dir(b, c))
             .ok_or_else(|| refusal(format!("{} is not a folder", spec.cwd.display())))?;
         match (&spec.starter, spec.worktree.take()) {
             (Starter::Session(_) | Starter::Sealed(_), Some(wt)) => {

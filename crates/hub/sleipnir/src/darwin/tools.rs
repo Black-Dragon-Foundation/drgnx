@@ -589,7 +589,7 @@ mod tests {
         saman::entry(|b2| {
         let dir = tempfile::tempdir().unwrap();
         // by its true name: macOS's temporary folder is under /var, a link to /private/var, and mise sees $PWD resolved
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         let bin = tempfile::tempdir().unwrap();
         let mise = bin.path().join("mise");
         hlaup::write(b2,

@@ -55,7 +55,7 @@ pub(super) fn discover(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
         if let Ok(rd) = eitri::fs::read_dir(b, dir) {
             for e in rd.flatten() {
                 let p = e.path();
-                if eitri::fs::is_file(&p) && mirror_kind_of(root, &p).is_some() {
+                if eitri::fs::is_file(b, &p) && mirror_kind_of(root, &p).is_some() {
                     out.push(p);
                 }
             }
@@ -64,7 +64,7 @@ pub(super) fn discover(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
     files(root.join("kb/memory"));
     if let Ok(rd) = eitri::fs::read_dir(b, root.join("docs/research")) {
         for e in rd.flatten() {
-            if eitri::fs::is_dir(&e.path()) {
+            if eitri::fs::is_dir(b, &e.path()) {
                 files(e.path());
             }
         }

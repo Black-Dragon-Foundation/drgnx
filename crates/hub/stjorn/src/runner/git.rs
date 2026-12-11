@@ -628,7 +628,7 @@ impl HubGit {
     async fn fresh_store(&self, repo: &Path, run: &str) -> Result<PathBuf, GitError> {
         let store = self.root.join(format!("{run}.git"));
         let r = repo.to_string_lossy().into_owned();
-        if eitri::fs::present(&store) {
+        if eitri::fs::present_async(&store).await {
             self.git_in(
                 &store,
                 &["fetch", "-q", "--no-tags", &r, "+refs/heads/*:refs/heads/*"],
@@ -691,7 +691,7 @@ impl HubGit {
                 .map_err(|e| err("task_worktree", e.to_string()))?
             }
         };
-        if have && eitri::fs::present(&path) {
+        if have && eitri::fs::present_async(&path).await {
             return Ok(tree);
         }
         make_dir(path.parent().unwrap_or(&self.root))
@@ -945,7 +945,7 @@ impl RunGit for HubGit {
         path: &'a Path,
     ) -> GitFuture<'a, ()> {
         Box::pin(async move {
-            if eitri::fs::present(&path) {
+            if eitri::fs::present_async(&path).await {
                 return Ok(());
             }
             let _one = self.making.lock().await;

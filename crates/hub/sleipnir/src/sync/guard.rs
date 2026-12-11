@@ -967,7 +967,7 @@ mod tests {
             let mut evicting = |items: &[Going]| {
                 heard.borrow_mut().push((
                     items.iter().map(|(id, _)| id.clone()).collect(),
-                    art.exists(),
+                    eitri::fs::present(b, &art),
                 ));
             };
             let none = PlanPins::default();
@@ -999,7 +999,7 @@ mod tests {
                 "told once, before the removal"
             );
             assert!(done.iter().all(|d| d.refused.is_none()), "{done:?}");
-            assert!(!art.exists());
+            assert!(!eitri::fs::present(b, &art));
         })
         .unwrap();
     }
@@ -1038,8 +1038,11 @@ mod tests {
                 .find(|d| d.id == "artifact:gate:p:aa")
                 .expect("the artifact's outcome");
             assert!(art.refused.is_some(), "{art:?}");
-            assert!(t.path().join(rel_of("artifact:gate:p:aa")).exists());
-            assert!(!t.path().join(rel_of("jobs/a.1")).exists());
+            assert!(eitri::fs::present(
+                b,
+                t.path().join(rel_of("artifact:gate:p:aa"))
+            ));
+            assert!(!eitri::fs::present(b, t.path().join(rel_of("jobs/a.1"))));
         })
         .unwrap();
     }
@@ -1073,7 +1076,7 @@ mod tests {
             );
             let art = done.iter().find(|d| d.id == id).expect("its outcome");
             assert!(art.refused.is_some(), "{art:?}");
-            assert!(t.path().join(rel_of(id)).exists());
+            assert!(eitri::fs::present(b, t.path().join(rel_of(id))));
             crate::artifact::export::release(b, &mut reg, id, NOW + 1).unwrap();
             let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
             assert!(plan_ids(&planned).contains(&id), "{planned:?}");
@@ -1117,7 +1120,9 @@ mod tests {
             assert_eq!(reg.items().len(), 2);
             let left = items
                 .iter()
-                .filter(|i| t.path().join("jobs").join(i.id.replace('/', "_")).exists())
+                .filter(|i| {
+                    eitri::fs::present(b, t.path().join("jobs").join(i.id.replace('/', "_")))
+                })
                 .count();
             assert_eq!(left, 2);
             // a df that fails stops the floor's removals too
@@ -1223,8 +1228,8 @@ mod tests {
             );
             assert_eq!(done.len(), 1);
             assert_eq!(done[0].refused, None);
-            assert!(!t.path().join("jobs/cache_over2").exists());
-            assert!(t.path().join("jobs/cache_over/x").exists());
+            assert!(!eitri::fs::present(b, t.path().join("jobs/cache_over2")));
+            assert!(eitri::fs::present(b, t.path().join("jobs/cache_over/x")));
             assert!(reg.get("cache:over2").is_none());
         })
         .unwrap();
@@ -1258,12 +1263,21 @@ mod tests {
             let tr = trash(b, &mut reg, "jobs/a.1", &e).unwrap();
             assert_eq!(trashed(&reg, "jobs/a.1").as_deref(), Some(tr.as_str()));
             assert!(tr.starts_with("trash/"), "{tr}");
-            assert!(!t.path().join("jobs/jobs_a.1").exists(), "renamed away");
-            assert!(t.path().join(&tr).join("0/x").exists(), "into the trash");
+            assert!(
+                !eitri::fs::present(b, t.path().join("jobs/jobs_a.1")),
+                "renamed away"
+            );
+            assert!(
+                eitri::fs::present(b, t.path().join(&tr).join("0/x")),
+                "into the trash"
+            );
             // the record is on disk: another process reads it
             assert!(trashed(&Register::open(b, t.path()).unwrap(), "jobs/a.1").is_some());
             empty(b, &mut reg, "jobs/a.1").unwrap();
-            assert!(!t.path().join(&tr).exists(), "the trash is emptied");
+            assert!(
+                !eitri::fs::present(b, t.path().join(&tr)),
+                "the trash is emptied"
+            );
             assert!(reg.get("jobs/a.1").is_none(), "and the item is gone");
         })
         .unwrap();
@@ -1311,11 +1325,11 @@ mod tests {
             )
             .unwrap();
             // the crash: nothing was renamed
-            assert!(t.path().join("jobs/jobs_a.1/x").exists());
+            assert!(eitri::fs::present(b, t.path().join("jobs/jobs_a.1/x")));
             let mut again = Register::open(b, t.path()).unwrap();
             assert_eq!(restart(b, &mut again), 3);
-            assert!(!t.path().join("jobs/jobs_a.1").exists());
-            assert!(!t.path().join(&name).exists());
+            assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_a.1")));
+            assert!(!eitri::fs::present(b, t.path().join(&name)));
             assert!(again.get("jobs/a.1").is_none());
             assert_eq!(
                 again.state("jobs/b.1"),
@@ -1323,8 +1337,8 @@ mod tests {
                     why: KeptWhy::InBudget
                 })
             );
-            assert!(t.path().join("jobs/jobs_b.1/x").exists());
-            assert!(!t.path().join("jobs/half").exists());
+            assert!(eitri::fs::present(b, t.path().join("jobs/jobs_b.1/x")));
+            assert!(!eitri::fs::present(b, t.path().join("jobs/half")));
             assert!(again.get("jobs/half").is_none());
             // a second restart finds nothing to do
             assert_eq!(restart(b, &mut again), 0);
@@ -1354,7 +1368,10 @@ mod tests {
             .unwrap();
             assert_eq!(*asked.borrow(), std::slice::from_ref(&hex));
             assert!(reg.get(&id).is_none());
-            assert!(!t.path().join("trash").exists(), "no trash for an image");
+            assert!(
+                !eitri::fs::present(b, t.path().join("trash")),
+                "no trash for an image"
+            );
             // podman refuses: the image is kept, with the reason
             reg.add(
                 b,
@@ -1402,20 +1419,20 @@ mod tests {
             // a job reads the slot: nothing moves
             let reader = Locks::of(&slot_paths(root, "s1").unwrap()).read(b).unwrap();
             assert!(trash(b, &mut reg, "slot:s1", &evict("slot:s1", 3)).is_err());
-            assert!(root.join("slots/s1/x").exists());
+            assert!(eitri::fs::present(b, root.join("slots/s1/x")));
             drop(reader);
             let tr = trash(b, &mut reg, "slot:s1", &evict("slot:s1", 3)).unwrap();
             for d in ["slots", "slots-git", "slots-target"] {
-                assert!(!root.join(d).join("s1").exists(), "{d}");
+                assert!(!eitri::fs::present(b, root.join(d).join("s1")), "{d}");
             }
             let moved: Vec<bool> = (0..3)
-                .map(|i| root.join(&tr).join(i.to_string()).join("x").exists())
+                .map(|i| eitri::fs::present(b, root.join(&tr).join(i.to_string()).join("x")))
                 .collect();
             assert_eq!(moved, [true, true, true]);
             empty(b, &mut reg, "slot:s1").unwrap();
             assert!(reg.get("slot:s1").is_none());
             assert!(reg.get("build:s1").is_none());
-            assert!(!root.join(&tr).exists());
+            assert!(!eitri::fs::present(b, root.join(&tr)));
         })
         .unwrap();
     }
@@ -1452,19 +1469,19 @@ mod tests {
             // held by a job: kept
             let mut reg = Register::open(b, root).unwrap();
             assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
-            assert!(dir.exists());
+            assert!(eitri::fs::present(b, &dir));
             pool.release(b, lease, "w", &[]).unwrap();
             // a borrow holds the partition: kept
             let gate = eitri::open_lock(b, &dir.parent().unwrap().join("lock"), 0o600).unwrap();
             rustix::fs::flock(&gate, rustix::fs::FlockOperation::LockExclusive).unwrap();
             let mut reg = Register::open(b, root).unwrap();
             assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
-            assert!(dir.exists());
+            assert!(eitri::fs::present(b, &dir));
             drop(gate);
             let tr = trash(b, &mut reg, &id, &evict(&id, 3)).unwrap();
-            assert!(!dir.exists());
+            assert!(!eitri::fs::present(b, &dir));
             empty(b, &mut reg, &id).unwrap();
-            assert!(!root.join(&tr).exists());
+            assert!(!eitri::fs::present(b, root.join(&tr)));
             assert!(reg.get(&id).is_none());
         })
         .unwrap();
@@ -1551,11 +1568,17 @@ mod tests {
             );
             for sid in ["read", "built", "live"] {
                 for d in ["slots", "slots-git", "slots-target"] {
-                    assert!(root.join(d).join(sid).join("x").exists(), "{d}/{sid}");
+                    assert!(
+                        eitri::fs::present(b, root.join(d).join(sid).join("x")),
+                        "{d}/{sid}"
+                    );
                 }
             }
             for d in ["slots", "slots-git", "slots-target"] {
-                assert!(!root.join(d).join("free").exists(), "{d}/free");
+                assert!(
+                    !eitri::fs::present(b, root.join(d).join("free")),
+                    "{d}/free"
+                );
             }
             assert!(reg.get("slot:free").is_none() && reg.get("build:free").is_none());
             assert!(reg.get("slot:read").is_some());
@@ -1667,7 +1690,10 @@ mod tests {
                 .map(|e| e.id.as_str())
                 .collect();
             assert_eq!(refused, ["artifacts/x", "slot:x", "abs"], "{done:?}");
-            assert!(!root.join("jobs/a.1").exists(), "the job folder goes");
+            assert!(
+                !eitri::fs::present(b, root.join("jobs/a.1")),
+                "the job folder goes"
+            );
             assert_eq!(
                 eitri::read_string(
                     b,
@@ -1742,7 +1768,7 @@ mod tests {
             assert_eq!(done[0].refused, None);
             assert_eq!(stund::now(), Duration::from_secs(60));
             assert_eq!(reads.get(), 61);
-            assert!(!t.path().join("jobs/jobs_a.1").exists());
+            assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_a.1")));
             // IO calms after 3 s: the removal goes then
             let mut io = [10.0, 30.0, 30.0, 30.0].to_vec();
             let p = [evict("jobs/b.1", 4)];
@@ -1760,7 +1786,7 @@ mod tests {
                 },
             );
             assert_eq!(stund::now(), Duration::from_secs(63));
-            assert!(!t.path().join("jobs/jobs_b.1").exists());
+            assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_b.1")));
         })
         .unwrap();
     }
@@ -1787,7 +1813,7 @@ mod tests {
                 },
             );
             assert!(done[0].refused.is_some());
-            assert!(t.path().join("jobs/stray/x").exists());
+            assert!(eitri::fs::present(b, t.path().join("jobs/stray/x")));
             // no free space, a zero quota, every age past: still never planned
             let quota = DiskPolicy {
                 quota: Some(0),
@@ -1974,14 +2000,14 @@ mod tests {
             mode(&closed, 0o000);
             mode(&root.join("slots-target/s1/pkg"), 0o555);
             remove_beneath(b, root, Path::new("slots-target/s1")).expect("a read-only tree goes");
-            assert!(!root.join("slots-target/s1").exists());
+            assert!(!eitri::fs::present(b, root.join("slots-target/s1")));
             // a link is still removed as a link, and what it pointed at stays
             let keep = root.join("keep");
             eitri::fs::create_dir_all(b, &keep).unwrap();
             eitri::fs::create_dir_all(b, root.join("slots-target/s2")).unwrap();
             eitri::fs::symlink(b, &keep, root.join("slots-target/s2/l")).unwrap();
             remove_beneath(b, root, Path::new("slots-target/s2")).unwrap();
-            assert!(keep.exists());
+            assert!(eitri::fs::present(b, &keep));
         })
         .unwrap();
     }

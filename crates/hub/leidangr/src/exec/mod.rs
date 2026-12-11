@@ -1021,7 +1021,7 @@ fn some_paths(paths: &[String]) -> String {
 fn tree_key_at(b: &saman::Blocking, cwd: &Path) -> Option<(PathBuf, String, Snap)> {
     let top = cwd
         .ancestors()
-        .find(|d| eitri::fs::present(b, &d.join(".git")))?
+        .find(|d| eitri::fs::present(b, d.join(".git")))?
         .to_path_buf();
     let inputs = sleipnir::sync::capture::capture(b, &top, &[]).ok()?;
     let overlay =

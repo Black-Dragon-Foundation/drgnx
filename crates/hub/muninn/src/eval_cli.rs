@@ -524,7 +524,7 @@ fn yield_table(y: &MapYields) -> String {
 }
 
 fn project_name(b: &saman::Blocking, root: &Path) -> String {
-    eitri::fs::canonicalize(b, &root)
+    eitri::fs::canonicalize(b, root)
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "project".into())

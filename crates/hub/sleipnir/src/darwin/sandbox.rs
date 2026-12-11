@@ -325,7 +325,10 @@ mod tests {
             eitri::fs::create_dir_all(b, d.path().join("0")).unwrap();
             let darwin = format!("{}/0/", d.path().display());
             let m = mac_context(b, "/nowhere/Developer", &darwin).unwrap();
-            assert_eq!(m.build.unwrap().user_dir, d.path().canonicalize().unwrap());
+            assert_eq!(
+                m.build.unwrap().user_dir,
+                eitri::fs::canonicalize(b, d.path()).unwrap()
+            );
             assert_eq!(m.developer_dir, None);
             assert!(mac_context(b, "", "").is_err());
             assert!(mac_context(b, "", "var/folders/x/0/").is_err());

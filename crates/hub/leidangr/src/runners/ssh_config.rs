@@ -299,7 +299,7 @@ mod tests {
             eitri::fs::create_dir(b, &elsewhere).unwrap();
             eitri::fs::symlink(b, &elsewhere, t.path().join("drgnx-runners/linked")).unwrap();
             assert!(write(b, t.path(), "linked", "x\n").is_err());
-            assert!(!eitri::fs::present(b, &elsewhere.join("ssh_config")));
+            assert!(!eitri::fs::present(b, elsewhere.join("ssh_config")));
         })
         .unwrap();
     }

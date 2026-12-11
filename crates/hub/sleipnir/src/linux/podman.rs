@@ -1583,7 +1583,7 @@ mod tests {
             fn walk(b: &saman::Blocking, d: &Path, out: &mut Vec<PathBuf>) {
                 for e in eitri::fs::read_dir(b, d).unwrap().flatten() {
                     let p = e.path();
-                    if p.is_dir() {
+                    if eitri::fs::is_dir(b, &p) {
                         walk(b, &p, out);
                     } else if p.extension().is_some_and(|x| x == "rs") {
                         out.push(p);

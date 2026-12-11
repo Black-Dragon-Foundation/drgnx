@@ -242,7 +242,7 @@ mod tests {
             assert_eq!(w.events_since(Some(7), None).await.unwrap().last, 7);
             assert_eq!(w.last_event_id().await.unwrap(), 0);
             assert!(
-                !eitri::fs::present(&dir.path().join("work.db")),
+                !eitri::fs::present_async(&dir.path().join("work.db")).await,
                 "a read makes no file"
             );
             db(

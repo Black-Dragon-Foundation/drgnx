@@ -1256,11 +1256,11 @@ mod tests {
                 .map(|e| e.id.as_str())
                 .collect();
             assert_eq!(removed, vec!["build:idle"]);
-            assert!(!eitri::fs::present(b, &root.join("slots-target/idle")));
-            assert!(eitri::fs::present(b, &root.join("slots-target/busy/f")));
-            assert!(eitri::fs::present(b, &root.join("slots-target/young/f")));
-            assert!(eitri::fs::present(b, &root.join("stray")));
-            assert!(eitri::fs::present(b, &outside.join("keep")));
+            assert!(!eitri::fs::present(b, root.join("slots-target/idle")));
+            assert!(eitri::fs::present(b, root.join("slots-target/busy/f")));
+            assert!(eitri::fs::present(b, root.join("slots-target/young/f")));
+            assert!(eitri::fs::present(b, root.join("stray")));
+            assert!(eitri::fs::present(b, outside.join("keep")));
         })
         .unwrap();
     }

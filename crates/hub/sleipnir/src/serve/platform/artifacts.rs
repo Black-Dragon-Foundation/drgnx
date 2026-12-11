@@ -1005,7 +1005,7 @@ mod tests {
             let dir = store
                 .path(b, "p", forseti::artifact::Variant::Gate, "image", &key)
                 .unwrap();
-            assert!(dir.join(RECORD).is_file());
+            assert!(eitri::fs::is_file(b, dir.join(RECORD)));
         })
         .unwrap();
     }
@@ -1079,7 +1079,7 @@ mod tests {
             );
             let out = std::path::PathBuf::from(at("--out"));
             assert!(
-                out.starts_with(&root) && out.is_dir(),
+                out.starts_with(&root) && eitri::fs::is_dir(b2, &out),
                 "the artifact's part: {out:?}"
             );
             // steps: a container job; no build: none
@@ -1144,8 +1144,11 @@ mod tests {
             let found = committed(b, &store, p, spec.role, "fetch", &key);
             assert!(found.is_some(), "not committed under `fetch`");
             let found = found.unwrap();
-            assert!(found.join("pkg").exists());
-            assert!(found.join(crate::artifact::fetch::RECORD).exists());
+            assert!(eitri::fs::present(b, found.join("pkg")));
+            assert!(eitri::fs::present(
+                b,
+                found.join(crate::artifact::fetch::RECORD)
+            ));
             assert!(committed(b, &store, p, spec.role, "command", &key).is_none());
             // the record names the hosts the job's proxy connected to, not the ones its entry allows
             let rec =
@@ -1364,7 +1367,10 @@ mod tests {
             let g = build_cache_of(plan(&dir_b, 'c', Role::Gate, "c.1"));
             assert_eq!(a, b, "two builds of one role share the cache");
             assert_ne!(a, g, "a gate never reads an author's cache");
-            assert!(a.starts_with(root.join("cache")) && a.is_dir(), "{a:?}");
+            assert!(
+                a.starts_with(root.join("cache")) && eitri::fs::is_dir(b2, &a),
+                "{a:?}"
+            );
             assert!(!a.starts_with(&dir_a) && !a.starts_with(&dir_b), "{a:?}");
             let rel = a.strip_prefix(&root).unwrap();
             let id = format!("cache:{}", rel.display());
