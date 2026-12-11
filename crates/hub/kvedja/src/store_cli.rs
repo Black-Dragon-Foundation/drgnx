@@ -218,7 +218,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
             if !agreed(yes, terminal, &question) {
                 return 1;
             }
-            if eitri::fs::present(&path) {
+            if eitri::fs::present(b, &path) {
                 let copied = urdr::open_readonly(&path)
                     .and_then(|c| urdr::schema::backup(b, &c, schema, &path, &install));
                 if let Err(e) = copied {
@@ -401,7 +401,8 @@ mod tests {
             assert_eq!(code, 1);
             assert_eq!(eitri::fs::read(b, &file).unwrap(), before);
             assert!(!eitri::fs::present(
-                &runstav::paths::data_dir(&env).join("backup")
+                b,
+                runstav::paths::data_dir(&env).join("backup")
             ));
         })
         .unwrap();
@@ -444,7 +445,8 @@ mod tests {
                 "the file is untouched"
             );
             assert!(!eitri::fs::present(
-                &runstav::paths::data_dir(&env).join("backup")
+                b,
+                runstav::paths::data_dir(&env).join("backup")
             ));
         })
         .unwrap();
@@ -631,7 +633,8 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 2, "the copy is in place");
             assert!(eitri::fs::present(
-                &runstav::paths::data_dir(&env).join("backup")
+                b,
+                runstav::paths::data_dir(&env).join("backup")
             ));
         })
         .unwrap();

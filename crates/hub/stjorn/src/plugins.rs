@@ -998,7 +998,7 @@ pub fn install(
     replace: bool,
 ) -> villa::Result<Installation> {
     use brokkr::store::MAX_WASM_BYTES;
-    let src = eitri::fs::canonicalize(b, &src)
+    let src = eitri::fs::canonicalize(b, src)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", src.display())))?;
     let dir = eitri::open_path(b, &src, Kind::Dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", src.display())))?;
@@ -1011,7 +1011,7 @@ pub fn install(
     let manifest = brokkr::parse(&manifest_bytes)
         .map_err(|e| villa::Error::invalid(format!("plugin.json: {e}")))?;
     let name = manifest.name.as_str().to_owned();
-    if eitri::fs::symlink_metadata(b, &root.join(&name)).is_ok() && !replace {
+    if eitri::fs::symlink_metadata(b, root.join(&name)).is_ok() && !replace {
         return Err(villa::Error::invalid(format!(
             "{name} is installed already: install it with --replace to put these files in its place"
         )));
@@ -1019,7 +1019,7 @@ pub fn install(
     private_dir(b, root).map_err(|e| villa::Error::invalid(e.to_string()))?;
     // ROOT by its true name, as SRC: a link above it (macOS's /var, a moved home) is the system's; the files below
     // it are written with none followed
-    let root = &eitri::fs::canonicalize(b, &root)
+    let root = &eitri::fs::canonicalize(b, root)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", root.display())))?;
     let dest = root.join(&name);
     let parent = root.parent().ok_or_else(|| {

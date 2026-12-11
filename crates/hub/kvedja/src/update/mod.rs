@@ -283,7 +283,7 @@ fn back_up(
     let schemas = host.schemas();
     let mut n = 0;
     for r in plan.backups() {
-        if !eitri::fs::present(&r.path) {
+        if !eitri::fs::present(b, &r.path) {
             continue;
         }
         let Some(s) = schemas.iter().find(|s| s.file == r.file) else {
@@ -306,6 +306,7 @@ fn back_up(
 /// `runtime.db` those of the `jobs.db` beside it too (the lists live there since runtime.db's step 12; a list in both is
 /// jobs.db's). A file of another kind holds none.
 fn allow_to_carry(
+    b: &saman::Blocking,
     file: &str,
     path: &Path,
 ) -> Option<villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>> {
@@ -315,10 +316,10 @@ fn allow_to_carry(
         return None;
     }
     let read = || -> villa::Result<Vec<_>> {
-        let mut rows = Store::allow_rows_at(path)?;
+        let mut rows = Store::allow_rows_at(b, path)?;
         if runtime {
             let jobs = path.with_file_name(vitni::jobs_db::SCHEMA.file);
-            for (project, class, values) in Store::allow_rows_at(&jobs)? {
+            for (project, class, values) in Store::allow_rows_at(b, &jobs)? {
                 match rows.iter_mut().find(|r| r.0 == project && r.1 == class) {
                     Some(r) => r.2 = values,
                     None => rows.push((project, class, values)),
@@ -343,10 +344,10 @@ fn restore_all(
     let mut lines = Vec::new();
     for r in plan.backups() {
         let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), commit);
-        if !eitri::fs::present(&snap) {
+        if !eitri::fs::present(b, &snap) {
             continue;
         }
-        let kept = allow_to_carry(&r.file, &r.path);
+        let kept = allow_to_carry(b, &r.file, &r.path);
         urdr::schema::restore(b, &snap, &r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         lines.push(format!(
@@ -355,7 +356,7 @@ fn restore_all(
             snap.display()
         ));
         if let Some(kept) = kept
-            && leidangr::runners::job::Store::holds_allow_at(&r.path)
+            && leidangr::runners::job::Store::holds_allow_at(b, &r.path)
         {
             carry_allow(b, &r.path, kept, &mut lines);
         }
@@ -939,11 +940,10 @@ fn back(
         })
         .filter(|(s, path)| {
             s.class != urdr::schema::Class::Derived
-                && eitri::fs::present(&urdr::schema::snapshot_path(
-                    path,
-                    &layout.backup_root(),
-                    &cur_m.commit,
-                ))
+                && eitri::fs::present(
+                    b,
+                    urdr::schema::snapshot_path(path, &layout.backup_root(), &cur_m.commit),
+                )
         })
         .map(|(s, path)| Row {
             file: s.file.to_string(),

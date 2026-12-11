@@ -71,9 +71,20 @@ impl SnapState {
         }
     }
 
-    fn is_pruned(&self, sid: &str) -> bool {
+    fn is_pruned(&self, b: &saman::Blocking, sid: &str) -> bool {
         saman::lock(&self.pruned).contains(sid)
-            || self.marker(sid).is_some_and(|m| eitri::fs::present(&m))
+            || self.marker(sid).is_some_and(|m| eitri::fs::present(b, &m))
+    }
+
+    /// [`SnapState::is_pruned`] for an async caller.
+    async fn is_pruned_async(&self, sid: &str) -> bool {
+        if saman::lock(&self.pruned).contains(sid) {
+            return true;
+        }
+        match self.marker(sid) {
+            Some(m) => eitri::fs::present_async(m).await,
+            None => false,
+        }
     }
 }
 
@@ -86,18 +97,28 @@ pub struct Timeline {
 impl Timeline {
     /// Step row S as the wire has it: `revertible` while it has an edit history record and its session's
     /// checkpoints are kept.
-    pub fn wire(&self, s: table::Step) -> Step {
+    pub fn wire(&self, b: &saman::Blocking, s: table::Step) -> Step {
         let mut w = step_of(s);
-        w.revertible &= !self.state.is_pruned(&w.session);
+        w.revertible &= !self.state.is_pruned(b, &w.session);
         w
     }
 
     /// [`Timeline::wire`] for a hub whose checkpoints' folder is known: the sessions pruned before a restart are read.
-    pub fn wire_for(&self, front: &dyn Host, s: table::Step) -> Step {
+    pub fn wire_for(&self, b: &saman::Blocking, front: &dyn Host, s: table::Step) -> Step {
         if let Some(d) = front.dirs().get() {
             self.state.attach(&d.hub.join("checkpoints"));
         }
-        self.wire(s)
+        self.wire(b, s)
+    }
+
+    /// [`Timeline::wire_for`] for an async caller.
+    pub async fn wire_for_async(&self, front: &dyn Host, s: table::Step) -> Step {
+        if let Some(d) = front.dirs().get() {
+            self.state.attach(&d.hub.join("checkpoints"));
+        }
+        let mut w = step_of(s);
+        w.revertible &= !self.state.is_pruned_async(&w.session).await;
+        w
     }
 
     /// SID's task is done: its snapshots may go when the cap needs room.
@@ -473,15 +494,15 @@ pub async fn get(front: &dyn Host, _: &Caller, p: TimelineParams) -> Result<Time
         })
         .await
         .map_err(internal)?;
-    let mut steps: Vec<Step> = steps
-        .into_iter()
-        .zip(details)
-        .map(|(s, (d, hooks))| Step {
+    let mut wired: Vec<Step> = Vec::with_capacity(steps.len());
+    for (s, (d, hooks)) in steps.into_iter().zip(details) {
+        wired.push(Step {
             detail: d.as_ref().map(crate::work::detail::wire),
             hooks,
-            ..front.timelines().wire_for(front, s)
-        })
-        .collect();
+            ..front.timelines().wire_for_async(front, s).await
+        });
+    }
+    let mut steps = wired;
     let next = if back.is_some() {
         None
     } else if steps.len() as i64 > PAGE {
@@ -547,7 +568,7 @@ mod tests {
     fn step_carries_acp_head_and_revertible() {
         saman::entry(|b| {
             let t = Timeline::default();
-            let w = t.wire(row(Some(5)));
+            let w = t.wire(b, row(Some(5)));
             assert_eq!(
                 (
                     w.acp.as_deref(),
@@ -568,7 +589,7 @@ mod tests {
                 )
             );
             // a step from before the history began
-            let old = t.wire(row(None));
+            let old = t.wire(b, row(None));
             assert!(!old.revertible);
             assert!(
                 serde_json::to_value(&old)
@@ -578,7 +599,7 @@ mod tests {
             );
             // the session's checkpoints were pruned at the cap
             t.state.pruned(b, &["a1".to_string()]);
-            assert!(!t.wire(row(Some(5))).revertible);
+            assert!(!t.wire(b, row(Some(5))).revertible);
         })
         .unwrap();
     }
@@ -594,10 +615,10 @@ mod tests {
             before.state.pruned(b, &["a1".to_string()]);
             let after = Timeline::default();
             after.state.attach(&root);
-            assert!(!after.wire(row(Some(5))).revertible);
+            assert!(!after.wire(b, row(Some(5))).revertible);
             let other = Timeline::default();
             other.state.attach(&d.path().join("elsewhere"));
-            assert!(other.wire(row(Some(5))).revertible);
+            assert!(other.wire(b, row(Some(5))).revertible);
         })
         .unwrap();
     }

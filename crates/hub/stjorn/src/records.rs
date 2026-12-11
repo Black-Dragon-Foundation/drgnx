@@ -428,7 +428,7 @@ fn canonical_beyond(b: &saman::Blocking, p: &Path) -> PathBuf {
     let mut head = p;
     let mut tail = Vec::new();
     loop {
-        if let Ok(mut c) = eitri::fs::canonicalize(b, &head) {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, head) {
             c.extend(tail.iter().rev());
             return c;
         }
@@ -991,13 +991,13 @@ fn sdd_plan_named_by(b: &saman::Blocking, ledger: &Path) -> Option<PathBuf> {
     }
     let named = Path::new(name);
     if named.is_absolute() {
-        return eitri::fs::is_file(b, &named).then(|| named.to_path_buf());
+        return eitri::fs::is_file(b, named).then(|| named.to_path_buf());
     }
     ledger
         .parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| eitri::fs::is_file(b, &c))
+        .find(|c| eitri::fs::is_file(b, c))
 }
 
 /// The sdd ledger that names the plan PLAN: `.superpowers/sdd/*/progress.md` of the plan's folder or an ancestor.
@@ -1010,7 +1010,7 @@ fn sdd_ledger_of(b: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
             .flatten()
             .map(|d| d.path().join("progress.md"))
             .filter(|p| {
-                eitri::fs::is_file(b, &p) && sdd_plan_named_by(b, p).as_deref() == Some(plan)
+                eitri::fs::is_file(b, p) && sdd_plan_named_by(b, p).as_deref() == Some(plan)
             })
             .collect();
         found.sort();
@@ -1060,7 +1060,7 @@ fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf
     let name = path.file_name()?.to_str()?;
     let beside = name.strip_suffix(".ledger.md").or_else(|| {
         let s = name.strip_suffix(".md")?;
-        eitri::fs::is_file(b, &path.with_file_name(format!("{s}.ledger.md"))).then_some(s)
+        eitri::fs::is_file(b, path.with_file_name(format!("{s}.ledger.md"))).then_some(s)
     });
     match beside {
         Some(stem) => Some((
@@ -1182,7 +1182,7 @@ fn other_ledgers(b: &saman::Blocking, plan: &Path, ledger: &Path) -> Vec<PathBuf
         .strip_suffix(".md")
         .map(|s| plan.with_file_name(format!("{s}.ledger.md")));
     [
-        beside.filter(|p| eitri::fs::is_file(b, &p)),
+        beside.filter(|p| eitri::fs::is_file(b, p)),
         sdd_ledger_of(b, plan),
     ]
     .into_iter()
@@ -1214,12 +1214,12 @@ fn plan_spec_of(b2: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
         }
     };
     if named.is_absolute() {
-        return eitri::fs::is_file(b2, &named).then(|| plain(named.to_path_buf()));
+        return eitri::fs::is_file(b2, named).then(|| plain(named.to_path_buf()));
     }
     plan.parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| eitri::fs::is_file(b2, &c))
+        .find(|c| eitri::fs::is_file(b2, c))
         .map(plain)
 }
 

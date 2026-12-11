@@ -87,7 +87,7 @@ fn set_link(b: &saman::Blocking, dir: &Path, name: &str, target: &str) -> villa:
 /// `current` made to name version ID, the version it named before now `previous`, and the stable path made (it is the
 /// same link every time: `bin/ratatoskr -> ../current/bin/ratatoskr`). The version folder must be there.
 pub fn swap(b: &saman::Blocking, layout: &Layout, id: &str) -> villa::Result<()> {
-    if !eitri::fs::is_dir(&layout.version(id)) {
+    if !eitri::fs::is_dir(b, layout.version(id)) {
         return Err(villa::Error::invalid(format!(
             "no version {id} under {}",
             layout.versions().display()

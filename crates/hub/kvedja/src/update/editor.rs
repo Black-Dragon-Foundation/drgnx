@@ -30,7 +30,7 @@ pub fn bin_of(layout: &Layout) -> PathBuf {
 /// line the editor said, so the user sees which part failed.
 pub fn check(b2: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
     let bin = bin_of(layout);
-    if !eitri::fs::is_file(&bin) {
+    if !eitri::fs::is_file(b2, &bin) {
         return Ok(());
     }
     let out = stofn::proc::Command::new(&bin)
@@ -90,7 +90,7 @@ pub fn install_entries(
     layout: &Layout,
 ) -> villa::Result<Vec<PathBuf>> {
     let bin = bin_of(layout);
-    let (true, Some(data)) = (eitri::fs::is_file(&bin), data_home(env)) else {
+    let (true, Some(data)) = (eitri::fs::is_file(b, &bin), data_home(env)) else {
         return Ok(Vec::new());
     };
     let mut written = Vec::new();

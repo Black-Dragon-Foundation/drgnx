@@ -381,7 +381,7 @@ fn trusted(b: &saman::Blocking, path: &Path) -> bool {
     let safe = |p: &Path| {
         eitri::fs::metadata(b, p).is_ok_and(|m| m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
     };
-    eitri::fs::is_file(&path) && safe(path) && path.parent().is_some_and(safe)
+    eitri::fs::is_file(b, path) && safe(path) && path.parent().is_some_and(safe)
 }
 
 /// The first of CANDIDATES that is [`trusted`].
@@ -418,7 +418,7 @@ pub fn choose(b: &saman::Blocking, env: &Env) -> Mode {
         .vars
         .get(stig::SYSTEM_RUNTIME_VAR)
         .filter(|r| r.starts_with('/'))
-        .is_some_and(|r| eitri::fs::is_dir(&Path::new(r).join("systemd")));
+        .is_some_and(|r| eitri::fs::is_dir(b, Path::new(r).join("systemd")));
     if !manager {
         return Mode::SelfDetach(Some("no systemd user manager".into()));
     }

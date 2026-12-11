@@ -108,7 +108,7 @@ pub fn run(b: &saman::Blocking, env: &Env) -> i32 {
     {
         let file = PathBuf::from(file);
         let waited = eykt::clock::real_now();
-        while !eitri::fs::present(&file) {
+        while !eitri::fs::present(b, &file) {
             if waited.elapsed() >= WAIT {
                 annall::err_line(&format!(
                     "ratatoskr debug stacks: the hub took the request, but {} did not appear within {} s",

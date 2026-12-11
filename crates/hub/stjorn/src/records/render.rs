@@ -45,7 +45,7 @@ pub async fn render_decision(
             .flat_map(|p| p.split([',', ' ', '\n']))
             .filter_map(|p| Path::new(p.trim()).components().next())
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .find(|c| eitri::fs::present(b, &root_dir.join(c).join(".git")))
+            .find(|c| eitri::fs::present(b, root_dir.join(c).join(".git")))
             .or_else(|| {
                 root_dir
                     .file_name()

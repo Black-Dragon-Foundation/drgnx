@@ -64,7 +64,7 @@ pub(super) fn discover(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
     files(root.join("kb/memory"));
     if let Ok(rd) = eitri::fs::read_dir(b, root.join("docs/research")) {
         for e in rd.flatten() {
-            if eitri::fs::is_dir(b, &e.path()) {
+            if eitri::fs::is_dir(b, e.path()) {
                 files(e.path());
             }
         }

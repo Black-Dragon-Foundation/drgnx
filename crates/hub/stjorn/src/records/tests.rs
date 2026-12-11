@@ -1405,7 +1405,7 @@ fn a_backup_onto_its_source_is_refused_and_writes_nothing() {
             eitri::fs::read_to_string(b, &elsewhere).unwrap(),
             "# Far spec\n\nIts text.\n"
         );
-        assert!(!eitri::fs::present(b, &f.hub.join("records-backup")));
+        assert!(!eitri::fs::present(b, f.hub.join("records-backup")));
     })
     .unwrap();
 }

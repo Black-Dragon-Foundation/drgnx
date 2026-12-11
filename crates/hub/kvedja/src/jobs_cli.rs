@@ -527,7 +527,7 @@ fn absolute(cwd: &Path, p: &Path) -> String {
 impl JobsCommand {
     /// The first hub call, when there is one (`pack`, `retire` and `check`'s polling work here first or after).
     /// Relative paths are relative to `cwd`.
-    pub fn request(&self, cwd: &Path) -> Option<(&'static str, Value)> {
+    pub fn request(&self, b2: &saman::Blocking, cwd: &Path) -> Option<(&'static str, Value)> {
         Some(match &self.sub {
             Sub::Status { .. } => ("jobs/status", json!({})),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
@@ -624,7 +624,7 @@ impl JobsCommand {
             } => {
                 let is_commit = (7..=40).contains(&target.len())
                     && target.bytes().all(|b| b.is_ascii_hexdigit())
-                    && !eitri::fs::present(&cwd.join(target));
+                    && !eitri::fs::present(b2, cwd.join(target));
                 let mut p = if is_commit {
                     json!({"commit": target})
                 } else {
@@ -1347,7 +1347,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     if let Sub::Retire { names } = &cmd.sub {
         return retire(b, names, &cwd, &mut client);
     }
-    let Some((method, params)) = cmd.request(&cwd) else {
+    let Some((method, params)) = cmd.request(b, &cwd) else {
         return 2;
     };
     // a frame that refreshes until interrupted
@@ -1932,70 +1932,73 @@ mod tests {
     /// who asked, its stages with their words, the percent of a running stage, and `*` on the critical path.
     #[test]
     fn jobs_checks_prints_one_row_per_check() {
-        use runstav::methods::runners::{CheckLine, Checks, StageCell, StageWord};
-        let cwd = Path::new("/w");
-        assert_eq!(
-            p(&["checks"]).unwrap().request(cwd),
-            Some(("jobs/checks", json!({})))
-        );
-        assert_eq!(
-            p(&["checks", "--limit", "5"]).unwrap().request(cwd),
-            Some(("jobs/checks", json!({"limit": 5})))
-        );
-        assert!(p(&["checks", "--limit", "many"]).is_err());
-        assert!(p(&["checks", "extra"]).is_err());
-        let cell = |stage: &str, word, percent, secs, critical| StageCell {
-            stage: stage.into(),
-            job: Some(format!("j-{stage}")),
-            word,
-            percent,
-            secs,
-            critical,
-        };
-        let line = |check: &str, ended, stages| CheckLine {
-            check: check.into(),
-            submitter: "s7".into(),
-            project: "p".into(),
-            started: 100,
-            ended,
-            stages,
-        };
-        let c = Checks {
-            at: at(),
-            checks: vec![
-                line(
-                    "c2",
-                    None,
-                    vec![
-                        cell("build", StageWord::Pass, None, Some(60), true),
-                        cell("nextest", StageWord::Running, Some(25), Some(30), true),
-                        cell("fmt", StageWord::Cached, None, None, false),
-                    ],
-                ),
-                line(
-                    "c1",
-                    Some(160),
-                    vec![cell("fmt", StageWord::RedInfra, None, Some(3), false)],
-                ),
-            ],
-        };
-        let text = render_checks(&c);
-        assert_eq!(text.lines().count(), 2, "one row per check: {text}");
-        let first = text.lines().next().unwrap();
-        assert!(first.contains("c2") && first.contains("s7"), "{first}");
-        assert!(first.contains("nextest running 25% 30s *"), "{first}");
-        assert!(first.contains("build pass 60s *"), "{first}");
-        assert!(first.contains("fmt cached"), "{first}");
-        assert!(!first.contains("fmt cached *"), "{first}");
-        let second = text.lines().nth(1).unwrap();
-        assert!(second.contains("fmt red-infra 3s"), "{second}");
-        assert_eq!(
-            render_checks(&Checks {
+        saman::entry(|b| {
+            use runstav::methods::runners::{CheckLine, Checks, StageCell, StageWord};
+            let cwd = Path::new("/w");
+            assert_eq!(
+                p(&["checks"]).unwrap().request(b, cwd),
+                Some(("jobs/checks", json!({})))
+            );
+            assert_eq!(
+                p(&["checks", "--limit", "5"]).unwrap().request(b, cwd),
+                Some(("jobs/checks", json!({"limit": 5})))
+            );
+            assert!(p(&["checks", "--limit", "many"]).is_err());
+            assert!(p(&["checks", "extra"]).is_err());
+            let cell = |stage: &str, word, percent, secs, critical| StageCell {
+                stage: stage.into(),
+                job: Some(format!("j-{stage}")),
+                word,
+                percent,
+                secs,
+                critical,
+            };
+            let line = |check: &str, ended, stages| CheckLine {
+                check: check.into(),
+                submitter: "s7".into(),
+                project: "p".into(),
+                started: 100,
+                ended,
+                stages,
+            };
+            let c = Checks {
                 at: at(),
-                checks: vec![]
-            }),
-            "no checks\n"
-        );
+                checks: vec![
+                    line(
+                        "c2",
+                        None,
+                        vec![
+                            cell("build", StageWord::Pass, None, Some(60), true),
+                            cell("nextest", StageWord::Running, Some(25), Some(30), true),
+                            cell("fmt", StageWord::Cached, None, None, false),
+                        ],
+                    ),
+                    line(
+                        "c1",
+                        Some(160),
+                        vec![cell("fmt", StageWord::RedInfra, None, Some(3), false)],
+                    ),
+                ],
+            };
+            let text = render_checks(&c);
+            assert_eq!(text.lines().count(), 2, "one row per check: {text}");
+            let first = text.lines().next().unwrap();
+            assert!(first.contains("c2") && first.contains("s7"), "{first}");
+            assert!(first.contains("nextest running 25% 30s *"), "{first}");
+            assert!(first.contains("build pass 60s *"), "{first}");
+            assert!(first.contains("fmt cached"), "{first}");
+            assert!(!first.contains("fmt cached *"), "{first}");
+            let second = text.lines().nth(1).unwrap();
+            assert!(second.contains("fmt red-infra 3s"), "{second}");
+            assert_eq!(
+                render_checks(&Checks {
+                    at: at(),
+                    checks: vec![]
+                }),
+                "no checks\n"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure (D2): a job whose runner is not heard is marked, with since when.
@@ -2134,7 +2137,7 @@ mod tests {
             let got = eitri::fs::read_to_string(b, out.join("build.log")).unwrap_or_default();
             assert!(got.contains("Cargo.lock"), "the red stage's log: {got:?}");
             assert!(
-                !eitri::fs::present(&out.join("lint.log")),
+                !eitri::fs::present(b, out.join("lint.log")),
                 "a queued stage has no log yet"
             );
         })
@@ -2203,45 +2206,49 @@ mod tests {
     /// directly, with no worktree made
     #[test]
     fn a_commit_is_asked_without_a_worktree() {
-        let cwd = Path::new("/w");
-        let sha = "0123456789abcdef0123456789abcdef01234567";
-        let m = |a: &[&str]| p(a).unwrap().request(cwd);
-        // a commit (hex, and no such folder under the working directory)
-        assert_eq!(
-            m(&["green", sha]),
-            Some(("jobs/green", json!({"commit": sha})))
-        );
-        // a folder, relative to the working directory
-        assert_eq!(
-            m(&["green", "wt"]),
-            Some(("jobs/green", json!({"worktree": "/w/wt"})))
-        );
-        // --run and --tag ride along
-        assert_eq!(
-            m(&["green", "wt", "--run", "--tag", "g1"]),
-            Some((
-                "jobs/green",
-                json!({"worktree": "/w/wt", "run": true, "tag": "g1"})
-            ))
-        );
-        // --role author asks the author's passes; the gate's is the default and is not sent
-        assert_eq!(
-            m(&["green", "wt", "--role", "author"]),
-            Some(("jobs/green", json!({"worktree": "/w/wt", "role": "author"})))
-        );
-        assert_eq!(
-            m(&["green", "wt", "--role", "gate"]),
-            Some(("jobs/green", json!({"worktree": "/w/wt"})))
-        );
-        assert!(p(&["green", "wt", "--role", "x"]).is_err());
-        assert!(p(&["green"]).is_err());
-        assert!(p(&["green", "a", "b"]).is_err());
-        assert!(p(&["green", "wt", "--wat"]).is_err());
+        saman::entry(|b| {
+            let cwd = Path::new("/w");
+            let sha = "0123456789abcdef0123456789abcdef01234567";
+            let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
+            // a commit (hex, and no such folder under the working directory)
+            assert_eq!(
+                m(&["green", sha]),
+                Some(("jobs/green", json!({"commit": sha})))
+            );
+            // a folder, relative to the working directory
+            assert_eq!(
+                m(&["green", "wt"]),
+                Some(("jobs/green", json!({"worktree": "/w/wt"})))
+            );
+            // --run and --tag ride along
+            assert_eq!(
+                m(&["green", "wt", "--run", "--tag", "g1"]),
+                Some((
+                    "jobs/green",
+                    json!({"worktree": "/w/wt", "run": true, "tag": "g1"})
+                ))
+            );
+            // --role author asks the author's passes; the gate's is the default and is not sent
+            assert_eq!(
+                m(&["green", "wt", "--role", "author"]),
+                Some(("jobs/green", json!({"worktree": "/w/wt", "role": "author"})))
+            );
+            assert_eq!(
+                m(&["green", "wt", "--role", "gate"]),
+                Some(("jobs/green", json!({"worktree": "/w/wt"})))
+            );
+            assert!(p(&["green", "wt", "--role", "x"]).is_err());
+            assert!(p(&["green"]).is_err());
+            assert!(p(&["green", "a", "b"]).is_err());
+            assert!(p(&["green", "wt", "--wat"]).is_err());
+        })
+        .unwrap();
     }
 
     /// [D] pure
     #[test]
     fn check_takes_stage_words_tag_and_flags() {
+        saman::entry(|b| {
         let c = p(&[
             "check",
             "wt",
@@ -2267,7 +2274,7 @@ mod tests {
                 image: None,
             }
         );
-        let (m, params) = c.request(Path::new("/w")).unwrap();
+        let (m, params) = c.request(b, Path::new("/w")).unwrap();
         assert_eq!(m, "jobs/check");
         assert_eq!(
             params,
@@ -2284,14 +2291,16 @@ mod tests {
             }
         ));
         assert_eq!(
-            g.request(Path::new("/w")).unwrap().1,
+            g.request(b, Path::new("/w")).unwrap().1,
             json!({"worktree": "/abs", "stages": ["quick"], "role": "gate"})
         );
+    }).unwrap();
     }
 
     /// [D] pure
     #[test]
     fn run_is_a_container_job_capped_by_mem() {
+        saman::entry(|b| {
         let c = p(&[
             "run",
             "--machine",
@@ -2309,7 +2318,7 @@ mod tests {
             "-j4",
         ])
         .unwrap();
-        let (m, params) = c.request(Path::new("/w")).unwrap();
+        let (m, params) = c.request(b, Path::new("/w")).unwrap();
         assert_eq!(m, "exec/start");
         assert_eq!(
             params,
@@ -2319,37 +2328,42 @@ mod tests {
             })
         );
         let light = p(&["run", "--light", "--image", "ci", "--", "true"]).unwrap();
-        let (_, params) = light.request(Path::new("/w")).unwrap();
+        let (_, params) = light.request(b, Path::new("/w")).unwrap();
         assert_eq!(params["heavy"], json!(false));
         assert!(
             params.get("memory_max").is_none()
                 && params.get("mem_mib").is_none()
                 && params.get("machine").is_none()
         );
+    }).unwrap();
     }
 
     /// [D] pure (Task 31): `--wall MIN` is the job's time box in seconds
     #[test]
     fn run_wall_is_the_time_box() {
-        let c = p(&["run", "--image", "ci", "--wall", "90", "--", "true"]).unwrap();
-        let (_, params) = c.request(Path::new("/w")).unwrap();
-        assert_eq!(params["timebox_s"], json!(5400));
-        assert!(p(&["run", "--image", "ci", "--wall", "x", "--", "true"]).is_err());
-        assert!(p(&["run", "--image", "ci", "--wall", "0", "--", "true"]).is_err());
-        let none = p(&["run", "--image", "ci", "--", "true"]).unwrap();
-        assert!(
-            none.request(Path::new("/w"))
-                .unwrap()
-                .1
-                .get("timebox_s")
-                .is_none()
-        );
+        saman::entry(|b| {
+            let c = p(&["run", "--image", "ci", "--wall", "90", "--", "true"]).unwrap();
+            let (_, params) = c.request(b, Path::new("/w")).unwrap();
+            assert_eq!(params["timebox_s"], json!(5400));
+            assert!(p(&["run", "--image", "ci", "--wall", "x", "--", "true"]).is_err());
+            assert!(p(&["run", "--image", "ci", "--wall", "0", "--", "true"]).is_err());
+            let none = p(&["run", "--image", "ci", "--", "true"]).unwrap();
+            assert!(
+                none.request(b, Path::new("/w"))
+                    .unwrap()
+                    .1
+                    .get("timebox_s")
+                    .is_none()
+            );
+        })
+        .unwrap();
     }
 
     /// [D] pure (Task 31): the shim's words are the CLI's: `full=1` is `--fresh`, `image=X` is `--image X`, `tag=T`
     /// stays, and the stage words ride along
     #[test]
     fn the_shims_words_map_to_flags() {
+        saman::entry(|b| {
         let c = p(&[
             "check",
             "wt",
@@ -2360,7 +2374,7 @@ mod tests {
             "clippy",
         ])
         .unwrap();
-        let (m, params) = c.request(Path::new("/w")).unwrap();
+        let (m, params) = c.request(b, Path::new("/w")).unwrap();
         assert_eq!(m, "jobs/check");
         assert_eq!(
             params,
@@ -2371,24 +2385,28 @@ mod tests {
         // the option form is the same
         let o = p(&["check", "wt", "--image", "ci-x", "--fresh", "fmt"]).unwrap();
         assert_eq!(
-            o.request(Path::new("/w")).unwrap().1,
+            o.request(b, Path::new("/w")).unwrap().1,
             json!({"worktree": "/w/wt", "stages": ["fmt"], "fresh": true, "image": "ci-x"})
         );
         // `full=0` is not a fresh run, and a word that is not 0 or 1 is refused
         let z = p(&["check", "wt", "full=0", "fmt"]).unwrap();
-        assert!(z.request(Path::new("/w")).unwrap().1.get("fresh").is_none());
+        assert!(z.request(b, Path::new("/w")).unwrap().1.get("fresh").is_none());
         assert!(p(&["check", "wt", "full=2", "fmt"]).is_err());
         assert!(p(&["check", "wt", "image=", "fmt"]).is_err());
+    }).unwrap();
     }
 
     /// [D] pure (Task 31): no stage word is the project's default pipeline, which the hub expands
     #[test]
     fn check_with_no_words_is_the_default_pipeline() {
-        let c = p(&["check", "wt", "tag=t"]).unwrap();
-        let (_, params) = c.request(Path::new("/w")).unwrap();
-        assert_eq!(params["stages"], json!([]));
-        assert_eq!(params["tag"], json!("t"));
-        assert!(p(&["check"]).is_err(), "a worktree is still needed");
+        saman::entry(|b| {
+            let c = p(&["check", "wt", "tag=t"]).unwrap();
+            let (_, params) = c.request(b, Path::new("/w")).unwrap();
+            assert_eq!(params["stages"], json!([]));
+            assert_eq!(params["tag"], json!("t"));
+            assert!(p(&["check"]).is_err(), "a worktree is still needed");
+        })
+        .unwrap();
     }
 
     /// [D] pure (Task 31): `prune` alone prunes the records, and `wincheck` runs alone
@@ -2406,50 +2424,53 @@ mod tests {
     /// [D] pure
     #[test]
     fn every_other_subcommand_maps_to_its_method() {
-        let cwd = Path::new("/w");
-        let m = |a: &[&str]| p(a).unwrap().request(cwd);
-        assert_eq!(m(&[]), Some(("jobs/status", json!({}))));
-        assert_eq!(m(&["--once"]), Some(("jobs/status", json!({}))));
-        assert_eq!(m(&["why", "j1"]), Some(("jobs/why", json!({"id": "j1"}))));
-        assert_eq!(m(&["stop", "j1"]), Some(("exec/stop", json!({"id": "j1"}))));
-        assert_eq!(
-            m(&["log", "j1"]),
-            Some(("exec/log", json!({"id": "j1", "tail_bytes": 65536})))
-        );
-        assert_eq!(
-            m(&["history", "unit"]),
-            Some(("jobs/history", json!({"job": "unit"})))
-        );
-        assert_eq!(
-            m(&["--history", "unit"]),
-            Some(("jobs/history", json!({"job": "unit"})))
-        );
-        assert_eq!(
-            m(&["peaks", "j1", "--top", "5", "--over", "3G"]),
-            Some((
-                "jobs/peaks",
-                json!({"job": "j1", "top": 5, "over_mib": 3072})
-            ))
-        );
-        assert_eq!(m(&["peaks"]), Some(("jobs/peaks", json!({}))));
-        assert!(p(&["peaks", "--over", "lots"]).is_err());
-        assert_eq!(
-            m(&["pin", "add", "k1"]),
-            Some(("jobs/pin", json!({"id": "k1", "on": true})))
-        );
-        assert_eq!(
-            m(&["pin", "rm", "k1"]),
-            Some(("jobs/pin", json!({"id": "k1", "on": false})))
-        );
-        assert_eq!(m(&["pin", "list"]), Some(("jobs/pin", json!({}))));
-        assert_eq!(m(&["artifacts"]), Some(("jobs/artifacts", json!({}))));
-        assert_eq!(
-            m(&["artifacts", "--kind", "image"]),
-            Some(("jobs/artifacts", json!({"kind": "image"})))
-        );
-        // these work here, not by one hub call
-        assert_eq!(m(&["pack", "show"]), None);
-        assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+        saman::entry(|b| {
+            let cwd = Path::new("/w");
+            let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
+            assert_eq!(m(&[]), Some(("jobs/status", json!({}))));
+            assert_eq!(m(&["--once"]), Some(("jobs/status", json!({}))));
+            assert_eq!(m(&["why", "j1"]), Some(("jobs/why", json!({"id": "j1"}))));
+            assert_eq!(m(&["stop", "j1"]), Some(("exec/stop", json!({"id": "j1"}))));
+            assert_eq!(
+                m(&["log", "j1"]),
+                Some(("exec/log", json!({"id": "j1", "tail_bytes": 65536})))
+            );
+            assert_eq!(
+                m(&["history", "unit"]),
+                Some(("jobs/history", json!({"job": "unit"})))
+            );
+            assert_eq!(
+                m(&["--history", "unit"]),
+                Some(("jobs/history", json!({"job": "unit"})))
+            );
+            assert_eq!(
+                m(&["peaks", "j1", "--top", "5", "--over", "3G"]),
+                Some((
+                    "jobs/peaks",
+                    json!({"job": "j1", "top": 5, "over_mib": 3072})
+                ))
+            );
+            assert_eq!(m(&["peaks"]), Some(("jobs/peaks", json!({}))));
+            assert!(p(&["peaks", "--over", "lots"]).is_err());
+            assert_eq!(
+                m(&["pin", "add", "k1"]),
+                Some(("jobs/pin", json!({"id": "k1", "on": true})))
+            );
+            assert_eq!(
+                m(&["pin", "rm", "k1"]),
+                Some(("jobs/pin", json!({"id": "k1", "on": false})))
+            );
+            assert_eq!(m(&["pin", "list"]), Some(("jobs/pin", json!({}))));
+            assert_eq!(m(&["artifacts"]), Some(("jobs/artifacts", json!({}))));
+            assert_eq!(
+                m(&["artifacts", "--kind", "image"]),
+                Some(("jobs/artifacts", json!({"kind": "image"})))
+            );
+            // these work here, not by one hub call
+            assert_eq!(m(&["pack", "show"]), None);
+            assert_eq!(m(&["pack", "lint", "f.toml"]), None);
+        })
+        .unwrap();
     }
 
     /// [D] pure: `jobs allow` warns when it adds a `net` suffix of fewer than three labels, and for nothing else
@@ -2467,8 +2488,9 @@ mod tests {
     /// user must run by hand (the hub's methods `jobs/project-add`, `jobs/project-list` and `jobs/allow`)
     #[test]
     fn a_project_is_added_listed_and_its_allow_list_changed() {
+        saman::entry(|b| {
         let cwd = Path::new("/w");
-        let m = |a: &[&str]| p(a).unwrap().request(cwd);
+        let m = |a: &[&str]| p(a).unwrap().request(b, cwd);
         assert_eq!(
             m(&["project", "add", "drgnx"]),
             Some(("jobs/project-add", json!({"path": "/w/drgnx"})))
@@ -2520,6 +2542,7 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+    }).unwrap();
     }
 
     /// [D] pure
@@ -2677,7 +2700,7 @@ lane = "timing"
             eitri::fs::write(b, dirty.join("new.txt"), "unsaved").unwrap();
             let e = remove_worktree(b, &dirty).unwrap_err().to_string();
             assert!(
-                eitri::fs::present(&dirty.join("new.txt")),
+                eitri::fs::present(b, dirty.join("new.txt")),
                 "a dirty worktree is left alone: {e}"
             );
             assert!(
@@ -2685,7 +2708,7 @@ lane = "timing"
                 "{e}"
             );
             remove_worktree(b, &clean).unwrap();
-            assert!(!eitri::fs::present(&clean));
+            assert!(!eitri::fs::present(b, &clean));
         })
         .unwrap();
     }

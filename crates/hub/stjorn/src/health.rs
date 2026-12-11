@@ -120,14 +120,14 @@ fn inn(c: &urdr::Connection, id: &str, kind: &str) -> Result<Vec<String>, CoordE
 /// The repositories under ROOT (folders with a `.git`), and ROOT itself when it is one.
 fn repos(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if eitri::fs::present(b, &root.join(".git")) {
+    if eitri::fs::present(b, root.join(".git")) {
         out.push(root.to_path_buf());
     }
     if let Ok(rd) = eitri::fs::read_dir(b, root) {
         let mut subs: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path())
-            .filter(|p| eitri::fs::present(b, &p.join(".git")))
+            .filter(|p| eitri::fs::present(b, p.join(".git")))
             .collect();
         subs.sort();
         out.extend(subs);
@@ -142,7 +142,7 @@ fn locate(
     repos: &[PathBuf],
     rel: &str,
 ) -> Option<(PathBuf, String)> {
-    if eitri::fs::present(b, &root.join(rel)) {
+    if eitri::fs::present(b, root.join(rel)) {
         let repo = repos
             .iter()
             .find(|r| **r == root)
@@ -152,7 +152,7 @@ fn locate(
     }
     repos
         .iter()
-        .find(|r| eitri::fs::present(b, &r.join(rel)))
+        .find(|r| eitri::fs::present(b, r.join(rel)))
         .map(|r| (r.clone(), rel.to_owned()))
 }
 
@@ -162,7 +162,7 @@ fn crate_exists(b: &saman::Blocking, repos: &[PathBuf], name: &str) -> bool {
         eitri::fs::read_dir(b, r.join("crates")).is_ok_and(|areas| {
             areas
                 .flatten()
-                .any(|a| eitri::fs::is_file(b, &a.path().join(name).join("Cargo.toml")))
+                .any(|a| eitri::fs::is_file(b, a.path().join(name).join("Cargo.toml")))
         })
     })
 }

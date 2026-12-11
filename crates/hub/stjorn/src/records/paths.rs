@@ -98,8 +98,8 @@ pub(crate) fn create_new_file(
     let dir = path.parent().ok_or("no folder")?;
     eitri::fs::create_dir_all(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (real_dir, real_root) = (
-        eitri::fs::canonicalize(b, &dir),
-        eitri::fs::canonicalize(b, &root),
+        eitri::fs::canonicalize(b, dir),
+        eitri::fs::canonicalize(b, root),
     );
     match (real_dir, real_root) {
         (Ok(d), Ok(r)) if d.starts_with(&r) => {}

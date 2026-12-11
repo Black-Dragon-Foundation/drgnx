@@ -791,7 +791,7 @@ mod tests {
             );
             // its pid gone: taken over, the directory replaced by the lock file
             let taken = acquire(b, &path, &Fake(vec![])).unwrap();
-            assert!(eitri::fs::is_file(&path));
+            assert!(eitri::fs::is_file(b, &path));
             drop(taken);
             eitri::fs::remove_file(b, &path).unwrap();
 
@@ -801,7 +801,7 @@ mod tests {
                 acquire(b, &path, &Fake(vec![])),
                 Err(LockError::LispHub { pid: None })
             ));
-            assert!(eitri::fs::is_dir(&path));
+            assert!(eitri::fs::is_dir(b, &path));
 
             // a link is never followed
             eitri::fs::remove_dir(b, &path).unwrap();
@@ -811,7 +811,7 @@ mod tests {
                 acquire(b, &path, &Fake(vec![])),
                 Err(LockError::Io(_))
             ));
-            assert!(!eitri::fs::present(&target));
+            assert!(!eitri::fs::present(b, &target));
         })
         .unwrap();
     }

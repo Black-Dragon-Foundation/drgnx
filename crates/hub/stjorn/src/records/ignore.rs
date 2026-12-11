@@ -217,7 +217,7 @@ pub(super) fn rules_root(b: &saman::Blocking, root: Option<&Path>, path: &Path) 
     root.map(Path::to_path_buf).or_else(|| {
         path.ancestors()
             .skip(1)
-            .find(|a| eitri::fs::present(b, &a.join(".git")))
+            .find(|a| eitri::fs::present(b, a.join(".git")))
             .map(Path::to_path_buf)
     })
 }

@@ -867,7 +867,7 @@ fn forget_run(b: &saman::Blocking, env: &Env, cmd: &GraphCommand) -> i32 {
         .collect();
     let named: Vec<String> = paths.iter().map(|p| absolute(p, &cwd)).collect();
     let (picked, unknown) = forget_pick(&known, &named, *missing, &|p| {
-        eitri::fs::present(&Path::new(p))
+        eitri::fs::present(b, Path::new(p))
     });
     for u in &unknown {
         annall::err_line(&format!("not in the store: {u}"));
@@ -1669,7 +1669,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(rows, [kept.clone(), moved.clone()]);
-        let (picked, _) = forget_pick(&rows, &[], true, &|p| eitri::fs::present(&Path::new(p)));
+        let (picked, _) = forget_pick(&rows, &[], true, &|p| eitri::fs::present(b, Path::new(p)));
         assert_eq!(picked, std::slice::from_ref(&moved));
         for call in forget_call(&picked) {
             let a = put(b, &mut c, &deny, call);

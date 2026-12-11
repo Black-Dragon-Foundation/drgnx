@@ -251,7 +251,7 @@ pub fn served(project: &Path, roots: &[PathBuf]) -> Vec<Served> {
 /// The git worktrees of ROOT (read from its common git folder; none for a folder that is no repository).
 pub fn worktrees_of(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
     let dot = root.join(".git");
-    let common = if eitri::fs::is_dir(&dot) {
+    let common = if eitri::fs::is_dir(b, &dot) {
         dot
     } else {
         // a linked worktree: `.git` names its folder in the common one, whose `commondir` leads back

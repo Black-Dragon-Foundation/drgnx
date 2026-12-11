@@ -1369,7 +1369,7 @@ pub fn link_commits_in(
 fn store_beside(b: &saman::Blocking, tree: &Path) -> Option<PathBuf> {
     let run = tree.parent()?;
     let name = run.file_name()?.to_string_lossy().into_owned();
-    Some(run.with_file_name(format!("{name}.git"))).filter(|s| eitri::fs::is_dir(b, &s))
+    Some(run.with_file_name(format!("{name}.git"))).filter(|s| eitri::fs::is_dir(b, s))
 }
 
 /// The folder to read a commit's history in, from its entity's DATA: the run's trusted store when it has one, else
@@ -1384,7 +1384,7 @@ pub fn store_in(
         data.get(key)
             .and_then(Value::as_str)
             .map(PathBuf::from)
-            .filter(|p| eitri::fs::is_dir(b, &p))
+            .filter(|p| eitri::fs::is_dir(b, p))
     };
     dir("store").or_else(|| dir("repo").filter(|r| !touched(r)))
 }
