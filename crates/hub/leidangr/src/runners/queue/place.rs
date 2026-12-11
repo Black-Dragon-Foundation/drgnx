@@ -695,14 +695,16 @@ impl Queue {
         seen: &BTreeMap<String, WaitReason>,
         picked: &WaitReason,
     ) -> Vec<Refusal> {
-        let send = q.place.send;
+        // the send mode the pick read: this machine's switch is `off`'s `JobsOff` row (`Self::jobs_off_here`)
+        let jobs_on = !off.iter().any(|r| r.reason == WaitReason::JobsOff);
+        let send = q.place.send.forseti(jobs_on);
         let ahead = st
             .frozen(q)
             .as_deref()
             .map_or(0, Frozen::commits_not_on_origin);
         let filter = |name: &str| -> Option<WaitReason> {
             let c = cands.iter().find(|c| c.name == name)?;
-            forseti::place::filter(job, c, send.forseti(), q.place.machines_cell, ahead).err()
+            forseti::place::filter(job, c, send, q.place.machines_cell, ahead).err()
         };
         let mut each = vec![];
         if let Some(r) = off.iter().find(|r| r.machine == LOCAL) {
@@ -831,7 +833,7 @@ impl Queue {
         let inputs = st.frozen(&q);
         let ctx = PlaceCtx {
             eff,
-            send: send.forseti(),
+            send: send.forseti(self.local.jobs_on()),
             machines_cell_allows: q.place.machines_cell,
             gates_allowed: false,
             cloud_after_s: CLOUD_AFTER_S,

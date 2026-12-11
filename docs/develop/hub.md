@@ -5310,7 +5310,8 @@ splitter's (`Origin::Splitter`), 3 for an agent's `job_start`, 4 for a plan's or
 **A tick** (`Queue::tick(now)`, every 2 s on the hub's clock, at every start and on every link event): the detached
 attempts whose grace ended; then the queued jobs in `forseti`'s order (`effective_priorities`, `queue_order`, then
 `Drr::order` by project, weighted by `drgnx-runners-weight`); each placed by `forseti::pick_with` over this machine and every
-runner (trust, pin, features, state, the project's send mode, the `machines` cell). `Pick::Local` asks the local
+runner (trust, pin, features, state, the project's send mode, the `machines` cell; `heavy` is read as `all` while this
+machine's jobs are switched off, `SendMode::forseti`). `Pick::Local` asks the local
 runner's admission: admitted, the job starts (`Ticked.starts`; the job layer holds a `Slot` until it ends, and dropping
 it frees the room); refused, the pick is made again without this machine, so the job may still go to a runner.
 `Pick::Runner` offers it there (a new attempt, a random nonce, `Placed` into the attempt state machine, an `offer`
