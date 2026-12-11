@@ -1143,7 +1143,7 @@ pub struct Queue {
     redact: Mutex<HashMap<(String, u32), Redacting>>,
     /// What each job here uses (MiB), read at each tick ([`Queue::read_local_use`]); none: the jobs here count as
     /// using nothing beyond their reservations.
-    local_use: Mutex<Option<Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>>>,
+    local_use: Mutex<Option<SharedLocalUse>>,
     /// Told of the machine a session was moved to, to keep it with the session's row ([`Queue::keep_machines_with`]).
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
@@ -1199,6 +1199,9 @@ pub struct Queue {
     #[cfg(test)]
     rebuild_cap: std::sync::atomic::AtomicUsize,
 }
+
+/// [`LocalUse`] shared, so a tick clones it out of its lock before it reads.
+type SharedLocalUse = Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
 pub type MachineSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
