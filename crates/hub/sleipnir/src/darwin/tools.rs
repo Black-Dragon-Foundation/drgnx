@@ -407,7 +407,7 @@ mod tests {
         let pin = std::env::var("SLEIPNIR_TOOLS_PIN").unwrap_or_else(|_| "rust@1.95".into());
         let ver = parse_pin(&pin).expect("a pin").1.to_string();
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b, t.path()).unwrap();
         let mise = find_mise(b).expect("mise: brew install mise");
         let out = install(b, &mise, &root, sandbox::PATH, std::slice::from_ref(&pin));
         assert_eq!(out[0].failed, None, "{out:?}");
@@ -578,7 +578,7 @@ mod tests {
                 !ok && said.contains("Operation not permitted"),
                 "{path}: {said}"
             );
-            assert!(!Path::new(&path).exists(), "{path}");
+            assert!(!eitri::fs::present(b, Path::new(&path)), "{path}");
         }
         // the folder may never have been made (the job could not): nothing to clean up then
         drop(eitri::fs::remove_dir(

@@ -288,7 +288,7 @@ pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
         .unwrap_or(0);
     let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
         .into_iter()
-        .find(|b| std::path::Path::new(b).is_file());
+        .find(|p| eitri::fs::metadata(b, p).is_ok_and(|m| m.is_file()));
     let user = out("/usr/bin/id", &["-un"]);
     Raw {
         product_version: out("/usr/bin/sw_vers", &["-productVersion"]),
