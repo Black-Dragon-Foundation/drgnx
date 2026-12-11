@@ -82,7 +82,7 @@ fn wanted(kind: &Kind) -> bool {
         mock.as_path(),
     ] {
         assert!(
-            need.exists(),
+            eitri::fs::present(&need),
             "DRGNX_TEST_REAL_BROWSER=1, but {} is missing: run this test in the browser image \
              (test/container/browser/Containerfile), with ratatoskr-mock built beside ratatoskr",
             need.display()

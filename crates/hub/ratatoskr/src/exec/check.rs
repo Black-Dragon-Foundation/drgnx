@@ -153,10 +153,15 @@ pub(crate) async fn green(
         .clone();
     let q = inner.queue.clone();
     let cwd = PathBuf::from(worktree.as_str());
-    let top = cwd
-        .ancestors()
-        .find(|d| d.join(".git").exists())
-        .map(Path::to_path_buf)
+    let at = cwd.clone();
+    let top = saman::blocking::FS
+        .run("exec-git-top", move |b| {
+            at.ancestors()
+                .find(|d| eitri::fs::present(b, d.join(".git")))
+                .map(Path::to_path_buf)
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
         .ok_or_else(|| {
             invalid(format!(
                 "worktree: {} is not in a git worktree",
@@ -383,10 +388,15 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         .iter()
         .map(|s| graph::parse_word(s.as_str()))
         .collect();
-    let top = cwd
-        .ancestors()
-        .find(|d| d.join(".git").exists())
-        .map(Path::to_path_buf)
+    let at = cwd.clone();
+    let top = saman::blocking::FS
+        .run("exec-git-top", move |b| {
+            at.ancestors()
+                .find(|d| eitri::fs::present(b, d.join(".git")))
+                .map(Path::to_path_buf)
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
         .ok_or_else(|| {
             invalid(format!(
                 "worktree: {} is not in a git worktree",

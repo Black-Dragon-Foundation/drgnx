@@ -45,7 +45,7 @@ pub(super) fn remove_tree(b: &saman::Blocking, root: &Path, name: &str) -> villa
         )));
     }
     let bytes = tree_bytes(b, &path);
-    let real = root.canonicalize()?;
+    let real = eitri::fs::canonicalize(b, &root)?;
     eitri::remove_tree(b, &real, Path::new(name))?;
     Ok(bytes)
 }

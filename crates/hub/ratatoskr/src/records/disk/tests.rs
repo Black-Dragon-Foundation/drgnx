@@ -145,7 +145,7 @@ fn the_engine_never_removes_a_backup() {
         reg.add_source(Arc::new(src));
         let done = run(b, &mut reg);
         assert!(done.is_empty(), "below the stop floor too: {done:?}");
-        assert!(old.exists() && nightly.iter().all(|p| p.exists()));
+        assert!(eitri::fs::present(b, &old) && nightly.iter().all(|p| eitri::fs::present(b, &p)));
         let hub = reg.machine(crate::runners::disk::HUB_MACHINE).unwrap();
         let mut ids: Vec<&str> = hub.items.keys().map(String::as_str).collect();
         ids.sort_unstable();
@@ -281,8 +281,11 @@ fn a_recording_older_than_30_days_goes_through_the_source() {
             avail: 500 * guard::GB,
         };
         let done = pass(b, &mut reg, high);
-        assert!(!old.exists(), "unused 31 days: removed");
-        assert!(mid.exists(), "10 days is not past the recording age");
+        assert!(!eitri::fs::present(b, &old), "unused 31 days: removed");
+        assert!(
+            eitri::fs::present(b, &mid),
+            "10 days is not past the recording age"
+        );
         assert_eq!(done.len(), 1, "{done:?}");
         assert_eq!(done[0].id, "recording/2026-10-01-old");
         assert!(done[0].refused.is_none() && done[0].bytes >= 30_000);
@@ -308,14 +311,14 @@ fn a_pinned_recording_is_never_removed() {
         let mut reg = DiskRegister::new();
         reg.add_source(Arc::new(rx.source(None)));
         let done = run(b, &mut reg);
-        assert!(d.exists(), "a pin keeps it");
+        assert!(eitri::fs::present(b, &d), "a pin keeps it");
         assert_eq!(done.len(), 1);
         assert!(done[0].refused.is_some(), "the refusal is recorded");
         // let go: it is past its age and clean, so it goes
         set_pin(b, &rx.pins, "2026-10-01-old", false).unwrap();
         assert!(!rx.source(None).live(b, "recording/2026-10-01-old"));
         let done = run(b, &mut reg);
-        assert!(!d.exists());
+        assert!(!eitri::fs::present(b, &d));
         assert!(done.iter().any(|e| e.refused.is_none()));
     })
     .unwrap();
@@ -353,7 +356,7 @@ fn a_recording_with_uncommitted_files_is_live() {
         );
         let e = src.remove(b, "recording/2026-10-02-added").unwrap_err();
         assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
-        assert!(added.exists());
+        assert!(eitri::fs::present(b, &added));
         // a root outside any repository: nothing is committed, so everything is live
         let tmp = tempfile::tempdir().unwrap();
         let loose = tmp.path().join("recs");
@@ -365,7 +368,7 @@ fn a_recording_with_uncommitted_files_is_live() {
             rx.pins.clone(),
         );
         assert!(alone.live(b, "recording/r1"));
-        assert!(clean.exists());
+        assert!(eitri::fs::present(b, &clean));
     })
     .unwrap();
 }
@@ -397,7 +400,11 @@ fn the_recording_being_written_is_live() {
                 .kind(),
             villa::Kind::Refused
         );
-        assert!(written.exists() && fresh.exists() && stale.exists());
+        assert!(
+            eitri::fs::present(b, &written)
+                && eitri::fs::present(b, &fresh)
+                && eitri::fs::present(b, &stale)
+        );
     })
     .unwrap();
 }
@@ -431,7 +438,7 @@ fn a_recording_id_never_leaves_the_root() {
             let e = src.remove(b, id).unwrap_err();
             assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
         }
-        assert!(outside.join("keep.txt").exists());
+        assert!(eitri::fs::present(b, &outside.join("keep.txt")));
     })
     .unwrap();
 }

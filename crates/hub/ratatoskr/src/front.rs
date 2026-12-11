@@ -1108,7 +1108,13 @@ impl Front {
             Params::GitUndoCommit(p) => {
                 arm!(crate::git_actions::undo_commit(p).await.map(|b| json!(b)))
             }
-            Params::GitRemote(p) => crate::git_actions::remote(self, &caller, p).map(|r| json!(r)),
+            Params::GitRemote(p) => {
+                arm!(
+                    crate::git_actions::remote(self, &caller, p)
+                        .await
+                        .map(|r| json!(r))
+                )
+            }
             Params::GitRemoteStop(p) => crate::git_actions::remote_stop(self, p).map(|b| json!(b)),
             Params::GitBranches(p) => arm!(crate::git_actions::branches(p).await.map(|r| json!(r))),
             Params::GitCheckout(p) => arm!(crate::git_actions::checkout(p).await.map(|b| json!(b))),

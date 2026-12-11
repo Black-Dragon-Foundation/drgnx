@@ -238,7 +238,7 @@ fn revoke_excises_what_came_in() {
             // the copies outside the store are listed, not touched
             assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
             assert_eq!(r.exports_holding, std::slice::from_ref(&export));
-            assert!(backup.exists() && export.exists());
+            assert!(eitri::fs::present(&backup) && eitri::fs::present(&export));
             // the user's confirmed request deletes the backup; never the export, nor a file that is no copy
             let stray = f.dir.path().join("stray.db");
             put_file(b, &stray, "x");
@@ -250,8 +250,8 @@ fn revoke_excises_what_came_in() {
                 ),
                 std::slice::from_ref(&backup)
             );
-            assert!(!backup.exists());
-            assert!(export.exists() && stray.exists());
+            assert!(!eitri::fs::present(&backup));
+            assert!(eitri::fs::present(&export) && eitri::fs::present(&stray));
             // the spec retired and excised, its link from the todo retired, its file forgotten; the todo stays
             let spec = format!("spec:{}", f.reading(b).display());
             let retired: bool = f
@@ -491,14 +491,18 @@ fn delete_copies_refuses_names_that_leave_the_data_folder() {
                 ],
             );
             assert!(gone.is_empty(), "{gone:?}");
-            assert!(backup.exists() && outside.exists() && link.exists());
-            assert!(f.dir.path().join("work.db").exists());
+            assert!(
+                eitri::fs::present(&backup)
+                    && eitri::fs::present(&outside)
+                    && eitri::fs::present(&link)
+            );
+            assert!(eitri::fs::present(&f.dir.path().join("work.db")));
             // the plain name of the copy goes
             assert_eq!(
                 delete_copies(b, f.writer.path(), std::slice::from_ref(&backup)),
                 std::slice::from_ref(&backup)
             );
-            assert!(!backup.exists() && outside.exists());
+            assert!(!eitri::fs::present(&backup) && eitri::fs::present(&outside));
         })
     })
     .unwrap();
@@ -520,7 +524,7 @@ fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
             let named = f.dir.path().join("backup/work-pre7-19990101.db");
             assert!(deletable_copies(b, f.writer.path()).contains(&named));
             assert!(delete_copies(b, f.writer.path(), std::slice::from_ref(&named)).is_empty());
-            assert!(theirs.exists());
+            assert!(eitri::fs::present(&theirs));
         })
     })
     .unwrap();
@@ -541,7 +545,7 @@ fn a_tick_driven_change_deletes_nothing() {
                 .expect("a notice");
             assert_eq!(r.excised, 1);
             assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
-            assert!(backup.exists() && export.exists());
+            assert!(eitri::fs::present(&backup) && eitri::fs::present(&export));
         })
     })
     .unwrap();
@@ -644,7 +648,7 @@ fn the_applied_list_is_only_written_here() {
         while let Some(dir) = stack.pop() {
             for e in eitri::fs::read_dir(b, &dir).unwrap().flatten() {
                 let p = e.path();
-                if p.is_dir() && p.file_name().is_some_and(|n| n != "target") {
+                if eitri::fs::is_dir(&p) && p.file_name().is_some_and(|n| n != "target") {
                     stack.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs")
                     && p != here

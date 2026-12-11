@@ -414,8 +414,10 @@ async fn running_job(fx: &Fx, sid: &str) -> String {
         &format!("touch {}; exec sleep 600", started.display()),
     )
     .await;
-    crate::clock::blocking(move |_b| {
-        skuld::wait_until("the job runs", 60, || started.exists().then_some(()))
+    crate::clock::blocking(move |b| {
+        skuld::wait_until("the job runs", 60, || {
+            eitri::fs::present(b, &started).then_some(())
+        })
     })
     .await
     .unwrap();
@@ -469,7 +471,10 @@ fn cancels_queued_jobs() {
         })
         .await
         .unwrap();
-        assert!(!marker.exists(), "the queued job never started");
+        assert!(
+            !eitri::fs::present_async(&marker).await,
+            "the queued job never started"
+        );
         l.fx.front.end_now().await;
     })
 }

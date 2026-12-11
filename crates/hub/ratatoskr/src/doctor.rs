@@ -494,7 +494,7 @@ fn derived_nocow(b: &saman::Blocking, env: &Env) -> Vec<Value> {
 fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
     let data = paths::data_dir(env);
     let work = data.join(urdr::graph::WORK_DB);
-    if v.get("store").is_none() && !work.exists() {
+    if v.get("store").is_none() && !eitri::fs::present(b2, &work) {
         return;
     }
     if v.get("store").is_none() {
@@ -548,7 +548,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
             "the last backup is {} hours old (the nightly one runs at 03:00): `drgnx graph backup`",
             now.saturating_sub(t) / 3600
         )),
-        None if work.exists() => {
+        None if eitri::fs::present(b2, &work) => {
             warnings.push("work.db has no backup yet: `drgnx graph backup`".into())
         }
         _ => {}

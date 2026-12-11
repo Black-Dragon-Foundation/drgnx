@@ -60,9 +60,13 @@ fn failed(message: String) -> Error {
 }
 
 /// ROOT as a folder that is a repository's top.
-fn repo_root(root: &str) -> Result<PathBuf, Error> {
+async fn repo_root(root: &str) -> Result<PathBuf, Error> {
     let p = PathBuf::from(root);
-    if !p.join(".git").exists() {
+    let q = p.clone();
+    let is_top = crate::clock::blocking(move |b| eitri::fs::present(b, q.join(".git")))
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    if !is_top {
         return Err(invalid("root", "the top folder of a git repository"));
     }
     Ok(p)
@@ -125,14 +129,14 @@ async fn has_head(root: &Path) -> bool {
 
 /// `git/stage`.
 pub async fn stage(p: Paths) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     user_git(root, with_paths(&["add", "-A"], &p.paths), None, LOCAL).await?;
     Ok(true)
 }
 
 /// `git/unstage`: `restore --staged`, or before the first commit `rm --cached`.
 pub async fn unstage(p: Paths) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     let head: &[&str] = if has_head(&root).await {
         &["restore", "--staged"]
     } else {
@@ -144,7 +148,7 @@ pub async fn unstage(p: Paths) -> Result<bool, Error> {
 
 /// `git/discard`: the unstaged changes of tracked paths, back to the index's text.
 pub async fn discard(p: Paths) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     user_git(
         root,
         with_paths(&["restore", "--worktree"], &p.paths),
@@ -157,7 +161,7 @@ pub async fn discard(p: Paths) -> Result<bool, Error> {
 
 /// `git/commit`.
 pub async fn commit(p: Commit) -> Result<Committed, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     commit_quiet(&root, &p).await
 }
 
@@ -192,7 +196,7 @@ async fn commit_quiet(root: &Path, p: &Commit) -> Result<Committed, Error> {
 
 /// `git/undo-commit`.
 pub async fn undo_commit(p: Root) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     let args = ["reset", "--soft", "HEAD~1"].map(String::from).to_vec();
     user_git(root, args, None, LOCAL).await?;
     Ok(true)
@@ -214,8 +218,8 @@ fn publish_remote(b: &saman::Blocking, root: &Path) -> String {
 }
 
 /// `git/remote`: answers its id at once; a thread runs OP and sends `scm-remote` when it starts and ends.
-pub fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
-    let root = repo_root(p.root.as_str())?;
+pub async fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
+    let root = repo_root(p.root.as_str()).await?;
     let remotes = &f.core.git;
     let id = remotes.next.fetch_add(1, Ordering::Relaxed) + 1;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -324,7 +328,7 @@ pub fn parse_branches(output: &[u8]) -> Vec<Branch> {
 
 /// `git/branches`.
 pub async fn branches(p: Root) -> Result<Branches, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     let out = crate::clock::blocking(move |b| {
         let args = [
             "for-each-ref",
@@ -345,7 +349,7 @@ pub async fn branches(p: Root) -> Result<Branches, Error> {
 
 /// `git/checkout`: a new branch (CREATE), a remote one as a local branch tracking it, else the branch.
 pub async fn checkout(p: Checkout) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     let branch = p.branch.clone();
     let r = root.clone();
     let remote_only = !p.create
@@ -379,7 +383,7 @@ pub async fn checkout(p: Checkout) -> Result<bool, Error> {
 
 /// `git/delete-branch`.
 pub async fn delete_branch(p: DeleteBranch) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     let flag = if p.force { "-D" } else { "-d" };
     user_git(
         root,
@@ -393,7 +397,7 @@ pub async fn delete_branch(p: DeleteBranch) -> Result<bool, Error> {
 
 /// `git/stash`.
 pub async fn stash(p: Stash) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
+    let root = repo_root(p.root.as_str()).await?;
     let args: Vec<String> = match p.op {
         StashOp::Push => vec!["stash".into(), "push".into(), "--include-untracked".into()],
         StashOp::Pop => vec!["stash".into(), "pop".into()],

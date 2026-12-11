@@ -341,10 +341,12 @@ fn the_queue_is_kept_in_the_sessions_row() {
         .unwrap();
         assert!(row.rev > 0, "{row:?}");
         assert!(
-            !fx.dir
-                .path()
-                .join(format!("hub/transcripts/{sid}.queue.json"))
-                .exists()
+            !eitri::fs::present_async(
+                &fx.dir
+                    .path()
+                    .join(format!("hub/transcripts/{sid}.queue.json"))
+            )
+            .await
         );
         fx.front.end_now().await;
     })

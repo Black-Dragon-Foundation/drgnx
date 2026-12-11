@@ -65,13 +65,13 @@ pub fn stage_repo(
         .map_err(|e| villa::Error::io(format!("{}: {e}", source.display())))?;
     eitri::fs::create_dir_all(b, &repo)
         .map_err(|e| villa::Error::io(format!("{}: {e}", repo.display())))?;
-    if !repo.join("HEAD").exists() {
+    if !eitri::fs::present(b, &repo.join("HEAD")) {
         run_git(b, &repo, None, None, &["init", "--bare", "-q"])?;
     }
     let info = repo.join("objects").join("info");
     eitri::fs::create_dir_all(b, &info).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut text = String::new();
-    for o in objects.iter().filter(|o| o.is_dir()) {
+    for o in objects.iter().filter(|o| eitri::fs::is_dir(b, &o)) {
         text.push_str(&o.to_string_lossy());
         text.push('\n');
     }

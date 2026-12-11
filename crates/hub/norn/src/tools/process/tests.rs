@@ -649,7 +649,10 @@ fn work_next_names_only_skills_that_exist() {
     ];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../skills");
     for s in skills {
-        assert!(root.join(s).join("SKILL.md").is_file(), "skills/{s}");
+        assert!(
+            eitri::fs::is_file(&root.join(s).join("SKILL.md")),
+            "skills/{s}"
+        );
     }
     for (stage, want) in cases {
         assert_eq!(skill_of(&stage), want, "{stage:?}");

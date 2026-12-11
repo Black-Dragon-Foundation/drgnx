@@ -110,7 +110,10 @@ fn adopts_by_pid_and_start_time_without_systemd() {
             );
             assert_eq!(t.is_old("aa"), Some(false));
             assert!(t.record("bb").is_none(), "the dead one is not adopted");
-            assert!(!dir.join("bb.json").exists(), "its record goes");
+            assert!(
+                !eitri::fs::present_async(&dir.join("bb.json")).await,
+                "its record goes"
+            );
             // its session says hello again: the worker draws for that connection, from a reset
             t.hello(b, 3, "s1");
             match next(&mut rx).await {
@@ -551,7 +554,10 @@ fn exit_reaches_the_owner_and_the_record_goes() {
                 crate::clock::sleep(Duration::from_millis(20)).await;
             }
             assert!(t.record("aa").is_none());
-            assert!(!dir.join("aa.json").exists(), "its record goes");
+            assert!(
+                !eitri::fs::present_async(&dir.join("aa.json")).await,
+                "its record goes"
+            );
             let got: Vec<(u64, String)> = saman::lock(&ev.0)
                 .iter()
                 .map(|(c, e, _)| (*c, e.clone()))

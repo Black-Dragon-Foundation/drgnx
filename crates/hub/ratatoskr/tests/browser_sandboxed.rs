@@ -268,7 +268,7 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
     if probe {
         let built = Path::new(RATATOSKR).with_file_name("gleipnir-probe");
         assert!(
-            built.exists(),
+            eitri::fs::present(&built),
             "build gleipnir-probe first: {}",
             built.display()
         );
@@ -473,7 +473,7 @@ fn there_is_no_listening_cdp_port_inside() {
         until(
             "the agent's look at its listeners",
             Duration::from_secs(10),
-            || wt.join("tcp").exists(),
+            || eitri::fs::present(&wt.join("tcp")),
         );
         let text = eitri::fs::read_to_string_async(wt.join("tcp")).await.unwrap();
         let mut listening: Vec<u16> = text
@@ -653,7 +653,7 @@ fn a_browser_session_starts_and_reaches_its_dev_server() {
         assert_eq!(reply["result"]["body"], "dev-ok", "{reply}");
         // the dev server says it served that one request
         until("the dev server's report", Duration::from_secs(10), || {
-            wt.join("served").exists()
+            eitri::fs::present(&wt.join("served"))
         });
         let served = eitri::fs::read_to_string_async(wt.join("served")).await.unwrap();
         assert!(

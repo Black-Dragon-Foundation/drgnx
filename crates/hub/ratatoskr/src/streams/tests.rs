@@ -704,7 +704,7 @@ fn the_hub_never_writes_an_editor_journal() {
                     while let Some(p) = stack.pop() {
                         for ent in eitri::fs::read_dir(b, &p).unwrap() {
                             let path = ent.unwrap().path();
-                            if path.is_dir() {
+                            if eitri::fs::is_dir(b, &path) {
                                 stack.push(path);
                             } else {
                                 let bytes = eitri::fs::read(b, &path).unwrap();
@@ -874,7 +874,10 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
             .await
             .unwrap();
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(!wt.join("docs/x.md").exists(), "restored from the stream");
+        assert!(
+            !eitri::fs::present_async(&wt.join("docs/x.md")).await,
+            "restored from the stream"
+        );
         let seen = saman::lock(&notes).clone();
         assert_eq!(seen.len(), 1, "one note: {seen:?}");
         assert_eq!(
@@ -1008,7 +1011,7 @@ fn a_worktree_with_edits_not_in_the_log_is_never_evicted() {
         let items = items_of(&src, forseti::disk::ItemKind::StreamWorktree).await;
         assert_eq!(items.len(), 1, "{items:?}");
         assert!(live(&src, &items[0].id).await, "an unlogged file keeps it");
-        assert!(wt.join("src/new.rs").exists());
+        assert!(eitri::fs::present_async(&wt.join("src/new.rs")).await);
     })
 }
 
@@ -1052,7 +1055,7 @@ fn a_merged_streams_worktree_is_evictable_at_once() {
         let id = mine.id.clone();
         let freed = on_src(&src, move |b, s| s.remove(b, &id)).await.unwrap();
         assert!(freed > 0);
-        assert!(!wt.exists(), "removed");
+        assert!(!eitri::fs::present_async(&wt).await, "removed");
         let again = svc.worktree(s, Need::Build).await.unwrap();
         assert_eq!(
             eitri::fs::read_to_string_async(again.join("src/a.rs"))

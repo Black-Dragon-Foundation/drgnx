@@ -638,7 +638,7 @@ fn related(cwd: &Path, root: &Path) -> bool {
 fn debug_wanted_at(b: &saman::Blocking, front: Option<&crate::front::Front>, cwd: &Path) -> bool {
     if cwd
         .ancestors()
-        .any(|d| d.join(".vscode").join("launch.json").is_file())
+        .any(|d| eitri::fs::is_file(b, &d.join(".vscode").join("launch.json")))
     {
         return true;
     }
@@ -2139,9 +2139,9 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(e.path.as_deref(), Some("sid"));
                 assert!(h.front.mcp.close("s1").await.unwrap());
-                assert!(!dir.join(paths::SESSION_MCP_SOCKET).exists());
+                assert!(!eitri::fs::present_async(&dir.join(paths::SESSION_MCP_SOCKET)).await);
                 assert!(
-                    dir.join(paths::SESSION_HUB_SOCKET).exists(),
+                    eitri::fs::present_async(&dir.join(paths::SESSION_HUB_SOCKET)).await,
                     "the agent socket's directory stays"
                 );
                 assert!(!h.front.mcp.close("s1").await.unwrap());
@@ -2154,7 +2154,7 @@ mod tests {
                     .unwrap();
                 let bdir = PathBuf::from(&b.socket).parent().unwrap().to_path_buf();
                 assert!(h.front.mcp.close(&b.sid).await.unwrap());
-                assert!(!bdir.exists());
+                assert!(!eitri::fs::present_async(&bdir).await);
                 assert_eq!(
                     count(
                         &h.dir.path().join("runtime.db"),
@@ -2352,7 +2352,7 @@ mod tests {
                     seen.iter().all(|(_, n)| *n == Some(1)),
                     "a socket was removed while the table was held: {seen:?}"
                 );
-                assert!(!Path::new(&a.socket).exists());
+                assert!(!eitri::fs::present_async(&Path::new(&a.socket)).await);
                 h.front.end_now().await;
             })
         })
@@ -2389,7 +2389,7 @@ mod tests {
                 let gone_dir = paths::make_session_dir(b2, &h.env, &h.socket, &gone.sid).unwrap();
                 // the stop
                 h.front.mcp.unbind_all().await;
-                assert!(!Path::new(&a.socket).exists());
+                assert!(!eitri::fs::present_async(&Path::new(&a.socket)).await);
                 // the next start
                 let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());
                 let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
@@ -2400,8 +2400,11 @@ mod tests {
                     .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
                 next.mcp.restore().await;
                 assert_eq!(next.mcp.status().sessions, 1);
-                assert!(Path::new(&a.socket).exists(), "bound again at its path");
-                assert!(!gone_dir.exists());
+                assert!(
+                    eitri::fs::present_async(&Path::new(&a.socket)).await,
+                    "bound again at its path"
+                );
+                assert!(!eitri::fs::present_async(&gone_dir).await);
                 let sids: Vec<String> = rows(&h.db)
                     .await
                     .unwrap()

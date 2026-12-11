@@ -181,7 +181,7 @@ impl Service {
                 st.worktree_state(s)?,
                 WorktreeState::Absent | WorktreeState::Dropped { .. }
             );
-            if fresh || !at.exists() {
+            if fresh || !eitri::fs::present(b, &at) {
                 materialise(b, st, s, &at)?;
             }
             if fresh {

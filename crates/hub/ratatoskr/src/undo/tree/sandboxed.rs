@@ -97,7 +97,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 fn sandbox(b: &saman::Blocking) -> Sandbox {
     let bin = skuld::workspace_bin("ratatoskr", None, None);
     assert!(
-        bin.exists(),
+        eitri::fs::present(b, &bin),
         "build the ratatoskr binary first: {}",
         bin.display()
     );
@@ -137,12 +137,15 @@ fn commit_runs_inside_the_sandbox() {
             // the worktree's own index matches the commit, the placeholders the sandbox made to pin the absent protected
             // files (`.envrc`, `mise.toml`) went with it, and the commit's index is gone
             assert_eq!(git_on(&wt, &["status", "--porcelain"]).await, "");
-            assert!(!wt.join(".envrc").exists() && !wt.join("mise.toml").exists());
-            assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
+            assert!(
+                !eitri::fs::present_async(&wt.join(".envrc")).await
+                    && !eitri::fs::present_async(&wt.join("mise.toml")).await
+            );
+            assert!(!eitri::fs::present_async(&wt.join(".git").join(COMMIT_INDEX)).await);
             let dir =
                 runstav::paths::session_dir(&env, &runstav::paths::socket_path(b, &env), "S1")
                     .unwrap();
-            assert!(dir.is_dir(), "{}", dir.display());
+            assert!(eitri::fs::is_dir_async(&dir).await, "{}", dir.display());
         })
     })
     .unwrap();

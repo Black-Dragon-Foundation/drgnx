@@ -80,10 +80,10 @@ impl Search for HrafnSearch {
 mod wiring_tests;
 
 /// The project scope a folder stands for: the name of the repository folder around it (none: the org's memories only).
-fn scope_of(home: &Option<PathBuf>) -> Option<String> {
+fn scope_of(b: &saman::Blocking, home: &Option<PathBuf>) -> Option<String> {
     let home = home.as_deref()?;
     home.ancestors()
-        .find(|a| a.join(".git").exists())
+        .find(|a| eitri::fs::present(b, &a.join(".git")))
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
 }
@@ -122,7 +122,7 @@ pub async fn op(
     let search = HrafnSearch {
         front: front.clone(),
     };
-    let scope = scope_of(&home);
+    let scope = crate::clock::blocking(move |b| scope_of(b, &home)).await?;
     let text = |k: &str| args[k].as_str().map(str::to_owned);
     match op {
         "recall" => {
