@@ -161,9 +161,15 @@ impl Hub {
     pub fn end(mut self, b: &saman::Blocking) {
         self.done = true;
         self.term();
-        if self.status.is_none() && saman::recv_timeout(b, &self.ended, FAILED_AFTER).is_err() {
-            unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
-            annall::done(saman::recv_timeout(b, &self.ended, FAILED_AFTER), "hub");
+        if self.status.is_none() {
+            match saman::recv_timeout(b, &self.ended, FAILED_AFTER) {
+                Ok(_) => {}
+                // we stopped waiting for the hub to end: it is killed, and waited for once more
+                Err(_) => {
+                    unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
+                    annall::done(saman::recv_timeout(b, &self.ended, FAILED_AFTER), "hub");
+                }
+            }
         }
         if let Some(said) = stalled_in(b, &self.stalls)
             && !self.stalls_expected

@@ -839,15 +839,15 @@ fn bounded(
 impl BoundedCheck {
     fn wait(self, b: &saman::Blocking) -> Check {
         let left = self.limit.saturating_sub(self.started.elapsed());
-        saman::recv_timeout(b, &self.rx, left).unwrap_or_else(|_| {
-            Check::failed(
-                format!(
-                    "the sandbox check did not answer within {} ms",
-                    self.limit.as_millis()
-                ),
+        match saman::recv_timeout(b, &self.rx, left) {
+            Ok(check) => check,
+            // we stopped waiting: the check is not decided, and the report says so
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Check::late(self.limit),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Check::failed(
+                "the sandbox check's thread ended without an answer".into(),
                 None,
-            )
-        })
+            ),
+        }
     }
 }
 
@@ -1483,6 +1483,7 @@ mod tests {
             landlock_abi: 10,
             container: false,
             stderr: None,
+            late: false,
         }
     }
 

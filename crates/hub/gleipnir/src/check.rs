@@ -261,6 +261,9 @@ pub struct Check {
     pub container: bool,
     /// What the failed start printed, as `explain` read it (the JSON form only).
     pub stderr: Option<String>,
+    /// The probe did not finish in time: nothing is decided. `ok` is false (a sandbox that was not shown to work is not
+    /// used), and `reason` says that we stopped waiting, not that the sandbox is missing or broken.
+    pub late: bool,
 }
 
 impl Check {
@@ -277,6 +280,21 @@ impl Check {
             landlock_abi: 0,
             container: false,
             stderr: None,
+            late: false,
+        }
+    }
+
+    /// A check that did not finish in time, for a caller that stopped waiting for it after `waited`.
+    pub fn late(waited: Duration) -> Check {
+        Check {
+            late: true,
+            ..Check::failed(
+                format!(
+                    "the sandbox check did not finish within {} ms",
+                    waited.as_millis()
+                ),
+                Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
+            )
         }
     }
 
@@ -291,7 +309,12 @@ impl Check {
             format!("backend {name}: ok ({})", self.layers_text())
         } else {
             let mut out = format!(
-                "not available: {}",
+                "{}: {}",
+                if self.late {
+                    "not decided"
+                } else {
+                    "not available"
+                },
                 self.reason.as_deref().unwrap_or("unknown")
             );
             if let Some(fix) = &self.fix {
@@ -322,6 +345,7 @@ impl Check {
             "landlock_abi": self.landlock_abi,
             "container": self.container,
             "stderr": self.stderr,
+            "late": self.late,
         })
     }
 }
@@ -397,6 +421,7 @@ where
             landlock_abi: f.landlock_abi,
             container: f.container,
             stderr: stderr.map(str::to_string),
+            late: false,
         }
     };
     // the detection finds and checks the programs on disk: on a blocking class, never on this worker
@@ -437,6 +462,7 @@ where
                 landlock_abi: f.landlock_abi,
                 container: f.container,
                 stderr: None,
+                late: false,
             },
             exit => {
                 let reason = match exit {
@@ -448,6 +474,8 @@ where
                     ),
                 };
                 let mut c = fail(kind, None, Some(layers));
+                // a probe that did not finish is not decided: we stopped waiting
+                c.late = exit.is_none();
                 c.reason = Some(reason);
                 c.stderr = Some(ran.stderr).filter(|s| !s.is_empty());
                 c.fix = Some("run ratatoskr sandbox check --json and see the stderr".into());

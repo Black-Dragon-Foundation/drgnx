@@ -507,7 +507,7 @@ pub(crate) mod tests {
                 })
                 .unwrap()
             };
-            let began = saman::recv_timeout(b, &reached, Duration::from_secs(10)).is_ok();
+            let began = saman::recv_timeout(b, &reached, Duration::from_secs(10));
             let (done_tx, done) = mpsc::channel::<()>();
             let looking = {
                 let db = db.clone();
@@ -517,13 +517,13 @@ pub(crate) mod tests {
                 })
                 .unwrap()
             };
-            let answered = saman::recv_timeout(b, &done, Duration::from_secs(10)).is_ok();
+            let answered = saman::recv_timeout(b, &done, Duration::from_secs(10));
             // let everything go before any assert, so a failure leaves no thread waiting
             saman::delivered(release.send(()), "test: the release send");
             saman::join(b, ticking).unwrap();
             saman::join(b, looking).unwrap();
-            assert!(began, "the tick did not open the replaced file");
-            assert!(answered, "a look at the state waited for the open");
+            assert!(began.is_ok(), "the tick did not open the replaced file");
+            assert!(answered.is_ok(), "a look at the state waited for the open");
         })
         .unwrap();
     }

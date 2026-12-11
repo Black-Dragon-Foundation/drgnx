@@ -188,8 +188,11 @@ fn run_unchecked(
                 // (killed by `watch`) are gone
                 if let Some(done) = copier {
                     // a timeout is the stray process holding the pipe, which the group's kill ends; nothing to add
-                    if saman::recv_timeout(b, &done, DRAIN).is_err() {
-                        tracing::debug!("the job's log copy did not end within the drain wait");
+                    match saman::recv_timeout(b, &done, DRAIN) {
+                        Ok(()) => {}
+                        Err(_) => {
+                            tracing::debug!("the job's log copy did not end within the drain wait");
+                        }
                     }
                 }
             }

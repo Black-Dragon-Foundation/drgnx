@@ -209,13 +209,18 @@ impl Bridge {
     }
 
     /// The answer with ID, within WITHIN; the lines before it are dropped.
-    fn answer(&mut self, b: &saman::Blocking, id: u64, within: Duration) -> Option<Value> {
+    fn answer(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        within: Duration,
+    ) -> Result<Value, std::sync::mpsc::RecvTimeoutError> {
         let end = stund::real::instant() + within;
         loop {
             let left = end.saturating_duration_since(stund::real::instant());
-            let v = saman::recv_timeout(b, &self.lines, left).ok()?;
+            let v = saman::recv_timeout(b, &self.lines, left)?;
             if v["id"] == json!(id) {
-                return Some(v);
+                return Ok(v);
             }
         }
     }

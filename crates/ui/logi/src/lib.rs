@@ -124,19 +124,27 @@ impl Gpu {
         let Some((_, answer)) = &self.making else {
             return;
         };
+        // the error is whether the maker is gone: a wait that ran out says only that it is not there yet
         let made = match within {
-            None => answer.try_recv().ok(),
-            Some(d) => saman::recv_timeout(b, answer, d).ok(),
+            None => answer
+                .try_recv()
+                .map_err(|e| e == std::sync::mpsc::TryRecvError::Disconnected),
+            Some(d) => saman::recv_timeout(b, answer, d)
+                .map_err(|e| e == std::sync::mpsc::RecvTimeoutError::Disconnected),
         };
         match made {
-            None => {}
-            Some(Ok(dev)) => {
+            Err(false) => {}
+            Err(true) => {
+                self.making = None;
+                self.off("the thread that made the device ended without it".into());
+            }
+            Ok(Ok(dev)) => {
                 self.making = None;
                 self.dev = Some(dev);
                 self.state = State::Ready;
                 self.last_work = self.clock.now();
             }
-            Some(Err(why)) => {
+            Ok(Err(why)) => {
                 self.making = None;
                 self.off(why);
             }

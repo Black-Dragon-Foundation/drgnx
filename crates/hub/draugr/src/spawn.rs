@@ -753,9 +753,12 @@ mod tests {
         (r, w)
     }
 
-    /// Everything readable from `r` until EOF, or `None` when no EOF came within 30 s (a writer is still open; the
+    /// Everything readable from `r` until EOF, or the timeout when no EOF came within 30 s (a writer is still open; the
     /// deadline only bounds a failure).
-    fn read_to_eof(b: &saman::Blocking, r: OwnedFd) -> Option<String> {
+    fn read_to_eof(
+        b: &saman::Blocking,
+        r: OwnedFd,
+    ) -> Result<String, std::sync::mpsc::RecvTimeoutError> {
         let (tx, rx) = std::sync::mpsc::channel();
         saman::spawn_thread("read-to-eof", move |_| {
             let mut s = String::new();
@@ -767,7 +770,7 @@ mod tests {
             }
         })
         .unwrap();
-        saman::recv_timeout(b, &rx, Duration::from_secs(30)).ok()
+        saman::recv_timeout(b, &rx, Duration::from_secs(30))
     }
 
     fn pass(fd: &Arc<OwnedFd>, target: i32) -> PassFd {
@@ -814,11 +817,7 @@ mod tests {
                 let got: Vec<_> = reads.into_iter().map(|r| read_to_eof(b, r)).collect();
                 assert_eq!(
                     got,
-                    [
-                        Some("fd5\n".into()),
-                        Some("fd3\n".into()),
-                        Some("fd4\n".into())
-                    ]
+                    [Ok("fd5\n".into()), Ok("fd3\n".into()), Ok("fd4\n".into())]
                 );
 
                 // Targets that are the sources' own numbers, rotated: a dup2 in list order would overwrite a source
@@ -840,7 +839,7 @@ mod tests {
                 assert!(child.wait().await.unwrap().unwrap().success());
                 let got: Vec<_> = reads.into_iter().map(|r| read_to_eof(b, r)).collect();
                 let want: Vec<_> = (0..3)
-                    .map(|i| Some(format!("fd{}\n", nums[(i + 1) % 3])))
+                    .map(|i| Ok(format!("fd{}\n", nums[(i + 1) % 3])))
                     .collect();
                 assert_eq!(got, want);
             })
@@ -903,8 +902,8 @@ mod tests {
                 let mut child = spawn(spec).await.unwrap();
                 assert!(child.wait().await.unwrap().unwrap().success());
                 assert_eq!(
-                    read_to_eof(b, r).as_deref(),
-                    Some(""),
+                    read_to_eof(b, r),
+                    Ok(String::new()),
                     "a copy of the write end is still open"
                 );
             })
@@ -1094,7 +1093,7 @@ mod tests {
                 });
                 let mut child = spawn_pinned(spec).await.unwrap();
                 assert!(child.wait().await.unwrap().unwrap().success());
-                assert_eq!(read_to_eof(b, r).as_deref(), Some("pinned\n"));
+                assert_eq!(read_to_eof(b, r), Ok("pinned\n".to_owned()));
             })
         })
         .unwrap();

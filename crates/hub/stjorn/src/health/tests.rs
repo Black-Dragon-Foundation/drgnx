@@ -109,7 +109,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
             }
         });
         let answered = saman::spawn_blocking("test-health-answered", move |b| {
-            saman::recv_timeout(b, &done, Duration::from_secs(10)).is_ok()
+            saman::recv_timeout(b, &done, Duration::from_secs(10))
         })
         .await
         .unwrap();
@@ -119,7 +119,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
         check.await.unwrap().unwrap();
         assert_eq!(began, Ok(1), "the anchor work got the memory's anchors");
         assert!(
-            answered,
+            answered.is_ok(),
             "the store's read thread waited for the anchor work"
         );
     })

@@ -205,8 +205,10 @@ mod tests {
             stund::real::sleep_blocking(Duration::from_millis(200)); // the writer is inside open(2)
             let r = read_regular(fd.as_fd(), Path::new("p"), 16);
             assert!(matches!(r, Err(FsError::NotRegular)), "{r:?}");
+            // a look after a pause, not a wait whose end decides: nothing came from the writer
+            stund::real::sleep_blocking(Duration::from_millis(500));
             assert!(
-                saman::recv_timeout(b2, &rx, Duration::from_millis(500)).is_err(),
+                rx.try_recv().is_err(),
                 "the refusal opened the FIFO and released its writer"
             );
             // let the writer go

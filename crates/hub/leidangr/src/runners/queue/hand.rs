@@ -516,10 +516,8 @@ impl Queue {
         self.files.run(Box::new(move |_b| {
             saman::delivered(tx.send(()), "the file thread's turn");
         }));
-        assert!(
-            saman::recv_timeout(b2, &rx, std::time::Duration::from_secs(10)).is_ok(),
-            "the queue's file thread did not reach the test's turn within 10 s"
-        );
+        saman::recv_timeout(b2, &rx, std::time::Duration::from_secs(10))
+            .expect("the queue's file thread did not reach the test's turn within 10 s");
     }
 
     /// How many effects wait for an ack.
