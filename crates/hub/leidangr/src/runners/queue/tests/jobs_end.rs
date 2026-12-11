@@ -141,6 +141,46 @@ fn a_ready_that_lacks_a_running_job_ends_it_lost() {
     .unwrap();
 }
 
+// [D] pure (the artifact job of 2026-12-11, after the hub's restart: its job row ended cancelled at the stop wait, its attempt
+// stayed `running` and the runner list counted it): a job ended at its stop wait while its runner holds nothing leaves no
+// open attempt once the runner's `ready` lacks it, and its end stays the stop's
+#[test]
+fn a_ready_closes_the_attempt_of_a_job_that_ended_at_its_stop_wait() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            fetch_on_r1(&q);
+            let open = |q: &Queue| {
+                q.core(|st| {
+                    st.attempts
+                        .attempts()
+                        .filter(|(_, a)| a.runner == "r1" && a.state.open())
+                        .count()
+                })
+            };
+            q.stop_on_owner(&fetch_id(), "you", 102).unwrap();
+            let late = 102 + jb::STOP_WAIT_S + 1;
+            q.tick(late);
+            let job = stored(&q, &fetch_id()).await;
+            assert!(job.phase.ended().is_some(), "the stop wait ended it");
+            assert_eq!(open(&q), 1, "its attempt is still held open");
+            ready_listing(&q, "r1", 8000, &[], &[], late + 2, Some(vec![]));
+            assert_eq!(open(&q), 0, "the runner holds nothing: no open attempt");
+            let job = stored(&q, &fetch_id()).await;
+            assert!(
+                matches!(
+                    job.phase.ended().map(|e| &e.how),
+                    Some(crate::runners::job::How::Cancelled(_))
+                ),
+                "its end stays the stop's: {:?}",
+                job.phase
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (D7): a runner's `finished` frame whose result carries the compiler cache's hits and misses gives the job's end
 // its cache; the wire says it with the rate in whole percent. A result with none, and one with zero of both, give none.
 #[test]
