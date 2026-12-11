@@ -8,16 +8,17 @@ use std::time::Duration;
 /// How long a look for a count may go on before the test calls it failed. Never what makes anything pass.
 const FAILED_AFTER: Duration = Duration::from_secs(10);
 
-/// Whether F held, looked at again and again (the runtime goes on between looks) until FAILED_AFTER.
-async fn reached(mut f: impl FnMut() -> bool) -> bool {
+/// `Ok` once F held, looked at again and again (the runtime goes on between looks); `Elapsed` after FAILED_AFTER, which
+/// says only that the look stopped.
+async fn reached(mut f: impl FnMut() -> bool) -> Result<(), stund::Elapsed> {
     let begun = stund::real::instant();
     while !f() {
         if begun.elapsed() > FAILED_AFTER {
-            return false;
+            return Err(stund::Elapsed);
         }
         tokio::task::yield_now().await;
     }
-    true
+    Ok(())
 }
 
 /// A call of CLASS that holds one of its threads until the returned sender is used (or dropped).
@@ -42,12 +43,12 @@ fn a_full_class_does_not_block_another_class() {
     crate::block_on_current(async move {
         let (release, held) = hold(&HELD);
         assert!(
-            reached(|| HELD.now().running == 1).await,
+            reached(|| HELD.now().running == 1).await.is_ok(),
             "the first class holds its thread"
         );
         let other = crate::spawn("test-other", async { OTHER.run("test-other", |_| 7).await });
         assert!(
-            reached(|| other.is_finished()).await,
+            reached(|| other.is_finished()).await.is_ok(),
             "the other class answered while the first one is full"
         );
         assert_eq!(other.await.expect("joined").expect("ran"), 7);
@@ -69,7 +70,7 @@ fn a_class_past_its_queue_bound_answers_unavailable() {
     crate::block_on_current(async move {
         let (release, held) = hold(&FULL);
         assert!(
-            reached(|| FULL.now().running == 1).await,
+            reached(|| FULL.now().running == 1).await.is_ok(),
             "the thread is held"
         );
         let waiter = |n: u32| {
@@ -79,13 +80,13 @@ fn a_class_past_its_queue_bound_answers_unavailable() {
         };
         let (w1, w2) = (waiter(1), waiter(2));
         assert!(
-            reached(|| FULL.now().waiting == 2).await,
+            reached(|| FULL.now().waiting == 2).await.is_ok(),
             "two callers wait: {:?}",
             FULL.now()
         );
         let third = waiter(3);
         assert!(
-            reached(|| third.is_finished()).await,
+            reached(|| third.is_finished()).await.is_ok(),
             "the third call is answered at once, not queued"
         );
         let refused = third.await.expect("joined").expect_err("refused");

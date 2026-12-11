@@ -205,13 +205,15 @@ mod tests {
             let path = dir.path().join("hang-restarts");
             let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
                 read(b, &path) == [1_000, 2_000]
-            });
+            })
+            .is_ok();
             assert!(ok, "the record thread wrote {:?}", read(b, &path));
             hangs.stall("a stall\n".into());
             let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
                 eitri::read_string(b, &dir.path().join("last-stall.txt"), CAP).ok()
                     == Some("a stall\n".into())
-            });
+            })
+            .is_ok();
             assert!(ok, "the stall record was written");
             let again = Hangs::start(b, dir.path());
             assert_eq!(again.recent(2_500), 2);

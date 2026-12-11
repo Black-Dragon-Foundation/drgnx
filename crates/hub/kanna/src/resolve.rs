@@ -107,7 +107,16 @@ fn resolve_in(
                 ),
             });
         }
-        let text = version_output(b, &path);
+        // a program that is still running its `--version` is neither a shell nor a full browser as far as we know:
+        // nothing is chosen for it
+        let Ok(text) = version_output(b, &path, VERSION_TIMEOUT) else {
+            return Err(NotFound {
+                fix: format!(
+                    "`{program} --version` did not finish within {} ms, so its kind is not known: run again when the machine is quiet",
+                    VERSION_TIMEOUT.as_millis()
+                ),
+            });
+        };
         let kind = if text
             .as_deref()
             .is_some_and(|t| t.contains("HeadlessChrome"))
@@ -184,9 +193,15 @@ fn usable(b: &saman::Blocking, roots: &Roots, path: &Path) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
-/// The first line `PROGRAM --version` prints, or none (it did not run, or took too long).  Its environment is empty.
-fn version_output(b: &saman::Blocking, program: &Path) -> Option<String> {
-    let mut child = crate::proc::Command::new(program)
+/// The first line `PROGRAM --version` prints: none when it did not run or printed nothing; `Elapsed` when it was still
+/// running after LIMIT ([`VERSION_TIMEOUT`]; it is stopped then: nothing is known of what it would have printed).  Its
+/// environment is empty.
+fn version_output(
+    b: &saman::Blocking,
+    program: &Path,
+    limit: Duration,
+) -> Result<Option<String>, stund::Elapsed> {
+    let Ok(mut child) = crate::proc::Command::new(program)
         .arg("--version")
         .env_clear()
         .spawn(
@@ -195,25 +210,34 @@ fn version_output(b: &saman::Blocking, program: &Path) -> Option<String> {
             crate::proc::Io::Pipe,
             crate::proc::Io::Null,
         )
-        .ok()?;
+    else {
+        return Ok(None);
+    };
     // a blocking wait on a program outside the hub: real time, which a virtual clock would never end
-    let deadline = crate::clock::real_now() + VERSION_TIMEOUT;
+    let deadline = crate::clock::real_now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if crate::clock::real_now() < deadline => {
                 stund::real::sleep_blocking(Duration::from_millis(20));
             }
-            _ => {
+            Ok(None) => {
                 annall::done(child.kill(), "resolve");
                 annall::done(child.wait(), "resolve");
-                return None;
+                return Err(stund::Elapsed);
+            }
+            Err(_) => {
+                annall::done(child.kill(), "resolve");
+                annall::done(child.wait(), "resolve");
+                return Ok(None);
             }
         }
     }
-    let out = child.wait_with_output().ok()?;
+    let Ok(out) = child.wait_with_output() else {
+        return Ok(None);
+    };
     let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().next().map(|l| l.trim().to_string())
+    Ok(text.lines().next().map(|l| l.trim().to_string()))
 }
 
 /// The version number in a `--version` line ("HeadlessChrome 157.0.8103.38", "Chromium 120.0.1 fedora").
@@ -452,6 +476,37 @@ mod tests {
             )
             .unwrap();
             assert!(resolve_in(b, None, &roots(&root), &data).is_err());
+        })
+        .unwrap();
+    }
+
+    /// A `--version` that is still running at the limit is late, not "no version": the program's kind stays undecided.
+    #[test]
+    fn a_version_that_does_not_come_is_late_not_absent() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let slow = dir.path().join("slow");
+            script(b, &slow, "exec /bin/sleep 30");
+            let says = dir.path().join("says");
+            script(b, &says, "echo 'HeadlessChrome 157.0.8103.38'");
+            let silent = dir.path().join("silent");
+            script(b, &silent, "exit 0");
+            assert_eq!(
+                version_output(b, &slow, Duration::from_millis(200)),
+                Err(stund::Elapsed)
+            );
+            assert_eq!(
+                version_output(b, &says, Duration::from_secs(10)),
+                Ok(Some("HeadlessChrome 157.0.8103.38".into()))
+            );
+            assert_eq!(
+                version_output(b, &silent, Duration::from_secs(10)),
+                Ok(None)
+            );
+            assert_eq!(
+                version_output(b, &dir.path().join("none"), Duration::from_secs(1)),
+                Ok(None)
+            );
         })
         .unwrap();
     }

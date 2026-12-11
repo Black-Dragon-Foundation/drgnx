@@ -264,7 +264,7 @@ fn compaction_resumes_and_keeps_the_text() {
             edit(&mut b, at, 2, "Q", 9_999);
             model.splice(at..at + 2, "Q".chars());
         }
-        if b.compact_idle(Duration::ZERO) {
+        if b.compact_idle(Duration::ZERO).is_ok() {
             break;
         }
         step += 1;
@@ -276,7 +276,7 @@ fn compaction_resumes_and_keeps_the_text() {
     assert_eq!(text(&b), want2, "the text is kept");
     assert!(b.rope().chunk_count() < before, "fewer, fuller chunks");
     // a budget the virtual clock never reaches: one call, the whole pass
-    assert!(b.compact_idle(Duration::from_secs(1)));
+    assert!(b.compact_idle(Duration::from_secs(1)).is_ok());
     assert_eq!(text(&b), want2);
     drop(sb);
 }

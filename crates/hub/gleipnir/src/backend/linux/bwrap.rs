@@ -1,6 +1,7 @@
 //! The full tier: bwrap ≥ 0.12.0 from a root-owned path, its version floor, the sources opened and passed by fd
 //! (Task 7; docs/develop/gleipnir.md, "The bubblewrap argv"). The argv itself is the pure [`crate::bwrap`].
 
+use crate::backend::Probed;
 use crate::bwrap::{
     Hidden, HostLayout, InnerCommand, Mount, Opened, PrivateRoot, RootEntry, SYSTEM_READS,
     USR_MERGED, planned, resolver_bindable, version_at_floor,
@@ -25,19 +26,25 @@ pub fn find(b: &saman::Blocking) -> Result<(TrustedProgram, (u32, u32, u32)), Re
 }
 
 /// The bwrap the check reports: the first root-owned candidate (or `only`) and the version it prints, whatever the
-/// version is (the floor is [`find`]'s to enforce). `None` when none is root-owned or its version is unreadable.
-pub fn probe(
-    b: &saman::Blocking,
-    only: Option<&Path>,
-) -> Option<(std::path::PathBuf, (u32, u32, u32))> {
+/// version is (the floor is [`find`]'s to enforce). [`Probed::Absent`] when none is root-owned or its version is
+/// unreadable; [`Probed::Late`] when its `--version` did not finish in time (nothing is known of the bwrap then).
+pub(crate) fn probe(b: &saman::Blocking, only: Option<&Path>) -> Probed {
     let all: Vec<&Path> = match only {
         Some(p) => vec![p],
         None => CANDIDATES.iter().map(Path::new).collect(),
     };
-    let prog = trusted_program(b, &all).ok()?;
-    let out = version_output(b, &prog.path, VERSION_DEADLINE).ok()?;
-    let version = crate::bwrap::parse_version(&out).ok()?;
-    Some((prog.path, version))
+    let Ok(prog) = trusted_program(b, &all) else {
+        return Probed::Absent;
+    };
+    let out = match version_output(b, &prog.path, VERSION_DEADLINE) {
+        Ok(out) => out,
+        Err(no) if no.late => return Probed::Late,
+        Err(_) => return Probed::Absent,
+    };
+    match crate::bwrap::parse_version(&out) {
+        Ok(version) => Probed::Found(prog.path, version),
+        Err(_) => Probed::Absent,
+    }
 }
 
 /// The first of `candidates` that only root can change (`eitri::trusted_program`), run with `--version` within
@@ -61,20 +68,30 @@ fn find_with(
             names.join(", ")
         ))
     })?;
-    let out = version_output(b, &prog.path, deadline)?;
+    let out = version_output(b, &prog.path, deadline).map_err(|no| no.refusal)?;
     let version = version_at_floor(&out)?;
     Ok((prog, version))
 }
 
+/// Why `--version` gave no text: the refusal (a bwrap that is not shown to work is not used, so a run that ran out
+/// refuses too), and whether the time ran out before anything was known.
+struct NoVersion {
+    refusal: Refusal,
+    late: bool,
+}
+
 /// What `PROGRAM --version` prints, run with an empty environment and no stdin. Past `deadline` it is killed and
-/// refused; a failing exit or output that is not UTF-8 is refused too.
+/// refused (as late: only that we stopped waiting); a failing exit or output that is not UTF-8 is refused too.
 fn version_output(
     b2: &saman::Blocking,
     program: &Path,
     deadline: Duration,
-) -> Result<String, Refusal> {
+) -> Result<String, NoVersion> {
     let what = format!("{} --version", program.display());
-    let failed = |why: String| malformed(format!("{what}: {why}"));
+    let failed = |why: String| NoVersion {
+        refusal: malformed(format!("{what}: {why}")),
+        late: false,
+    };
     let spec = draugr::Spec {
         program: program.to_path_buf(),
         args: vec!["--version".into()],
@@ -91,13 +108,35 @@ fn version_output(
             .map_err(|e| failed(format!("cannot run it ({e})")))?,
     )
     .map_err(|_| failed("cannot run it (its thread panicked)".into()))?
-    .map_err(failed)?;
+    .map_err(|run| match run {
+        Run::Failed(why) => failed(why),
+        Run::Late(waited) => NoVersion {
+            refusal: malformed(format!(
+                "{what}: no answer within {} ms",
+                waited.as_millis()
+            )),
+            late: true,
+        },
+    })?;
     String::from_utf8(answer).map_err(|_| failed("its output is not UTF-8".into()))
+}
+
+/// Why a `--version` probe gave no text.
+enum Run {
+    /// It did not finish within the time (it was ended).
+    Late(Duration),
+    Failed(String),
+}
+
+impl From<String> for Run {
+    fn from(why: String) -> Run {
+        Run::Failed(why)
+    }
 }
 
 /// Runs SPEC, a `--version` probe: its first 4096 bytes of stdout when it exits successfully within DEADLINE, else why
 /// not. Its whole process group is ended when the deadline passes.
-fn version_run(spec: draugr::Spec, deadline: Duration) -> Result<Vec<u8>, String> {
+fn version_run(spec: draugr::Spec, deadline: Duration) -> Result<Vec<u8>, Run> {
     let pool = saman::Executor::new(1).map_err(|e| format!("cannot run it ({e})"))?;
     pool.block_on(async {
         let mut child = draugr::spawn(spec)
@@ -112,14 +151,14 @@ fn version_run(spec: draugr::Spec, deadline: Duration) -> Result<Vec<u8>, String
                     .wait_deadline(Duration::ZERO)
                     .await
                     .map_err(|e| format!("cannot wait for it ({e})"))?;
-                return Err(format!("no answer within {} ms", deadline.as_millis()));
+                return Err(Run::Late(deadline));
             }
         };
         let status = waited
             .map_err(|e| format!("cannot wait for it ({e})"))?
             .ok_or_else(|| "cannot wait for it (already waited for)".to_string())?;
         if !status.success() {
-            return Err(format!("exited with {status}"));
+            return Err(format!("exited with {status}").into());
         }
         // It has exited: what it wrote is in the pipe already. Read that and no more, without waiting for an end a child
         // of its own may hold open: a pipe with nothing more to read right now is the end.

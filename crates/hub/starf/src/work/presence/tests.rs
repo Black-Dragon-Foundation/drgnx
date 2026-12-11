@@ -920,10 +920,10 @@ fn presence_get_never_joins_a_thread_on_a_worker() {
                 live.file_asked(&file, T).await
             })
         };
-        let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1);
+        let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1).is_ok();
         assert!(waits, "the lookup waits for a git thread: {:?}", GIT.now());
         let probe = rt.spawn("test:probe", async { 1 });
-        let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished());
+        let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished()).is_ok();
         assert!(free, "another task ran on the pool's only worker");
         assert!(!asked.is_finished(), "the lookup went on without git");
         held.release();

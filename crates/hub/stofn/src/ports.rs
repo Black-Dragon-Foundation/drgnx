@@ -304,7 +304,7 @@ pub fn output_within(
     // past WITHIN the child's group is killed (draugr's deadline)
     cmd.deadline(within).output(b).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
-            villa::Error::invalid(format!(
+            villa::Error::timeout(format!(
                 "{name} did not answer within {} ms (killed)",
                 within.as_millis()
             ))

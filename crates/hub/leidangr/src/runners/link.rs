@@ -689,7 +689,7 @@ pub(super) mod tests {
                     .unwrap();
             });
             assert!(
-                raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1),
+                raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1).is_ok(),
                 "the write waits for a file thread: {:?}",
                 FS.now()
             );
@@ -705,7 +705,8 @@ pub(super) mod tests {
                         upto = Some(u);
                     }
                     upto.is_some()
-                }),
+                })
+                .is_ok(),
                 "the frame was logged once the class was free"
             );
             assert_eq!(upto, Some(5));
@@ -767,12 +768,12 @@ pub(super) mod tests {
                 .unwrap();
         });
         assert!(
-            raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1),
+            raun::wait_for(Duration::from_secs(10), || FS.now().waiting >= 1).is_ok(),
             "the append waits for a file thread: {:?}",
             FS.now()
         );
         assert!(
-            raun::wait_for(Duration::from_secs(10), || pongs.try_recv().is_ok()),
+            raun::wait_for(Duration::from_secs(10), || pongs.try_recv().is_ok()).is_ok(),
             "the ping behind the held append was answered"
         );
         assert!(
@@ -791,7 +792,8 @@ pub(super) mod tests {
                     });
                 }
                 order.len() >= 2
-            }),
+            })
+            .is_ok(),
             "both events came: {order:?}"
         );
         assert_eq!(order, ["logged", "bye"]);

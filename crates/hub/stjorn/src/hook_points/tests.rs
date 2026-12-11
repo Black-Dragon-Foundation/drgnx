@@ -363,13 +363,14 @@ fn loading_plugins_waits_for_the_cpu_class_without_blocking_a_worker() {
     };
     assert!(
         raun::wait_for(std::time::Duration::from_secs(10), || CPU.now().waiting
-            >= 1),
+            >= 1)
+        .is_ok(),
         "the load waits for a CPU thread: {:?}",
         CPU.now()
     );
     let probe = rt.spawn("test:probe", async { 1 });
     assert!(
-        raun::wait_for(std::time::Duration::from_secs(10), || probe.is_finished()),
+        raun::wait_for(std::time::Duration::from_secs(10), || probe.is_finished()).is_ok(),
         "another task ran on the pool's only worker"
     );
     held.release();

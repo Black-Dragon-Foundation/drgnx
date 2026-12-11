@@ -14,16 +14,17 @@ const HELD_FOR: Duration = Duration::from_secs(30);
 /// How often a held thread and a look at a count check again.
 const LOOK: Duration = Duration::from_millis(2);
 
-/// F looked at every few ms, at most WITHIN of real time (a bound on a failure, never what makes a test pass): whether it
-/// held. A test asserts the answer, so a failure says what was awaited.
-pub fn wait_for(within: Duration, mut f: impl FnMut() -> bool) -> bool {
+/// F looked at every few ms, at most WITHIN of real time (a bound on a failure, never what makes a test pass): `Ok` once
+/// it held, `Elapsed` when the bound passed first (only that we stopped looking). A test asserts `is_ok`, so a failure
+/// says what was awaited.
+pub fn wait_for(within: Duration, mut f: impl FnMut() -> bool) -> Result<(), stund::Elapsed> {
     let begun = stund::real::instant();
     loop {
         if f() {
-            return true;
+            return Ok(());
         }
         if begun.elapsed() > within {
-            return false;
+            return Err(stund::Elapsed);
         }
         stund::real::sleep_blocking(LOOK);
     }
@@ -72,7 +73,7 @@ pub fn hold(handle: &saman::Handle, class: &'static Class) -> Hold {
         class.now().running >= class.threads()
     });
     assert!(
-        all,
+        all.is_ok(),
         "the class `{}` was not taken: {:?}",
         class.name(),
         class.now()
