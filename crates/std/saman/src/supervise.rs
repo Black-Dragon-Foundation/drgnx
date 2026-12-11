@@ -279,6 +279,11 @@ impl Supervised {
             ChildState::Down { .. } => 3,
         };
         self.beat.busy(label);
+        // a child that runs, or is down, is waited on, not worked on: the owner makes no progress by design, and an old
+        // beat there is no stall (the label stays)
+        if matches!(next, ChildState::Running | ChildState::Down { .. }) {
+            self.beat.idle();
+        }
         for effect in &effects {
             match effect {
                 Effect::Warn(text) => tracing::warn!(child = self.name, "{text}"),
