@@ -24,7 +24,16 @@ fn quiet(deny: Option<libc::c_long>) -> Opts {
     }
 }
 
+/// Seccomp is Linux's: elsewhere the filter is refused before the fork, never silently left off.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_denied_syscall_is_refused_where_there_is_no_seccomp() {
+    let err = spawn_std(&spec("uname"), &quiet(Some(1))).expect_err("a refusal");
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{err}");
+}
+
 /// `uname` asks the kernel for `uname(2)`: the same program ends 0 without the filter and not 0 with it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_denied_syscall_fails_in_the_child_and_only_there() {
     saman::entry(|b| {
@@ -42,6 +51,7 @@ fn a_denied_syscall_fails_in_the_child_and_only_there() {
     .unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_syscall_number_out_of_range_is_refused_before_the_fork() {
     saman::entry(|b| {

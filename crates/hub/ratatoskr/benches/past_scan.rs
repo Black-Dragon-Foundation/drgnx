@@ -1,7 +1,7 @@
 //! Past sessions' warm scan (design §7, the manager's bound on a scan): 5,000 Claude session files over 100
 //! project folders in a temp home, one full scan, then 200 scans for one session file the OS named, with nothing
 //! changed (what the watcher's event costs).  Each scan's thread CPU time
-//! is measured (`getrusage(RUSAGE_THREAD)`); the 95th percentile must stay under 4 ms.  Ignored in normal runs; the
+//! is measured (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`, on Linux and on a Mac); the 95th percentile must stay under 4 ms.  Ignored in normal runs; the
 //! perf lane runs it pinned:
 //! `perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --bench past_scan -- --ignored
 //! --nocapture --test-threads 1`.  The files are made here from fixed arithmetic.
@@ -12,14 +12,17 @@ use std::time::Duration;
 use ratatoskr::agents::past::{History, Roots};
 
 fn thread_cpu() -> Duration {
-    let mut u = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    // SAFETY: getrusage fills the struct it is given.
-    let u = unsafe {
-        assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, u.as_mut_ptr()), 0);
-        u.assume_init()
+    // `RUSAGE_THREAD` is Linux's; the thread's CPU clock reads the same on Linux and on a Mac
+    let mut t = std::mem::MaybeUninit::<libc::timespec>::zeroed();
+    // SAFETY: clock_gettime fills the struct it is given.
+    let t = unsafe {
+        assert_eq!(
+            libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, t.as_mut_ptr()),
+            0
+        );
+        t.assume_init()
     };
-    let t = |v: libc::timeval| Duration::new(v.tv_sec as u64, v.tv_usec as u32 * 1000);
-    t(u.ru_utime) + t(u.ru_stime)
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
 }
 
 fn write_files(b: &saman::Blocking, home: &Path) {
