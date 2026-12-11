@@ -215,7 +215,8 @@ pub struct LocalRunner {
     sys_root: PathBuf,
     /// The ladder's state: what it did last and how long it waits ([`forseti::ladder::step`]).
     ladder_state: std::sync::Mutex<forseti::Ladder>,
-    /// The machine's job-sizing settings.
+    /// The machine's job-sizing settings (the ladder's, which only a Linux probe feeds).
+    #[cfg(target_os = "linux")]
     sizing: forseti::SizingSettings,
     /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
     /// (the shell re-read its knobs on every try): `battery_ok`, the laptop-only mode's end (0: none) and the per-job
@@ -293,6 +294,7 @@ impl LocalRunner {
     }
 
     /// Sets or clears why jobs are admitted by count: the one writer of [`LocalRunner::degraded`]'s state.
+    #[cfg(target_os = "linux")]
     fn set_degraded(&self, to: Option<ProbeDown>) {
         *saman::lock(&self.degraded) = to;
     }
@@ -389,6 +391,7 @@ impl LocalRunner {
             root: folder.to_path_buf(),
             sys_root: PathBuf::from("/sys"),
             ladder_state: std::sync::Mutex::new(forseti::Ladder::default()),
+            #[cfg(target_os = "linux")]
             sizing: forseti::SizingSettings::default(),
             battery_ok: AtomicBool::new(false),
             heavy_until: AtomicU64::new(0),

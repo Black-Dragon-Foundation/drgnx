@@ -1245,7 +1245,7 @@ fn mac_forks_keep_to_their_port_block() {
                 crate::clock::spawn("test:lsof-sweep", async move {
                     let mut seen = vec![];
                     while !done.load(Ordering::Relaxed) {
-                        let groups = held.lock().unwrap().clone();
+                        let groups = saman::lock(&held).clone();
                         if !groups.is_empty() {
                             seen.extend(
                                 crate::clock::blocking(move |b| sockets_of(b, &groups))
@@ -1268,7 +1268,7 @@ fn mac_forks_keep_to_their_port_block() {
                 Ok(v) => v,
                 Err(_) => {
                     done.store(true, Ordering::Relaxed);
-                    let groups = f.groups.lock().unwrap().clone();
+                    let groups = saman::lock(&f.groups).clone();
                     // the report runs ps, lsof and log: on a blocking thread
                     crate::clock::blocking(move |b| {
                         stuck(b, &groups);
