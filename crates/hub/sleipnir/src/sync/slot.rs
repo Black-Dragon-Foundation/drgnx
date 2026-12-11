@@ -610,7 +610,7 @@ fn clone(_b: &saman::Blocking, to: &fs::File, from: &fs::File) -> bool {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn clone(_: &fs::File, _: &fs::File) -> bool {
+fn clone(_b: &saman::Blocking, _: &fs::File, _: &fs::File) -> bool {
     false
 }
 
@@ -1058,7 +1058,7 @@ mod tests {
                 private_copy(b, &p, &dest).unwrap(),
                 CopyKind::Reflink
             ));
-            assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
+            assert_eq!(testutil::tree(b, &dest), testutil::tree(b, &p.slot));
         })
         .unwrap();
     }

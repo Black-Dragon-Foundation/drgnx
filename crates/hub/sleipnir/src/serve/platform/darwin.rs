@@ -13,7 +13,6 @@ use crate::linux::reserve::{self, Reservations};
 use crate::linux::resize::{Resize, Sized};
 use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineState, Profile};
-use std::fs;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
@@ -33,7 +32,7 @@ pub struct DarwinPlatform {
 }
 
 impl DarwinPlatform {
-    pub fn new(cfg: &Config, exe: &Path) -> villa::Result<DarwinPlatform> {
+    pub fn new(b: &saman::Blocking, cfg: &Config, exe: &Path) -> villa::Result<DarwinPlatform> {
         pressure::start();
         Ok(DarwinPlatform {
             root: cfg.root.clone(),
@@ -42,7 +41,7 @@ impl DarwinPlatform {
             profile: cfg.profile,
             allow: cfg.allow,
             exe: exe.to_path_buf(),
-            raw: std::sync::Mutex::new(probe::read(&cfg.root)),
+            raw: std::sync::Mutex::new(probe::read(b, &cfg.root)),
         })
     }
 
@@ -88,12 +87,7 @@ fn available_mib(total: u64) -> u64 {
 }
 
 impl Platform for DarwinPlatform {
-    fn machine(
-        &self,
-        _b: &saman::Blocking,
-        now: u64,
-        _limits: &Limits,
-    ) -> io::Result<MachineState> {
+    fn machine(&self, b: &saman::Blocking, now: u64, _limits: &Limits) -> io::Result<MachineState> {
         let (total, boot_id) = {
             let raw = saman::lock(&self.raw);
             (
@@ -104,6 +98,7 @@ impl Platform for DarwinPlatform {
         let disk = rustix::fs::statvfs(&self.root).map_err(io::Error::from)?;
         let gb = |blocks: u64| blocks * disk.f_frsize / 1_000_000_000;
         let batt = crate::linux::run::limited(
+            b,
             Path::new("/usr/bin/pmset"),
             &["-g", "batt"],
             &[],
@@ -112,10 +107,10 @@ impl Platform for DarwinPlatform {
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
         let others = self
-            .reservations()
-            .read_others(&self.scheduler())
+            .reservations(b)
+            .read_others(b, &self.scheduler())
             .into_iter()
-            .filter(|r| r.boot_id == boot_id && reserve::alive(r.pid, r.start_time))
+            .filter(|r| r.boot_id == boot_id && reserve::alive(b, r.pid, r.start_time))
             .collect();
         Ok(MachineState {
             name: self.name.clone(),
@@ -128,7 +123,7 @@ impl Platform for DarwinPlatform {
             disk_free_gb: gb(disk.f_bavail),
             disk_total_gb: gb(disk.f_blocks),
             disk_unused_gib: 0,
-            disk_health: crate::sync::fs::machine_readings(std::slice::from_ref(&self.root))
+            disk_health: crate::sync::fs::machine_readings(b, std::slice::from_ref(&self.root))
                 .first()
                 .map(|r| r.health())
                 .unwrap_or_default(),
@@ -143,12 +138,8 @@ impl Platform for DarwinPlatform {
         })
     }
 
-    fn fs_readings(
-        &self,
-        _b: &saman::Blocking,
-        roots: &[PathBuf],
-    ) -> Vec<forseti::disk::FsReading> {
-        crate::sync::fs::machine_readings(roots)
+    fn fs_readings(&self, b: &saman::Blocking, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        crate::sync::fs::machine_readings(b, roots)
     }
 
     fn limits(&self, _b: &saman::Blocking, profile: Profile) -> Limits {
@@ -162,13 +153,13 @@ impl Platform for DarwinPlatform {
         saman::lock(&self.raw).boot_session.clone()
     }
 
-    fn contract(&self, _b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
+    fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
         // read outside the lock: the probe runs commands, and the other calls read the last one meanwhile
-        let fresh = probe::read(&self.root);
+        let fresh = probe::read(b, &self.root);
         *saman::lock(&self.raw) = fresh;
         let others = self
-            .reservations()
-            .read_others(&self.scheduler())
+            .reservations(b)
+            .read_others(b, &self.scheduler())
             .into_iter()
             .map(|r| r.scheduler)
             .collect();
@@ -189,8 +180,8 @@ impl Platform for DarwinPlatform {
         Reservations::at(&self.root.join("run"))
     }
 
-    fn start_time(&self, _b: &saman::Blocking, pid: u32) -> io::Result<u64> {
-        reserve::start_time(pid)
+    fn start_time(&self, b: &saman::Blocking, pid: u32) -> io::Result<u64> {
+        reserve::start_time(b, pid)
     }
 
     fn current_mib(&self, _b: &saman::Blocking, _id: &str) -> Option<u64> {
@@ -221,6 +212,7 @@ impl Platform for DarwinPlatform {
             let text = req.net_hosts.join("\n") + "\n";
             crate::net::allow_list(&text)?;
             eitri::replace_file(
+                b,
                 std::path::Path::new(&dir.join(proxy::ALLOW)),
                 AsRef::<[u8]>::as_ref(&text),
             )
@@ -238,7 +230,7 @@ impl Platform for DarwinPlatform {
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
         let marker = format!("{}/{id}/{}", self.hub_id, meta.r.attempt);
-        let records = tools::records_for(&self.root, &meta.spec.features)?;
+        let records = tools::records_for(b, &self.root, &meta.spec.features)?;
         let tools_dir = self.root.join("tools");
         let bin = self.root.join("bin");
         let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
@@ -275,18 +267,24 @@ impl Platform for DarwinPlatform {
                 .collect(),
             env_deny: vec![],
         };
-        let valid = gleipnir::validate(spec, &ctx, gleipnir::spec::Target::Macos)
+        let valid = gleipnir::validate(b, spec, &ctx, gleipnir::spec::Target::Macos)
             .map_err(|r| villa::Error::unavailable(format!("the job's sandbox: {}", r.message)))?;
-        let mac = {
+        // the token's call runs after the lock is let go
+        let (developer_dir, darwin_user_dir) = {
             let raw = saman::lock(&self.raw);
-            sandbox::mac_context(&raw.developer_dir, &raw.darwin_user_dir)
-                .map_err(|e| villa::Error::unavailable(format!("the job's profile: {e}")))?
+            (raw.developer_dir.clone(), raw.darwin_user_dir.clone())
         };
+        let mac = sandbox::mac_context(b, &developer_dir, &darwin_user_dir)
+            .map_err(|e| villa::Error::unavailable(format!("the job's profile: {e}")))?;
         let profile = gleipnir::sbpl::profile(&valid, &mac)
             .map_err(|r| villa::Error::unavailable(format!("the job's profile: {}", r.message)))?;
         let sb = dir.join("job.sb");
-        eitri::replace_file(std::path::Path::new(&sb), AsRef::<[u8]>::as_ref(&profile))
-            .map_err(|e| villa::Error::unavailable(format!("job.sb: {e}")))?;
+        eitri::replace_file(
+            b,
+            std::path::Path::new(&sb),
+            AsRef::<[u8]>::as_ref(&profile),
+        )
+        .map_err(|e| villa::Error::unavailable(format!("job.sb: {e}")))?;
         let mut argv = vec![
             jobexec::SANDBOX_EXEC.to_string(),
             "-f".into(),
@@ -322,9 +320,10 @@ impl Platform for DarwinPlatform {
             }),
             cache_stats: None,
         }
-        .write(dir)
+        .write(b, dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;
         let pid = attempt::launch(
+            b,
             dir,
             &self.exe,
             &[std::ffi::OsStr::new("job-exec"), dir.as_os_str()],
@@ -345,7 +344,7 @@ impl Platform for DarwinPlatform {
     /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.
     fn list_units(
         &self,
-        _b: &saman::Blocking,
+        b: &saman::Blocking,
         req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<String> {
@@ -361,6 +360,7 @@ impl Platform for DarwinPlatform {
         ];
         args.extend(argv[1..].iter().cloned());
         let out = crate::tool::limited(
+            b,
             Path::new("sh"),
             &args,
             &[],
@@ -375,13 +375,13 @@ impl Platform for DarwinPlatform {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
-        attempt::active(Path::new(unit))
+    fn active(&self, b: &saman::Blocking, unit: &str) -> bool {
+        attempt::active(b, Path::new(unit))
     }
 
     fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
         for d in self.dirs_of(b, id) {
-            attempt::kill(&d)
+            attempt::kill(b, &d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
         Ok(())
@@ -445,12 +445,14 @@ impl Platform for DarwinPlatform {
         Box::new(move |b| {
             // SAFETY: getpid has no failure
             let me = unsafe { libc::getpid() };
-            let runs = |job: &str, n: u32| attempt::active(&attempts::dir(&root, job, n));
-            memwatch::kill_all(&memwatch::strays(&memwatch::marked(me), &hub_id, runs));
+            let runs = |job: &str, n: u32| attempt::active(b, &attempts::dir(&root, job, n));
+            memwatch::kill_all(&memwatch::strays(&memwatch::marked(b, me), &hub_id, runs));
             let seen = cleanup::Seen {
                 containers: serde_json::Value::Array(vec![]),
                 units: vec![],
-                folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
+                folders: attempts::scan(b, &root, &|unit: &str| {
+                    attempt::active(b, Path::new(unit))
+                }),
                 slices: None,
             };
             cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));

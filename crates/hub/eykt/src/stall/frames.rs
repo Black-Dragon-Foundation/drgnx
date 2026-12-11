@@ -19,21 +19,27 @@
 //! hub: a thread in a syscall that a signal ends early (a `poll`) is woken by it once. A thread in uninterruptible disk
 //! sleep takes the signal when its call returns, and shows the frames that called it. Linux only.
 
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 /// How many frames a stall's line names, from the innermost.
+#[cfg(target_os = "linux")]
 pub const TOP: usize = 8;
 
 /// How long the watchdog waits for the thread to run the handler (on the real clock).
+#[cfg(target_os = "linux")]
 const WAIT: Duration = Duration::from_millis(200);
 
 /// The most raw addresses the handler keeps: the handler's own frames come first and are dropped.
+#[cfg(target_os = "linux")]
 const RAW: usize = 32;
 
 /// What the line says when the thread did not run the handler within [`WAIT`] (it blocks the signal, or is not scheduled).
+#[cfg(target_os = "linux")]
 pub const SILENT: &str = "no frames (the thread did not answer the signal)";
 
 /// What the line says on a libc whose unwinder may take a lock.
+#[cfg(target_os = "linux")]
 const UNSAFE_LIBC: &str = "no frames (this libc's unwinder is not async-signal-safe)";
 
 #[cfg(target_os = "linux")]
@@ -214,7 +220,7 @@ pub fn top(b: &saman::Blocking, tid: i64) -> String {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _unused = tid;
+        let _unused = (b, tid);
         "no frames (off Linux)".into()
     }
 }

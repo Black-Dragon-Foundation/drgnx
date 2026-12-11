@@ -954,8 +954,8 @@ fn fault_plugin(b: &saman::Blocking, root: &Path) -> Installed {
     eitri::fs::create_dir_all(b, &dir).unwrap();
     let manifest = json!({"name": "fault", "version": "0.1.0", "abilities": [
         {"name": "echo", "description": "Faults.", "input_schema": {"type": "object"}}]});
-    eitri::replace_file(&dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
-    eitri::replace_file(&dir.join("plugin.wasm"), &wat::parse_str(text).unwrap()).unwrap();
+    eitri::replace_file(b, &dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
+    eitri::replace_file(b, &dir.join("plugin.wasm"), &wat::parse_str(text).unwrap()).unwrap();
     find(b, root, "fault")
 }
 

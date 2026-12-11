@@ -129,7 +129,7 @@ pub fn start_time(b: &saman::Blocking, pid: u32) -> io::Result<u64> {
 
 /// The start time of process PID, as [`alive`] compares it: `proc_pidinfo`'s start, in microseconds since the epoch.
 #[cfg(target_os = "macos")]
-pub fn start_time(pid: u32) -> io::Result<u64> {
+pub fn start_time(_b: &saman::Blocking, pid: u32) -> io::Result<u64> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: a buffer of SIZE bytes for one proc_bsdinfo

@@ -39,7 +39,7 @@ pub fn native(b: &saman::Blocking, cfg: &super::Config) -> villa::Result<Box<dyn
     #[cfg(target_os = "linux")]
     let platform = LinuxPlatform::new(b, cfg, &exe)?;
     #[cfg(target_os = "macos")]
-    let platform = DarwinPlatform::new(cfg, &exe)?;
+    let platform = DarwinPlatform::new(b, cfg, &exe)?;
     Ok(Box::new(platform))
 }
 

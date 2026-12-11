@@ -332,7 +332,10 @@ impl Fixture {
             sentinel(name, Box::new(move || trip(|b| trip_unix(b, &path))));
         }
         let abstract_name = addrs.abstract_name.clone();
-        sentinel("abstract", Box::new(move || trip_abstract(&abstract_name)));
+        sentinel(
+            "abstract",
+            Box::new(move || trip(|b| trip_abstract(b, &abstract_name))),
+        );
         for (name, addr) in [
             ("tcp-lo", Some(addrs.tcp_lo)),
             ("upstream", Some(addrs.upstream)),
@@ -742,7 +745,7 @@ fn trip_unix(b: &saman::Blocking, path: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn trip_abstract(name: &str) -> io::Result<()> {
+fn trip_abstract(_b: &saman::Blocking, name: &str) -> io::Result<()> {
     use std::os::linux::net::SocketAddrExt;
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(name)?;
     let s = std::os::unix::net::UnixStream::connect_addr(&addr)?;
@@ -752,8 +755,8 @@ fn trip_abstract(name: &str) -> io::Result<()> {
 
 /// The listener `abstract_listener` made on a path.
 #[cfg(not(target_os = "linux"))]
-fn trip_abstract(name: &str) -> io::Result<()> {
-    trip_unix(&std::env::temp_dir().join(format!("{name}.sock")))
+fn trip_abstract(b: &saman::Blocking, name: &str) -> io::Result<()> {
+    trip_unix(b, &std::env::temp_dir().join(format!("{name}.sock")))
 }
 
 fn trip_tcp(b: &saman::Blocking, addr: SocketAddr) -> io::Result<()> {
