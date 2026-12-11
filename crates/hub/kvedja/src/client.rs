@@ -334,6 +334,61 @@ impl Client {
     }
 }
 
+/// Whether the hub's watchdog holds the hub alive, read from the control socket CTL's `health` (a thread of its own
+/// answers it while the hub's runtime is blocked): the beats are not stalled. A socket that cannot be reached is a hub
+/// that is gone; one that does not answer within SLICE is a hub the watchdog has not judged, and is held.
+pub(crate) fn watchdog_holds(b: &saman::Blocking, ctl: &Path, slice: Duration) -> bool {
+    match crate::control::client::ask(b, ctl, "health", slice) {
+        Ok(v) => v["ok"].as_bool().unwrap_or(true),
+        Err(e) => e.kind() == villa::Kind::Timeout,
+    }
+}
+
+/// A connection whose every call waits for its answer for as long as the hub's watchdog holds the hub alive (ALIVE,
+/// asked after each SLICE with no line), never for a deadline: a busy hub answers late, and a late answer is still the
+/// answer. A hub that is gone ends the call as [`villa::Kind::Unavailable`]. A command that follows a job or a check
+/// holds one of these, so no clock decides its result.
+pub struct Patient<'a> {
+    client: Client,
+    slice: Duration,
+    alive: &'a mut dyn FnMut() -> bool,
+}
+
+impl<'a> Patient<'a> {
+    pub fn new(client: Client, slice: Duration, alive: &'a mut dyn FnMut() -> bool) -> Self {
+        Patient {
+            client,
+            slice,
+            alive,
+        }
+    }
+
+    /// METHOD with PARAMS: the result, or the error as "code: message".
+    pub fn call(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+        self.call_keeping(method, params, &mut |_, _| {})
+    }
+
+    /// [`Patient::call`], where each event that comes before the answer goes to KEEP.
+    pub fn call_keeping(
+        &mut self,
+        method: &str,
+        params: Value,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Value> {
+        let mut wait = Wait::While {
+            slice: self.slice,
+            alive: &mut *self.alive,
+        };
+        self.client.call_waiting(method, params, &mut wait, keep)
+    }
+
+    /// The next event the hub sends; none when WITHIN passes without one (that is not a verdict on the hub: the next
+    /// call asks its watchdog).
+    pub fn event(&mut self, within: Duration) -> villa::Result<Option<(String, Value)>> {
+        self.client.event(within)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +561,50 @@ mod tests {
                 .unwrap();
             assert_eq!(got["pid"], 7);
             assert!(looks >= 1, "the watchdog was asked while the call waited");
+        })
+        .unwrap();
+    }
+
+    /// [D] a call of a [`Patient`] on a hub that answers later than any slice (the switch proof run: the hub made
+    /// artifacts while `jobs check --wait` asked for the check's state) gets the real answer, not "gave up waiting"
+    #[test]
+    fn a_patient_connection_gets_the_answer_of_a_hub_busier_than_its_slice() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let (socket, _) = stub_late(b, &dir, None, Duration::from_millis(400));
+            let c = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let mut looks = 0;
+            let mut alive = || {
+                looks += 1;
+                true
+            };
+            let mut p = Patient::new(c, Duration::from_millis(50), &mut alive);
+            let got = p.call("status", json!({})).unwrap();
+            assert_eq!(got["pid"], 7);
+            drop(p);
+            assert!(looks >= 1, "the watchdog was asked while the call waited");
+        })
+        .unwrap();
+    }
+
+    /// [D] a hub the watchdog no longer holds ends a patient call as unavailable, whatever the slice: not as a timeout
+    /// (the check still runs in a hub that comes back, and the message says what to run next)
+    #[test]
+    fn a_patient_connection_ends_as_unavailable_when_the_hub_is_not_held() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let (socket, _) = stub_late(b, &dir, None, Duration::from_secs(3));
+            let c = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let mut alive = || false;
+            let mut p = Patient::new(c, Duration::from_millis(50), &mut alive);
+            let e = p.call("status", json!({})).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
         })
         .unwrap();
     }
