@@ -302,26 +302,17 @@ impl Platform for LinuxPlatform {
         let mut cache_stats = None;
         if let super::artifacts::Plan::Run(r) = &mut plan
             && meta.spec.derived.build.is_none()
-            && let Some(s) = meta
-                .spec
-                .derived
-                .caches
-                .iter()
-                .find_map(|c| c.stats.as_ref())
+            && meta.spec.derived.caches.iter().any(|c| c.stats.is_some())
         {
             let host = dir.join("cache-stats");
             eitri::fs::create_dir_all(b, &host)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
-            let dest = format!("{}/{}", cachestats::INSIDE, cachestats::FILE);
-            r.argv = cachestats::wrap_argv(&s.command, &dest, std::mem::take(&mut r.argv));
-            cache_stats = Some(cachestats::StatsFile {
-                file: host.join(cachestats::FILE),
-                reader: s.reader.clone(),
-            });
-            r.outputs.push(podman::OutputMount {
-                host,
-                inside: cachestats::INSIDE.into(),
-            });
+            cache_stats = cachestats::attach(
+                &meta.spec.derived.caches,
+                &host,
+                &mut r.argv,
+                &mut r.outputs,
+            );
         }
         let image = match (&plan, req.image.clone()) {
             (super::artifacts::Plan::Host { .. }, i) => i.unwrap_or_default(),

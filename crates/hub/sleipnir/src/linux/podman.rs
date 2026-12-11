@@ -27,7 +27,12 @@ impl Refusal {
     /// The error of an attempt that can't start for this refusal: `infra: pack` when the job's spec caused it (no
     /// strike), else the runner's setup.
     pub fn into_error(self) -> villa::Error {
-        villa::Error::invalid(self.message)
+        let e = villa::Error::invalid(self.message);
+        if self.job {
+            e.with_detail(forseti::classify::infra::PACK)
+        } else {
+            e
+        }
     }
 }
 
@@ -36,6 +41,14 @@ fn refuse(message: impl Into<String>) -> Refusal {
     Refusal {
         message: message.into(),
         job: false,
+    }
+}
+
+/// A refusal the job's own request caused (what its pack or its spec asked for): `infra: pack`, no strike.
+fn refuse_job(message: impl Into<String>) -> Refusal {
+    Refusal {
+        message: message.into(),
+        job: true,
     }
 }
 
@@ -697,7 +710,7 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
     let mut a: Vec<OsString> = vec![];
     for f in &req.features {
         if !ra.allowed.contains(f) {
-            return Err(refuse(format!(
+            return Err(refuse_job(format!(
                 "this job needs {:?}, which this runner does not allow for its project",
                 f.name()
             )));
@@ -719,7 +732,7 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
                 format!("--device={node}").into()
             }
             Feature::BuildNet => {
-                return Err(refuse(
+                return Err(refuse_job(
                     "build-net is for an artifact build, never a container job",
                 ));
             }
@@ -731,7 +744,7 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
 /// The `podman run` arguments (without the program) for REQ under CAPS, placed by RA.
 pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
     if req.argv.is_empty() || req.argv[0].is_empty() {
-        return Err(refuse("a container job needs a command"));
+        return Err(refuse_job("a container job needs a command"));
     }
     let image = image_arg(caps, &req.image)?;
     let source = mount_source(&req.worktree)?;
@@ -856,8 +869,10 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             // the stage's declared outputs, each at its fixed path; how the tool finds one is the stage's own `env`
             // and argv (from its preset), never the builder's
             for o in &m.outputs {
-                if !(under(OUTPUTS_INSIDE, &o.inside) || under(WORK, &o.inside)) {
-                    return Err(refuse(format!(
+                // the stats command's folder is the runner's own output, mounted after the stage's (`cachestats::attach`)
+                let stats = o.inside == super::cachestats::INSIDE;
+                if !(stats || under(OUTPUTS_INSIDE, &o.inside) || under(WORK, &o.inside)) {
+                    return Err(refuse_job(format!(
                         "an output's path inside the container is not under {OUTPUTS_INSIDE} or {WORK}: {:?}",
                         o.inside
                     )));
@@ -897,7 +912,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     .iter()
                     .any(|t| inside == t || inside.starts_with(&format!("{t}/")))
                 {
-                    return Err(refuse(format!(
+                    return Err(refuse_job(format!(
                         "a cache's path inside the container is not a plain absolute path of its own: {inside:?}"
                     )));
                 }
@@ -909,7 +924,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 if let Some((gate, name)) = &c.gate_ro {
                     let at = format!("{GATE_CACHE_INSIDE}/{name}");
                     if !word(name) || !under(GATE_CACHE_INSIDE, &at) {
-                        return Err(refuse(format!(
+                        return Err(refuse_job(format!(
                             "a cache's name is not a plain word: {name:?}"
                         )));
                     }
@@ -923,7 +938,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     UseMount::Dir { host, name } => {
                         let at = format!("{ART_INSIDE}/{name}");
                         if !word(name) || !under(ART_INSIDE, &at) {
-                            return Err(refuse(format!(
+                            return Err(refuse_job(format!(
                                 "an artifact's name is not a plain word: {name:?}"
                             )));
                         }
@@ -933,7 +948,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     UseMount::Image { id, name } => {
                         let at = format!("{ART_INSIDE}/{name}");
                         if !word(name) || !under(ART_INSIDE, &at) || !image_id_ok(id) {
-                            return Err(refuse(format!(
+                            return Err(refuse_job(format!(
                                 "an image use is an image ID at a plain name: {id:?} {name:?}"
                             )));
                         }
@@ -944,7 +959,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     UseMount::At { host, name, at } => {
                         let inside = format!("{WORK}/{at}");
                         if !word(name) || !under(WORK, &inside) {
-                            return Err(refuse(format!(
+                            return Err(refuse_job(format!(
                                 "an artifact's `at` is a plain relative path under the tree: {at:?}"
                             )));
                         }
@@ -966,7 +981,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         };
                         let base = if at.is_some() { WORK } else { ART_INSIDE };
                         if !word(name) || !under(base, &inside) {
-                            return Err(refuse(format!(
+                            return Err(refuse_job(format!(
                                 "a `cow` use is a plain name or a plain relative `at`: {name:?} {at:?}"
                             )));
                         }
@@ -998,7 +1013,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     || k.starts_with("DRGNX_")
                     || v.contains(['\0', '\n'])
                 {
-                    return Err(refuse(format!(
+                    return Err(refuse_job(format!(
                         "a job's variable is a plain name of its own, not {k:?}"
                     )));
                 }
@@ -1036,7 +1051,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             let mut w: Vec<OsString> = vec![KEY_HELPER.into(), "exec".into()];
             for (name, var) in &k.vars {
                 if !key_var_ok(name, var) {
-                    return Err(refuse(format!(
+                    return Err(refuse_job(format!(
                         "a key's name or variable is not a plain name: {name:?} {var:?}"
                     )));
                 }

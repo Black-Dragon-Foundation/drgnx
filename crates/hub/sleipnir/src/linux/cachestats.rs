@@ -73,12 +73,22 @@ pub fn of_file(b: &saman::Blocking, f: &StatsFile) -> Option<CacheStats> {
 /// (pushed on OUTPUTS), and the file job-exec reads at the end is returned. None: no cache of CACHES has a `stats`
 /// command, and nothing changes. The one place `launch` and the pack's own test both take the stats' mount from.
 pub fn attach(
-    _caches: &[forseti::CacheSpec],
-    _host: &std::path::Path,
-    _argv: &mut Vec<String>,
-    _outputs: &mut Vec<super::podman::OutputMount>,
+    caches: &[forseti::CacheSpec],
+    host: &std::path::Path,
+    argv: &mut Vec<String>,
+    outputs: &mut Vec<super::podman::OutputMount>,
 ) -> Option<StatsFile> {
-    None
+    let s = caches.iter().find_map(|c| c.stats.as_ref())?;
+    let dest = format!("{INSIDE}/{FILE}");
+    *argv = wrap_argv(&s.command, &dest, std::mem::take(argv));
+    outputs.push(super::podman::OutputMount {
+        host: host.to_path_buf(),
+        inside: INSIDE.into(),
+    });
+    Some(StatsFile {
+        file: host.join(FILE),
+        reader: s.reader.clone(),
+    })
 }
 
 /// TEXT as one shell word, in single quotes.
