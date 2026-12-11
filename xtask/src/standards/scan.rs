@@ -28,6 +28,9 @@ pub struct Rules {
     pub scan: BTreeMap<String, String>,
     /// The APIs that open a resource (`[concurrency.opens]`, for `no-lazy-open`).
     pub opens: Vec<String>,
+    /// The names of the crate's helpers that give back a `MutexGuard` (`no-guard-across-token`): a guard made by one of
+    /// them is held as a guard of `saman::lock` is.
+    pub guard_helpers: std::collections::BTreeSet<String>,
     pub ui: bool,
     pub reactive: bool,
 }
@@ -739,6 +742,7 @@ impl<'ast> Visit<'ast> for TokenInDrop<'_> {
 struct TokenCalls<'a> {
     tokens: &'a [String],
     aliases: &'a Aliases,
+    helpers: &'a std::collections::BTreeSet<String>,
     /// The names of the guards alive now.
     held: Vec<String>,
     /// How many `if` and `match` the visit is inside.
@@ -773,7 +777,7 @@ impl<'ast> Visit<'ast> for TokenCalls<'_> {
         visit::visit_expr_assign(self, a);
         if let Expr::Path(left) = &*a.left
             && let Some(name) = left.path.get_ident()
-            && makes_guard(self.aliases, &a.right)
+            && makes_guard(self.aliases, self.helpers, &a.right)
             && !self.held.iter().any(|h| name == h)
         {
             self.held.push(name.to_string());
@@ -802,19 +806,59 @@ impl<'ast> Visit<'ast> for TokenCalls<'_> {
     }
 }
 
-/// Whether E makes a `saman::lock` guard (written `saman::lock(..)`, or through the file's `use`).
-fn makes_guard(aliases: &Aliases, e: &Expr) -> bool {
-    let Expr::Call(c) = e else {
-        return false;
-    };
-    let Expr::Path(p) = &*c.func else {
-        return false;
-    };
-    aliases.resolve(&segments(&p.path)).iter().any(|full| {
-        full.len() >= 2
-            && full.last().is_some_and(|l| l == "lock")
-            && full.get(full.len() - 2).is_some_and(|s| s == "saman")
-    })
+/// Whether E makes a guard: `saman::lock(..)` (written so, or through the file's `use`), or a call of one of HELPERS (a
+/// function or a method of the crate that gives back a `MutexGuard`).
+fn makes_guard(aliases: &Aliases, helpers: &std::collections::BTreeSet<String>, e: &Expr) -> bool {
+    match e {
+        Expr::Call(c) => {
+            let Expr::Path(p) = &*c.func else {
+                return false;
+            };
+            p.path
+                .segments
+                .last()
+                .is_some_and(|s| helpers.contains(&s.ident.to_string()))
+                || aliases.resolve(&segments(&p.path)).iter().any(|full| {
+                    full.len() >= 2
+                        && full.last().is_some_and(|l| l == "lock")
+                        && full.get(full.len() - 2).is_some_and(|s| s == "saman")
+                })
+        }
+        Expr::MethodCall(m) => helpers.contains(&m.method.to_string()),
+        _ => false,
+    }
+}
+
+/// The names of the functions and methods of FILE whose return type is a `MutexGuard` (`std::sync`'s, written as the
+/// last segment of a path).
+pub fn guard_helpers(file: &syn::File) -> Vec<String> {
+    struct Helpers(Vec<String>);
+    impl Helpers {
+        fn note(&mut self, sig: &syn::Signature) {
+            if let syn::ReturnType::Type(_, ty) = &sig.output
+                && let syn::Type::Path(p) = &**ty
+                && p.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "MutexGuard")
+            {
+                self.0.push(sig.ident.to_string());
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Helpers {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            self.note(&f.sig);
+            visit::visit_item_fn(self, f);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            self.note(&f.sig);
+            visit::visit_impl_item_fn(self, f);
+        }
+    }
+    let mut found = Helpers(Vec::new());
+    found.visit_file(file);
+    found.0
 }
 
 /// Whether E is one of TOKENS (the token's names in scope), as it is passed: `b`, `&b`, `&*b`.
@@ -1149,13 +1193,14 @@ impl Scanner<'_> {
         let Some(id) = self.rule("no-guard-across-token") else {
             return;
         };
+        let rules = self.rules;
         // the names of the guards alive at this statement, in this block (a guard of an inner block ends with it)
         let mut held: Vec<String> = Vec::new();
         for stmt in &blk.stmts {
             if let syn::Stmt::Local(l) = stmt
                 && let syn::Pat::Ident(name) = &l.pat
                 && let Some(init) = &l.init
-                && makes_guard(self.aliases, &init.expr)
+                && makes_guard(self.aliases, &rules.guard_helpers, &init.expr)
             {
                 held.push(name.ident.to_string());
                 continue;
@@ -1166,6 +1211,7 @@ impl Scanner<'_> {
             let mut calls = TokenCalls {
                 tokens: &self.tokens,
                 aliases: self.aliases,
+                helpers: &rules.guard_helpers,
                 held,
                 branch: 0,
                 found: Vec::new(),
