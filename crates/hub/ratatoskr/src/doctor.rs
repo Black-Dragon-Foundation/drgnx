@@ -1151,7 +1151,8 @@ mod tests {
             })
             .wait(b);
             assert!(!slow.ok);
-            assert!(slow.reason.unwrap().contains("did not answer within 20 ms"));
+            assert!(slow.late);
+            assert!(slow.reason.unwrap().contains("did not finish within 20 ms"));
             drop(release);
             let fast = bounded(Duration::from_secs(5), |_own| {
                 Check::failed("quick".into(), None)
