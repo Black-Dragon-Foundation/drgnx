@@ -69,9 +69,12 @@ fn ended_jobs_never_list_as_running_after_a_restart() {
             let inner = r.inner.get().unwrap().clone();
             saman::lock(&inner.finishing).remove(&id);
             let record = inner.dir(&id).join(RECORDED);
-            assert!(!record.exists(), "no record yet");
+            assert!(!eitri::fs::present_async(&record).await, "no record yet");
             assert_eq!(inner.finish_unrecorded().await, 1);
-            assert!(record.exists(), "the job layer recorded the end");
+            assert!(
+                eitri::fs::present_async(&record).await,
+                "the job layer recorded the end"
+            );
             assert_eq!(inner.finish_unrecorded().await, 0, "a second call");
             let row = r.get(&id).await.expect("the job");
             assert_eq!(row.status, ExecStatus::Done, "{row:?}");

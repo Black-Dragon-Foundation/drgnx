@@ -559,9 +559,12 @@ mod listed {
     fn excluded_files_never_answer() {
         saman::entry(|b2| {
             saman::block_on_current(async {
-                let dir =
-                    tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap())
-                        .unwrap();
+                let dir = tempfile::tempdir_in(
+                    eitri::fs::canonicalize_async(&std::env::temp_dir())
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
                 git(b2, dir.path(), &["init", "-q"]);
                 eitri::fs::create_dir_async(dir.path().join("src"))
                     .await

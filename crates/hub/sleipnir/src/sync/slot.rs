@@ -1717,17 +1717,17 @@ mod tests {
                 git_dir: dest.clone(),
                 work_tree: Some(p.slot.clone()),
             };
-            let out = super::super::git::run(b, "describe", ro.cmd(["describe"]), None).unwrap();
+            let out = super::super::git::run(b, "describe", ro.cmd(b, ["describe"]), None).unwrap();
             assert!(
                 String::from_utf8_lossy(&out).starts_with("v1-1-g"),
                 "{}",
                 String::from_utf8_lossy(&out)
             );
             let head =
-                super::super::git::run(b, "head", ro.cmd(["rev-parse", "HEAD"]), None).unwrap();
+                super::super::git::run(b, "head", ro.cmd(b, ["rev-parse", "HEAD"]), None).unwrap();
             assert_eq!(super::super::git::line(&head), tip);
             let status =
-                super::super::git::run(b, "status", ro.cmd(["status", "--porcelain"]), None)
+                super::super::git::run(b, "status", ro.cmd(b, ["status", "--porcelain"]), None)
                     .unwrap();
             assert!(
                 status.is_empty(),

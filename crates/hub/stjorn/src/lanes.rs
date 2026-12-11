@@ -142,7 +142,7 @@ pub async fn refresh_all(db: &CoordDb) -> villa::Result<usize> {
         all.into_iter()
             .map(|(id, worktree, branch)| {
                 let wt = Path::new(&worktree);
-                let s = if wt.is_dir() {
+                let s = if eitri::fs::is_dir(&wt) {
                     Seen::At(head(b, wt, &branch), uncommitted(b, wt).len() as u32)
                 } else {
                     Seen::Gone

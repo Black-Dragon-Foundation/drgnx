@@ -1125,11 +1125,11 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let wt = d.path().join("wt");
             let one = repo_with_a_commit(b, &wt);
-            assert!(eitri::fs::is_file(&wt.join(".git/refs/heads/main")));
+            assert!(eitri::fs::is_file(b, wt.join(".git/refs/heads/main")));
             assert_eq!(head_of(b, &wt).as_deref(), Some(one.as_str()));
             fixture_git(b, &wt, &["pack-refs", "--all"]);
             assert!(
-                !eitri::fs::present(&wt.join(".git/refs/heads/main")),
+                !eitri::fs::present(b, wt.join(".git/refs/heads/main")),
                 "the ref is packed"
             );
             assert_eq!(head_of(b, &wt).as_deref(), Some(one.as_str()));
@@ -1254,7 +1254,7 @@ mod tests {
                 &main,
                 &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
             );
-            assert!(eitri::fs::is_file(&wt.join(".git")));
+            assert!(eitri::fs::is_file(b, wt.join(".git")));
             eitri::fs::write(b, wt.join("b.txt"), "b\n").unwrap();
             fixture_git(b, &wt, &["add", "b.txt"]);
             fixture_git(b, &wt, &["commit", "-q", "-m", "b"]);

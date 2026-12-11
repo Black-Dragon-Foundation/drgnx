@@ -241,7 +241,10 @@ mod tests {
             );
             assert_eq!(w.events_since(Some(7), None).await.unwrap().last, 7);
             assert_eq!(w.last_event_id().await.unwrap(), 0);
-            assert!(!dir.path().join("work.db").exists(), "a read makes no file");
+            assert!(
+                !eitri::fs::present(&dir.path().join("work.db")),
+                "a read makes no file"
+            );
             db(
                 dir.path(),
                 "create table meta(key text primary key, value text); insert into meta values ('schema', '6');",

@@ -1038,7 +1038,7 @@ mod tests {
                 assert_eq!(changed.len(), 1);
                 assert!(after[changed[0]].contains("A, renamed"));
                 assert_eq!(links_before, lines(&dir, "links.jsonl").await);
-                assert!(!eitri::fs::present(&tmp_of(&dir)));
+                assert!(!eitri::fs::present_async(&tmp_of(&dir)).await);
             })
         })
         .unwrap();
@@ -1072,7 +1072,7 @@ mod tests {
                         .iter()
                         .any(|l| l.contains("touched"))
                 );
-                assert!(!eitri::fs::present(&plain.join("link_stat.jsonl")));
+                assert!(!eitri::fs::present_async(&plain.join("link_stat.jsonl")).await);
                 let full = d.root.join("export").join("full");
                 let opts = Opts {
                     with_activity: true,
@@ -1202,7 +1202,7 @@ mod tests {
                     "the earlier export is intact"
                 );
                 assert!(
-                    !eitri::fs::present(&tmp_of(&dir)),
+                    !eitri::fs::present_async(&tmp_of(&dir)).await,
                     "no half-written directory stays"
                 );
                 // A first export that crashes leaves nothing at all.
@@ -1216,7 +1216,10 @@ mod tests {
                 });
                 let r = export(&d.pool, fresh.clone(), Opts::default(), boom).await;
                 assert!(r.error.is_some());
-                assert!(!eitri::fs::present(&fresh) && !eitri::fs::present(&tmp_of(&fresh)));
+                assert!(
+                    !eitri::fs::present_async(&fresh).await
+                        && !eitri::fs::present_async(&tmp_of(&fresh)).await
+                );
             })
         })
         .unwrap();
@@ -1255,10 +1258,10 @@ mod tests {
                         .unwrap(),
                     "mine"
                 );
-                assert!(eitri::fs::is_dir(&repo.join("src")));
+                assert!(eitri::fs::is_dir_async(&repo.join("src")).await);
                 assert!(
-                    !eitri::fs::present(&tmp_of(&repo))
-                        && !eitri::fs::present(&work.join("repo.old"))
+                    !eitri::fs::present_async(&tmp_of(&repo)).await
+                        && !eitri::fs::present_async(&work.join("repo.old")).await
                 );
                 let mode = eitri::fs::metadata_async(&work)
                     .await
@@ -1278,8 +1281,11 @@ mod tests {
                         .unwrap();
                     let r = export(&d.pool, work.join(name), Opts::default(), all()).await;
                     assert!(r.error.is_some(), "{side}");
-                    assert!(eitri::fs::present(&work.join(side).join("keep")), "{side}");
-                    assert!(!eitri::fs::present(&work.join(name)), "{side}");
+                    assert!(
+                        eitri::fs::present_async(&work.join(side).join("keep")).await,
+                        "{side}"
+                    );
+                    assert!(!eitri::fs::present_async(&work.join(name)).await, "{side}");
                 }
                 let r = export(&d.pool, work.join("plain"), Opts::default(), all()).await;
                 let e = r.error.expect("a file is refused");

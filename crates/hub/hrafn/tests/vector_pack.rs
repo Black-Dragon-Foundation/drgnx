@@ -153,59 +153,65 @@ fn sha_of(b: &saman::Blocking, p: &Path) -> [u8; 32] {
 /// for the fixture's path, its words and its code.
 #[test]
 fn pack_holds_no_path_or_text() {
-    saman::block_on_current(async {
-        let fx = fixture(&[(SECRET_PATH, SECRET_TEXT), ("b.el", "(defun b () 1)\n")]).await;
-        let out = fx.dir.path().join("p.pack");
-        pack_of(&fx, &out, 1).await;
-        let needles = [
-            "secret_dir",
-            "alpha_widget",
-            "frobnicate",
-            "Frobnicate",
-            "defun",
-        ];
-        let c =
-            rusqlite::Connection::open_with_flags(&out, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
-        let tables: Vec<String> = c
-            .prepare("select name from sqlite_master where type = 'table'")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
+    saman::entry(|b2| {
+        saman::block_on_current(async {
+            let fx = fixture(&[(SECRET_PATH, SECRET_TEXT), ("b.el", "(defun b () 1)\n")]).await;
+            let out = fx.dir.path().join("p.pack");
+            pack_of(&fx, &out, 1).await;
+            let needles = [
+                "secret_dir",
+                "alpha_widget",
+                "frobnicate",
+                "Frobnicate",
+                "defun",
+            ];
+            let c = rusqlite::Connection::open_with_flags(
+                &out,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
             .unwrap();
-        let mut cells = 0;
-        for t in &tables {
-            let mut st = c.prepare(&format!("select * from \"{t}\"")).unwrap();
-            let n = st.column_count();
-            let mut rows = st.query([]).unwrap();
-            while let Some(r) = rows.next().unwrap() {
-                for i in 0..n {
-                    let bytes: Vec<u8> = match r.get_ref(i).unwrap() {
-                        ValueRef::Text(b) | ValueRef::Blob(b) => b.to_vec(),
-                        ValueRef::Integer(v) => v.to_string().into_bytes(),
-                        ValueRef::Real(v) => v.to_string().into_bytes(),
-                        ValueRef::Null => Vec::new(),
-                    };
-                    cells += 1;
-                    for needle in needles {
-                        assert!(
-                            !String::from_utf8_lossy(&bytes).contains(needle),
-                            "{t}: a cell holds {needle:?}"
-                        );
+            let tables: Vec<String> = c
+                .prepare("select name from sqlite_master where type = 'table'")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let mut cells = 0;
+            for t in &tables {
+                let mut st = c.prepare(&format!("select * from \"{t}\"")).unwrap();
+                let n = st.column_count();
+                let mut rows = st.query([]).unwrap();
+                while let Some(r) = rows.next().unwrap() {
+                    for i in 0..n {
+                        let bytes: Vec<u8> = match r.get_ref(i).unwrap() {
+                            ValueRef::Text(b) | ValueRef::Blob(b) => b.to_vec(),
+                            ValueRef::Integer(v) => v.to_string().into_bytes(),
+                            ValueRef::Real(v) => v.to_string().into_bytes(),
+                            ValueRef::Null => Vec::new(),
+                        };
+                        cells += 1;
+                        for needle in needles {
+                            assert!(
+                                !String::from_utf8_lossy(&bytes).contains(needle),
+                                "{t}: a cell holds {needle:?}"
+                            );
+                        }
                     }
                 }
             }
-        }
-        assert!(cells > 10, "the scan saw the pack's cells ({cells})");
-        let raw = String::from_utf8_lossy(&eitri::fs::read_async(&out).await.unwrap()).into_owned();
-        for needle in needles {
-            assert!(!raw.contains(needle), "the file holds {needle:?}");
-        }
-        let (h, reader) = read_pack(&out).unwrap();
-        assert_eq!(h, header(1));
-        assert!(reader.len() > 2, "chunk and path vectors are in it");
+            assert!(cells > 10, "the scan saw the pack's cells ({cells})");
+            let raw =
+                String::from_utf8_lossy(&eitri::fs::read_async(&out).await.unwrap()).into_owned();
+            for needle in needles {
+                assert!(!raw.contains(needle), "the file holds {needle:?}");
+            }
+            let (h, reader) = read_pack(b2, &out).unwrap();
+            assert_eq!(h, header(1));
+            assert!(reader.len() > 2, "chunk and path vectors are in it");
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D (MP-11). The same rows and header make the same file, whose sha is what is returned; another header
@@ -239,59 +245,65 @@ fn pack_is_content_addressed() {
 /// Pattern D. A pack of another format is refused, naming the format, and so is a file that is not a pack at all.
 #[test]
 fn unknown_format_is_refused() {
-    saman::block_on_current(async {
-        let fx = fixture(&[("a.el", "(defun a () 1)\n")]).await;
-        let out = fx.dir.path().join("p.pack");
-        let keys = export_keys(&fx.s, ExportScope::AllTrees).await.unwrap();
-        let mut h = header(1);
-        h.format = PACK_FORMAT + 1;
-        write_pack_on(&out, h, rows_of(&fx.c, &keys).await)
-            .await
-            .unwrap();
-        let err = read_pack(&out).err().expect("refused").to_string();
-        assert!(err.contains("format"), "{err}");
-        let junk = fx.dir.path().join("junk");
-        eitri::replace_file_async(&junk, b"not a database at all, just text")
-            .await
-            .unwrap();
-        assert!(read_pack(&junk).is_err());
-        assert!(read_pack(&fx.dir.path().join("missing.pack")).is_err());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let fx = fixture(&[("a.el", "(defun a () 1)\n")]).await;
+            let out = fx.dir.path().join("p.pack");
+            let keys = export_keys(&fx.s, ExportScope::AllTrees).await.unwrap();
+            let mut h = header(1);
+            h.format = PACK_FORMAT + 1;
+            write_pack_on(&out, h, rows_of(&fx.c, &keys).await)
+                .await
+                .unwrap();
+            let err = read_pack(b, &out).err().expect("refused").to_string();
+            assert!(err.contains("format"), "{err}");
+            let junk = fx.dir.path().join("junk");
+            eitri::replace_file_async(&junk, b"not a database at all, just text")
+                .await
+                .unwrap();
+            assert!(read_pack(b, &junk).is_err());
+            assert!(read_pack(b, &fx.dir.path().join("missing.pack")).is_err());
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A pack with a table or a column it does not define is refused: nothing rides along (no path, no text).
 #[test]
 fn extra_table_is_refused() {
-    saman::block_on_current(async {
-        let fx = fixture(&[("a.el", "(defun a () 1)\n")]).await;
-        let ok = fx.dir.path().join("ok.pack");
-        pack_of(&fx, &ok, 1).await;
-        read_pack(&ok).unwrap();
-        let table = |p: &Path| -> String {
-            let c = rusqlite::Connection::open(p).unwrap();
-            c.query_row(
-                "select name from sqlite_master where type = 'table' and name != 'meta'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        let t = table(&ok);
-        let with_table = fx.dir.path().join("table.pack");
-        eitri::fs::copy_async(&ok, &with_table).await.unwrap();
-        rusqlite::Connection::open(&with_table)
-            .unwrap()
-            .execute_batch("create table files(path text, body text)")
-            .unwrap();
-        assert!(read_pack(&with_table).is_err(), "an extra table");
-        let with_column = fx.dir.path().join("column.pack");
-        eitri::fs::copy_async(&ok, &with_column).await.unwrap();
-        rusqlite::Connection::open(&with_column)
-            .unwrap()
-            .execute_batch(&format!("alter table \"{t}\" add column path text"))
-            .unwrap();
-        assert!(read_pack(&with_column).is_err(), "an extra column");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let fx = fixture(&[("a.el", "(defun a () 1)\n")]).await;
+            let ok = fx.dir.path().join("ok.pack");
+            pack_of(&fx, &ok, 1).await;
+            read_pack(b, &ok).unwrap();
+            let table = |p: &Path| -> String {
+                let c = rusqlite::Connection::open(p).unwrap();
+                c.query_row(
+                    "select name from sqlite_master where type = 'table' and name != 'meta'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            let t = table(&ok);
+            let with_table = fx.dir.path().join("table.pack");
+            eitri::fs::copy_async(&ok, &with_table).await.unwrap();
+            rusqlite::Connection::open(&with_table)
+                .unwrap()
+                .execute_batch("create table files(path text, body text)")
+                .unwrap();
+            assert!(read_pack(b, &with_table).is_err(), "an extra table");
+            let with_column = fx.dir.path().join("column.pack");
+            eitri::fs::copy_async(&ok, &with_column).await.unwrap();
+            rusqlite::Connection::open(&with_column)
+                .unwrap()
+                .execute_batch(&format!("alter table \"{t}\" add column path text"))
+                .unwrap();
+            assert!(read_pack(b, &with_column).is_err(), "an extra column");
+        })
     })
+    .unwrap();
 }
 
 /// Pattern D. A tree's view exports the keys that tree sees (the base's, its own files' and not those it removed); a

@@ -146,7 +146,7 @@ fn expand(b: &saman::Blocking, base: &Path, pattern: &str) -> Vec<PathBuf> {
         }
         found = next;
     }
-    found.retain(|p| p.is_file() && !crate::update::clean::is_debris_store(p));
+    found.retain(|p| eitri::fs::is_file(&p) && !crate::update::clean::is_debris_store(p));
     found.sort();
     found
 }
@@ -168,7 +168,7 @@ pub fn files_of(b: &saman::Blocking, env: &Env, s: &Schema) -> Vec<PathBuf> {
 pub fn free_bytes(_b: &saman::Blocking, dir: &Path) -> u64 {
     let mut at = dir;
     // a folder that is not made yet is as free as its nearest parent
-    while !at.exists() {
+    while !eitri::fs::present(&at) {
         match at.parent() {
             Some(p) => at = p,
             None => break,
@@ -345,7 +345,7 @@ pub fn apply_with(
     let mut out = Vec::new();
     for s in schemas {
         for path in files_of(b, env, s) {
-            if !path.exists() {
+            if !eitri::fs::present(&path) {
                 continue;
             }
             let (conn, opened) = urdr::schema::open(b, s, &path, &install)

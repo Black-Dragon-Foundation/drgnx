@@ -624,7 +624,7 @@ impl JobsCommand {
             } => {
                 let is_commit = (7..=40).contains(&target.len())
                     && target.bytes().all(|b| b.is_ascii_hexdigit())
-                    && !cwd.join(target).exists();
+                    && !eitri::fs::present(&cwd.join(target));
                 let mut p = if is_commit {
                     json!({"commit": target})
                 } else {
@@ -2134,7 +2134,7 @@ mod tests {
             let got = eitri::fs::read_to_string(b, out.join("build.log")).unwrap_or_default();
             assert!(got.contains("Cargo.lock"), "the red stage's log: {got:?}");
             assert!(
-                !out.join("lint.log").exists(),
+                !eitri::fs::present(&out.join("lint.log")),
                 "a queued stage has no log yet"
             );
         })
@@ -2677,7 +2677,7 @@ lane = "timing"
             eitri::fs::write(b, dirty.join("new.txt"), "unsaved").unwrap();
             let e = remove_worktree(b, &dirty).unwrap_err().to_string();
             assert!(
-                dirty.join("new.txt").exists(),
+                eitri::fs::present(&dirty.join("new.txt")),
                 "a dirty worktree is left alone: {e}"
             );
             assert!(
@@ -2685,7 +2685,7 @@ lane = "timing"
                 "{e}"
             );
             remove_worktree(b, &clean).unwrap();
-            assert!(!clean.exists());
+            assert!(!eitri::fs::present(&clean));
         })
         .unwrap();
     }

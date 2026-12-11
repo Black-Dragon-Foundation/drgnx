@@ -23,27 +23,30 @@ fn tree() -> &'static Path {
 /// here, and its question is replaced by a new id (a frozen set is never edited in place).
 #[test]
 fn the_hand_set_is_fifty_questions_whose_answers_are_files_of_the_tree() {
-    let rows = rows();
-    assert_eq!(rows.len(), hand::COUNT);
-    let ids: BTreeSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids.len(), hand::COUNT, "every id once");
-    let queries: BTreeSet<&str> = rows.iter().map(|r| r.query.as_str()).collect();
-    assert_eq!(queries.len(), hand::COUNT, "every question once");
-    for r in &rows {
-        assert_eq!(r.stratum, hand::STRATUM, "{}", r.id);
-        assert_eq!(r.targets.len(), 1, "{}", r.id);
-        let path = &r.targets[0].0;
-        assert!(
-            eitri::fs::is_file(&tree().join(path)),
-            "{}: no file {path}",
-            r.id
+    saman::entry(|b| {
+        let rows = rows();
+        assert_eq!(rows.len(), hand::COUNT);
+        let ids: BTreeSet<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids.len(), hand::COUNT, "every id once");
+        let queries: BTreeSet<&str> = rows.iter().map(|r| r.query.as_str()).collect();
+        assert_eq!(queries.len(), hand::COUNT, "every question once");
+        for r in &rows {
+            assert_eq!(r.stratum, hand::STRATUM, "{}", r.id);
+            assert_eq!(r.targets.len(), 1, "{}", r.id);
+            let path = &r.targets[0].0;
+            assert!(
+                eitri::fs::is_file(b, tree().join(path)),
+                "{}: no file {path}",
+                r.id
+            );
+            assert!(!r.query.trim().is_empty(), "{}", r.id);
+        }
+        assert_eq!(
+            rows.iter().filter(|r| r.half == "dev").count(),
+            hand::COUNT / 2
         );
-        assert!(!r.query.trim().is_empty(), "{}", r.id);
-    }
-    assert_eq!(
-        rows.iter().filter(|r| r.half == "dev").count(),
-        hand::COUNT / 2
-    );
+    })
+    .unwrap();
 }
 
 /// A question that names its answer's file, or a path, tests nothing: it is found by a literal.

@@ -201,7 +201,7 @@ fn now_ms() -> i64 {
 /// the gitdir a linked worktree's `.git` file names.
 fn index_locked(b: &saman::Blocking, root: &Path) -> bool {
     let dot = root.join(".git");
-    let dir = if dot.is_dir() {
+    let dir = if eitri::fs::is_dir(b, &dot) {
         dot
     } else {
         eitri::fs::read_to_string(b, &dot)
@@ -213,7 +213,7 @@ fn index_locked(b: &saman::Blocking, root: &Path) -> bool {
             })
             .unwrap_or(dot)
     };
-    dir.join("index.lock").exists()
+    eitri::fs::present(b, &dir.join("index.lock"))
 }
 
 /// What a project is opened with.
@@ -1976,7 +1976,7 @@ impl Inner {
                 None => false,
                 // a locked worktree is never dropped, even with its folder gone (a removable disk)
                 Some(true) => true,
-                Some(false) => root.is_dir() && now - r.last_used < idle,
+                Some(false) => eitri::fs::is_dir_async(&root).await && now - r.last_used < idle,
             };
             if !keep {
                 self.drop_tree(&r).await?;

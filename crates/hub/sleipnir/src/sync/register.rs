@@ -268,13 +268,14 @@ impl Register {
                     ));
                     let to = self.root.join(&to_rel);
                     let keep = !gate_here && !self.entries.contains_key(&any);
-                    let moved = if keep && !to.exists() && from.exists() {
-                        eitri::rename_dir(b, &from, &to).map_err(|e| e.to_string())
-                    } else if from.exists() {
-                        eitri::fs::remove_dir_all(b, &from).map_err(|e| e.to_string())
-                    } else {
-                        Ok(())
-                    };
+                    let moved =
+                        if keep && !eitri::fs::present(b, &to) && eitri::fs::present(b, &from) {
+                            eitri::rename_dir(b, &from, &to).map_err(|e| e.to_string())
+                        } else if eitri::fs::present(b, &from) {
+                            eitri::fs::remove_dir_all(b, &from).map_err(|e| e.to_string())
+                        } else {
+                            Ok(())
+                        };
                     if let Err(err) = moved {
                         tracing::warn!(id = %id, error = %err, "the disk register: a fetch folder not moved");
                     }

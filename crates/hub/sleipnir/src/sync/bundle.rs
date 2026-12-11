@@ -252,8 +252,9 @@ mod tests {
                 !m.has_commit(b2, &commit).unwrap(),
                 "nothing reached the mirror"
             );
-            let refs = super::super::git::run(b2, "list refs", m.git().cmd(["for-each-ref"]), None)
-                .unwrap();
+            let refs =
+                super::super::git::run(b2, "list refs", m.git().cmd(b2, ["for-each-ref"]), None)
+                    .unwrap();
             assert!(refs.is_empty(), "{}", String::from_utf8_lossy(&refs));
         })
         .unwrap();

@@ -471,7 +471,7 @@ async fn true_path(p: &Path) -> PathBuf {
 fn checkout_of(file: &Path) -> Option<PathBuf> {
     file.ancestors()
         .skip(1)
-        .find(|d| d.join(".git").exists())
+        .find(|d| eitri::fs::present(&d.join(".git")))
         .map(Path::to_path_buf)
 }
 
@@ -500,7 +500,7 @@ async fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
         let rel = match file.strip_prefix(&tree_root) {
             Ok(r) => r.to_string_lossy().into_owned(),
             Err(_) => match &rel_in_repo {
-                Some(r) if tree_root.join(r).exists() => r.clone(),
+                Some(r) if eitri::fs::present(&tree_root.join(r)) => r.clone(),
                 _ => continue,
             },
         };

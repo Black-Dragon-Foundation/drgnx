@@ -21,7 +21,10 @@ impl Queue {
             .ask_owner(move |_, q, st| q.check_state_in(st, &name))
             .await?;
         let found = jb::answered(later).await?;
-        Ok(self.check_state_from(&jobs, check, found))
+        // the stages' log files are looked for on the owner thread, which holds the token
+        let name = check.to_string();
+        self.ask_owner(move |b, q, _| q.check_state_from(b, &jobs, &name, found))
+            .await
     }
 
     /// `jobs/checks`: the open checks and the last LIMIT ended ones, as lines.

@@ -52,7 +52,11 @@ impl Runs for OneRun {
 /// The hub built beside the tests is the sandbox's helper (as `exec::tests` does).
 fn pin_hub(b: &saman::Blocking) {
     let hub = skuld::workspace_bin("ratatoskr", None, None);
-    assert!(hub.is_file(), "{} is not built", hub.display());
+    assert!(
+        eitri::fs::is_file(b, &hub),
+        "{} is not built",
+        hub.display()
+    );
     stofn::exe::pin_exe_for_test(eitri::fs::canonicalize(b, &hub).unwrap());
 }
 
@@ -160,7 +164,7 @@ async fn fixture_at(
     crate::clock::blocking(pin_hub).await.unwrap();
     let d = tempfile::tempdir_in("/tmp").unwrap();
     // by its true name: macOS's /tmp is a link to /private/tmp, and Gleipnir takes no path through a link
-    let base = d.path().canonicalize().unwrap();
+    let base = eitri::fs::canonicalize_async(&d.path()).await.unwrap();
     let home = base.as_path().join("home");
     let root = base.as_path().join("proj");
     eitri::fs::create_dir_all_async(&home).await.unwrap();
@@ -366,7 +370,7 @@ fn a_python_fork_replays_its_run_sealed() {
             assert_eq!(local(&v, "net"), "'blocked'");
             assert_eq!(local(&v, "wrote"), "'refused'");
             assert_eq!(local(&v, "has_env"), "True");
-            assert!(!f.root.join("escaped.txt").exists());
+            assert!(!eitri::fs::present_async(&f.root.join("escaped.txt")).await);
             let tree = PathBuf::from(v["tree"].as_str().unwrap());
             assert_eq!(eitri::fs::read_async(tree.join(".env")).await.unwrap(), b"");
             assert!(
@@ -489,12 +493,16 @@ fn a_python_trace_sees_its_injected_env_and_file() {
             let tree = g.path.clone();
             drop(g);
             for _ in 0..100 {
-                if !tree.exists() {
+                if !eitri::fs::present_async(&tree).await {
                     break;
                 }
                 crate::clock::sleep(Duration::from_millis(50)).await;
             }
-            assert!(!tree.exists(), "{} is still there", tree.display());
+            assert!(
+                !eitri::fs::present_async(&tree).await,
+                "{} is still there",
+                tree.display()
+            );
         })
     })
     .unwrap();

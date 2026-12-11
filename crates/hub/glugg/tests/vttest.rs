@@ -33,11 +33,11 @@ struct Vt {
     loop_: Option<std::thread::JoinHandle<std::io::Result<glugg::run::Exit>>>,
 }
 
-fn vttest_bin() -> String {
+fn vttest_bin(b: &saman::Blocking) -> String {
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
     path.split(':')
         .map(|d| format!("{d}/vttest"))
-        .find(|p| eitri::fs::is_file(&std::path::Path::new(p)))
+        .find(|p| eitri::fs::is_file(b, std::path::Path::new(p)))
         .expect(
             "vttest is not installed: the test images carry it (test/container/base/Containerfile)",
         )
@@ -52,7 +52,7 @@ impl Vt {
             ("TERM".to_owned(), "xterm-256color".to_owned()),
         ];
         let size = winsize(COLS, ROWS as u16, (8, 16));
-        let pty = Pty::spawn(b2, &vttest_bin(), &[], "/", &env, size).unwrap();
+        let pty = Pty::spawn(b2, &vttest_bin(b2), &[], "/", &env, size).unwrap();
         let t = saman::spawn_thread("vttest-loop", move |b| {
             let w = Worker::new(
                 b,

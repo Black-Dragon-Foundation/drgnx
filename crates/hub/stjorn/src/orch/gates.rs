@@ -401,7 +401,7 @@ fn detached(
         "{name}.gate-{}-{h:08x}",
         &commit[..commit.len().min(12)]
     ));
-    if !at.exists() {
+    if !eitri::fs::present(&at) {
         git(
             b2,
             top,

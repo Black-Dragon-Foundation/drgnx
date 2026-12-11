@@ -37,7 +37,7 @@ impl Project {
                 villa::Error::from(e)
             }
         })?;
-        if eitri::fs::is_dir(&canon) {
+        if eitri::fs::is_dir(b, &canon) {
             return Ok(Project {
                 root: canon,
                 file: None,
@@ -49,7 +49,7 @@ impl Project {
             .ok_or_else(|| villa::Error::invalid(format!("{} has no folder.", canon.display())))?;
         let root = dir
             .ancestors()
-            .find(|a| eitri::fs::present(&a.join(".git")))
+            .find(|a| eitri::fs::present(b, a.join(".git")))
             .map_or(dir.clone(), Path::to_path_buf);
         Ok(Project {
             root,

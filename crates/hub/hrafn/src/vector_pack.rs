@@ -309,7 +309,7 @@ fn names(c: &Connection, sql: &str) -> Result<Vec<String>, StoreError> {
 /// PATH's header and rows. Refused: a file that is not a pack, a format other than [`PACK_FORMAT`], a table, a column
 /// or a header field the format does not define.
 pub fn read_pack(b: &saman::Blocking, path: &Path) -> Result<(PackHeader, PackReader), StoreError> {
-    if !eitri::fs::is_file(b, &path) {
+    if !eitri::fs::is_file(b, path) {
         return Err(refuse(format!("{}: no such file", path.display())));
     }
     let c = urdr::open_readonly(path)?;

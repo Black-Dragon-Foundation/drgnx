@@ -364,7 +364,7 @@ mod tests {
                     dir.display()
                 )));
             }
-            if !dir.is_dir() {
+            if !eitri::fs::is_dir(b, &dir) {
                 return Ok(None);
             }
             let out = Command::new("git")

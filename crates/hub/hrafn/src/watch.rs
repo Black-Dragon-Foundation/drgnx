@@ -349,7 +349,7 @@ impl Router {
         match name {
             Some("index.lock") => vec![WatchEvent::Lock {
                 tree: key.to_string(),
-                held: eitri::fs::present(b, &path),
+                held: eitri::fs::present(b, path),
             }],
             Some("HEAD") => {
                 self.note_head(b, key);
@@ -514,7 +514,7 @@ mod host {
             for g in dirs
                 .into_iter()
                 .flatten()
-                .filter(|g| eitri::fs::is_dir(b, &g))
+                .filter(|g| eitri::fs::is_dir(b, g))
             {
                 self.watch(&g)?;
                 let refs = g.join("refs");

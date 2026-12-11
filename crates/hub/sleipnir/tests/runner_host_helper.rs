@@ -343,7 +343,7 @@ fn the_helper_dies_with_the_job_unit() {
         );
         unit::stop(b, &u).unwrap();
         skuld::wait_until("the helper gone", 120, || {
-            (!Path::new(&format!("/proc/{pid}")).exists()).then_some(())
+            (!eitri::fs::present(b, Path::new(&format!("/proc/{pid}")))).then_some(())
         });
         assert!(
             eitri::socket::connect_unix(b, a.dir.join(keys::HELPER_SOCK)).is_err(),
@@ -380,7 +380,7 @@ fn a_job_that_grew_most_is_stopped_below_the_floor() {
     let small = job("gsml", &small_dir, 1_000_000);
     for d in [&a.dir, &small_dir] {
         skuld::wait_until("the job filled its folder", 120, || {
-            d.join("filled").exists().then_some(())
+            eitri::fs::present(b, d.join("filled")).then_some(())
         });
     }
     eitri::replace_file(b,
@@ -607,7 +607,7 @@ mod relay_keys {
             draugr::Redirect::Pipe,
         );
         skuld::wait_until("the command started", 120, || {
-            a.dir.join("target/started").exists().then_some(())
+            eitri::fs::present(b, a.dir.join("target/started")).then_some(())
         });
         assert_eq!(
             eitri::read_string(b,

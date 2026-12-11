@@ -442,7 +442,7 @@ fn rust_files_skipping(
         if skip.iter().any(|s| p.starts_with(s)) {
             continue;
         }
-        if eitri::fs::is_dir(&p) {
+        if eitri::fs::is_dir(b, &p) {
             rust_files_skipping(b, &p, skip, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
@@ -511,7 +511,7 @@ fn find(b: &saman::Blocking, runtime: &Path) -> Vec<String> {
             members.extend(
                 rd.flatten()
                     .map(|e| e.path())
-                    .filter(|p| eitri::fs::is_dir(&p)),
+                    .filter(|p| eitri::fs::is_dir(b, p)),
             );
         }
     }
@@ -565,7 +565,7 @@ fn find(b: &saman::Blocking, runtime: &Path) -> Vec<String> {
 fn rust_files_skips_replaced_folders() {
     saman::entry(|b| {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replaced-walk");
-        if eitri::fs::present(&root) {
+        if eitri::fs::present(b, &root) {
             eitri::fs::remove_dir_all(b, &root).unwrap();
         }
         let gone = root.join("src/gone");

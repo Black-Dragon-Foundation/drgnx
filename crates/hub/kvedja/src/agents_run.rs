@@ -167,7 +167,7 @@ pub fn append_run_line(
     session: Option<&str>,
 ) -> villa::Result<()> {
     let file = run.join("runs.jsonl");
-    let mut text = if file.exists() {
+    let mut text = if eitri::fs::present(&file) {
         eitri::fs::read_to_string(b, &file)?
     } else {
         String::new()

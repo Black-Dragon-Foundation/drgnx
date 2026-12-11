@@ -91,7 +91,7 @@ pub fn denied(b: &saman::Blocking, name: &str) -> bool {
 /// there.
 pub fn note(b: &saman::Blocking, argv: &[String]) -> Value {
     let config = std::env::var_os("KIMI_CODE_HOME")
-        .is_some_and(|h| eitri::fs::is_file(b, &std::path::Path::new(&h).join("config.toml")));
+        .is_some_and(|h| eitri::fs::is_file(b, std::path::Path::new(&h).join("config.toml")));
     json!({"yolo": argv.iter().any(|a| NO_ASK.contains(&a.as_str())), "config": config})
 }
 

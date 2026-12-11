@@ -100,7 +100,7 @@ mod tests {
     /// ARGV run to its end: how it ended.
     fn run(b: &saman::Blocking, argv: &[String]) -> std::process::ExitStatus {
         let rest: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-        let spec = crate::tool::spec(Path::new(&argv[0]), &rest, &[]);
+        let spec = crate::tool::spec(b, Path::new(&argv[0]), &rest, &[]);
         draugr::run(b, spec, Duration::from_secs(30))
             .expect("the command runs")
             .status

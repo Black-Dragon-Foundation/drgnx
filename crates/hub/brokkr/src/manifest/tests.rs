@@ -401,7 +401,7 @@ fn scan_skips_a_link_out_of_root() {
         assert_eq!(ok.manifest.name.as_str(), "deny-rm");
         assert_eq!(
             ok.dir,
-            eitri::fs::canonicalize(&root).unwrap().join("deny-rm")
+            eitri::fs::canonicalize(b, &root).unwrap().join("deny-rm")
         );
         let raw = bytes(&base());
         assert_eq!(ok.hash, plugin_hash(&raw, b"\0asm"));

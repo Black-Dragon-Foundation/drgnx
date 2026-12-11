@@ -49,7 +49,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let pool = std::sync::Arc::new(saman::Executor::new(2)?);
     // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
     let env = stig::Env::process().with_profile(stig::profile());
-    let hub = erindi::Hub::open(b, &env, hub_opts(args.no_ensure), &pool.handle());
+    let hub = erindi::Hub::open(b, &env, hub_opts(b, args.no_ensure), &pool.handle());
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(b, &files, hub, pool.handle())?;
     // the chrome's parts: the shipped ones, and the user's overrides in the config folder (`--default-chrome`: no override)
@@ -172,11 +172,11 @@ fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
 
 /// The hub link's options: `ratatoskr ensure` is the `ratatoskr` beside this binary, when there is one and NO_ENSURE is not
 /// set (`--no-ensure`).
-fn hub_opts(no_ensure: bool) -> erindi::Opts {
+fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
     let ensure = std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("ratatoskr"))
-        .filter(|p| !no_ensure && eitri::fs::is_file(&p));
+        .filter(|p| !no_ensure && eitri::fs::is_file(b, p));
     erindi::Opts {
         ensure,
         ..erindi::Opts::default()

@@ -159,9 +159,9 @@ fn no_browser(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
 /// `/opt/pw-mcp` (the browser test image's).  `None`: it can.
 fn no_playwright(b: &saman::Blocking) -> Option<String> {
     let node = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, &d.join("node"))));
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("node"))));
     let cli = std::path::Path::new("/opt/pw-mcp/node_modules/@playwright/mcp/cli.js");
-    match (node, eitri::fs::is_file(b, &cli)) {
+    match (node, eitri::fs::is_file(b, cli)) {
         (false, _) => Some("needs node on the PATH (the browser test image)".into()),
         (_, false) => Some(format!(
             "needs Playwright MCP at {} (the browser test image)",

@@ -332,7 +332,7 @@ fn watch(
             seen.timed_out = true;
             break;
         }
-        if dir.join(KILL_REASON).exists() {
+        if eitri::fs::present(b, dir.join(KILL_REASON)) {
             seen.stopped = true;
             break;
         }
@@ -388,7 +388,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
             .counts_rows
             .then(|| parse::judge(&parsed, &spec.expect)),
     };
-    let disturbed = dir.join(crate::linux::jobexec::DISTURBED).exists();
+    let disturbed = eitri::fs::present(b, dir.join(crate::linux::jobexec::DISTURBED));
     let verdict = match forseti::classify::classify(&ev) {
         Verdict::Red if disturbed => Verdict::Suspect("disturbed: evicted while it ran".into()),
         v => v,

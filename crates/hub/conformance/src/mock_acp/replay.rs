@@ -376,7 +376,7 @@ impl Replay {
         if !self.claimed {
             let claims = self.claims.clone();
             self.conns
-                .retain(|c| !eitri::fs::present(b, &claims.join(c.n.to_string())));
+                .retain(|c| !eitri::fs::present(b, claims.join(c.n.to_string())));
         }
         let mut kept = Vec::new();
         let mut nearest: Option<(u64, Option<Value>, String)> = None;

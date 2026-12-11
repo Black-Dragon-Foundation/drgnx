@@ -24,7 +24,7 @@ pub(crate) async fn held(db: &CoordDb) -> villa::Result<Vec<PathBuf>> {
     Ok(rows
         .into_iter()
         .map(PathBuf::from)
-        .filter(|p| p.is_file())
+        .filter(|p| eitri::fs::is_file(&p))
         .collect())
 }
 
@@ -41,7 +41,7 @@ pub(crate) async fn forget(db: &CoordDb, removed: &[PathBuf]) -> villa::Result<(
         .map_err(internal)?;
     let drop: Vec<String> = rows
         .into_iter()
-        .filter(|p| removed.iter().any(|r| r == Path::new(p)) || !Path::new(p).is_file())
+        .filter(|p| removed.iter().any(|r| r == Path::new(p)) || !eitri::fs::is_file(&Path::new(p)))
         .collect();
     if drop.is_empty() {
         return Ok(());

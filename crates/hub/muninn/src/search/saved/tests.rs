@@ -112,7 +112,7 @@ fn an_offer_writes_only_through_flush_and_only_a_change() {
         let file = f.saved.file(f.root());
         assert!(!f.saved.offer(b, f.root(), "v", text("one"), f.at(0)));
         assert!(f.saved.offer(b, f.root(), "v", text("one"), f.at(1000)));
-        assert!(!file.exists());
+        assert!(!eitri::fs::present(b, &file));
         f.saved.flush(b, f.root()).unwrap();
         let again = Saved::new(f.state.path().join("hub/search"));
         assert_eq!(
@@ -261,27 +261,30 @@ fn the_project_file_is_read_as_data() {
 
 #[test]
 fn a_form_that_is_not_a_plist_of_data_is_refused_and_nothing_runs() {
-    let marker = tempfile::tempdir().unwrap();
-    let ran = marker.path().join("ran");
-    let src = format!(
-        r#"(:name "ok" :query "x")
+    saman::entry(|b| {
+        let marker = tempfile::tempdir().unwrap();
+        let ran = marker.path().join("ran");
+        let src = format!(
+            r#"(:name "ok" :query "x")
 "just a string"
 (:name "odd" :query)
 (:name "code" :query (shell-command "touch {}"))
 (:name "unknown" :query "x" :frobnicate t)
 (:name "mode" :mode regex :query "x")
 "#,
-        ran.display()
-    );
-    let (got, problems) = read_project(src.as_bytes());
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].0, "ok");
-    assert_eq!(problems.len(), 5, "{problems:?}");
-    assert!(!ran.exists());
-    // a reader macro refuses the whole file: `#.` would evaluate in Emacs
-    let (got, problems) = read_project(b"(:name \"a\" :query #.(delete-file \"x\"))");
-    assert!(got.is_empty());
-    assert_eq!(problems.len(), 1);
+            ran.display()
+        );
+        let (got, problems) = read_project(src.as_bytes());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, "ok");
+        assert_eq!(problems.len(), 5, "{problems:?}");
+        assert!(!eitri::fs::present(b, &ran));
+        // a reader macro refuses the whole file: `#.` would evaluate in Emacs
+        let (got, problems) = read_project(b"(:name \"a\" :query #.(delete-file \"x\"))");
+        assert!(got.is_empty());
+        assert_eq!(problems.len(), 1);
+    })
+    .unwrap();
 }
 
 #[test]
@@ -371,7 +374,7 @@ fn share_creates_the_folder_and_refuses_a_file_it_cannot_read() {
         f.saved.put(b, f.root(), "Mine", text("x"), false).unwrap();
         assert_eq!(f.saved.share(b, f.root(), "Nope"), Err(ShareError::NoSuch));
         f.saved.share(b, f.root(), "Mine").unwrap();
-        assert!(f.root().join(PROJECT_FILE).is_file());
+        assert!(eitri::fs::is_file(b, &f.root().join(PROJECT_FILE)));
         project_file(b, &f, "(:name \"broken\" :query \"x\"");
         assert!(matches!(
             f.saved.share(b, f.root(), "Mine"),

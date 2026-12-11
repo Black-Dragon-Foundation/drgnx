@@ -113,7 +113,7 @@ impl Ctx {
             .collect();
         let units = running
             .iter()
-            .filter_map(|r| Some((r.id.0.clone(), self.platform.weight_unit(&r.id.0)?)))
+            .filter_map(|r| Some((r.id.0.clone(), self.platform.weight_unit(b, &r.id.0)?)))
             .collect();
         Sample {
             m,

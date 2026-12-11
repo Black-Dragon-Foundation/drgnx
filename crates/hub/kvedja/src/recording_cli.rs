@@ -335,7 +335,7 @@ pub fn run_of_root(b: &saman::Blocking, root: &Path, env: &Env) -> Option<PathBu
 /// The run a NAME names for `stop` and `export`: an absolute directory that holds a manifest, `NAME` itself in
 /// [`recordings_dir`], or the newest `DATE-NAME` there.
 pub fn find_run(b: &saman::Blocking, name: &str, env: &Env) -> Option<PathBuf> {
-    let has = |d: &Path| d.join("manifest.json").is_file();
+    let has = |d: &Path| eitri::fs::is_file(&d.join("manifest.json"));
     let as_given = Path::new(name);
     if as_given.is_absolute() {
         return has(as_given).then(|| as_given.to_path_buf());

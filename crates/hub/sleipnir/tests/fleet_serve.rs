@@ -70,7 +70,7 @@ fn root(b2: &saman::Blocking, runner: &str, name: &str, bundles: &[&str]) -> Str
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
-        PathBuf::from(&share).join("sleipnir").exists(),
+        eitri::fs::present(b2, PathBuf::from(&share).join("sleipnir")),
         "fleet.sh test puts sleipnir in the share"
     );
     let home = sh(b2, runner, "echo $HOME");

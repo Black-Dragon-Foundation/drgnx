@@ -1057,7 +1057,7 @@ impl SysfsGpu {
         cards.sort();
         cards.into_iter().find_map(|c| {
             let busy = c.join("device/gpu_busy_percent");
-            busy.exists().then(|| SysfsGpu {
+            eitri::fs::present(b, &busy).then(|| SysfsGpu {
                 vram: c.join("device/mem_info_vram_used"),
                 vram_total: c.join("device/mem_info_vram_total"),
                 hwmon: eitri::fs::read_dir(b, c.join("device/hwmon"))

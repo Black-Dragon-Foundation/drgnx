@@ -631,7 +631,7 @@ mod tests {
                 Err(PathError::TooLong(_))
             ));
             assert!(
-                !eitri::fs::present(&deep),
+                !eitri::fs::present(b, &deep),
                 "nothing was made for a refused root"
             );
         })
@@ -755,7 +755,7 @@ mod tests {
             eitri::fs::remove_dir_all(b, run.join("drgnx/s")).unwrap();
             eitri::fs::symlink(b, &backend, run.join("drgnx/s")).unwrap();
             assert!(make_session_dir(b, &env, &socket, "s3").is_err());
-            assert!(!eitri::fs::present(&backend.join("s3")));
+            assert!(!eitri::fs::present(b, backend.join("s3")));
             // a bad name is refused before anything is made
             let e = make_session_dir(b, &env, &socket, "../x").unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
@@ -777,7 +777,7 @@ mod tests {
             // made 0700, parents too
             let d = root.path().join("a/b");
             private_dir(b, &d).unwrap();
-            assert!(eitri::fs::is_dir(&d));
+            assert!(eitri::fs::is_dir(b, &d));
             assert_eq!(mode(&d), 0o700);
             // a directory of another mode is made 0700
             let open = root.path().join("open");
@@ -797,7 +797,7 @@ mod tests {
             let dangling = root.path().join("dangling");
             eitri::fs::symlink(b, root.path().join("nowhere"), &dangling).unwrap();
             assert!(private_dir(b, &dangling).is_err());
-            assert!(!eitri::fs::present(&root.path().join("nowhere")));
+            assert!(!eitri::fs::present(b, root.path().join("nowhere")));
             // a file is refused
             let file = root.path().join("file");
             crate::testfs::write(b, &file, "").unwrap();

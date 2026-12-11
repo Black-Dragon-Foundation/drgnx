@@ -33,7 +33,7 @@ pub(super) fn resolve(p: &Path) -> PathBuf {
     let mut cur = normalize(p);
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(mut c) = cur.canonicalize() {
+        if let Ok(mut c) = eitri::fs::canonicalize(&cur) {
             for r in rest.iter().rev() {
                 c.push(r);
             }

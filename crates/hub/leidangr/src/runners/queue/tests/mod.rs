@@ -48,7 +48,7 @@ fn test_queue(
     _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-    let fresh = !dir.join("jobs.db").exists();
+    let fresh = !eitri::fs::present(b, &dir.join("jobs.db"));
     let (q, rx) = test_queue_unrestored(b, dir, None, busy);
     if fresh {
         let alive = busy.then(|| "xbusy".to_string()).into_iter().collect();

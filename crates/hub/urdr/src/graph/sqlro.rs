@@ -330,14 +330,14 @@ mod tests {
             let other = dir.path().join("other.db");
             let text = format!("attach database '{}' as x", other.display());
             refused(sql(&pool, &text).await, "attach");
-            assert!(!eitri::fs::present(&other));
+            assert!(!eitri::fs::present_async(&other).await);
             refused(sql(&pool, "detach database main").await, "detach");
             // `VACUUM INTO` would write a copy anywhere; it prepares without an action code, then attaches its target
             // when it runs, and that is refused.
             let copy = dir.path().join("copy.db");
             let text = format!("vacuum into '{}'", copy.display());
             refused(sql(&pool, &text).await, "attach");
-            assert!(!eitri::fs::present(&copy));
+            assert!(!eitri::fs::present_async(&copy).await);
         })
     }
 

@@ -380,7 +380,10 @@ fn a_snapshot_task_is_not_remade_and_its_branch_is_imported_for_a_trial() {
             .await
             .unwrap();
         assert_eq!(again, a);
-        assert!(a.path.join("a.txt").is_file(), "the agent's work was reset");
+        assert!(
+            eitri::fs::is_file(&a.path.join("a.txt")),
+            "the agent's work was reset"
+        );
         let b = h
             .task_worktree(&e.repo, "r1", "b", &base(&e).await)
             .await
@@ -419,7 +422,7 @@ fn a_runs_tasks_made_at_once_share_one_store() {
         );
         for t in [t1, t2, t3] {
             let t = t.unwrap();
-            assert!(t.path.join("x.txt").is_file(), "{t:?}");
+            assert!(eitri::fs::is_file(&t.path.join("x.txt")), "{t:?}");
         }
     })
 }
@@ -484,7 +487,7 @@ fn tip_moved_after_check_refused() {
         accept_all(&h, &e, &t, &p.marks).await;
         assert_eq!(h.merge_gate(&e.repo, &t).await.unwrap(), Gate::Allow);
         assert_eq!(h.merge(&e.repo, &t).await.unwrap(), MergeOutcome::Merged);
-        assert!(e.repo.join("src/b.rs").exists());
+        assert!(eitri::fs::present(&e.repo.join("src/b.rs")));
     })
 }
 
@@ -560,7 +563,7 @@ fn snapshot_bundle_fsck() {
         let b = base(&e).await;
         let t = h.task_worktree(&e.repo, "r1", "t1", &b).await.unwrap();
         assert_eq!(t.mode, TreeMode::Snapshot);
-        assert!(t.path.join("x.txt").exists());
+        assert!(eitri::fs::present(&t.path.join("x.txt")));
         commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         h.write_bundle(&t, true).await.unwrap();
         // the gate reads the trusted repository only: the branch is imported, the folder is never looked at
@@ -715,7 +718,9 @@ fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
             .await
             .unwrap_err();
         assert!(r.stderr.contains("not cleared"), "{r:?}");
-        assert!(!e.repo.join(".github/workflows/ci.yml").exists());
+        assert!(!eitri::fs::present(
+            &e.repo.join(".github/workflows/ci.yml")
+        ));
         // answered yes: the branch is cleared and exactly that tip merges
         RunGit::clear_gate(&h, &yes.branch);
         assert_eq!(
@@ -724,7 +729,7 @@ fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
                 .unwrap(),
             MergeOutcome::Merged
         );
-        assert!(e.repo.join(".github/workflows/ci.yml").exists());
+        assert!(eitri::fs::present(&e.repo.join(".github/workflows/ci.yml")));
         // another task whose card is answered no (never cleared) does not merge, however often it is tried
         let no = h.task_worktree(&e.repo, "r1", "t2", &b).await.unwrap();
         commit(&e, &no, "Makefile", "all:\n").await;
@@ -740,7 +745,7 @@ fn a_ci_card_answered_yes_clears_and_merges_and_unanswered_does_not() {
                     .is_err()
             );
         }
-        assert!(!e.repo.join("Makefile").exists());
+        assert!(!eitri::fs::present(&e.repo.join("Makefile")));
     })
 }
 
@@ -754,9 +759,9 @@ fn prepare_writes_a_snapshot_tasks_bundle_and_only_that() {
         commit(&e, &t, "src/a.rs", "fn a() {}\n").await;
         let bundle = HubGit::bundle_path(&t);
         assert!(bundle.to_string_lossy().ends_with("1.bundle"), "{bundle:?}");
-        assert!(!bundle.exists());
+        assert!(!eitri::fs::present(&bundle));
         RunGit::ready_tree(&h, &t).await.unwrap();
-        assert!(bundle.exists());
+        assert!(eitri::fs::present(&bundle));
         // the trusted repository verifies it: its prerequisite is there
         sh(
             &e.home,
@@ -768,6 +773,6 @@ fn prepare_writes_a_snapshot_tasks_bundle_and_only_that() {
         let h2 = hub(&e, TreeMode::Worktree, Policy::default(), None);
         let w = h2.task_worktree(&e.repo, "r2", "t1", &b).await.unwrap();
         RunGit::ready_tree(&h2, &w).await.unwrap();
-        assert!(!HubGit::bundle_path(&w).exists());
+        assert!(!eitri::fs::present(&HubGit::bundle_path(&w)));
     })
 }

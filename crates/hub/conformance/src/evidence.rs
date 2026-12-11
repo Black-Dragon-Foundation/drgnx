@@ -44,7 +44,7 @@ pub(crate) fn kept_files(b: &saman::Blocking, root: &Path) -> String {
 /// `hub-log-FILE`).
 fn evidence_sources(b: &saman::Blocking, root: &Path) -> Vec<(String, PathBuf)> {
     let ours = |p: &Path, exts: &[&str]| {
-        eitri::fs::is_file(b, &p) && p.extension().is_some_and(|x| exts.iter().any(|e| x == *e))
+        eitri::fs::is_file(b, p) && p.extension().is_some_and(|x| exts.iter().any(|e| x == *e))
     };
     let list = |dir: &Path| -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = eitri::fs::read_dir(b, dir)

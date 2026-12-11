@@ -36,7 +36,7 @@ impl RealHost<'_> {
     fn me(&self, layout: Option<&Layout>) -> PathBuf {
         layout
             .map(Layout::stable)
-            .filter(|p| p.exists())
+            .filter(|p| eitri::fs::present(&p))
             .or_else(|| std::env::current_exe().ok())
             .unwrap_or_else(|| PathBuf::from("ratatoskr"))
     }

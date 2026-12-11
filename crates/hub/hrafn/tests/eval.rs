@@ -44,7 +44,8 @@ fn commit(b: &saman::Blocking, dir: &Path, day: u32, subject: &str, files: &[(&s
 /// The fixture's history; the subject of each commit says what the generator must do with it. Under the temp dir's real
 /// path: a root with a link in its path is refused (macOS's /var is one).
 fn fixture(b2: &saman::Blocking) -> tempfile::TempDir {
-    let t = tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap()).unwrap();
+    let t =
+        tempfile::tempdir_in(eitri::fs::canonicalize(b2, std::env::temp_dir()).unwrap()).unwrap();
     let d = t.path();
     git(b2, d, 1, &["init", "-q"]);
     let timer =

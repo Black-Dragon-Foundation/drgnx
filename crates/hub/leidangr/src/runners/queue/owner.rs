@@ -371,7 +371,7 @@ fn run(
     if tick {
         report.set_phase(Phase::Tick);
         // the checks that ended since the last batch are told before this one's own work
-        ends = q.untold_ends(core, sent);
+        ends = q.untold_ends(b, core, sent);
         let mut t = core.handle(b, q, Msg::Tick, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);

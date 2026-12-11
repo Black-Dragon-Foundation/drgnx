@@ -288,7 +288,7 @@ impl Machine {
         let mut m = Machine {
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
-            kfd: Path::new("/dev/kfd").exists(),
+            kfd: eitri::fs::present(b2, &Path::new("/dev/kfd")),
             ..Machine::default()
         };
         if m.os == "macos" {

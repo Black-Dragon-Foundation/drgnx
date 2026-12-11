@@ -134,7 +134,7 @@ fn the_backup_is_written_first() {
             );
         }
         assert!(
-            !b.join("board.org").exists(),
+            !eitri::fs::present(&b.join("board.org")),
             "board.org is not imported unless named"
         );
         // the first adoption copies the graph store too, a readable SQLite file
@@ -173,7 +173,7 @@ fn dry_run_writes_nothing() {
                 text
             );
         }
-        assert!(!f.hub.exists());
+        assert!(!eitri::fs::present(&f.hub));
         assert_eq!((f.count(TX).await, f.count(RECS).await), (txs, 0));
     })
 }
@@ -1405,7 +1405,7 @@ fn a_backup_onto_its_source_is_refused_and_writes_nothing() {
             eitri::fs::read_to_string(b, &elsewhere).unwrap(),
             "# Far spec\n\nIts text.\n"
         );
-        assert!(!f.hub.join("records-backup").exists());
+        assert!(!eitri::fs::present(&f.hub.join("records-backup")));
     })
     .unwrap();
 }
@@ -1970,7 +1970,7 @@ fn a_bad_records_toml_fails_the_import_and_writes_nothing() {
             .unwrap_err();
             assert!(e.message.contains(".drgnx/records.toml"), "{}", e.message);
             assert_eq!(f.count(TX).await, before);
-            assert!(!f.hub.join("records-backup").exists());
+            assert!(!eitri::fs::present(&f.hub.join("records-backup")));
         }
     })
 }

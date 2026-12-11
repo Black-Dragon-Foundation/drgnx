@@ -116,8 +116,12 @@ impl Fixture {
         early: bool,
     ) -> Fixture {
         // under the temp dir's real path: a root with a link in its path is refused
-        let dir =
-            tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap()).unwrap();
+        let dir = tempfile::tempdir_in(
+            eitri::fs::canonicalize_async(&std::env::temp_dir())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let main = dir.path().join("main");
         eitri::fs::create_dir_async(&main).await.unwrap();
         git_out(b, &main, &["init", "-q", "-b", "main"]);

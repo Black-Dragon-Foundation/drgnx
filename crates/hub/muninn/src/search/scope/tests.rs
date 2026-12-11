@@ -56,8 +56,8 @@ fn names(l: &FileList) -> Vec<String> {
         .collect()
 }
 
-fn top(d: &tempfile::TempDir) -> PathBuf {
-    d.path().canonicalize().unwrap()
+fn top(b: &saman::Blocking, d: &tempfile::TempDir) -> PathBuf {
+    eitri::fs::canonicalize(b, &d.path()).unwrap()
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn changed_lists_modified_added_and_untracked_counts_deleted_and_follows_renames
         eitri::fs::remove_file(b, p.join("b.txt")).unwrap(); // deleted
         git(b, p, &["mv", "old.txt", "renamed.txt"]); // renamed
         let l = files(b, p, ScopeKind::Changed, None).unwrap();
-        assert_eq!(l.top, top(&d));
+        assert_eq!(l.top, top(b, &d));
         assert_eq!(
             names(&l),
             vec!["a.txt", "new.txt", "renamed.txt", "sub/untracked.txt"]
@@ -240,7 +240,7 @@ fn a_linked_worktree_is_its_own_top_level() {
         write(b, &w, "c.txt", "in the worktree\n");
         write(b, p, "a.txt", "in the main checkout\n");
         let l = files(b, &w.join("."), ScopeKind::Changed, None).unwrap();
-        assert_eq!(l.top, w.canonicalize().unwrap());
+        assert_eq!(l.top, eitri::fs::canonicalize(b, &w).unwrap());
         assert_eq!(names(&l), vec!["c.txt"]);
     })
     .unwrap();

@@ -426,7 +426,7 @@ mod tests {
             assert_eq!(logs.len(), KEEP, "{logs:?}");
             assert_eq!(logs[0], "hub-2020-01-04.jsonl", "the oldest went first");
             assert!(
-                eitri::fs::present(&dir.path().join("other.txt")),
+                eitri::fs::present(b, dir.path().join("other.txt")),
                 "only hub-*.jsonl are pruned"
             );
         })

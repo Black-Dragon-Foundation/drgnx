@@ -214,7 +214,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 /// A repository of MANIFEST (everything added to the index) under the real path of the temp dir.
 fn repo(b: &saman::Blocking, manifest: &[(&str, &str)]) -> tempfile::TempDir {
     let dir =
-        tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap()).unwrap();
+        tempfile::tempdir_in(eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap()).unwrap();
     git(b, dir.path(), &["init", "-q"]);
     for (p, c) in manifest {
         let f = dir.path().join(p);

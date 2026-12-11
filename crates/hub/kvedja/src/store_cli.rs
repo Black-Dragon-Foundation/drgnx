@@ -218,7 +218,7 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
             if !agreed(yes, terminal, &question) {
                 return 1;
             }
-            if path.exists() {
+            if eitri::fs::present(&path) {
                 let copied = urdr::open_readonly(&path)
                     .and_then(|c| urdr::schema::backup(b, &c, schema, &path, &install));
                 if let Err(e) = copied {
@@ -400,7 +400,9 @@ mod tests {
             );
             assert_eq!(code, 1);
             assert_eq!(eitri::fs::read(b, &file).unwrap(), before);
-            assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+            assert!(!eitri::fs::present(
+                &runstav::paths::data_dir(&env).join("backup")
+            ));
         })
         .unwrap();
     }
@@ -441,7 +443,9 @@ mod tests {
                 before,
                 "the file is untouched"
             );
-            assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+            assert!(!eitri::fs::present(
+                &runstav::paths::data_dir(&env).join("backup")
+            ));
         })
         .unwrap();
     }
@@ -626,7 +630,9 @@ mod tests {
                 .query_row("select count(*) from event", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(n, 2, "the copy is in place");
-            assert!(runstav::paths::data_dir(&env).join("backup").exists());
+            assert!(eitri::fs::present(
+                &runstav::paths::data_dir(&env).join("backup")
+            ));
         })
         .unwrap();
     }

@@ -42,8 +42,12 @@ pub(crate) struct Repo {
 
 impl Repo {
     pub(crate) async fn new(b2: &saman::Blocking, files: &[(&str, &[u8])]) -> Repo {
-        let dir =
-            tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap()).unwrap();
+        let dir = tempfile::tempdir_in(
+            eitri::fs::canonicalize_async(&std::env::temp_dir())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let root = dir.path().join("r");
         eitri::fs::create_dir_async(&root).await.unwrap();
         git(b2, &root, &["init", "-q", "-b", "main"]);

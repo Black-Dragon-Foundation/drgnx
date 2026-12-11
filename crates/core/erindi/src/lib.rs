@@ -105,11 +105,11 @@ impl Hub {
         opts: Opts,
         pool: &saman::Handle,
     ) -> Hub {
-        Hub::open_at(b, runstav::paths::socket_path(b, env), opts, pool)
+        Hub::open_at(runstav::paths::socket_path(b, env), opts, pool)
     }
 
     /// The link to the hub at SOCKET.
-    pub fn open_at(b: &saman::Blocking, socket: PathBuf, opts: Opts, pool: &saman::Handle) -> Hub {
+    pub fn open_at(socket: PathBuf, opts: Opts, pool: &saman::Handle) -> Hub {
         let machine = redial::Machine::new(opts.redial);
         let (state, _) = watch::channel(machine.state().clone());
         let shared = Arc::new(Shared {
@@ -119,7 +119,7 @@ impl Hub {
             dials: AtomicU64::new(0),
         });
         let (tx, rx) = mpsc::unbounded_channel();
-        let io = io::Io::new(b, socket, opts, rx, Arc::clone(&shared), machine);
+        let io = io::Io::new(socket, opts, rx, Arc::clone(&shared), machine);
         let task = pool.spawn("erindi:io", io.run());
         Hub {
             tx,

@@ -391,7 +391,7 @@ mod tests {
                 open_store(b, &spec(file.clone(), 6)),
                 Err(Error::Missing)
             ));
-            assert!(!eitri::fs::present(&file));
+            assert!(!eitri::fs::present(b, &file));
             // Schema 5: refused, bytes unchanged.
             {
                 let c = Connection::open(&file).unwrap();

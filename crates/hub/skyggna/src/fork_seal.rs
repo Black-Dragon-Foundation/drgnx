@@ -55,7 +55,7 @@ pub fn slots_root(env: &runstav::paths::Env) -> PathBuf {
 /// Everything under ROOT (the forks' root) goes: an earlier hub's forks, traces and slots, none of which outlives it.
 /// The folder is moved aside at once (a fork made right after starts empty) and removed in the background.
 pub fn sweep(b: &saman::Blocking, root: &Path) {
-    if !root.exists() {
+    if !eitri::fs::present(b, root) {
         return;
     }
     let aside = root.with_extension(format!("swept-{}", std::process::id()));
@@ -226,7 +226,10 @@ pub fn env_files(
     }
     let mut out: Vec<(PathBuf, PathBuf)> = vec![];
     let mut add = |src: PathBuf| {
-        if src.is_file() && !src.is_symlink() && !out.iter().any(|(s, _)| *s == src) {
+        if eitri::fs::is_file(b, &src)
+            && !eitri::fs::is_symlink(b, &src)
+            && !out.iter().any(|(s, _)| *s == src)
+        {
             let dst = PathBuf::from(super::fork::into_tree(&src.to_string_lossy(), root, tree));
             if dst != src {
                 out.push((src, dst));
@@ -488,7 +491,7 @@ impl Sealer for Sealed {
                     .path
                     .iter()
                     .map(|d| d.join("node"))
-                    .find(|p| p.is_file())
+                    .find(|p| eitri::fs::is_file(b, p))
                     .ok_or_else(|| villa::Error::invalid("node is not on PATH"))?;
                 let shim = tmp.join("drgnx-debug-fork-shim.js");
                 eitri::fs::write(b, &shim, SHIM_JS)
@@ -544,7 +547,7 @@ impl Sealer for Sealed {
         }
         // empty files for the binds to land on (the tree never holds their text)
         for (_, dst) in &env_files {
-            if !dst.exists() {
+            if !eitri::fs::present(b, dst) {
                 eitri::fs::write(b, dst, b"")
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dst.display())))?;
             }

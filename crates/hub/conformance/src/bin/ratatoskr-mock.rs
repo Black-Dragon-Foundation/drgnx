@@ -966,7 +966,7 @@ impl Host {
             Some(url) => url.clone(),
             None => format!("http://127.0.0.1:{}/{file}?sig=1", self.cdn_port),
         };
-        let found = self.location.is_some() || eitri::fs::is_file(b, &self.dir.join(file));
+        let found = self.location.is_some() || eitri::fs::is_file(b, self.dir.join(file));
         let head = if found {
             format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\n")
         } else {
@@ -1233,7 +1233,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     // (at most a minute: a mock its test left behind ends by itself)
     if let Some(f) = value(&["--start-hold"]) {
         let begun = stund::Instant::now();
-        while !eitri::fs::present(b, &std::path::Path::new(&f)) {
+        while !eitri::fs::present(b, std::path::Path::new(&f)) {
             if begun.elapsed() > Duration::from_secs(60) {
                 die("--start-hold: FILE never came");
             }
@@ -1295,7 +1295,7 @@ impl Order {
             && inputs.iter().all(|t| t.starts_with("slow"))
         {
             let n = self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            while !eitri::fs::present(b, &dir.join(format!("go-{n}"))) {
+            while !eitri::fs::present(b, dir.join(format!("go-{n}"))) {
                 stund::sleep_blocking(Duration::from_millis(10));
             }
         }
@@ -1397,7 +1397,7 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
             let ticket = order.wait(b3, &inputs);
             log_line(log, &json!({"embed": inputs}));
             if let Some(f) = crash_once
-                && !eitri::fs::present(b3, &std::path::Path::new(f))
+                && !eitri::fs::present(b3, std::path::Path::new(f))
             {
                 annall::done(eitri::fs::write(b2, f, b"crashed"), "the crash marker");
                 std::process::exit(1);

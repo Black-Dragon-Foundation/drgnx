@@ -341,7 +341,7 @@ pub fn paths_foreign(
 ) -> Vec<forseti::disk::Foreign> {
     paths
         .iter()
-        .filter(|p| p.symlink_metadata().is_ok())
+        .filter(|p| eitri::fs::symlink_metadata(b, p).is_ok())
         .filter_map(|p| {
             let size = eitri::tree_blocks(b, p, out_of_time).ok()?;
             let mut what = p.display().to_string();

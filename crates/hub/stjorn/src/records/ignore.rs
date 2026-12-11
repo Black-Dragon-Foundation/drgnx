@@ -217,7 +217,7 @@ pub(super) fn rules_root(root: Option<&Path>, path: &Path) -> Option<PathBuf> {
     root.map(Path::to_path_buf).or_else(|| {
         path.ancestors()
             .skip(1)
-            .find(|a| a.join(".git").exists())
+            .find(|a| eitri::fs::present(&a.join(".git")))
             .map(Path::to_path_buf)
     })
 }

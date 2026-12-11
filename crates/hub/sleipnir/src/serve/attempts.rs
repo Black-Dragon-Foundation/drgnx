@@ -108,12 +108,18 @@ impl Found {
 /// The state of the attempt in DIR with META: finished once its `result.json` is there, running while its unit is
 /// active (ACTIVE asks systemd), and, before it has a unit, while this `serve` holds it (HELD: admitted here, not yet
 /// launched; a restarted `serve` holds nothing, so such an attempt is lost), lost otherwise.
-pub fn state(dir: &Path, meta: &Meta, active: &dyn Fn(&str) -> bool, held: bool) -> AttemptState {
+pub fn state(
+    b: &saman::Blocking,
+    dir: &Path,
+    meta: &Meta,
+    active: &dyn Fn(&str) -> bool,
+    held: bool,
+) -> AttemptState {
     let alive = match meta.unit.as_deref() {
         Some(unit) => active(unit),
         None => held,
     };
-    if dir.join(crate::linux::result::RESULT).exists() {
+    if eitri::fs::present(b, dir.join(crate::linux::result::RESULT)) {
         AttemptState::Finished
     } else if alive {
         AttemptState::Running
@@ -151,11 +157,11 @@ pub fn scan_held(
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             Some(Found {
-                state: state(&dir, &meta, active, held(&meta.r)),
+                state: state(b2, &dir, &meta, active, held(&meta.r)),
                 log_len: eitri::fs::metadata(b2, dir.join(LOG))
                     .map(|m| m.len())
                     .unwrap_or(0),
-                collected: dir.join(COLLECTED).exists(),
+                collected: eitri::fs::present(b2, dir.join(COLLECTED)),
                 age_s,
                 dir,
                 meta,

@@ -521,9 +521,8 @@ pub fn probe_sudo(b: &saman::Blocking, cmd: &str) -> bool {
 
 /// Is `podman` on the PATH?
 pub fn podman_available(b: &saman::Blocking) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, &d.join("podman")))
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| eitri::fs::is_file(b, d.join("podman"))))
 }
 
 /// Why podman here is not rootless (`podman info`'s `host.security.rootless`), or `None` when it is.

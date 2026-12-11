@@ -119,7 +119,7 @@ fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) ->
     }
     eitri::fs::is_file(
         b,
-        &dir.join("projects")
+        dir.join("projects")
             .join(folder)
             .join(format!("{sid}.jsonl")),
     )
@@ -1453,7 +1453,7 @@ impl Agent {
             }
             "hold" => {
                 // a handshake with the scenario, not a time: the turn goes on once the file is there
-                while !eitri::fs::present(b2, &std::path::Path::new(rest)) {
+                while !eitri::fs::present(b2, std::path::Path::new(rest)) {
                     if self.sleep(b2, sid, Duration::from_millis(50)) {
                         return true;
                     }
@@ -1463,7 +1463,7 @@ impl Agent {
             // there, so the scenario places the late answer after what it does meanwhile
             "linger" => {
                 let mut cancelled = false;
-                while !eitri::fs::present(b2, &std::path::Path::new(rest)) {
+                while !eitri::fs::present(b2, std::path::Path::new(rest)) {
                     cancelled |= self.sleep(b2, sid, Duration::from_millis(50));
                 }
                 return cancelled;

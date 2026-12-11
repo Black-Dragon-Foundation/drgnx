@@ -72,7 +72,8 @@ impl SnapState {
     }
 
     fn is_pruned(&self, sid: &str) -> bool {
-        saman::lock(&self.pruned).contains(sid) || self.marker(sid).is_some_and(|m| m.exists())
+        saman::lock(&self.pruned).contains(sid)
+            || self.marker(sid).is_some_and(|m| eitri::fs::present(&m))
     }
 }
 

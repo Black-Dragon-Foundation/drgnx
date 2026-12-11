@@ -140,11 +140,11 @@ pub fn records_for(
 }
 
 /// The user's `mise`, from Homebrew.
-pub fn find_mise() -> Option<PathBuf> {
+pub fn find_mise(b: &saman::Blocking) -> Option<PathBuf> {
     ["/opt/homebrew/bin/mise", "/usr/local/bin/mise"]
         .into_iter()
         .map(PathBuf::from)
-        .find(|p| p.is_file())
+        .find(|p| eitri::fs::is_file(b, p))
 }
 
 /// One pin's outcome.

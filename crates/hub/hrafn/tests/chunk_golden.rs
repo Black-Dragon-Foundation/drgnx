@@ -72,7 +72,7 @@ fn render(b2: &saman::Blocking, files: &[&str], dir: PathBuf) -> String {
 
 fn compare(b2: &saman::Blocking, golden_name: &str, now: String) {
     let path = fixtures().join("golden").join(golden_name);
-    if !eitri::fs::present(&path) {
+    if !eitri::fs::present(b2, &path) {
         eitri::replace_file(b2, &path, now.as_bytes()).unwrap();
         panic!(
             "{golden_name} was missing and is written now: make it on the chunker it guards, then commit it"

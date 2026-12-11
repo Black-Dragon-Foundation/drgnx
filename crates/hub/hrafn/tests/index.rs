@@ -801,8 +801,8 @@ mod fresh {
 
     /// Under the temp dir's real path: a root with a link in its path is refused (macOS's /var is one).
     fn repo(b: &saman::Blocking, files: &[(&str, &str)]) -> tempfile::TempDir {
-        let dir =
-            tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap()).unwrap();
+        let dir = tempfile::tempdir_in(eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap())
+            .unwrap();
         git(b, dir.path(), &["init", "-q"]);
         for (p, c) in files {
             eitri::replace_file(b, &dir.path().join(p), c.as_bytes()).unwrap();
@@ -897,8 +897,12 @@ mod fresh {
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
         let d = {
-            let dir = tempfile::tempdir_in(eitri::fs::canonicalize(&std::env::temp_dir()).unwrap())
-                .unwrap();
+            let dir = tempfile::tempdir_in(
+                eitri::fs::canonicalize_async(&std::env::temp_dir())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
             git(b, dir.path(), &["init", "-q"]);
             for (p, c) in &refs {
                 let f = dir.path().join(p);

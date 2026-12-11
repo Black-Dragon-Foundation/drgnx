@@ -959,7 +959,7 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
             "{a}"
         );
         assert_eq!(a["transcripts_holding"], json!([]), "{a}");
-        assert!(!backup.exists());
+        assert!(!eitri::fs::present(&backup));
         let t = eitri::fs::read_to_string_async(&transcript).await.unwrap();
         assert!(!t.contains("secret title"), "{t}");
     })

@@ -50,21 +50,21 @@ const SCRIPT: &str = r#"d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c" 
 const SCRIPT_TO_HUB: &str = r#"d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
-pub fn systemd_user() -> bool {
+pub fn systemd_user(b: &saman::Blocking) -> bool {
     let rt = std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from);
-    rt.is_some_and(|d| d.join("systemd").is_dir()) && on_path("systemd-run")
+    rt.is_some_and(|d| eitri::fs::is_dir(b, &d.join("systemd"))) && on_path(b, "systemd-run")
 }
 
-fn on_path(program: &str) -> bool {
-    find_on_path(program).is_some()
+fn on_path(b: &saman::Blocking, program: &str) -> bool {
+    find_on_path(b, program).is_some()
 }
 
 /// PROGRAM's file on the PATH.
-pub fn find_on_path(program: &str) -> Option<PathBuf> {
+pub fn find_on_path(b: &saman::Blocking, program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|d| d.join(program))
-        .find(|f| f.is_file())
+        .find(|f| eitri::fs::is_file(b, &f))
 }
 
 /// The unit's name for job ID.
@@ -185,7 +185,7 @@ pub fn session_unit_name(sid: &str) -> String {
 /// fds.  Its environment is the spec's with `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` (`systemd-run` reaches
 /// the user manager through them; bwrap's `--clearenv` keeps them from the sandbox).  Use it only where
 /// [`systemd_user`] holds.
-pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
+pub fn session_scope(b: &saman::Blocking, spec: Spec, sid: &str, memory: &str) -> Spec {
     let unit = session_unit_name(sid);
     let mut args: Vec<OsString> = [
         "--user",
@@ -214,7 +214,7 @@ pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
         }
     }
     Spec {
-        program: find_on_path("systemd-run").unwrap_or_else(|| PathBuf::from("systemd-run")),
+        program: find_on_path(b, "systemd-run").unwrap_or_else(|| PathBuf::from("systemd-run")),
         args,
         env,
         cwd: spec.cwd,
@@ -228,7 +228,7 @@ pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
 /// start time; none when the scope does not live (its cgroup goes with its last process) or no user systemd runs here.
 #[cfg(target_os = "linux")]
 pub fn scope_leader(b: &saman::Blocking, id: &str) -> Option<(i32, u64)> {
-    if !systemd_user() {
+    if !systemd_user(b) {
         return None;
     }
     let scope =
@@ -333,7 +333,7 @@ mod tests {
                 )),
                 target: 5,
             }];
-            let s = session_scope(inner, "S1", "4G");
+            let s = session_scope(b, inner, "S1", "4G");
             assert!(s.program.ends_with("systemd-run"), "{:?}", s.program);
             let args: Vec<String> = s
                 .args

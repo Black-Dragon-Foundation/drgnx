@@ -50,7 +50,6 @@ pub(crate) struct Io {
 
 impl Io {
     pub(crate) fn new(
-        b: &saman::Blocking,
         socket: PathBuf,
         opts: Opts,
         rx: mpsc::UnboundedReceiver<Cmd>,
@@ -58,7 +57,7 @@ impl Io {
         machine: Machine,
     ) -> Io {
         Io {
-            appears: Appears::new(b, &socket),
+            appears: Appears::new(&socket),
             socket,
             opts,
             rx,
@@ -73,6 +72,8 @@ impl Io {
 
     /// Runs until the link is closed.
     pub(crate) async fn run(mut self) {
+        // the watch on the socket's nearest folder is set before the first dial
+        self.appears.rearm().await;
         loop {
             match self.machine.state().clone() {
                 State::Connecting { .. } => self.dial().await,
@@ -316,8 +317,8 @@ impl Io {
     /// The folder changed: the watch moves to the nearest folder that exists, then the socket is looked for (an event
     /// of the folder's making may have come before the watch reached into it).
     async fn socket_came(&mut self) -> bool {
-        self.appears.rearm_async().await;
-        self.appears.here_async().await
+        self.appears.rearm().await;
+        self.appears.here().await
     }
 
     /// The subscription on the next send: every cursor as it stands, before any call that was queued.

@@ -108,7 +108,7 @@ fn remove_under(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u
         )));
     }
     let bytes = tree_bytes(b, &path);
-    let real = root.canonicalize()?;
+    let real = eitri::fs::canonicalize(&root)?;
     eitri::remove_tree(b, &real, Path::new(name))
         .map_err(|e| villa::Error::refused(format!("{}: not removed: {e}", path.display())))?;
     Ok(bytes)
@@ -438,7 +438,7 @@ impl DiskSource for RecordingsSource {
 
 /// Whether A and B are one folder.
 fn same(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
+    match (eitri::fs::canonicalize(&a), eitri::fs::canonicalize(&b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     }
@@ -447,10 +447,14 @@ fn same(a: &Path, b: &Path) -> bool {
 /// Whether DIR holds anything git does not have committed: an untracked, changed or only staged file, a manifest HEAD
 /// does not hold (a git-ignored recording), or no repository above it at all.  Read in process (gix), never by git.
 fn uncommitted(b2: &saman::Blocking, dir: &Path) -> bool {
-    let Ok(real) = dir.canonicalize() else {
+    let Ok(real) = eitri::fs::canonicalize(&dir) else {
         return true;
     };
-    let Some(repo) = real.ancestors().skip(1).find(|a| a.join(".git").exists()) else {
+    let Some(repo) = real
+        .ancestors()
+        .skip(1)
+        .find(|a| eitri::fs::present(&a.join(".git")))
+    else {
         return true;
     };
     let Ok(rel) = real.strip_prefix(repo) else {

@@ -549,7 +549,10 @@ impl Door {
                         .served
                         .get(&(session.to_string(), real.clone()))
                         .filter(|s| s.version.is_some());
-                    (plan_whole(served, real.exists(), &content)?, Some(content))
+                    (
+                        plan_whole(served, eitri::fs::present(&real), &content)?,
+                        Some(content),
+                    )
                 }
             };
             let id = self.id();

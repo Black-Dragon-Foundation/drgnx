@@ -283,7 +283,7 @@ fn back_up(
     let schemas = host.schemas();
     let mut n = 0;
     for r in plan.backups() {
-        if !r.path.exists() {
+        if !eitri::fs::present(&r.path) {
             continue;
         }
         let Some(s) = schemas.iter().find(|s| s.file == r.file) else {
@@ -343,7 +343,7 @@ fn restore_all(
     let mut lines = Vec::new();
     for r in plan.backups() {
         let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), commit);
-        if !snap.exists() {
+        if !eitri::fs::present(&snap) {
             continue;
         }
         let kept = allow_to_carry(&r.file, &r.path);
@@ -939,7 +939,11 @@ fn back(
         })
         .filter(|(s, path)| {
             s.class != urdr::schema::Class::Derived
-                && urdr::schema::snapshot_path(path, &layout.backup_root(), &cur_m.commit).exists()
+                && eitri::fs::present(&urdr::schema::snapshot_path(
+                    path,
+                    &layout.backup_root(),
+                    &cur_m.commit,
+                ))
         })
         .map(|(s, path)| Row {
             file: s.file.to_string(),

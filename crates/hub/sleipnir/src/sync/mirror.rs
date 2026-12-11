@@ -355,7 +355,7 @@ mod tests {
             let out = run(
                 b,
                 "read the config",
-                m.git().cmd(["config", "--local", "core.hooksPath"]),
+                m.git().cmd(b, ["config", "--local", "core.hooksPath"]),
                 None,
             )
             .unwrap();

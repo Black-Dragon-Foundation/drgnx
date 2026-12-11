@@ -243,7 +243,7 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert_eq!(m.name.as_str(), name, "a manifest is named after its file");
                 assert!(
-                    eitri::fs::is_file(&fixtures_dir().join(format!("src/bin/{name}.rs"))),
+                    eitri::fs::is_file(b, fixtures_dir().join(format!("src/bin/{name}.rs"))),
                     "{name} has no source"
                 );
                 seen += 1;
@@ -294,7 +294,7 @@ mod tests {
             assert!(
                 folders
                     .iter()
-                    .all(|f| eitri::fs::is_file(&f.join("plugin.wasm")))
+                    .all(|f| eitri::fs::is_file(b, f.join("plugin.wasm")))
             );
             // every fixture is a component, and `scan` reads the folder it was installed to
             let root = out_dir().join("plugins");

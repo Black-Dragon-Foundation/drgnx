@@ -703,7 +703,7 @@ impl History {
         let Some(path) = lock(&self.cfg).db_path.clone() else {
             return Ok(None);
         };
-        if !path.exists() {
+        if !eitri::fs::present(b, &path) {
             return Ok(None);
         }
         let spec = urdr::StoreSpec {

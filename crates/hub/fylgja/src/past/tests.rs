@@ -257,7 +257,7 @@ fn a_grant_is_one_regular_file_under_its_root() {
         let root = h.home.join(".claude");
         assert_eq!(
             checked_file(b, &root, &p).unwrap(),
-            p.canonicalize().unwrap()
+            eitri::fs::canonicalize(b, &p).unwrap()
         );
         // a link to it, a folder, a file outside the root
         let link = p.with_file_name("link.jsonl");
@@ -285,7 +285,7 @@ fn a_link_above_the_root_is_the_machines_and_one_below_it_is_refused() {
         let linked = h.home.with_file_name("linked-home");
         eitri::fs::symlink(b, &h.home, &linked).unwrap();
         let via_link = linked.join(p.strip_prefix(&h.home).unwrap());
-        let real = p.canonicalize().unwrap();
+        let real = eitri::fs::canonicalize(b, &p).unwrap();
         assert_eq!(
             checked_file(b, &linked.join(".claude"), &via_link),
             Ok(real.clone())
@@ -351,10 +351,10 @@ fn a_cli_taken_out_leaves_the_index_and_off_deletes_it() {
         );
         assert!(h.history.search(b, "apples").unwrap().is_empty());
         h.history.off(b, &h.state.join(DB));
-        assert!(!h.state.join(DB).exists());
+        assert!(!eitri::fs::present(b, h.state.join(DB)));
         assert!(h.list().is_empty());
         assert_eq!(h.history.scan(b).unwrap(), 0, "nothing is read while off");
-        assert!(!h.state.join(DB).exists());
+        assert!(!eitri::fs::present(b, h.state.join(DB)));
     })
     .unwrap();
 }

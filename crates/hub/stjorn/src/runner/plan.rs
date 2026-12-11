@@ -243,7 +243,7 @@ pub fn needs(tasks: &[PlanTask], n: i64) -> villa::Result<Vec<PlanTask>> {
 pub fn dominating_repo(file: &Path) -> Option<String> {
     let mut dir = file.parent();
     while let Some(d) = dir {
-        if d.join(".git").exists() {
+        if eitri::fs::present(&d.join(".git")) {
             return Some(dir_with_slash(d.to_path_buf()));
         }
         dir = d.parent();

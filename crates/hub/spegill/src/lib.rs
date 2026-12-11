@@ -354,7 +354,7 @@ fn replayer(
                 .parent()
                 .map(|p| p.join("ratatoskr-mock"))
         })
-        .filter(|p| p.is_file())
+        .filter(|p| eitri::fs::is_file(b, p))
         .ok_or("no ratatoskr-mock beside this binary (or at RATATOSKR_MOCK) to replay with")?;
     let scratch = PathBuf::from(
         var(env, "DRGNX_RUN_TMP")
@@ -453,7 +453,7 @@ impl Recorder {
         provenance: &str,
         commit: &str,
     ) -> Result<Arc<Recorder>, String> {
-        if dir.join("manifest.json").exists() {
+        if eitri::fs::present(b, dir.join("manifest.json")) {
             return Err(format!(
                 "{} holds a recording already: record into a new directory",
                 dir.display()

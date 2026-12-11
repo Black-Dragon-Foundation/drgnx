@@ -65,7 +65,7 @@ impl Host {
             })
             .unwrap_or_default();
         Host {
-            kfd: Path::new("/dev/kfd").exists(),
+            kfd: eitri::fs::present(b, &Path::new("/dev/kfd")),
             render_nodes,
             vulkan_icds: icds,
             groups,
@@ -147,7 +147,7 @@ pub fn lib_path(b: &saman::Blocking, server: &Path) -> std::ffi::OsString {
             .flatten()
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.is_dir() && p != &own)
+            .filter(|p| eitri::fs::is_dir(b, &p) && p != &own)
             .filter(|p| {
                 eitri::fs::read_dir(b, p)
                     .into_iter()

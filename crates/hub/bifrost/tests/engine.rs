@@ -44,10 +44,10 @@ const EDITOR: &str = "editor-token-0123456789abcdef0123456789abcdef0123456789abc
 
 // ------------------------------------------------------------------------------------------ the provider
 
-fn mock_bin() -> PathBuf {
+fn mock_bin(b: &saman::Blocking) -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));
     assert!(
-        eitri::fs::present(&bin),
+        eitri::fs::present(b, &bin),
         "{} is missing: build it first (cargo build -p domr --bin ratatoskr-mock) or name it in RATATOSKR_MOCK",
         bin.display()
     );
@@ -83,7 +83,7 @@ impl Mock {
             move || drop(saman::lock(&stop).take()),
             move |b| {
                 let mut child = raun::proc::TestChild::start(
-                    &mock_bin(),
+                    &mock_bin(b),
                     &[
                         "llm".as_ref(),
                         "--script".as_ref(),

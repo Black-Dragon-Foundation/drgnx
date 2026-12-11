@@ -1360,7 +1360,7 @@ mod tests {
             assert_eq!(text, "{\"text\":\"[excised 9]\"}\n{\"text\":\"plain\"}\n");
             let mode = eitri::fs::metadata(b, &file).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
-            assert!(!eitri::fs::present(&tmp_of(&file)));
+            assert!(!eitri::fs::present(b, tmp_of(&file)));
             assert!(
                 !redact(b, &file, &needles, "[excised 9]").unwrap(),
                 "nothing left"

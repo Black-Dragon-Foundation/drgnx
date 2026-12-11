@@ -50,7 +50,7 @@ pub fn device_of(b: &saman::Blocking, sys: &Sys, path: &Path) -> Option<Device> 
     let block = sys.sysfs.join("class/block").join(node);
     // a partition's disk is its parent directory; a disk is itself
     let real = eitri::fs::canonicalize(b, &block).ok()?;
-    let disk = if real.join("partition").exists() {
+    let disk = if eitri::fs::present(b, real.join("partition")) {
         real.parent()?.to_path_buf()
     } else {
         real

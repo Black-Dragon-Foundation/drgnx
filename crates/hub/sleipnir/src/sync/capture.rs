@@ -277,7 +277,7 @@ fn excludes_file(
         }
         Ok(())
     };
-    for f in global_configs.iter().filter(|f| f.is_file()) {
+    for f in global_configs.iter().filter(|f| eitri::fs::is_file(b, f)) {
         look(vec!["config".into(), "--file".into(), f.into()])?;
     }
     look(vec!["config".into(), "--local".into()])?;

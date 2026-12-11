@@ -745,7 +745,7 @@ pub(super) fn done(
     match b.kind.as_str() {
         "command" => {
             let Begun::Part(part) =
-                store.resume(project, variant(spec, "command"), "command", &b.key)?
+                store.resume(b2, project, variant(spec, "command"), "command", &b.key)?
             else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
@@ -761,7 +761,7 @@ pub(super) fn done(
         }
         "fetch" => {
             let Begun::Part(part) =
-                store.resume(project, variant(spec, "fetch"), "fetch", &b.key)?
+                store.resume(b2, project, variant(spec, "fetch"), "fetch", &b.key)?
             else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };

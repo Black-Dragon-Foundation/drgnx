@@ -654,7 +654,7 @@ mod tests {
                 &cert.to_openssh(),
             )
             .unwrap();
-            assert!(d.join("id-cert.pub").exists());
+            assert!(eitri::fs::present(b, &d.join("id-cert.pub")));
             let body: String = pem
                 .expose_secret()
                 .lines()

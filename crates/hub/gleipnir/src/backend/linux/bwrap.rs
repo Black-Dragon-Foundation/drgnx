@@ -817,7 +817,7 @@ mod tests {
             }
             let opened = open_sources(b, &fx.valid(b), &fx.helper()).unwrap();
             let mut never = vec![id(b, &home), id(b, Path::new("/"))];
-            if eitri::fs::present(&Path::new("/run/user")) {
+            if eitri::fs::present(b, Path::new("/run/user")) {
                 never.push(id(b, Path::new("/run/user")));
             }
             for m in opened.mounts().iter().chain([opened.helper()]) {
@@ -948,7 +948,10 @@ mod tests {
             if is_root() {
                 assert!(r.message.contains("not owned by root"), "{}", r.message);
             }
-            assert!(!eitri::fs::present(&marker), "the untrusted bwrap was run");
+            assert!(
+                !eitri::fs::present(b, &marker),
+                "the untrusted bwrap was run"
+            );
         })
         .unwrap();
     }

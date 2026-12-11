@@ -47,11 +47,11 @@ fn absolute(path: &Path) -> Result<(), Refusal> {
 fn inside(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), Refusal> {
     use std::path::Component;
     absolute(path)?;
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = eitri::fs::canonicalize(&root).unwrap_or_else(|_| root.to_path_buf());
     let (base, rest) = path
         .ancestors()
         .find_map(|a| {
-            a.canonicalize()
+            eitri::fs::canonicalize(&a)
                 .ok()
                 .map(|real| (real, path.strip_prefix(a).unwrap_or(Path::new(""))))
         })

@@ -462,7 +462,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         stuck(b, dir, spec, &stop, slice_dir);
                     }
                 }
-                if dir.join(KILL_REASON).exists() {
+                if eitri::fs::present(b, dir.join(KILL_REASON)) {
                     // the scheduler or the disk watch stops the job: its reason is written, the verdict names it
                     seen.stopped = true;
                     drop(child.kill());
@@ -647,7 +647,7 @@ fn judge_run(
     );
     let reason = read_kill_reason(b, dir);
     // a key that never came is the runner's failure, known from the helper's record, never from the exit code alone
-    let key_missed = dir.join(KEY_TIMEOUT).exists();
+    let key_missed = eitri::fs::present(b, dir.join(KEY_TIMEOUT));
     let ev = ExitEvidence {
         evicted: reason.as_deref() == Some(EVICTED),
         kill_reason: match (&seen.setup, reason) {
@@ -666,7 +666,7 @@ fn judge_run(
             .then(|| parse::judge(&parsed, &spec.expect)),
     };
     // a paused or evicted run's red may be ours, not the job's: suspect, to be run again undisturbed
-    let disturbed = dir.join(DISTURBED).exists();
+    let disturbed = eitri::fs::present(b, dir.join(DISTURBED));
     let verdict = match forseti::classify::classify(&ev) {
         Verdict::Red if disturbed => {
             Verdict::Suspect("disturbed: paused or evicted while it ran".into())

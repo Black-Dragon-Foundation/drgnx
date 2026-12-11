@@ -58,16 +58,16 @@ fn absolute(name: &str, home: &Path) -> Option<PathBuf> {
 }
 
 /// Whether DIR is `/`, the home folder, a temp dir or an ancestor of one of them: never trusted as a whole.
-fn broad(dir: &Path, home: &Path) -> bool {
+fn broad(b: &saman::Blocking, dir: &Path, home: &Path) -> bool {
     std::iter::once(home.to_path_buf())
         .chain(SHARED.iter().map(PathBuf::from))
-        .chain(std::env::temp_dir().canonicalize().ok())
-        .any(|d| d.canonicalize().unwrap_or(d).starts_with(dir))
+        .chain(eitri::fs::canonicalize(b, std::env::temp_dir()).ok())
+        .any(|d| eitri::fs::canonicalize(b, &d).unwrap_or(d).starts_with(dir))
 }
 
 impl Trusted {
     /// The file's BYTES, HOME the user's home; an error says what is wrong with the file.
-    pub fn parse(bytes: &[u8], home: &Path) -> villa::Result<Trusted> {
+    pub fn parse(b: &saman::Blocking, bytes: &[u8], home: &Path) -> villa::Result<Trusted> {
         let nodes = read_all(bytes, Limits::default())
             .map_err(|r| villa::Error::invalid(format!("does not read: {r:?}")))?;
         let node = match nodes.as_slice() {
@@ -88,12 +88,12 @@ impl Trusted {
             names
                 .iter()
                 .filter_map(|n| absolute(n, home))
-                .filter_map(|p| p.canonicalize().ok())
+                .filter_map(|p| eitri::fs::canonicalize(b, &p).ok())
                 .collect()
         };
         let folders = roots(&raw.folders)
             .into_iter()
-            .filter(|f| !broad(f, home))
+            .filter(|f| !broad(b, f, home))
             .collect();
         Ok(Trusted {
             folders,
@@ -102,8 +102,8 @@ impl Trusted {
     }
 
     /// Whether DIR (its canonical path) is inside a trusted folder and no untrusted root.
-    pub fn trusts(&self, dir: &Path) -> bool {
-        let Ok(dir) = dir.canonicalize() else {
+    pub fn trusts(&self, b: &saman::Blocking, dir: &Path) -> bool {
+        let Ok(dir) = eitri::fs::canonicalize(b, dir) else {
             return false;
         };
         self.folders.iter().any(|f| dir.starts_with(f))
@@ -141,7 +141,7 @@ impl Trust {
         let fresh = files.get(file).is_some_and(|c| c.stamp == stamp);
         if !fresh {
             let read = match eitri::fs::read(b, file) {
-                Ok(bytes) => Trusted::parse(&bytes, home),
+                Ok(bytes) => Trusted::parse(b, &bytes, home),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trusted::default()),
                 Err(e) => Err(villa::Error::io(format!("cannot be read: {e}"))),
             };
@@ -162,7 +162,7 @@ impl Trust {
         };
         match &cached.read {
             Ok(t) => Answer {
-                trusted: t.trusts(dir),
+                trusted: t.trusts(b, dir),
                 problem: None,
             },
             Err(why) => {
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn the_editors_file_reads() {
         saman::entry(|b| {
-            let t = Trusted::parse(FIXTURE.as_bytes(), Path::new("/home/u")).unwrap();
+            let t = Trusted::parse(b, FIXTURE.as_bytes(), Path::new("/home/u")).unwrap();
             // the fixture's folders do not exist here, so none canonicalises: the file reads, trusting nothing
             assert_eq!(t, Trusted::default());
             // the same text with real folders
@@ -212,12 +212,14 @@ mod tests {
                 .replace("/srv/a/", &format!("{}/", proj.display()))
                 .replace("/srv/b/", &format!("{}/", home.join("other").display()));
             eitri::fs::create_dir_all(b, home.join("other")).unwrap();
-            let t = Trusted::parse(text.as_bytes(), &home).unwrap();
+            let t = Trusted::parse(b, text.as_bytes(), &home).unwrap();
             assert!(
-                t.trusts(&proj) && t.trusts(&proj.join("sub")) && t.trusts(&home.join("other"))
+                t.trusts(b, &proj)
+                    && t.trusts(b, &proj.join("sub"))
+                    && t.trusts(b, &home.join("other"))
             );
             assert!(
-                !t.trusts(&home),
+                !t.trusts(b, &home),
                 "the home folder as a whole is never trusted"
             );
             drop(d);
@@ -230,21 +232,22 @@ mod tests {
         saman::entry(|b| {
             let (d, home, proj) = dirs(b);
             let t = Trusted::parse(
+                b,
                 format!("(:version 2 :folders (\"{}/\"))", proj.display()).as_bytes(),
                 &home,
             )
             .unwrap();
-            assert!(t.trusts(&proj.join("sub")));
+            assert!(t.trusts(b, &proj.join("sub")));
             // `..` out of the root, and a symlink that leads out of it
-            assert!(!t.trusts(&proj.join("sub/../..")));
+            assert!(!t.trusts(b, &proj.join("sub/../..")));
             let outside = d.path().join("outside");
             eitri::fs::create_dir(b, &outside).unwrap();
             eitri::fs::symlink(b, &outside, proj.join("link")).unwrap();
-            assert!(!t.trusts(&proj.join("link")));
+            assert!(!t.trusts(b, &proj.join("link")));
             // a folder that is not there is not trusted; a symlink into the root is
-            assert!(!t.trusts(&proj.join("missing")));
+            assert!(!t.trusts(b, &proj.join("missing")));
             eitri::fs::symlink(b, proj.join("sub"), d.path().join("in")).unwrap();
-            assert!(t.trusts(&d.path().join("in")));
+            assert!(t.trusts(b, &d.path().join("in")));
         })
         .unwrap();
     }
@@ -259,13 +262,13 @@ mod tests {
                 proj.display(),
                 proj.join("sub").display()
             );
-            let t = Trusted::parse(text.as_bytes(), &home).unwrap();
-            assert!(t.trusts(&proj));
-            assert!(!t.trusts(&proj.join("sub")), "an untrusted root");
-            assert!(!t.trusts(&home));
-            assert!(!t.trusts(d.path()));
-            assert!(!t.trusts(Path::new("/tmp")));
-            assert!(!t.trusts(Path::new("/")));
+            let t = Trusted::parse(b, text.as_bytes(), &home).unwrap();
+            assert!(t.trusts(b, &proj));
+            assert!(!t.trusts(b, &proj.join("sub")), "an untrusted root");
+            assert!(!t.trusts(b, &home));
+            assert!(!t.trusts(b, d.path()));
+            assert!(!t.trusts(b, Path::new("/tmp")));
+            assert!(!t.trusts(b, Path::new("/")));
         })
         .unwrap();
     }

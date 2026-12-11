@@ -644,7 +644,7 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
 /// write it holds one.
 #[cfg(target_os = "linux")]
 fn writers_of(b: &saman::Blocking, path: &std::path::Path) -> usize {
-    let want = path.canonicalize().unwrap();
+    let want = eitri::fs::canonicalize(b, &path).unwrap();
     let mut n = 0;
     for fd in eitri::fs::read_dir(b, "/proc/self/fd").unwrap().flatten() {
         if eitri::fs::read_link(b, fd.path()).is_ok_and(|to| to == want) {

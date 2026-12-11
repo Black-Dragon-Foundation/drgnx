@@ -122,7 +122,7 @@ impl Ctx {
         let disk_unused_gib = o
             .started
             .iter()
-            .filter(|(_, dir)| !dir.join(RESULT).exists())
+            .filter(|(_, dir)| !eitri::fs::present(b, dir.join(RESULT)))
             .map(|(m, dir)| {
                 u64::from(m.spec.disk_gib).saturating_sub(super::disk::gib(
                     crate::sync::register::blocks_bytes(b, dir),
