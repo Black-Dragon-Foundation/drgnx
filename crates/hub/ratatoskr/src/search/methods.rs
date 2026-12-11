@@ -1640,6 +1640,10 @@ impl Hub {
         let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
         let mut view_fresh = of.fresh.clone();
         view_fresh.lags.retain(|l| l.why != hrafn::LagWhy::Owed);
+        // a hub whose grammars are not built has no definitions from those languages: the answer says so, never `exact`
+        view_fresh
+            .lags
+            .extend(hrafn::Lagging::no_grammar(&self.parsers().current()));
         if !live.unread.is_empty() {
             view_fresh.lags.push(hrafn::Lagging::with_files(
                 hrafn::LagWhy::Owed,

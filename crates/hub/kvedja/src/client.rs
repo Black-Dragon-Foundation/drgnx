@@ -60,8 +60,8 @@ pub(crate) fn read_line(r: &mut BufReader<UnixStream>, deadline: Instant) -> vil
 pub enum Wait<'a> {
     /// Until DEADLINE, then [`villa::Kind::Timeout`].
     Until(Instant),
-    /// In slices of SLICE: after each slice with no line, ALIVE says whether the hub still holds (read from its
-    /// watchdog, never from the slice): true waits one more, false ends the call as [`villa::Kind::Unavailable`]. The
+    /// In slices of SLICE: after each slice with no line, ALIVE says whether the hub is still there (read from its
+    /// control socket, never from the slice): true waits one more, false ends the call as [`villa::Kind::Unavailable`]. The
     /// connection's own end (the hub gone) ends the call at once, whatever ALIVE says.
     While {
         slice: Duration,
@@ -79,7 +79,7 @@ impl Wait<'_> {
                     Err(e) if e.kind() == villa::Kind::Timeout => {
                         if !alive() {
                             return Err(villa::Error::unavailable(
-                                "the hub does not answer and its watchdog does not hold it alive",
+                                "the hub does not answer and nothing listens on its control socket",
                             ));
                         }
                     }
@@ -334,17 +334,26 @@ impl Client {
     }
 }
 
-/// Whether the hub's watchdog holds the hub alive, read from the control socket CTL's `health` (a thread of its own
-/// answers it while the hub's runtime is blocked): the beats are not stalled. A socket that cannot be reached is a hub
-/// that is gone; one that does not answer within SLICE is a hub the watchdog has not judged, and is held.
-pub(crate) fn watchdog_holds(b: &saman::Blocking, ctl: &Path, slice: Duration) -> bool {
-    match crate::control::client::ask(b, ctl, "health", slice) {
-        Ok(v) => v["ok"].as_bool().unwrap_or(true),
-        Err(e) => e.kind() == villa::Kind::Timeout,
+/// Whether a hub is still there, read from the control socket CTL (a thread of its own owns it while the hub's runtime is
+/// blocked): only a hub that is gone ends a wait. Gone is a socket file that is missing or that nobody listens on (the
+/// process ended). A hub that answers late, closes a client when it is at its limit of clients, or says that a beat is
+/// stalled is still there: its supervisor ends a stalled hub, and the end closes the connection that waits, which ends
+/// that call at once ([`Wait`]).
+pub(crate) fn hub_listens(b: &saman::Blocking, ctl: &Path) -> bool {
+    match trusted(b, ctl) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        _ => {}
+    }
+    match eitri::socket::connect_unix(b, ctl) {
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        ),
+        Ok(_) => true,
     }
 }
 
-/// A connection whose every call waits for its answer for as long as the hub's watchdog holds the hub alive (ALIVE,
+/// A connection whose every call waits for its answer for as long as the hub is there ([`hub_listens`], as ALIVE,
 /// asked after each SLICE with no line), never for a deadline: a busy hub answers late, and a late answer is still the
 /// answer. A hub that is gone ends the call as [`villa::Kind::Unavailable`]. A command that follows a job or a check
 /// holds one of these, so no clock decides its result.
@@ -605,6 +614,33 @@ mod tests {
             let mut p = Patient::new(c, Duration::from_millis(50), &mut alive);
             let e = p.call("status", json!({})).unwrap_err();
             assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+        })
+        .unwrap();
+    }
+
+    /// [D] (the switch proof run of 2026-12-11: `jobs check --wait` ended 75 while the hub lived) only a hub that is gone
+    /// ends a wait: a control socket that nobody listens on, or none. A hub that takes no connection (a stalled one, or
+    /// one at its limit of clients) is still there; its end is the main connection's end, not a verdict read from `health`.
+    #[test]
+    fn only_a_gone_hub_fails_the_listen_check() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let ctl = dir.join("hub-x.ctl.sock");
+            let listener = eitri::socket::listen_unix(b, &ctl).unwrap();
+            // a listener that never accepts: its queue takes the connection, the thread is busy or at its limit
+            assert!(hub_listens(b, &ctl), "a hub whose control thread is busy");
+            // the process ended: the file is left and nobody listens
+            drop(listener);
+            assert!(!hub_listens(b, &ctl), "a socket file nobody listens on");
+            eitri::fs::remove_file(b, &ctl).unwrap();
+            assert!(!hub_listens(b, &ctl), "no socket file");
+            assert!(
+                !hub_listens(b, &root.path().join("gone/hub-x.ctl.sock")),
+                "no folder"
+            );
         })
         .unwrap();
     }

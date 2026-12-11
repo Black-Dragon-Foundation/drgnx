@@ -85,11 +85,16 @@ inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.eld"]
 uses = [
   { artifact = "grammar-sources", use = "ro" },
   { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
 steps = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml" && CARGO_HOME="$0" CARGO_NET_OFFLINE=true exec bash test/packs/hub-grammars.sh "$1" "$2"', "{art:deps-cargo}", "{build}", "{art:grammar-sources}"]]
 keep = { from = "{build}", paths = ["."] }
 class = "io-heavy"
-mem = [512, 4096]
+# the script builds the hub (`cargo run -p ratatoskr -- packs sync`): that is a compile of the whole hub, so it has the
+# stages' sccache, the tarballs the build script reads and their memory, not a cold build in 4 GiB
+caches = ["sccache"]
+mem = [2048, 22528]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The pinned libghostty-vt tarballs that ghostty-vt-sys's build script reads (it never downloads): fetch.sh checks the
 # sha256 of each against pin.toml. Every stage that compiles the workspace reads them through GHOSTTY_VT_TARBALLS.
@@ -225,14 +230,16 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # `cargo deny` reads the crate graph from the vendored crates (`deps = true`, offline) and the advisory database from the
-# `deny-data` artifact, which it copies where cargo-deny looks for it: the stage has no network.
+# `deny-data` artifact, which it copies where cargo-deny looks for it: the stage has no network. The command is the one
+# `drgnx-check.sh` runs (`cargo deny --locked check`) with `--offline`, which cargo-deny 0.20 (test/container/mise.toml)
+# takes before `check`; `check --disable-fetch` is gone from it. The exit code decides: the stage reads no report.
 [[stage]]
 name = "deny"
 toolchain = "ci-rust"
 preset = "cargo"
 deps = true
 uses = [{ artifact = "deny-data", use = "ro" }]
-run = ["sh", "-c", 'cp -a "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check --disable-fetch', "{art:deny-data}"]
+run = ["sh", "-c", 'cp -a "$0/advisory-dbs" "$CARGO_HOME/advisory-dbs" && exec cargo deny --locked --offline check', "{art:deny-data}"]
 parser = "exit"
 class = "light"
 mem = [256, 1024]
@@ -293,8 +300,8 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
-  "conformance", "{rows}",
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "{art:hub-grammars}", "{rows}",
 ]
 caches = ["sccache"]
 class = "io-heavy"
@@ -302,8 +309,14 @@ wall-min = 60
 tools = ["cargo", "bash"]
 mem = [8192, 12288]
 cores = [4, 8]
-uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+# the rows start a hub that parses with the pack-built grammars and reads the pinned models, as the nextest stage's tests do
+# (`drgnx-check.sh` gives its conformance stage the same two: DRGNX_PACK_LOCK, DRGNX_PACK_GRAMMARS, DRGNX_TEST_MODELS)
+uses = [
+  { artifact = "hub-grammars", use = "ro" },
+  { artifact = "test-models", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]
