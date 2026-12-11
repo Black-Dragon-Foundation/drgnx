@@ -11,7 +11,7 @@ use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 /// A front whose settings hold the mock profiles, in a folder of its own: `mock-claude` (log `a.log`) and
@@ -97,24 +97,26 @@ impl Fx {
 
     /// The settings file with every mock profile but WITHOUT.
     pub fn write_settings(&self, b: &saman::Blocking, without: Option<&str>) {
-        let (file, text) = self.settings(b, without);
+        let (file, text) = settings(b, self.dir.path(), without);
         settings_file(b, &file, text);
     }
 
     /// [`Fx::write_settings`] from async code: one blocking hop.
     pub async fn rewrite_settings(&self, without: Option<&str>) {
-        let (this, without) = (self, without.map(str::to_owned));
-        let (file, text) = crate::clock::blocking(|b| this.settings(b, without.as_deref()))
-            .await
-            .unwrap();
-        crate::clock::blocking(move |b| settings_file(b, &file, text))
-            .await
-            .unwrap();
+        let (dir, without) = (self.dir.path().to_path_buf(), without.map(str::to_owned));
+        crate::clock::blocking(move |b| {
+            let (file, text) = settings(b, &dir, without.as_deref());
+            settings_file(b, &file, text);
+        })
+        .await
+        .unwrap();
     }
+}
 
-    /// The settings file's path and its text with every mock profile but WITHOUT.
-    fn settings(&self, b: &saman::Blocking, without: Option<&str>) -> (PathBuf, String) {
-        let p = |s: &str| self.dir.path().join(s);
+/// The settings file's path and its text under DIR with every mock profile but WITHOUT.
+fn settings(b: &saman::Blocking, dir: &Path, without: Option<&str>) -> (PathBuf, String) {
+    {
+        let p = |s: &str| dir.join(s);
         let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
@@ -156,7 +158,9 @@ impl Fx {
             format!("{}\n", list.join("\n")),
         )
     }
+}
 
+impl Fx {
     pub fn work(&self) -> PathBuf {
         self.dir.path().join("work")
     }
