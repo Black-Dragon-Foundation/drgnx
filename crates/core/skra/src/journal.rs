@@ -34,7 +34,11 @@ struct Cur {
 
 pub struct Journal {
     dir: PathBuf,
+    /// The segment being written. Locked for a short look or change, never across a disk step.
     cur: Mutex<Cur>,
+    /// The writers' steps that span more than one change of `cur` (an append that may rotate, a save point and its
+    /// rotation): one at a time, so the order of the records and the segment numbers stay as the steps ran.
+    step: saman::Serial,
     /// The journal's lock for as long as this writer lives: another process that opens it is refused.
     _lock: Held,
 }
@@ -45,6 +49,9 @@ pub struct Journal {
 /// which is why the share is kept here). Taken and released under the one mutex, so no reopen meets a lock that is closing.
 static HELD: Mutex<BTreeMap<PathBuf, (usize, std::fs::File)>> = Mutex::new(BTreeMap::new());
 
+/// The step of taking a share ([`Held::take`]): the open and the lock of a journal's file, one taker at a time.
+static TAKING: saman::Serial = saman::Serial::new();
+
 struct Held {
     dir: PathBuf,
 }
@@ -54,6 +61,7 @@ impl Held {
     /// locked only to read or change it: a taker never waits on the disk with the map held, and no two takers both open
     /// the file.
     fn take(b: &saman::Blocking, dir: &Path) -> villa::Result<Held> {
+        let _turn = TAKING.enter(b);
         let held = || Held {
             dir: dir.to_path_buf(),
         };
@@ -227,6 +235,7 @@ impl Journal {
         Ok(Journal {
             dir,
             cur: Mutex::new(Cur { num, seg }),
+            step: saman::Serial::new(),
             _lock: lock,
         })
     }
@@ -246,6 +255,7 @@ impl Journal {
     }
 
     fn put(&self, b: &saman::Blocking, r: &Record) -> villa::Result<()> {
+        let _turn = self.step.enter(b);
         let full = saman::lock(&self.cur).seg.next_offset() >= SEGMENT_BYTES;
         if full {
             self.rotate(b)?;
@@ -295,6 +305,7 @@ impl Journal {
         upto: Option<EventId>,
         seqs: Vec<(WriterId, u64)>,
     ) -> villa::Result<()> {
+        let _turn = self.step.enter(b);
         saman::lock(&self.cur)
             .seg
             .append(&Record::Saved { doc, upto, seqs })?;
