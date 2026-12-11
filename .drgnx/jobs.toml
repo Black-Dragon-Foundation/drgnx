@@ -164,6 +164,7 @@ split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 run = ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "-D", "warnings"]
+parser = "exit"
 caches = ["sccache"]
 mem = [2048, 22528]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
@@ -182,6 +183,7 @@ run = [
   "bash", "-c",
   'cargo build --locked --workspace --lib --bins -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks && cargo build --locked --workspace --all-targets -j {jobs} --features ratatoskr/test-hooks,ferja/test-hooks',
 ]
+parser = "exit"
 caches = ["sccache"]
 mem = [2048, 22528]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
@@ -201,9 +203,10 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
+# a job's own variable never starts with DRGNX_ (the runner refuses it): the test variables are exported by the script
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; exec "$@"',
-  "{art:hub-grammars}",
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; exec "$@"',
+  "{art:hub-grammars}", "{art:test-models}",
   "cargo", "nextest", "run", "--profile", "ci", "--locked", "--no-fail-fast", "--retries", "0", "--workspace", "--test-threads", "16", "--build-jobs", "{jobs}",
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
@@ -214,7 +217,7 @@ class = "io-heavy"
 caches = ["sccache"]
 mem = [2048, 22528]
 expect = { min-ran = 1 }
-env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [[stage]]
 name = "doctest"
@@ -223,6 +226,7 @@ preset = "cargo"
 deps = true
 needs = ["build"]
 run = ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--doc", "--features", "ratatoskr/test-hooks,ferja/test-hooks"]
+parser = "exit"
 caches = ["sccache"]
 mem = [6144, 8192]
 cores = [4, 8]
@@ -251,6 +255,7 @@ toolchain = "ci-rust"
 preset = "cargo"
 deps = true
 run = ["cargo", "xtask", "standards"]
+parser = "exit"
 caches = ["sccache"]
 mem = [3072, 4096]
 cores = [2, 4]
@@ -266,6 +271,7 @@ toolchain = "ci-rust"
 preset = "cargo"
 deps = true
 run = ["bash", "xtask/runner-bundle.sh", "--arch", "x86_64"]
+parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
 mem = [6144, 12288]
@@ -280,10 +286,12 @@ toolchain = "ci-rust"
 preset = "cargo"
 deps = true
 lane = "timing"
-run = ["cargo", "xtask", "measure", "records_org_scale"]
+# (a job's own variable never starts with DRGNX_, so the script exports the island's name from its argument)
+run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale"]
+parser = "exit"
 caches = ["sccache"]
 mem = [2048, 8192]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", DRGNX_PERF_ISLAND = "{island}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
 
 
 # The conformance rows, one unit per group folder of test/conformance: an edit to one group's scenarios reruns that
@@ -301,9 +309,11 @@ key-paths = { records = ["test/conformance/records"] }
 parser = "exit"
 needs = ["build"]
 run = [
-  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
-  "{art:hub-grammars}", "{rows}",
+  "bash", "-c", 'eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")"; export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$1"; shift; cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
+  "{art:hub-grammars}", "{art:test-models}", "{rows}",
 ]
+# the `{rows}` item is where a selection of units goes (`units` above); a whole run has none, which `select` says
+select = "args:--only={name}"
 caches = ["sccache"]
 class = "io-heavy"
 wall-min = 60
@@ -317,7 +327,7 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", DRGNX_TEST_ADAPTER = "llvmpipe", DRGNX_TEST_MODELS = "{art:test-models}", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]

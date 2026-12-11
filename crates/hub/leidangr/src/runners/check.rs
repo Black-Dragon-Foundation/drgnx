@@ -2344,6 +2344,7 @@ run = ["true"]
         let mut ctx = expand::Ctx {
             src: "/work".into(),
             jobs: 4,
+            island: Some("0-3".into()),
             ..expand::Ctx::default()
         };
         if steps.is_some() {

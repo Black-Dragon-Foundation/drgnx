@@ -172,6 +172,37 @@ fn number(dir: &Path) -> Option<u32> {
     dir.file_name()?.to_str()?.strip_prefix('o')?.parse().ok()
 }
 
+/// Every file and folder under DIR made writable by its owner (read and search too, for a folder), never following a
+/// link. A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the container has no right to
+/// write over a file whose write bit it lacks, so the next build in this folder would end "Permission denied". One that
+/// this user can't change is left as it is.
+fn make_writable(b: &saman::Blocking, dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(rd) = eitri::fs::read_dir(b, dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let path = e.path();
+        let Ok(m) = eitri::fs::symlink_metadata(b, &path) else {
+            continue;
+        };
+        if m.file_type().is_symlink() {
+            continue;
+        }
+        let want = if m.is_dir() { 0o700 } else { 0o200 };
+        let mode = m.permissions().mode();
+        if mode & want != want
+            && eitri::fs::set_permissions(b, &path, fs::Permissions::from_mode(mode | want))
+                .is_err()
+        {
+            continue;
+        }
+        if m.is_dir() {
+            make_writable(b, &path);
+        }
+    }
+}
+
 /// Gives every file of the SOURCE tree that differs from MANIFEST (all of them when there is none and the folder has
 /// files) mtime now; returns how many.
 fn sync_mtimes(
@@ -401,6 +432,9 @@ impl Pool {
         for (k, d, p) in picked {
             let data = p.dir.join("data");
             let has_files = eitri::fs::read_dir(b2, &data).is_ok_and(|mut r| r.next().is_some());
+            if has_files {
+                make_writable(b2, &data);
+            }
             let touched = if d.mtime {
                 sync_mtimes(b2, src, tree, p.meta.manifest.as_ref(), has_files)
             } else {
