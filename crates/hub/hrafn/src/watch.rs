@@ -1349,7 +1349,9 @@ mod macos {
                             saman::delivered(tx.send(e), "watch event");
                         }
                     }
-                    Err(_) => saman::delivered(tx.send(WatchEvent::Overflow), "watch event"),
+                    Err(_) => {
+                        saman::delivered(tx.send(WatchEvent::Overflow), "watch event");
+                    }
                 }
             })
             .map_err(std::io::Error::other)?;

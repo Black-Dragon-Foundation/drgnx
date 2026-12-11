@@ -272,6 +272,7 @@ impl Sandbox {
     #[cfg(target_os = "macos")]
     fn run_on(
         &self,
+        b: &saman::Blocking,
         spec: ValidSpec,
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
@@ -284,13 +285,14 @@ impl Sandbox {
             (BackendKind::Seatbelt, Some(p)) => p,
             _ => return Err(none::refusal("not on this system")),
         };
-        macos::prepare(&spec, &self.mac, program, &command).map(seatbelt_prepared)
+        macos::prepare(b, &spec, &self.mac, program, &command).map(seatbelt_prepared)
     }
 
     // Android and every other target: no backend; fails closed.
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn run_on(
         &self,
+        _b: &saman::Blocking,
         spec: ValidSpec,
         command: Vec<String>,
         browser_hub: Option<OwnedFd>,
@@ -362,20 +364,20 @@ pub(crate) fn host_bwrap(b: &saman::Blocking, only: Option<&std::path::Path>) ->
 
 /// The bwrap this host has: none off Linux.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn host_bwrap(_only: Option<&std::path::Path>) -> Probed {
+pub(crate) fn host_bwrap(_b: &saman::Blocking, _only: Option<&std::path::Path>) -> Probed {
     Probed::Absent
 }
 
 /// Whether this host is macOS, and then whether `/usr/bin/sandbox-exec` is there where only root can change it.
-pub(crate) fn host_macos() -> (bool, bool) {
-    #[cfg(target_os = "macos")]
-    {
-        (true, macos::find().is_ok())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        (false, false)
-    }
+#[cfg(target_os = "macos")]
+pub(crate) fn host_macos(b: &saman::Blocking) -> (bool, bool) {
+    (true, macos::find(b).is_ok())
+}
+
+/// Whether this host is macOS: it is not.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn host_macos(_b: &saman::Blocking) -> (bool, bool) {
+    (false, false)
 }
 
 /// The relay ports for one session of `tier`, `wanted.len()` of them (GL-T8-3). The full tier's network namespace

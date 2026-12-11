@@ -261,7 +261,7 @@ pub fn offer(b: &saman::Blocking, sock: &Path, scope: Scope, command: &str) -> O
 
 /// Offer the command: untraced off Linux.
 #[cfg(not(target_os = "linux"))]
-pub fn offer(_sock: &Path, _scope: Scope, _command: &str) -> Offered {
+pub fn offer(_b: &saman::Blocking, _sock: &Path, _scope: Scope, _command: &str) -> Offered {
     Offered::Untraced("opens are traced on Linux only".into())
 }
 

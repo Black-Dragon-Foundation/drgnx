@@ -69,7 +69,7 @@ pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFac
     let (ids, version) = read("/etc/os-release")
         .map(|t| parse_os_release(&t))
         .unwrap_or_default();
-    let (macos, sandbox_exec) = backend::host_macos();
+    let (macos, sandbox_exec) = backend::host_macos(b);
     let (bwrap, bwrap_late) = match backend::host_bwrap(b, bwrap_override) {
         backend::Probed::Found(path, version) => (Some((path, version)), false),
         backend::Probed::Absent => (None, false),

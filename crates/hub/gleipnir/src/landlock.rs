@@ -537,7 +537,11 @@ pub fn restrict(
 /// Not Linux: always [`LandlockError::Unsupported`].
 // Android among them: no backend; apps get no user namespaces; fails closed.
 #[cfg(not(target_os = "linux"))]
-pub fn restrict(_plan: &LandlockPlan, _abi_cap: Option<u8>) -> Result<Applied, LandlockError> {
+pub fn restrict(
+    _b: &saman::Blocking,
+    _plan: &LandlockPlan,
+    _abi_cap: Option<u8>,
+) -> Result<Applied, LandlockError> {
     Err(LandlockError::Unsupported)
 }
 

@@ -28,8 +28,11 @@ fn quiet(deny: Option<libc::c_long>) -> Opts {
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn a_denied_syscall_is_refused_where_there_is_no_seccomp() {
-    let err = spawn_std(&spec("uname"), &quiet(Some(1))).expect_err("a refusal");
-    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{err}");
+    saman::entry(|b| {
+        let err = spawn_std(b, &spec("uname"), &quiet(Some(1))).expect_err("a refusal");
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported, "{err}");
+    })
+    .unwrap();
 }
 
 /// `uname` asks the kernel for `uname(2)`: the same program ends 0 without the filter and not 0 with it.
