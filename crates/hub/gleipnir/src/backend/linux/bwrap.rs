@@ -75,6 +75,7 @@ fn find_with(
 
 /// Why `--version` gave no text: the refusal (a bwrap that is not shown to work is not used, so a run that ran out
 /// refuses too), and whether the time ran out before anything was known.
+#[derive(Debug)]
 struct NoVersion {
     refusal: Refusal,
     late: bool,
