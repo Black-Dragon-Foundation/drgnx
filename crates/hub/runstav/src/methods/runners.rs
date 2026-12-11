@@ -945,6 +945,9 @@ pub struct MachineLine {
     /// Set while the machine admits jobs by count because its probe is down or missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub degraded: Option<super::hub::Degraded>,
+    /// The user switched this machine's jobs off (`runner switch --jobs off`): it takes none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jobs_off: bool,
 }
 
 /// A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.
@@ -1068,6 +1071,10 @@ pub struct SwitchParams {
     /// The most memory one job may be given here, MiB; 0 removes the ceiling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_job_mib: Option<u64>,
+    /// This machine takes jobs (true, the default) or none: with false every job waits for a runner, and a job fixed to
+    /// this machine waits with the word that names the switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<bool>,
 }
 
 /// `runners/switch`'s answer: the switches now.
@@ -1075,6 +1082,8 @@ pub struct SwitchParams {
 #[serde(deny_unknown_fields)]
 pub struct Switches {
     pub battery_ok: bool,
+    /// This machine takes jobs; false: the user switched it off (`runner switch --jobs off`).
+    pub jobs: bool,
     /// The laptop-only mode's end (epoch seconds), when it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_until: Option<u64>,

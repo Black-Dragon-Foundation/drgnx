@@ -3,6 +3,7 @@
 //! test-pattern: pure (the queue's links are fed by hand; no clock, no process, no socket).
 
 use super::*;
+use runstav::methods::runners::SwitchParams;
 use sleipnir::proto::{AttemptInfo, AttemptState};
 
 /// The frames of kind TAG RUNNER was sent up to now (read up to a `ping` sent after them), as JSON.
@@ -128,14 +129,22 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
             let first = heard_of(&q, LOCAL, &mut heard, 1, "rules").await;
             assert_eq!(first.len(), 1, "{first:?}");
             assert!(first[0]["heavy_until"].is_null(), "{first:?}");
-            q.switches_on_owner(Some(true), Some(30), Some(2048), 100);
+            q.switches_on_owner(
+                SwitchParams {
+                    battery_ok: Some(true),
+                    heavy_for_min: Some(30),
+                    max_job_mib: Some(2048),
+                    ..SwitchParams::default()
+                },
+                100,
+            );
             let then = heard_of(&q, LOCAL, &mut heard, 2, "rules").await;
             assert_eq!(then.len(), 1, "{then:?}");
             assert_eq!(then[0]["battery_ok"], true, "{then:?}");
             assert_eq!(then[0]["heavy_until"], 100 + 30 * 60, "{then:?}");
             assert_eq!(then[0]["max_job_mib"], 2048, "{then:?}");
             // a read changes nothing and sends nothing
-            q.switches_on_owner(None, None, None, 101);
+            q.switches_on_owner(SwitchParams::default(), 101);
             assert!(
                 heard_of(&q, LOCAL, &mut heard, 3, "rules").await.is_empty(),
                 "a read sent rules"

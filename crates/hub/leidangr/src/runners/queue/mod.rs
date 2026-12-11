@@ -1339,6 +1339,7 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::LightOnly => {
             "the machine takes light jobs only now (its light-only mode); a heavy job waits for its window".into()
         }
+        WaitReason::JobsOff => "this machine's jobs are switched off".into(),
         WaitReason::Os(Os::Macos) => "needs a Mac runner".into(),
         WaitReason::Os(Os::Linux) => "needs a Linux machine".into(),
         WaitReason::Features(f) => {

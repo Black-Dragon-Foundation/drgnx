@@ -1057,6 +1057,44 @@ fn a_build_short_of_memory_here_is_made_on_another_and_copied() {
     .unwrap();
 }
 
+// [D] pure (`runner switch --jobs off`): no artifact is made on this machine while its jobs are off. A consumer fixed to
+// this machine's runner is held nowhere and has no build; one free to move is held on r1, which builds there (this
+// machine's build and its copy are never made)
+#[test]
+fn no_artifact_is_made_here_while_jobs_are_off() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            local_runner(&q, &[]);
+            up(&q, "r1");
+            q.switches_on_owner(
+                runstav::methods::runners::SwitchParams {
+                    jobs: Some(false),
+                    ..Default::default()
+                },
+                100,
+            );
+            let pinned = consumer("x1", 'o', "command", Machine::Runner(LOCAL.into()));
+            let v = variant_of(&pinned, "command");
+            q.submit_on_owner(pinned, 100);
+            let free = consumer("x2", 'p', "command", Machine::Auto);
+            let w = variant_of(&free, "command");
+            q.submit_on_owner(free, 100);
+            q.tick(100);
+            assert!(copies(&q, 'o', v).is_empty(), "{:?}", copies(&q, 'o', v));
+            assert_eq!(held_on(&q, "x1"), None);
+            assert!(
+                !copies(&q, 'p', w).iter().any(|(m, _)| m == LOCAL),
+                "{:?}",
+                copies(&q, 'p', w)
+            );
+            assert_eq!(held_on(&q, "x2").map(|(m, _)| m).as_deref(), Some("r1"));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (placement spec §5.3 step 2, the pick): a consumer free to move, whose heavy input this machine can't build,
 // goes to r1 with its build there (a build there costs less than the build there and a copy here); nothing is built
 // here

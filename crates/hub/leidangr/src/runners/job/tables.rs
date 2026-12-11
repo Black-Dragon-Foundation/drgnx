@@ -120,6 +120,26 @@ impl Store {
         }));
         Ok(())
     }
+
+    /// This machine takes jobs (ON) or the user switched that off (`runner switch --jobs off`): the row of the switch
+    /// `jobs`. On is the default, so it leaves no row.
+    pub fn put_local_jobs(&mut self, on: bool) -> villa::Result<()> {
+        self.stage_op(super::store::row_op(move |tx| {
+            if on {
+                tx.execute("delete from local_switch where name = 'jobs'", [])
+                    .map_err(db)?;
+            } else {
+                tx.execute(
+                    "insert into local_switch(name, value) values ('jobs', 0) \
+                     on conflict(name) do update set value = excluded.value",
+                    [],
+                )
+                .map_err(db)?;
+            }
+            Ok(())
+        }));
+        Ok(())
+    }
 }
 
 /// The readers the tests of the store itself use.
@@ -134,6 +154,23 @@ impl Store {
     pub fn local_feature_rows(&self) -> Vec<(String, Vec<String>)> {
         self.read_sync(|c| feature_rows_in(c).unwrap_or_default())
     }
+
+    /// Whether the file says this machine takes jobs.
+    pub fn local_jobs_row(&self) -> bool {
+        self.read_sync(|c| local_jobs_in(c).unwrap_or(true))
+    }
+}
+
+/// Whether this machine takes jobs on C: false only when the `jobs` switch row says 0.
+pub(super) fn local_jobs_in(c: &urdr::Connection) -> villa::Result<bool> {
+    let off: i64 = c
+        .query_row(
+            "select count(*) from local_switch where name = 'jobs' and value = 0",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    Ok(off == 0)
 }
 
 /// PROJECT's CLASS allow-list is VALUES now on C (empty: the list is gone with its row).

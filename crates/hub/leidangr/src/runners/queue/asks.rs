@@ -236,18 +236,14 @@ impl Queue {
             .await
     }
 
-    /// This machine's switches: the ones given are set, then all three are returned as they stand at NOW.
+    /// This machine's switches: the ones given in P are set, then all of them are returned as they stand at NOW.
     pub async fn switches(
         &self,
-        battery_ok: Option<bool>,
-        heavy_for_min: Option<u32>,
-        max_job_mib: Option<u64>,
+        p: runstav::methods::runners::SwitchParams,
         now: u64,
-    ) -> villa::Result<(bool, Option<u64>, Option<u64>)> {
-        self.ask_owner(move |_, q, st| {
-            q.switches_in(st, battery_ok, heavy_for_min, max_job_mib, now)
-        })
-        .await
+    ) -> villa::Result<runstav::methods::runners::Switches> {
+        self.ask_owner(move |_, q, st| q.switches_in(st, &p, now))
+            .await
     }
 
     // the disk register and the telemetry
@@ -710,10 +706,15 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }
 
-    /// Why this machine admits jobs by count (its probe is down or missing); none while the probe admits. Read from the
-    /// local runner's own state, not through the owner: it answers while the owner is busy.
-    pub fn local_degraded(&self) -> Option<runstav::methods::hub::Degraded> {
-        self.local.degraded()
+    /// What reduces this machine's job admission: its probe is down or missing (jobs are admitted by count), and the
+    /// user's switch that keeps every job off it (`jobs-off`); none while it admits as it should. Read from the local
+    /// runner's own state, not through the owner: it answers while the owner is busy.
+    pub fn local_degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
+        self.local
+            .degraded()
+            .into_iter()
+            .chain(self.local.jobs_off())
+            .collect()
     }
 
     /// Every job the job store holds (LIVE: only those that have not ended).

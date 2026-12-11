@@ -551,31 +551,45 @@ impl Queue {
         );
     }
 
-    /// This machine's switches ([`LocalRunner`]): the ones given are set (`heavy_for_min` 0 and `max_job_mib` 0 clear
-    /// theirs), then all three are returned as they stand at NOW. Nothing given only reads.
+    /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 and `max_job_mib` 0
+    /// clear theirs), then all of them are returned as they stand at NOW. Nothing given only reads. The `jobs` switch is
+    /// kept in the job store too (its `local_switch` row), in this one turn that sets it, so a hub restart finds it.
     pub(super) fn switches_in(
         &self,
         st: &mut Core,
-        battery_ok: Option<bool>,
-        heavy_for_min: Option<u32>,
-        max_job_mib: Option<u64>,
+        p: &runstav::methods::runners::SwitchParams,
         now: u64,
-    ) -> (bool, Option<u64>, Option<u64>) {
-        if let Some(b) = battery_ok {
+    ) -> runstav::methods::runners::Switches {
+        if let Some(b) = p.battery_ok {
             self.local.set_battery_ok(b);
         }
-        if let Some(m) = heavy_for_min {
+        if let Some(m) = p.heavy_for_min {
             self.local
                 .set_heavy_until((m > 0).then(|| now + u64::from(m) * 60));
         }
-        if let Some(m) = max_job_mib {
+        if let Some(m) = p.max_job_mib {
             self.local.set_max_job_mib((m > 0).then_some(m));
         }
-        let (b, until, ceiling) = self.local.switches();
-        if battery_ok.is_some() || heavy_for_min.is_some() || max_job_mib.is_some() {
+        if let Some(on) = p.jobs {
+            self.local.set_jobs_on(on);
+            if let Err(e) = st.store.put_local_jobs(on) {
+                tracing::warn!("runners: the jobs switch is not kept: {}", e.message());
+            }
+        }
+        let (battery_ok, until, ceiling) = self.local.switches();
+        if p.battery_ok.is_some()
+            || p.heavy_for_min.is_some()
+            || p.max_job_mib.is_some()
+            || p.jobs.is_some()
+        {
             self.send_rules(st);
         }
-        (b, until.filter(|u| *u > now), ceiling)
+        runstav::methods::runners::Switches {
+            battery_ok,
+            jobs: self.local.jobs_on(),
+            heavy_until: until.filter(|u| *u > now),
+            max_job_mib: ceiling,
+        }
     }
 
     /// The switches as they stand, to this machine's own runner (a `rules` frame: its admission follows them as the
@@ -801,6 +815,7 @@ impl Queue {
             disk: disk_of(LOCAL),
             notes: notes_of(LOCAL),
             degraded: self.local.degraded(),
+            jobs_off: !self.local.jobs_on(),
         };
         if let Some((m, _)) = self.local.state(b2, &running, st.last_local_start, now) {
             local.free_mib = m.mem_available_mib;
@@ -845,6 +860,7 @@ impl Queue {
                 disk: disk_of(name),
                 notes: notes_of(name),
                 degraded: None,
+                jobs_off: false,
             });
         }
         lines

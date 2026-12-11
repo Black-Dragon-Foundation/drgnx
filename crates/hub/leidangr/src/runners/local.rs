@@ -219,8 +219,11 @@ pub struct LocalRunner {
     sizing: forseti::SizingSettings,
     /// The runner settings that change admission here, read at every try so a change reaches the jobs already waiting
     /// (the shell re-read its knobs on every try): `battery_ok`, the laptop-only mode's end (0: none) and the per-job
-    /// memory ceiling (0: none).
+    /// memory ceiling (0: none). `jobs_on` is the user's word that this machine takes jobs at all (`runner switch
+    /// --jobs`): its row in the job store keeps it across a hub restart ([`LocalRunner::set_jobs_on`]'s one writer is
+    /// the queue's `switches_in`).
     battery_ok: AtomicBool,
+    jobs_on: AtomicBool,
     heavy_until: AtomicU64,
     max_job_mib: AtomicU64,
     /// Why jobs are admitted by count ([`LocalRunner::fallback_limits`]): the probe is missing, or it failed at the last
@@ -318,6 +321,27 @@ impl LocalRunner {
         self.battery_ok.store(ok, Ordering::Relaxed);
     }
 
+    /// This machine takes jobs (ON), or the user switched that off: from the next try on, every job is refused here.
+    pub fn set_jobs_on(&self, on: bool) {
+        self.jobs_on.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether this machine takes jobs ([`LocalRunner::set_jobs_on`]).
+    pub fn jobs_on(&self) -> bool {
+        self.jobs_on.load(Ordering::Relaxed)
+    }
+
+    /// Why the user's switch keeps jobs off this machine, as the typed state `status` and `doctor` show; none while it
+    /// takes jobs.
+    pub fn jobs_off(&self) -> Option<runstav::methods::hub::Degraded> {
+        (!self.jobs_on()).then(|| runstav::methods::hub::Degraded {
+            part: "runners/local".to_string(),
+            kind: "jobs-off".to_string(),
+            why: "the user switched this machine's jobs off (`ratatoskr runner switch --jobs on` turns them on)"
+                .to_string(),
+        })
+    }
+
     /// The laptop-only mode until UNTIL (unix seconds), none to end it now.
     pub fn set_heavy_until(&self, until: Option<u64>) {
         self.heavy_until
@@ -388,6 +412,7 @@ impl LocalRunner {
             ladder_state: std::sync::Mutex::new(forseti::Ladder::default()),
             sizing: forseti::SizingSettings::default(),
             battery_ok: AtomicBool::new(false),
+            jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
             max_job_mib: AtomicU64::new(0),
             degraded: std::sync::Mutex::new(missing),
