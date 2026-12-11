@@ -699,6 +699,26 @@ mod tests {
         }
     }
 
+    // a child that runs, or is down, waits for its process or for the hub: no stall of the owner, however old the beat. Only a
+    // start and a backoff are work that must move on.
+    #[test]
+    fn a_running_or_down_child_is_never_a_stall() {
+        use crate::beat::State;
+        let mut c = Supervised::new("t-sup-idle", Policy::Transient);
+        assert_eq!(c.beat().now().state, State::Idle, "made idle");
+        c.started();
+        assert_eq!(c.beat().now().state, State::Idle, "running");
+        assert_eq!(c.beat().now().label, "running");
+        c.ended(false);
+        assert_eq!(c.beat().now().state, State::Busy, "backoff");
+        for _ in 0..INTENSITY {
+            c.started();
+            c.ended(false);
+        }
+        assert_eq!(c.beat().now().label, "down");
+        assert_eq!(c.beat().now().state, State::Idle, "down");
+    }
+
     // a supervised child: its beat follows its state
     #[test]
     fn the_beat_of_a_child_follows_its_state() {

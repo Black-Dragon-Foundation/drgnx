@@ -631,6 +631,39 @@ fn tier1_without_embedder() {
     .unwrap()
 }
 
+/// Pattern D. A query never waits for the base's pass past the gate's wait (the hub's first query after a restart finds
+/// the first pass of the base still to run, and the pass queues behind tier 1's other work). The answer is of the stored
+/// rows and names the pass as its lag; the pass goes on, and a query that waits for it gets the exact answer.
+#[test]
+fn the_base_gate_never_waits_for_a_pass_past_its_wait() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let f = fixture(b, &lisp_files(3));
+            let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
+                .await
+                .unwrap();
+            // nothing is built: the first pass of the base is due, and the gate does not wait for it
+            p.set_gate_wait(Duration::ZERO);
+            let v = p.view_for(&f.root, false).await.unwrap();
+            assert_eq!(v.view, hrafn::View::Base);
+            assert!(
+                v.fresh
+                    .lags
+                    .iter()
+                    .any(|l| l.why == hrafn::LagWhy::BasePass),
+                "the answer names the pass it did not wait for: {:?}",
+                v.fresh
+            );
+            // the pass went on by itself: a query that waits gets the base as built
+            p.set_gate_wait(BOUND);
+            let v = p.view_for(&f.root, false).await.unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            assert!(v.fresh.base.is_some(), "the base is built: {:?}", v.fresh);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. A linked worktree is its main checkout's project: worktree agents search main's store.
 #[test]
 fn worktree_maps_to_the_main_store() {
