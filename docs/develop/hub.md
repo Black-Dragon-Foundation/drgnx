@@ -5403,6 +5403,17 @@ that the hub never gave it (with that nonce) is ignored, and once it no longer r
 folder goes; one that runs is left to end, and an attempt the hub knows is never told so
 (`runners::attempts::tests::a_listed_attempt_the_hub_never_gave_is_told_done`).
 
+**A runner that no longer holds an attempt ends it, at the next `ready`.** A runner's `ready` lists (`running`) the
+attempts it holds started. The runner reads that list when it sends the frame, in the order of its `started` and
+`finished` frames on the one link. An attempt that the runner said it holds (`Attempt::held`: its `started` frame, or a
+`hello-ok` that lists it running on this link; never kept over a link loss or a hub restart) and that its `ready` lacks
+is gone from that runner (its unit ended with no result the runner could read, or the runner lost the folder). The
+attempt ends `infra: runner lost` at once: the job goes back to the queue, or ends lost when it can't restart, or ends
+cancelled when the user stopped it. An attempt a `hello-ok` lists as finished is not held: its `finished` frame follows
+its attach. No clock decides it (`runners::attempts::tests::a_ready_that_lacks_a_started_attempt_ends_it_lost`,
+`runners::queue::tests::jobs_end::a_ready_that_lacks_a_running_job_ends_it_lost`). The user's stop of a job the queue made
+itself (an artifact's build) is taken whenever the job store takes it; the store's own reason answers a refusal.
+
 **Git that does not answer is not "no project".** `Projects::resolve` gives `Resolved::GitUnanswered` when `norn`'s
 door could not read the tree's git (its 3 s bound over, git not started, not trusted). `Inner::start` refuses the start
 with the words "ask again when the machine is less busy"; the job is never stored with the reason

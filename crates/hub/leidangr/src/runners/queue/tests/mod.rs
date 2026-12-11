@@ -207,12 +207,28 @@ fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
 }
 
 fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&str], now: u64) {
+    ready_listing(q, runner, free_mib, slots, images, now, None);
+}
+
+/// [`ready`] as a truthful runner sends it: it lists the attempts it said it holds started. RUNNING: a list of the
+/// test's own (a runner that lost its attempts), instead.
+fn ready_listing(
+    q: &Queue,
+    runner: &str,
+    free_mib: i64,
+    slots: &[String],
+    images: &[&str],
+    now: u64,
+    running: Option<Vec<JobRef>>,
+) {
+    let name = runner.to_string();
+    let running = running.unwrap_or_else(|| q.core(move |st| st.attempts.held(&name)));
     let f = Frame::Ready {
         free_mib,
         mem_available_mib: 7000,
         free_cpu: 8.0,
         psi: Default::default(),
-        running: vec![],
+        running,
         slots: slots.to_vec(),
         images: images.iter().map(|i| i.to_string()).collect(),
         on_battery: false,

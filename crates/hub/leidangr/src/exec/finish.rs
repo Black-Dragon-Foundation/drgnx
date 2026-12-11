@@ -2,6 +2,15 @@ use super::queued::{exit_of, status_of};
 use super::*;
 use crate::runners::job::Phase;
 
+/// The answer to the user's stop of job ID, one the queue made itself (an artifact's build), from what the job store
+/// said of the stop (STOPPED). It has no folder, so the row is the made one.
+pub(super) fn queue_stop_answer(id: &str, stopped: villa::Result<Phase>) -> Result<ExecRow, Error> {
+    match stopped {
+        Ok(_) => Ok(stopped_row(id)),
+        Err(e) => Err(error(ErrorCode::InvalidParams, e.message().to_string())),
+    }
+}
+
 impl Inner {
     /// The graph entity of a job that starts (best effort: a store that is not ready loses the record, not the job).
     pub(super) async fn record_start(&self, m: &Meta) -> Option<String> {
@@ -448,12 +457,8 @@ impl Inner {
         let Some(meta) = self.meta(id).await else {
             // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
             // cancelled, and the stages that wait on it end at the next tick, naming it
-            let ended = self
-                .queue
-                .stop(id, "you", now() as u64)
-                .await
-                .is_ok_and(|p| p.ended().is_some());
-            return ended.then(|| stopped_row(id)).ok_or_else(|| no_job(id));
+            let stopped = self.queue.stop(id, "you", now() as u64).await;
+            return queue_stop_answer(id, stopped);
         };
         if self.end(id).await.is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
