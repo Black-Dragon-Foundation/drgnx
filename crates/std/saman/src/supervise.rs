@@ -279,6 +279,11 @@ impl Supervised {
             ChildState::Down { .. } => 3,
         };
         self.beat.busy(label);
+        // a child that runs, or is down, is waited on, not worked on: the owner makes no progress by design, and an old
+        // beat there is no stall (the label stays)
+        if matches!(next, ChildState::Running | ChildState::Down { .. }) {
+            self.beat.idle();
+        }
         for effect in &effects {
             match effect {
                 Effect::Warn(text) => tracing::warn!(child = self.name, "{text}"),
@@ -697,6 +702,26 @@ mod tests {
                 s = next;
             }
         }
+    }
+
+    // a child that runs, or is down, waits for its process or for the hub: no stall of the owner, however old the beat. Only a
+    // start and a backoff are work that must move on.
+    #[test]
+    fn a_running_or_down_child_is_never_a_stall() {
+        use crate::beat::State;
+        let mut c = Supervised::new("t-sup-idle", Policy::Transient);
+        assert_eq!(c.beat().now().state, State::Idle, "made idle");
+        c.started();
+        assert_eq!(c.beat().now().state, State::Idle, "running");
+        assert_eq!(c.beat().now().label, "running");
+        c.ended(false);
+        assert_eq!(c.beat().now().state, State::Busy, "backoff");
+        for _ in 0..INTENSITY {
+            c.started();
+            c.ended(false);
+        }
+        assert_eq!(c.beat().now().label, "down");
+        assert_eq!(c.beat().now().state, State::Idle, "down");
     }
 
     // a supervised child: its beat follows its state

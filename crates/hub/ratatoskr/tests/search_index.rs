@@ -631,6 +631,39 @@ fn tier1_without_embedder() {
     .unwrap()
 }
 
+/// Pattern D. A query never waits for the base's pass past the gate's wait (the hub's first query after a restart finds
+/// the first pass of the base still to run, and the pass queues behind tier 1's other work). The answer is of the stored
+/// rows and names the pass as its lag; the pass goes on, and a query that waits for it gets the exact answer.
+#[test]
+fn the_base_gate_never_waits_for_a_pass_past_its_wait() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let f = fixture(b, &lisp_files(3));
+            let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
+                .await
+                .unwrap();
+            // nothing is built: the first pass of the base is due, and the gate does not wait for it
+            p.set_gate_wait(Duration::ZERO);
+            let v = p.view_for(&f.root, false).await.unwrap();
+            assert_eq!(v.view, hrafn::View::Base);
+            assert!(
+                v.fresh
+                    .lags
+                    .iter()
+                    .any(|l| l.why == hrafn::LagWhy::BasePass),
+                "the answer names the pass it did not wait for: {:?}",
+                v.fresh
+            );
+            // the pass went on by itself: a query that waits gets the base as built
+            p.set_gate_wait(BOUND);
+            let v = p.view_for(&f.root, false).await.unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            assert!(v.fresh.base.is_some(), "the base is built: {:?}", v.fresh);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. A linked worktree is its main checkout's project: worktree agents search main's store.
 #[test]
 fn worktree_maps_to_the_main_store() {
@@ -1487,9 +1520,8 @@ fn differing(b2: &saman::Blocking, base: &Path, tree: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The answer for ROOT once the checks it started have ended. The project's gate wait is zero in these tests: a query
-/// that starts a check answers at once and names it (`Checking`, a typed reason, never a silent lag), and the wait for
-/// the checks' end is the event (`settle_trees`), whatever the machine's disk does. A tree that is not watched checks on
+/// The answer for ROOT once the checks it started have ended. The project's gate wait is the test's bound: the gate waits
+/// for the passes and checks it starts, and `settle_trees` is the event that ends the wait for the rest. A tree that is not watched checks on
 /// every query, so the answer judged is the second one, with its own check ended too; its lags are `Checking` only.
 async fn settled_view(p: &Project, root: &Path) -> ratatoskr::search::project::ViewOf {
     p.view_for(root, false).await.unwrap();
@@ -1517,8 +1549,8 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().drive(async move {
                 let (f, mut p, trees) = with_trees(b, 2).await;
-                // a query starts its check and answers at once; `settled_view` waits for the check's end by event
-                p.set_gate_wait(Duration::ZERO);
+                // a query waits for the passes and checks it started (a zero wait answers before the base's pass, naming it)
+                p.set_gate_wait(BOUND);
                 // held so that the double's channel stays open
                 let mut _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                 let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -1585,7 +1617,7 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                             ))
                             .await
                             .unwrap();
-                            p.set_gate_wait(Duration::ZERO);
+                            p.set_gate_wait(BOUND);
                             _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                         }
                         _ => {}

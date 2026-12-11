@@ -6,7 +6,8 @@
 //!   every event up to now has come back). A change the store says is due runs now, with no quiet period: the quiet
 //!   period is for passes nobody waits for. `index.lock` held means git is writing: the last pass answers, and the lag
 //!   says so. With no proof (no watcher, a lost one, a cookie that did not come back) the listing is diffed, as for a
-//!   project with no watches.
+//!   project with no watches. The passes are waited for within [`Project::set_gate_wait`] too (they queue behind tier 1's
+//!   other work, as after a hub start): past it the answer is of the stored rows and says `BasePass`.
 //! - **A worktree** is checked against its stamp (`tree.head`, `tree.index_stat`) and the proof. A seeding tree is seeded,
 //!   a stale or unwatched one is re-diffed, a live and watched one with an unchanged stamp and a proof is left. The gate
 //!   waits for the tree's jobs within [`Project::set_gate_wait`] (2 s by default): a seed that has not ended leaves the
@@ -39,35 +40,46 @@ impl Project {
                 .map_err(io::Error::other)?;
         let mut lags = Vec::new();
         let mut ran = None;
-        if watched {
-            match self.tick_with(&NOW).await {
-                Ok(r) => ran = r,
-                Err(e) => {
-                    tracing::warn!(
-                        "search: the pass of {} before a query: {e}",
-                        inner.root.display()
-                    );
-                    lags.push(Lagging::of(LagWhy::BasePass));
+        // The passes queue behind tier 1's other work (the first pass after a hub start, a worktree's seed): the gate waits
+        // for them at most the gate's wait. A pass that was queued runs to its end without us (`saman::ordered`), and the
+        // answer names it as the lag.
+        let wait = *saman::lock(&inner.gate_wait);
+        let passes = async {
+            if watched {
+                match self.tick_with(&NOW).await {
+                    Ok(r) => ran = r,
+                    Err(e) => {
+                        tracing::warn!(
+                            "search: the pass of {} before a query: {e}",
+                            inner.root.display()
+                        );
+                        lags.push(Lagging::of(LagWhy::BasePass));
+                    }
                 }
             }
-        }
-        // what the store says is waiting, held back by git's lock or by a failed pass's retry
-        let waiting = hrafn::state::due(&inner.store, now_ms(), &NOW, false).await?;
-        let built = inner.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
-        let moved = stamp.head.is_some() && stamp.head != built;
-        if locked && (waiting.is_some() || moved) {
-            lags.push(Lagging::of(LagWhy::GitLocked));
-        } else if !watched || !proved || moved {
-            match self.diff_pass().await {
-                Ok(r) => ran = r.or(ran),
-                Err(e) => {
-                    tracing::warn!(
-                        "search: the diff of {} before a query: {e}",
-                        inner.root.display()
-                    );
-                    lags.push(Lagging::of(LagWhy::BasePass));
+            // what the store says is waiting, held back by git's lock or by a failed pass's retry
+            let waiting = hrafn::state::due(&inner.store, now_ms(), &NOW, false).await?;
+            let built = inner.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
+            let moved = stamp.head.is_some() && stamp.head != built;
+            if locked && (waiting.is_some() || moved) {
+                lags.push(Lagging::of(LagWhy::GitLocked));
+            } else if !watched || !proved || moved {
+                match self.diff_pass().await {
+                    Ok(r) => ran = r.or(ran),
+                    Err(e) => {
+                        tracing::warn!(
+                            "search: the diff of {} before a query: {e}",
+                            inner.root.display()
+                        );
+                        lags.push(Lagging::of(LagWhy::BasePass));
+                    }
                 }
             }
+            Ok::<(), ProjectError>(())
+        };
+        match clock::timeout(wait, passes).await {
+            Ok(done) => done?,
+            Err(stund::Elapsed) => lags.push(Lagging::of(LagWhy::BasePass)),
         }
         if !lags.iter().any(|l| l.why == LagWhy::BasePass)
             && matches!(
