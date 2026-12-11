@@ -29,8 +29,14 @@ pub struct BundleRef {
 /// Whether FILE (open) is the file that PATH names now: false when the name was removed, or made again, since it was
 /// opened.
 fn names_file(b: &saman::Blocking, path: &Path, file: &fs::File) -> io::Result<bool> {
-    eitri::fs::present(b, path);
-    file.metadata().map(|_| true)
+    use std::os::unix::fs::MetadataExt;
+    let named = match eitri::fs::metadata(b, path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let held = file.metadata()?;
+    Ok(named.dev() == held.dev() && named.ino() == held.ino())
 }
 
 /// One bundle being received. It holds an exclusive lock on its partial file, so a receiver for a dropped link's
