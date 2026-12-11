@@ -290,7 +290,7 @@ pub fn report(
     store_files(b, env, &mut v, now_secs());
     v["container_net"] = json!(container_net_verdict(
         sleipnir::linux::confined::refusal(b),
-        crate::exec::unit::find_on_path("podman").map(|podman| {
+        crate::exec::unit::find_on_path(b, "podman").map(|podman| {
             sleipnir::linux::podman::check_limits(
                 b,
                 &podman,
@@ -313,7 +313,7 @@ pub fn report(
             .as_u64()
             .and_then(|p| u16::try_from(p).ok()),
         crate::browser::check::read(b, env),
-        crate::exec::unit::systemd_user(),
+        crate::exec::unit::systemd_user(b),
         now_secs(),
     );
     v

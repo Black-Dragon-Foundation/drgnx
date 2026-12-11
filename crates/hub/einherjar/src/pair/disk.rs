@@ -284,8 +284,7 @@ pub fn replace(
     record: Option<Record>,
     raced: &str,
 ) -> Result<Vec<String>, Refusal> {
-    let root =
-        eitri::fs::canonicalize(b2, &root).map_err(|e| io(&root.display().to_string(), e))?;
+    let root = eitri::fs::canonicalize(b2, root).map_err(|e| io(&root.display().to_string(), e))?;
     let rel = real
         .strip_prefix(&root)
         .map_err(|_| Refusal(format!("{}: outside your project", real.display())))?;
@@ -489,7 +488,7 @@ mod tests {
     fn attributes_are_kept_and_only_real_losses_reported() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let root = d.path().canonicalize().unwrap();
+            let root = eitri::fs::canonicalize(&d.path()).unwrap();
             let f = root.join("a.txt");
             eitri::fs::write(b, &f, "one\n").unwrap();
             let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
@@ -514,7 +513,7 @@ mod tests {
     fn parent_folders_are_created_inside_the_checkout_only() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let root = d.path().canonicalize().unwrap();
+            let root = eitri::fs::canonicalize(&d.path()).unwrap();
             eitri::fs::create_dir(b, root.join("co")).unwrap();
             let co = root.join("co");
             let f = co.join("x/y/new.txt");
@@ -526,7 +525,7 @@ mod tests {
             let out = root.join("out/new.txt");
             assert!(write(b, &co, &out, None, &whole("hi\n"), None).is_err());
             assert!(
-                !root.join("out").exists(),
+                !eitri::fs::present(&root.join("out")),
                 "nothing made outside the checkout"
             );
         })
@@ -539,17 +538,20 @@ mod tests {
     fn a_failed_write_removes_the_folders_it_made() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let root = d.path().canonicalize().unwrap();
+            let root = eitri::fs::canonicalize(&d.path()).unwrap();
             let long = "n".repeat(300);
             let f = root.join("a/b").join(&long);
             assert!(write(b, &root, &f, None, &whole("x\n"), None).is_err());
-            assert!(!root.join("a").exists(), "the folders it made are gone");
+            assert!(
+                !eitri::fs::present(&root.join("a")),
+                "the folders it made are gone"
+            );
             let edit = WriteKind::Edit {
                 old: "a".into(),
                 new: "b".into(),
             };
             assert!(write(b, &root, &root.join("c/d.txt"), None, &edit, None).is_err());
-            assert!(!root.join("c").exists());
+            assert!(!eitri::fs::present(&root.join("c")));
             let names: Vec<_> = eitri::fs::read_dir(b, &root).unwrap().collect();
             assert!(names.is_empty(), "nothing left behind: {names:?}");
         })

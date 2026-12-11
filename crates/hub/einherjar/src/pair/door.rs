@@ -1016,7 +1016,7 @@ mod tests {
     fn pair_off_tools_answer_with_the_hint() {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
-            let root = d.path().canonicalize().unwrap();
+            let root = eitri::fs::canonicalize(&d.path()).unwrap();
             eitri::fs::write_async(root.join("a.txt"), "a\n")
                 .await
                 .unwrap();
@@ -1050,7 +1050,7 @@ mod tests {
     /// A checkout with a.txt, and a door whose editor (connection 1) is OUT.
     fn fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(&d.path()).unwrap();
         eitri::fs::write(b, root.join("a.txt"), "a\n").unwrap();
         let editors = Arc::new(Editors::default());
         let out = Arc::new(Outbox::new(1));
@@ -1376,10 +1376,7 @@ mod tests {
         saman::block_on_current(async move {
             let (d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
-            let outside = d
-                .path()
-                .join("..")
-                .canonicalize()
+            let outside = eitri::fs::canonicalize(&d.path().join(".."))
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
             eitri::fs::write_async(&outside, "secret\n").await.unwrap();
@@ -1414,8 +1411,7 @@ mod tests {
                 "A\n"
             );
             assert!(
-                root.join("in.txt")
-                    .symlink_metadata()
+                eitri::fs::symlink_metadata(&root.join("in.txt"))
                     .unwrap()
                     .file_type()
                     .is_symlink()
@@ -1458,7 +1454,7 @@ mod tests {
                 eitri::fs::read_to_string_async(&outside).await.unwrap(),
                 "secret\n"
             );
-            assert!(!root.join("nothing").exists());
+            assert!(!eitri::fs::present(&root.join("nothing")));
             eitri::fs::remove_file_async(&outside).await.unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
         })
@@ -1504,7 +1500,10 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "b\n");
-            assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(
+                eitri::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
             if user.is_ok() {
                 let mut v = [0u8; 16];
                 let n = rustix::fs::getxattr(&f, "user.drgnx", &mut v[..]).unwrap();

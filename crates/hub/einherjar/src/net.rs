@@ -667,7 +667,7 @@ pub fn on_path(
 ) -> Option<PathBuf> {
     std::env::split_paths(&path?)
         .map(|d| d.join(name))
-        .find(|p| p.is_absolute() && eitri::fs::is_file(b, &p))
+        .find(|p| p.is_absolute() && eitri::fs::is_file(b, p))
 }
 
 /// The address of the user's session bus a keychain bus proxies: `DBUS_SESSION_BUS_ADDRESS` of the hub's shell

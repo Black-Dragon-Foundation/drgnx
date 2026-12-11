@@ -47,11 +47,11 @@ fn absolute(path: &Path) -> Result<(), Refusal> {
 fn inside(b: &saman::Blocking, root: &Path, path: &Path) -> Result<(PathBuf, PathBuf), Refusal> {
     use std::path::Component;
     absolute(path)?;
-    let root = eitri::fs::canonicalize(b, &root).unwrap_or_else(|_| root.to_path_buf());
+    let root = eitri::fs::canonicalize(b, root).unwrap_or_else(|_| root.to_path_buf());
     let (base, rest) = path
         .ancestors()
         .find_map(|a| {
-            eitri::fs::canonicalize(b, &a)
+            eitri::fs::canonicalize(b, a)
                 .ok()
                 .map(|real| (real, path.strip_prefix(a).unwrap_or(Path::new(""))))
         })
@@ -219,7 +219,7 @@ mod tests {
 
     fn checkout(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(&d.path()).unwrap();
         eitri::fs::create_dir_all(b, root.join("src")).unwrap();
         eitri::fs::write(b, root.join("src/main.rs"), "fn main() {}\n").unwrap();
         (d, root)

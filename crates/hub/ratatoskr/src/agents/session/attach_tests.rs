@@ -110,9 +110,9 @@ impl Fx {
     }
 
     /// The settings file's path and its text with every mock profile but WITHOUT.
-    fn settings(&self, without: Option<&str>) -> (PathBuf, String) {
+    fn settings(&self, b: &saman::Blocking, without: Option<&str>) -> (PathBuf, String) {
         let p = |s: &str| self.dir.path().join(s);
-        let mock = skuld::workspace_bin_built("domr", "ratatoskr-mock", None);
+        let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
         let cmd = |kind: &str, log: &str, extra: &str| {
             format!(
                 "[{mock:?}, \"acp\", \"--as\", \"{kind}\", \"--state\", {:?}, \"--log\", {:?}{extra}]",
