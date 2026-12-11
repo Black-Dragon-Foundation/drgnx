@@ -65,7 +65,7 @@ fn mock() -> PathBuf {
 }
 
 /// Asked for (`DRGNX_TEST_REAL_BROWSER=1`), and everything it needs is here; asked for but missing is a failure.
-fn wanted(kind: &Kind) -> bool {
+fn wanted(b: &saman::Blocking, kind: &Kind) -> bool {
     if std::env::var("DRGNX_TEST_REAL_BROWSER").as_deref() != Ok("1") {
         annall::err_line(&format!(
             "browser_real {}: not run (DRGNX_TEST_REAL_BROWSER is not 1)",
@@ -82,7 +82,7 @@ fn wanted(kind: &Kind) -> bool {
         mock.as_path(),
     ] {
         assert!(
-            eitri::fs::present(&need),
+            eitri::fs::present(b, need),
             "DRGNX_TEST_REAL_BROWSER=1, but {} is missing: run this test in the browser image \
              (test/container/browser/Containerfile), with ratatoskr-mock built beside ratatoskr",
             need.display()
@@ -393,7 +393,7 @@ fn write_recording(b: &saman::Blocking, kind: &Kind, product: &str, rec: &Record
 }
 
 fn run(b: &saman::Blocking, kind: &Kind) {
-    if !wanted(kind) {
+    if !wanted(b, kind) {
         return;
     }
     let _one = saman::lock(&SERIAL);

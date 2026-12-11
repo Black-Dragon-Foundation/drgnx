@@ -35,12 +35,12 @@ fn on_r1(b: &saman::Blocking, script: &str) -> String {
 }
 
 /// The hub binary: the stage's copy beside `deps/`, else this build's.
-fn hub_binary() -> PathBuf {
+fn hub_binary(b: &saman::Blocking) -> PathBuf {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|e| Some(e.parent()?.parent()?.join("ratatoskr")));
     match beside {
-        Some(p) if p.is_file() => p,
+        Some(p) if eitri::fs::is_file(b, &p) => p,
         _ => PathBuf::from(BIN),
     }
 }
@@ -125,7 +125,7 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     let bundle = hub_dir.join("bundle").join(std::env::consts::ARCH);
     eitri::fs::create_dir_all(b, bin.parent().unwrap()).unwrap();
     eitri::fs::create_dir_all(b, &bundle).unwrap();
-    eitri::fs::copy(b, hub_binary(), &bin).expect("the hub binary beside the test's deps/");
+    eitri::fs::copy(b, hub_binary(b), &bin).expect("the hub binary beside the test's deps/");
     eitri::fs::copy(b, Path::new(&share).join("sleipnir"), bundle.join("sleipnir"))
         .expect("fleet.sh test puts sleipnir in the share");
     let digest =

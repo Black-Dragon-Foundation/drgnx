@@ -419,7 +419,7 @@ fn plain_http_refused_on_a_public_address() {
         let err = refused.err().expect("plain on 0.0.0.0 is refused");
         assert!(err.to_string().contains("plain"), "{err}");
         assert!(
-            !state.path().join("embed-serve/token.sha256").exists(),
+            !eitri::fs::present_async(&state.path().join("embed-serve/token.sha256")).await,
             "refused before a token"
         );
     })

@@ -50,7 +50,7 @@ impl Harness {
     fn new(b: &saman::Blocking, extra: &str) -> Harness {
         let home = PathBuf::from(std::env::var(stig::HOME_VAR).unwrap());
         assert!(
-            eitri::fs::present(&Path::new("/run/.containerenv"))
+            eitri::fs::present(b, Path::new("/run/.containerenv"))
                 && home.to_string_lossy().contains("/fleet/"),
             "the fleet rows run only in a fleet's harness container (fleet.sh test)"
         );
@@ -161,7 +161,7 @@ mod ssh_config {
                     .spawn(b, Io::Inherit, Io::Null, Io::Inherit)
                     .unwrap();
                 skuld::wait_until("the agent's socket", 30, || {
-                    eitri::fs::present(&sock).then_some(())
+                    eitri::fs::present(b, &sock).then_some(())
                 });
 
                 // the user's own ssh with the same config forwards it: the runner and the config both allow forwarding
@@ -223,7 +223,7 @@ mod ssh_config {
                 String::from_utf8_lossy(&out.stdout).contains("hijacked"),
                 "the control runs the user's command: {out:?}"
             );
-            assert!(eitri::fs::present(&ran), "the control runs the user's local command");
+            assert!(eitri::fs::present_async(&ran).await, "the control runs the user's local command");
             eitri::fs::remove_file_async(&ran).await.unwrap();
 
             let t = OpensshTransport::for_fleet_row(h.runtime());
@@ -241,7 +241,7 @@ mod ssh_config {
             assert_eq!(line(&mut rx).await, "notty");
             assert_eq!(line(&mut rx).await, "ours");
             // a local command runs while the master connects, long before its sessions answer
-            assert!(!eitri::fs::present(&ran), "the hub's master never runs a local command");
+            assert!(!eitri::fs::present_async(&ran).await, "the hub's master never runs a local command");
             drop(rx);
             drop(ch);
             t.stop("r1").await;

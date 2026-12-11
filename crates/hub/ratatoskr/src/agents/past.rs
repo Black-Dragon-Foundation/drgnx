@@ -131,13 +131,13 @@ impl Watch {
         let mut want: HashSet<(PathBuf, bool)> = HashSet::new();
         let mut each = |dir: PathBuf| {
             let mut at = dir.as_path();
-            if eitri::fs::is_dir(b, &at) {
+            if eitri::fs::is_dir(b, at) {
                 want.insert((dir.clone(), true));
                 return;
             }
             while let Some(p) = at.parent() {
                 at = p;
-                if eitri::fs::is_dir(b, &at) {
+                if eitri::fs::is_dir(b, at) {
                     want.insert((at.to_path_buf(), false));
                     return;
                 }

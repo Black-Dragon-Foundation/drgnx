@@ -74,7 +74,7 @@ fn history_questions_recall_at_5() {
             let e = engine();
             let p = Project::open(ProjectSpec {
                 door: norn::project::Door::in_dir(b, &state),
-                root: eitri::fs::canonicalize(&repo).unwrap(),
+                root: eitri::fs::canonicalize_async(&repo).await.unwrap(),
                 caches: ratatoskr::search::caches::Caches::new(&state),
                 state,
                 home: home.path().to_path_buf(),

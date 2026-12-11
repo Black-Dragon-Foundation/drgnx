@@ -303,7 +303,7 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
             "{path} is not under {}",
             root.log_dir().display()
         );
-        assert!(Path::new(path).exists(), "{text}");
+        assert!(eitri::fs::present(b, Path::new(path)), "{text}");
         if cfg!(target_os = "linux") {
             assert!(text.contains("ratatoskr stacks dump"), "{text}");
         }
@@ -315,8 +315,7 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
 /// The dump file at PATH, once it exists.
 fn dump_text(b: &saman::Blocking, path: &str) -> String {
     skuld::wait_until("the dump file is written", 30, || {
-        Path::new(path)
-            .exists()
+        eitri::fs::present(b, Path::new(path))
             .then(|| eitri::fs::read_to_string(b, path).unwrap_or_default())
     })
 }

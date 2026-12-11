@@ -611,65 +611,68 @@ fn a_claim_is_refused_when_a_claimed_task_of_the_wave_owns_a_path() {
 /// `work_next` answers that name.
 #[test]
 fn work_next_names_only_skills_that_exist() {
-    use crate::lifecycle::stage::StageWait;
-    let skills = [
-        "drgnx-next",
-        "drgnx-brainstorm",
-        "drgnx-plan",
-        "drgnx-build",
-        "drgnx-debug",
-        "drgnx-review",
-        "drgnx-finish",
-        "drgnx-remember",
-    ];
-    let cases = [
-        (Stage::Brainstorm, Some("drgnx-brainstorm")),
-        (Stage::Spec, Some("drgnx-brainstorm")),
-        (Stage::Plan, Some("drgnx-plan")),
-        (Stage::Debug, Some("drgnx-debug")),
-        (Stage::Build, Some("drgnx-build")),
-        (
-            Stage::Fix {
-                round: 1,
-                tier: Tier::Standard,
-                fresh: false,
-            },
-            Some("drgnx-build"),
-        ),
-        (Stage::Review { round: 1 }, Some("drgnx-review")),
-        (Stage::FinalReview, Some("drgnx-review")),
-        (Stage::Finish, Some("drgnx-finish")),
-        (
-            Stage::Waiting {
-                on: StageWait::Ruling(6),
-                back_to: Box::new(Stage::Review { round: 6 }),
-            },
-            None,
-        ),
-    ];
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../skills");
-    for s in skills {
-        assert!(
-            eitri::fs::is_file(&root.join(s).join("SKILL.md")),
-            "skills/{s}"
-        );
-    }
-    for (stage, want) in cases {
-        assert_eq!(skill_of(&stage), want, "{stage:?}");
-    }
-    saman::block_on_current(async {
-        let (_d, coord) = world().await;
-        feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
-        gates(&coord, "task:t1", &BUILD_GATES).await;
-        let imp = (coord.clone(), session("impl1"));
-        call(&imp, "impl_report", report("task:t1", "done"))
-            .await
-            .unwrap();
-        let next = call(&imp, "work_next", json!({"task": "task:t1"}))
-            .await
-            .unwrap();
-        assert_eq!(next["skill"], "drgnx-review", "{next}");
+    saman::entry(|b| {
+        use crate::lifecycle::stage::StageWait;
+        let skills = [
+            "drgnx-next",
+            "drgnx-brainstorm",
+            "drgnx-plan",
+            "drgnx-build",
+            "drgnx-debug",
+            "drgnx-review",
+            "drgnx-finish",
+            "drgnx-remember",
+        ];
+        let cases = [
+            (Stage::Brainstorm, Some("drgnx-brainstorm")),
+            (Stage::Spec, Some("drgnx-brainstorm")),
+            (Stage::Plan, Some("drgnx-plan")),
+            (Stage::Debug, Some("drgnx-debug")),
+            (Stage::Build, Some("drgnx-build")),
+            (
+                Stage::Fix {
+                    round: 1,
+                    tier: Tier::Standard,
+                    fresh: false,
+                },
+                Some("drgnx-build"),
+            ),
+            (Stage::Review { round: 1 }, Some("drgnx-review")),
+            (Stage::FinalReview, Some("drgnx-review")),
+            (Stage::Finish, Some("drgnx-finish")),
+            (
+                Stage::Waiting {
+                    on: StageWait::Ruling(6),
+                    back_to: Box::new(Stage::Review { round: 6 }),
+                },
+                None,
+            ),
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../skills");
+        for s in skills {
+            assert!(
+                eitri::fs::is_file(b, root.join(s).join("SKILL.md")),
+                "skills/{s}"
+            );
+        }
+        for (stage, want) in cases {
+            assert_eq!(skill_of(&stage), want, "{stage:?}");
+        }
+        saman::block_on_current(async {
+            let (_d, coord) = world().await;
+            feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
+            gates(&coord, "task:t1", &BUILD_GATES).await;
+            let imp = (coord.clone(), session("impl1"));
+            call(&imp, "impl_report", report("task:t1", "done"))
+                .await
+                .unwrap();
+            let next = call(&imp, "work_next", json!({"task": "task:t1"}))
+                .await
+                .unwrap();
+            assert_eq!(next["skill"], "drgnx-review", "{next}");
+        })
     })
+    .unwrap();
 }
 
 /// A hub that builds a review package when asked, and keeps whom it was asked for.

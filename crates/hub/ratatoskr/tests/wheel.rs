@@ -46,7 +46,7 @@ fn restart_while_held_stays_held() {
         &settings,
         format!(
             "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"claude\", \"--state\", {:?}]\n",
-            mock_binary().display().to_string(),
+            mock_binary(b).display().to_string(),
             state.display().to_string()
         ),
     )

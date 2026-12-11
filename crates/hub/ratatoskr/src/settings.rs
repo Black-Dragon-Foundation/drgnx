@@ -124,6 +124,6 @@ fn follow(
 fn nearest_folder(b: &saman::Blocking, file: &Path) -> Option<PathBuf> {
     file.ancestors()
         .skip(1)
-        .find(|d| eitri::fs::is_dir(b, &d))
+        .find(|d| eitri::fs::is_dir(b, d))
         .map(Path::to_path_buf)
 }

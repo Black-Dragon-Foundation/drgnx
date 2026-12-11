@@ -384,7 +384,7 @@ fn worker_crash_is_reported_and_retried_once() {
             assert_eq!(got.len(), 1);
             let facts = once.facts();
             assert_eq!((facts.crashes, facts.spawns), (1, 2), "{facts:?}");
-            assert!(eitri::fs::present(&marker));
+            assert!(eitri::fs::present_async(&marker).await);
 
             let always = WorkerEmbedder::new(spec(
                 cache.path(),
@@ -662,9 +662,9 @@ fn worktree_maps_to_the_main_store() {
             s.root = wt.clone();
             let p = Project::open(s).await.unwrap();
             assert_eq!(p.id(), main_id);
-            assert!(eitri::fs::present(
-                &f.state.path().join(format!("code/{main_id}.db"))
-            ));
+            assert!(
+                eitri::fs::present_async(&f.state.path().join(format!("code/{main_id}.db"))).await
+            );
         })
     })
     .unwrap()
@@ -686,7 +686,7 @@ fn worktree_without_its_main_checkout_is_its_own_root() {
             for e in eitri::fs::read_dir_async(&f.root).await.unwrap().flatten() {
                 if e.file_name() != ".git" {
                     let p = e.path();
-                    if eitri::fs::is_dir(&p) {
+                    if eitri::fs::is_dir_async(&p).await {
                         eitri::fs::remove_dir_all_async(p).await.unwrap();
                     } else {
                         eitri::fs::remove_file_async(p).await.unwrap();
@@ -744,7 +744,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             Ok(_) => panic!("a root under ~/org was opened"),
         }
         assert!(
-            !eitri::fs::present(&state.path().join("code")),
+            !eitri::fs::present_async(&state.path().join("code")).await,
             "no store for a refused root"
         );
 
@@ -904,7 +904,7 @@ fn index_now_overrides_battery() {
                 "{ready}"
             );
             assert!(
-                !eitri::fs::present(&cache.path().join("device.json")),
+                !eitri::fs::present_async(&cache.path().join("device.json")).await,
                 "nothing measured on battery is kept"
             );
         })
@@ -1462,7 +1462,7 @@ fn files_of(b3: &saman::Blocking, root: &Path) -> std::collections::BTreeMap<Str
             if p.file_name().is_some_and(|n| n == ".git") {
                 continue;
             }
-            if eitri::fs::is_dir(&p) {
+            if eitri::fs::is_dir(b2, &p) {
                 walk(b2, root, &p, out);
             } else if let Ok(b) = eitri::fs::read(b2, &p) {
                 let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();

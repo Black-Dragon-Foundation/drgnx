@@ -32,7 +32,7 @@ impl Fx {
             .prefix("glp-")
             .tempdir_in("/tmp")
             .unwrap();
-        let b = eitri::fs::canonicalize(&dir.path()).unwrap();
+        let b = eitri::fs::canonicalize(b2, dir.path()).unwrap();
         for d in ["home", "w", "t", "outside"] {
             eitri::fs::create_dir(b2, b.join(d)).unwrap();
         }
@@ -125,7 +125,7 @@ fn a_reduced_run_through_sandbox_run() {
         // The program (the helper, exec'd) leads its own session: draugr started it with setsid (GL-T8-1).
         assert_eq!(lines[3], lines[4], "session id = pid: {stdout}");
         assert_eq!(eitri::fs::read_to_string(b, fx.p("w/f")).unwrap(), "in\n");
-        assert!(!eitri::fs::present(&fx.p("outside/f")));
+        assert!(!eitri::fs::present(b, fx.p("outside/f")));
     })
     .unwrap();
 }
@@ -154,7 +154,7 @@ fn a_signal_exit_and_a_bad_pause_fifo() {
         );
         assert_eq!(out.status.code(), Some(3));
         assert_eq!(result["refused"]["rule"], "Setup", "{result}");
-        assert!(!eitri::fs::present(&marker));
+        assert!(!eitri::fs::present(b, &marker));
     })
     .unwrap();
 }
@@ -237,7 +237,7 @@ fn a_refused_spec_spawns_nothing() {
         assert_eq!(out.status.code(), Some(3));
         assert_eq!(result["refused"]["rule"], "ExposesUser", "{result}");
         assert_eq!(result["exit"], serde_json::Value::Null);
-        assert!(!eitri::fs::present(&marker));
+        assert!(!eitri::fs::present(b, &marker));
     })
     .unwrap();
 }
@@ -321,13 +321,13 @@ fn pause_before_spawn_waits_for_a_line() {
             "the program touches its marker before the line came back",
         );
         assert!(
-            !eitri::fs::present(&marker),
+            !eitri::fs::present(b, &marker),
             "ran before the line came back"
         );
         eitri::fs::write_pipe(b, &fifo, "go\n").unwrap();
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(0));
-        assert!(eitri::fs::present(&marker));
+        assert!(eitri::fs::present(b, &marker));
     })
     .unwrap();
 }

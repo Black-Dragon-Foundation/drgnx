@@ -638,7 +638,7 @@ fn related(cwd: &Path, root: &Path) -> bool {
 fn debug_wanted_at(b: &saman::Blocking, front: Option<&crate::front::Front>, cwd: &Path) -> bool {
     if cwd
         .ancestors()
-        .any(|d| eitri::fs::is_file(b, &d.join(".vscode").join("launch.json")))
+        .any(|d| eitri::fs::is_file(b, d.join(".vscode").join("launch.json")))
     {
         return true;
     }

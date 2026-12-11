@@ -63,7 +63,7 @@ fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
     let bundle = ["sleipnir", "drgnx-key", px.as_str()];
     for b in bundle {
         assert!(
-            PathBuf::from(&share).join(b).exists(),
+            eitri::fs::present(b2, PathBuf::from(&share).join(b)),
             "fleet.sh test puts {b} in the share"
         );
     }

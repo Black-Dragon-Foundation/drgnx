@@ -145,7 +145,7 @@ fn the_engine_never_removes_a_backup() {
         reg.add_source(Arc::new(src));
         let done = run(b, &mut reg);
         assert!(done.is_empty(), "below the stop floor too: {done:?}");
-        assert!(eitri::fs::present(b, &old) && nightly.iter().all(|p| eitri::fs::present(b, &p)));
+        assert!(eitri::fs::present(b, &old) && nightly.iter().all(|p| eitri::fs::present(b, p)));
         let hub = reg.machine(crate::runners::disk::HUB_MACHINE).unwrap();
         let mut ids: Vec<&str> = hub.items.keys().map(String::as_str).collect();
         ids.sort_unstable();
@@ -438,7 +438,7 @@ fn a_recording_id_never_leaves_the_root() {
             let e = src.remove(b, id).unwrap_err();
             assert_eq!(e.kind(), villa::Kind::Refused, "{id}: {e}");
         }
-        assert!(eitri::fs::present(b, &outside.join("keep.txt")));
+        assert!(eitri::fs::present(b, outside.join("keep.txt")));
     })
     .unwrap();
 }

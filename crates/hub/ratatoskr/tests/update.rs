@@ -321,7 +321,10 @@ impl Host for Fake {
             &self.layout.backup_root(),
             &self.staged.borrow(),
         );
-        self.note(format!("lock-free snapshot={}", snap.exists()));
+        self.note(format!(
+            "lock-free snapshot={}",
+            eitri::fs::present(b, &snap)
+        ));
         true
     }
 
@@ -453,7 +456,10 @@ fn a_commit_without_a_green_record_is_refused_unless_force() {
         let end = fake.update(b2, &fake.from(&b));
         assert_eq!(end.code(), 2, "{end:?}");
         assert_eq!(fake.layout.current_id(b2), None, "nothing was installed");
-        assert!(!fake.layout.versions().exists(), "nothing was staged");
+        assert!(
+            !eitri::fs::present(b2, fake.layout.versions()),
+            "nothing was staged"
+        );
         let mut forced = fake.from(&b);
         forced.force = true;
         let end = fake.update(b2, &forced);
@@ -484,7 +490,10 @@ fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
         assert_eq!(fake.layout.current_id(b2), None);
         assert!(fake.running.get(), "the hub was never stopped");
         assert!(!fake.called().contains(&"stop".to_string()));
-        assert!(!fake.layout.backup_root().exists(), "no backup was made");
+        assert!(
+            !eitri::fs::present(b2, fake.layout.backup_root()),
+            "no backup was made"
+        );
         // with the user's answer the same plan goes through: the file is made again, and the backup keeps its row
         let mut accept = fake.from(&b);
         accept.accept_loss = true;
@@ -641,13 +650,13 @@ fn the_first_update_from_the_flat_layout_keeps_the_old_binary_as_previous_and_ba
             "old sleipnir"
         );
         assert!(
-            !kept.join("bundle/x86_64.bak-1").exists(),
+            !eitri::fs::present(b, kept.join("bundle/x86_64.bak-1")),
             "the user's backups are not part of the version"
         );
         assert_eq!(Manifest::read(b, &kept).unwrap().commit, "old");
         // the user's backups stay where they were
         for rel in ["bin/ratatoskr.bak-1", "bundle/x86_64.bak-1/sleipnir"] {
-            assert!(fake.layout.root.join(rel).exists(), "{rel}");
+            assert!(eitri::fs::present(b, fake.layout.root.join(rel)), "{rel}");
         }
         // `--back` returns to the old build
         let back = Args {
@@ -731,7 +740,7 @@ fn copy_tree(b: &saman::Blocking, from: &Path, to: &Path) {
     eitri::fs::create_dir_all(b, to).unwrap();
     for e in eitri::fs::read_dir(b, from).unwrap().flatten() {
         let dest = to.join(e.file_name());
-        if e.path().is_dir() {
+        if eitri::fs::is_dir(b, e.path()) {
             copy_tree(b, &e.path(), &dest);
         } else {
             eitri::fs::write(b, &dest, eitri::fs::read(b, e.path()).unwrap()).unwrap();
@@ -888,7 +897,7 @@ fn ratatoskr_update_installs_and_rolls_back_the_editor() {
         ));
         assert!(fake.called().iter().any(|c| c == "editor-check"));
         let entry = data_home(&fake).join("applications/drgnx.desktop");
-        assert!(entry.is_file());
+        assert!(eitri::fs::is_file(b, &entry));
         let last = |f: &Fake| {
             eitri::fs::read_to_string(b, ratatoskr::update::last::path(&paths::data_dir(&f.env)))
                 .unwrap()
@@ -950,7 +959,7 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
                 other => panic!("{at:?}: {other:?}"),
             }
             assert_eq!(fake.layout.current_id(b2), None, "{at:?}");
-            assert!(!fake.layout.stable().exists(), "{at:?}");
+            assert!(!eitri::fs::present(b2, fake.layout.stable()), "{at:?}");
             assert_eq!(
                 eitri::fs::read(b2, &file).unwrap(),
                 before,
@@ -958,7 +967,10 @@ fn every_step_before_stop_leaves_the_install_unchanged() {
             );
             assert!(fake.running.get(), "{at:?}: the hub");
             assert!(!fake.called().contains(&"stop".to_string()), "{at:?}");
-            assert!(!fake.layout.backup_root().exists(), "{at:?}: no backup");
+            assert!(
+                !eitri::fs::present(b2, fake.layout.backup_root()),
+                "{at:?}: no backup"
+            );
         }
     })
     .unwrap();
@@ -1688,7 +1700,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
         let out = clean::clean(b, &layout, &state, &mut |l| said.push(l.to_string())).unwrap();
         assert_eq!(out.debris.len(), debris.len(), "{out:?}");
         for p in &debris {
-            assert!(!p.exists(), "{}", p.display());
+            assert!(!eitri::fs::present(b, p), "{}", p.display());
             assert!(
                 said.iter().any(|l| l.contains(&p.display().to_string())),
                 "{} was listed: {said:?}",
@@ -1696,14 +1708,18 @@ fn clean_lists_then_removes_the_old_debris_once() {
             );
         }
         for p in &theirs {
-            assert!(p.exists(), "{} is the user's own backup", p.display());
+            assert!(
+                eitri::fs::present(b, p),
+                "{} is the user's own backup",
+                p.display()
+            );
         }
         // once: a file of that kind made later stays
         let later = layout.root.join("aside-2");
         eitri::fs::write(b, &later, "again").unwrap();
         let out = clean::clean(b, &layout, &state, &mut |_| {}).unwrap();
         assert!(out.debris.is_empty());
-        assert!(later.exists());
+        assert!(eitri::fs::present(b, &later));
     })
     .unwrap();
 }
@@ -1849,7 +1865,7 @@ fn tree(b: &saman::Blocking, dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     if let Ok(entries) = eitri::fs::read_dir(b, dir) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if e.path().is_dir() {
+            if eitri::fs::is_dir(b, e.path()) {
                 out.extend(tree(b, &e.path()));
             } else if !name.ends_with("-wal") && !name.ends_with("-shm") {
                 // a read-only open of a WAL file makes its side files; they are no store content

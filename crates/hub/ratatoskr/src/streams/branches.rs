@@ -216,7 +216,7 @@ fn on_disk(b2: &saman::Blocking, root: &Path, rel: &Path) -> villa::Result<Optio
         Ok(b) => String::from_utf8(b)
             .map(Some)
             .map_err(|_| villa::Error::refused(format!("{} is no text file here", rel.display()))),
-        Err(_) if !eitri::fs::present(b2, &root.join(rel)) => Ok(None),
+        Err(_) if !eitri::fs::present(b2, root.join(rel)) => Ok(None),
         Err(e) => Err(villa::Error::refused(format!("{}: {e}", rel.display()))),
     }
 }

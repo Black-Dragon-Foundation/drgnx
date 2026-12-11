@@ -83,7 +83,7 @@ mod wiring_tests;
 fn scope_of(b: &saman::Blocking, home: &Option<PathBuf>) -> Option<String> {
     let home = home.as_deref()?;
     home.ancestors()
-        .find(|a| eitri::fs::present(b, &a.join(".git")))
+        .find(|a| eitri::fs::present(b, a.join(".git")))
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
 }

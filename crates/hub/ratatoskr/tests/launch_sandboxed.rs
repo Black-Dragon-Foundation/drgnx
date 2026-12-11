@@ -229,7 +229,7 @@ fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (std::process::Child, u16, PathBuf)
     use std::io::BufRead;
     let mock = Path::new(RATATOSKR).with_file_name("ratatoskr-mock");
     assert!(
-        eitri::fs::is_file(&mock),
+        eitri::fs::is_file(b, &mock),
         "{} is not built: cargo build -p domr",
         mock.display()
     );
@@ -559,8 +559,8 @@ fn worker_writes_only_its_worktree() {
             &fx.shape(NetCell::ProviderOnly),
         );
         assert_eq!(code, 0);
-        assert!(eitri::fs::present(&fx.p("wt/a")));
-        assert!(!eitri::fs::present(&fx.p("outside/b")));
+        assert!(eitri::fs::present(b, fx.p("wt/a")));
+        assert!(!eitri::fs::present(b, fx.p("outside/b")));
     })
     .unwrap();
 }
@@ -677,13 +677,13 @@ fn the_login_dir_takes_only_the_token_and_the_sessions_state() {
             "plugins",
             "moved",
         ] {
-            assert!(!eitri::fs::present(&c.join(f)), "{f} was made");
+            assert!(!eitri::fs::present(b, c.join(f)), "{f} was made");
         }
         assert_eq!(
             eitri::fs::read_to_string(b, c.join(".credentials.json")).unwrap(),
             "new\n"
         );
-        assert!(eitri::fs::present(&project.join("s.jsonl")));
+        assert!(eitri::fs::present(b, project.join("s.jsonl")));
     })
     .unwrap();
 }
@@ -715,9 +715,10 @@ fn a_project_chat_has_a_claude_project_folder_of_its_own() {
             eitri::fs::read_to_string(b, yours.join("memory/MEMORY.md")).unwrap(),
             "yours"
         );
-        assert!(!eitri::fs::present(&yours.join("chat.jsonl")));
+        assert!(!eitri::fs::present(b, yours.join("chat.jsonl")));
         assert!(eitri::fs::present(
-            &scratch_dir(b, &env, "C1")
+            b,
+            scratch_dir(b, &env, "C1")
                 .unwrap()
                 .join("claude-project/chat.jsonl")
         ));
@@ -751,7 +752,7 @@ fn plain_chat_cannot_read_home() {
         );
         let code = fx.run(b, reduced(), &fx.plan(&script), &shape);
         assert_eq!(code, 0);
-        assert!(eitri::fs::present(&scratch.join("note")));
+        assert!(eitri::fs::present(b, scratch.join("note")));
     })
     .unwrap();
 }
@@ -779,8 +780,8 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     let (plan, shape) = chat_launch(b, &env, &fx.plan(&script), "C1", &project).unwrap();
     let code = fx.run(b, reduced(), &plan, &shape);
     assert_eq!(code, 0);
-    assert!(eitri::fs::present(&scratch.join("note")));
-    assert!(!eitri::fs::present(&project.join("new")) && !eitri::fs::present(&project.join(".envrc")));
+    assert!(eitri::fs::present(b, scratch.join("note")));
+    assert!(!eitri::fs::present(b, project.join("new")) && !eitri::fs::present(b, project.join(".envrc")));
     assert_eq!(
         eitri::fs::read_to_string(b, project.join(".git/config")).unwrap(),
         "[core]\n"
@@ -826,7 +827,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     assert!(shape.read.contains(&common) && !shape.write.iter().any(|w| common.starts_with(w)));
     let code = fx.run(b, reduced(), &plan, &shape);
     assert_eq!(code, 0);
-    assert!(!eitri::fs::present(&common.join("planted")) && !eitri::fs::present(&common.join("hooks/post-checkout")));
+    assert!(!eitri::fs::present(b, common.join("planted")) && !eitri::fs::present(b, common.join("hooks/post-checkout")));
     assert_eq!(
         eitri::fs::read_to_string(b, common.join("config")).unwrap(),
         config
@@ -911,9 +912,9 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
         eitri::fs::read_to_string(b, s.join("2026/old.jsonl")).unwrap(),
         "yours"
     );
-    assert!(!eitri::fs::present(&s.join("2026/11")));
+    assert!(!eitri::fs::present(b, s.join("2026/11")));
     assert!(
-        eitri::fs::present(&scratch_dir(b, &env, "S1")
+        eitri::fs::present(b, scratch_dir(b, &env, "S1")
             .unwrap()
             .join("login/sessions/2026/11/new.jsonl"))
     );
@@ -950,7 +951,7 @@ fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
     };
     let code = fx.run(b, Tier::Full, &plan, &shape);
     assert_eq!(code, 0);
-    assert!(eitri::fs::present(&wt.join("a")));
-    assert_eq!(eitri::fs::metadata(&wt.join("mise.toml")).unwrap().len(), 0);
+    assert!(eitri::fs::present(b, wt.join("a")));
+    assert_eq!(eitri::fs::metadata(b, wt.join("mise.toml")).unwrap().len(), 0);
 }).unwrap();
 }

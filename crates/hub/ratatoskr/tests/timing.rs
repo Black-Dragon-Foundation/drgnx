@@ -578,7 +578,7 @@ fn checkout_files(b: &saman::Blocking) -> Vec<(String, PathBuf)> {
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            if eitri::fs::is_dir(&p) {
+            if eitri::fs::is_dir(b, &p) {
                 if name != "target" && !name.starts_with('.') {
                     stack.push(p);
                 }

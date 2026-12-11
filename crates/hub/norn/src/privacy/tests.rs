@@ -238,7 +238,9 @@ fn revoke_excises_what_came_in() {
             // the copies outside the store are listed, not touched
             assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
             assert_eq!(r.exports_holding, std::slice::from_ref(&export));
-            assert!(eitri::fs::present(&backup) && eitri::fs::present(&export));
+            assert!(
+                eitri::fs::present_async(&backup).await && eitri::fs::present_async(&export).await
+            );
             // the user's confirmed request deletes the backup; never the export, nor a file that is no copy
             let stray = f.dir.path().join("stray.db");
             put_file(b, &stray, "x");
@@ -250,8 +252,10 @@ fn revoke_excises_what_came_in() {
                 ),
                 std::slice::from_ref(&backup)
             );
-            assert!(!eitri::fs::present(&backup));
-            assert!(eitri::fs::present(&export) && eitri::fs::present(&stray));
+            assert!(!eitri::fs::present_async(&backup).await);
+            assert!(
+                eitri::fs::present_async(&export).await && eitri::fs::present_async(&stray).await
+            );
             // the spec retired and excised, its link from the todo retired, its file forgotten; the todo stays
             let spec = format!("spec:{}", f.reading(b).display());
             let retired: bool = f
@@ -492,17 +496,20 @@ fn delete_copies_refuses_names_that_leave_the_data_folder() {
             );
             assert!(gone.is_empty(), "{gone:?}");
             assert!(
-                eitri::fs::present(&backup)
-                    && eitri::fs::present(&outside)
-                    && eitri::fs::present(&link)
+                eitri::fs::present_async(&backup).await
+                    && eitri::fs::present_async(&outside).await
+                    && eitri::fs::present_async(&link).await
             );
-            assert!(eitri::fs::present(&f.dir.path().join("work.db")));
+            assert!(eitri::fs::present_async(&f.dir.path().join("work.db")).await);
             // the plain name of the copy goes
             assert_eq!(
                 delete_copies(b, f.writer.path(), std::slice::from_ref(&backup)),
                 std::slice::from_ref(&backup)
             );
-            assert!(!eitri::fs::present(&backup) && eitri::fs::present(&outside));
+            assert!(
+                !eitri::fs::present_async(&backup).await
+                    && eitri::fs::present_async(&outside).await
+            );
         })
     })
     .unwrap();
@@ -524,7 +531,7 @@ fn delete_copies_refuses_a_listed_copy_that_resolves_outside() {
             let named = f.dir.path().join("backup/work-pre7-19990101.db");
             assert!(deletable_copies(b, f.writer.path()).contains(&named));
             assert!(delete_copies(b, f.writer.path(), std::slice::from_ref(&named)).is_empty());
-            assert!(eitri::fs::present(&theirs));
+            assert!(eitri::fs::present_async(&theirs).await);
         })
     })
     .unwrap();
@@ -545,7 +552,9 @@ fn a_tick_driven_change_deletes_nothing() {
                 .expect("a notice");
             assert_eq!(r.excised, 1);
             assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
-            assert!(eitri::fs::present(&backup) && eitri::fs::present(&export));
+            assert!(
+                eitri::fs::present_async(&backup).await && eitri::fs::present_async(&export).await
+            );
         })
     })
     .unwrap();
@@ -648,7 +657,7 @@ fn the_applied_list_is_only_written_here() {
         while let Some(dir) = stack.pop() {
             for e in eitri::fs::read_dir(b, &dir).unwrap().flatten() {
                 let p = e.path();
-                if eitri::fs::is_dir(&p) && p.file_name().is_some_and(|n| n != "target") {
+                if eitri::fs::is_dir(b, &p) && p.file_name().is_some_and(|n| n != "target") {
                     stack.push(p);
                 } else if p.extension().is_some_and(|x| x == "rs")
                     && p != here

@@ -207,7 +207,7 @@ mod tests {
             assert!(done.is_empty(), "{done:?}");
             assert!(
                 eitri::fs::present(b, &repo)
-                    && eitri::fs::present(b, &vectors.join("0123456789abcdef.db"))
+                    && eitri::fs::present(b, vectors.join("0123456789abcdef.db"))
             );
         })
         .unwrap();

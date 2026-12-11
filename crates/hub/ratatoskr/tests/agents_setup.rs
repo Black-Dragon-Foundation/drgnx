@@ -226,7 +226,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
         st["hooks"],
         json!({"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-hook"}]}]})
     );
-    assert!(!p.proj.join(".claude/skills/drgnx-edit").exists());
+    assert!(!eitri::fs::present(b, p.proj.join(".claude/skills/drgnx-edit")));
     assert_eq!(read(b, &mine), "my skill\n");
     assert_eq!(read(b, &claude_md), "# My project\n\nMy own rules.\n");
 }).unwrap();
@@ -240,7 +240,10 @@ fn a_project_with_nothing_of_its_own_is_left_with_nothing() {
         run(b, &s);
         remove(b, &s);
         for f in [".mcp.json", ".claude/settings.json", "CLAUDE.md"] {
-            assert!(!p.proj.join(f).exists(), "{f} held only drgnx's entries");
+            assert!(
+                !eitri::fs::present(b, p.proj.join(f)),
+                "{f} held only drgnx's entries"
+            );
         }
     })
     .unwrap();
@@ -282,7 +285,10 @@ fn the_user_scope_serves_every_folder() {
             st["hooks"]["Stop"][0]["hooks"][0]["command"],
             format!("{BIN} agents hook stop --kind claude")
         );
-        assert!(p.home.join(".claude/skills/drgnx-wait/SKILL.md").exists());
+        assert!(eitri::fs::present(
+            b,
+            p.home.join(".claude/skills/drgnx-wait/SKILL.md")
+        ));
         assert!(block(&read(b, &p.home.join(".claude/CLAUDE.md"))).contains("drgnx-wait"));
         remove(b, &s);
         assert_eq!(
@@ -340,13 +346,13 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
         );
     }
     remove(b2, &s);
-    assert!(!p.proj.join("AGENTS.md").exists());
-    assert!(!p.proj.join(".agents/skills/drgnx-next").exists());
+    assert!(!eitri::fs::present(b2, p.proj.join("AGENTS.md")));
+    assert!(!eitri::fs::present(b2, p.proj.join(".agents/skills/drgnx-next")));
     assert_eq!(
         json_of(b2, &conf),
         json!({"model": "x/y", "mcp": {"mine": {"type": "local", "command": ["x"]}}, "instructions": ["docs/mine.md"]})
     );
-    assert!(!p.proj.join(".opencode/plugin/drgnx-hook.js").exists());
+    assert!(!eitri::fs::present(b2, p.proj.join(".opencode/plugin/drgnx-hook.js")));
 }).unwrap();
 }
 
@@ -374,10 +380,10 @@ fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
                 t.name
             );
         }
-        assert!(!p.proj.join(".zed/hooks").exists());
+        assert!(!eitri::fs::present(b2, p.proj.join(".zed/hooks")));
         remove(b2, &s);
         assert_eq!(json_of(b2, &conf), json!({"theme": "One Dark"}));
-        assert!(!p.proj.join("AGENTS.md").exists());
+        assert!(!eitri::fs::present(b2, p.proj.join("AGENTS.md")));
     })
     .unwrap();
 }
@@ -413,12 +419,15 @@ fn opencode_and_zed_share_one_block_in_agents_md() {
         assert_eq!(read(b2, &agents), first, "Zed still reads the block");
         assert_eq!(setup::plan(b2, &zed).unwrap(), [], "Zed stays set up");
         assert!(
-            p.proj.join(".agents/skills/drgnx-next/SKILL.md").is_file(),
+            eitri::fs::is_file(b2, p.proj.join(".agents/skills/drgnx-next/SKILL.md")),
             "Zed still reads the skills opencode shared"
         );
         remove(b2, &zed);
         assert_eq!(read(b2, &agents), "# Mine\n");
-        assert!(!p.proj.join(".agents/skills/drgnx-next").exists());
+        assert!(!eitri::fs::present(
+            b2,
+            p.proj.join(".agents/skills/drgnx-next")
+        ));
     })
     .unwrap();
 }
@@ -577,8 +586,8 @@ fn a_file_that_does_not_read_stops_the_setup_before_anything_is_written() {
         let s = project(&p, Kind::Claude, BIN);
         let e = setup::plan(b, &s).unwrap_err();
         assert!(e.to_string().contains(".mcp.json"), "{e}");
-        assert!(!p.proj.join("CLAUDE.md").exists());
-        assert!(!p.proj.join(".claude").exists());
+        assert!(!eitri::fs::present(b, p.proj.join("CLAUDE.md")));
+        assert!(!eitri::fs::present(b, p.proj.join(".claude")));
     })
     .unwrap();
 }

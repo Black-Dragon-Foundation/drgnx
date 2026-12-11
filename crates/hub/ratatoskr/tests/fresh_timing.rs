@@ -61,7 +61,7 @@ fn corpus(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     while let Some(d) = stack.pop() {
         for e in eitri::fs::read_dir(b, &d).unwrap().flatten() {
             let p = e.path();
-            if eitri::fs::is_dir(&p) {
+            if eitri::fs::is_dir(b, &p) {
                 stack.push(p);
             } else if p.extension().is_some_and(|x| x == "rs") {
                 let rel = format!("src/{}", p.strip_prefix(&from).unwrap().display());

@@ -672,7 +672,7 @@ fn revert_in(
         let open = st
             .paths(b, s)?
             .get(rel)
-            .is_some_and(|doc| eitri::fs::is_dir(b, &journals.join(format!("{:016x}", doc.0))));
+            .is_some_and(|doc| eitri::fs::is_dir(b, journals.join(format!("{:016x}", doc.0))));
         if !open {
             return Err(villa::Error::refused(format!(
                 "stale: {} on disk differs from its history: save it, then try again",

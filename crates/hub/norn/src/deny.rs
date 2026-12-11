@@ -831,7 +831,7 @@ mod tests {
     impl Home {
         fn new(b: &saman::Blocking) -> Home {
             let dir = tempfile::tempdir().unwrap();
-            let root = eitri::fs::canonicalize(&dir.path()).unwrap();
+            let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
             let (home, config) = (root.join("home"), root.join("config"));
             eitri::fs::create_dir_all(b, &home).unwrap();
             eitri::fs::create_dir_all(b, &config).unwrap();
@@ -1383,7 +1383,7 @@ mod tests {
                 RootVerdict::Contains { denied } => {
                     for p in [".claude/projects", ".codex/sessions", ".gemini/tmp"] {
                         assert!(
-                            denied.contains(&eitri::fs::canonicalize(&h.home.join(p)).unwrap()),
+                            denied.contains(&eitri::fs::canonicalize(b, h.home.join(p)).unwrap()),
                             "{p}: {denied:?}"
                         );
                     }
