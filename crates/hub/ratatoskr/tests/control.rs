@@ -73,6 +73,7 @@ fn status_answers_while_every_worker_is_blocked() {
 }
 
 /// Whether the process PID is gone: no such process, or a zombie its parent never waited for.
+#[cfg(target_os = "linux")]
 fn gone(b: &saman::Blocking, pid: u32) -> bool {
     match eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")) {
         Err(_) => true,
