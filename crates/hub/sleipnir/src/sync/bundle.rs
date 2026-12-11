@@ -26,6 +26,13 @@ pub struct BundleRef {
     pub size: u64,
 }
 
+/// Whether FILE (open) is the file that PATH names now: false when the name was removed, or made again, since it was
+/// opened.
+fn names_file(b: &saman::Blocking, path: &Path, file: &fs::File) -> io::Result<bool> {
+    eitri::fs::present(b, path);
+    file.metadata().map(|_| true)
+}
+
 /// One bundle being received. It holds an exclusive lock on its partial file, so a receiver for a dropped link's
 /// leftover process and one for the reconnect never write at once.
 pub struct Receiver {
@@ -63,8 +70,16 @@ impl Receiver {
             }
         }
         let path = dir.join(&name);
-        let file = eitri::open_append(b, std::path::Path::new(&path), Some(0o644))?;
-        rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+        // Attempts of one tree share this file by its name. The one that held the lock before us may have finished,
+        // fetched the bundle and removed the file: the lock then is on a file that has no name, and our `finish` would
+        // not find it. So the file locked must be the one the name holds now, else we open the name again.
+        let file = loop {
+            let file = eitri::open_append(b, std::path::Path::new(&path), Some(0o644))?;
+            rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+            if names_file(b, &path, &file)? {
+                break file;
+            }
+        };
         let mut offset = file.metadata()?.len();
         if offset > want.size {
             file.set_len(0)?;
@@ -213,6 +228,27 @@ mod tests {
                     .count(),
                 1
             );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (the switch proof run of 2026-12-12: attempts of one tree share the partial file by its name; the one that
+    // locked it second got a file with no name after the first had fetched and removed it, and ended `infra: setup`
+    // with "the bundle: No such file or directory"). The lock a receiver holds is on the file the name holds.
+    #[test]
+    fn a_name_removed_or_made_again_is_not_the_file_a_receiver_holds() {
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let path = t.path().join("x.part");
+            let file = eitri::open_append(b2, &path, Some(0o644)).unwrap();
+            assert!(names_file(b2, &path, &file).unwrap(), "the name holds it");
+            // the receiver before us fetched the bundle and removed the file
+            eitri::fs::remove_file(b2, &path).unwrap();
+            assert!(!names_file(b2, &path, &file).unwrap(), "no name");
+            // a later receiver made the name again: another file
+            let again = eitri::open_append(b2, &path, Some(0o644)).unwrap();
+            assert!(!names_file(b2, &path, &file).unwrap(), "another file");
+            assert!(names_file(b2, &path, &again).unwrap());
         })
         .unwrap();
     }
