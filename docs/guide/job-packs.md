@@ -32,6 +32,10 @@ check = ["unit"]
 
 ## Rows and parsers
 
+A job's own `env` never names a variable that starts with `DRGNX_`: the runner refuses the job (`infra: pack`). A command
+that needs one exports it itself (`sh -c 'export DRGNX_X="$0"; exec "$@"' {art:NAME} …`). A stage that reads no rows
+(a lint, a build) says `parser = "exit"`, so it keeps no report of its preset.
+
 A stage's `parser` is one of `exit`, `regex:PATTERN` (named groups `name` and `verdict`), `tap`, `junit`. Without
 one the exit code decides. The runner knows no tool: a test tool's output is read as a JUnit report (most tools write
 one, or have a reporter for it) or by a `regex:PATTERN` over its lines; the old `libtest` and `libtest-json` parsers are

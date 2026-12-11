@@ -915,6 +915,9 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
   folder's manifest (or is new) gets mtime now at borrow, so a tool that trusts mtimes never takes old output for
   current. The manifest is cleared at borrow and written at release (`finish`, on a pass or a red): a folder a crash
   left, or one whose job ended otherwise, is touched whole at the next borrow. A fresh empty folder touches nothing.
+- **Writable at borrow.** A folder that has files is made writable by its owner at borrow (`make_writable`: files and
+  folders, no link followed). A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the job's
+  container has no right to write over such a file, so the next build in the folder would end `Permission denied`.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.

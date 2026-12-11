@@ -2326,4 +2326,184 @@ run = ["true"]
         })
         .unwrap();
     }
+
+    /// The runner's refusal of one attempt, or none: ARGV (or the artifact's STEPS) and the variables of D, with the
+    /// placeholders expanded as `prepare` expands them (the same `sleipnir::artifact::expand`), then the container's
+    /// argument list as `sleipnir serve` builds it (`podman::argv`, which refuses a variable of its own kind).
+    fn runner_refusal(
+        argv: &[String],
+        steps: Option<&[Vec<String>]>,
+        d: &forseti::Derived,
+        arts: &[ArtifactUse],
+    ) -> Option<String> {
+        use sleipnir::artifact::{art_inside, command, expand};
+        use sleipnir::linux::podman::{
+            CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
+        };
+        use sleipnir::linux::{overlay, podman};
+        let mut ctx = expand::Ctx {
+            src: "/work".into(),
+            jobs: 4,
+            island: Some("0-3".into()),
+            ..expand::Ctx::default()
+        };
+        if steps.is_some() {
+            ctx.out = Some("/out".into());
+            ctx.build = "/outputs/build".into();
+        }
+        for o in &d.outputs {
+            let inside = overlay::output_inside(std::path::Path::new(""), o);
+            ctx.outputs.insert(o.name.clone(), inside);
+        }
+        for u in arts {
+            let inside = match &u.at {
+                Some(at) => format!("/work/{at}"),
+                None => art_inside(&u.name),
+            };
+            ctx.arts.insert(u.name.clone(), inside);
+        }
+        for c in &d.caches {
+            ctx.caches.insert(c.name.clone(), c.inside.clone());
+        }
+        let argv = match steps {
+            Some(s) => command::container_argv(s, &ctx),
+            None => expand::expand(argv, &ctx),
+        };
+        let argv = match argv {
+            Ok(a) => a,
+            Err(e) => return Some(e.message().to_string()),
+        };
+        let mut pairs: Vec<(String, String)> = vec![];
+        for c in &d.caches {
+            pairs.extend(c.env.iter().cloned());
+        }
+        pairs.extend(d.env.iter().cloned());
+        let vars = match expand::expand_env(&pairs, &ctx) {
+            Ok(e) => e.vars,
+            Err(e) => return Some(e.message().to_string()),
+        };
+        let outputs: Vec<OutputMount> = d
+            .outputs
+            .iter()
+            .map(|o| OutputMount {
+                host: format!("/r/attempt/{}", o.name).into(),
+                inside: overlay::output_inside(std::path::Path::new(""), o),
+            })
+            .collect();
+        let req = ContainerReq {
+            features: vec![],
+            image: "tools".into(),
+            argv,
+            worktree: "/r/slots/k1".into(),
+            subdir: Default::default(),
+            job: "x1a".into(),
+            net: false,
+            keys: None,
+            runner: Some(RunnerMounts {
+                writes_tree: false,
+                overlay: None,
+                outputs,
+                caches: d
+                    .caches
+                    .iter()
+                    .map(|c| CacheMount {
+                        host: format!("/r/cache/{}", c.name).into(),
+                        inside: c.inside.clone(),
+                        gate_ro: None,
+                    })
+                    .collect(),
+                git_ro: None,
+                jobserver: None,
+                uses: vec![],
+                out: None,
+                env: vars,
+            }),
+        };
+        let caps = Caps {
+            images: vec![ContainerImage {
+                name: "tools".into(),
+                image: format!("registry.example/tools@sha256:{D}"),
+            }],
+            memory: "4G".into(),
+            cpus: 2,
+            pins: vec![],
+            pids: podman::PIDS,
+            proxy: None,
+            net_hosts: vec![],
+        };
+        let ra = RunnerArgs::runner("drgnx-run", "hub1", "drgnx-runner-work-x1a.slice");
+        podman::argv(&req, &caps, &ra).err().map(|r| r.message)
+    }
+
+    /// [D] (the switch proof run of 2026-12-12: a pack that every text check passed ended `infra: pack` in the runner, on
+    /// a `DRGNX_` variable of its own and on a `{rows}` that no selection filled; and its clippy and doctest stages kept
+    /// the report of nextest) the repository's own `.drgnx/jobs.toml`, planned as the hub plans a check (both roles, every
+    /// stage), gives each stage's attempt and each artifact's build to the runner's own placeholder expansion and
+    /// container argument list, and every report that a stage keeps is one its parser reads.
+    #[test]
+    fn every_attempt_of_the_repos_own_pack_starts_in_the_runner_and_reads_the_report_its_parser_reads()
+     {
+        saman::entry(|b| {
+            // the toolchain's image is an artifact the runner builds; here it is a digest (the planner needs no registry)
+            let text = include_str!("../../../../../.drgnx/jobs.toml").replace(
+                "image = { artifact = \"ci-rust-image\" }",
+                &format!("image = \"registry.example/ci@sha256:{D}\""),
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let names: Vec<&str> = f.pack.stages.iter().map(|s| s.name.as_str()).collect();
+            let mut seen = 0;
+            // every fault, so one run shows them all
+            let mut faults: Vec<String> = vec![];
+            for role in [Role::Author, Role::Gate] {
+                let planned = plan_with(b, &f, role, false, "stamp", &names).unwrap();
+                for pl in &planned {
+                    seen += 1;
+                    let d = &pl.job.derived;
+                    if !pl.host
+                        && let Some(why) = runner_refusal(&pl.argv, None, d, &pl.job.artifacts)
+                    {
+                        faults.push(format!(
+                            "stage {} ({role:?}): the runner refuses it: {why}",
+                            pl.stage
+                        ));
+                    }
+                    if d.report.is_some() && pl.job.kind != "test" {
+                        faults.push(format!(
+                            "stage {} ({role:?}) keeps the report {:?} but its parser is `exit` (kind {})",
+                            pl.stage, d.report, pl.job.kind
+                        ));
+                    }
+                    // the artifact builds the stage waits for, and theirs
+                    let mut todo: Vec<&ArtifactUse> = pl.job.artifacts.iter().collect();
+                    while let Some(u) = todo.pop() {
+                        let Some(spec) = u.build.as_deref() else {
+                            continue;
+                        };
+                        todo.extend(spec.artifacts.iter());
+                        let Some(build) = &spec.derived.build else {
+                            continue;
+                        };
+                        if build.kind == "image" || build.steps.is_empty() {
+                            continue;
+                        }
+                        if let Some(why) =
+                            runner_refusal(&[], Some(&build.steps), &spec.derived, &spec.artifacts)
+                        {
+                            faults.push(format!(
+                                "artifact {} ({role:?}): the runner refuses it: {why}",
+                                u.name
+                            ));
+                        }
+                    }
+                }
+            }
+            assert!(seen > 0, "the planner made no job");
+            faults.sort();
+            faults.dedup();
+            assert!(faults.is_empty(), "{}", faults.join("\n"));
+        })
+        .unwrap();
+    }
 }
