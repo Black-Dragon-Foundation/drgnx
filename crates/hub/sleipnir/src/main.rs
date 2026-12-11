@@ -49,7 +49,7 @@ fn run(b: &saman::Blocking, args: Vec<String>) -> ExitCode {
         .next()
         .is_some_and(|a| std::path::Path::new(&a).file_name() == Some(std::ffi::OsStr::new("brew")))
     {
-        return ExitCode::from(sleipnir::darwin::brew::run(&args).clamp(0, 255) as u8);
+        return ExitCode::from(sleipnir::darwin::brew::run(b, &args).clamp(0, 255) as u8);
     }
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["job-exec", dir] => {
@@ -176,7 +176,7 @@ fn setup_io(b: &saman::Blocking, root: &str) -> ExitCode {
 }
 
 #[cfg(not(all(feature = "runner", target_os = "linux")))]
-fn setup_io(_root: &str) -> ExitCode {
+fn setup_io(_b: &saman::Blocking, _root: &str) -> ExitCode {
     annall::eline!("sleipnir setup io: only on Linux");
     ExitCode::from(1)
 }
@@ -284,20 +284,14 @@ fn tools(b: &saman::Blocking, root: &str, pins: &[&str]) -> ExitCode {
         annall::eline!("sleipnir tools: --root must be absolute");
         return ExitCode::from(2);
     }
-    let Some(mise) = tools::find_mise() else {
+    let Some(mise) = tools::find_mise(b) else {
         annall::eline!("sleipnir tools: no mise: run `brew install mise` in your own account");
         return ExitCode::from(2);
     };
     let pins: Vec<String> = pins.iter().map(|p| p.to_string()).collect();
     // a step of its own process: no runtime owns this thread
-    let outcomes = match tools::install(b, &mise, root, sleipnir::darwin::sandbox::PATH, &pins) {
-        Ok(o) => o,
-        Err(e) => {
-            annall::eline!("sleipnir tools: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let features = tools::features(&tools::installed(root));
+    let outcomes = tools::install(b, &mise, root, sleipnir::darwin::sandbox::PATH, &pins);
+    let features = tools::features(&tools::installed(b, root));
     annall::oline!(
         "{}",
         serde_json::json!({ "outcomes": outcomes, "features": features })
@@ -378,7 +372,7 @@ fn job_exec(b: &saman::Blocking, dir: &std::path::Path) -> ExitCode {
 /// job's proxy (`darwin::proxy`) for its life; a proxy that can't start fails the job's setup.
 #[cfg(target_os = "macos")]
 fn job_exec(b: &saman::Blocking, dir: &std::path::Path) -> ExitCode {
-    match sleipnir::linux::jobexec::JobExec::read(dir) {
+    match sleipnir::linux::jobexec::JobExec::read(b, dir) {
         Ok(spec) => {
             let wants = spec
                 .helper
@@ -387,7 +381,7 @@ fn job_exec(b: &saman::Blocking, dir: &std::path::Path) -> ExitCode {
                 .filter(|_| sleipnir::darwin::jobexec::refusal(&spec).is_none());
             #[cfg(feature = "runner")]
             let proxy = wants
-                .map(|(fd, v6, port)| sleipnir::darwin::proxy::take(fd, v6, port, dir))
+                .map(|(fd, v6, port)| sleipnir::darwin::proxy::take(b, fd, v6, port, dir))
                 .transpose();
             #[cfg(not(feature = "runner"))]
             let proxy: Result<Option<()>, String> = match wants {
@@ -432,7 +426,7 @@ fn job_helper(b: &saman::Blocking, args: &[&str]) -> ExitCode {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn job_helper(_args: &[&str]) -> ExitCode {
+fn job_helper(_b: &saman::Blocking, _args: &[&str]) -> ExitCode {
     annall::eline!("sleipnir job-helper: jobs run only on Linux with a systemd user manager");
     ExitCode::from(2)
 }

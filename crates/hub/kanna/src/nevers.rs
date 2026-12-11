@@ -108,7 +108,7 @@ pub type Changes = Option<tokio::sync::mpsc::UnboundedReceiver<()>>;
 
 /// Not Linux: no announcements, the addresses are read on a schedule.
 #[cfg(not(target_os = "linux"))]
-fn address_changes(_tree: &saman::tree::Tree) -> Changes {
+fn address_changes(_b: &saman::Blocking, _tree: &saman::tree::Tree) -> Changes {
     None
 }
 
