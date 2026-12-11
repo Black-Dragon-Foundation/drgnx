@@ -791,10 +791,11 @@ pub fn acp_tap(
         rec: r.clone(),
         n,
         stream: format!("acp/{n}.jsonl"),
+        turn: saman::Serial::new(),
         state: Mutex::new(TapState {
             pending: HashMap::new(),
             opened: false,
-            tree: Tree::of(b, cwd),
+            tree: Some(Tree::of(b, cwd)),
         }),
     }))
 }
@@ -831,7 +832,11 @@ struct AcpTap {
     rec: Arc<Recorder>,
     n: u64,
     stream: String,
-    /// Held while a line is noted, so the connection's lines take their `seq` in the order they passed.
+    /// Held for the whole of a line and for the exit, so the connection's lines are noted one at a time and take their
+    /// `seq` in the order they passed, and the exit comes after a line that still runs.  The exit waits by this turn
+    /// too (hermod gives it the token): one form of wait for one order, not a second flag and condition beside it.
+    turn: saman::Serial,
+    /// The data, behind short locks only: no guard is alive across a step that takes the token.
     state: Mutex<TapState>,
 }
 
@@ -840,7 +845,9 @@ struct TapState {
     pending: HashMap<String, (String, Option<String>)>,
     /// The connection's first session request was seen (the manifest's `opens_with`).
     opened: bool,
-    tree: Tree,
+    /// None only while the turn's holder reads the worktree with it ([`AcpTap::effects`]), or after that read
+    /// panicked (then the worktree is not looked at again).
+    tree: Option<Tree>,
 }
 
 impl AcpTap {
@@ -964,6 +971,7 @@ fn ends_a_tool_call(msg: &Value) -> bool {
 impl hermod::LineTap for AcpTap {
     fn line(&self, b: &saman::Blocking, dir: hermod::Dir, line: &str, at: Instant) {
         let msg: Value = serde_json::from_str(line).unwrap_or_else(|_| json!(line));
+        let _turn = self.turn.enter(b);
         let mut st = lock(&self.state);
         let mut effects = false;
         match dir {
@@ -1004,11 +1012,16 @@ impl hermod::LineTap for AcpTap {
                 effects |= ends_a_tool_call(&msg);
             }
         }
-        if effects {
+        // the tree goes out of the state while the worktree is read, and comes back after: the turn keeps every other
+        // line and the exit out, and no guard is alive across the reads
+        let tree = if effects { st.tree.take() } else { None };
+        drop(st);
+        if let Some(mut tree) = tree {
             let began = crate::clock::real_now();
-            self.effects(b, &mut st.tree, at);
+            self.effects(b, &mut tree, at);
             self.rec
                 .stalled(crate::clock::real_now().saturating_duration_since(began));
+            lock(&self.state).tree = Some(tree);
         }
         let msg = lock(&self.rec.scrub).value(&msg);
         let seq = self.rec.next_seq();
@@ -1019,8 +1032,8 @@ impl hermod::LineTap for AcpTap {
         self.rec.write(&self.stream, seq, at, d, msg);
     }
 
-    fn exit(&self, code: Option<i32>, signal: Option<i32>, stderr: &str) {
-        let _st = lock(&self.state);
+    fn exit(&self, b: &saman::Blocking, code: Option<i32>, signal: Option<i32>, stderr: &str) {
+        let _turn = self.turn.enter(b);
         let stderr = lock(&self.rec.scrub).text(stderr).into_owned();
         let seq = self.rec.next_seq();
         self.rec.write(
@@ -1262,21 +1275,7 @@ mod tests {
     fn the_gateway_sign_in_header_is_redacted_in_recordings() {
         saman::entry(|b| {
             let (tx, rx) = mpsc::channel();
-            let rec = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
-            let tap = AcpTap {
-                rec,
-                n: 1,
-                stream: "acp/1.jsonl".into(),
-                state: Mutex::new(TapState {
-                    pending: HashMap::new(),
-                    opened: false,
-                    tree: Tree {
-                        cwd: "/rec/none".into(),
-                        files: HashMap::new(),
-                        head: None,
-                    },
-                }),
-            };
+            let tap = bare_tap(tx);
             let token = "gw0session0token0with0no0known0shape0at0all0xyzzy";
             let line = json!({"jsonrpc": "2.0", "id": 2, "method": "authenticate", "params": {
             "methodId": "gateway",
@@ -1284,7 +1283,7 @@ mod tests {
                                   "headers": {"Authorization": format!("Bearer {token}")},
                                   "providerName": "drgnx"}}}});
             hermod::LineTap::line(
-                &tap,
+                &*tap,
                 b,
                 hermod::Dir::In,
                 &line.to_string(),
@@ -1301,6 +1300,137 @@ mod tests {
             assert_eq!(gateway["headers"], json!({}));
             assert_eq!(gateway["baseUrl"], "http://127.0.0.1:3129/v1");
             assert_eq!(gateway["providerName"], "drgnx");
+        })
+        .unwrap();
+    }
+
+    /// Connection 1's tap, its lines going to TX, on a worktree that does not exist (no effects are ever found).
+    fn bare_tap(tx: mpsc::Sender<Out>) -> Arc<AcpTap> {
+        let rec = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+        Arc::new(AcpTap {
+            rec,
+            n: 1,
+            stream: "acp/1.jsonl".into(),
+            turn: saman::Serial::new(),
+            state: Mutex::new(TapState {
+                pending: HashMap::new(),
+                opened: false,
+                tree: Some(Tree {
+                    cwd: "/rec/none".into(),
+                    files: HashMap::new(),
+                    head: None,
+                }),
+            }),
+        })
+    }
+
+    /// The written line in TEXT: its `seq` and its message.
+    fn seq_and_msg(text: &str) -> (u64, Value) {
+        let v: Value = serde_json::from_str(text).unwrap();
+        (v["seq"].as_u64().unwrap(), v["msg"].clone())
+    }
+
+    // Pattern C (handshake): the writer's thread (requests in) and the reader's (notifications out) note their lines at
+    // once; each line is noted whole before the next, so the writer gets them in `seq` order, each thread's in the order
+    // it sent them, and none is lost.  Catches: the turn taken out of `line`, or the `seq` taken before the turn (two
+    // lines then reach the writer out of `seq` order), and a line dropped.
+    #[test]
+    fn lines_from_two_threads_are_noted_one_at_a_time_in_arrival_order() {
+        const EACH: u64 = 300;
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let tap = bare_tap(tx);
+            let send = |name: &str, dir: hermod::Dir| {
+                let tap = tap.clone();
+                saman::spawn_thread(name, move |b| {
+                    for i in 0..EACH {
+                        let line = match dir {
+                            hermod::Dir::In => {
+                                json!({"jsonrpc": "2.0", "id": i, "method": "session/prompt"})
+                            }
+                            hermod::Dir::Out => {
+                                json!({"jsonrpc": "2.0", "method": "session/update", "params": {"i": i}})
+                            }
+                        };
+                        hermod::LineTap::line(
+                            &*tap,
+                            b,
+                            dir,
+                            &line.to_string(),
+                            crate::clock::real_now(),
+                        );
+                    }
+                })
+                .unwrap()
+            };
+            let writer = send("tap-in", hermod::Dir::In);
+            let reader = send("tap-out", hermod::Dir::Out);
+            saman::join(b, writer).expect("the writer's thread ends");
+            saman::join(b, reader).expect("the reader's thread ends");
+            let (mut last, mut ins, mut outs) = (0, Vec::new(), Vec::new());
+            for _ in 0..2 * EACH {
+                let got = saman::recv_timeout(b, &rx, std::time::Duration::from_secs(5))
+                    .expect("every line is written");
+                let Out::Line(stream, text) = got else {
+                    panic!("only lines are written here");
+                };
+                assert_eq!(stream, "acp/1.jsonl");
+                let (seq, msg) = seq_and_msg(&text);
+                assert!(seq > last, "seq {seq} after {last}: not in the order noted");
+                last = seq;
+                match msg.get("id") {
+                    Some(id) => ins.push(id.as_u64().unwrap()),
+                    None => outs.push(msg["params"]["i"].as_u64().unwrap()),
+                }
+            }
+            let sent: Vec<u64> = (0..EACH).collect();
+            assert_eq!(ins, sent, "the requests in the order sent");
+            assert_eq!(outs, sent, "the notifications in the order sent");
+        })
+        .unwrap();
+    }
+
+    // Pattern C (handshake): the exit, called while a line runs (the test holds the line's turn in its place), waits
+    // for that line to end and is written after it.  Catches: `exit` without the turn (it then writes and returns while
+    // the line still runs).  The wait for "nothing written yet" is bounded (a short receive), and correct code never
+    // writes in it, so it cannot fail falsely.
+    #[test]
+    fn the_exit_waits_for_a_line_that_runs() {
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let tap = bare_tap(tx);
+            let running = tap.turn.enter(b);
+            let exiting = tap.clone();
+            let exit = saman::spawn_thread("tap-exit", move |b| {
+                hermod::LineTap::exit(&*exiting, b, Some(0), None, "bye");
+            })
+            .unwrap();
+            assert!(
+                matches!(
+                    saman::recv_timeout(b, &rx, std::time::Duration::from_millis(300)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ),
+                "the exit is written while a line runs"
+            );
+            assert!(!exit.is_finished(), "the exit returned while a line runs");
+            // the running line ends with its own line written
+            let seq = tap.rec.next_seq();
+            let at = crate::clock::real_now();
+            tap.rec
+                .write(&tap.stream, seq, at, "out", json!({"last": true}));
+            drop(running);
+            saman::join(b, exit).expect("the exit ends");
+            let mut dirs = Vec::new();
+            for _ in 0..2 {
+                let got = saman::recv_timeout(b, &rx, std::time::Duration::from_secs(5))
+                    .expect("both lines are written");
+                let Out::Line(_, text) = got else {
+                    panic!("only lines are written here");
+                };
+                let v: Value = serde_json::from_str(&text).unwrap();
+                dirs.push(v["dir"].as_str().unwrap().to_owned());
+            }
+            assert_eq!(dirs, ["out", "exit"], "the exit after the line that ran");
         })
         .unwrap();
     }

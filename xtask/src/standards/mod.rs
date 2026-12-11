@@ -18,7 +18,7 @@ mod state;
 mod stores;
 mod table;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -143,7 +143,9 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
     }
     findings.extend(deps::check(b, &a.root, &table, &members));
-    for (file, krate) in rust_files(b, &scanned) {
+    let files = rust_files(b, &scanned);
+    let helpers = guard_helpers(b, &files);
+    for (file, krate) in files {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
             && !changed
@@ -152,7 +154,8 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         {
             continue;
         }
-        findings.extend(scan_file(b, &a.root, &table, &file, &krate));
+        let guards = helpers.get(&krate).cloned().unwrap_or_default();
+        findings.extend(scan_file(b, &a.root, &table, &file, &krate, guards));
     }
     Ok(report(&table, findings))
 }
@@ -298,12 +301,37 @@ fn walk(
     }
 }
 
+/// The names of the helpers that give back a `MutexGuard`, by crate (`no-guard-across-token` sees a guard through them,
+/// whichever file of the crate declares them). A file without the word `MutexGuard` has none.
+fn guard_helpers(
+    b: &saman::Blocking,
+    files: &[(PathBuf, String)],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut by_crate: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (file, krate) in files {
+        let Ok(text) = eitri::fs::read_to_string(b, file) else {
+            continue;
+        };
+        if !text.contains("MutexGuard") {
+            continue;
+        }
+        if let Ok(parsed) = syn::parse_file(&text) {
+            by_crate
+                .entry(krate.clone())
+                .or_default()
+                .extend(scan::guard_helpers(&parsed));
+        }
+    }
+    by_crate
+}
+
 fn scan_file(
     b: &saman::Blocking,
     root: &Path,
     table: &Table,
     file: &Path,
     krate: &str,
+    guard_helpers: BTreeSet<String>,
 ) -> Vec<Finding> {
     let rel: PathBuf = table::rel(root, file).into();
     let text = match eitri::fs::read_to_string(b, file) {
@@ -334,6 +362,7 @@ fn scan_file(
         ui: table.is_ui(krate),
         reactive: table.is_ui(krate) || rel.starts_with("crates/ui/"),
         opens: table.concurrency.opens.apis.clone(),
+        guard_helpers,
         ..Default::default()
     };
     for s in table.standard.iter().filter(|s| !s.owned_by(krate)) {

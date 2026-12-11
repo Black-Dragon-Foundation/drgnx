@@ -274,8 +274,12 @@ impl Editor {
 
     /// The user invoked an action of a notice. `bind-another-key` asks CHORDS for a chord (a prompt is allowed: the user
     /// asked for it) and writes the choice to the user's own level, never to the extension. The notice goes when it is done.
+    ///
+    /// It takes the editor's lock only for short steps: the prompt and the write of the user's keys file run with no
+    /// lock held, and one turn of the keymap's `user_turn` holds the change and its write, so two decisions reach the
+    /// file in order. When the write fails, the choice stays in force and the notice stays.
     pub fn run_notice_action(
-        &mut self,
+        editor: &Mutex<Editor>,
         b: &saman::Blocking,
         notice: tidindi::NoticeId,
         action: &str,
@@ -284,15 +288,30 @@ impl Editor {
         if action != REBIND_ACTION {
             return Err(villa::Error::not_found("The notice has no such action."));
         }
-        let Some((command, from)) = self.rebinds.get(&notice.0).cloned() else {
-            return Err(villa::Error::not_found("The notice offers no rebinding."));
+        let no_rebinding = || villa::Error::not_found("The notice offers no rebinding.");
+        let (command, turn) = {
+            let ed = saman::lock(editor);
+            let (command, _) = ed.rebinds.get(&notice.0).ok_or_else(no_rebinding)?;
+            (command.clone(), ed.keymap.user_turn())
         };
         let Some(to) = chords.chord(&command) else {
             return Ok(());
         };
-        self.keymap.rebind_by_user(b, &command, &from, &to)?;
-        self.rebinds.remove(&notice.0);
-        self.notices.dismiss(notice)
+        let _turn = turn.enter(b);
+        let write = {
+            let mut ed = saman::lock(editor);
+            // read again in the turn: another action may have ended this notice while the user chose
+            let (command, from) = ed
+                .rebinds
+                .get(&notice.0)
+                .cloned()
+                .ok_or_else(no_rebinding)?;
+            ed.keymap.rebind_by_user(&command, &from, &to)?
+        };
+        write.write(b)?;
+        let mut ed = saman::lock(editor);
+        ed.rebinds.remove(&notice.0);
+        ed.notices.dismiss(notice)
     }
 
     /// The commands of extensions that were run, for the host to hand to each extension's `run`.

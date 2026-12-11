@@ -350,10 +350,35 @@ fn top(stop: &Stop) -> (String, u32) {
     )
 }
 
+/// A recording run's file, apart from the run's data ([`Live`]). The file's steps wait on the disk, so they take the
+/// token, and no data lock may be held across them (`concurrency/no-guard-across-token`).
+struct Writing {
+    /// The order of the steps on the file (an append, a flush, a read back, the end): one at a time. A step takes its
+    /// seq under the short `live` lock inside its turn and writes before the turn ends, so the frames reach the disk in
+    /// seq order (a heap graph with the stop it was read at). Every step on the file takes it: `stop`, `heap_at`,
+    /// `hits`, `send_hits`, `end` and `reader`.
+    turn: saman::Serial,
+    /// The file between steps. A step, inside the turn, takes it out under this short lock, writes with no lock held,
+    /// and puts it back ([`Writing::step`]). Only a holder of the turn takes it, so it is here when no step runs; none
+    /// after the run's end.
+    file: Mutex<Option<RunFile>>,
+}
+
+impl Writing {
+    /// F on the file, inside TURN (this run's turn); none when the run has ended.
+    fn step<R>(&self, _turn: &saman::Turn<'_>, f: impl FnOnce(&mut RunFile) -> R) -> Option<R> {
+        let mut file = lock(&self.file).take()?;
+        let r = f(&mut file);
+        *lock(&self.file) = Some(file);
+        Some(r)
+    }
+}
+
 /// A run being recorded.
 struct Live {
     meta: RunMeta,
-    file: RunFile,
+    /// The run's file and the order of its steps.
+    writing: Arc<Writing>,
     /// When the recording started: [`Live::t_ms`] counts from here.
     t0: stund::Pace,
     seq: u64,
@@ -385,7 +410,7 @@ pub struct Records {
     sending: AtomicBool,
     next: AtomicU64,
     /// One launch snapshot at a time (they share the shadow repository's index).
-    snap: Arc<Mutex<()>>,
+    snap: Arc<saman::Serial>,
     /// The keyring's key, once read (none: the runs on disk cannot be read and nothing is recorded).
     key: Mutex<Option<runkey::Key>>,
     /// What the sessions' events record (stops, steps, hits, ends), in order and off the hub's workers: those write
@@ -413,7 +438,7 @@ impl Records {
             pending: Mutex::new(BTreeMap::new()),
             sending: AtomicBool::new(false),
             next: AtomicU64::new(0),
-            snap: Arc::new(Mutex::new(())),
+            snap: Arc::new(saman::Serial::new()),
             key: Mutex::new(None),
             disk: crate::disk::Ordered::reporting(
                 "debug:record",
@@ -581,7 +606,10 @@ impl Records {
             id.clone(),
             Live {
                 meta,
-                file,
+                writing: Arc::new(Writing {
+                    turn: saman::Serial::new(),
+                    file: Mutex::new(Some(file)),
+                }),
                 t0: stund::Pace::sent_at(crate::clock::now()),
                 seq: 0,
                 rate,
@@ -607,7 +635,7 @@ impl Records {
         );
         let held = self.snap.clone();
         let r = crate::clock::blocking(move |b| {
-            let _one = lock(&held);
+            let _turn = held.enter(b);
             crate::timeline::snapshot::take_kept(b, &c, &s, "debug", &name)
         })
         .await;
@@ -637,6 +665,11 @@ impl Records {
         lock(&self.sessions).get(session).cloned()
     }
 
+    /// Run RUN's file and its turn, while it records.
+    fn writing(&self, run: &str) -> Option<Arc<Writing>> {
+        lock(&self.live).get(run).map(|l| l.writing.clone())
+    }
+
     /// The session asked for OP: steps are kept for the next stops (a fork repeats them).
     pub fn op(&self, session: &str, op: &Op) {
         let step = match op {
@@ -661,6 +694,9 @@ impl Records {
         let Some(run) = self.run_of(session) else {
             return;
         };
+        let Some(w) = self.writing(&run) else { return };
+        // the stop's seq and its frame in one turn: the frames reach the file in seq order
+        let turn = w.turn.enter(b);
         let rs = {
             let mut live = lock(&self.live);
             let Some(l) = live.get_mut(&run) else { return };
@@ -697,7 +733,10 @@ impl Records {
             }
             l.meta.stops += 1;
             l.last_stop.insert(session.to_owned(), (stop.epoch, l.seq));
-            l.file.append(
+            rs
+        };
+        w.step(&turn, |f| {
+            f.append(
                 b,
                 Frame::Stop {
                     stop: rs.clone(),
@@ -705,9 +744,9 @@ impl Records {
                 },
             );
             // a stop is read back at once (the strip's newest): its block is written now
-            l.file.flush(b);
-            rs
-        };
+            f.flush(b);
+        });
+        drop(turn);
         self.publish(&run, Some(&rs));
     }
 
@@ -718,24 +757,30 @@ impl Records {
         };
         let session = session.to_owned();
         self.later("heap graph", move |b, r| {
-            let mut live = lock(&r.live);
-            let Some(l) = live.get_mut(&run) else { return };
-            let Some(&(e, stop)) = l.last_stop.get(&session) else {
+            r.heap_at(b, &run, &session, epoch, graph);
+        });
+    }
+
+    /// The heap graph GRAPH read at SESSION's stop EPOCH, written to run RUN's file with that stop.
+    fn heap_at(&self, b: &saman::Blocking, run: &str, session: &str, epoch: u64, graph: Value) {
+        let Some(w) = self.writing(run) else { return };
+        // the seq read and the frame written in one turn: no frame with a later seq is before it in the file
+        let turn = w.turn.enter(b);
+        let (seq, stop) = {
+            let live = lock(&self.live);
+            let Some(l) = live.get(run) else { return };
+            let Some(&(e, stop)) = l.last_stop.get(session) else {
                 return;
             };
             // read at a stop the run has moved past: it is not that stop's
             if e != epoch {
                 return;
             }
-            l.file.append(
-                b,
-                Frame::Heap {
-                    seq: l.seq,
-                    stop,
-                    graph,
-                },
-            );
-            l.file.flush(b);
+            (l.seq, stop)
+        };
+        w.step(&turn, |f| {
+            f.append(b, Frame::Heap { seq, stop, graph });
+            f.flush(b);
         });
     }
 
@@ -762,10 +807,13 @@ impl Records {
     }
 
     fn hits(self: &Arc<Self>, b: &saman::Blocking, run: &str, hits: Vec<(String, String, String)>) {
-        let mut sent = vec![];
-        {
+        let Some(w) = self.writing(run) else { return };
+        // the hits' seqs and their frames in one turn: the frames reach the file in seq order
+        let turn = w.turn.enter(b);
+        let admitted: Vec<RunHit> = {
             let mut live = lock(&self.live);
             let Some(l) = live.get_mut(run) else { return };
+            let mut admitted = vec![];
             for (probe, thread, value) in hits {
                 let t_ms = l.t_ms();
                 if !l.rate.admit(Duration::from_millis(t_ms)) {
@@ -773,14 +821,31 @@ impl Records {
                     continue;
                 }
                 l.seq += 1;
-                let h = RunHit {
+                admitted.push(RunHit {
                     probe,
                     thread,
                     value,
                     seq: l.seq,
                     t_ms,
-                };
-                if l.file.append(b, Frame::Hit(h.clone())) {
+                });
+            }
+            admitted
+        };
+        let written: Vec<(RunHit, bool)> = w
+            .step(&turn, |f| {
+                admitted
+                    .into_iter()
+                    .map(|h| {
+                        let kept = f.append(b, Frame::Hit(h.clone()));
+                        (h, kept)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut sent = vec![];
+        if let Some(l) = lock(&self.live).get_mut(run) {
+            for (h, kept) in written {
+                if kept {
                     l.meta.hits += 1;
                     sent.push(json!({"probe": h.probe, "thread": h.thread, "value": h.value, "seq": h.seq, "t": h.t_ms}));
                 } else {
@@ -788,6 +853,7 @@ impl Records {
                 }
             }
         }
+        drop(turn);
         if sent.is_empty() {
             return;
         }
@@ -799,18 +865,25 @@ impl Records {
             let me = self.clone();
             crate::clock::spawn("debug:probe-hits", async move {
                 crate::clock::sleep(HITS_EVERY).await;
-                me.send_hits();
+                // on the recorder's thread: the file's drops are read in the run's turn
+                me.later("probe hits sent", |b, r| r.send_hits(b));
             });
         }
     }
 
-    /// The batched hits go to the editors (`debug-probe-hits`), one event per run.
-    fn send_hits(&self) {
+    /// The batched hits go to the editors (`debug-probe-hits`), one event per run. It takes the runs' turns: the
+    /// caller holds none.
+    fn send_hits(&self, b: &saman::Blocking) {
         self.sending.store(false, Ordering::Release);
         let batches = std::mem::take(&mut *lock(&self.pending));
         for (run, hits) in batches {
+            // the hits the file dropped: read in the run's turn (between steps the file is in its place)
+            let in_file = self.writing(&run).and_then(|w| {
+                let turn = w.turn.enter(b);
+                w.step(&turn, |f| f.index().dropped)
+            });
             let (thinned, dropped) = lock(&self.live).get(&run).map_or((0, 0), |l| {
-                (l.meta.thinned, l.meta.dropped + l.file.index().dropped)
+                (l.meta.thinned, l.meta.dropped + in_file.unwrap_or(0))
             });
             self.sink.broadcast(
                 "debug-probe-hits",
@@ -825,24 +898,31 @@ impl Records {
         let Some(run) = lock(&self.sessions).remove(session) else {
             return;
         };
-        let Some(mut l) = ({
-            let mut live = lock(&self.live);
-            if live.get(&run).is_some_and(|l| l.meta.session == session) {
-                live.remove(&run)
-            } else {
-                None
-            }
-        }) else {
+        let Some(w) = lock(&self.live)
+            .get(&run)
+            .filter(|l| l.meta.session == session)
+            .map(|l| l.writing.clone())
+        else {
+            return;
+        };
+        // the batched hits first: it takes the runs' turns
+        self.send_hits(b);
+        // the end in the run's turn: a step or a read back that waits for it finds the file ended and written
+        let turn = w.turn.enter(b);
+        let Some(mut l) = lock(&self.live).remove(&run) else {
             return;
         };
         lock(&self.sessions).retain(|_, r| *r != run);
-        self.send_hits();
-        l.file.flush(b);
+        let Some(mut file) = lock(&w.file).take() else {
+            return;
+        };
+        file.flush(b);
+        drop(turn);
         l.meta.ended = Some(crate::clock::wall_secs());
         l.meta.outcome = Some(end.reason.clone());
         l.meta.exit_code = end.exit_code;
-        l.meta.dropped += l.file.index().dropped;
-        l.meta.size = l.file.size();
+        l.meta.dropped += file.index().dropped;
+        l.meta.size = file.size();
         self.write_meta(b, &l.meta);
         self.put(&l.meta);
         self.sink
@@ -926,8 +1006,7 @@ impl Records {
 
     /// Every run's record (ROOT's only, unless empty), newest first.
     pub fn list(&self, b2: &saman::Blocking, root: &str) -> Vec<RunMeta> {
-        let live = lock(&self.live);
-        let mut v: Vec<RunMeta> = eitri::fs::read_dir(b2, &self.opts.runs)
+        let on_disk: Vec<RunMeta> = eitri::fs::read_dir(b2, &self.opts.runs)
             .into_iter()
             .flatten()
             .flatten()
@@ -935,24 +1014,33 @@ impl Records {
             .filter_map(|e| eitri::fs::read_to_string(b2, e.path()).ok())
             .filter_map(|t| serde_json::from_str::<RunMeta>(&t).ok())
             .filter(|m| root.is_empty() || m.root == root)
+            .collect();
+        let live = lock(&self.live);
+        let mut v: Vec<RunMeta> = on_disk
+            .into_iter()
             .map(|mut m| {
                 // the summary: its start stays sealed
                 m.start = Value::Null;
                 live.get(&m.id).map_or(m, |l| l.meta.clone())
             })
             .collect();
+        drop(live);
         v.sort_by(|a, b| b.started.total_cmp(&a.started).then(b.n.cmp(&a.n)));
         v
     }
 
-    /// Run ID's file read back (a live run's pending frames written first).
+    /// Run ID's file read back. A live run's file is read in its turn, its pending frames written first: no step writes
+    /// during the read, so it reads a prefix of the run's frames in seq order.
     fn reader(&self, b: &saman::Blocking, id: &str) -> villa::Result<Reader> {
         if !safe(id) {
             return Err(villa::Error::not_found(format!("no run {id}")));
         }
-        if let Some(l) = lock(&self.live).get_mut(id) {
-            l.file.flush(b);
-        }
+        let w = self.writing(id);
+        let _turn = w.as_ref().map(|w| {
+            let turn = w.turn.enter(b);
+            w.step(&turn, |f| f.flush(b));
+            turn
+        });
         let Some(key) = lock(&self.key).clone() else {
             return Err(villa::Error::unavailable(format!(
                 "run {id} cannot be read until the keyring unlocks"
@@ -1279,4 +1367,147 @@ fn seed(args: &mut Value, want: Option<u32>, id: &str) -> u32 {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    //! The run file's order with writers and readers on other threads: the run's turn ([`Writing`]).
+    use super::*;
+
+    const HITS: u64 = 400;
+    const HEAPS: usize = 200;
+
+    /// Records with run `r1` recording into a file under D, its session `s1` stopped at epoch 1 (stop 0).
+    fn recording(b: &saman::Blocking, d: &Path) -> Arc<Records> {
+        let rec = Records::new(
+            Opts::new(d.join("runs"), d.join("cp")),
+            Arc::new(crate::tests_record::Events::default()),
+        );
+        let key = runkey::random_key();
+        *lock(&rec.key) = Some(key.clone());
+        let file = RunFile::create(b, &rec.file("r1", "drun"), runfile::CAP, &key).unwrap();
+        lock(&rec.live).insert(
+            "r1".into(),
+            Live {
+                meta: RunMeta {
+                    id: "r1".into(),
+                    session: "s1".into(),
+                    ..RunMeta::default()
+                },
+                writing: Arc::new(Writing {
+                    turn: saman::Serial::new(),
+                    file: Mutex::new(Some(file)),
+                }),
+                t0: stund::Pace::sent_at(crate::clock::now()),
+                seq: 0,
+                rate: Rate::new(None),
+                bp_hits: BTreeMap::new(),
+                steps: vec![],
+                seen: BTreeSet::new(),
+                last_stop: BTreeMap::from([("s1".to_owned(), (1, 0))]),
+            },
+        );
+        lock(&rec.sessions).insert("s1".into(), "r1".into());
+        // the hits' batch to the editors is not under test (it runs on a runtime): marked as already on its way
+        rec.sending.store(true, Ordering::Release);
+        rec
+    }
+
+    fn hit(i: u64) -> Vec<(String, String, String)> {
+        vec![("p1".into(), "1".into(), format!("{i}"))]
+    }
+
+    /// The run file's frames, read back through the recorder.
+    fn frames(b: &saman::Blocking, rec: &Records) -> Vec<Frame> {
+        rec.reader(b, "r1").unwrap().frames()
+    }
+
+    /// The order every read must show: seqs never go back, and the hits are 1..=HITS, each once.
+    fn assert_in_order(frames: &[Frame]) {
+        assert!(
+            frames.windows(2).all(|w| w[0].seq() <= w[1].seq()),
+            "the frames are in seq order: {:?}",
+            frames.iter().map(Frame::seq).collect::<Vec<_>>()
+        );
+        let hits: Vec<u64> = frames
+            .iter()
+            .filter_map(|f| match f {
+                Frame::Hit(h) => Some(h.seq),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hits,
+            (1..=HITS).collect::<Vec<_>>(),
+            "every hit, once, in seq order"
+        );
+    }
+
+    /// Probe hits and heap graphs written to one run from two threads at once: the file's frames are in seq order and
+    /// none is lost. Catches a seq taken in another turn than its frame's write (a heap graph read at seq N reaches the
+    /// file after hit N+1), a step that writes without the run's turn (the file taken out by two steps: a frame lost),
+    /// and a read back that does not write the pending frames first (the last hits missing).
+    #[test]
+    fn two_writers_on_one_run_keep_the_seq_order() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let rec = recording(b, d.path());
+            let h = rec.clone();
+            let hits = saman::spawn_thread("record-hits", move |b| {
+                for i in 0..HITS {
+                    h.hits(b, "r1", hit(i));
+                }
+            })
+            .unwrap();
+            let g = rec.clone();
+            let heaps = saman::spawn_thread("record-heaps", move |b| {
+                for i in 0..HEAPS {
+                    g.heap_at(b, "r1", "s1", 1, json!({"graph": "g", "n": i}));
+                }
+            })
+            .unwrap();
+            saman::join(b, hits).unwrap();
+            saman::join(b, heaps).unwrap();
+            let all = frames(b, &rec);
+            assert_in_order(&all);
+            assert_eq!(
+                all.iter()
+                    .filter(|f| matches!(f, Frame::Heap { .. }))
+                    .count(),
+                HEAPS,
+                "every heap graph"
+            );
+        })
+        .unwrap();
+    }
+
+    /// Reads back while a writer appends: each read is a prefix of the run's last frames. Catches a read back that
+    /// flushes without the run's turn (it takes the file out from under the writer: hits lost) and a read that a
+    /// write runs into (a frame in it that the last read does not have at that place).
+    #[test]
+    fn a_read_during_appends_reads_a_prefix() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let rec = recording(b, d.path());
+            let h = rec.clone();
+            let writer = saman::spawn_thread("record-writer", move |b| {
+                for i in 0..HITS {
+                    h.hits(b, "r1", hit(i));
+                    if i % 10 == 0 {
+                        h.heap_at(b, "r1", "s1", 1, json!({"graph": "g", "n": i}));
+                    }
+                }
+            })
+            .unwrap();
+            let reads: Vec<Vec<Frame>> = (0..50).map(|_| frames(b, &rec)).collect();
+            saman::join(b, writer).unwrap();
+            let all = frames(b, &rec);
+            assert_in_order(&all);
+            for (n, r) in reads.iter().enumerate() {
+                assert!(r.len() <= all.len(), "read {n} is longer than the run");
+                assert_eq!(r[..], all[..r.len()], "read {n} is a prefix of the run");
+            }
+        })
+        .unwrap();
+    }
 }

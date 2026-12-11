@@ -246,7 +246,7 @@ impl<W: Write + 'static> Serve<W> {
             return self.start_with(r, ask, None);
         }
         match &self.jobserver {
-            super::JobPool::Open(fifo, _) => {
+            super::JobPool::Open(fifo, ..) => {
                 let fifo = fifo.clone();
                 self.start_with(r, ask, Some(fifo))
             }

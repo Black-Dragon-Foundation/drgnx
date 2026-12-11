@@ -137,43 +137,54 @@ pub struct Answer {
 impl Trust {
     pub fn trusts(&self, b: &saman::Blocking, file: &Path, home: &Path, dir: &Path) -> Answer {
         let stamp = eitri::fs::metadata(b, file).and_then(|m| m.modified()).ok();
-        let mut files = saman::lock(&self.files);
-        let fresh = files.get(file).is_some_and(|c| c.stamp == stamp);
-        if !fresh {
-            let read = match eitri::fs::read(b, file) {
-                Ok(bytes) => Trusted::parse(b, &bytes, home),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trusted::default()),
-                Err(e) => Err(villa::Error::io(format!("cannot be read: {e}"))),
+        let is_fresh =
+            |files: &HashMap<PathBuf, Cached>| files.get(file).is_some_and(|c| c.stamp == stamp);
+        let fresh = is_fresh(&saman::lock(&self.files));
+        // The file is read with no lock held; a reader that lost the race keeps the entry that is already there.
+        let read = (!fresh).then(|| match eitri::fs::read(b, file) {
+            Ok(bytes) => Trusted::parse(b, &bytes, home),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Trusted::default()),
+            Err(e) => Err(villa::Error::io(format!("cannot be read: {e}"))),
+        });
+        let seen = {
+            let mut files = saman::lock(&self.files);
+            if let Some(read) = read
+                && !is_fresh(&files)
+            {
+                files.insert(
+                    file.to_path_buf(),
+                    Cached {
+                        stamp,
+                        read,
+                        told: false,
+                    },
+                );
+            }
+            let Some(cached) = files.get_mut(file) else {
+                return Answer {
+                    trusted: false,
+                    problem: None,
+                };
             };
-            files.insert(
-                file.to_path_buf(),
-                Cached {
-                    stamp,
-                    read,
-                    told: false,
-                },
-            );
-        }
-        let Some(cached) = files.get_mut(file) else {
-            return Answer {
-                trusted: false,
-                problem: None,
-            };
+            match &cached.read {
+                Ok(t) => Ok(t.clone()),
+                Err(why) => {
+                    let problem =
+                        (!cached.told).then(|| format!("{} {}", file.display(), why.message()));
+                    cached.told = true;
+                    Err(problem)
+                }
+            }
         };
-        match &cached.read {
+        match seen {
             Ok(t) => Answer {
                 trusted: t.trusts(b, dir),
                 problem: None,
             },
-            Err(why) => {
-                let problem =
-                    (!cached.told).then(|| format!("{} {}", file.display(), why.message()));
-                cached.told = true;
-                Answer {
-                    trusted: false,
-                    problem,
-                }
-            }
+            Err(problem) => Answer {
+                trusted: false,
+                problem,
+            },
         }
     }
 }

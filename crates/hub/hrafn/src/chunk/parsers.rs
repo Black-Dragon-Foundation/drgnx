@@ -253,8 +253,9 @@ impl ParserSet {
     }
 
     /// Every pack of this set that reads as text, and why: the built-in kinds (a grammar that is not built, a query that
-    /// does not compile) in their order, then the fetched packs whose worker is dead. What the doctor lists.
-    pub fn unavailable(&self) -> Vec<(String, Unavailable)> {
+    /// does not compile) in their order, then the fetched packs whose worker is dead. What the doctor lists. It waits for
+    /// each fetched pack's turn, as a request does.
+    pub fn unavailable(&self, b: &saman::Blocking) -> Vec<(String, Unavailable)> {
         let mut out = Vec::new();
         for k in Kind::ALL {
             let pack = pack_name(k).to_owned();
@@ -291,7 +292,7 @@ impl ParserSet {
             }
         }
         for p in &self.fetched {
-            if let Some(why) = p.dead() {
+            if let Some(why) = p.dead(b) {
                 out.push((p.pack().to_owned(), Unavailable::Worker(why)));
             }
         }

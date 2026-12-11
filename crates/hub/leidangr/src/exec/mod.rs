@@ -834,7 +834,7 @@ pub struct Runner {
     /// Why the runners are down: the queue did not open ([`Runner::open`]).
     down: OnceLock<String>,
     /// Held while [`Runner::open`] runs: one open at a time.
-    opening: Mutex<()>,
+    opening: saman::Serial,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// The runner's own strict stop tree: the freezes' turns start in it when the runner opens, [`Runner::stop_tasks`] ends
@@ -861,7 +861,7 @@ impl Runner {
         Runner {
             inner: OnceLock::new(),
             down: OnceLock::new(),
-            opening: Mutex::new(()),
+            opening: saman::Serial::new(),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
@@ -1075,7 +1075,7 @@ impl Runner {
     /// thread) leaves the runners down with the reason ([`Runner::down`]); every call that needs them is refused with it.
     pub fn open(&self, b: &saman::Blocking, root: PathBuf, hooks: Hooks) {
         // one open at a time: the second caller finds the first's result
-        let _opening = saman::lock(&self.opening);
+        let _opening = self.opening.enter(b);
         if self.inner.get().is_some() || self.down.get().is_some() {
             return;
         }

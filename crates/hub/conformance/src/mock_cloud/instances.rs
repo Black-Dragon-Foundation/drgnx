@@ -273,6 +273,7 @@ pub(crate) fn seed(st: &mut State, b: &Value) -> Out {
 
 /// The fake-runner container behind an instance: `<prefix>-cloud-<id>`, labelled with the run. Only such names are
 /// ever created or removed.
+#[derive(Clone)]
 pub(crate) struct Podman {
     /// None: instances live in memory only.
     pub sock: Option<String>,

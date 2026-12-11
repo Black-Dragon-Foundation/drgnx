@@ -376,12 +376,15 @@ const DRIFT_LINES: i64 = 10;
 
 /// The past sessions: where the index is, what it reads and the readers kept.
 ///
-/// Two locks. `cfg` is short: a handler on a runtime worker takes it for a copy, never across IO. `state` is the scan's
-/// own: only the scans, which run on the blocking pool, take it, for a whole scan; no handler waits for it. A read of the
-/// index (`search`, `find`, `drift`) opens its own read-only connection, so it never waits for a scan either.
+/// Two short locks and a turn. `cfg` is short: a handler on a runtime worker takes it for a copy, never across IO.
+/// `scan_turn` makes a whole scan one step at a time: only the scans, which run on the blocking pool, enter it; no
+/// handler waits for it. `state` is the scan's own data behind a short lock: a scan takes it out for the scan and puts it
+/// back after, under the turn. A read of the index (`search`, `find`, `drift`) opens its own read-only connection, so it
+/// never waits for a scan either.
 #[derive(Default)]
 pub struct History {
     cfg: Mutex<Cfg>,
+    scan_turn: saman::Serial,
     state: Mutex<ScanState>,
     /// The list as last read from the index, newest first.
     list: Mutex<Vec<PastSession>>,
@@ -481,10 +484,10 @@ impl History {
         self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Test: what a scan holds while it runs; a handler's call must answer while this is held.
+    /// Test: what a scan holds while it runs (its turn); a handler's call must answer while this is held.
     #[cfg(test)]
-    fn hold_scan(&self) -> MutexGuard<'_, ScanState> {
-        lock(&self.state)
+    fn hold_scan(&self, b: &saman::Blocking) -> saman::Turn<'_> {
+        self.scan_turn.enter(b)
     }
 
     /// `scan`, and whether the index changed: every folder is read again (the start, or the OS lost events).  The walk
@@ -518,7 +521,51 @@ impl History {
             };
             (roots, path, c.db_epoch, c.walk_epoch)
         };
-        let mut st = lock(&self.state);
+        // The turn makes the whole scan atomic against the other scans (the only takers of the state). The state is taken
+        // out of its lock for the scan and put back after, so no guard lives across the token steps. Nobody else reads
+        // it: the readers use the list and the index, which change only when a scan ends (the list in one swap, the
+        // index in one transaction), so a reader sees the answer of the scan before or after this one, never the
+        // default state that stands in the lock meanwhile.
+        let _turn = self.scan_turn.enter(b);
+        let mut st = std::mem::take(&mut *lock(&self.state));
+        let r = self.scan_locked(
+            b,
+            &mut st,
+            &db_path,
+            &roots,
+            (db_epoch, walk_epoch),
+            touched,
+        );
+        *lock(&self.state) = st;
+        let (n, changed, list) = r?;
+        if let Some(list) = list {
+            let turned_off = {
+                let c = lock(&self.cfg);
+                if c.db_epoch == db_epoch {
+                    *lock(&self.list) = list;
+                    false
+                } else {
+                    c.roots.is_none()
+                }
+            };
+            if turned_off {
+                // turned off while this scan ran: the file it made is not kept
+                remove_index(b, &db_path);
+            }
+        }
+        Ok((n, changed))
+    }
+
+    /// The scan over STATE, made again first when an epoch moved (the caller holds the turn and took STATE out of its lock).
+    fn scan_locked(
+        &self,
+        b: &saman::Blocking,
+        st: &mut ScanState,
+        db_path: &Path,
+        roots: &Roots,
+        (db_epoch, walk_epoch): (u64, u64),
+        touched: Option<&[PathBuf]>,
+    ) -> villa::Result<(u64, bool, Option<Vec<PastSession>>)> {
         if st.db_epoch != db_epoch {
             st.db = None;
             st.known = None;
@@ -532,18 +579,7 @@ impl History {
             st.walk = Walk::default();
             st.walk_epoch = walk_epoch;
         }
-        let (n, changed, list) = self.scan_in(b, &mut st, &db_path, &roots, touched)?;
-        drop(st);
-        if let Some(list) = list {
-            let c = lock(&self.cfg);
-            if c.db_epoch == db_epoch {
-                *lock(&self.list) = list;
-            } else if c.roots.is_none() {
-                // turned off while this scan ran: the file it made is not kept
-                remove_index(b, &db_path);
-            }
-        }
-        Ok((n, changed))
+        self.scan_in(b, st, db_path, roots, touched)
     }
 
     /// The scan over STATE (the scan's own, held by the caller): the new list when the index changed.

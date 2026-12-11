@@ -108,7 +108,7 @@ pub struct Saved {
     dir: PathBuf,
     projects: Mutex<HashMap<PathBuf, Project>>,
     /// Held by a flush while it writes.
-    flushing: Mutex<()>,
+    flushing: saman::Serial,
 }
 
 impl Saved {
@@ -117,7 +117,7 @@ impl Saved {
         Saved {
             dir,
             projects: Mutex::default(),
-            flushing: Mutex::default(),
+            flushing: saman::Serial::new(),
         }
     }
 
@@ -157,14 +157,20 @@ impl Saved {
         f: impl FnOnce(&mut Project) -> (R, bool),
     ) -> std::io::Result<(R, Option<Vec<u8>>)> {
         let mut map = saman::lock(&self.projects);
-        if !map.contains_key(root) {
-            if map.len() >= PROJECTS_MAX {
-                map.retain(|_, p| !p.pending.is_empty());
-            }
+        while !map.contains_key(root) {
+            // the file is read outside the lock; a project made meanwhile by another caller is kept
+            drop(map);
             let stored = eitri::fs::read(b2, self.file(root))
                 .ok()
                 .and_then(|b| serde_json::from_slice(&b).ok())
                 .unwrap_or_default();
+            map = saman::lock(&self.projects);
+            if map.contains_key(root) {
+                break;
+            }
+            if map.len() >= PROJECTS_MAX {
+                map.retain(|_, p| !p.pending.is_empty());
+            }
             map.insert(
                 root.to_path_buf(),
                 Project {
@@ -216,7 +222,7 @@ impl Saved {
 
     /// Write ROOT's searches as they are now. One flush at a time: a later one writes what is newer.
     pub fn flush(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<()> {
-        let _one = saman::lock(&self.flushing);
+        let _turn = self.flushing.enter(b);
         let ((), body) = self.with_body(b, root, |_| ((), true))?;
         match body {
             Some(body) => self.write(b, root, &body),

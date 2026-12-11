@@ -21,6 +21,7 @@ tidindi = { path = "../../std/tidindi", version = "0.1.0" }  # the one notice th
 mot = { path = "../../std/mot", version = "0.1.0" }
 kvardi = { path = "../../std/kvardi", version = "0.1.0" }
 stund = { workspace = true, features = ["test-hooks"] }
+saman = { workspace = true, features = ["test-util"] }  # `recv_held`: the test's pool worker waits for the test with no token
 # the gate benches' report (tafl's benches/common: a vag::Report, said through annall)
 vag = { path = "../../std/vag", version = "0.1.0" }
 annall.workspace = true

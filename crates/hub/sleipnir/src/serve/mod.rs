@@ -453,10 +453,12 @@ enum JobPool {
     Closed,
     /// Being made; the starts that wait for its fifo, in order.
     Opening(Vec<(JobRef, launch::StartAsk)>),
-    /// Made: its fifo, and the pool, which only the control class's calls lock.
+    /// Made: its fifo, the pool, and the pool's turn. Each size takes the turn, takes the pool out of its lock, sizes
+    /// it with no lock held and puts it back ([`crate::linux::jobserver::Pool::set_target_shared`]).
     Open(
         PathBuf,
-        std::sync::Arc<std::sync::Mutex<crate::linux::jobserver::Pool>>,
+        std::sync::Arc<std::sync::Mutex<Option<crate::linux::jobserver::Pool>>>,
+        std::sync::Arc<saman::Serial>,
     ),
 }
 
@@ -1310,7 +1312,8 @@ impl<W: Write + 'static> Serve<W> {
                         let fifo = pool.path().to_path_buf();
                         s.jobserver = JobPool::Open(
                             fifo.clone(),
-                            std::sync::Arc::new(std::sync::Mutex::new(pool)),
+                            std::sync::Arc::new(std::sync::Mutex::new(Some(pool))),
+                            std::sync::Arc::new(saman::Serial::new()),
                         );
                         // sized by the machine as read now (a `ready`), never by a read on the loop
                         s.last_ready = Instant::now();
@@ -1340,10 +1343,10 @@ impl<W: Write + 'static> Serve<W> {
     /// control class, one size at a time (the next `ready` sizes it again).
     fn jobserver_tick(&mut self, m: &forseti::MachineState, b: &forseti::Budget) {
         let cores = std::mem::take(&mut self.p12_cores);
-        let JobPool::Open(_, pool) = &self.jobserver else {
+        let JobPool::Open(_, pool, turn) = &self.jobserver else {
             return;
         };
-        let pool = pool.clone();
+        let (pool, turn) = (pool.clone(), turn.clone());
         if self.running("jobserver") {
             return;
         }
@@ -1386,7 +1389,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "jobserver",
             None,
-            move |b| saman::lock(&pool).set_target(b, n),
+            move |b| crate::linux::jobserver::Pool::set_target_shared(b, &turn, &pool, n),
             |_, _b, done| {
                 if let Err(e) = done.and_then(|set| set) {
                     annall::eline!("sleipnir serve: {e}");

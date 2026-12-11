@@ -235,7 +235,7 @@ mod toplevel {
         saman::entry(|b| {
             let rec = Recorder::start(b, "sway");
             let mut shell = {
-                let _env = saman::lock(&ENV);
+                let _env = ENV.enter(b);
                 // SAFETY: every open in this binary holds ENV, and only open reads the variable.
                 unsafe { std::env::set_var("NIDHOGG_SHELL_FORCE_CSD", "1") };
                 let shell = rec.open_locked(b);

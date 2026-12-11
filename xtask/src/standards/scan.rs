@@ -28,6 +28,9 @@ pub struct Rules {
     pub scan: BTreeMap<String, String>,
     /// The APIs that open a resource (`[concurrency.opens]`, for `no-lazy-open`).
     pub opens: Vec<String>,
+    /// The names of the crate's helpers that give back a `MutexGuard` (`no-guard-across-token`): a guard made by one of
+    /// them is held as a guard of `saman::lock` is.
+    pub guard_helpers: std::collections::BTreeSet<String>,
     pub ui: bool,
     pub reactive: bool,
 }
@@ -734,27 +737,161 @@ impl<'ast> Visit<'ast> for TokenInDrop<'_> {
 
 /// The calls of a statement that pass the blocking token (`no-guard-across-token`). A closure is not entered: it runs
 /// elsewhere or later, and its own token is its own.
+/// The guards alive change as the statement runs, in source order: `drop(g)` ends one (not inside an `if` or a `match`,
+/// where it may not run), and `g = saman::lock(..)` takes one again (a loop that lets go to wait and takes it back).
 struct TokenCalls<'a> {
     tokens: &'a [String],
-    found: Vec<Span>,
+    aliases: &'a Aliases,
+    helpers: &'a std::collections::BTreeSet<String>,
+    /// The names of the guards alive now.
+    held: Vec<String>,
+    /// How many `if` and `match` the visit is inside.
+    branch: usize,
+    found: Vec<(Span, String)>,
+}
+
+impl TokenCalls<'_> {
+    fn pass(&mut self, span: Span, args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>) {
+        if !self.held.is_empty() && args.iter().any(|a| passes_token(a, self.tokens)) {
+            self.found.push((span, self.held.join("`, `")));
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for TokenCalls<'_> {
     fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
 
-    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-        if c.args.iter().any(|a| passes_token(a, self.tokens)) {
-            self.found.push(c.span());
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.branch += 1;
+        visit::visit_expr_if(self, i);
+        self.branch -= 1;
+    }
+
+    fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+        self.branch += 1;
+        visit::visit_expr_match(self, m);
+        self.branch -= 1;
+    }
+
+    fn visit_expr_assign(&mut self, a: &'ast syn::ExprAssign) {
+        visit::visit_expr_assign(self, a);
+        if let Expr::Path(left) = &*a.left
+            && let Some(name) = left.path.get_ident()
+            && makes_guard(self.aliases, self.helpers, &a.right)
+            && !self.held.iter().any(|h| name == h)
+        {
+            self.held.push(name.to_string());
         }
+    }
+
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(f) = &*c.func
+            && f.path.segments.last().is_some_and(|s| s.ident == "drop")
+            && let Some(Expr::Path(arg)) = c.args.first()
+            && let Some(name) = arg.path.get_ident()
+            && self.held.iter().any(|h| name == h)
+        {
+            if self.branch == 0 {
+                self.held.retain(|h| name != h);
+            }
+            return;
+        }
+        self.pass(c.span(), &c.args);
         visit::visit_expr_call(self, c);
     }
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
-        if m.args.iter().any(|a| passes_token(a, self.tokens)) {
-            self.found.push(m.method.span());
-        }
+        self.pass(m.method.span(), &m.args);
         visit::visit_expr_method_call(self, m);
     }
+}
+
+/// Whether E makes a guard: `saman::lock(..)` (written so, or through the file's `use`), or a call of one of HELPERS (a
+/// function or a method of the crate that gives back a `MutexGuard`).
+fn makes_guard(aliases: &Aliases, helpers: &std::collections::BTreeSet<String>, e: &Expr) -> bool {
+    match e {
+        Expr::Call(c) => {
+            let Expr::Path(p) = &*c.func else {
+                return false;
+            };
+            p.path
+                .segments
+                .last()
+                .is_some_and(|s| helpers.contains(&s.ident.to_string()))
+                || aliases.resolve(&segments(&p.path)).iter().any(|full| {
+                    full.len() >= 2
+                        && full.last().is_some_and(|l| l == "lock")
+                        && full.get(full.len() - 2).is_some_and(|s| s == "saman")
+                })
+        }
+        Expr::MethodCall(m) => {
+            helpers.contains(&m.method.to_string()) && !is_std_io_handle(&m.receiver)
+        }
+        _ => false,
+    }
+}
+
+/// Whether E, the receiver of a call, is or holds a guard as a temporary: a guard maker (see [`makes_guard`]), or a call,
+/// field, deref, reference or `?` on one.
+fn holds_guard(aliases: &Aliases, helpers: &std::collections::BTreeSet<String>, e: &Expr) -> bool {
+    if makes_guard(aliases, helpers, e) {
+        return true;
+    }
+    match e {
+        Expr::MethodCall(m) => holds_guard(aliases, helpers, &m.receiver),
+        Expr::Field(f) => holds_guard(aliases, helpers, &f.base),
+        Expr::Paren(p) => holds_guard(aliases, helpers, &p.expr),
+        Expr::Reference(r) => holds_guard(aliases, helpers, &r.expr),
+        Expr::Unary(u) => holds_guard(aliases, helpers, &u.expr),
+        Expr::Try(t) => holds_guard(aliases, helpers, &t.expr),
+        _ => false,
+    }
+}
+
+/// Whether E is `std::io::stdin()`, `stdout()` or `stderr()`: its `.lock()` is a stream's lock, not a helper's guard.
+fn is_std_io_handle(e: &Expr) -> bool {
+    let Expr::Call(c) = e else {
+        return false;
+    };
+    let Expr::Path(p) = &*c.func else {
+        return false;
+    };
+    p.path
+        .segments
+        .last()
+        .is_some_and(|s| matches!(s.ident.to_string().as_str(), "stdin" | "stdout" | "stderr"))
+}
+
+/// The names of the functions and methods of FILE whose return type is a `MutexGuard` (`std::sync`'s, written as the
+/// last segment of a path).
+pub fn guard_helpers(file: &syn::File) -> Vec<String> {
+    struct Helpers(Vec<String>);
+    impl Helpers {
+        fn note(&mut self, sig: &syn::Signature) {
+            if let syn::ReturnType::Type(_, ty) = &sig.output
+                && let syn::Type::Path(p) = &**ty
+                && p.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident == "MutexGuard")
+            {
+                self.0.push(sig.ident.to_string());
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Helpers {
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            self.note(&f.sig);
+            visit::visit_item_fn(self, f);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            self.note(&f.sig);
+            visit::visit_impl_item_fn(self, f);
+        }
+    }
+    let mut found = Helpers(Vec::new());
+    found.visit_file(file);
+    found.0
 }
 
 /// Whether E is one of TOKENS (the token's names in scope), as it is passed: `b`, `&b`, `&*b`.
@@ -1089,65 +1226,43 @@ impl Scanner<'_> {
         let Some(id) = self.rule("no-guard-across-token") else {
             return;
         };
+        let rules = self.rules;
         // the names of the guards alive at this statement, in this block (a guard of an inner block ends with it)
         let mut held: Vec<String> = Vec::new();
         for stmt in &blk.stmts {
             if let syn::Stmt::Local(l) = stmt
                 && let syn::Pat::Ident(name) = &l.pat
                 && let Some(init) = &l.init
-                && self.makes_guard(&init.expr)
+                && makes_guard(self.aliases, &rules.guard_helpers, &init.expr)
             {
                 held.push(name.ident.to_string());
-                continue;
-            }
-            if let syn::Stmt::Expr(Expr::Call(c), _) = stmt
-                && let Expr::Path(f) = &*c.func
-                && f.path.segments.last().is_some_and(|s| s.ident == "drop")
-                && let Some(Expr::Path(arg)) = c.args.first()
-                && let Some(name) = arg.path.get_ident()
-            {
-                held.retain(|h| name != h);
                 continue;
             }
             if held.is_empty() {
                 continue;
             }
-            let found = {
-                let mut calls = TokenCalls {
-                    tokens: &self.tokens,
-                    found: Vec::new(),
-                };
-                calls.visit_stmt(stmt);
-                calls.found
+            let mut calls = TokenCalls {
+                tokens: &self.tokens,
+                aliases: self.aliases,
+                helpers: &rules.guard_helpers,
+                held,
+                branch: 0,
+                found: Vec::new(),
             };
-            for span in found {
+            calls.visit_stmt(stmt);
+            held = calls.held;
+            for (span, guards) in calls.found {
                 self.hit(
                     span,
                     &id,
                     "no-guard-across-token",
                     format!(
-                        "a call that takes the token while the `saman::lock` guard `{}` is alive: every taker of the lock waits \
-                         for this step. End the guard first (`drop`, or an inner block), run the step, take the lock again",
-                        held.join("`, `")
+                        "a call that takes the token while the `saman::lock` guard `{guards}` is alive: every taker of the lock \
+                         waits for this step. End the guard first (`drop`, or an inner block), run the step, take the lock again"
                     ),
                 );
             }
         }
-    }
-
-    /// Whether E makes a `saman::lock` guard (written `saman::lock(..)`, or through the file's `use`).
-    fn makes_guard(&self, e: &Expr) -> bool {
-        let Expr::Call(c) = e else {
-            return false;
-        };
-        let Expr::Path(p) = &*c.func else {
-            return false;
-        };
-        self.aliases.resolve(&segments(&p.path)).iter().any(|full| {
-            full.len() >= 2
-                && full.last().is_some_and(|l| l == "lock")
-                && full.get(full.len() - 2).is_some_and(|s| s == "saman")
-        })
     }
 
     /// `no-runtime-under-token`: NAME, a call that starts a runtime on this thread, in a function that takes the token.
@@ -1674,6 +1789,20 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
         self.check_sink(&m.method.to_string(), &m.args);
+        // a guard that is a temporary of the call (`saman::lock(&m).fill(b)`) lives to the end of the statement
+        if m.args.iter().any(|a| passes_token(a, &self.tokens))
+            && holds_guard(self.aliases, &self.rules.guard_helpers, &m.receiver)
+            && let Some(id) = self.rule("no-guard-across-token")
+        {
+            self.hit(
+                m.method.span(),
+                &id,
+                "no-guard-across-token",
+                "a call that takes the token on a guard that lives to the end of the statement: take what the call needs \
+                 out of the lock first (a `let` in an inner block), run the step, then lock again"
+                    .into(),
+            );
+        }
         if (m.method == "get_or_init" || m.method == "get_or_try_init")
             && let Some(init) = m.args.first()
         {

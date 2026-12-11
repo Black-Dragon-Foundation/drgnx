@@ -88,8 +88,8 @@ fn fetched(b: &saman::Blocking) -> Fetched {
     }
 }
 
-fn dead(set: &ParserSet) -> Vec<(String, Unavailable)> {
-    set.unavailable()
+fn dead(b: &saman::Blocking, set: &ParserSet) -> Vec<(String, Unavailable)> {
+    set.unavailable(b)
         .into_iter()
         .filter(|(_, w)| matches!(w, Unavailable::Worker(_)))
         .collect()
@@ -116,13 +116,13 @@ fn fetched_packs_of_two_sets_do_not_meet() {
             assert!(chunk(&live).is_ok());
             assert!(matches!(chunk(&ended), Err(WorkerError::Dead(_))));
         }
-        assert!(dead(&live).is_empty());
-        assert_eq!(dead(&ended).len(), 1);
+        assert!(dead(b, &live).is_empty());
+        assert_eq!(dead(b, &ended).len(), 1);
         // the same pack, the same stamp: nothing in it names the set
         assert_eq!(live.stamp(), ended.stamp());
         drop(ended);
         assert!(chunk(&live).is_ok());
-        assert!(dead(&live).is_empty());
+        assert!(dead(b, &live).is_empty());
     })
     .unwrap();
 }
@@ -165,7 +165,7 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
             pack.find(b, "Foo(", probe),
             Err(hrafn::chunk::worker::WorkerError::Pattern(_))
         ));
-        assert!(dead(&set).is_empty());
+        assert!(dead(b, &set).is_empty());
         let source = "class C {\n  int F(int a) {\n    int b = a + 1;\n    return b;\n  }\n}\n";
         let i = skald::builtin::get("csharp")
             .unwrap()
@@ -209,7 +209,7 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
             said_now[0].1.to_string().contains("reduced tier"),
             "{said_now:?}"
         );
-        assert_eq!(dead(&refused).len(), 1);
+        assert_eq!(dead(b, &refused).len(), 1);
         // the first set is another set's business: it still works
         assert!(set.said().is_empty());
     })

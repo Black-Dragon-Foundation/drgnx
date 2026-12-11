@@ -1377,7 +1377,11 @@ pub struct FetchedPack {
     extensions: Vec<String>,
     /// What the pack's results depend on: its library's hash, extensions and queries.
     digest: String,
-    worker: Mutex<Worker>,
+    /// The turn on the worker: its process serves one request at a time, so every user of `worker` takes it first.
+    turn: saman::Serial,
+    /// The worker, between turns. A turn takes it out with a short lock, runs the request with no lock held, and puts it
+    /// back with a short lock, on the error path too. It is `None` only inside a turn, or after a request panicked.
+    worker: Mutex<Option<Worker>>,
 }
 
 impl FetchedPack {
@@ -1401,8 +1405,26 @@ impl FetchedPack {
             pack: f.spec.pack.clone(),
             extensions: f.extensions,
             digest,
-            worker: Mutex::new(Worker::new(f.spec, f.init, launch)),
+            turn: saman::Serial::new(),
+            worker: Mutex::new(Some(Worker::new(f.spec, f.init, launch))),
         }
+    }
+
+    /// STEP run on the worker in this caller's turn: the worker is taken out of the lock for the step and put back after
+    /// it, whatever the step returned.
+    fn in_turn<T>(
+        &self,
+        b: &saman::Blocking,
+        step: impl FnOnce(&mut Worker) -> Result<T, WorkerError>,
+    ) -> Result<T, WorkerError> {
+        let _turn = self.turn.enter(b);
+        let taken = saman::lock(&self.worker).take();
+        let Some(mut worker) = taken else {
+            return Err(WorkerError::Dead(self.lost()));
+        };
+        let out = step(&mut worker);
+        *saman::lock(&self.worker) = Some(worker);
+        out
     }
 
     pub fn pack(&self) -> &str {
@@ -1428,7 +1450,7 @@ impl FetchedPack {
         text: &str,
         budget: usize,
     ) -> Result<Chunked, WorkerError> {
-        saman::lock(&self.worker).chunk(b, path, generated, text, budget)
+        self.in_turn(b, |w| w.chunk(b, path, generated, text, budget))
     }
 
     /// The matches of the structural PATTERN in TEXT by the pack's worker.
@@ -1438,7 +1460,7 @@ impl FetchedPack {
         pattern: &str,
         text: &str,
     ) -> Result<Vec<crate::structural::Match>, WorkerError> {
-        saman::lock(&self.worker).find(b, pattern, text)
+        self.in_turn(b, |w| w.find(b, pattern, text))
     }
 
     /// The fold ranges of TEXT by the pack's worker.
@@ -1447,7 +1469,7 @@ impl FetchedPack {
         b: &saman::Blocking,
         text: &str,
     ) -> Result<Vec<super::folds::Fold>, WorkerError> {
-        saman::lock(&self.worker).folds(b, text)
+        self.in_turn(b, |w| w.folds(b, text))
     }
 
     /// The names inline values show for a stop at ROW (from 0) of TEXT, by the pack's worker.
@@ -1457,12 +1479,26 @@ impl FetchedPack {
         text: &str,
         row: usize,
     ) -> Result<Vec<(usize, usize, String)>, WorkerError> {
-        saman::lock(&self.worker).scan(b, text, row)
+        self.in_turn(b, |w| w.scan(b, text, row))
     }
 
-    /// Why the pack reads as text now, when it does: what the doctor prints.
-    pub fn dead(&self) -> Option<String> {
-        saman::lock(&self.worker).dead()
+    /// Why the pack reads as text now, when it does: what the doctor prints. It waits for the turn, so it reads the
+    /// worker between requests, never the empty slot of a request in flight.
+    pub fn dead(&self, b: &saman::Blocking) -> Option<String> {
+        let _turn = self.turn.enter(b);
+        let guard = saman::lock(&self.worker);
+        match guard.as_ref() {
+            Some(w) => w.dead(),
+            None => Some(self.lost()),
+        }
+    }
+
+    /// Why the pack reads as text when a request panicked and its worker was never put back.
+    fn lost(&self) -> String {
+        format!(
+            "the worker of pack {} was lost: a request panicked",
+            self.pack
+        )
     }
 }
 
@@ -1631,14 +1667,7 @@ mod tests {
             starts: starts.clone(),
             kills: kills.clone(),
         });
-        let spec = WorkerSpec {
-            pack: "fixture".into(),
-            lib: "/nowhere.so".into(),
-            grammar: "fixture".into(),
-            sha256: "0".repeat(64),
-        };
-        let init = Init::default();
-        let mut w = Worker::new(spec, init, launch);
+        let mut w = Worker::new(fixture_spec(), Init::default(), launch);
         // a worker that never answers is cut at this deadline: short, so the test is (the only real wait here)
         w.request_deadline = Duration::from_millis(150);
         w.start_deadline = Duration::from_millis(150);
@@ -1656,6 +1685,145 @@ mod tests {
     fn id_of(r: &mut dyn Read) -> Option<u64> {
         let body = read_frame(r, MAX_FRAME).ok()??;
         Some(serde_json::from_slice::<Request>(&body).ok()?.id())
+    }
+
+    fn fixture_spec() -> WorkerSpec {
+        WorkerSpec {
+            pack: "fixture".into(),
+            lib: "/nowhere.so".into(),
+            grammar: "fixture".into(),
+            sha256: "0".repeat(64),
+        }
+    }
+
+    /// A fetched pack whose worker is SCRIPT (as [`worker_with`]); the count of workers started.
+    fn pack_with(
+        script: impl Fn(&mut dyn Read, &mut dyn Write) + Send + Sync + 'static,
+    ) -> (FetchedPack, Arc<AtomicUsize>) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        let launch = Arc::new(Stub {
+            script: Arc::new(script),
+            starts: starts.clone(),
+            kills: Arc::new(AtomicUsize::new(0)),
+        });
+        let fetched = Fetched {
+            spec: fixture_spec(),
+            init: Init::default(),
+            extensions: vec!["x".into()],
+        };
+        (FetchedPack::new(fetched, launch), starts)
+    }
+
+    /// The chunk a test worker answers for TEXT (one line): the whole text, so each caller can tell its own answer.
+    fn whole(text: &str) -> Vec<Chunk> {
+        vec![chunk_at(
+            0,
+            u32::try_from(text.len()).unwrap_or(u32::MAX),
+            1,
+            1,
+        )]
+    }
+
+    /// Two threads chunk on one pack at once: the first request is held in the worker while the second caller comes,
+    /// and each caller gets the answer to its own text. Catches a pack request that runs without the turn (the second
+    /// caller finds the worker's slot empty, or the turn is free while a request is out), and a slot that is not filled
+    /// again after the request (the second caller fails).
+    #[test]
+    fn two_callers_of_one_pack_take_turns_and_each_gets_its_own_answer() {
+        saman::entry(|b| {
+            let (got_tx, got_rx) = mpsc::channel::<()>();
+            let (go_tx, go_rx) = mpsc::channel::<()>();
+            let go_rx = Mutex::new(go_rx);
+            let (pack, starts) = pack_with(move |r, wr| {
+                if !ready(r, wr) {
+                    return;
+                }
+                let mut first = true;
+                while let Some(body) = read_frame(r, MAX_FRAME).ok().flatten() {
+                    let Ok(Request::Chunk { id, text, .. }) = serde_json::from_slice(&body) else {
+                        return;
+                    };
+                    if first {
+                        // the first request stays here until the test lets it go
+                        first = false;
+                        saman::delivered(got_tx.send(()), "the first request came");
+                        hold(&go_rx);
+                    }
+                    let reply = Reply::Chunked {
+                        id,
+                        chunks: whole(&text),
+                        symbols: vec![],
+                        refs: vec![],
+                    };
+                    if send(wr, &reply).is_err() {
+                        return;
+                    }
+                }
+            });
+            let pack = Arc::new(pack);
+            let call = |name: &'static str, text: &'static str| {
+                let (tx, rx) = mpsc::channel();
+                let p = pack.clone();
+                let h = saman::spawn_thread(name, move |b| {
+                    saman::delivered(tx.send(p.chunk(b, "a.x", false, text, 100)), name);
+                })
+                .expect("a thread for the caller");
+                (h, rx)
+            };
+            let (first, first_rx) = call("hrafn-test-first", "aa");
+            saman::recv_timeout(b, &got_rx, Duration::from_secs(10))
+                .expect("the first request reached the worker");
+            // the first request is out: its caller holds the turn
+            assert!(pack.turn.try_enter().is_none());
+            let (second, second_rx) = call("hrafn-test-second", "bbbbb");
+            drop(go_tx);
+            let answer = |rx: &mpsc::Receiver<Result<Chunked, WorkerError>>| {
+                saman::recv_timeout(b, rx, Duration::from_secs(10))
+                    .expect("the caller got an answer")
+                    .map(|(chunks, _, _)| chunks)
+            };
+            assert_eq!(answer(&first_rx), Ok(whole("aa")));
+            assert_eq!(answer(&second_rx), Ok(whole("bbbbb")));
+            saman::join(b, first).expect("the first caller ended");
+            saman::join(b, second).expect("the second caller ended");
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            assert!(pack.dead(b).is_none());
+        })
+        .unwrap();
+    }
+
+    /// A request the worker fails puts the worker back: the next request is served by the same process. Catches a turn
+    /// that puts the worker back only when its request succeeded (the next request finds the slot empty).
+    #[test]
+    fn a_failed_request_puts_the_worker_back_for_the_next() {
+        saman::entry(|b| {
+            let (pack, starts) = pack_with(|r, wr| {
+                if !ready(r, wr) {
+                    return;
+                }
+                while let Some(id) = id_of(r) {
+                    let reply = if id == 1 {
+                        Reply::Failed {
+                            id,
+                            error: "the file did not parse".into(),
+                        }
+                    } else {
+                        empty_chunked(id)
+                    };
+                    if send(wr, &reply).is_err() {
+                        return;
+                    }
+                }
+            });
+            assert_eq!(
+                pack.chunk(b, "a.x", false, "text", 100),
+                Err(WorkerError::File("the file did not parse".into()))
+            );
+            assert!(pack.chunk(b, "b.x", false, "", 100).is_ok());
+            assert_eq!(starts.load(Ordering::SeqCst), 1);
+            assert!(pack.dead(b).is_none());
+        })
+        .unwrap();
     }
 
     #[test]

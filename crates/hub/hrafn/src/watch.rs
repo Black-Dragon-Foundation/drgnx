@@ -168,7 +168,8 @@ impl ProjectWatch {
 
     /// The cookie of tree KEY ([`Watch::cookie`]); none while the watcher is not up.
     pub fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
-        saman::lock(&self.inst).clone()?.cookie(b, key)
+        let instance = saman::lock(&self.inst).clone()?;
+        instance.cookie(b, key)
     }
 }
 
@@ -206,6 +207,7 @@ impl Watch for ProjectWatch {
 }
 
 /// Tags a changed path with its tree and decides which trees a git change concerns.
+#[derive(Clone)]
 pub struct Router {
     /// The common gitdir (the main checkout's `.git`): refs and `worktrees/` live here.
     common: PathBuf,
@@ -724,23 +726,38 @@ mod inotify_backend {
         by_path: Mutex<HashMap<PathBuf, (WatchDescriptor, HashSet<String>)>>,
         trees: Mutex<Vec<Tree>>,
         router: Mutex<Router>,
+        /// One turn for each step that reads a directory or routes (a created directory, a changed file, a tree's
+        /// router entry, a watched ref): one Serial and not one per walker, because the router's HEAD and ref state is
+        /// shared by all trees; in the turn the walker is out of `trees` and the router is a copy, so no lock spans a read.
+        step: saman::Serial,
         state: Arc<Mutex<WatchState>>,
         tx: Sender<WatchEvent>,
         /// The ids of the cookies written whose events have not come back: (tree, id).
         cookies: Mutex<HashSet<(String, u64)>>,
         /// The next cookie's id.
         next_cookie: std::sync::atomic::AtomicU64,
+        /// The next walker's id: each walker holds its watches under its own name, so a tree that joins again while
+        /// its old walker is out for a step keeps the watches the old one drops.
+        next_walker: std::sync::atomic::AtomicU64,
         /// A test's door onto a failing `inotify_add_watch`: the error number every add fails with.
         #[cfg(test)]
         refuse: Mutex<Option<i32>>,
+        /// A test's door into a created directory's step: run with the token when the directory DIR is about to be
+        /// read, with its tree's walker out of `trees`.
+        #[cfg(test)]
+        gate: Mutex<Option<Gate>>,
     }
+
+    #[cfg(test)]
+    type Gate = (PathBuf, Box<dyn FnOnce(&saman::Blocking) + Send>);
 
     struct Tree {
         spec: TreeSpec,
-        walker: Walker<Hook>,
+        /// None while a created directory's step reads with it (in the step's turn, no lock held).
+        walker: Option<Walker<Hook>>,
     }
 
-    /// The walker's door onto the shared inotify instance, for the tree KEY.
+    /// The walker's door onto the shared inotify instance: the walker's own name (its tree's key and its id).
     struct Hook(Arc<Shared>, String);
 
     impl Adder for Hook {
@@ -804,12 +821,16 @@ mod inotify_backend {
                 by_path: Mutex::default(),
                 trees: Mutex::default(),
                 router: Mutex::new(Router::new(common)),
+                step: saman::Serial::new(),
                 state: Arc::default(),
                 tx,
                 cookies: Mutex::default(),
                 next_cookie: 1.into(),
+                next_walker: 1.into(),
                 #[cfg(test)]
                 refuse: Mutex::default(),
+                #[cfg(test)]
+                gate: Mutex::default(),
             });
             let stop = Arc::new(AtomicBool::new(false));
             let (s, st) = (shared.clone(), stop.clone());
@@ -837,11 +858,105 @@ mod inotify_backend {
             *lock(&self.shared.refuse) = refuse;
             handle(b, &self.shared, raw);
         }
+
+        /// A test's door: OPEN runs with the token when the created directory DIR is about to be read.
+        #[cfg(test)]
+        pub(super) fn gate(&self, dir: &Path, open: Box<dyn FnOnce(&saman::Blocking) + Send>) {
+            *lock(&self.shared.gate) = Some((dir.to_path_buf(), open));
+        }
+
+        /// A test's door: whether a step holds the turn now.
+        #[cfg(test)]
+        pub(super) fn stepping(&self) -> bool {
+            self.shared.step.try_enter().is_none()
+        }
+    }
+
+    /// The HEAD and ref commits that FROM (a copy of LIVE that routed with no lock held) saw, for the trees and
+    /// branches LIVE still has.
+    fn seen_from(live: &mut Router, from: &Router) {
+        for (t, seen) in &mut live.trees {
+            if let Some((_, s)) = from.trees.iter().find(|(f, _)| f.key == t.key) {
+                seen.clone_from(s);
+            }
+        }
+        for (r, seen) in &mut live.refs {
+            if let Some((_, s)) = from.refs.iter().find(|(f, _)| *f == *r) {
+                seen.clone_from(s);
+            }
+        }
     }
 
     impl Shared {
         fn refresh_state(&self, trees: &[Tree]) {
-            lock(&self.state).watched = trees.iter().map(|t| t.walker.watched()).sum();
+            lock(&self.state).watched = trees
+                .iter()
+                .filter_map(|t| t.walker.as_ref())
+                .map(Walker::watched)
+                .sum();
+        }
+
+        /// The events for a change at PATH. The caller holds the step's TURN: the router is copied in a short lock,
+        /// routes with no lock held (it reads HEADs and refs), and what it saw goes back in a second short lock.
+        fn route(
+            &self,
+            _turn: &saman::Turn<'_>,
+            b: &saman::Blocking,
+            path: &Path,
+        ) -> Vec<WatchEvent> {
+            let mut router = lock(&self.router).clone();
+            let events = router.route(b, path);
+            seen_from(&mut lock(&self.router), &router);
+            events
+        }
+
+        /// Tree SPEC joins the router. The caller holds the step's TURN: as in [`Shared::route`], the router is
+        /// copied in a short lock, reads the tree's HEAD with no lock held, and the tree's entry goes back in a second
+        /// short lock.
+        fn join_router(&self, _turn: &saman::Turn<'_>, b: &saman::Blocking, spec: TreeSpec) {
+            let key = spec.key.clone();
+            let mut router = lock(&self.router).clone();
+            router.add(b, spec);
+            let entry = router.trees.into_iter().find(|(t, _)| t.key == key);
+            let mut live = lock(&self.router);
+            live.remove(&key);
+            live.trees.extend(entry);
+        }
+
+        /// BRANCH is watched by its ref. The caller holds the step's TURN: as in [`Shared::route`], the router is
+        /// copied in a short lock, reads the ref with no lock held, and the branch's entry goes back in a second short
+        /// lock.
+        fn watch_ref(&self, _turn: &saman::Turn<'_>, b: &saman::Blocking, branch: &str) {
+            let mut router = lock(&self.router).clone();
+            router.watch_ref(b, branch);
+            let entry = router.refs.into_iter().find(|(r, _)| r == branch);
+            let mut live = lock(&self.router);
+            live.refs.retain(|(r, _)| r != branch);
+            live.refs.extend(entry);
+        }
+
+        /// The walker of tree KEY, out of `trees` for a step (none: the tree left, or no walker is in).
+        fn take_walker(&self, key: &str) -> Option<Walker<Hook>> {
+            lock(&self.trees)
+                .iter_mut()
+                .find(|t| t.spec.key == key)?
+                .walker
+                .take()
+        }
+
+        /// WALKER back into tree KEY after its step. False when the tree left meanwhile: its watches go with it.
+        fn put_back(&self, key: &str, mut walker: Walker<Hook>) -> bool {
+            let mut trees = lock(&self.trees);
+            if let Some(t) = trees
+                .iter_mut()
+                .find(|t| t.spec.key == key && t.walker.is_none())
+            {
+                t.walker = Some(walker);
+                return true;
+            }
+            drop(trees);
+            walker.clear();
+            false
         }
 
         /// KEY could not be watched (ENOSPC or another error): its watches go, the others keep theirs.
@@ -914,8 +1029,12 @@ mod inotify_backend {
                     .is_some_and(|rel| crate::files::is_ignored_dir(b, &root, rel))
             });
             let common = lock(&self.shared.router).common.clone();
+            let id = self
+                .shared
+                .next_walker
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut walker = Walker::new(
-                Hook(self.shared.clone(), spec.key.clone()),
+                Hook(self.shared.clone(), format!("{}#{id}", spec.key)),
                 &spec.root,
                 &spec.gitdir,
                 &ignored,
@@ -924,6 +1043,13 @@ mod inotify_backend {
             .with_common(&common);
             let seeded = walker.seed(b);
             let failed = settle(&mut walker, seeded.clone());
+            let ok = failed.is_none();
+            // the router's entry and the tree join in one step: a route copies the router for its reads
+            let turn = self.shared.step.enter(b);
+            if ok {
+                // the router reads HEAD with no lock held: no `trees` or `router` guard is alive here
+                self.shared.join_router(&turn, b, spec.clone());
+            }
             let mut trees = lock(&self.shared.trees);
             if let Some(why) = failed {
                 self.shared.unwatch(&spec.key, why);
@@ -934,15 +1060,19 @@ mod inotify_backend {
                 if spec.key == super::MAIN_TREE {
                     lock(&self.shared.state).error = None;
                 }
-                lock(&self.shared.router).add(b, spec.clone());
-                trees.push(Tree { spec, walker });
+                trees.push(Tree {
+                    spec,
+                    walker: Some(walker),
+                });
             }
             self.shared.refresh_state(&trees);
             seeded
         }
 
         fn watch_ref(&self, b: &saman::Blocking, branch: &str) {
-            lock(&self.shared.router).watch_ref(b, branch);
+            // in the step: a route's copy of the router never writes back over the ref seen here
+            let turn = self.shared.step.enter(b);
+            self.shared.watch_ref(&turn, b, branch);
         }
 
         fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
@@ -969,8 +1099,11 @@ mod inotify_backend {
         fn remove_tree(&self, key: &str) {
             lock(&self.shared.router).remove(key);
             let mut trees = lock(&self.shared.trees);
-            if let Some(i) = trees.iter().position(|t| t.spec.key == key) {
-                trees.remove(i).walker.clear();
+            // a walker out for a created directory's step is cleared when it comes back (`Shared::put_back`)
+            if let Some(i) = trees.iter().position(|t| t.spec.key == key)
+                && let Some(mut w) = trees.remove(i).walker
+            {
+                w.clear();
             }
             self.shared.refresh_state(&trees);
         }
@@ -1028,8 +1161,9 @@ mod inotify_backend {
             }
             Raw::Ignored => {}
             Raw::SelfGone(dir) | Raw::DirGone(dir) => {
-                for t in lock(&s.trees).iter_mut() {
-                    t.walker.gone(&dir);
+                // the walkers are all in: created directories are stepped on this same thread
+                for w in lock(&s.trees).iter_mut().filter_map(|t| t.walker.as_mut()) {
+                    w.gone(&dir);
                 }
             }
             Raw::Changed(path)
@@ -1051,7 +1185,8 @@ mod inotify_backend {
                 }
             }
             Raw::Changed(path) => {
-                for e in lock(&s.router).route(b, &path) {
+                let turn = s.step.enter(b);
+                for e in s.route(&turn, b, &path) {
                     saman::delivered(s.tx.send(e), "watch event");
                 }
             }
@@ -1062,57 +1197,81 @@ mod inotify_backend {
     /// A directory appeared: the tree that owns it (the one with the longest matching root) watches it, and the
     /// files already inside are reported as written.  A new directory under the common git dir's `refs/` is every
     /// linked tree's that watches the common refs.
+    ///
+    /// One step: the turn is held for the whole operation, each walker is out of `trees` while it reads, and the
+    /// router is a copy while it routes, so no data lock is held across a read.
     fn created(b: &saman::Blocking, s: &Shared, dir: &Path) {
-        let mut trees = lock(&s.trees);
-        for t in trees.iter_mut().filter(|t| t.walker.wants(dir)) {
-            match t.walker.created(b, dir) {
-                Ok(files) => {
-                    let mut router = lock(&s.router);
-                    for f in files {
-                        for e in router.route(b, &f) {
-                            saman::delivered(s.tx.send(e), "watch event");
-                        }
-                    }
+        let turn = s.step.enter(b);
+        // the trees that want DIR (the common refs), then its owner; one tree may be both (its second read does nothing)
+        let keys: Vec<String> = {
+            let trees = lock(&s.trees);
+            let mut keys: Vec<String> = trees
+                .iter()
+                .filter(|t| t.walker.as_ref().is_some_and(|w| w.wants(dir)))
+                .map(|t| t.spec.key.clone())
+                .collect();
+            let best = trees
+                .iter()
+                .filter(|t| dir.starts_with(&t.spec.root) || dir.starts_with(&t.spec.gitdir))
+                .max_by_key(|t| {
+                    let r = if dir.starts_with(&t.spec.root) {
+                        t.spec.root.components().count()
+                    } else {
+                        0
+                    };
+                    let g = if dir.starts_with(&t.spec.gitdir) {
+                        t.spec.gitdir.components().count()
+                    } else {
+                        0
+                    };
+                    r.max(g)
+                });
+            keys.extend(best.map(|t| t.spec.key.clone()));
+            keys
+        };
+        for key in keys {
+            created_in(&turn, b, s, &key, dir);
+        }
+        s.refresh_state(&lock(&s.trees));
+    }
+
+    /// DIR appeared in tree KEY: its walker leaves `trees` for the read and comes back after it, then the files found
+    /// are routed. A walker that cannot watch DIR drops every watch, and the tree is lost.
+    fn created_in(turn: &saman::Turn<'_>, b: &saman::Blocking, s: &Shared, key: &str, dir: &Path) {
+        let Some(mut walker) = s.take_walker(key) else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            let gate = {
+                let mut g = lock(&s.gate);
+                if g.as_ref().is_some_and(|(d, _)| d == dir) {
+                    g.take()
+                } else {
+                    None
                 }
-                Err(e) => {
-                    t.walker.clear();
-                    s.lose(&t.spec.key, e.to_string());
-                }
+            };
+            if let Some((_, open)) = gate {
+                open(b);
             }
         }
-        let best = trees
-            .iter_mut()
-            .filter(|t| dir.starts_with(&t.spec.root) || dir.starts_with(&t.spec.gitdir))
-            .max_by_key(|t| {
-                let r = if dir.starts_with(&t.spec.root) {
-                    t.spec.root.components().count()
-                } else {
-                    0
-                };
-                let g = if dir.starts_with(&t.spec.gitdir) {
-                    t.spec.gitdir.components().count()
-                } else {
-                    0
-                };
-                r.max(g)
-            });
-        let Some(t) = best else { return };
-        let key = t.spec.key.clone();
-        match t.walker.created(b, dir) {
+        let found = walker.created(b, dir);
+        if found.is_err() {
+            walker.clear();
+        }
+        if !s.put_back(key, walker) {
+            return;
+        }
+        match found {
             Ok(files) => {
-                let mut router = lock(&s.router);
                 for f in files {
-                    for e in router.route(b, &f) {
+                    for e in s.route(turn, b, &f) {
                         saman::delivered(s.tx.send(e), "watch event");
                     }
                 }
             }
-            Err(e) => {
-                t.walker.clear();
-                s.lose(&key, e.to_string());
-            }
+            Err(e) => s.lose(key, e.to_string()),
         }
-        s.refresh_state(&trees);
     }
 }
 
@@ -1962,6 +2121,111 @@ mod inotify_tests {
             skuld::wait_until("main still hears the shared directory", 10, || {
                 (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
             });
+        })
+        .unwrap();
+    }
+
+    /// A watched main tree whose reading thread has ended, so only the injected events are handled (the kernel's own
+    /// would watch the directories on the reading thread), with D1/x.rs and D2/y.rs made in it.
+    fn injected_main(
+        b: &saman::Blocking,
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        Arc<InotifyWatch>,
+        std::sync::mpsc::Receiver<WatchEvent>,
+    ) {
+        let (t, root, wt, rx) = watched_main(b);
+        wt.end();
+        for (d, f) in [("d1", "x.rs"), ("d2", "y.rs")] {
+            eitri::fs::create_dir_all(b, root.join(d)).unwrap();
+            eitri::replace_file(b, &root.join(d).join(f), b"x").unwrap();
+        }
+        (t, root, Arc::new(wt), rx)
+    }
+
+    /// A thread that injects a created directory for each of DIRS, then says so on DONE.
+    fn inject_created(
+        wt: &Arc<InotifyWatch>,
+        dirs: Vec<PathBuf>,
+        done: std::sync::mpsc::Sender<()>,
+    ) -> std::thread::JoinHandle<()> {
+        let wt = Arc::clone(wt);
+        saman::spawn_thread("inject-created", move |b| {
+            for d in dirs {
+                wt.inject(b, Raw::DirCreated(d), None);
+            }
+            done.send(()).unwrap();
+        })
+        .unwrap()
+    }
+
+    /// How many file events for d1/x.rs and for d2/y.rs the queue holds now.
+    fn file_counts(rx: &std::sync::mpsc::Receiver<WatchEvent>) -> [usize; 2] {
+        let events: Vec<WatchEvent> = rx.try_iter().collect();
+        ["d1/x.rs", "d2/y.rs"].map(|r| {
+            events
+                .iter()
+                .filter(|e| matches!(e, WatchEvent::File { rel, .. } if rel == r))
+                .count()
+        })
+    }
+
+    // pattern: D
+    /// Two directories of one tree created at once, each event sent from two threads: the file in each reaches the
+    /// router once. Mutation caught: a walker taken out of `trees` with no step turn (the other thread finds no walker
+    /// and its directory's file is lost), or the watched check apart from the read (a file is sent twice).
+    #[test]
+    fn two_created_directories_at_once_reach_the_router_once() {
+        saman::entry(|b| {
+            let (_t, root, wt, rx) = injected_main(b);
+            let (d1, d2) = (root.join("d1"), root.join("d2"));
+            let (done, finished) = std::sync::mpsc::channel();
+            let one = inject_created(&wt, vec![d1.clone(), d2.clone()], done.clone());
+            let two = inject_created(&wt, vec![d2, d1], done);
+            for _ in 0..2 {
+                saman::recv_timeout(b, &finished, std::time::Duration::from_secs(10))
+                    .expect("each thread ends its events");
+            }
+            saman::join(b, one).unwrap();
+            saman::join(b, two).unwrap();
+            assert_eq!(file_counts(&rx), [1, 1], "each file once");
+        })
+        .unwrap();
+    }
+
+    // pattern: D
+    /// A created directory whose event comes while another directory of the same tree is being read waits for that
+    /// read, and is not lost: both files are sent, once each. Mutation caught: no step turn in `created`, or a turn
+    /// that ends before the read (`stepping` is false while d1 is read, and d2 finds no walker and its file is lost).
+    #[test]
+    fn a_created_directory_during_another_read_is_not_lost() {
+        saman::entry(|b| {
+            let (_t, root, wt, rx) = injected_main(b);
+            let (entered_tx, entered) = std::sync::mpsc::channel();
+            let (go, go_rx) = std::sync::mpsc::channel::<()>();
+            wt.gate(
+                &root.join("d1"),
+                Box::new(move |b| {
+                    entered_tx.send(()).unwrap();
+                    saman::recv_timeout(b, &go_rx, std::time::Duration::from_secs(10))
+                        .expect("the test opens the gate");
+                }),
+            );
+            let (done, finished) = std::sync::mpsc::channel();
+            let first = inject_created(&wt, vec![root.join("d1")], done.clone());
+            saman::recv_timeout(b, &entered, std::time::Duration::from_secs(10))
+                .expect("the read of d1 starts");
+            assert!(wt.stepping(), "the read of d1 holds the step's turn");
+            let second = inject_created(&wt, vec![root.join("d2")], done);
+            go.send(()).unwrap();
+            for _ in 0..2 {
+                saman::recv_timeout(b, &finished, std::time::Duration::from_secs(10))
+                    .expect("each thread ends its event");
+            }
+            saman::join(b, first).unwrap();
+            saman::join(b, second).unwrap();
+            assert_eq!(file_counts(&rx), [1, 1], "each file once");
         })
         .unwrap();
     }

@@ -949,7 +949,7 @@ fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
         .collect();
     // a fetched pack whose worker cannot run (the reduced tier, no sandbox, repeated failures): its files read as text
     rows.extend(
-        set.unavailable()
+        set.unavailable(b2)
             .into_iter()
             .filter_map(|(pack, why)| match why {
                 hrafn::chunk::Unavailable::Worker(why) => {

@@ -334,8 +334,8 @@ mod tests {
     ) {
         let owner = Hlaup::new(mode);
         // one at a time: the other test's raw spawns are outside the lock, as any raw spawn is
-        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = saman::lock(&ONE_AT_A_TIME);
+        static ONE_AT_A_TIME: saman::Serial = saman::Serial::new();
+        let _turn = ONE_AT_A_TIME.enter(b);
         use std::sync::atomic::{AtomicBool, Ordering};
         let d = tempfile::tempdir().unwrap();
         let src = d.path().join("src");

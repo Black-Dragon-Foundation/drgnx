@@ -51,8 +51,10 @@ the same context only.
 **The user rebinds a clash without touching the extension.** Every binding an extension asks for is kept as a `Wanted`
 (extension, command, chord, context, and what became of it: bound, refused, dropped, rebound or unbound). A refused or dropped
 one comes with a notice and the action "Bind to another key…": the user types a chord (a prompt is fine, the user asked for it)
-and `Keymap::rebind_by_user` writes it to the user's own level as an `Override` (extension command, the chord it asked for,
-the chord chosen), never to the extension. The user's level wins over every extension; the override is keyed by the command and
+and `Keymap::rebind_by_user` records it in the user's own level as an `Override` (extension command, the chord it asked for,
+the chord chosen), never in the extension. The method changes memory only and gives back a `KeysWrite`; the caller writes
+the user's keys file with `KeysWrite::write(b)`, after its own lock ended and inside a turn of `Keymap::user_turn()`, so
+two rebinds reach the file in order. The user's level wins over every extension; the override is keyed by the command and
 the chord asked for, so it holds when the extension reloads (`unload_extension`, then its `keys.bind` meets the override and is
 accepted, not refused) and when it updates. `unbind_by_user` removes an extension's chord the same way. `Keymap::overrides()` and
 `set_overrides` are for the host to keep the user's level.

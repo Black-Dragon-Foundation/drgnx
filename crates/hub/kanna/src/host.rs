@@ -486,17 +486,25 @@ impl StderrSink {
     /// One line (without its newline). It is sent when no line was sent in the last [`STDERR_EVERY`], and the tail
     /// file is written then.
     fn line(&self, b: &saman::Blocking, line: &[u8]) {
-        let mut st = saman::lock(&self.state);
-        let Tail { bytes, sent } = &mut *st;
-        bytes.extend(line);
-        bytes.push_back(b'\n');
-        let over = bytes.len().saturating_sub(STDERR_TAIL_MAX);
-        bytes.drain(..over);
-        if sent.is_none_or(|t| t.elapsed() >= STDERR_EVERY) {
-            // the browser host is its own process, outside the hub's clock
-            *sent = Some(crate::clock::real_now());
+        // the tail is copied out of the lock: the file is written after it is let go
+        let due = {
+            let mut st = saman::lock(&self.state);
+            let Tail { bytes, sent } = &mut *st;
+            bytes.extend(line);
+            bytes.push_back(b'\n');
+            let over = bytes.len().saturating_sub(STDERR_TAIL_MAX);
+            bytes.drain(..over);
+            if sent.is_none_or(|t| t.elapsed() >= STDERR_EVERY) {
+                // the browser host is its own process, outside the hub's clock
+                *sent = Some(crate::clock::real_now());
+                Some(bytes.make_contiguous().to_vec())
+            } else {
+                None
+            }
+        };
+        if let Some(tail) = due {
             // the file first: whoever reads the event finds the line in it
-            write_tail(b, &self.path, bytes);
+            write_tail(b, &self.path, &tail);
             self.out
                 .control(json!({"ev": "stderr", "line": String::from_utf8_lossy(line)}));
         }
@@ -504,13 +512,13 @@ impl StderrSink {
 
     /// At the end of a stderr: the tail file holds every line.
     fn flush(&self, b: &saman::Blocking) {
-        let mut st = saman::lock(&self.state);
-        write_tail(b, &self.path, &mut st.bytes);
+        let tail = saman::lock(&self.state).bytes.make_contiguous().to_vec();
+        write_tail(b, &self.path, &tail);
     }
 }
 
-fn write_tail(b: &saman::Blocking, path: &Path, tail: &mut VecDeque<u8>) {
-    if let Err(e) = eitri::fs::write(b, path, tail.make_contiguous()) {
+fn write_tail(b: &saman::Blocking, path: &Path, tail: &[u8]) {
+    if let Err(e) = eitri::fs::write(b, path, tail) {
         annall::err_line(&format!("ratatoskr browser-host: {}: {e}", path.display()));
     }
 }
