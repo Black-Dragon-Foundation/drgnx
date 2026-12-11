@@ -1392,8 +1392,9 @@ mod tests {
 
     // Pattern C (handshake): the exit, called while a line runs (the test holds the line's turn in its place), waits
     // for that line to end and is written after it.  Catches: `exit` without the turn (it then writes and returns while
-    // the line still runs).  The wait for "nothing written yet" is bounded (a short receive), and correct code never
-    // writes in it, so it cannot fail falsely.
+    // the line still runs).  No judgement of time: the test waits for the condition "a taker waits for the turn" (the
+    // exit takes the turn, so it is blocked in it and writes nothing); the bound only ends a failure, when no taker
+    // came because `exit` took no turn.
     #[test]
     fn the_exit_waits_for_a_line_that_runs() {
         saman::entry(|b| {
@@ -1406,10 +1407,11 @@ mod tests {
             })
             .unwrap();
             assert!(
-                matches!(
-                    saman::recv_timeout(b, &rx, std::time::Duration::from_millis(300)),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                ),
+                tap.turn.wait_for_taker(std::time::Duration::from_secs(30)),
+                "the exit did not wait for the turn of the running line"
+            );
+            assert!(
+                matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
                 "the exit is written while a line runs"
             );
             assert!(!exit.is_finished(), "the exit returned while a line runs");

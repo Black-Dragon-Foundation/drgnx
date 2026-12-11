@@ -413,6 +413,56 @@ impl Router {
     }
 }
 
+/// The HEAD and ref commits that FROM (a copy of LIVE that routed with no lock held) saw, for the trees and
+/// branches LIVE still has.
+#[cfg(feature = "host")]
+fn seen_from(live: &mut Router, from: &Router) {
+    for (t, seen) in &mut live.trees {
+        if let Some((_, s)) = from.trees.iter().find(|(f, _)| f.key == t.key) {
+            seen.clone_from(s);
+        }
+    }
+    for (r, seen) in &mut live.refs {
+        if let Some((_, s)) = from.refs.iter().find(|(f, _)| *f == *r) {
+            seen.clone_from(s);
+        }
+    }
+}
+
+/// The router behind a short lock, for a backend whose steps run one at a time (each caller holds the step's
+/// [`saman::Turn`]): the router is copied in a short lock, works with no lock held (it reads HEADs and refs), and what
+/// it saw goes back in a second short lock. No guard is alive across a token call.
+#[cfg(feature = "host")]
+fn routed(live: &Mutex<Router>, b: &saman::Blocking, path: &Path) -> Vec<WatchEvent> {
+    let mut router = saman::lock(live).clone();
+    let events = router.route(b, path);
+    seen_from(&mut saman::lock(live), &router);
+    events
+}
+
+/// Tree SPEC joins the router LIVE, as in [`routed`].
+#[cfg(feature = "host")]
+fn joined(live: &Mutex<Router>, b: &saman::Blocking, spec: TreeSpec) {
+    let key = spec.key.clone();
+    let mut router = saman::lock(live).clone();
+    router.add(b, spec);
+    let entry = router.trees.into_iter().find(|(t, _)| t.key == key);
+    let mut live = saman::lock(live);
+    live.remove(&key);
+    live.trees.extend(entry);
+}
+
+/// BRANCH is watched by its ref in the router LIVE, as in [`routed`].
+#[cfg(feature = "host")]
+fn ref_watched(live: &Mutex<Router>, b: &saman::Blocking, branch: &str) {
+    let mut router = saman::lock(live).clone();
+    router.watch_ref(b, branch);
+    let entry = router.refs.into_iter().find(|(r, _)| r == branch);
+    let mut live = saman::lock(live);
+    live.refs.retain(|(r, _)| r != branch);
+    live.refs.extend(entry);
+}
+
 #[cfg(feature = "host")]
 pub use host::{Adder, Walker};
 #[cfg(all(feature = "host", any(target_os = "linux", target_os = "android")))]
@@ -872,21 +922,6 @@ mod inotify_backend {
         }
     }
 
-    /// The HEAD and ref commits that FROM (a copy of LIVE that routed with no lock held) saw, for the trees and
-    /// branches LIVE still has.
-    fn seen_from(live: &mut Router, from: &Router) {
-        for (t, seen) in &mut live.trees {
-            if let Some((_, s)) = from.trees.iter().find(|(f, _)| f.key == t.key) {
-                seen.clone_from(s);
-            }
-        }
-        for (r, seen) in &mut live.refs {
-            if let Some((_, s)) = from.refs.iter().find(|(f, _)| *f == *r) {
-                seen.clone_from(s);
-            }
-        }
-    }
-
     impl Shared {
         fn refresh_state(&self, trees: &[Tree]) {
             lock(&self.state).watched = trees
@@ -896,43 +931,24 @@ mod inotify_backend {
                 .sum();
         }
 
-        /// The events for a change at PATH. The caller holds the step's TURN: the router is copied in a short lock,
-        /// routes with no lock held (it reads HEADs and refs), and what it saw goes back in a second short lock.
+        /// The events for a change at PATH. The caller holds the step's TURN (see [`super::routed`]).
         fn route(
             &self,
             _turn: &saman::Turn<'_>,
             b: &saman::Blocking,
             path: &Path,
         ) -> Vec<WatchEvent> {
-            let mut router = lock(&self.router).clone();
-            let events = router.route(b, path);
-            seen_from(&mut lock(&self.router), &router);
-            events
+            super::routed(&self.router, b, path)
         }
 
-        /// Tree SPEC joins the router. The caller holds the step's TURN: as in [`Shared::route`], the router is
-        /// copied in a short lock, reads the tree's HEAD with no lock held, and the tree's entry goes back in a second
-        /// short lock.
+        /// Tree SPEC joins the router. The caller holds the step's TURN.
         fn join_router(&self, _turn: &saman::Turn<'_>, b: &saman::Blocking, spec: TreeSpec) {
-            let key = spec.key.clone();
-            let mut router = lock(&self.router).clone();
-            router.add(b, spec);
-            let entry = router.trees.into_iter().find(|(t, _)| t.key == key);
-            let mut live = lock(&self.router);
-            live.remove(&key);
-            live.trees.extend(entry);
+            super::joined(&self.router, b, spec);
         }
 
-        /// BRANCH is watched by its ref. The caller holds the step's TURN: as in [`Shared::route`], the router is
-        /// copied in a short lock, reads the ref with no lock held, and the branch's entry goes back in a second short
-        /// lock.
+        /// BRANCH is watched by its ref. The caller holds the step's TURN.
         fn watch_ref(&self, _turn: &saman::Turn<'_>, b: &saman::Blocking, branch: &str) {
-            let mut router = lock(&self.router).clone();
-            router.watch_ref(b, branch);
-            let entry = router.refs.into_iter().find(|(r, _)| r == branch);
-            let mut live = lock(&self.router);
-            live.refs.retain(|(r, _)| r != branch);
-            live.refs.extend(entry);
+            super::ref_watched(&self.router, b, branch);
         }
 
         /// The walker of tree KEY, out of `trees` for a step (none: the tree left, or no walker is in).
@@ -1290,6 +1306,9 @@ mod macos {
         rx: Mutex<Option<Receiver<WatchEvent>>>,
         watcher: Mutex<RecommendedWatcher>,
         router: Arc<Mutex<Router>>,
+        /// The steps that read the router's HEADs and refs (a change, a tree that joins, a branch watched) take turns
+        /// here, as in the inotify backend; the router itself is only ever locked for a short copy.
+        step: Arc<saman::Serial>,
         ignored: Arc<Mutex<Vec<PathBuf>>>,
         state: Arc<Mutex<WatchState>>,
     }
@@ -1299,7 +1318,8 @@ mod macos {
             let (tx, rx): (Sender<WatchEvent>, _) = channel();
             let router = Arc::new(Mutex::new(Router::new(common)));
             let ignored: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
-            let (r, ig) = (router.clone(), ignored.clone());
+            let step: Arc<saman::Serial> = Arc::default();
+            let (r, ig, st) = (router.clone(), ignored.clone(), step.clone());
             let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 let Ok(ev) = res else {
                     saman::delivered(tx.send(WatchEvent::Overflow), "watch event");
@@ -1311,14 +1331,25 @@ mod macos {
                 if !(ev.kind.is_create() || ev.kind.is_modify() || ev.kind.is_remove()) {
                     return;
                 }
-                let (mut r, ig) = (saman::lock(&r), saman::lock(&ig));
-                for p in &ev.paths {
-                    if ig.iter().any(|d| p.starts_with(d)) {
-                        continue;
+                // notify's own thread: no runtime owns it, so it makes its token here
+                let routed = saman::entry(|b| {
+                    let _turn = st.enter(b);
+                    let mut out = Vec::new();
+                    for p in &ev.paths {
+                        if saman::lock(&ig).iter().any(|d| p.starts_with(d)) {
+                            continue;
+                        }
+                        out.extend(super::routed(&r, b, p));
                     }
-                    for e in r.route(p) {
-                        saman::delivered(tx.send(e), "watch event");
+                    out
+                });
+                match routed {
+                    Ok(events) => {
+                        for e in events {
+                            saman::delivered(tx.send(e), "watch event");
+                        }
                     }
+                    Err(_) => saman::delivered(tx.send(WatchEvent::Overflow), "watch event"),
                 }
             })
             .map_err(std::io::Error::other)?;
@@ -1326,6 +1357,7 @@ mod macos {
                 rx: Mutex::new(Some(rx)),
                 watcher: Mutex::new(watcher),
                 router,
+                step,
                 ignored,
                 state: Arc::default(),
             })
@@ -1349,42 +1381,42 @@ mod macos {
         }
 
         fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
+            let _turn = self.step.enter(b);
             let skip = ignored_dirs(b, &spec.root);
-            let (mut w, mut ig, mut r) = (
-                saman::lock(&self.watcher),
-                saman::lock(&self.ignored),
-                saman::lock(&self.router),
-            );
-            ig.extend(skip.iter().map(|d| spec.root.join(d)));
+            let common = saman::lock(&self.router).common.clone();
+            saman::lock(&self.ignored).extend(skip.iter().map(|d| spec.root.join(d)));
             // a linked tree's branch moves in the common git dir: its `packed-refs` (the dir itself) and `refs/`
-            let common = r.common.clone();
             let linked = common != spec.gitdir
                 && !common.starts_with(&spec.root)
                 && !common.starts_with(&spec.gitdir);
-            let mut paths = w.paths_mut();
-            let added = paths
-                .add(&spec.root, RecursiveMode::Recursive)
-                .and_then(|()| {
-                    if spec.gitdir.starts_with(&spec.root) {
-                        Ok(())
-                    } else {
-                        paths.add(&spec.gitdir, RecursiveMode::Recursive)
-                    }
-                })
-                .and_then(|()| {
-                    if linked {
-                        paths
-                            .add(&common, RecursiveMode::NonRecursive)
-                            .and_then(|()| {
-                                paths.add(&common.join("refs"), RecursiveMode::Recursive)
-                            })
-                    } else {
-                        Ok(())
-                    }
-                })
-                .and_then(|()| paths.commit());
+            // the watcher's guard ends with this block: the router reads the tree's HEAD with no lock held
+            let added = {
+                let mut w = saman::lock(&self.watcher);
+                let mut paths = w.paths_mut();
+                paths
+                    .add(&spec.root, RecursiveMode::Recursive)
+                    .and_then(|()| {
+                        if spec.gitdir.starts_with(&spec.root) {
+                            Ok(())
+                        } else {
+                            paths.add(&spec.gitdir, RecursiveMode::Recursive)
+                        }
+                    })
+                    .and_then(|()| {
+                        if linked {
+                            paths
+                                .add(&common, RecursiveMode::NonRecursive)
+                                .and_then(|()| {
+                                    paths.add(&common.join("refs"), RecursiveMode::Recursive)
+                                })
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .and_then(|()| paths.commit())
+            };
             added.map_err(|e| AddError::Other(format!("{}: {e}", spec.root.display())))?;
-            r.add(spec);
+            super::joined(&self.router, b, spec);
             Ok(())
         }
 
@@ -1392,8 +1424,9 @@ mod macos {
             saman::lock(&self.router).remove(key);
         }
 
-        fn watch_ref(&self, _b: &saman::Blocking, branch: &str) {
-            saman::lock(&self.router).watch_ref(branch);
+        fn watch_ref(&self, b: &saman::Blocking, branch: &str) {
+            let _turn = self.step.enter(b);
+            super::ref_watched(&self.router, b, branch);
         }
     }
 }
