@@ -1196,7 +1196,11 @@ pub(super) async fn launch_steps(
         .await
         .map_err(|e| internal(format!("the session bus lookup: {e}")))?
         .map_err(|e| refuse(&e.to_string()))?;
-        let program = on_path(shell.var_os("PATH"), SECRETS_PROXY).ok_or_else(|| {
+        let search_path = shell.var_os("PATH");
+        let program = crate::clock::blocking(move |b| on_path(b, search_path, SECRETS_PROXY))
+            .await
+            .map_err(|e| internal(format!("the {SECRETS_PROXY} lookup: {e}")))?
+            .ok_or_else(|| {
             refuse(&format!(
                 "{} keeps its login in the keychain, which a session reaches through {SECRETS_PROXY}: install it (Fedora, Debian and Ubuntu: the package xdg-dbus-proxy)",
                 profile.name

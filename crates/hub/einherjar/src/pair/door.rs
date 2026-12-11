@@ -43,7 +43,7 @@ use tokio::sync::oneshot;
 
 use super::open_set::{OpenEv, OpenSet, Route};
 use super::writes::{Ev, FileQueue, Outcome, REREAD, Served, WriteId, plan_edit, plan_whole};
-use super::{Refusal, gate, read_gate};
+use super::{Refusal, gate_async, read_gate_async};
 use crate::host::Host;
 use crate::settings::agents::Editors;
 use crate::work::edit_lines::{EditRange, of_diff};
@@ -414,7 +414,7 @@ impl Door {
         eff: &Effective,
         path: &str,
     ) -> Result<Served, Refusal> {
-        let real = read_gate(eff, root, Path::new(path))?;
+        let real = read_gate_async(eff, root, Path::new(path)).await?;
         // the editor's text when a normal buffer has the file; the disk's otherwise
         let from_editor = match self.route(&real) {
             Route::Editor(conn) => self.ask_editor(conn, &real).await?,
@@ -511,10 +511,10 @@ impl Door {
         }
         if !self.paired(session, eff) {
             // the gate's own refusal (a never cell, a protected path) says more than "off"
-            gate(eff, root, Path::new(path))?;
+            gate_async(eff, root, Path::new(path)).await?;
             return Err(Refusal(PAIR_OFF.into()));
         }
-        let real = gate(eff, root, Path::new(path))?;
+        let real = gate_async(eff, root, Path::new(path)).await?;
         let conn = match self.route(&real) {
             Route::Editor(conn) => conn,
             Route::Refused(why) => return Err(Refusal(why.into())),
@@ -527,6 +527,8 @@ impl Door {
             .contains_key(&(session.to_string(), real.clone()));
         let on_disk = if served { None } else { disk_text(&real).await };
         let live_path = true_name_async(&real.to_string_lossy()).await;
+        // whether the file exists, asked before the lock: never an await under it
+        let on_disk_now = eitri::fs::present_async(&real).await;
         let (rx, id, range) = {
             let mut st = lock(&self.st);
             // the door may have closed since the checks above: decided again under the lock the close takes
@@ -549,10 +551,7 @@ impl Door {
                         .served
                         .get(&(session.to_string(), real.clone()))
                         .filter(|s| s.version.is_some());
-                    (
-                        plan_whole(served, eitri::fs::present_async(&real).await, &content)?,
-                        Some(content),
-                    )
+                    (plan_whole(served, on_disk_now, &content)?, Some(content))
                 }
             };
             let id = self.id();
