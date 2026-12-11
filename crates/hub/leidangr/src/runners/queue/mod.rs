@@ -1146,7 +1146,7 @@ pub struct Queue {
     redact_step: saman::Serial,
     /// What each job here uses (MiB), read at each tick ([`Queue::read_local_use`]); none: the jobs here count as
     /// using nothing beyond their reservations.
-    local_use: Mutex<Option<Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>>>,
+    local_use: Mutex<Option<LocalUseKept>>,
     /// Told of the machine a session was moved to, to keep it with the session's row ([`Queue::keep_machines_with`]).
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
@@ -1216,6 +1216,9 @@ type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + 
 /// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB. It reads files:
 /// it takes the reading thread's token.
 pub type LocalUse = Box<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
+
+/// [`LocalUse`] as the queue keeps it: shared, so a tick takes it out of its lock before it reads.
+type LocalUseKept = Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
 
 /// The reader of `jobs.wait-limit` in seconds, as the settings say now ([`Queue::read_wait_limit`]).
 pub type WaitLimit = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
