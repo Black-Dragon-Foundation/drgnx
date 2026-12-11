@@ -1339,6 +1339,7 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::LightOnly => {
             "the machine takes light jobs only now (its light-only mode); a heavy job waits for its window".into()
         }
+        WaitReason::JobsOff => "this machine's jobs are switched off".into(),
         WaitReason::Os(Os::Macos) => "needs a Mac runner".into(),
         WaitReason::Os(Os::Linux) => "needs a Linux machine".into(),
         WaitReason::Features(f) => {
@@ -1627,6 +1628,8 @@ impl Queue {
         cfg: QueueCfg,
         store: jb::Store,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
+        // the user's word that this machine takes no job is kept in the store: this machine's runner hears it first
+        cfg.local.set_jobs_on(store.boot_jobs_on());
         let (links, rx) = mpsc::unbounded_channel();
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));

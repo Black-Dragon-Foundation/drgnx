@@ -393,13 +393,21 @@ pub async fn runner_uses(
     })
 }
 
+/// Whether P sets a switch (a call with none only reads them, and any connection may).
+fn switch_sets(p: &runstav::methods::runners::SwitchParams) -> bool {
+    p.battery_ok.is_some()
+        || p.heavy_for_min.is_some()
+        || p.max_job_mib.is_some()
+        || p.jobs.is_some()
+}
+
 /// `runners/switch`: this machine's switches, set by the user's connection only.
 pub async fn switch(
     f: &Front,
     c: &Caller,
     p: runstav::methods::runners::SwitchParams,
 ) -> Result<runstav::methods::runners::Switches, Error> {
-    if p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.max_job_mib.is_some() {
+    if switch_sets(&p) {
         user_only(c, "runner switches")?;
     }
     if p.heavy_for_min.is_some_and(|m| m > 24 * 60) {
@@ -410,15 +418,7 @@ pub async fn switch(
     }
     let q = crate::exec::queue(f)?;
     let now = crate::clock::wall_secs() as u64;
-    let (battery_ok, heavy_until, max_job_mib) = q
-        .switches(p.battery_ok, p.heavy_for_min, p.max_job_mib, now)
-        .await
-        .map_err(owner_error)?;
-    Ok(runstav::methods::runners::Switches {
-        battery_ok,
-        heavy_until,
-        max_job_mib,
-    })
+    q.switches(p, now).await.map_err(owner_error)
 }
 
 /// `jobs/retire`: the queue lets go of what the retired worktrees held.
@@ -448,6 +448,21 @@ mod tests {
             job: None,
             conn_id: 1,
         }
+    }
+
+    /// [D] pure: each switch is the user's alone, the jobs switch among them; a call that sets none only reads
+    #[test]
+    fn an_agent_session_cannot_set_the_jobs_switch() {
+        use runstav::methods::runners::SwitchParams;
+        let agent = caller(Some("s-1"), Class::Agent);
+        let jobs_off = SwitchParams {
+            jobs: Some(false),
+            ..SwitchParams::default()
+        };
+        assert!(switch_sets(&jobs_off), "the jobs switch is a set");
+        let e = user_only(&agent, "runner switches").unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotAllowed);
+        assert!(!switch_sets(&SwitchParams::default()), "a read sets none");
     }
 
     /// [D] pure

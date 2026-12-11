@@ -354,12 +354,10 @@ impl Queue {
 
     pub fn switches_on_owner(
         &self,
-        battery_ok: Option<bool>,
-        heavy_for_min: Option<u32>,
-        max_job_mib: Option<u64>,
+        p: runstav::methods::runners::SwitchParams,
         now: u64,
-    ) -> (bool, Option<u64>, Option<u64>) {
-        self.hand(move |_, q, st| q.switches_in(st, battery_ok, heavy_for_min, max_job_mib, now))
+    ) -> runstav::methods::runners::Switches {
+        self.hand(move |_, q, st| q.switches_in(st, &p, now))
     }
 
     pub fn graph_on_owner(&self) -> super::graph::Graph {

@@ -10,6 +10,8 @@
 //! runner upgrade NAME   (the hub's own bundle copied and `serve` started from it; every link does this too)
 //! runner trust NAME mine|my-cloud|shared
 //! runner profile NAME dedicated|workstation [--reserve-mib N] [--island CPUS] [--io-pct N]   (applied at once)
+//! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]
+//!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J]          (the keys sent to jobs and read by them, oldest first)
@@ -167,6 +169,10 @@ fn switch_call(opt: &dyn Fn(&str) -> Option<String>, local: bool) -> villa::Resu
         })?;
         params.insert("max_job_mib".into(), json!(n));
     }
+    if let Some(v) = opt("jobs") {
+        let on = one_of("--jobs", v, &["on", "off"])? == "on";
+        params.insert("jobs".into(), json!(on));
+    }
     Ok(RunnerCommand::Call {
         method: "runners/switch",
         params: serde_json::Value::Object(params),
@@ -278,7 +284,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "why" => &["at"],
         "uses" => &[],
         "graph" => &["around", "depth", "at"],
-        "switch" => &["battery-ok", "heavy-for", "max-job-mib"],
+        "switch" => &["battery-ok", "heavy-for", "max-job-mib", "jobs"],
         "feature" => &["project"],
         "remove" => &["yes"],
         "audit" => &["key", "job"],
@@ -428,12 +434,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             })
         }
         // this machine's own switches: `profile local --heavy-until 2h` (the laptop-only mode, for a while) and
-        // `--battery-ok on|off`, or `switch` with the same options and `--max-job-mib`
+        // `--battery-ok on|off`, or `switch` with the same options, `--max-job-mib` and `--jobs on|off` (this machine
+        // takes jobs at all)
         "profile" if words == ["local"] => switch_call(&opt, true),
         "switch" => {
             want(
                 0,
-                "switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N]",
+                "switch [--battery-ok on|off] [--heavy-for SPAN] [--max-job-mib N] [--jobs on|off]",
             )?;
             switch_call(&opt, false)
         }
@@ -1391,8 +1398,16 @@ mod tests {
                 params: json!({"max_job_mib": 12288}),
             })
         );
+        assert_eq!(
+            p(&["switch", "--jobs", "off"]),
+            Ok(RunnerCommand::Call {
+                method: "runners/switch",
+                params: json!({"jobs": false}),
+            })
+        );
         for bad in [
             &["why"][..],
+            &["switch", "--jobs", "never"],
             &["profile", "local", "--heavy-until", "30s"],
             &["profile", "local", "--heavy-until", "2d"],
             &["switch", "--battery-ok", "maybe"],

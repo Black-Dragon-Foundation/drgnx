@@ -346,7 +346,9 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
             Event::Waits(why),
         ) => match why {
-            Why::Machines(each) if !each.iter().any(|r| r.class == Class::Transient) => {
+            Why::Machines(each)
+                if !each.iter().any(|r| r.class == Class::Transient) && !why.awaits_switch() =>
+            {
                 let text = super::render::machines(each);
                 Ok(end(
                     Verdict::Infra(format!("no machine can take it: {text}")),

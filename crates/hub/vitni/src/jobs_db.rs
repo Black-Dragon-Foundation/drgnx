@@ -8,7 +8,7 @@
 //! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job
 //!   as JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass` and
 //!   `job_listing` (views written in the transaction that ends a job), `job_tests`, `job_check`, `runner_health`,
-//!   `runner_allow`, `local_feature`; `graph_event` (the resource graph's edges, pruned at 14 days);
+//!   `runner_allow`, `local_feature`, `local_switch`; `graph_event` (the resource graph's edges, pruned at 14 days);
 //! - the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and variant) and
 //!   `artifact_copy` (one row per copy on a machine, its state as one body);
 //! - the queue's history: `rq_history` and `rq_rows` (`leidangr::runners::queue`);
@@ -20,6 +20,14 @@ use std::path::Path;
 
 /// The number jobs.db's chain starts at: it was made whole at once, from the tables `runtime.db` held at its step 11.
 pub const BASE: u32 = 1;
+
+/// 1 to 2 (this machine's own switch, `runner switch --jobs`): `local_switch` keeps the user's word that this machine
+/// takes no job, one row per switch (`jobs`: 0 or 1), so a hub restart finds it again. No row: the switch is on.
+const STEP_2: &str = LOCAL_SWITCH;
+
+/// The `local_switch` table: a fresh file has it from its start, an older one from [`STEP_2`].
+const LOCAL_SWITCH: &str =
+    "create table local_switch(name text primary key, value integer not null);";
 
 /// The tables jobs.db holds that came from `runtime.db`, in the order they are made; [`MOVED`] names them.
 pub(crate) const TABLES: &str = "\
@@ -107,7 +115,7 @@ pub(crate) const STORE: &str = "jobs";
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}",
+        "{TABLES}\n{}\n{}\n{}\n{LOCAL_SWITCH}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -122,7 +130,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
     number: urdr::schema::NumberIn::Meta,
     base: BASE,
     create,
-    steps: &[],
+    steps: &[urdr::schema::Step {
+        to: 2,
+        up: urdr::schema::Up::Sql(STEP_2),
+        foreign_keys_off: false,
+    }],
     refill: urdr::schema::Refill::None,
 };
 

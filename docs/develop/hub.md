@@ -235,7 +235,7 @@ says whether container jobs can run here: refused first for a confined `user_u` 
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
 `keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
 that is reduced and still answers, read from the part's own state when asked (`runners/local`: `probe-down` or `probe-missing`, the
-machine admits by count; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
+machine admits by count; `jobs-off`, the user's switch keeps every job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down.
 
@@ -1912,7 +1912,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `runners/reclaim` | user | `{dry_run?: boolean, name: Id}` | `{dry_run?: boolean, ids?: [string]}` | no |
 | `runners/remove` | user | `{confirm: boolean, name: Id}` | `{name: string}` | yes |
 | `runners/set` | user | `{accept?: "all" \| "heavy", io_pct?: natnum, island?: string, name: Id, profile?: "dedicated" \| "workstation", reserve_mib?: natnum, trust?: "mine" \| "my-cloud" \| "shared"}` | `Runner` | yes |
-| `runners/switch` | user | `{battery_ok?: boolean, heavy_for_min?: natnum, max_job_mib?: natnum}` | `{battery_ok: boolean, heavy_until?: natnum, max_job_mib?: natnum}` | no |
+| `runners/switch` | user | `{battery_ok?: boolean, heavy_for_min?: natnum, jobs?: boolean, max_job_mib?: natnum}` | `{battery_ok: boolean, heavy_until?: natnum, jobs: boolean, max_job_mib?: natnum}` | no |
 | `runners/telemetry/range` | user | `{from: natnum, ids?: [string], level: string, runner: Id, step_ms?: natnum, to: natnum}` | `{markers?: [TelemetryMarker], series?: [TelemetrySeries]}` | no |
 | `runners/telemetry/subscribe` | user | `{every_ms?: natnum, ids?: [string], level: string, runner: Id}` | `{every_ms: natnum, level: string, runner: Id, watch: natnum}` | no |
 | `runners/unbench` | user | `{name: Id}` | `Runner` | yes |
@@ -5430,7 +5430,13 @@ on is said every 5 minutes (`REPEAT_S`); a job that stops waiting leaves it. (`r
 
 **Switches** (`LocalRunner`, `runners/switch`): `battery_ok`, `heavy_until` (the laptop-only mode; `Limits::light_only_at`)
 and `max_job_mib` (`admit::size_capped`) are atomics read at every admission try (`LocalRunner::limits`), so a change
-reaches jobs already waiting. The method is the user's connection only, except reading.
+reaches jobs already waiting. The method is the user's connection only, except reading. `jobs` (`LocalRunner::jobs_on`,
+default on) keeps every job off this machine: `Queue::local_refusal` refuses it first with `WaitReason::JobsOff` and
+`Class::NeedsUser("ratatoskr runner switch --jobs on")`, no input is built or copied here (`cost_on`'s machines,
+`make_inputs`'s held jobs), and a job whose only other refusals are not transient waits with no deadline
+(`Why::awaits_switch`). Its one writer is `Queue::switches_in`, which keeps the word in the `local_switch` row of
+`jobs.db` (`Store::put_local_jobs`); `Queue::over` reads it back at the open, before the owner starts. The editor's own
+servers (`Queue::serve_in`, never placed) are not jobs for this switch.
 
 **The graph** (`leidangr::runners::graph`, migration 19 `graph_event`). `graph::build(Facts)` is pure: `Queue::graph_facts`
 reads the queue (running jobs and their slots and reservations, waiting jobs and what each waits on, images, disk items),

@@ -1,7 +1,9 @@
 # Runners
 
 A runner is a machine that runs the hub's jobs: your desktop, a cloud machine, a Mac. You add one with
-`drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too.
+`drgnx runner add HOST --trust mine` and list them with `drgnx runner list`. Your own machine runs light jobs too;
+`ratatoskr runner switch --jobs off` keeps every job off it, and `--jobs on` brings them back ([jobs](jobs.md), "This
+machine's switches").
 What runs on them is [jobs](jobs.md): `ratatoskr jobs` shows the live ones and starts your project's checks.
 
 ## What a stage writes

@@ -758,6 +758,9 @@ pub fn render_status(s: &JobsStatus) -> String {
                 .collect();
             line.push_str(&format!(", disk {}", disk.join(", ")));
         }
+        if m.jobs_off {
+            line.push_str(", jobs off");
+        }
         line.push('\n');
         out.push_str(&line);
         if let Some(d) = &m.degraded {
@@ -1773,6 +1776,7 @@ mod tests {
             disk: vec![("job-folder".into(), 3 << 30), ("cache".into(), 5 << 29)],
             notes: vec![],
             degraded: None,
+            jobs_off: false,
         }
     }
 
@@ -1796,6 +1800,24 @@ mod tests {
              machines\n  \
              local: free 12288 MiB, reserved 2048 MiB, 1 running, pressure mem 1 cpu 12 io 3 %, island free, \
              disk job-folder 3.0 GiB, cache 2.5 GiB\n"
+        );
+    }
+
+    /// [D] pure
+    #[test]
+    fn a_machine_whose_jobs_are_switched_off_says_so() {
+        let mut m = machine("local", None);
+        m.jobs_off = true;
+        let s = JobsStatus {
+            jobs: vec![],
+            machines: vec![m],
+            waiters: vec![],
+            at: at(),
+        };
+        let text = render_status(&s);
+        assert!(
+            text.contains("1 running, pressure mem 1 cpu 12 io 3 %, island free, disk job-folder 3.0 GiB, cache 2.5 GiB, jobs off\n"),
+            "{text}"
         );
     }
 

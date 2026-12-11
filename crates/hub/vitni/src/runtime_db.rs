@@ -877,7 +877,7 @@ mod tests {
             assert_eq!(count(&runtime, "version"), 1);
             assert_eq!(count(&runtime, "req"), 1);
             let jobs = rusqlite_like(&dir.path().join("jobs.db"));
-            assert_eq!(urdr::meta(&jobs, "schema").unwrap().as_deref(), Some("1"));
+            assert_eq!(urdr::meta(&jobs, "schema").unwrap().as_deref(), Some("2"));
             assert_eq!(count(&jobs, "job"), 2);
             assert_eq!(count(&jobs, "job_event"), 2);
             assert_eq!(count(&jobs, "runner_allow"), 1);
