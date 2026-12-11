@@ -2453,6 +2453,8 @@ run = ["true"]
                 .unwrap();
             let names: Vec<&str> = f.pack.stages.iter().map(|s| s.name.as_str()).collect();
             let mut seen = 0;
+            // every fault, so one run shows them all
+            let mut faults: Vec<String> = vec![];
             for role in [Role::Author, Role::Gate] {
                 let planned = plan_with(b, &f, role, false, "stamp", &names).unwrap();
                 for pl in &planned {
@@ -2461,18 +2463,17 @@ run = ["true"]
                     if !pl.host
                         && let Some(why) = runner_refusal(&pl.argv, None, d, &pl.job.artifacts)
                     {
-                        panic!(
+                        faults.push(format!(
                             "stage {} ({role:?}): the runner refuses it: {why}",
                             pl.stage
-                        );
+                        ));
                     }
-                    assert!(
-                        d.report.is_none() || pl.job.kind == "test",
-                        "stage {} keeps the report {:?} but its parser is `exit` (kind {})",
-                        pl.stage,
-                        d.report,
-                        pl.job.kind
-                    );
+                    if d.report.is_some() && pl.job.kind != "test" {
+                        faults.push(format!(
+                            "stage {} ({role:?}) keeps the report {:?} but its parser is `exit` (kind {})",
+                            pl.stage, d.report, pl.job.kind
+                        ));
+                    }
                     // the artifact builds the stage waits for, and theirs
                     let mut todo: Vec<&ArtifactUse> = pl.job.artifacts.iter().collect();
                     while let Some(u) = todo.pop() {
@@ -2489,15 +2490,18 @@ run = ["true"]
                         if let Some(why) =
                             runner_refusal(&[], Some(&build.steps), &spec.derived, &spec.artifacts)
                         {
-                            panic!(
+                            faults.push(format!(
                                 "artifact {} ({role:?}): the runner refuses it: {why}",
                                 u.name
-                            );
+                            ));
                         }
                     }
                 }
             }
             assert!(seen > 0, "the planner made no job");
+            faults.sort();
+            faults.dedup();
+            assert!(faults.is_empty(), "{}", faults.join("\n"));
         })
         .unwrap();
     }
