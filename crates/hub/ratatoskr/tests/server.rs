@@ -998,7 +998,7 @@ fn image_of(b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn image_of(pid: u32) -> std::path::PathBuf {
+fn image_of(_b: &saman::Blocking, pid: u32) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStringExt;
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: the buffer is valid for the length passed.

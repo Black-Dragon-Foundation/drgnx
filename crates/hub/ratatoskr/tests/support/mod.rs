@@ -175,6 +175,8 @@ impl ExecHandshake {
     pub fn wait(mut self, b: &saman::Blocking) {
         let mut sink = Vec::new();
         std::io::Read::read_to_end(&mut self.pipe, &mut sink).unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let _only_when_used_elsewhere = b;
         // past the exec's point of no return: the image change follows (the deadline only bounds a failure)
         #[cfg(target_os = "linux")]
         {
