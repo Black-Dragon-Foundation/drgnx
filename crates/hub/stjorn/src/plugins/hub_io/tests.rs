@@ -23,6 +23,8 @@ struct Rig {
     db: urdr::Handle,
     settings: Arc<Settings>,
     writer: Writer,
+    /// The tree of the settings' owner of turns, which runs on the test's runtime.
+    _owners: saman::tree::Tree,
 }
 
 /// A `runtime.db`, the settings with the `plugin` tier TIER of `agents.net-hosts`, and a work.db for events.
@@ -41,6 +43,8 @@ async fn rig(tier: &[&str]) -> Rig {
     .unwrap();
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    let owners = saman::tree::Tree::strict("hub-io-test", saman::tree::Mode::Together);
+    settings.start_turns(&owners);
     settings.refresh().await;
     settings
         .set_overrides(
@@ -63,6 +67,7 @@ async fn rig(tier: &[&str]) -> Rig {
         db,
         settings,
         writer,
+        _owners: owners,
     }
 }
 

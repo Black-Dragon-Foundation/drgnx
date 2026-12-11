@@ -29,7 +29,7 @@ pub struct Caches {
     /// stop aborts leaves its open running: the next asker waits for it on the lock and takes its cache).
     open: Arc<Mutex<HashMap<String, Arc<VectorCache>>>>,
     /// The fingerprints (hex) whose cache has the repo stores registered as holders.
-    registered: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    registered: Mutex<std::collections::HashSet<String>>,
     cap: Mutex<Option<u64>>,
     /// The hub's change bus, once a project gave it: each cache's pressure is a fact there ([`Caches::publish_pressure_to`]).
     bus: Arc<std::sync::OnceLock<straumr::Bus>>,
@@ -137,23 +137,25 @@ impl Caches {
         })
         .await??;
         // the holders are registered once; a registration that failed or was cut off is made again by the next asker
-        let mut registered = self.registered.lock().await;
-        if !registered.contains(&hex) {
-            let state = self.state.clone();
-            let (stores, histories) = saman::blocking::FS
-                .run("muninn-cache-holders", move |b| {
-                    (repo_stores(b, &state), db_stems(b, &state.join("history")))
-                })
-                .await?;
-            for store in stores {
-                c.register(&store).await?;
-            }
-            // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
-            for stem in histories {
-                c.register(&super::history::holder_id(&stem)).await?;
-            }
-            registered.insert(hex);
+        // two askers may register at once: a registration is idempotent (the cache keeps a holder once), and the set
+        // is written after the awaits, with no await inside the lock
+        if saman::lock(&self.registered).contains(&hex) {
+            return Ok(c);
         }
+        let state = self.state.clone();
+        let (stores, histories) = saman::blocking::FS
+            .run("muninn-cache-holders", move |b| {
+                (repo_stores(b, &state), db_stems(b, &state.join("history")))
+            })
+            .await?;
+        for store in stores {
+            c.register(&store).await?;
+        }
+        // a project's history holds its commits' keys like a store (`<state>/history/<id>.db`)
+        for stem in histories {
+            c.register(&super::history::holder_id(&stem)).await?;
+        }
+        saman::lock(&self.registered).insert(hex);
         Ok(c)
     }
 

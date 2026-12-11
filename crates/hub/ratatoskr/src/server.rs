@@ -572,6 +572,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     let gateway_port = args.gateway_port;
     #[cfg(not(feature = "test-hooks"))]
     let gateway_port = None;
+    // the parts' owners of turns (the gateway's registrations, the settings' and records' reads), before anything calls
+    // them; the hub's stop ends them after the tasks that call them
+    front.start_owners();
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp
@@ -864,6 +867,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             }),
         );
     }
+    // its owners of the run stores' and the trees' turns run in the hub's stop tree, before any run asks for a tree
+    git.start(&tree);
     front.core.runs.set_git(Arc::new(git));
     front
         .core
@@ -1472,12 +1477,12 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     }
     let shared = front.search.embed.clone();
     // a step still running (a round, a probe) keeps the next one away
-    let Ok(guard) = shared.driver.clone().try_lock_owned() else {
+    let Some(held) = crate::embed::Stepping::begin(&shared) else {
         return;
     };
     let now = crate::clock::now();
     let retry = shared.retry.load(std::sync::atomic::Ordering::SeqCst);
-    if guard.as_ref().is_some_and(|d| !d.wants(now, retry)) {
+    if held.driver().is_some_and(|d| !d.wants(now, retry)) {
         return;
     }
     shared
@@ -1520,8 +1525,8 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
             .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
         let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
         let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
-        let mut guard = guard;
-        let driver = guard.get_or_insert_with(|| {
+        let mut held = held;
+        let driver = held.get_or_insert_with(|| {
             let d = crate::embed::Driver::new(now);
             match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
                 0 => d,

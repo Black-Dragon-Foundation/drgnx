@@ -38,7 +38,7 @@ fn project_file(b: &saman::Blocking, worktree: &Path, text: &str) {
 /// A hub config folder with its `runtime.db`, and the settings opened over it.
 struct Hub {
     dir: tempfile::TempDir,
-    s: Settings,
+    s: std::sync::Arc<Settings>,
     _store: urdr::Store,
     /// `decisions.db`, where the editor's sets are kept.
     kept: urdr::Handle,
@@ -51,12 +51,20 @@ fn hub(b: &saman::Blocking) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
     let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
-    let s = Settings::new();
+    let s = std::sync::Arc::new(Settings::new());
     let work = norn::store::CoordDb::spawn(b, dir.path().join(norn::schema::FILE));
     s.bind_projects(norn::project::Door::new(work.clone()));
     s.open(dir.path().to_path_buf(), db);
     s.keep_overrides(kept.clone());
-    saman::apart(b, "settings-refresh", s.refresh()).unwrap();
+    let first = s.clone();
+    saman::apart(b, "settings-refresh", async move {
+        let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
+        first.start_turns(&owners);
+        let told = first.refresh().await;
+        owners.stop(&saman::Cancel::new()).await;
+        told
+    })
+    .unwrap();
     Hub {
         dir,
         s,
@@ -198,7 +206,7 @@ fn editing_a_project_file_changes_only_that_project() {
         h.s.serve(b2, &b).unwrap();
         let heard = h.s.stack().watch();
         project_file(b2, &a, "search.off = true\n");
-        saman::block_on_current(h.s.refresh());
+        on(&h.s, h.s.refresh());
         assert!(h.s.values_for(Some(&id_a)).search_off);
         assert!(h.s.values_for(Some(a.to_str().unwrap())).search_off);
         assert!(!h.s.values_for(Some(b.to_str().unwrap())).search_off);
@@ -296,7 +304,7 @@ fn a_repository_file_cannot_set_a_trust_key() {
         let user = h.dir.path().join("settings.toml");
         eitri::fs::write(b, &user, "agents.default = \"mine\"\n").unwrap();
         eitri::fs::set_permissions(b, &user, std::fs::Permissions::from_mode(0o600)).unwrap();
-        saman::block_on_current(h.s.refresh());
+        on(&h.s, h.s.refresh());
         let work = tempfile::tempdir().unwrap();
         let a = work.path().join("a");
         eitri::fs::create_dir_all(b, &a).unwrap();
@@ -361,11 +369,23 @@ fn o(name: &str, value: serde_json::Value, source: &str) -> crate::overrides::Ov
 }
 
 fn ask(
-    s: &Settings,
+    s: &std::sync::Arc<Settings>,
     project: Option<&str>,
     list: Vec<crate::overrides::Override>,
 ) -> crate::Outcome {
-    saman::block_on_current(s.ask_overrides(project, list)).unwrap()
+    on(s, s.ask_overrides(project, list)).unwrap()
+}
+
+/// F on a runtime of its own: the owner of S's turns starts on it first (a runtime that ended took the earlier one with
+/// it), and ends with it.
+fn on<T>(s: &std::sync::Arc<Settings>, f: impl std::future::Future<Output = T>) -> T {
+    saman::block_on_current(async {
+        let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
+        s.start_turns(&owners);
+        let out = f.await;
+        owners.stop(&saman::Cancel::new()).await;
+        out
+    })
 }
 
 fn default_profile(s: &Settings) -> Option<String> {
@@ -388,7 +408,7 @@ fn an_override_of_a_trust_key_is_asked_and_the_value_stays() {
         assert_eq!(p.project, None);
         assert_eq!(default_profile(&h.s), None);
         // a yes applies it, with the override provenance
-        let done = saman::block_on_current(h.s.confirm(&p.id, true)).unwrap();
+        let done = on(&h.s, h.s.confirm(&p.id, true)).unwrap();
         assert!(done.applied && done.notices.is_empty());
         assert_eq!(default_profile(&h.s).as_deref(), Some("x"));
         let prov =
@@ -410,12 +430,12 @@ fn a_no_a_timeout_and_a_lost_id_refuse_with_one_notice() {
     saman::entry(|b| {
         let h = hub(b);
         let p = ask(&h.s, None, vec![o("agents.default", "x".into(), "editor")]).pending;
-        let done = saman::block_on_current(h.s.confirm(&p[0].id, false)).unwrap();
+        let done = on(&h.s, h.s.confirm(&p[0].id, false)).unwrap();
         assert!(!done.applied);
         assert_eq!(done.notices.len(), 1, "{:?}", done.notices);
         assert_eq!(default_profile(&h.s), None);
         // the answer is spent
-        assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
+        assert!(on(&h.s, h.s.confirm(&p[0].id, true)).is_err());
         // nobody answers in time (the clock is the caller's)
         let p = ask(&h.s, None, vec![o("agents.default", "y".into(), "editor")]).pending;
         let before = eykt::clock::now();
@@ -423,7 +443,7 @@ fn a_no_a_timeout_and_a_lost_id_refuse_with_one_notice() {
         let late =
             h.s.expire(before + crate::PENDING_WAIT + std::time::Duration::from_secs(1));
         assert_eq!(late.len(), 1, "{late:?}");
-        assert!(saman::block_on_current(h.s.confirm(&p[0].id, true)).is_err());
+        assert!(on(&h.s, h.s.confirm(&p[0].id, true)).is_err());
         assert_eq!(default_profile(&h.s), None);
         assert!(h.s.pending().is_empty());
     })
@@ -464,10 +484,10 @@ fn a_held_value_is_not_kept_and_an_applied_one_is() {
         );
         // a new Settings over the same runtime.db, as after a restart
         let (_store, db) = vitni::runtime_db::open(b, h.dir.path()).unwrap();
-        let s2 = Settings::new();
+        let s2 = std::sync::Arc::new(Settings::new());
         s2.open(h.dir.path().to_path_buf(), db);
         s2.keep_overrides(h.kept.clone());
-        saman::block_on_current(s2.refresh());
+        on(&s2, s2.refresh());
         assert!(s2.values_for(None).search_off);
         assert_eq!(default_profile(&s2), None);
         assert!(s2.pending().is_empty());

@@ -143,6 +143,7 @@ impl Fx {
         } = crate::clock::blocking(move |b| disk(b, commit))
             .await
             .unwrap();
+        f.start_owners();
         let cwd = wt.to_string_lossy().into_owned();
         let cp2 = snapshot.then_some(cp2);
         f.writer

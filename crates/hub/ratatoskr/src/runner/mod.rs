@@ -349,9 +349,11 @@ pub(crate) mod graph_plan_tests {
     /// [`front_in`] from async code: one blocking hop (the stores open).
     pub(crate) async fn front(dir: &Path) -> Front {
         let dir = dir.to_owned();
-        crate::clock::blocking(move |b| front_in(b, &dir))
+        let f = crate::clock::blocking(move |b| front_in(b, &dir))
             .await
-            .unwrap()
+            .unwrap();
+        f.start_owners();
+        f
     }
 
     /// The coordination store on PATH, opened from async code: one blocking hop (the store opens its file).

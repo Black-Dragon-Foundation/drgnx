@@ -145,14 +145,17 @@ struct HeldEngine {
 /// The hub's Hrafn state that is not one project's: the built-in model's worker and the local engine, each shared by
 /// every project and by the entity embedder.
 pub struct Search {
+    owners: saman::tree::Tree,
     /// `<cache>/models`.
     models: PathBuf,
     exe: PathBuf,
     /// The models' installs: whether a model may be used is its row's.
     installs: Arc<install::Installs>,
     builtin: Mutex<Option<Arc<worker::WorkerEmbedder>>>,
-    /// The engine as last resolved, under the one lock every resolve holds.
-    engine: tokio::sync::Mutex<Option<HeldEngine>>,
+    /// The engine as last resolved: in its slot between the resolves, which take it out and put it back. Every resolve is
+    /// a job of `resolving`, so one runs at a time.
+    engine: Arc<Mutex<Option<HeldEngine>>>,
+    resolving: saman::ordered::Ordered,
     /// The devices every engine of the hub shares.
     devices: Arc<engine_hold::Devices>,
     machine: tokio::sync::OnceCell<engine_pick::Machine>,
@@ -167,14 +170,21 @@ pub struct Search {
 
 impl Search {
     /// Hrafn's hub state for ENV, its installs' rows in RUNTIME, parsing with PARSERS.
-    pub fn new(env: &Env, runtime: urdr::Handle, parsers: Arc<hrafn::chunk::Parsers>) -> Search {
+    pub fn new(
+        env: &Env,
+        runtime: urdr::Handle,
+        parsers: Arc<hrafn::chunk::Parsers>,
+        owners: saman::tree::Tree,
+    ) -> Search {
         Search {
+            owners,
             parsers,
             models: models_root(env),
             exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ratatoskr")),
             installs: Arc::new(install::Installs::new(runtime)),
             builtin: Mutex::new(None),
-            engine: tokio::sync::Mutex::new(None),
+            engine: Arc::new(Mutex::new(None)),
+            resolving: saman::ordered::Ordered::new("search-engine-resolve"),
             devices: Arc::default(),
             machine: tokio::sync::OnceCell::new(),
             extra: Mutex::new(Vec::new()),
@@ -183,13 +193,35 @@ impl Search {
         }
     }
 
+    /// The owner of the search's engine resolve, started in its stop tree, on the
+    /// runtime the caller runs in: the hub's configuration of the search does it, before any request.
+    pub fn start(&self) {
+        self.resolving.start(&self.owners);
+    }
+
+    /// The stop tree the search's owners (the worker's and the reranker's turns, a project's tier 1) are started in.
+    pub fn owners(&self) -> &saman::tree::Tree {
+        &self.owners
+    }
+
     /// Every process of the hub's search ends for good (the hub's stop): the engine's members and the reranking lane
     /// (each process, then its owner), and the built-in model's worker (its process and its reader thread). No request
     /// after it starts one again. A second stop finds nothing to do.
     pub async fn stop(&self) {
         self.stopped
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let held = self.engine.lock().await.take();
+        // after the resolve that runs now: it puts its pool in the slot, and the stop takes it from there
+        let slot = self.engine.clone();
+        let taken = slot.clone();
+        let held = match self
+            .resolving
+            .run(async move { saman::lock(&taken).take() })
+            .await
+        {
+            Ok(held) => held,
+            // the owner has ended: no resolve runs, and the slot is taken here
+            Err(_) => saman::lock(&slot).take(),
+        };
         if let Some(HeldEngine { got: Ok(pool), .. }) = held {
             pool.stop().await;
         }
@@ -266,7 +298,7 @@ impl Search {
     /// at a time), and keeps the pool, or why there is none, until then; a resolve that picks the same devices keeps the
     /// pool.
     pub async fn engine(
-        &self,
+        self: &Arc<Self>,
         consented: bool,
         settings: &engine_setup::EngineSettings,
         on_battery: bool,
@@ -278,16 +310,39 @@ impl Search {
         if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(EmbedError("the engine has ended with the hub".into()));
         }
-        let gguf = hrafn_embed::default_gguf();
         let cache = self
             .models
             .parent()
             .ok_or_else(not_installed)?
             .to_path_buf();
         let ready = self.engine_ready().await.ok_or_else(not_installed)?;
-        // one resolve at a time, under the lock to the end: concurrent first requests share one resolve (each lists every
-        // installed asset's devices, a process with a GPU context) and one pool
-        let mut held = self.engine.lock().await;
+        // one resolve at a time, a job of `resolving` to the end: concurrent first requests share one resolve (each lists
+        // every installed asset's devices, a process with a GPU context) and one pool
+        let (me, settings) = (self.clone(), settings.clone());
+        self.resolving
+            .run(async move {
+                let mut held = saman::lock(&me.engine).take();
+                let out = me
+                    .resolve(&mut held, &settings, on_battery, cache, ready)
+                    .await;
+                *saman::lock(&me.engine) = held;
+                out
+            })
+            .await
+            .map_err(|e| EmbedError(e.to_string()))?
+    }
+
+    /// One resolve of [`Search::engine`], on the engine HELD (taken out of its slot for it).
+    async fn resolve(
+        &self,
+        held: &mut Option<HeldEngine>,
+        settings: &engine_setup::EngineSettings,
+        on_battery: bool,
+        cache: PathBuf,
+        ready: install::Ready,
+    ) -> Result<Arc<engine_pool::EnginePool>, EmbedError> {
+        let not_installed = || EmbedError("the engine is not installed".into());
+        let gguf = hrafn_embed::default_gguf();
         // what the choice depends on: the settings, the power state and the install row (its version)
         let key = format!("{}|{on_battery}|{}", settings.key(), ready.version);
         if let Some(h) = held.as_ref()
@@ -396,6 +451,7 @@ impl Search {
                         device: Some(device.clone()),
                         limits: settings.limits,
                         systemd: ncpu_systemd.clone(),
+                        owners: self.owners.clone(),
                     })));
                 }
             }
@@ -479,6 +535,7 @@ impl Search {
                     idle_ms: None,
                     power_root: power::root(),
                     test_args: Vec::new(),
+                    owners: self.owners.clone(),
                 }))
             })
             .clone(),

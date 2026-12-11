@@ -24,6 +24,7 @@
 //! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
+//! - [`ordered`]: an owner task that awaits submitted jobs one at a time (where an async lock held across an await was).
 //! - [`tree`]: the stop tree: every long-lived owner starts through it, ends in reverse start order within a bound, and
 //!   ends with a typed [`tree::End`]. [`live_threads`] names the threads still running.
 //! - [`wait`]: the hook told of each wait for a [`spawn_blocking`] thread (the hub's test clock counts it as a real wait).
@@ -36,6 +37,7 @@
 pub mod beat;
 mod block;
 pub mod blocking;
+pub mod ordered;
 pub mod owner;
 pub mod stall;
 pub mod supervise;

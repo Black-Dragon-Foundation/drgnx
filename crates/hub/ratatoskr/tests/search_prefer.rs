@@ -138,9 +138,10 @@ pub(crate) async fn gate(b: &saman::Blocking, dir: &Path, providers: Value) -> G
     let gate = Gate::new(CoordDb::spawn(b, dir.join("gw.db")));
     let table: Vec<ProviderConfig> = serde_json::from_value(providers).unwrap();
     gate.apply(&table).unwrap();
+    // the gate keeps this strict tree and its drop asks the listener to end
     gate.listen(
         None,
-        &saman::tree::Tree::new("test", saman::tree::Mode::InOrder),
+        &saman::tree::Tree::strict("test", saman::tree::Mode::InOrder),
     )
     .await
     .unwrap();
@@ -381,7 +382,15 @@ fn model_dir() -> PathBuf {
 fn builtin(b: &saman::Blocking, dir: &Path) -> WorkerEmbedder {
     let power = dir.join("power");
     eitri::fs::create_dir_all(b, &power).unwrap();
+    // the stop tree of the worker's owner: one for the process, which ends with it
+    static OWNERS: std::sync::OnceLock<saman::tree::Tree> = std::sync::OnceLock::new();
+    let owners = OWNERS
+        .get_or_init(|| {
+            saman::tree::Tree::strict("search-prefer-test", saman::tree::Mode::Together)
+        })
+        .clone();
     WorkerEmbedder::new(WorkerSpec {
+        owners,
         exe: PathBuf::from(env!("CARGO_BIN_EXE_ratatoskr")),
         model: BUILTIN.into(),
         dir: model_dir(),

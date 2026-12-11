@@ -75,7 +75,9 @@ struct World {
 
 /// [`world_in`] from async code: one blocking hop.
 async fn world() -> World {
-    crate::clock::blocking(world_in).await.unwrap()
+    let w = crate::clock::blocking(world_in).await.unwrap();
+    w.f.start_owners();
+    w
 }
 
 fn world_in(b: &saman::Blocking) -> World {

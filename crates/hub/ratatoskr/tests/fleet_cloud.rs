@@ -369,7 +369,7 @@ mod ca {
                 fake.set_nonblocking(true).unwrap();
                 // SAFETY: the rows run one at a time (--test-threads=1); the ssh the transport starts inherits it
                 unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
-                let t = OpensshTransport::new(m.runtime.path());
+                let t = OpensshTransport::for_fleet_row(m.runtime.path());
                 let ch = t
                     .open(&m.cfg)
                     .await
@@ -433,7 +433,7 @@ mod ca {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let m = start(b, "c2").await;
-                let t = OpensshTransport::new(m.runtime.path());
+                let t = OpensshTransport::for_fleet_row(m.runtime.path());
                 drop(
                     t.open(&m.cfg)
                         .await

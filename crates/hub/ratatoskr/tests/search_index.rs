@@ -320,8 +320,17 @@ fn rss_exit_is_not_a_crash_loop() {
     .unwrap()
 }
 
+/// The stop tree of the workers' owners in these tests: one for the process, which ends with it.
+fn owners() -> saman::tree::Tree {
+    static OWNERS: std::sync::OnceLock<saman::tree::Tree> = std::sync::OnceLock::new();
+    OWNERS
+        .get_or_init(|| saman::tree::Tree::strict("search-index-test", saman::tree::Mode::Together))
+        .clone()
+}
+
 fn spec(cache: &Path, power: &Path, test_args: &[&str]) -> WorkerSpec {
     WorkerSpec {
+        owners: owners(),
         exe: exe(),
         model: MODEL.into(),
         dir: model_dir(),

@@ -256,6 +256,9 @@ pub struct Channels {
 
 /// How the hub reaches runners. Every runner is named by its [`RunnerCfg::name`].
 pub trait Transport: Send + Sync {
+    /// The owners the transport keeps start in TREE (the hub's stop tree), on the runtime the caller runs in, before
+    /// the first `open`. A transport that keeps none has nothing to do.
+    fn start(&self, _tree: &saman::tree::Tree) {}
     /// Dials R's master if it has none (or resumes the one a previous hub left), checks the link with a no-op
     /// command, and opens R's three sessions. A second `open` while R's sessions are open is refused.
     fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>>;
@@ -286,7 +289,7 @@ mod openssh_impl {
     use std::sync::{Arc, Weak};
     use std::task::{Context, Poll};
     use tokio::io::ReadBuf;
-    use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore};
+    use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
     /// The prefix of the folder the `openssh` crate makes for a master (its socket `master` and its log `log`).
     const MASTER_DIR_PREFIX: &str = ".ssh-connection";
@@ -298,7 +301,46 @@ mod openssh_impl {
     /// hub.
     pub struct OpensshTransport {
         runtime_dir: PathBuf,
-        links: std::sync::Mutex<HashMap<String, Arc<Mutex<Link>>>>,
+        links: std::sync::Mutex<HashMap<String, Arc<Slot>>>,
+        /// The hub's stop tree, given by [`Transport::start`]: each link's owner starts with the link
+        /// ([`OpensshTransport::link_for`]), on the runtime of the `open` that makes it, and ends with the tree (or at
+        /// the link's `stop`, which asks it to). Before the start, an `open` is refused.
+        owners: std::sync::OnceLock<saman::tree::Tree>,
+    }
+
+    /// One runner's link and the owner that runs its changes: each of `open`, `round_trip`, `replace_master`, `stop`
+    /// and `check_master` is one job of `turns`, so they run one at a time. A job takes the link out of its slot, works
+    /// on it, and puts it back; the slot holds it at every other time.
+    struct Slot {
+        turns: saman::ordered::Ordered,
+        link: std::sync::Mutex<Option<Link>>,
+    }
+
+    impl Slot {
+        /// F on the link as one turn, after every turn queued before it. F gets the link and gives it back with its
+        /// answer. A turn that was queued runs to its end when its caller is dropped; [`LinkError::Lost`] when the owner
+        /// has stopped.
+        async fn turn<T, Fut>(
+            self: &Arc<Slot>,
+            f: impl FnOnce(Link) -> Fut + Send + 'static,
+        ) -> Result<T, LinkError>
+        where
+            T: Send + 'static,
+            Fut: std::future::Future<Output = (Link, Result<T, LinkError>)> + Send + 'static,
+        {
+            let slot = self.clone();
+            self.turns
+                .run(async move {
+                    let Some(l) = saman::lock(&slot.link).take() else {
+                        return Err(LinkError::Lost);
+                    };
+                    let (l, out) = f(l).await;
+                    *saman::lock(&slot.link) = Some(l);
+                    out
+                })
+                .await
+                .map_err(|_| LinkError::Lost)?
+        }
     }
 
     /// One runner's state: its config, its master, its session budget and, while its sessions are open, what the
@@ -378,64 +420,92 @@ mod openssh_impl {
             OpensshTransport {
                 runtime_dir: runtime_dir.into(),
                 links: std::sync::Mutex::new(HashMap::new()),
+                owners: std::sync::OnceLock::new(),
             }
+        }
+
+        /// A transport for the fleet's rows, which use it with no registry: its links' owners start in a strict tree the
+        /// transport keeps; the transport's drop asks them to end (a tree dropped with owners that were asked is no leak).
+        #[cfg(feature = "test-support")]
+        pub fn for_fleet_row(runtime_dir: impl Into<PathBuf>) -> OpensshTransport {
+            let t = OpensshTransport::new(runtime_dir);
+            let tree = saman::tree::Tree::strict("fleet-row-links", saman::tree::Mode::Together);
+            Transport::start(&t, &tree);
+            t
         }
 
         /// The master's local socket answers (`-O check`). Says nothing about the link: a master whose link died
         /// still answers it.
         pub async fn check_master(&self, r: &str) -> Result<(), LinkError> {
             let link = self.link(r).ok_or(LinkError::Lost)?;
-            let handle = match &link.lock().await.master {
-                Some(m) => m.handle.clone(),
-                None => return Err(LinkError::Lost),
-            };
+            let handle = link
+                .turn(|l| async move {
+                    let handle = match &l.master {
+                        Some(m) => Ok(m.handle.clone()),
+                        None => Err(LinkError::Lost),
+                    };
+                    (l, handle)
+                })
+                .await?;
             handle.check().await.map_err(from_ssh)
         }
 
-        fn link(&self, name: &str) -> Option<Arc<Mutex<Link>>> {
+        fn link(&self, name: &str) -> Option<Arc<Slot>> {
             saman::lock(&self.links).get(name).cloned()
         }
 
-        fn link_for(&self, r: &RunnerCfg) -> Arc<Mutex<Link>> {
-            saman::lock(&self.links)
+        fn link_for(&self, r: &RunnerCfg) -> Result<Arc<Slot>, LinkError> {
+            let Some(owners) = self.owners.get() else {
+                return Err(LinkError::Refused(
+                    "the transport has not started: its owners of links are not running".into(),
+                ));
+            };
+            Ok(saman::lock(&self.links)
                 .entry(r.name.clone())
                 .or_insert_with(|| {
-                    Arc::new(Mutex::new(Link {
-                        cfg: r.clone(),
-                        master: None,
-                        budget: Arc::new(Semaphore::new(SESSIONS as usize)),
-                        heard: Weak::new(),
-                    }))
+                    let turns = saman::ordered::Ordered::new("runners-link");
+                    // the owner of the link's changes starts with the link, before its first change
+                    turns.start(owners);
+                    Arc::new(Slot {
+                        turns,
+                        link: std::sync::Mutex::new(Some(Link {
+                            cfg: r.clone(),
+                            master: None,
+                            budget: Arc::new(Semaphore::new(SESSIONS as usize)),
+                            heard: Weak::new(),
+                        })),
+                    })
                 })
-                .clone()
+                .clone())
         }
+    }
 
-        /// L's master: the one it has if its socket answers, else the one a previous hub left, else a new one.
-        async fn master(&self, l: &mut Link) -> Result<Arc<Session>, LinkError> {
-            if let Some(m) = &l.master {
-                if m.handle.check().await.is_ok() {
-                    return Ok(m.handle.clone());
-                }
-                if let Some(m) = l.master.take() {
-                    m.stop_listening().await;
-                }
+    /// L's master: the one it has if its socket answers, else the one a previous hub left, else a new one. The masters'
+    /// sockets are in folders of RUNTIME_DIR.
+    async fn master(runtime_dir: &Path, l: &mut Link) -> Result<Arc<Session>, LinkError> {
+        if let Some(m) = &l.master {
+            if m.handle.check().await.is_ok() {
+                return Ok(m.handle.clone());
             }
-            let dir = control_dir_async(&self.runtime_dir, &l.cfg.name)
-                .await
-                .map_err(|e| {
-                    LinkError::Refused(format!("{}'s master socket folder: {e}", l.cfg.name))
-                })?;
-            let m = match resume(&dir).await {
-                Some(m) => m,
-                None => {
-                    let config = ssh_config::path(&self.runtime_dir, &l.cfg.name);
-                    Master::new(dial(&config, &dir, &l.cfg.host).await?)
-                }
-            };
-            let handle = m.handle.clone();
-            l.master = Some(m);
-            Ok(handle)
+            if let Some(m) = l.master.take() {
+                m.stop_listening().await;
+            }
         }
+        let dir = control_dir_async(runtime_dir, &l.cfg.name)
+            .await
+            .map_err(|e| {
+                LinkError::Refused(format!("{}'s master socket folder: {e}", l.cfg.name))
+            })?;
+        let m = match resume(&dir).await {
+            Some(m) => m,
+            None => {
+                let config = ssh_config::path(runtime_dir, &l.cfg.name);
+                Master::new(dial(&config, &dir, &l.cfg.host).await?)
+            }
+        };
+        let handle = m.handle.clone();
+        l.master = Some(m);
+        Ok(handle)
     }
 
     impl Drop for OpensshTransport {
@@ -443,7 +513,10 @@ mod openssh_impl {
         fn drop(&mut self) {
             let links = std::mem::take(self.links.get_mut().unwrap_or_else(|e| e.into_inner()));
             for (_, link) in links {
-                if let Ok(mut l) = link.try_lock()
+                // the link's owner ends with the transport: the turn that runs finishes, no other starts
+                link.turns.stop();
+                // a link that a turn works on now is not in its slot: that turn ends with the hub
+                if let Some(l) = saman::lock(&link.link).as_mut()
                     && let Some(m) = l.master.take()
                 {
                     m.owner.detach();
@@ -612,61 +685,44 @@ mod openssh_impl {
     }
 
     impl Transport for OpensshTransport {
+        fn start(&self, tree: &saman::tree::Tree) {
+            // once: a second start keeps the first tree
+            annall::done(
+                self.owners.set(tree.clone()).map_err(|_| "set"),
+                "the transport's tree",
+            );
+        }
+
         fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
             Box::pin(async move {
                 r.check()
                     .map_err(|e| LinkError::Refused(e.message().to_owned()))?;
-                let link = self.link_for(r);
-                let mut l = link.lock().await;
-                let mut permits =
-                    l.budget
-                        .clone()
-                        .try_acquire_many_owned(SESSIONS)
-                        .map_err(|_| {
-                            LinkError::Refused(format!("{}'s sessions are open already", r.name))
-                        })?;
-                l.cfg = r.clone();
-                let (dir, name, text) = (
-                    self.runtime_dir.clone(),
-                    r.name.clone(),
-                    ssh_config::render(r),
-                );
-                clock::blocking(move |b| ssh_config::write(b, &dir, &name, &text))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|w| w.map_err(|e| e.to_string()))
-                    .map_err(|e| {
-                        LinkError::Refused(format!("writing {}'s ssh config: {e}", r.name))
-                    })?;
-                let handle = self.master(&mut l).await.map_err(|e| for_runner(r, e))?;
-                // the link answers, and no login stands in the way, before any session of ours starts
-                noop(&handle).await.map_err(|e| for_runner(r, e))?;
-                let heard = Arc::new(Heard::default());
-                let (p1, p2) = (permits.split(1), permits.split(1));
-                let (Some(p1), Some(p2)) = (p1, p2) else {
-                    unreachable!("three permits were taken")
-                };
-                let control = session(&handle, &r.remote.control, Some(heard.clone()), p1).await?;
-                let bulk_in = session(&handle, &r.remote.bulk_in, None, p2).await?;
-                let bulk_out = session(&handle, &r.remote.bulk_out, None, permits).await?;
-                l.heard = Arc::downgrade(&heard);
-                Ok(Channels {
-                    control,
-                    bulk_in,
-                    bulk_out,
+                let link = self.link_for(r)?;
+                let (runtime_dir, cfg) = (self.runtime_dir.clone(), r.clone());
+                link.turn(move |mut l| async move {
+                    let out = open_link(&runtime_dir, &cfg, &mut l).await;
+                    (l, out)
                 })
+                .await
             })
         }
 
         fn round_trip<'a>(&'a self, r: &'a str) -> BoxFuture<'a, Result<Duration, LinkError>> {
             Box::pin(async move {
                 let link = self.link(r).ok_or(LinkError::Lost)?;
-                let (handle, permit, heard) = {
-                    let mut l = link.lock().await;
-                    let handle = self.master(&mut l).await?;
-                    let permit = l.budget.clone().try_acquire_owned().ok();
-                    (handle, permit, l.heard.upgrade())
-                };
+                let runtime_dir = self.runtime_dir.clone();
+                let (handle, permit, heard) = link
+                    .turn(move |mut l| async move {
+                        let out = match master(&runtime_dir, &mut l).await {
+                            Ok(handle) => {
+                                let permit = l.budget.clone().try_acquire_owned().ok();
+                                Ok((handle, permit, l.heard.upgrade()))
+                            }
+                            Err(e) => Err(e),
+                        };
+                        (l, out)
+                    })
+                    .await?;
                 match (permit, heard) {
                     (Some(_permit), _) => noop(&handle).await,
                     (None, Some(heard)) => {
@@ -686,19 +742,12 @@ mod openssh_impl {
         fn replace_master<'a>(&'a self, r: &'a str) -> BoxFuture<'a, Result<(), LinkError>> {
             Box::pin(async move {
                 let link = self.link(r).ok_or(LinkError::Lost)?;
-                let mut l = link.lock().await;
-                if let Some(m) = l.master.take() {
-                    m.stop_listening().await;
-                }
-                let dir = control_dir_async(&self.runtime_dir, r)
-                    .await
-                    .map_err(|e| LinkError::Refused(format!("{r}'s master socket folder: {e}")))?;
-                let config = ssh_config::path(&self.runtime_dir, r);
-                let owner = dial(&config, &dir, &l.cfg.host)
-                    .await
-                    .map_err(|e| for_runner(&l.cfg, e))?;
-                l.master = Some(Master::new(owner));
-                Ok(())
+                let (runtime_dir, name) = (self.runtime_dir.clone(), r.to_string());
+                link.turn(move |mut l| async move {
+                    let out = replace_link_master(&runtime_dir, &name, &mut l).await;
+                    (l, out)
+                })
+                .await
             })
         }
 
@@ -706,7 +755,18 @@ mod openssh_impl {
             Box::pin(async move {
                 let link = saman::lock(&self.links).remove(r);
                 let master = match link {
-                    Some(link) => link.lock().await.master.take(),
+                    Some(link) => {
+                        let master = link
+                            .turn(|mut l| async move {
+                                let master = l.master.take();
+                                (l, Ok(master))
+                            })
+                            .await
+                            .unwrap_or(None);
+                        // the slot left the table: nothing asks its owner again, so the owner ends with the link
+                        link.turns.stop();
+                        master
+                    }
                     None => None,
                 };
                 if let Some(m) = master {
@@ -714,6 +774,68 @@ mod openssh_impl {
                 }
             })
         }
+    }
+
+    /// The channels of runner CFG's link L: its budget taken, its ssh config written, its master reached, the three
+    /// sessions started. One turn of the link ([`Slot::turn`]).
+    async fn open_link(
+        runtime_dir: &Path,
+        r: &RunnerCfg,
+        l: &mut Link,
+    ) -> Result<Channels, LinkError> {
+        let mut permits = l
+            .budget
+            .clone()
+            .try_acquire_many_owned(SESSIONS)
+            .map_err(|_| LinkError::Refused(format!("{}'s sessions are open already", r.name)))?;
+        l.cfg = r.clone();
+        let (dir, name, text) = (
+            runtime_dir.to_path_buf(),
+            r.name.clone(),
+            ssh_config::render(r),
+        );
+        clock::blocking(move |b| ssh_config::write(b, &dir, &name, &text))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|w| w.map_err(|e| e.to_string()))
+            .map_err(|e| LinkError::Refused(format!("writing {}'s ssh config: {e}", r.name)))?;
+        let handle = master(runtime_dir, l).await.map_err(|e| for_runner(r, e))?;
+        // the link answers, and no login stands in the way, before any session of ours starts
+        noop(&handle).await.map_err(|e| for_runner(r, e))?;
+        let heard = Arc::new(Heard::default());
+        let (p1, p2) = (permits.split(1), permits.split(1));
+        let (Some(p1), Some(p2)) = (p1, p2) else {
+            unreachable!("three permits were taken")
+        };
+        let control = session(&handle, &r.remote.control, Some(heard.clone()), p1).await?;
+        let bulk_in = session(&handle, &r.remote.bulk_in, None, p2).await?;
+        let bulk_out = session(&handle, &r.remote.bulk_out, None, permits).await?;
+        l.heard = Arc::downgrade(&heard);
+        Ok(Channels {
+            control,
+            bulk_in,
+            bulk_out,
+        })
+    }
+
+    /// Link L's master stopped listening and a new one dialled. One turn of the link ([`Slot::turn`]).
+    async fn replace_link_master(
+        runtime_dir: &Path,
+        r: &str,
+        l: &mut Link,
+    ) -> Result<(), LinkError> {
+        if let Some(m) = l.master.take() {
+            m.stop_listening().await;
+        }
+        let dir = control_dir_async(runtime_dir, r)
+            .await
+            .map_err(|e| LinkError::Refused(format!("{r}'s master socket folder: {e}")))?;
+        let config = ssh_config::path(runtime_dir, r);
+        let owner = dial(&config, &dir, &l.cfg.host)
+            .await
+            .map_err(|e| for_runner(&l.cfg, e))?;
+        l.master = Some(Master::new(owner));
+        Ok(())
     }
 
     /// What applies to HOST's connection under the generated CONFIG: `ssh -G -F CONFIG HOST`, which reads the configs

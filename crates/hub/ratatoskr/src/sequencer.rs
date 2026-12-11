@@ -304,8 +304,11 @@ pub struct Sequencer {
     /// A connection's socket became readable.
     kick: Notify,
     markers: AtomicU64,
-    /// Held while a round of reads and serving steps runs, and by [`Sequencer::end`].
-    step: tokio::sync::Mutex<()>,
+    /// Whether a round of reads and serving steps runs: written under its lock by [`Sequencer::run`] only, which sets it
+    /// before the round and clears it after, never across an await of the lock. [`Sequencer::end`] waits for it to clear.
+    stepping: Mutex<bool>,
+    /// Told when a round ends.
+    stepped: Notify,
     /// The hub ends: nothing more is served.
     ended: AtomicBool,
 }
@@ -321,7 +324,8 @@ impl Sequencer {
             eof: Mutex::new(BTreeSet::new()),
             kick: Notify::new(),
             markers: AtomicU64::new(0),
-            step: tokio::sync::Mutex::new(()),
+            stepping: Mutex::new(false),
+            stepped: Notify::new(),
             ended: AtomicBool::new(false),
         }
     }
@@ -369,8 +373,24 @@ impl Sequencer {
     /// what is still held is released in key order, and every connection's queue is written.  Each wait is bounded by
     /// [`END_WITHIN`] of real time (the virtual clock stands still), and one that runs out is logged.
     pub async fn end(&self) {
-        let step = clock::real_timeout(END_WITHIN, self.step.lock()).await;
-        if step.is_err() {
+        let idle = clock::real_timeout(END_WITHIN, async {
+            loop {
+                let changed = self.stepped.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                {
+                    let stepping = lock(&self.stepping);
+                    if !*stepping {
+                        // under the same lock as the start of a step: none starts after this
+                        self.ended.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
+                changed.await;
+            }
+        })
+        .await;
+        if idle.is_err() {
             tracing::warn!("the hub ends while a request is still being served");
         }
         self.ended.store(true, Ordering::SeqCst);
@@ -391,13 +411,18 @@ impl Sequencer {
             self.kick.notified().await;
             // until a read brings nothing to serve
             loop {
-                let _step = self.step.lock().await;
-                if self.ended.load(Ordering::SeqCst) {
-                    return;
+                {
+                    let mut stepping = lock(&self.stepping);
+                    if self.ended.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    *stepping = true;
                 }
                 self.drain_all().await;
                 let served = self.serve_pending().await;
                 self.finish_ended();
+                *lock(&self.stepping) = false;
+                self.stepped.notify_waiters();
                 if !served && !self.order().wants_drain() {
                     break;
                 }

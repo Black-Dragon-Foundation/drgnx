@@ -389,12 +389,14 @@ pub(crate) mod tests {
         let coord = crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, file))
             .await
             .unwrap();
-        Arc::new(Front::new(
+        let f = Arc::new(Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             work_db,
             coord,
-        ))
+        ));
+        f.start_owners();
+        f
     }
 
     /// A user connection: its hello said proto 1 with a valid proof.

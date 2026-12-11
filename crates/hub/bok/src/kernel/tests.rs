@@ -419,13 +419,16 @@ fn a_kernel_that_floods_the_hub_is_killed() {
             &key,
             &Message::request("kernel", "status", json!({"execution_state": "idle"})),
         );
-        let peer = tokio::sync::Mutex::new(peer);
+        // taken for each send and put back after it: no lock is held across the await
+        let peer = std::sync::Mutex::new(Some(peer));
         skuld::wait_until_async("ready", 30, || async {
-            peer.lock().await.iopub.send(st.clone()).await.unwrap();
+            let mut p = saman::lock(&peer).take().unwrap();
+            p.iopub.send(st.clone()).await.unwrap();
+            *saman::lock(&peer) = Some(p);
             start.is_finished().then_some(())
         })
         .await;
-        let mut peer = peer.into_inner();
+        let mut peer = saman::lock(&peer).take().unwrap();
         let mut kernel = start.await.unwrap().unwrap();
         let big = json!({"name": "stdout", "text": "x".repeat(60_000)});
         for _ in 0..8 {

@@ -167,6 +167,8 @@ struct Snapshot {
     approved: Vec<Arc<Plugin>>,
     /// Every plugin's row, as of the look.
     rows: Vec<PluginRow>,
+    /// The ticket of the look that wrote this: a look that began earlier does not replace it ([`Plugins::sync`]).
+    applied: u64,
 }
 
 struct Open {
@@ -187,8 +189,9 @@ pub struct Plugins {
     /// The old approvals of `runtime.db` taken over, once ([`adopt`]).
     adopted: tokio::sync::OnceCell<()>,
     snap: Mutex<Snapshot>,
-    /// One look at a time: two racing syncs would each announce the same change.
-    looking: tokio::sync::Mutex<()>,
+    /// The tickets of the looks, in the order they began: two racing syncs never announce the same change (the diff and
+    /// the write are one step under `snap`), and the one that began first never replaces the later one's result.
+    looking: std::sync::atomic::AtomicU64,
     /// The network plugins reach, made at the first [`host_io`].
     net: OnceLock<Arc<hub_io::Net>>,
     /// The plugin host, started at the first plugin call ([`Plugins::host`]).
@@ -462,7 +465,10 @@ impl Plugins {
 
     /// The folder is read again: the list, and what changed since the last look (every plugin at the first).
     pub async fn sync(&self) -> Result<Synced, Error> {
-        let _one = self.looking.lock().await;
+        let ticket = self
+            .looking
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
         let o = self.ready().await?;
         let root = o.root.clone();
         let present = root.is_dir();
@@ -551,6 +557,14 @@ impl Plugins {
         let mut changes = Vec::new();
         {
             let mut snap = lock(&self.snap);
+            // a look that began later has written already: its rows are newer, and this look announces nothing
+            if snap.applied > ticket {
+                return Ok(Synced {
+                    rows: snap.rows.clone(),
+                    changes: Vec::new(),
+                });
+            }
+            snap.applied = ticket;
             let now: BTreeMap<String, PluginState> =
                 rows.iter().map(|r| (r.name.clone(), r.state)).collect();
             for (name, state) in &now {

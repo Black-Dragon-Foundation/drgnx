@@ -683,12 +683,14 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let rig = Rig::new(b, &[]);
+            let owners = saman::tree::Tree::strict("rerank-test", saman::tree::Mode::Together);
             let lane = RerankEngine::new(RerankSpec {
                 exe: rig.exe.clone(),
                 gguf: rig.dir.path().join("reranker.gguf"),
                 device: Some("ROCm0".into()),
                 limits: ratatoskr::search::engine_limits::Limits::default(),
                 systemd: None,
+                owners: owners.clone(),
             });
             let docs = vec![
                 "Bananas ripen faster in a paper bag.".to_string(),
@@ -715,6 +717,7 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
             lane.score("sort a list", &docs).await.unwrap();
             assert_eq!(rig.starts(b).len(), 1);
             lane.close().await;
+            owners.stop(&saman::Cancel::new()).await;
         })
     })
     .unwrap();
@@ -729,6 +732,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let rig = Rig::new(b, &[]);
+            let owners = saman::tree::Tree::strict("rerank-test", saman::tree::Mode::Together);
             for device in [None, Some("none".to_string())] {
                 let lane = RerankEngine::new(RerankSpec {
                     exe: rig.exe.clone(),
@@ -736,6 +740,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
                     device,
                     limits: ratatoskr::search::engine_limits::Limits::default(),
                     systemd: None,
+                    owners: owners.clone(),
                 });
                 let docs = vec!["a".to_string(), "b".to_string()];
                 let err = lane.score("q", &docs).await.unwrap_err().to_string();
@@ -745,6 +750,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
                 );
             }
             assert!(rig.starts(b).is_empty(), "no server was started");
+            owners.stop(&saman::Cancel::new()).await;
         })
     })
     .unwrap();

@@ -550,6 +550,8 @@ pub struct WorkerSpec {
     pub power_root: PathBuf,
     /// Arguments after the hub's own (test-hooks switches); the last `--device` counts.
     pub test_args: Vec<String>,
+    /// The stop tree the worker's owner of turns starts in.
+    pub owners: saman::tree::Tree,
 }
 
 /// Which worker a request wants.
@@ -621,8 +623,24 @@ impl Live {
 /// query can go while a doc request is in flight. A worker that dies inside a request is started again and the request
 /// sent again, once.
 pub struct WorkerEmbedder {
+    core: Arc<Core>,
+    /// Runs each attach (the check, the start and the send of one request) and each end of the worker, one at a time.
+    turns: saman::ordered::Ordered,
+}
+
+impl std::ops::Deref for WorkerEmbedder {
+    type Target = Core;
+
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
+
+/// The worker's state: what a turn of [`WorkerEmbedder`] works on.
+pub struct Core {
     spec: WorkerSpec,
-    live: tokio::sync::Mutex<Option<Live>>,
+    /// The worker, in its slot between the turns: a turn takes it out and puts it back.
+    live: Mutex<Option<Live>>,
     facts: Arc<Mutex<WorkerFacts>>,
     next: AtomicU64,
     /// [`WorkerEmbedder::stop`] ran: no request starts a worker again.
@@ -634,20 +652,29 @@ pub struct WorkerEmbedder {
 }
 
 impl WorkerEmbedder {
+    /// The handle on the worker of SPEC, its owner of turns started in `spec.owners` (on the runtime the caller runs
+    /// in) before the first request.
     pub fn new(spec: WorkerSpec) -> WorkerEmbedder {
+        let turns = saman::ordered::Ordered::new("embed-worker-turns");
+        turns.start(&spec.owners);
         WorkerEmbedder {
-            spec,
-            live: tokio::sync::Mutex::new(None),
-            facts: Arc::new(Mutex::new(WorkerFacts::default())),
-            next: AtomicU64::new(1),
-            stopped: std::sync::atomic::AtomicBool::new(false),
-            sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
-                "embed-worker",
-                saman::supervise::Policy::Transient,
-            ))),
+            core: Arc::new(Core {
+                spec,
+                live: Mutex::new(None),
+                facts: Arc::new(Mutex::new(WorkerFacts::default())),
+                next: AtomicU64::new(1),
+                stopped: std::sync::atomic::AtomicBool::new(false),
+                sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
+                    "embed-worker",
+                    saman::supervise::Policy::Transient,
+                ))),
+            }),
+            turns,
         }
     }
+}
 
+impl Core {
     /// A worker process was started.
     fn spawned(&self) {
         saman::lock(&self.sup).started();
@@ -771,6 +798,74 @@ impl WorkerEmbedder {
         })
     }
 
+    /// The worker in the slot taken out for one turn ([`Core::attached`]) and put back after it.
+    async fn attach(
+        &self,
+        id: u64,
+        line: &str,
+        mode: Option<Mode>,
+    ) -> Result<(oneshot::Receiver<Reply>, Arc<Mutex<Pending>>), EmbedError> {
+        let mut live = saman::lock(&self.live).take();
+        let out = self.attached(&mut live, id, line, mode).await;
+        *saman::lock(&self.live) = live;
+        out
+    }
+
+    /// The worker LIVE running (started first when none runs or the running one is of another mode) and the request LINE
+    /// sent to it: the reply's receiver and the worker's pending map.
+    async fn attached(
+        &self,
+        live: &mut Option<Live>,
+        id: u64,
+        line: &str,
+        mode: Option<Mode>,
+    ) -> Result<(oneshot::Receiver<Reply>, Arc<Mutex<Pending>>), EmbedError> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return Err(EmbedError("the embed worker has ended with the hub".into()));
+        }
+        if live
+            .as_ref()
+            .is_some_and(|l| l.dead() || mode.is_some_and(|m| m != l.mode))
+        {
+            if let Some(l) = live.as_ref() {
+                self.ended(&l.pending);
+            }
+            *live = None; // its stdin closes: that worker exits after what it is doing
+        }
+        if live.is_none() {
+            // down for its crashes: no start until the hub restarts, and the request has the reason
+            if let Some(why) = saman::lock(&self.sup).refusal() {
+                return Err(EmbedError(why));
+            }
+            let m = match mode {
+                Some(m) => m,
+                None => self.power_mode().await,
+            };
+            *live = Some(self.spawn(m).await?);
+        }
+        let l = live.as_mut().expect("started");
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut p = saman::lock(&l.pending);
+            p.waiting.insert(id, tx);
+        }
+        let sent = l.stdin.as_mut().is_some_and(|s| {
+            s.write_all(line.as_bytes())
+                .and_then(|()| s.flush())
+                .is_ok()
+        });
+        if !sent {
+            let mut p = saman::lock(&l.pending);
+            p.dead = true;
+            if let Some(w) = p.waiting.remove(&id) {
+                annall::done(w.send(Reply::Crashed), "w send");
+            }
+        }
+        Ok((rx, l.pending.clone()))
+    }
+}
+
+impl WorkerEmbedder {
     /// One request, its worker started first when none runs or the running one is of another mode (MODE none: any
     /// running worker will do). A crash inside the request starts another worker and sends it again, once.
     async fn call(
@@ -785,52 +880,13 @@ impl WorkerEmbedder {
             .to_string()
             + "\n";
         for _ in 0..2 {
-            let reply = {
-                let mut live = self.live.lock().await;
-                if self.stopped.load(Ordering::SeqCst) {
-                    return Err(EmbedError("the embed worker has ended with the hub".into()));
-                }
-                if live
-                    .as_ref()
-                    .is_some_and(|l| l.dead() || mode.is_some_and(|m| m != l.mode))
-                {
-                    if let Some(l) = live.as_ref() {
-                        self.ended(&l.pending);
-                    }
-                    *live = None; // its stdin closes: that worker exits after what it is doing
-                }
-                if live.is_none() {
-                    // down for its crashes: no start until the hub restarts, and the request has the reason
-                    if let Some(why) = saman::lock(&self.sup).refusal() {
-                        return Err(EmbedError(why));
-                    }
-                    let m = match mode {
-                        Some(m) => m,
-                        None => self.power_mode().await,
-                    };
-                    *live = Some(self.spawn(m).await?);
-                }
-                let l = live.as_mut().expect("started");
-                let (tx, rx) = oneshot::channel();
-                {
-                    let mut p = saman::lock(&l.pending);
-                    p.waiting.insert(id, tx);
-                }
-                let sent = l.stdin.as_mut().is_some_and(|s| {
-                    s.write_all(line.as_bytes())
-                        .and_then(|()| s.flush())
-                        .is_ok()
-                });
-                if !sent {
-                    let mut p = saman::lock(&l.pending);
-                    p.dead = true;
-                    if let Some(w) = p.waiting.remove(&id) {
-                        annall::done(w.send(Reply::Crashed), "w send");
-                    }
-                }
-                (rx, l.pending.clone())
-            };
-            let (reply, pending) = reply;
+            let (core, line) = (self.core.clone(), line.clone());
+            let attached = self
+                .turns
+                .run(async move { core.attach(id, &line, mode).await })
+                .await
+                .map_err(|e| EmbedError(e.to_string()))??;
+            let (reply, pending) = attached;
             match crate::clock::real(reply).await {
                 Ok(Reply::Vectors(v)) => return Ok(v),
                 Ok(Reply::Error(e)) => return Err(EmbedError(e)),
@@ -886,7 +942,13 @@ impl WorkerEmbedder {
     /// worker runs.
     pub async fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        let live = self.live.lock().await.take();
+        // after the attach that runs now: it puts its worker in the slot, and the stop takes it from there
+        let core = self.core.clone();
+        let live = self
+            .turns
+            .run(async move { saman::lock(&core.live).take() })
+            .await
+            .unwrap_or(None);
         let Some(mut l) = live else { return };
         self.ended(&l.pending);
         if !l.dead() {
@@ -905,11 +967,21 @@ impl WorkerEmbedder {
 
     /// Ends the worker (its stdin closes): a power change, or the project's end.
     pub async fn close(&self) {
-        let mut live = self.live.lock().await;
-        if let Some(l) = live.as_ref() {
-            self.ended(&l.pending);
+        let core = self.core.clone();
+        let ended = self
+            .turns
+            .run(async move {
+                let old = saman::lock(&core.live).take();
+                if let Some(l) = &old {
+                    core.ended(&l.pending);
+                }
+                // its stdin closes: that worker exits after what it is doing
+                drop(old);
+            })
+            .await;
+        if let Err(e) = ended {
+            tracing::debug!("search: the embed worker's end was not run: {e}");
         }
-        *live = None;
     }
 }
 

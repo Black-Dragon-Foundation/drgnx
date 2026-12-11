@@ -102,6 +102,11 @@ fn hub(e: &Env, mode: TreeMode) -> (HubGit, Rows) {
             e.snaps.clone(),
             Arc::new(move |r| saman::lock(&sink).push(r)),
         );
+    // the owners run on the test's runtime, in a strict tree that the git keeps (its drop asks them to end)
+    h.start(&saman::tree::Tree::strict(
+        "test-git",
+        saman::tree::Mode::Together,
+    ));
     (h, rows)
 }
 

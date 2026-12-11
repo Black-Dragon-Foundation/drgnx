@@ -133,11 +133,23 @@ impl GatePolicy for Policy {
     }
 }
 
+/// The git, with its owners started on the runtime the test runs in, in a strict tree that the git keeps and that drops
+/// with it (the git's drop asks the owners to end).
+fn started(h: HubGit) -> HubGit {
+    h.start(&saman::tree::Tree::strict(
+        "test-git",
+        saman::tree::Mode::Together,
+    ));
+    h
+}
+
 fn hub(e: &Env, mode: TreeMode, p: Policy, db: Option<urdr::Handle>) -> HubGit {
-    HubGit::new(e.root.clone(), mode, Box::new(p), db).with_env(vec![(
-        stig::HOME_VAR.into(),
-        e.home.to_string_lossy().into_owned(),
-    )])
+    started(
+        HubGit::new(e.root.clone(), mode, Box::new(p), db).with_env(vec![(
+            stig::HOME_VAR.into(),
+            e.home.to_string_lossy().into_owned(),
+        )]),
+    )
 }
 
 /// Accept every path of the task as it is now.
@@ -157,6 +169,17 @@ impl GatePolicy for Shared {
 }
 
 fn shared(
+    e: &Env,
+    mode: TreeMode,
+    p: Policy,
+    db: Option<urdr::Handle>,
+) -> (HubGit, std::sync::Arc<Policy>) {
+    let (h, p) = shared_unstarted(e, mode, p, db);
+    (started(h), p)
+}
+
+/// [`shared`] with the owners not started: for a row that runs outside any runtime and starts them on its own.
+fn shared_unstarted(
     e: &Env,
     mode: TreeMode,
     p: Policy,
@@ -330,8 +353,11 @@ fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
         let (tx, rx) = std::sync::mpsc::channel();
         saman::spawn_thread("ratatoskr:tests", move |b| {
             let e = env_in(b);
-            let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
+            let (h, _) = shared_unstarted(&e, TreeMode::Snapshot, Policy::default(), None);
             let rt = saman::Executor::new(1).unwrap();
+            // the owners run on the runtime this row makes
+            let owners = saman::tree::Tree::strict("test-git", saman::tree::Mode::Together);
+            rt.block_on(async { h.start(&owners) });
             let a = rt
                 .block_on(h.task_worktree(&e.repo, "r1", "a", &base_in(b, &e)))
                 .unwrap();

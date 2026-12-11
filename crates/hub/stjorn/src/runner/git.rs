@@ -60,6 +60,88 @@ struct Checked {
     cleared: bool,
 }
 
+/// One git process with its deadline and environment: the login shell's variables, then `env`, then EXTRA.
+async fn run_git(
+    deadline: Duration,
+    shell: &crate::shell_env::ShellEnv,
+    env: &[(String, String)],
+    dir: Option<&Path>,
+    args: &[&str],
+    extra: &[(&str, &str)],
+) -> Result<String, GitError> {
+    let what = format!("git {}", args.join(" "));
+    let mut c = Command::new("git");
+    c.args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .deadline(deadline);
+    for (k, v) in shell.overlay() {
+        c.env(k, v);
+    }
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    for (k, v) in extra {
+        c.env(k, v);
+    }
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
+    let out = crate::clock::timeout(deadline, c.output_async())
+        .await
+        .map_err(|_| err(what.clone(), "past its deadline"))?
+        .map_err(|e| err(what.clone(), e.to_string()))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(err(
+            what,
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ))
+    }
+}
+
+/// [`HubGit`]'s way to run git, owned ([`HubGit::ctx`]).
+struct GitCtx {
+    deadline: Duration,
+    env: Vec<(String, String)>,
+    shell: crate::shell_env::ShellEnv,
+}
+
+impl GitCtx {
+    async fn git_in(&self, dir: &Path, args: &[&str]) -> Result<String, GitError> {
+        run_git(self.deadline, &self.shell, &self.env, Some(dir), args, &[]).await
+    }
+
+    async fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, GitError> {
+        run_git(self.deadline, &self.shell, &self.env, dir, args, &[]).await
+    }
+}
+
+/// RUN's store under ROOT, cloned from REPO or fetched from it so its branches are REPO's now (a job of `stores`).
+async fn fresh_store(
+    ctx: &GitCtx,
+    root: &Path,
+    repo: &Path,
+    run: &str,
+) -> Result<PathBuf, GitError> {
+    let store = root.join(format!("{run}.git"));
+    let r = repo.to_string_lossy().into_owned();
+    if store.exists() {
+        ctx.git_in(
+            &store,
+            &["fetch", "-q", "--no-tags", &r, "+refs/heads/*:refs/heads/*"],
+        )
+        .await?;
+    } else {
+        let s = store.to_string_lossy().into_owned();
+        ctx.run(None, &["clone", "-q", "--bare", "--no-hardlinks", &r, &s])
+            .await?;
+    }
+    Ok(store)
+}
+
 /// The hub's git for plan runs.
 pub struct HubGit {
     root: PathBuf,
@@ -71,14 +153,25 @@ pub struct HubGit {
     /// The login shell's variables the editor sent (`env/set`), under `env`.
     shell: crate::shell_env::ShellEnv,
     checked: Mutex<HashMap<String, Checked>>,
-    /// Held while a run store is cloned, fetched or copied: a run's tasks start at once, and two clones (or a fetch
-    /// into a half-made clone) of one store fail.
-    stores: tokio::sync::Mutex<()>,
-    /// Held while a branch's tree is made (`add`, and `prune` when git still lists a tree whose folder is gone): two
-    /// makers at once had the losing `worktree add` remove the winner's folder on its way out.
-    making: tokio::sync::Mutex<()>,
+    /// Runs a run store's clone, fetch and copy as one turn each: a run's tasks start at once, and two clones (or a fetch
+    /// into a half-made clone) of one store fail. Started by [`HubGit::start`].
+    stores: saman::ordered::Ordered,
+    /// Runs a branch's tree's making as one turn (`add`, and `prune` when git still lists a tree whose folder is gone): two
+    /// makers at once had the losing `worktree add` remove the winner's folder on its way out. Started by
+    /// [`HubGit::start`].
+    making: saman::ordered::Ordered,
     /// Where each new tree branched from (`work::bases`): the folder of the base snapshots and who is told.
     bases: Option<(PathBuf, BaseSink)>,
+    /// The stop tree the owners started in: kept, so it outlives them whoever drops first. The drop asks the owners.
+    owners: std::sync::OnceLock<saman::tree::Tree>,
+}
+
+impl Drop for HubGit {
+    /// Only asks: the owners end by themselves, and nothing waits for them here.
+    fn drop(&mut self) {
+        self.stores.stop();
+        self.making.stop();
+    }
 }
 
 /// Told, once per tree the hub makes, where it branched from.
@@ -136,10 +229,20 @@ impl HubGit {
             env: Vec::new(),
             shell: crate::shell_env::ShellEnv::default(),
             checked: Mutex::new(HashMap::new()),
-            stores: tokio::sync::Mutex::new(()),
-            making: tokio::sync::Mutex::new(()),
+            stores: saman::ordered::Ordered::new("runner-git-stores"),
+            making: saman::ordered::Ordered::new("runner-git-making"),
             bases: None,
+            owners: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The owners of the store and tree turns started in TREE, on the runtime the caller runs in, before the first one.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        if self.owners.set(tree.clone()).is_err() {
+            return;
+        }
+        self.stores.start(tree);
+        self.making.start(tree);
     }
 
     /// Tell SINK where each tree made from now on branched from; the base snapshots go under SNAP_ROOT.
@@ -179,36 +282,15 @@ impl HubGit {
         args: &[&str],
         extra: &[(&str, &str)],
     ) -> Result<String, GitError> {
-        let what = format!("git {}", args.join(" "));
-        let mut c = Command::new("git");
-        c.args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("LC_ALL", "C")
-            .deadline(self.deadline);
-        for (k, v) in self.shell.overlay() {
-            c.env(k, v);
-        }
-        for (k, v) in &self.env {
-            c.env(k, v);
-        }
-        for (k, v) in extra {
-            c.env(k, v);
-        }
-        if let Some(d) = dir {
-            c.current_dir(d);
-        }
-        let out = crate::clock::timeout(self.deadline, c.output_async())
-            .await
-            .map_err(|_| err(what.clone(), "past its deadline"))?
-            .map_err(|e| err(what.clone(), e.to_string()))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            Err(err(
-                what,
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ))
+        run_git(self.deadline, &self.shell, &self.env, dir, args, extra).await
+    }
+
+    /// What git needs of this, owned: for a job of an owner of turns, which holds nothing of the borrow of `self`.
+    fn ctx(&self) -> GitCtx {
+        GitCtx {
+            deadline: self.deadline,
+            env: self.env.clone(),
+            shell: self.shell.clone(),
         }
     }
 
@@ -624,24 +706,6 @@ impl HubGit {
 
     // ---- trees ----
 
-    /// RUN's store, cloned from REPO or fetched from it so its branches are REPO's now (the caller holds `stores`).
-    async fn fresh_store(&self, repo: &Path, run: &str) -> Result<PathBuf, GitError> {
-        let store = self.root.join(format!("{run}.git"));
-        let r = repo.to_string_lossy().into_owned();
-        if store.exists() {
-            self.git_in(
-                &store,
-                &["fetch", "-q", "--no-tags", &r, "+refs/heads/*:refs/heads/*"],
-            )
-            .await?;
-        } else {
-            let s = store.to_string_lossy().into_owned();
-            self.run(None, &["clone", "-q", "--bare", "--no-hardlinks", &r, &s])
-                .await?;
-        }
-        Ok(store)
-    }
-
     async fn make_tree(
         &self,
         repo: &Path,
@@ -705,16 +769,28 @@ impl HubGit {
             }
             TreeMode::Snapshot => {
                 let dot_git = path.join(".git").to_string_lossy().into_owned();
-                {
-                    let _one = self.stores.lock().await;
-                    let store = self.fresh_store(repo, run).await?;
-                    self.git_in(&store, &["cat-file", "-e", &format!("{base}^{{commit}}")])
-                        .await?;
-                    make_dir(&path)
-                        .await
-                        .map_err(|e| err("task_worktree", e.to_string()))?;
-                    reflink_copy(&store.to_string_lossy(), &dot_git).await?;
-                }
+                // the run's store is cloned or fetched, and copied to the tree, as one turn of `stores`
+                let (ctx, root, from, name, want, at, copy_to) = (
+                    self.ctx(),
+                    self.root.clone(),
+                    repo.to_path_buf(),
+                    run.to_owned(),
+                    base.to_owned(),
+                    path.clone(),
+                    dot_git.clone(),
+                );
+                self.stores
+                    .run(async move {
+                        let store = fresh_store(&ctx, &root, &from, &name).await?;
+                        ctx.git_in(&store, &["cat-file", "-e", &format!("{want}^{{commit}}")])
+                            .await?;
+                        make_dir(&at)
+                            .await
+                            .map_err(|e| err("task_worktree", e.to_string()))?;
+                        reflink_copy(&store.to_string_lossy(), &copy_to).await
+                    })
+                    .await
+                    .map_err(|e| err("task_worktree", e.to_string()))??;
                 let g = format!("--git-dir={dot_git}");
                 self.run(None, &[&g, "config", "core.bare", "false"])
                     .await?;
@@ -948,8 +1024,11 @@ impl RunGit for HubGit {
             if path.exists() {
                 return Ok(());
             }
-            let _one = self.making.lock().await;
-            super::review::make_branch_tree(repo, branch, path).await
+            let (repo, branch, path) = (repo.to_path_buf(), branch.to_owned(), path.to_path_buf());
+            self.making
+                .run(async move { super::review::make_branch_tree(&repo, &branch, &path).await })
+                .await
+                .map_err(|e| err("branch_tree", e.to_string()))?
         })
     }
 
@@ -986,10 +1065,17 @@ impl RunGit for HubGit {
                 .await
                 .map_err(|e| err("rebuilt_base", e.to_string()))?
                 .ok_or_else(|| err("rebuilt_base", format!("no branch {branch} in the tree")))?;
-            let store = {
-                let _one = self.stores.lock().await;
-                self.fresh_store(repo, run).await?
-            };
+            let (ctx, root, from, name) = (
+                self.ctx(),
+                self.root.clone(),
+                repo.to_path_buf(),
+                run.to_owned(),
+            );
+            let store = self
+                .stores
+                .run(async move { fresh_store(&ctx, &root, &from, &name).await })
+                .await
+                .map_err(|e| err("rebuilt_base", e.to_string()))??;
             let objects = path.join(".git/objects").to_string_lossy().into_owned();
             let b = self
                 .run_env(

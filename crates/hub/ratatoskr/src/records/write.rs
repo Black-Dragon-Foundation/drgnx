@@ -16,11 +16,9 @@ mod tests {
     use std::path::PathBuf;
     use stjorn::records::fixture::Fix;
 
-    /// [`stjorn::records::fixture::fix`] from async code: one blocking hop.
+    /// [`stjorn::records::fixture::fixed`]: one blocking hop, and the owners of the fixture start.
     async fn fix() -> Fix {
-        crate::clock::blocking(stjorn::records::fixture::fix)
-            .await
-            .unwrap()
+        stjorn::records::fixture::fixed().await
     }
 
     fn user(f: &Fix) -> Actor {

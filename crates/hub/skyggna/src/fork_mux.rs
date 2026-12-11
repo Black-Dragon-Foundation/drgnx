@@ -23,14 +23,15 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(
     Ok(frame.map(|f| (f.headers, f.body)))
 }
 
-type Writer = tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>;
+/// The writer task's way in: a connection's id and a body, written to the shim in the order they came.
+type Writer = mpsc::UnboundedSender<(String, Vec<u8>)>;
 /// Each open connection's way to its reader: a body, or `None` at its close.
 type Routes = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Option<Vec<u8>>>>>>;
 
 /// Connections over one shim.
 #[derive(Clone)]
 pub struct Mux {
-    write: Arc<Writer>,
+    write: Writer,
     routes: Routes,
     next: Arc<AtomicU64>,
 }
@@ -48,8 +49,21 @@ impl Mux {
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
+        // the one task that writes to the shim: the connections' frames go out whole, one after another
+        let (write, mut frames) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
+        crate::clock::spawn("debug:fork-mux-write", async move {
+            let mut w = w;
+            while let Some((id, body)) = frames.recv().await {
+                if vor::frame::write(&mut w, &[("Drgnx-Conn", id.as_str())], &body)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
         let m = Mux {
-            write: Arc::new(tokio::sync::Mutex::new(Box::new(w))),
+            write,
             routes: Arc::default(),
             next: Arc::default(),
         };
@@ -104,11 +118,8 @@ impl Mux {
         crate::clock::spawn("debug:fork-mux-out", async move {
             let mut r = BufReader::new(&mut mr);
             while let Ok(Some((_, body))) = read_frame(&mut r).await {
-                let mut w = write.lock().await;
-                if vor::frame::write(&mut *w, &[("Drgnx-Conn", id.as_str())], &body)
-                    .await
-                    .is_err()
-                {
+                // the writer ended (the shim's pipe broke): this connection ends with it
+                if write.send((id.clone(), body)).is_err() {
                     return;
                 }
             }
