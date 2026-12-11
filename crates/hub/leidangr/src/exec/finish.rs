@@ -11,6 +11,29 @@ pub(super) fn queue_stop_answer(id: &str, stopped: villa::Result<Phase>) -> Resu
     }
 }
 
+/// Job ID is in [`Inner::watching`] while a watch of it lives (from its start to the end of its record), dropped with it
+/// whatever way the watch returns.
+struct Watching {
+    inner: Arc<Inner>,
+    id: String,
+}
+
+impl Watching {
+    fn new(inner: &Arc<Inner>, id: &str) -> Watching {
+        saman::lock(&inner.watching).insert(id.to_string());
+        Watching {
+            inner: inner.clone(),
+            id: id.to_string(),
+        }
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        saman::lock(&self.inner.watching).remove(&self.id);
+    }
+}
+
 impl Inner {
     /// The graph entity of a job that starts (best effort: a store that is not ready loses the record, not the job).
     pub(super) async fn record_start(&self, m: &Meta) -> Option<String> {
@@ -51,6 +74,7 @@ impl Inner {
         keyed: Option<Keyed>,
         guard: Option<GuardLimits>,
     ) {
+        let _watching = Watching::new(&self, id);
         let mut relay = relay;
         let mut acks = Vec::new();
         let Some(meta) = self.meta(id).await else {

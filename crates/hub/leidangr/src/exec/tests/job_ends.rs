@@ -170,6 +170,42 @@ fn ended_jobs_never_list_as_running_after_a_restart() {
     .unwrap();
 }
 
+/// [D] (the restart row of 2026-12-11: the supervisor's `dead-wait` held a session whose job had just ended, and the job's
+/// wake queued behind that hold for good) A job whose process is gone, and whose end the job layer is recording, is not a
+/// dead wait; one that nothing records is.
+#[test]
+fn a_job_whose_end_is_being_recorded_is_not_a_dead_wait() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let id = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    "sleep 30",
+                    Duration::from_secs(30),
+                ))
+                .await
+                .unwrap();
+            let inner = r.inner.get().unwrap().clone();
+            let pid = inner.meta(&id).await.unwrap().pid.expect("a process");
+            assert!(!r.process_gone(&id).await, "its process runs");
+            // the end is being recorded (the job layer's `finish` holds the id), then the process ends
+            saman::lock(&inner.finishing).insert(id.clone());
+            draugr::kill_group(pid, Duration::from_secs(5), &draugr::RealSignaller).await;
+            assert!(
+                !r.process_gone(&id).await,
+                "its end is being recorded: the process is gone, the job is not lost"
+            );
+            // nothing records it and nothing watches it: lost
+            saman::lock(&inner.finishing).remove(&id);
+            assert!(r.process_gone(&id).await, "nothing records its end");
+        })
+    })
+    .unwrap();
+}
+
 /// [D] (D1) An input job (a fetch artifact's download that failed on a runner) has a row of kind `input` naming the
 /// artifact, its log reads, and `job_end` gives the typed reason with the last lines of the log.
 #[test]
