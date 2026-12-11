@@ -526,6 +526,9 @@ pub struct Inner {
     hooks: Hooks,
     seq: AtomicU64,
     finishing: Mutex<HashSet<String>>,
+    /// The jobs a watch of this hub waits for or records the end of ([`Inner::watch`]): such a job whose process is gone
+    /// is ending, not lost ([`Runner::process_gone`]).
+    watching: Mutex<HashSet<String>>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// Every machine's queue (`runners::queue`): this machine's admission and the runners'.
     pub queue: Arc<Queue>,
@@ -1142,6 +1145,7 @@ impl Runner {
                 seq: AtomicU64::new(0),
                 queue,
                 finishing: Mutex::new(HashSet::new()),
+                watching: Mutex::new(HashSet::new()),
                 nets: Mutex::default(),
                 progress: Mutex::default(),
                 log_watches: Mutex::default(),
@@ -1465,11 +1469,15 @@ impl Runner {
         i.meta(id).await.is_some() && !eitri::fs::present_async(&i.dir(id).join(SHARED)).await
     }
 
-    /// Whether the job's row says running but its process is gone (the supervisor's `dead-wait`).
+    /// Whether the job's row says running but its process is gone and nothing of this hub is ending it (the supervisor's
+    /// `dead-wait`): a job whose watch waits for its end or records it is not lost, its end and its wake follow.
     pub async fn process_gone(&self, id: &str) -> bool {
         let Some(i) = self.inner.get() else {
             return false;
         };
+        if saman::lock(&i.watching).contains(id) || saman::lock(&i.finishing).contains(id) {
+            return false;
+        }
         match i.meta(id).await {
             Some(m) => match (m.pid, m.start_time) {
                 (Some(p), Some(t)) => {
