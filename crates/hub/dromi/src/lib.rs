@@ -478,7 +478,7 @@ mod run {
         // the developer dir is read from files: on the FS class, never this task's thread
         #[cfg(target_os = "macos")]
         let mac = saman::blocking::FS
-            .run("dromi-mac-context", |b| mac_context(b))
+            .run("dromi-mac-context", mac_context)
             .await
             .unwrap_or_default();
         #[cfg(not(target_os = "macos"))]
