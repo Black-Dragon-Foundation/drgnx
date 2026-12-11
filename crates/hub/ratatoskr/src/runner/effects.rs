@@ -120,7 +120,6 @@ pub(crate) mod tests {
 
     #[test]
     fn commit_links_to_the_turns_decision() {
-        saman::entry(|b2| {
         saman::Executor::new(2).unwrap().block_on(async move {
         let (d, first, commits) = crate::clock::blocking(|b| {
             let d = repo(b);
@@ -165,8 +164,10 @@ pub(crate) mod tests {
                         },
                     )?;
                 }
-                let made = link_commits_in(b2, tx, "s1", &repo_dir, &c2)?;
-                let again = link_commits_in(b2, tx, "s1", &repo_dir, &c2)?;
+                let made = saman::entry(|b| link_commits_in(b, tx, "s1", &repo_dir, &c2))
+                    .expect("a writer thread takes a token")?;
+                let again = saman::entry(|b| link_commits_in(b, tx, "s1", &repo_dir, &c2))
+                    .expect("a writer thread takes a token")?;
                 let mut st = tx.sql().prepare(
                     "select d.title from link l join entity d on d.n = l.dst join entity c on c.n = l.src \
                      where l.kind = 'implements' and c.kind = 'commit' and l.tx_to = ?1",
@@ -182,7 +183,6 @@ pub(crate) mod tests {
         assert!(again.is_empty());
         assert_eq!(linked, vec!["by a1".to_owned()]);
 })
-    }).unwrap();
     }
 
     #[test]
@@ -838,7 +838,6 @@ pub(crate) mod tests {
 
     #[test]
     fn plain_session_commits_are_linked() {
-        saman::entry(|b3| {
         saman::Executor::new(2).unwrap().block_on(async move {
         let (d, base, first) = crate::clock::blocking(|b| {
             let d = repo(b);
@@ -919,7 +918,8 @@ pub(crate) mod tests {
             .unwrap();
         let linked = db
             .write(meta(), move |tx| {
-                link_commits_in(b3, tx, "s1", &repo_dir, &commits)?;
+                saman::entry(|b| link_commits_in(b, tx, "s1", &repo_dir, &commits))
+                    .expect("a writer thread takes a token")?;
                 let mut st = tx.sql().prepare(
                     "select d.title from link l join entity d on d.n = l.dst join entity c on c.n = l.src \
                      where l.kind = 'implements' and c.kind = 'commit' and l.tx_to = ?1",
@@ -935,7 +935,6 @@ pub(crate) mod tests {
         assert_eq!(linked, vec!["chat decision".to_owned()]);
         let _only_when_used_elsewhere = &first;
 })
-    }).unwrap();
     }
 
     #[test]
