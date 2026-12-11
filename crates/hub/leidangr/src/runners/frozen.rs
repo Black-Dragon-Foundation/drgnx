@@ -291,13 +291,13 @@ mod tests {
                 rt.spawn("test:open", async move { FrozenFiles::open(&frozen).await })
             };
             assert!(
-                raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
+                raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1).is_ok(),
                 "opening waits for a git thread: {:?}",
                 GIT.now()
             );
             let probe = rt.spawn("test:probe", async { 1 });
             assert!(
-                raun::wait_for(Duration::from_secs(10), || probe.is_finished()),
+                raun::wait_for(Duration::from_secs(10), || probe.is_finished()).is_ok(),
                 "another task ran on the pool's only worker"
             );
             assert!(!opening.is_finished(), "opening went on without git");
@@ -311,7 +311,7 @@ mod tests {
                 })
             };
             assert!(
-                raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
+                raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1).is_ok(),
                 "reading waits for a git thread: {:?}",
                 GIT.now()
             );

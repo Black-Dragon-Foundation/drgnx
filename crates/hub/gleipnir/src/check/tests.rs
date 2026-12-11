@@ -17,6 +17,32 @@ fn why(stderr: Option<&str>, f: &HostFacts) -> (String, Option<String>) {
     explain(stderr, f, Tier::Full, 1)
 }
 
+/// A bwrap whose `--version` did not come in time is not a missing bwrap: the reason does not send the user to install
+/// one, and the check is late, not decided.
+#[test]
+fn a_bwrap_that_did_not_answer_is_not_a_missing_one() {
+    let f = HostFacts {
+        bwrap: None,
+        bwrap_late: true,
+        ..healthy()
+    };
+    let (reason, fix) = why(None, &f);
+    assert!(reason.contains("did not come in time"), "{reason}");
+    assert!(!reason.contains("not installed"), "{reason}");
+    assert!(!fix.unwrap().contains("install"));
+    let absent = HostFacts {
+        bwrap: None,
+        ..healthy()
+    };
+    assert!(why(None, &absent).0.contains("not installed"));
+    // the reduced tier has no bwrap to wait for
+    assert!(
+        !explain(None, &f, Tier::Reduced, 9)
+            .0
+            .contains("did not come")
+    );
+}
+
 #[test]
 fn explain_table() {
     // container beats everything, including a missing bwrap and an old kernel

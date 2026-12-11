@@ -61,16 +61,17 @@ fn buffers_changed_never_joins_a_thread_on_a_worker() {
             let (b, files) = (b.clone(), vec![file]);
             rt.spawn("test:changed", async move { b.changed(&files) })
         };
-        let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1);
+        let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1).is_ok();
         assert!(waits, "the lookup waits for a git thread: {:?}", GIT.now());
         let probe = rt.spawn("test:probe", async { 1 });
-        let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished());
+        let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished()).is_ok();
         assert!(free, "another task ran on the pool's only worker");
         assert!(changed.is_finished(), "the call itself never waits for git");
         held.release();
         let ended = raun::wait_for(Duration::from_secs(10), || {
             GIT.now().waiting == 0 && GIT.now().running == 0
-        });
+        })
+        .is_ok();
         assert!(ended, "the lookup ended: {:?}", GIT.now());
         rt.block_on(f.end_now());
     })

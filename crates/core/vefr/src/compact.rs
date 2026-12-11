@@ -8,9 +8,9 @@ use crate::buffer::Buffer;
 
 impl Buffer {
     /// Runs compaction steps until `budget` has passed on the clock (`stund`'s: virtual in a test), always at least
-    /// one step. Returns `true` when the pass reached the end of the text (the next call starts a new pass), `false`
-    /// when it stopped for the budget: call again to resume.
-    pub fn compact_idle(&mut self, budget: Duration) -> bool {
+    /// one step. `Ok` when the pass reached the end of the text (the next call starts a new pass); `Elapsed` when it
+    /// stopped for the budget: call again to resume.
+    pub fn compact_idle(&mut self, budget: Duration) -> Result<(), stund::Elapsed> {
         let start = stund::Instant::now();
         loop {
             let at = self.compact_at.unwrap_or(0);
@@ -18,11 +18,11 @@ impl Buffer {
                 Some(next) => self.compact_at = Some(next),
                 None => {
                     self.compact_at = None;
-                    return true;
+                    return Ok(());
                 }
             }
             if start.elapsed() >= budget {
-                return false;
+                return Err(stund::Elapsed);
             }
         }
     }

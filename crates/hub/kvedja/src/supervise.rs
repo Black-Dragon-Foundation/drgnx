@@ -346,8 +346,8 @@ pub fn systemd_start(
         }
         let state = sd.state(b, unit);
         if clock::real_now() >= deadline {
-            return Err(villa::Error::invalid(format!(
-                "the unit {unit} of the last hub is still there ({}) and no hub answers; systemd-run said: {}",
+            return Err(villa::Error::timeout(format!(
+                "gave up waiting: the unit {unit} of the last hub is still there ({}) and no hub answered yet; systemd-run said: {}",
                 if state.is_empty() {
                     "state unknown"
                 } else {
@@ -360,20 +360,21 @@ pub fn systemd_start(
     }
 }
 
-/// Wait until DEADLINE for process PID to have exited, calling PAUSE between looks: true once it has.
+/// Wait until DEADLINE for process PID to have exited, calling PAUSE between looks: `Ok` once it has; `Elapsed` when
+/// the deadline came first (the process was still there at the last look: nothing more is known).
 pub fn wait_exit(
     procs: &impl Procs,
     pid: u32,
     deadline: stund::real::Instant,
     mut pause: impl FnMut(),
-) -> bool {
+) -> Result<(), stund::Elapsed> {
     while procs.alive(pid) {
         if clock::real_now() >= deadline {
-            return false;
+            return Err(stund::Elapsed);
         }
         pause();
     }
-    true
+    Ok(())
 }
 
 /// PATH when it is a file owned by root that no one else can write, in a directory the same holds for.
@@ -608,7 +609,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     let deadline = clock::real_now() + timeout;
     // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
     // until it has ended (a killed one releases the lock at once)
-    if let Some(pid) = ending(b, &lock_path, deadline) {
+    if let Err(StillEnding(pid)) = ending(b, &lock_path, deadline) {
         annall::err_line(&format!(
             "ratatoskr ensure: a hub is ending here (pid {}): it still writes its store; try again once it has ended",
             pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
@@ -673,27 +674,37 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
 }
 
 /// Wait up to WITHIN for the hub holding the lock at PATH to have stopped: the lock released, or marked stopping (it
-/// serves no more and only finishes its store's queue, under the lock: [`lock::Lock::mark_stopping`]).
-fn wait_stopped(b: &saman::Blocking, path: &Path, within: Duration) -> bool {
+/// serves no more and only finishes its store's queue, under the lock: [`lock::Lock::mark_stopping`]).  `Elapsed` when
+/// the time came first.
+fn wait_stopped(b: &saman::Blocking, path: &Path, within: Duration) -> Result<(), stund::Elapsed> {
     let deadline = clock::real_now() + within;
     loop {
         match lock::holder(b, path, &lock::System) {
             Ok(Holder::Ratatoskr {
                 stopping: false, ..
             }) => {}
-            _ => return true,
+            _ => return Ok(()),
         }
         if clock::real_now() >= deadline {
-            return false;
+            return Err(stund::Elapsed);
         }
         stund::real::sleep_blocking(Duration::from_millis(50));
     }
 }
 
-/// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  Its pid (when the file names one) if it
-/// is still ending then; None when no hub is ending, or it ended.  It has ended when its process is gone, not when it
-/// let go of the lock: the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there.
-fn ending(b: &saman::Blocking, path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
+/// A hub that marked its lock stopping was still ending (its pid, when the file names one) when the wait for it ran out:
+/// what was seen at the last look, not a word on what the hub does now.
+#[derive(Debug, PartialEq, Eq)]
+struct StillEnding(Option<u32>);
+
+/// Wait until DEADLINE for a hub that marked the lock at PATH stopping to end.  `Ok` when no hub is ending, or it ended;
+/// [`StillEnding`] when it was still there at the deadline.  It has ended when its process is gone, not when it let go
+/// of the lock: the lock goes first ([`lock::Lock`]'s drop), and a start in between met its unit still there.
+fn ending(
+    b: &saman::Blocking,
+    path: &Path,
+    deadline: stund::real::Instant,
+) -> Result<(), StillEnding> {
     let pause = || stund::real::sleep_blocking(Duration::from_millis(50));
     let mut seen = None;
     loop {
@@ -702,7 +713,7 @@ fn ending(b: &saman::Blocking, path: &Path, deadline: stund::real::Instant) -> O
                 pid,
                 stopping: true,
                 ..
-            }) if clock::real_now() >= deadline => return Some(pid),
+            }) if clock::real_now() >= deadline => return Err(StillEnding(pid)),
             Ok(Holder::Ratatoskr {
                 pid,
                 stopping: true,
@@ -710,8 +721,9 @@ fn ending(b: &saman::Blocking, path: &Path, deadline: stund::real::Instant) -> O
             }) => seen = pid.or(seen),
             _ => {
                 return match seen {
-                    Some(pid) if !wait_exit(&lock::System, pid, deadline, pause) => Some(Some(pid)),
-                    _ => None,
+                    Some(pid) => wait_exit(&lock::System, pid, deadline, pause)
+                        .map_err(|_| StillEnding(Some(pid))),
+                    None => Ok(()),
                 };
             }
         }
@@ -719,16 +731,16 @@ fn ending(b: &saman::Blocking, path: &Path, deadline: stund::real::Instant) -> O
     }
 }
 
-/// Wait up to WITHIN for the Lisp lock directory at PATH to be gone.
-fn wait_gone(b: &saman::Blocking, path: &Path, within: Duration) -> bool {
+/// Wait up to WITHIN for the Lisp lock directory at PATH to be gone: `Elapsed` when the time came first.
+fn wait_gone(b: &saman::Blocking, path: &Path, within: Duration) -> Result<(), stund::Elapsed> {
     let deadline = clock::real_now() + within;
     while eitri::fs::symlink_metadata(b, path).is_ok() {
         if clock::real_now() >= deadline {
-            return false;
+            return Err(stund::Elapsed);
         }
         stund::real::sleep_blocking(Duration::from_millis(50));
     }
-    true
+    Ok(())
 }
 
 fn term(pid: u32) {
@@ -797,7 +809,7 @@ fn stop_ratatoskr(
             ));
         }
     }
-    if wait_stopped(b, lock_path, timeout) {
+    if wait_stopped(b, lock_path, timeout).is_ok() {
         annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
         return 0;
     }
@@ -811,7 +823,7 @@ fn stop_ratatoskr(
     });
     match signalled {
         Ok(p) => {
-            if wait_stopped(b, lock_path, timeout) {
+            if wait_stopped(b, lock_path, timeout).is_ok() {
                 annall::out_line(&format!("stopped Ratatoskr (pid {p}, by SIGTERM)"));
                 0
             } else {
@@ -841,7 +853,7 @@ fn stop_lisp(
 ) -> i32 {
     // a Lisp hub serves a v0 `shutdown` without a hello
     client::v0_call(b, socket, "shutdown");
-    if wait_gone(b, lock_dir, timeout) {
+    if wait_gone(b, lock_dir, timeout).is_ok() {
         annall::out_line(&format!("stopped the Lisp hub{}", named(pid)));
         return 0;
     }
@@ -852,7 +864,7 @@ fn stop_lisp(
     match current {
         Some(p) if lock::alive(p) && lock::System.is_lisp_hub(b, p) => {
             term(p);
-            if wait_gone(b, lock_dir, timeout) {
+            if wait_gone(b, lock_dir, timeout).is_ok() {
                 annall::out_line(&format!("stopped the Lisp hub (pid {p}, by SIGTERM)"));
                 0
             } else {
@@ -1374,14 +1386,17 @@ mod tests {
     #[test]
     fn ensure_waits_for_the_stopped_hubs_process() {
         let mut pauses = 0;
-        assert!(wait_exit(&Dies(RefCell::new(3)), 7, later(), || pauses += 1));
+        assert!(wait_exit(&Dies(RefCell::new(3)), 7, later(), || pauses += 1).is_ok());
         assert_eq!(pauses, 2, "it looked until the process was gone");
-        assert!(!wait_exit(
-            &Dies(RefCell::new(u32::MAX)),
-            7,
-            stund::real::instant(),
-            || {}
-        ));
+        assert!(
+            wait_exit(
+                &Dies(RefCell::new(u32::MAX)),
+                7,
+                stund::real::instant(),
+                || {}
+            )
+            .is_err()
+        );
     }
 
     #[test]

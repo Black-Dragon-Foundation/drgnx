@@ -377,6 +377,70 @@ fn timeout_verdict(body: &Expr) -> Option<Span> {
     }
 }
 
+/// The clock reads that a deadline check compares (`no-timeout-verdict`): the real clock's `now` and `instant`, and an
+/// instant's `elapsed`.
+const CLOCK_READS: &[&str] = &["real_now", "real_instant", "elapsed"];
+
+/// Finds a clock read ([`CLOCK_READS`]) under the node it visits.
+struct ReadsClock(bool);
+
+impl<'ast> Visit<'ast> for ReadsClock {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = &*c.func
+            && p.path
+                .segments
+                .last()
+                .is_some_and(|s| CLOCK_READS.contains(&s.ident.to_string().as_str()))
+        {
+            self.0 = true;
+        }
+        visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if CLOCK_READS.contains(&m.method.to_string().as_str()) {
+            self.0 = true;
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+}
+
+/// Whether COND says that a time has passed: a comparison with a clock read on one side (`real_now() >= deadline`,
+/// `begun.elapsed() > LIMIT`), alone or as a term of `&&` and `||`.
+fn is_deadline_check(cond: &Expr) -> bool {
+    match cond {
+        Expr::Paren(p) => is_deadline_check(&p.expr),
+        Expr::Binary(b) => match b.op {
+            syn::BinOp::Ge(_) | syn::BinOp::Gt(_) | syn::BinOp::Le(_) | syn::BinOp::Lt(_) => {
+                let mut v = ReadsClock(false);
+                v.visit_expr(&b.left);
+                v.visit_expr(&b.right);
+                v.0
+            }
+            syn::BinOp::And(_) | syn::BinOp::Or(_) => {
+                is_deadline_check(&b.left) || is_deadline_check(&b.right)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The span of the verdict that a `return` as the last statement of BODY (what runs once a deadline has passed) makes
+/// of the time that passed, or none.
+fn deadline_verdict(body: &Expr) -> Option<Span> {
+    let Expr::Block(b) = body else {
+        return match body {
+            Expr::Return(r) => timeout_verdict(r.expr.as_deref()?),
+            _ => None,
+        };
+    };
+    match b.block.stmts.last()? {
+        syn::Stmt::Expr(Expr::Return(r), _) => timeout_verdict(r.expr.as_deref()?),
+        _ => None,
+    }
+}
+
 /// Whether E is a closure whose body is a `panic!`.
 fn panics(e: &Expr) -> bool {
     let Expr::Closure(c) = e else {
@@ -828,21 +892,39 @@ impl Scanner<'_> {
 
     /// `no-timeout-verdict`: a wait that ran out says only that we stopped waiting. The code that takes the result of a
     /// `timeout(..).await` in place may retry, wait again, pass the expiry on or make the timeout error; it never turns
-    /// the expiry into another error, a flag or an absent value (liveness comes from a beat or an exit).
+    /// the expiry into another error, a flag or an absent value (liveness comes from a beat or an exit). The same holds
+    /// for a deadline that code keeps itself: an `if` or a match guard that compares a clock read, whose `return` makes
+    /// another error, a flag or an absent value of the time that passed.
     fn check_timeout_verdict(&mut self, e: &Expr) {
         let Some(id) = self.rule("no-timeout-verdict") else {
             return;
         };
         let mut found: Vec<Span> = Vec::new();
         match e {
-            Expr::Match(m) if awaits_timeout(&m.expr) => {
+            Expr::Match(m) => {
                 for arm in &m.arms {
-                    if is_err_pat(&arm.pat) {
+                    if awaits_timeout(&m.expr) && is_err_pat(&arm.pat) {
                         found.extend(timeout_verdict(&arm.body));
+                    }
+                    // a guard that reads the clock: the time that passed is the arm's reason
+                    if arm
+                        .guard
+                        .as_ref()
+                        .is_some_and(|(_, g)| is_deadline_check(g))
+                    {
+                        found.extend(deadline_verdict(&arm.body));
                     }
                 }
             }
             Expr::If(i) => {
+                if is_deadline_check(&i.cond) {
+                    let body = Expr::Block(syn::ExprBlock {
+                        attrs: Vec::new(),
+                        label: None,
+                        block: i.then_branch.clone(),
+                    });
+                    found.extend(deadline_verdict(&body));
+                }
                 if let Expr::Let(l) = &*i.cond
                     && awaits_timeout(&l.expr)
                 {

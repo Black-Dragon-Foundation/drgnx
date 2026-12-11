@@ -1335,6 +1335,24 @@ fn an_expired_wait_is_never_an_answer() {
     .unwrap();
 }
 
+/// A deadline that code keeps itself says only that the time passed: a `return` after a clock comparison that makes
+/// another error, a flag or an absent value is refused; the timeout error, the wait type and the last real error are not.
+#[test]
+fn a_passed_deadline_is_never_an_answer() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let found = lines(
+            &out,
+            "crates/bad/src/timeout_verdict_deadline.rs",
+            "[time/no-timeout-verdict]",
+        );
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["7", "16", "29", "36"], "{out}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_sqlite_file_is_opened_only_through_urdr() {
     saman::entry(|b| {
