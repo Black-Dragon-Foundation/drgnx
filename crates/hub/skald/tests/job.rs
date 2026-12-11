@@ -312,10 +312,12 @@ fn a_checker_that_never_returns_is_killed_at_the_deadline() {
         o.checker = Some(checker(b, d.path(), "sleep 60"));
         o.check_timeout = std::time::Duration::from_millis(300);
         let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        // the deadline says only that we stopped waiting: the library is neither loaded nor refused as unloadable
         assert!(
-            matches!(&e, JobError::Load(m) if m.contains("did not finish")),
+            matches!(&e, JobError::Late(m) if m.contains("did not finish") && m.contains("was killed")),
             "{e}"
         );
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
     })
     .unwrap();
 }
