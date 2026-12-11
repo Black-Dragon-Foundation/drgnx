@@ -1316,6 +1316,24 @@ fn calendar_arithmetic_is_stunds() {
     .unwrap();
 }
 
+/// An expired wait says only that we stopped waiting: turning it into another error, a flag or an absent value is
+/// refused; the timeout error, passing the expiry on and trying again are not.
+#[test]
+fn an_expired_wait_is_never_an_answer() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (_, out) = run(b, ws.path(), &[]);
+        let found = lines(
+            &out,
+            "crates/bad/src/timeout_verdict.rs",
+            "[time/no-timeout-verdict]",
+        );
+        let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
+        assert_eq!(at, ["4", "9", "15", "21"], "{out}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_sqlite_file_is_opened_only_through_urdr() {
     saman::entry(|b| {

@@ -20,7 +20,8 @@ pub enum Kind {
     Refused,
     /// An input or output failed.
     Io,
-    /// A deadline passed.
+    /// We stopped waiting: a wait ran out. It says nothing of the thing waited for, which may still be running (the
+    /// only answer an expired wait may give; docs/develop/standards/time.md).
     Timeout,
     /// The request itself is wrong (a bad argument, a malformed file).
     Invalid,

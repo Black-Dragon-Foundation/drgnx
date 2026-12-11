@@ -14,6 +14,16 @@ match stund::timeout(Duration::from_secs(5), reply).await {
 }
 ```
 
+- **No clock decides a result.** When a wait runs out ([`stund::Elapsed`]), the only truth is "we stopped waiting"; the
+  thing waited for may still be running, may have finished, may be slow because the machine is loaded. So the expiry
+  gives one of four things and no other: the timeout error (`villa::Error::timeout`, a sentence that says we gave up
+  waiting, never that the thing failed), the same `Elapsed` passed up, another wait, or a retry. It is never turned into
+  `not_found`, `unavailable`, `io`, a `false`, a `None`, an `Ok` default, a state change (job failed, runner lost, file
+  absent) or a verdict about a peer. Liveness (is the hub up, did the worker die, is the job still running) comes only
+  from a beat (`saman::Beat`, read through `hub_status` and `debug stacks`: `Idle`, `Busy`, `Slow`, `Dead`, each with its
+  age) or from the process's exit; a caller that needs an answer after an expiry reads that, and a `Slow` beat is not a
+  dead one. A test that fails because a reply was late is wrong too: tests move the virtual clock, they never judge
+  by wall time.
 - Code with no executor (a polling loop, a test's thread) uses `stund::Instant` (`now()`, `elapsed()`, `+`/`-` with a
   `Duration`, `checked_duration_since`) and `stund::sleep_blocking(d)`, which read and wait on the same installed
   clock, so no code names `std::time::Instant` or `std::thread::sleep`. A calloop or smithay API that wants a
@@ -55,7 +65,10 @@ and `stund::days_from_civil(y, m, d)` (proleptic Gregorian, days since 1970-01-0
 year, a month's length or a weekday is worked out from those two, never written again in another crate.
 
 **Enforced by:** clippy's `disallowed-methods` on the calls above and `disallowed-types` on the instants (xtask's test
-`a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), and the scan rule `no-calendar-math` (a function
+`a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), the scan rule `no-timeout-verdict` (the result of an awaited `timeout(..)` or `real_timeout(..)` that is read in place
+and turned into another error, a flag (`.is_ok()`, `.ok()`, `.unwrap_or*`) or an absent value; the `Err` arm of a match
+or `if let` that gives `Err(Error::not_found(..))`, `false`, `None`, `Some(..)` or `Ok(..)`; xtask's test
+`an_expired_wait_is_never_an_answer` shows it), and the scan rule `no-calendar-math` (a function
 named `civil_from_days`, `days_from_civil`, `is_leap`, `is_leap_year`, `leap_year`, `days_in_month`, `rfc3339`,
 `parse_rfc3339` or `format_rfc3339` outside `stund`; xtask's test `calendar_arithmetic_is_stunds` shows it rejected).
 Owner: `stund` (in `crates/hub/stund`; its move into `crates/std` and its approved name, `stund`, come with the crate
