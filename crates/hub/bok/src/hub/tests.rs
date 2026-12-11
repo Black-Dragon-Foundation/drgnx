@@ -1002,8 +1002,9 @@ fn two_saves_at_once_leave_the_file_as_the_notebook_is() {
             let w = world(b, "signal").await;
             let opened = w.hub.open(7, &w.path, None).await.unwrap();
             let id = opened.id;
-            // large cells: a write takes long enough for the other save to render in the middle of it
-            let (one, two) = ("A".repeat(4 << 20), "B".repeat(4 << 20));
+            // a large cell and a small one: when the large one renders first, its write is still running while the other
+            // save renders and writes, so without the order the large text is written last over the small one's
+            let (one, two) = ("A".repeat(16 << 20), "B".to_string());
             for round in 0..20 {
                 let (cells_a, cells_b) = ([sync("a", &one)], [sync("a", &two)]);
                 let (a, b2) = tokio::join!(
