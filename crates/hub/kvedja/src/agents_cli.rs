@@ -21,7 +21,7 @@ use crate::agents_kit::events;
 use crate::agents_kit::hook::{self, Context, Exempt, Served};
 use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
-use crate::client::Client;
+use crate::client::{Client, Wait};
 
 pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
     \x20      ratatoskr agents hook record-only --kind kimi|codex --record DIR\n\
@@ -29,10 +29,13 @@ pub const USAGE: &str = "usage: ratatoskr agents hook pre-bash|post-bash|pre-edi
     \x20      ratatoskr agents hook stats [--since DAY|Nh|Nd] [--json]\n\
     \x20      ratatoskr agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--check] [--remove] [--yes]";
 
-/// How long the hook waits to reach the hub: an agent's every shell command waits on it.
+/// How long the hook waits to connect to the hub's socket (a connect that cannot be made is no hub).
 const HOOK_WAIT: Duration = Duration::from_secs(1);
-/// How long one of its calls may take (a project's settings may read git, up to 3 s).
-const HOOK_CALL: Duration = Duration::from_secs(4);
+/// How long one of its calls waits before it asks the hub's watchdog whether the hub is held alive: a slice, never a
+/// budget. A busy hub (a starved machine, a project's settings that read git) answers late, and a late answer is still
+/// the answer; the agent CLI's own hook timeout bounds the hook, and a hub that is gone ends the wait at once (its
+/// connection closes).
+const HOOK_SLICE: Duration = Duration::from_secs(1);
 
 /// The agent CLI's events the hook answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -388,15 +391,45 @@ fn hook_call(
     0
 }
 
-/// The hub, as a hook asks it: one call of a wire method. The running hub's client is the one implementation; the
-/// wiring tests hold a hub that records what it was asked.
+/// The hub, as a hook asks it: one call of a wire method, waited for in slices of SLICE. The running hub's client is the
+/// one implementation; the wiring tests hold a hub that records what it was asked.
 trait Calls {
-    fn call(&mut self, method: &str, params: Value, wait: Duration) -> villa::Result<Value>;
+    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value>;
 }
 
+/// The user's `setup`, which asks for the served roots once: the call is bounded by SLICE, and a wait that ran out is a
+/// timeout error, which `setup` reports as it is.
 impl Calls for Client {
-    fn call(&mut self, method: &str, params: Value, wait: Duration) -> villa::Result<Value> {
-        Client::call(self, method, params, wait)
+    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value> {
+        Client::call(self, method, params, slice)
+    }
+}
+
+/// The running hub's client, which waits for each answer for as long as the hub's watchdog holds the hub alive.
+struct Patient<'a> {
+    client: Client,
+    alive: &'a mut dyn FnMut() -> bool,
+}
+
+impl Calls for Patient<'_> {
+    fn call(&mut self, method: &str, params: Value, slice: Duration) -> villa::Result<Value> {
+        let mut wait = Wait::While {
+            slice,
+            alive: &mut *self.alive,
+        };
+        self.client
+            .call_waiting(method, params, &mut wait, &mut |_, _| {})
+    }
+}
+
+/// Whether the hub's watchdog holds the hub alive, read from the control socket CTL's `health` (a thread of its own
+/// answers it while the hub's runtime is blocked): the beats are not stalled. A socket that cannot be reached is a hub
+/// that is gone; one that does not answer in time is a hub the watchdog has not judged, and is held (the wait of the
+/// agent CLI's hook is what bounds that).
+fn watchdog_holds(b: &saman::Blocking, ctl: &Path) -> bool {
+    match crate::control::client::ask(b, ctl, "health", HOOK_SLICE) {
+        Ok(v) => v["ok"].as_bool().unwrap_or(true),
+        Err(e) => e.kind() == villa::Kind::Timeout,
     }
 }
 
@@ -405,7 +438,7 @@ fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) ->
     let v = c.call(
         "settings/get",
         json!({"key": key, "project": project}),
-        HOOK_CALL,
+        HOOK_SLICE,
     )?;
     serde_json::from_value(v["value"].clone()).map_err(|e| {
         villa::Error::invalid(format!("{key} is not what the hook expects")).with_source(e)
@@ -414,7 +447,7 @@ fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) ->
 
 /// The mirrors of the hub's records that are not detached (`records/mirrors`).
 fn live_mirrors(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
-    let v = c.call("records/mirrors", json!({}), HOOK_CALL)?;
+    let v = c.call("records/mirrors", json!({}), HOOK_SLICE)?;
     Ok(v["mirrors"]
         .as_array()
         .map(|a| {
@@ -451,7 +484,20 @@ fn handle(
     project: &Path,
     input: &Value,
 ) -> villa::Result<Done> {
-    let mut c = Client::user(b, env, HOOK_WAIT)?;
+    let socket = runstav::paths::socket_path(b, env);
+    let ctl = crate::control::client::ctl_of(&socket);
+    let mut alive = || watchdog_holds(b, &ctl);
+    let client = {
+        let mut wait = Wait::While {
+            slice: HOOK_SLICE,
+            alive: &mut alive,
+        };
+        Client::user_waiting(b, &socket, HOOK_WAIT, &mut wait)?
+    };
+    let mut c = Patient {
+        client,
+        alive: &mut alive,
+    };
     handle_with(b, &mut c, env, event, kind, project, input)
 }
 
@@ -484,7 +530,7 @@ fn handle_with(
                     && c.call(
                         "records/claim",
                         json!({"paths": named, "agent": a}),
-                        HOOK_CALL,
+                        HOOK_SLICE,
                     )
                     .is_err()
                 {
@@ -505,7 +551,7 @@ fn handle_with(
                         match c.call(
                             "records/release",
                             json!({"paths": named, "agent": a}),
-                            HOOK_CALL,
+                            HOOK_SLICE,
                         ) {
                             Ok(v) => events::claim_end(n, v["mirrors"].as_u64().unwrap_or(0)),
                             Err(_) => "claim-dropped",
@@ -525,7 +571,7 @@ fn handle_with(
                     params["note"] = json!(note);
                 }
                 done.fired
-                    .push(match c.call("records/edited", params, HOOK_CALL) {
+                    .push(match c.call("records/edited", params, HOOK_SLICE) {
                         Ok(_) => format!("report-{}", r.tool),
                         Err(_) => "report-dropped".into(),
                     });
@@ -544,7 +590,7 @@ fn handle_with(
                     .call(
                         "records/mirror-kind",
                         json!({"path": route.path}),
-                        HOOK_CALL,
+                        HOOK_SLICE,
                     )
                     .ok()
                     .and_then(|v| v["kind"].as_str().map(str::to_owned));
@@ -556,7 +602,7 @@ fn handle_with(
                     if let Some(a) = &agent {
                         params["agent"] = json!(a);
                     }
-                    return Ok(match c.call("memory/write", params, HOOK_CALL) {
+                    return Ok(match c.call("memory/write", params, HOOK_SLICE) {
                         Ok(v) => Done {
                             rule: "route-memory".into(),
                             fired: vec!["route-memory".into()],
@@ -579,7 +625,7 @@ fn handle_with(
             let v = c.call(
                 "memory/read",
                 json!({"op": "brief", "home": cwd}),
-                HOOK_CALL,
+                HOOK_SLICE,
             )?;
             // the process bootstrap first, then the memory index (the brief)
             let text = match v["text"].as_str().filter(|t| !t.is_empty()) {
@@ -600,7 +646,7 @@ fn handle_with(
             let v = c.call(
                 "memory/read",
                 json!({"op": "recall", "home": cwd, "query": prompt, "k": 3}),
-                HOOK_CALL,
+                HOOK_SLICE,
             )?;
             let text = events::recalled_text(&v["rows"][0]["hits"]);
             Ok(Done {
@@ -618,7 +664,7 @@ fn handle_with(
             let fired = match c.call(
                 "memory/write",
                 json!({"op": "boundary", "session": session, "entry": entries}),
-                HOOK_CALL,
+                HOOK_SLICE,
             ) {
                 Ok(_) => "boundary-recorded",
                 Err(_) => "boundary-dropped",
@@ -645,7 +691,7 @@ fn handle_with(
                     params["agent"] = json!(a);
                 }
                 done.fired
-                    .push(match c.call("records/edited", params, HOOK_CALL) {
+                    .push(match c.call("records/edited", params, HOOK_SLICE) {
                         Ok(_) => format!("report-{tool}"),
                         Err(_) => "report-dropped".into(),
                     });
@@ -703,7 +749,7 @@ fn handle_with(
             let mut done = Done::allow();
             if let Some(a) = &agent {
                 done.fired.push(
-                    match c.call("records/release", json!({"agent": a}), HOOK_CALL) {
+                    match c.call("records/release", json!({"agent": a}), HOOK_SLICE) {
                         Ok(_) => "claims-ended",
                         Err(_) => "claim-dropped",
                     }
@@ -804,7 +850,7 @@ fn context(
 
 /// The roots the hub serves (`search/list`).
 fn roots_of(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
-    let list = c.call("search/list", json!({}), HOOK_CALL)?;
+    let list = c.call("search/list", json!({}), HOOK_SLICE)?;
     Ok(list["roots"]
         .as_array()
         .map(|a| {

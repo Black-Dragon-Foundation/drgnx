@@ -263,6 +263,211 @@ fn mentions_fn_trait(sig: &syn::Signature) -> bool {
     f.0
 }
 
+/// The bounded waits of `stund` and `eykt` (`no-timeout-verdict`): what an awaited call of these names gives is "we
+/// stopped waiting", never an answer about the thing waited for.
+const TIMEOUT_FNS: &[&str] = &["timeout", "real_timeout"];
+
+/// The blocking waits of a channel with a bound (`std::sync::mpsc`'s, saman's): what they give back is "the bound passed" or
+/// "the other end is gone", and only the second says anything of the other end. (A condition variable's `wait_timeout`
+/// is not here: its `Err` is a poisoned lock, and its expiry is a flag the waiter reads.)
+const BLOCKING_WAITS: &[&str] = &["recv_timeout", "recv_deadline"];
+
+/// Whether E is a bounded wait read in place: `timeout(d, f).await` (or `real_timeout`, by any path), or a call of
+/// [`BLOCKING_WAITS`], with parentheses looked through.
+fn awaits_timeout(e: &Expr) -> bool {
+    match e {
+        Expr::Paren(p) => awaits_timeout(&p.expr),
+        Expr::MethodCall(m) => BLOCKING_WAITS.contains(&m.method.to_string().as_str()),
+        Expr::Call(c) => match &*c.func {
+            Expr::Path(p) => p
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| BLOCKING_WAITS.contains(&s.ident.to_string().as_str())),
+            _ => false,
+        },
+        Expr::Await(a) => match &*a.base {
+            Expr::Call(c) => match &*c.func {
+                Expr::Path(p) => p
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|s| TIMEOUT_FNS.contains(&s.ident.to_string().as_str())),
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether CALL makes a `villa::Error` of a kind other than the timeout (`Error::not_found(..)`, `Error::new(Kind::Io, ..)`).
+fn is_other_error(call: &syn::ExprCall) -> bool {
+    let Expr::Path(p) = &*call.func else {
+        return false;
+    };
+    let segs: Vec<String> = p
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    let [.., ty, last] = segs.as_slice() else {
+        return false;
+    };
+    if ty != "Error" {
+        return false;
+    }
+    // the timeout kind, and a crate's own variant that says only that the wait ran out
+    if matches!(last.as_str(), "timeout" | "Timeout" | "Deadline") {
+        return false;
+    }
+    if last == "new"
+        && let Some(Expr::Path(k)) = call.args.first()
+    {
+        // `Kind::Timeout`, and `io::ErrorKind::TimedOut`
+        return k
+            .path
+            .segments
+            .last()
+            .is_none_or(|s| s.ident != "Timeout" && s.ident != "TimedOut");
+    }
+    true
+}
+
+/// Finds a `villa::Error` of a kind other than the timeout anywhere under the node it visits.
+struct OtherError(Option<Span>);
+
+impl<'ast> Visit<'ast> for OtherError {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if self.0.is_none() && is_other_error(c) {
+            self.0 = Some(c.span());
+        }
+        visit::visit_expr_call(self, c);
+    }
+}
+
+/// The span of what turns an expired wait into an answer, if BODY (what runs when the wait ran out) is one: a
+/// `villa::Error` of another kind, or a plain value (`false`, `None`, `Some(..)`, `Ok(..)`) as the arm's whole result.
+fn timeout_verdict(body: &Expr) -> Option<Span> {
+    let mut v = OtherError(None);
+    v.visit_expr(body);
+    if v.0.is_some() {
+        return v.0;
+    }
+    let mut e = body;
+    loop {
+        match e {
+            Expr::Paren(p) => e = &p.expr,
+            Expr::Block(b) => match b.block.stmts.as_slice() {
+                [syn::Stmt::Expr(inner, None)] => e = inner,
+                _ => return None,
+            },
+            _ => break,
+        }
+    }
+    match e {
+        Expr::Lit(l) if matches!(l.lit, syn::Lit::Bool(_)) => Some(e.span()),
+        Expr::Path(p) if p.path.is_ident("None") => Some(e.span()),
+        Expr::Call(c) => match &*c.func {
+            Expr::Path(p) if p.path.is_ident("Some") || p.path.is_ident("Ok") => Some(e.span()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The clock reads that a deadline check compares (`no-timeout-verdict`): the real clock's `now` and `instant`, and an
+/// instant's `elapsed`.
+const CLOCK_READS: &[&str] = &["real_now", "real_instant", "elapsed"];
+
+/// Finds a clock read ([`CLOCK_READS`]) under the node it visits.
+struct ReadsClock(bool);
+
+impl<'ast> Visit<'ast> for ReadsClock {
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(p) = &*c.func
+            && p.path
+                .segments
+                .last()
+                .is_some_and(|s| CLOCK_READS.contains(&s.ident.to_string().as_str()))
+        {
+            self.0 = true;
+        }
+        visit::visit_expr_call(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
+        if CLOCK_READS.contains(&m.method.to_string().as_str()) {
+            self.0 = true;
+        }
+        visit::visit_expr_method_call(self, m);
+    }
+}
+
+/// Whether COND says that a time has passed: a comparison with a clock read on one side (`real_now() >= deadline`,
+/// `begun.elapsed() > LIMIT`), alone or as a term of `&&` and `||`.
+fn is_deadline_check(cond: &Expr) -> bool {
+    match cond {
+        Expr::Paren(p) => is_deadline_check(&p.expr),
+        Expr::Binary(b) => match b.op {
+            syn::BinOp::Ge(_) | syn::BinOp::Gt(_) | syn::BinOp::Le(_) | syn::BinOp::Lt(_) => {
+                let mut v = ReadsClock(false);
+                v.visit_expr(&b.left);
+                v.visit_expr(&b.right);
+                v.0
+            }
+            syn::BinOp::And(_) | syn::BinOp::Or(_) => {
+                is_deadline_check(&b.left) || is_deadline_check(&b.right)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The span of the verdict that a `return` as the last statement of BODY (what runs once a deadline has passed) makes
+/// of the time that passed, or none.
+fn deadline_verdict(body: &Expr) -> Option<Span> {
+    let Expr::Block(b) = body else {
+        return match body {
+            Expr::Return(r) => timeout_verdict(r.expr.as_deref()?),
+            _ => None,
+        };
+    };
+    match b.block.stmts.last()? {
+        syn::Stmt::Expr(Expr::Return(r), _) => timeout_verdict(r.expr.as_deref()?),
+        _ => None,
+    }
+}
+
+/// Whether E is a closure whose body is a `panic!`.
+fn panics(e: &Expr) -> bool {
+    let Expr::Closure(c) = e else {
+        return false;
+    };
+    match &*c.body {
+        Expr::Macro(m) => m.mac.path.is_ident("panic"),
+        Expr::Block(b) => match b.block.stmts.as_slice() {
+            [syn::Stmt::Macro(m)] => m.mac.path.is_ident("panic"),
+            [syn::Stmt::Expr(Expr::Macro(m), _)] => m.mac.path.is_ident("panic"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether PAT is `Err(..)` of the expiry: not `Err(Disconnected)`, which is the other end's own end (liveness).
+fn is_err_pat(pat: &syn::Pat) -> bool {
+    let syn::Pat::TupleStruct(t) = pat else {
+        return false;
+    };
+    t.path.is_ident("Err")
+        && !t.elems.iter().any(|e| {
+            matches!(e, syn::Pat::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Disconnected"))
+        })
+}
+
 pub fn scan(file: &syn::File, rules: &Rules) -> Vec<Hit> {
     let mut aliases = Aliases::default();
     aliases.collect(file);
@@ -813,6 +1018,85 @@ impl Scanner<'_> {
 
     fn rule(&self, rule: &str) -> Option<String> {
         self.rules.scan.get(rule).cloned()
+    }
+
+    /// `no-timeout-verdict`: a wait that ran out says only that we stopped waiting. The code that takes the result of a
+    /// `timeout(..).await` in place may retry, wait again, pass the expiry on or make the timeout error; it never turns
+    /// the expiry into another error, a flag or an absent value (liveness comes from a beat or an exit). The same holds
+    /// for a deadline that code keeps itself: an `if` or a match guard that compares a clock read, whose `return` makes
+    /// another error, a flag or an absent value of the time that passed.
+    fn check_timeout_verdict(&mut self, e: &Expr) {
+        let Some(id) = self.rule("no-timeout-verdict") else {
+            return;
+        };
+        let mut found: Vec<Span> = Vec::new();
+        match e {
+            Expr::Match(m) => {
+                for arm in &m.arms {
+                    if awaits_timeout(&m.expr) && is_err_pat(&arm.pat) {
+                        found.extend(timeout_verdict(&arm.body));
+                    }
+                    // a guard that reads the clock: the time that passed is the arm's reason
+                    if arm
+                        .guard
+                        .as_ref()
+                        .is_some_and(|(_, g)| is_deadline_check(g))
+                    {
+                        found.extend(deadline_verdict(&arm.body));
+                    }
+                }
+            }
+            Expr::If(i) => {
+                if is_deadline_check(&i.cond) {
+                    let body = Expr::Block(syn::ExprBlock {
+                        attrs: Vec::new(),
+                        label: None,
+                        block: i.then_branch.clone(),
+                    });
+                    found.extend(deadline_verdict(&body));
+                }
+                if let Expr::Let(l) = &*i.cond
+                    && awaits_timeout(&l.expr)
+                {
+                    if is_err_pat(&l.pat) {
+                        let body = Expr::Block(syn::ExprBlock {
+                            attrs: Vec::new(),
+                            label: None,
+                            block: i.then_branch.clone(),
+                        });
+                        found.extend(timeout_verdict(&body));
+                    } else if let Some((_, other)) = &i.else_branch {
+                        found.extend(timeout_verdict(other));
+                    }
+                }
+            }
+            Expr::MethodCall(m) if awaits_timeout(&m.receiver) => {
+                let name = m.method.to_string();
+                match name.as_str() {
+                    // a closure that panics is a hang guard: the test fails loudly, nothing is answered
+                    "unwrap_or_else" if m.args.first().is_some_and(panics) => {}
+                    "ok" | "is_err" | "is_ok" | "unwrap_or" | "unwrap_or_default"
+                    | "unwrap_or_else" | "map_or" | "map_or_else" => found.push(m.method.span()),
+                    "map_err" => {
+                        if let Some(arg) = m.args.first() {
+                            let mut v = OtherError(None);
+                            v.visit_expr(arg);
+                            found.extend(v.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        for span in found {
+            self.hit(
+                span,
+                &id,
+                "no-timeout-verdict",
+                "an expired wait is turned into an answer: it says only that we stopped waiting; read the supervisor's beat or the exit, or pass the timeout on".into(),
+            );
+        }
     }
 
     /// `no-lazy-open`: INIT, the closure a lazy cell runs on its first use, opens something: the owner opens at its
@@ -1629,6 +1913,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     }
 
     fn visit_expr(&mut self, e: &'ast Expr) {
+        self.check_timeout_verdict(e);
         if let Expr::Binary(b) = e
             && matches!(b.op, syn::BinOp::Mul(_) | syn::BinOp::MulAssign(_))
             && self.rules.reactive

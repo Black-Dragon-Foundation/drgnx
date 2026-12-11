@@ -66,8 +66,12 @@ impl Keys {
     }
 
     /// A copy of NAME's value once the hub holds it, waiting up to WAIT (asking for it once with
-    /// `runners/need-keys` when it isn't held); none when it didn't come in time.
-    pub async fn wait_for(&self, name: &str, wait: std::time::Duration) -> Option<SecretString> {
+    /// `runners/need-keys` when it isn't held); [`stund::Elapsed`] when it didn't come in time (we stopped waiting).
+    pub async fn wait_for(
+        &self,
+        name: &str,
+        wait: std::time::Duration,
+    ) -> Result<SecretString, stund::Elapsed> {
         let end = crate::clock::real_now() + wait;
         let mut asked = false;
         loop {
@@ -76,16 +80,14 @@ impl Keys {
             tokio::pin!(came);
             came.as_mut().enable();
             if let Some(v) = self.value(name) {
-                return Some(v);
+                return Ok(v);
             }
             if !asked {
                 self.ask(&[name.to_string()]);
                 asked = true;
             }
             let left = end.saturating_duration_since(crate::clock::real_now());
-            if crate::clock::real_timeout(left, came).await.is_err() {
-                return None;
-            }
+            crate::clock::real_timeout(left, came).await?;
         }
     }
 

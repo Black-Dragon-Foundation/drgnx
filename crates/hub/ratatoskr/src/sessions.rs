@@ -2304,7 +2304,7 @@ mod tests {
                     })
                     .unwrap()
                 };
-                let in_step = saman::recv_timeout(b2, &in_serve, Duration::from_secs(30)).is_ok();
+                let in_step = saman::recv_timeout(b2, &in_serve, Duration::from_secs(30));
                 // the table is asked while the serve step is held: a try, so a held table answers none and never waits
                 let during = h.front.mcp.sessions_now();
                 let served_again = Arc::new(AtomicUsize::new(0));
@@ -2324,7 +2324,7 @@ mod tests {
                     saman::join(b2, first).unwrap(),
                     saman::join(b2, second).unwrap(),
                 );
-                assert!(in_step, "the serve step was never reached");
+                assert!(in_step.is_ok(), "the serve step was never reached");
                 assert_eq!(during, Some(1), "the table was held across the serve step");
                 assert!(one.is_some(), "the first ask got no socket");
                 assert_eq!(one, two, "the second ask got another socket");

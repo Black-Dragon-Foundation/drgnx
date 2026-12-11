@@ -26,7 +26,7 @@ pub fn ask(
     s.write_all(format!("{}\n", request_line(1, method)).as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", ctl.display())))?;
     let mut r = BufReader::new(s);
-    let line = crate::client::read_line(&mut r, deadline).map_err(villa::Error::io)?;
+    let line = crate::client::read_line(&mut r, deadline)?;
     let v: Value = serde_json::from_str(&line)
         .map_err(|e| villa::Error::invalid(format!("the control socket's answer: {e}")))?;
     if let Some(msg) = answer_error(&v) {

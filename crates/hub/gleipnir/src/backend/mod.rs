@@ -343,19 +343,27 @@ fn seatbelt_prepared(run: macos::Run) -> Prepared {
     }
 }
 
-/// The bwrap this host has and its version, for the check's facts: root-owned only, any version (Linux; else `None`).
+/// What the look for the host's bwrap found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Probed {
+    /// A root-owned bwrap, and the version it prints.
+    Found(PathBuf, (u32, u32, u32)),
+    /// None is root-owned, or its version cannot be read.
+    Absent,
+    /// Its `--version` did not finish in time: nothing is known of the bwrap (we stopped waiting).
+    Late,
+}
+
+/// The bwrap this host has and its version, for the check's facts: root-owned only, any version (Linux; else absent).
 #[cfg(target_os = "linux")]
-pub(crate) fn host_bwrap(
-    b: &saman::Blocking,
-    only: Option<&std::path::Path>,
-) -> Option<(PathBuf, (u32, u32, u32))> {
+pub(crate) fn host_bwrap(b: &saman::Blocking, only: Option<&std::path::Path>) -> Probed {
     linux::bwrap::probe(b, only)
 }
 
 /// The bwrap this host has: none off Linux.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn host_bwrap(_only: Option<&std::path::Path>) -> Option<(PathBuf, (u32, u32, u32))> {
-    None
+pub(crate) fn host_bwrap(_only: Option<&std::path::Path>) -> Probed {
+    Probed::Absent
 }
 
 /// Whether this host is macOS, and then whether `/usr/bin/sandbox-exec` is there where only root can change it.

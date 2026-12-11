@@ -173,15 +173,24 @@ impl Inner {
                 }
             }
         };
-        let ok = clock::timeout(COOKIE_WAIT, back).await.unwrap_or(false);
-        if !ok {
-            saman::lock(&self.cookies).remove(&want);
+        match clock::timeout(COOKIE_WAIT, back).await {
+            Ok(back) => {
+                if !back {
+                    saman::lock(&self.cookies).remove(&want);
+                }
+                back
+            }
+            // we stopped waiting: there is no proof, and the caller checks the tree itself
+            Err(stund::Elapsed) => {
+                saman::lock(&self.cookies).remove(&want);
+                false
+            }
         }
-        ok
     }
 
-    /// Waits until the tree T has no job in flight, at most the gate's wait. Whether it has none.
-    async fn wait_idle(&self, t: hrafn::TreeId) -> bool {
+    /// Waits until the tree T has no job in flight, at most the gate's wait: whether it has none (`false`: the gate's
+    /// wake-ups ended), or `Elapsed` when we stopped waiting (a check may still run).
+    async fn wait_idle(&self, t: hrafn::TreeId) -> Result<bool, stund::Elapsed> {
         let wait = *saman::lock(&self.gate_wait);
         let mut changed = self.idle.subscribe();
         let idle = async {
@@ -194,7 +203,7 @@ impl Inner {
                 }
             }
         };
-        clock::timeout(wait, idle).await.unwrap_or(false)
+        clock::timeout(wait, idle).await
     }
 
     /// The tree T (key KEY, root ROOT) up to its checkout: what it needs is started, and the gate waits for it. The
@@ -232,7 +241,8 @@ impl Inner {
                 self.start(t, Job::Check);
             }
         }
-        let ended = self.wait_idle(t).await;
+        // the answer says "checking" unless the tree was seen idle; we stopped waiting is not "idle"
+        let ended = matches!(self.wait_idle(t).await, Ok(true));
         let row = self.store.trees().await?.into_iter().find(|r| r.id == t);
         let state = row.as_ref().map_or(state, |r| r.state);
         let mut lags = base.lags;

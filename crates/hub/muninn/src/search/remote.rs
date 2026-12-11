@@ -124,10 +124,13 @@ impl RemoteVectors {
         body: Option<Value>,
     ) -> Result<Value, EmbedError> {
         let id = &self.spec.id;
-        crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body))
-            .await
-            .unwrap_or_else(|_| Err("timed out".to_owned()))
-            .map_err(|e| EmbedError(format!("{id}: {e}")))
+        let answer =
+            match crate::clock::timeout(REQUEST_TIMEOUT, self.call_inner(method, path, body)).await
+            {
+                Ok(answer) => answer,
+                Err(stund::Elapsed) => Err("gave up waiting for the answer".to_owned()),
+            };
+        answer.map_err(|e| EmbedError(format!("{id}: {e}")))
     }
 
     async fn call_inner(

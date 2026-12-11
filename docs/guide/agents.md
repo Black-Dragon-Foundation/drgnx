@@ -130,7 +130,10 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   (`.claude/tmp`). `*` is any run within a name and `**` any run of folders. A folder that matches covers everything in
   it. The default is `.claude/tmp`, `.git`, `*.log`, `logs`, `log` and `*.output`, and a project may add its own.
 - **It never blocks work.** The hook asks the running hub for its roots and the setting and never starts one. With no
-  hub, or on any error, the command is allowed and the log says why.
+  hub, or on any error, the command is allowed and the log says why. A hub that is busy is not "no hub": the hook has
+  no time limit of its own and waits for the answer for as long as the hub's watchdog says the hub is alive (the agent
+  program's own hook timeout is the only bound). A hub that has gone, or that the watchdog reads as stalled, ends the
+  wait at once.
 
 **Settings** (all global, none per project; the hook reads them from the hub):
 

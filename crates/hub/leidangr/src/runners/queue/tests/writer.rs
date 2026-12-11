@@ -609,10 +609,8 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
             "no second writer while the stuck one lives"
         );
         hold.release();
-        assert!(
-            saman::recv_timeout(b, &done, std::time::Duration::from_secs(10)).is_ok(),
-            "the owner ends once its writer ended"
-        );
+        saman::recv_timeout(b, &done, std::time::Duration::from_secs(10))
+            .expect("the owner ends once its writer ended");
         drop(stop);
         assert!(saman::join(b, moving).is_ok() && saman::join(b, stopper).is_ok());
         let next =

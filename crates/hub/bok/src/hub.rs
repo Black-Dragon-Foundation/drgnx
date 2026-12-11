@@ -83,8 +83,10 @@ enum Slot {
 struct Open {
     id: String,
     conn: u64,
-    /// Taken for a step with no await inside; a save takes it on a blocking thread, for the render and the write.
+    /// Taken for a step with no await inside and no wait on the disk; a save takes it for the render only.
     book: Mutex<Book>,
+    /// A save's step, the render and the write: one at a time, so two saves keep their order.
+    saves: saman::Serial,
     kernel: Mutex<Slot>,
     starts: AtomicU64,
     /// Cells that are queued or running (the others are idle): what their heads show.
@@ -371,6 +373,7 @@ impl Notebooks {
             id: id.clone(),
             conn,
             book: Mutex::new(book),
+            saves: saman::Serial::new(),
             kernel: Mutex::new(Slot::Empty),
             starts: AtomicU64::new(1),
             states: Mutex::new(HashMap::new()),
@@ -436,16 +439,19 @@ impl Notebooks {
         let open = self
             .get(conn, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        // rendered and written on the FS class's thread with the book's lock held for both: two saves keep their order,
-        // and no lock is held across an await
+        // rendered and written on the FS class's thread, one save at a time: two saves keep their order. The book's lock
+        // is held for the render only, never for the write, and no lock is held across an await
         let cells: Option<Vec<CellSync>> = cells.map(<[CellSync]>::to_vec);
         saman::blocking::FS
             .run("bok-save", move |b| {
-                let mut book = saman::lock(&open.book);
-                if let Some(c) = &cells {
-                    book.sync(c);
-                }
-                let (path, text) = book.rendered();
+                let _turn = open.saves.enter(b);
+                let (path, text) = {
+                    let mut book = saman::lock(&open.book);
+                    if let Some(c) = &cells {
+                        book.sync(c);
+                    }
+                    book.rendered()
+                };
                 crate::book::write_text(b, &path, &text)
             })
             .await??;

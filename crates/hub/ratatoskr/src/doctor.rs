@@ -742,7 +742,7 @@ pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
         }
         Err(e) => match client::ping(b, &socket, Duration::from_secs(1)) {
             // a hub answers but would not tell: say so rather than "not running"
-            Some(pid) => {
+            client::Ping::Answered(pid) => {
                 if json_out {
                     annall::out_line(
                         &(json!({"running": true, "pid": pid, "error": e.message()})).to_string(),
@@ -752,7 +752,16 @@ pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 }
                 1
             }
-            None => {
+            // it took the ping and did not answer in time: a busy hub, and not "not running"
+            client::Ping::Silent => {
+                if json_out {
+                    annall::out_line(&(json!({"running": true, "error": e.message()})).to_string());
+                } else {
+                    annall::out_line(&format!("running, but it did not answer in time: {e}"));
+                }
+                1
+            }
+            client::Ping::Absent => {
                 if json_out {
                     annall::out_line(&(json!({"running": false})).to_string());
                 } else {
@@ -837,15 +846,15 @@ fn bounded(
 impl BoundedCheck {
     fn wait(self, b: &saman::Blocking) -> Check {
         let left = self.limit.saturating_sub(self.started.elapsed());
-        saman::recv_timeout(b, &self.rx, left).unwrap_or_else(|_| {
-            Check::failed(
-                format!(
-                    "the sandbox check did not answer within {} ms",
-                    self.limit.as_millis()
-                ),
+        match saman::recv_timeout(b, &self.rx, left) {
+            Ok(check) => check,
+            // we stopped waiting: the check is not decided, and the report says so
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Check::late(self.limit),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Check::failed(
+                "the sandbox check's thread ended without an answer".into(),
                 None,
-            )
-        })
+            ),
+        }
     }
 }
 
@@ -877,7 +886,13 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             degraded: s.get("degraded").cloned(),
         })
         .or_else(|| {
-            client::ping(b, &socket, left().max(DOCTOR_PING)).map(|pid| Running {
+            // a hub that took the ping and did not answer in time is there (busy), its pid not known: 0
+            let pid = match client::ping(b, &socket, left().max(DOCTOR_PING)) {
+                client::Ping::Answered(pid) => pid,
+                client::Ping::Silent => 0,
+                client::Ping::Absent => return None,
+            };
+            Some(Running {
                 pid,
                 commit: None,
                 gateway: None,
@@ -1145,7 +1160,8 @@ mod tests {
             })
             .wait(b);
             assert!(!slow.ok);
-            assert!(slow.reason.unwrap().contains("did not answer within 20 ms"));
+            assert!(slow.late);
+            assert!(slow.reason.unwrap().contains("did not finish within 20 ms"));
             drop(release);
             let fast = bounded(Duration::from_secs(5), |_own| {
                 Check::failed("quick".into(), None)
@@ -1481,6 +1497,7 @@ mod tests {
             landlock_abi: 10,
             container: false,
             stderr: None,
+            late: false,
         }
     }
 

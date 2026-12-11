@@ -96,6 +96,8 @@ pub enum JobError {
     },
     Build(String),
     Load(String),
+    /// The load check did not finish in time (it was ended): nothing is known of whether the library loads.
+    Late(String),
     Abi {
         name: String,
         found: u32,
@@ -126,6 +128,7 @@ impl fmt::Display for JobError {
             }
             JobError::Build(m) => write!(f, "build failed: {m}"),
             JobError::Load(m) => write!(f, "the library does not load: {m}"),
+            JobError::Late(m) => write!(f, "not decided: {m}"),
             JobError::Abi { name, found, min } => {
                 write!(
                     f,
@@ -542,8 +545,8 @@ fn child_check(
     };
     let run = draugr::run(b, spec, opts.check_timeout).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
-            l(format!(
-                "the load check did not finish in {} s and was killed",
+            JobError::Late(format!(
+                "{name}: the load check did not finish in {} s and was killed",
                 opts.check_timeout.as_secs_f32().ceil()
             ))
         } else {

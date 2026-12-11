@@ -41,6 +41,9 @@ pub struct HostFacts {
     pub unprivileged_userns_clone: Option<bool>,
     /// A bwrap only root can change, and the version it prints (any version).
     pub bwrap: Option<(PathBuf, (u32, u32, u32))>,
+    /// The bwrap's `--version` did not finish in time, so `bwrap` is none for lack of an answer, not for lack of a
+    /// bwrap.
+    pub bwrap_late: bool,
     /// The kernel's Landlock ABI (0: none).
     pub landlock_abi: u8,
     pub macos: bool,
@@ -67,6 +70,11 @@ pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFac
         .map(|t| parse_os_release(&t))
         .unwrap_or_default();
     let (macos, sandbox_exec) = backend::host_macos();
+    let (bwrap, bwrap_late) = match backend::host_bwrap(b, bwrap_override) {
+        backend::Probed::Found(path, version) => (Some((path, version)), false),
+        backend::Probed::Absent => (None, false),
+        backend::Probed::Late => (None, true),
+    };
     HostFacts {
         container: ["/run/.containerenv", "/.dockerenv"]
             .iter()
@@ -79,7 +87,8 @@ pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFac
             .and_then(|t| t.trim().parse().ok()),
         unprivileged_userns_clone: read("/proc/sys/kernel/unprivileged_userns_clone")
             .and_then(|t| flag(&t)),
-        bwrap: backend::host_bwrap(b, bwrap_override),
+        bwrap,
+        bwrap_late,
         landlock_abi: landlock::kernel_abi(),
         macos,
         sandbox_exec,
@@ -133,6 +142,11 @@ const APPARMOR_FIX: &str = "let bwrap make user namespaces with Ubuntu's bwrap-u
     sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict  \
     (https://discourse.ubuntu.com/t/understanding-apparmor-user-namespace-restriction/58007)";
 
+/// Whether the full tier has no bwrap in the facts only because its `--version` did not finish in time.
+fn late_bwrap(f: &HostFacts, tier: Tier) -> bool {
+    tier == Tier::Full && !f.macos && f.bwrap.is_none() && f.bwrap_late
+}
+
 /// Why the sandbox cannot start here, and what to do about it (`None`: nothing to do). `stderr` is what the failed
 /// start printed (`None`: it was not started); `tier` and `need_abi` say what was asked. The first row that matches
 /// wins, and a container comes first.
@@ -166,6 +180,12 @@ pub fn explain(
         return (
             "sandbox-exec was not found where only root can change it".into(),
             Some("it ships with macOS at /usr/bin/sandbox-exec: check that it is there".into()),
+        );
+    }
+    if late_bwrap(f, tier) {
+        return (
+            "the version of bubblewrap (bwrap) did not come in time: nothing is decided".into(),
+            Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
         );
     }
     if full && f.bwrap.is_none() {
@@ -261,6 +281,9 @@ pub struct Check {
     pub container: bool,
     /// What the failed start printed, as `explain` read it (the JSON form only).
     pub stderr: Option<String>,
+    /// The probe did not finish in time: nothing is decided. `ok` is false (a sandbox that was not shown to work is not
+    /// used), and `reason` says that we stopped waiting, not that the sandbox is missing or broken.
+    pub late: bool,
 }
 
 impl Check {
@@ -277,6 +300,21 @@ impl Check {
             landlock_abi: 0,
             container: false,
             stderr: None,
+            late: false,
+        }
+    }
+
+    /// A check that did not finish in time, for a caller that stopped waiting for it after `waited`.
+    pub fn late(waited: Duration) -> Check {
+        Check {
+            late: true,
+            ..Check::failed(
+                format!(
+                    "the sandbox check did not finish within {} ms",
+                    waited.as_millis()
+                ),
+                Some("run ratatoskr sandbox check --json again when the machine is quiet".into()),
+            )
         }
     }
 
@@ -291,7 +329,12 @@ impl Check {
             format!("backend {name}: ok ({})", self.layers_text())
         } else {
             let mut out = format!(
-                "not available: {}",
+                "{}: {}",
+                if self.late {
+                    "not decided"
+                } else {
+                    "not available"
+                },
                 self.reason.as_deref().unwrap_or("unknown")
             );
             if let Some(fix) = &self.fix {
@@ -322,6 +365,7 @@ impl Check {
             "landlock_abi": self.landlock_abi,
             "container": self.container,
             "stderr": self.stderr,
+            "late": self.late,
         })
     }
 }
@@ -397,6 +441,7 @@ where
             landlock_abi: f.landlock_abi,
             container: f.container,
             stderr: stderr.map(str::to_string),
+            late: !f.container && !f.macos && late_bwrap(&f, tier),
         }
     };
     // the detection finds and checks the programs on disk: on a blocking class, never on this worker
@@ -437,6 +482,7 @@ where
                 landlock_abi: f.landlock_abi,
                 container: f.container,
                 stderr: None,
+                late: false,
             },
             exit => {
                 let reason = match exit {
@@ -448,6 +494,8 @@ where
                     ),
                 };
                 let mut c = fail(kind, None, Some(layers));
+                // a probe that did not finish is not decided: we stopped waiting
+                c.late = exit.is_none();
                 c.reason = Some(reason);
                 c.stderr = Some(ran.stderr).filter(|s| !s.is_empty());
                 c.fix = Some("run ratatoskr sandbox check --json and see the stderr".into());

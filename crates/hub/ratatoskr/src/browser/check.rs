@@ -330,7 +330,7 @@ async fn session(
 
 /// The scope's peak memory, when its manager says (`systemctl --user show -P MemoryPeak`, within 2 s).
 async fn peak(unit: &str) -> Option<u64> {
-    let out = clock::timeout(
+    let asked = clock::timeout(
         Duration::from_secs(2),
         crate::proc::Command::new("systemctl")
             .args(["--user", "show", "-P", "MemoryPeak", unit])
@@ -338,9 +338,12 @@ async fn peak(unit: &str) -> Option<u64> {
             .stderr(std::process::Stdio::null())
             .output_async(),
     )
-    .await
-    .ok()?
-    .ok()?;
+    .await;
+    let out = match asked {
+        Ok(out) => out.ok()?,
+        // we stopped waiting: the peak is not known
+        Err(stund::Elapsed) => return None,
+    };
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 

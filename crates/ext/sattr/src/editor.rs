@@ -63,7 +63,8 @@ pub trait ChordPrompt {
 }
 
 pub struct Editor {
-    pub settings: skipan::Settings,
+    /// Shared: a caller that reads or reloads files takes its own handle and leaves the editor's lock first.
+    pub settings: Arc<skipan::Settings>,
     pub registry: bod::Registry,
     pub keymap: lykill::Keymap,
     pub notices: tidindi::Notices,
@@ -178,7 +179,7 @@ impl Editor {
             None => spurn::Ask::headless(executor),
         };
         Editor {
-            settings: skipan::Settings::new(),
+            settings: Arc::new(skipan::Settings::new()),
             registry: bod::Registry::new(),
             keymap: lykill::Keymap::new(),
             notices: tidindi::Notices::new(),

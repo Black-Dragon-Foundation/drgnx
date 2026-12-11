@@ -450,7 +450,7 @@ impl Sidecar {
 
     /// Closes the sidecar's stdin (and stdout, if never taken), waits up to [`STOP_LIMIT`] for it to exit, then runs
     /// `podman rm -f name` and kills what is still running. Answers the sidecar's exit code (a signal `n` as `128 + n`),
-    /// or `None` when it did not exit within the limit.
+    /// or `None` when none is known: it had none, or we stopped waiting for it within the limit (it is killed below).
     pub async fn stop(
         mut self,
         podman: &Path,
@@ -459,11 +459,12 @@ impl Sidecar {
     ) -> Option<i32> {
         use std::os::unix::process::ExitStatusExt;
         self.io = None;
-        let status = stund::timeout(STOP_LIMIT, self.child.wait())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
+        let mut status = None;
+        match stund::timeout(STOP_LIMIT, self.child.wait()).await {
+            // we stopped waiting, nothing more: the child may still run, and is killed and reaped below
+            Err(stund::Elapsed) => {}
+            Ok(waited) => status = waited.ok().flatten(),
+        }
         let code = status.and_then(|s| s.code().or_else(|| s.signal().map(|n| 128 + n)));
         self.reaped = status.is_some();
         let remove = draugr::spawn(draugr::Spec {

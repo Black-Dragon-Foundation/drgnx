@@ -1133,14 +1133,11 @@ pub fn spawn(
         loop {
             let now = now_ms();
             let wait = engine.next_due_ms().saturating_sub(now).clamp(1, 1000);
-            let cmd = match saman::recv_timeout(b, &rx, std::time::Duration::from_millis(wait)) {
-                Ok(c) => Some(c),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => Some(Cmd::Stop),
-            };
-            match cmd {
-                Some(Cmd::Stop) => break,
-                Some(Cmd::Watch {
+            match saman::recv_timeout(b, &rx, std::time::Duration::from_millis(wait)) {
+                // the bound is the next sampling: the tick below is all it asks
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) | Ok(Cmd::Stop) => break,
+                Ok(Cmd::Watch {
                     id,
                     level,
                     ids,
@@ -1148,15 +1145,14 @@ pub fn spawn(
                 }) => {
                     engine.watch(id, level, ids, every_ms, now_ms());
                 }
-                Some(Cmd::Unwatch(id)) => engine.unwatch(id),
-                Some(Cmd::Range { id, range }) => emit(Frame::TelemetryRanged {
+                Ok(Cmd::Unwatch(id)) => engine.unwatch(id),
+                Ok(Cmd::Range { id, range }) => emit(Frame::TelemetryRanged {
                     id,
                     ranged: engine.range(b, &range),
                 }),
-                Some(Cmd::Targets(t, h)) => engine.set_targets(t, h),
-                Some(Cmd::Mark(m)) => engine.mark(m),
-                Some(Cmd::Rates(r)) => engine.set_rates(r),
-                None => {}
+                Ok(Cmd::Targets(t, h)) => engine.set_targets(t, h),
+                Ok(Cmd::Mark(m)) => engine.mark(m),
+                Ok(Cmd::Rates(r)) => engine.set_rates(r),
             }
             let now = now_ms();
             for o in engine.tick(b, now) {

@@ -597,7 +597,11 @@ impl Closer {
 /// never handed out. The hub's caches hold one ([`CodeStores::open_project`] is the project's, the manager's and the packs'
 /// sweep's one opener).
 #[derive(Default)]
-pub struct CodeStores(Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<CodeStore>>>);
+pub struct CodeStores {
+    open: Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<CodeStore>>>,
+    /// The open of a store, one opener at a time.
+    opening: saman::Serial,
+}
 
 impl CodeStores {
     /// Project ID's store under STATE as [`CodeStore::open_project`] opens it, or the one already open on that file.
@@ -609,14 +613,19 @@ impl CodeStores {
         parsers: Arc<crate::chunk::Parsers>,
     ) -> Result<Arc<CodeStore>, StoreError> {
         let path = CodeStore::path_of(state, id);
-        // the lock is held over the open: two openers of one file never both open it
-        let mut open = saman::lock(&self.0);
-        open.retain(|_, w| w.upgrade().is_some_and(|s| !s.is_closed()));
-        if let Some(store) = open.get(&path).and_then(std::sync::Weak::upgrade) {
+        // one opener at a time (`opening`): two openers of one file never both open it. The map is locked to look and to
+        // enter, never over the open.
+        let _turn = self.opening.enter(b);
+        let held = {
+            let mut open = saman::lock(&self.open);
+            open.retain(|_, w| w.upgrade().is_some_and(|s| !s.is_closed()));
+            open.get(&path).and_then(std::sync::Weak::upgrade)
+        };
+        if let Some(store) = held {
             return Ok(store);
         }
         let store = Arc::new(CodeStore::open_project(b, state, id, parsers)?);
-        open.insert(path, Arc::downgrade(&store));
+        saman::lock(&self.open).insert(path, Arc::downgrade(&store));
         Ok(store)
     }
 }

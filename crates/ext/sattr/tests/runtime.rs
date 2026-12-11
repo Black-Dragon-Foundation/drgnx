@@ -334,13 +334,12 @@ fn provenance_gives_an_extension_the_level_and_never_a_path() {
         let (api, _ex) = editor();
         let path = sb.home().join("user.toml");
         eitri::replace_file(b, &path, b"editor.theme = \"dark\"\n").expect("written");
-        {
-            let ed = saman::lock(&api);
-            ed.settings
-                .attach(skipan::Level::User, &path)
-                .expect("attaches");
-            ed.settings.reload(b).expect("reloads");
-        }
+        // the editor's lock is not held over the reload's reads of the files
+        let settings = saman::lock(&api).settings.clone();
+        settings
+            .attach(skipan::Level::User, &path)
+            .expect("attaches");
+        settings.reload(b).expect("reloads");
         let h = luau(&api, "peek");
         run(
             &h,

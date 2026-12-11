@@ -113,6 +113,34 @@ fn reclaim_is_planned_by_the_runner() {
     .unwrap();
 }
 
+/// [D] pure (no clock decides a result): a runner that has not answered a `reclaim` when the wait ends is only waited for
+/// no longer: the answer is the timeout kind, not "unavailable" (that is for a link that ended), and a plan that comes
+/// before the end is the answer
+#[test]
+fn a_reclaim_wait_that_runs_out_is_a_timeout_not_a_verdict_on_the_runner() {
+    use super::super::asks::reclaim_answer;
+    // a wait of no length ends at its first look: no clock decides how long the runner had
+    let none = Duration::ZERO;
+    let some = Duration::from_secs(30);
+    saman::block_on_current(async move {
+        // the sender stays: the runner is still there, and has not answered
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let late = reclaim_answer("r1", rx, none).await.unwrap_err();
+        assert_eq!(late.kind(), villa::Kind::Timeout, "{late:?}");
+        drop(tx);
+        // a link that ended before the answer is the runner's absence
+        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<forseti::disk::plan::Evict>>();
+        drop(tx);
+        let gone = reclaim_answer("r1", rx, some).await.unwrap_err();
+        assert_eq!(gone.kind(), villa::Kind::Unavailable, "{gone:?}");
+        // a plan that is there is the answer, even when the wait is of no length
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(Vec::new()).unwrap();
+        let plan = reclaim_answer("r1", rx, none).await.unwrap();
+        assert!(plan.is_empty());
+    });
+}
+
 /// [D] pure (spec §5.5): a job that waits for disk space says which step of the pass is freeing it and how much; before
 /// a pass runs, it says only that the disk is below its floor
 #[test]

@@ -498,13 +498,15 @@ impl Kernel {
     /// The exit, waited for no longer than [`END_WITHIN`].
     async fn bounded_exit(&self) -> Exit {
         let mut exit = self.exit.clone();
-        exited_within(&mut exit, END_WITHIN)
-            .await
-            .unwrap_or_else(|| Exit {
+        match exited_within(&mut exit, END_WITHIN).await {
+            Ok(e) => e,
+            // we stopped waiting: the report says so, and says nothing of the process
+            Err(stund::Elapsed) => Exit {
                 code: None,
                 signal: None,
-                stderr: "the kernel did not end".into(),
-            })
+                stderr: "gave up waiting for the kernel to end".into(),
+            },
+        }
     }
 
     /// Kill the group now and wait for the process.
@@ -531,14 +533,15 @@ impl Drop for Kernel {
 pub(crate) static BOUNDED_WAITS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// The exit if it happens within D (on the hub's clock), else None.
+/// The exit if it happens within D (on the hub's clock), else [`stund::Elapsed`]: we stopped waiting, the process may
+/// still be there.
 pub(crate) async fn exited_within(
     rx: &mut watch::Receiver<Option<Exit>>,
     d: Duration,
-) -> Option<Exit> {
+) -> Result<Exit, stund::Elapsed> {
     #[cfg(test)]
     BOUNDED_WAITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    crate::clock::timeout(d, exited(rx)).await.ok()
+    crate::clock::timeout(d, exited(rx)).await
 }
 
 /// The exit, whenever it has happened.

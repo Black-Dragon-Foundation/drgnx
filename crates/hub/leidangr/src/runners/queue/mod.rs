@@ -1141,9 +1141,12 @@ pub struct Queue {
     keys: Arc<Keys>,
     /// The logs of keyed attempts, redacted as they are written (by attempt).
     redact: Mutex<HashMap<(String, u32), Redacting>>,
+    /// A keyed log chunk's step (`routes.rs`): the redactor takes it and the hub's copy gets its output, one chunk at a
+    /// time. `redact` is locked for the redactor's own step, never across the copy's file.
+    redact_step: saman::Serial,
     /// What each job here uses (MiB), read at each tick ([`Queue::read_local_use`]); none: the jobs here count as
     /// using nothing beyond their reservations.
-    local_use: Mutex<Option<SharedLocalUse>>,
+    local_use: Mutex<Option<LocalUseKept>>,
     /// Told of the machine a session was moved to, to keep it with the session's row ([`Queue::keep_machines_with`]).
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
@@ -1200,9 +1203,6 @@ pub struct Queue {
     rebuild_cap: std::sync::atomic::AtomicUsize,
 }
 
-/// [`LocalUse`] shared, so a tick clones it out of its lock before it reads.
-type SharedLocalUse = Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
-
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
 pub type MachineSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -1216,6 +1216,9 @@ type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + 
 /// The reader of a job's use on this machine, by job id: its slice's memory less page cache, in MiB. It reads files:
 /// it takes the reading thread's token.
 pub type LocalUse = Box<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
+
+/// [`LocalUse`] as the queue keeps it: shared, so a tick takes it out of its lock before it reads.
+type LocalUseKept = Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
 
 /// The reader of `jobs.wait-limit` in seconds, as the settings say now ([`Queue::read_wait_limit`]).
 pub type WaitLimit = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -1644,6 +1647,7 @@ impl Queue {
             heard: tokio::sync::Notify::new(),
             keys: Arc::default(),
             redact: Mutex::default(),
+            redact_step: saman::Serial::new(),
             local_use: Mutex::default(),
             keep_machine: Mutex::default(),
             check_cb: Mutex::default(),
@@ -2758,7 +2762,7 @@ impl Queue {
     /// here, replacing the last): a job whose slice can't be read counts its whole reservation, and the queue says so
     /// once for it.
     fn count_local_use(&self, b: &saman::Blocking, st: &mut Core) {
-        // the reader is copied out: no lock is held while it reads the slices
+        // the reader is taken out of the lock: it reads files, and nothing else waits for it
         let read = saman::lock(&self.local_use).clone();
         let Some(read) = read else { return };
         let here = st.local_running(&HashMap::new());

@@ -885,21 +885,18 @@ impl Terms {
         };
         let mut out = Vec::new();
         for (mut s, rx) in asks {
-            let answer = match rx {
-                Some(rx) => crate::clock::timeout(deadline, rx)
-                    .await
-                    .ok()
-                    .and_then(Result::ok),
-                None => None,
-            };
-            if let Some(Out::Status {
-                running,
-                cwd,
-                title,
-                ..
-            }) = answer
-            {
-                (s.running, s.cwd, s.title) = (running, cwd, title);
+            if let Some(rx) = rx {
+                // no answer (the worker ended, said something else, or we stopped waiting): the row keeps what the
+                // table holds
+                if let Ok(Ok(Out::Status {
+                    running,
+                    cwd,
+                    title,
+                    ..
+                })) = crate::clock::timeout(deadline, rx).await
+                {
+                    (s.running, s.cwd, s.title) = (running, cwd, title);
+                }
             }
             out.push(s);
         }
