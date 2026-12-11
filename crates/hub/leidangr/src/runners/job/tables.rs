@@ -23,8 +23,8 @@ fn has_allow_table(c: &urdr::Connection) -> villa::Result<bool> {
 
 impl Store {
     /// Whether the file at PATH exists and has the allow-lists' table (`runtime.db` at the numbers 7 to 11, `jobs.db`).
-    pub fn holds_allow_at(path: &Path) -> bool {
-        path.exists()
+    pub fn holds_allow_at(b: &saman::Blocking, path: &Path) -> bool {
+        eitri::fs::present(b, path)
             && urdr::open_readonly(path)
                 .map_err(db)
                 .and_then(|c| has_allow_table(&c))
@@ -33,8 +33,8 @@ impl Store {
 
     /// Every allow-list of the `runtime.db` or `jobs.db` file at PATH, read without a write and at any schema number; none
     /// when the file is missing or has no such table. The hub must not run (a stopped hub's file is whole).
-    pub fn allow_rows_at(path: &Path) -> villa::Result<Vec<AllowRow>> {
-        if !path.exists() {
+    pub fn allow_rows_at(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<AllowRow>> {
+        if !eitri::fs::present(b, path) {
             return Ok(vec![]);
         }
         let c = urdr::open_readonly(path).map_err(db)?;

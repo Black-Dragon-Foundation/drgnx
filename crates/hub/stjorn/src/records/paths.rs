@@ -68,7 +68,9 @@ pub(crate) fn planning_path(
                 return Err(format!("{} is a link", at.display()));
             }
             // `is_dir` follows a link: a link to a folder is caught by the check above, nothing else
-            Ok(_) if !at.is_dir() => return Err(format!("{} is not a folder", at.display())),
+            Ok(_) if !eitri::fs::is_dir(b, &at) => {
+                return Err(format!("{} is not a folder", at.display()));
+            }
             Ok(_) => {
                 if eitri::fs::symlink_metadata(b, at.join(".git")).is_ok() {
                     return Err(format!("{} holds a git repository", at.display()));
@@ -95,7 +97,10 @@ pub(crate) fn create_new_file(
 ) -> Result<(), String> {
     let dir = path.parent().ok_or("no folder")?;
     eitri::fs::create_dir_all(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (real_dir, real_root) = (dir.canonicalize(), root.canonicalize());
+    let (real_dir, real_root) = (
+        eitri::fs::canonicalize(b, dir),
+        eitri::fs::canonicalize(b, root),
+    );
     match (real_dir, real_root) {
         (Ok(d), Ok(r)) if d.starts_with(&r) => {}
         _ => return Err(format!("{} is not under {}", dir.display(), root.display())),

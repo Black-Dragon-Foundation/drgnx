@@ -222,7 +222,11 @@ fn mcp_search_answers_with_lag_line() {
             let (hub, mut c) = ready(b, &root, 1);
             let (_sid, sock) = session(&mut c, 1, &proj);
             let search_sock = sock.with_file_name("search.sock");
-            assert!(search_sock.exists(), "{}", search_sock.display());
+            assert!(
+                eitri::fs::present_async(&search_sock).await,
+                "{}",
+                search_sock.display()
+            );
             let client = mcp!(&search_sock);
             let tools = client.list_all_tools().await.unwrap();
             assert_eq!(
@@ -356,17 +360,20 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
             let (mut hub, mut c) = ready(b, &root, 1);
             let (_sid, sock) = session(&mut c, 1, &proj);
             let search_sock = sock.with_file_name("search.sock");
-            assert!(search_sock.exists());
+            assert!(eitri::fs::present_async(&search_sock).await);
             drop(c);
             hub.term();
             assert!(hub.wait_exit(b).success());
-            assert!(!search_sock.exists(), "a stop unbinds the socket");
+            assert!(
+                !eitri::fs::present_async(&search_sock).await,
+                "a stop unbinds the socket"
+            );
             let mut second = Hub::start(b, &root, 2);
             second.wait_ready(b, &root.socket(b));
             skuld::wait_until(
                 "the session's search.sock is bound again",
                 FAILED_AFTER.as_secs(),
-                || search_sock.exists().then_some(()),
+                || eitri::fs::present(b, &search_sock).then_some(()),
             );
             let client = mcp!(&search_sock);
             let r = client
@@ -395,8 +402,11 @@ fn agents_mcp_without_search_leaves_it_out() {
             let proj = project(b, &root, "proj");
             let (hub, mut c) = ready(b, &root, 1);
             let (_sid, sock) = session(&mut c, 1, &proj);
-            assert!(sock.exists(), "the coordination tools are there");
-            assert!(!sock.with_file_name("search.sock").exists());
+            assert!(
+                eitri::fs::present_async(&sock).await,
+                "the coordination tools are there"
+            );
+            assert!(!eitri::fs::present_async(&sock.with_file_name("search.sock")).await);
             hub.end(b);
         })
     })
@@ -643,7 +653,7 @@ fn engine_not_started_without_consent() {
         );
         assert_eq!(a["result"]["model"], model(), "{a}");
         assert!(
-            !ran.exists(),
+            !eitri::fs::present(b, &ran),
             "the engine never ran: {:?}",
             eitri::fs::read_to_string(b, &ran)
         );

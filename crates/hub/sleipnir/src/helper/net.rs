@@ -111,13 +111,22 @@ async fn take_down(
     name: &str,
 ) -> Option<i32> {
     if let Some(c) = container {
-        let spec = crate::linux::run::spec(Path::new("podman"), &["rm", "-f", c], &[]);
-        match draugr::spawn(spec).await {
-            Ok(mut rm) => {
-                if let Err(e) = rm.wait_deadline(crate::linux::run::SYSTEMCTL_LIMIT).await {
-                    annall::eline!("sleipnir job-helper: removing the job's container: {e}");
+        // the spec's environment asks the disk for the user's session folders: on the `FS` class
+        let c = c.to_string();
+        let spec = saman::blocking::FS
+            .run("job-helper-rm-spec", move |b| {
+                crate::linux::run::spec(b, Path::new("podman"), &["rm", "-f", &c], &[])
+            })
+            .await;
+        match spec {
+            Ok(spec) => match draugr::spawn(spec).await {
+                Ok(mut rm) => {
+                    if let Err(e) = rm.wait_deadline(crate::linux::run::SYSTEMCTL_LIMIT).await {
+                        annall::eline!("sleipnir job-helper: removing the job's container: {e}");
+                    }
                 }
-            }
+                Err(e) => annall::eline!("sleipnir job-helper: removing the job's container: {e}"),
+            },
             Err(e) => annall::eline!("sleipnir job-helper: removing the job's container: {e}"),
         }
     }

@@ -97,7 +97,7 @@ const STORE_CAP: u64 = 1 << 24;
 impl Extras {
     /// Use `path` as the session store: what it holds is loaded, and every change is written back.
     pub fn use_store(&mut self, b: &saman::Blocking, path: PathBuf) -> villa::Result<()> {
-        if path.exists() {
+        if eitri::fs::present(b, &path) {
             let at = || format!("reading the session store {}", path.display());
             let text = eitri::read_string(b, &path, STORE_CAP).map_err(|e| {
                 villa::Error::invalid("The session store can't be read.")

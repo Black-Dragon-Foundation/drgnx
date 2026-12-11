@@ -118,7 +118,7 @@ impl JobKeys {
     /// its log says which key.
     async fn not_delivered(&self, name: &str) {
         let why = self.dir.join("why");
-        if !why.exists() {
+        if !eitri::fs::present_async(&why).await {
             annall::done(
                 eitri::fs::write_async(&why, not_delivered()).await,
                 "eitri::fs::write",
@@ -411,7 +411,7 @@ mod tests {
             r.extend(saman::lock(&jk.redactor()).finish());
             assert_eq!(r, b"say *******.");
             sock.end_async().await;
-            assert!(!path.exists());
+            assert!(!eitri::fs::present_async(&path).await);
         })
     }
 
@@ -441,7 +441,7 @@ mod tests {
             assert!(first.contains("runners/need-keys"), "{first}");
             keys.take([("LATE".to_string(), SecretString::from("l-1".to_string()))]);
             assert_eq!(&late.await.unwrap()[..], b"ok 3\nl-1");
-            assert!(!d.path().join("why").exists());
+            assert!(!eitri::fs::present_async(&d.path().join("why")).await);
             assert_eq!(&jk.answer("get NEVER").await[..], keyline::TIMEOUT);
             assert_eq!(
                 eitri::fs::read_to_string_async(d.path().join("why"))

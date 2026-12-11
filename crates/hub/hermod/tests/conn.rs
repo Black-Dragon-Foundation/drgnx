@@ -418,10 +418,12 @@ fn fork_sends_the_jetbrains_meta() {
 
 /// `ratatoskr-mock` (domr's binary): `RATATOSKR_MOCK`, else in the test build's profile folder
 /// ([`skuld::profile_dir`]), built there once when it is missing.
-fn mock_bin() -> PathBuf {
+fn mock_bin(b: &saman::Blocking) -> PathBuf {
     static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BIN.get_or_init(|| skuld::workspace_bin_built("domr", "ratatoskr-mock", Some("RATATOSKR_MOCK")))
-        .clone()
+    BIN.get_or_init(|| {
+        skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", Some("RATATOSKR_MOCK"))
+    })
+    .clone()
 }
 
 /// The mock agent's files, in a folder of the test's own under the temporary directory: its `--state` folder and its
@@ -447,10 +449,10 @@ impl Mock {
     }
 
     /// A mock `--as claude` process with the shared state and its own LOG, initialized; its events drained.
-    async fn start(&self, log: &str) -> Conn {
+    async fn start(&self, b: &saman::Blocking, log: &str) -> Conn {
         let p = |s: &str| self.dir.join(s).into_os_string();
         let spec = draugr::Spec {
-            program: mock_bin(),
+            program: mock_bin(b),
             args: vec![
                 "acp".into(),
                 "--as".into(),
@@ -500,7 +502,7 @@ fn fork_into_carries_cwd_mcp_and_lock_meta() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let m = Mock::new(b);
-            let conn = m.start("a.log").await;
+            let conn = m.start(b, "a.log").await;
             let sid = conn
                 .new_session(Path::new("/work"), vec![], None)
                 .await
@@ -528,7 +530,7 @@ fn fork_into_keeps_the_lock_meta_beside_the_fork_point() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let m = Mock::new(b);
-            let conn = m.start("a.log").await;
+            let conn = m.start(b, "a.log").await;
             let sid = conn
                 .new_session(Path::new("/work"), vec![], None)
                 .await
@@ -551,14 +553,14 @@ fn fork_into_works_on_a_connection_that_never_saw_the_session() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let m = Mock::new(b);
-            let first = m.start("a.log").await;
+            let first = m.start(b, "a.log").await;
             let sid = first
                 .new_session(Path::new("/work"), vec![], None)
                 .await
                 .unwrap();
             say(&first, &sid, "hello").await;
             drop(first);
-            let second = m.start("b.log").await;
+            let second = m.start(b, "b.log").await;
             let forked = second
                 .fork_into(fork_of(&sid, "/work", None))
                 .await
@@ -577,7 +579,7 @@ fn fork_into_unknown_message_is_an_error() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let m = Mock::new(b);
-            let conn = m.start("a.log").await;
+            let conn = m.start(b, "a.log").await;
             let sid = conn
                 .new_session(Path::new("/work"), vec![], None)
                 .await
@@ -596,7 +598,7 @@ fn fork_from_a_second_process_reads_state() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let m = Mock::new(b);
-            let first = m.start("a.log").await;
+            let first = m.start(b, "a.log").await;
             let sid = first
                 .new_session(Path::new("/work"), vec![], None)
                 .await
@@ -604,7 +606,7 @@ fn fork_from_a_second_process_reads_state() {
             say(&first, &sid, "one").await;
             say(&first, &sid, "two").await;
             drop(first);
-            let second = m.start("b.log").await;
+            let second = m.start(b, "b.log").await;
             let forked = second
                 .fork_into(fork_of(&sid, "/work", Some("a-1-2")))
                 .await
@@ -788,7 +790,7 @@ fn the_agent_survives_its_callers_thread() {
             .expect("its /proc entry");
         let entry = Path::new("/proc").join(task);
         stund::real::timeout(Duration::from_secs(30), async {
-            while entry.exists() {
+            while eitri::fs::present_async(&entry).await {
                 tokio::task::yield_now().await;
             }
         })

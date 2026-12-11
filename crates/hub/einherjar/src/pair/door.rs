@@ -43,7 +43,7 @@ use tokio::sync::oneshot;
 
 use super::open_set::{OpenEv, OpenSet, Route};
 use super::writes::{Ev, FileQueue, Outcome, REREAD, Served, WriteId, plan_edit, plan_whole};
-use super::{Refusal, gate, read_gate};
+use super::{Refusal, gate_async, read_gate_async};
 use crate::host::Host;
 use crate::settings::agents::Editors;
 use crate::work::edit_lines::{EditRange, of_diff};
@@ -414,7 +414,7 @@ impl Door {
         eff: &Effective,
         path: &str,
     ) -> Result<Served, Refusal> {
-        let real = read_gate(eff, root, Path::new(path))?;
+        let real = read_gate_async(eff, root, Path::new(path)).await?;
         // the editor's text when a normal buffer has the file; the disk's otherwise
         let from_editor = match self.route(&real) {
             Route::Editor(conn) => self.ask_editor(conn, &real).await?,
@@ -511,10 +511,10 @@ impl Door {
         }
         if !self.paired(session, eff) {
             // the gate's own refusal (a never cell, a protected path) says more than "off"
-            gate(eff, root, Path::new(path))?;
+            gate_async(eff, root, Path::new(path)).await?;
             return Err(Refusal(PAIR_OFF.into()));
         }
-        let real = gate(eff, root, Path::new(path))?;
+        let real = gate_async(eff, root, Path::new(path)).await?;
         let conn = match self.route(&real) {
             Route::Editor(conn) => conn,
             Route::Refused(why) => return Err(Refusal(why.into())),
@@ -527,6 +527,8 @@ impl Door {
             .contains_key(&(session.to_string(), real.clone()));
         let on_disk = if served { None } else { disk_text(&real).await };
         let live_path = true_name_async(&real.to_string_lossy()).await;
+        // whether the file exists, asked before the lock: never an await under it
+        let on_disk_now = eitri::fs::present_async(&real).await;
         let (rx, id, range) = {
             let mut st = lock(&self.st);
             // the door may have closed since the checks above: decided again under the lock the close takes
@@ -549,7 +551,7 @@ impl Door {
                         .served
                         .get(&(session.to_string(), real.clone()))
                         .filter(|s| s.version.is_some());
-                    (plan_whole(served, real.exists(), &content)?, Some(content))
+                    (plan_whole(served, on_disk_now, &content)?, Some(content))
                 }
             };
             let id = self.id();
@@ -1014,7 +1016,7 @@ mod tests {
     fn pair_off_tools_answer_with_the_hint() {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
-            let root = d.path().canonicalize().unwrap();
+            let root = eitri::fs::canonicalize_async(&d.path()).await.unwrap();
             eitri::fs::write_async(root.join("a.txt"), "a\n")
                 .await
                 .unwrap();
@@ -1048,7 +1050,7 @@ mod tests {
     /// A checkout with a.txt, and a door whose editor (connection 1) is OUT.
     fn fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b, d.path()).unwrap();
         eitri::fs::write(b, root.join("a.txt"), "a\n").unwrap();
         let editors = Arc::new(Editors::default());
         let out = Arc::new(Outbox::new(1));
@@ -1374,10 +1376,8 @@ mod tests {
         saman::block_on_current(async move {
             let (d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
-            let outside = d
-                .path()
-                .join("..")
-                .canonicalize()
+            let outside = eitri::fs::canonicalize_async(&d.path().join(".."))
+                .await
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
             eitri::fs::write_async(&outside, "secret\n").await.unwrap();
@@ -1412,8 +1412,8 @@ mod tests {
                 "A\n"
             );
             assert!(
-                root.join("in.txt")
-                    .symlink_metadata()
+                eitri::fs::symlink_metadata_async(&root.join("in.txt"))
+                    .await
                     .unwrap()
                     .file_type()
                     .is_symlink()
@@ -1456,7 +1456,7 @@ mod tests {
                 eitri::fs::read_to_string_async(&outside).await.unwrap(),
                 "secret\n"
             );
-            assert!(!root.join("nothing").exists());
+            assert!(!eitri::fs::present_async(&root.join("nothing")).await);
             eitri::fs::remove_file_async(&outside).await.unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
         })
@@ -1502,7 +1502,15 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "b\n");
-            assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(
+                eitri::fs::metadata_async(&f)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
             if user.is_ok() {
                 let mut v = [0u8; 16];
                 let n = rustix::fs::getxattr(&f, "user.drgnx", &mut v[..]).unwrap();

@@ -47,9 +47,14 @@ pub fn workspace_bin(name: &str, built: Option<&str>, var: Option<&str>) -> Path
 
 /// [`workspace_bin`] NAME of PACKAGE, built first when it is not there: into the test's own target dir and profile,
 /// so a run with `--target-dir` or `--release` finds it.  Panics when the build fails.
-pub fn workspace_bin_built(package: &str, name: &str, var: Option<&str>) -> PathBuf {
+pub fn workspace_bin_built(
+    b: &saman::Blocking,
+    package: &str,
+    name: &str,
+    var: Option<&str>,
+) -> PathBuf {
     let bin = workspace_bin(name, None, var);
-    if bin.exists() {
+    if eitri::fs::present(b, &bin) {
         return bin;
     }
     let dir = profile_dir();
@@ -87,7 +92,7 @@ pub fn workspace_bin_built(package: &str, name: &str, var: Option<&str>) -> Path
         pass_fds: vec![],
         new_session: false,
     };
-    let ok = exec.block_on(async {
+    let ok = exec.drive(async {
         let mut child = draugr::spawn(spec).await.ok()?;
         // cargo's own report is on stderr (kept as a tail); nothing reads stdout
         drop(child.take_stdout());
@@ -95,7 +100,7 @@ pub fn workspace_bin_built(package: &str, name: &str, var: Option<&str>) -> Path
     });
     let ok = ok.is_some_and(|s| s.success());
     assert!(
-        ok && bin.exists(),
+        ok && eitri::fs::present(b, &bin),
         "{name} is not built ({})",
         bin.display()
     );

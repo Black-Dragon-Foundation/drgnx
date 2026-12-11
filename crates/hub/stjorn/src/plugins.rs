@@ -471,7 +471,7 @@ impl Plugins {
             + 1;
         let o = self.ready().await?;
         let root = o.root.clone();
-        let present = root.is_dir();
+        let present = eitri::fs::is_dir_async(&root).await;
         let scanned = crate::clock::blocking(move |b| brokkr::scan(b, &root))
             .await
             .map_err(internal)?;
@@ -1012,8 +1012,7 @@ pub fn install(
     replace: bool,
 ) -> villa::Result<Installation> {
     use brokkr::store::MAX_WASM_BYTES;
-    let src = src
-        .canonicalize()
+    let src = eitri::fs::canonicalize(b, src)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", src.display())))?;
     let dir = eitri::open_path(b, &src, Kind::Dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", src.display())))?;
@@ -1026,7 +1025,7 @@ pub fn install(
     let manifest = brokkr::parse(&manifest_bytes)
         .map_err(|e| villa::Error::invalid(format!("plugin.json: {e}")))?;
     let name = manifest.name.as_str().to_owned();
-    if root.join(&name).symlink_metadata().is_ok() && !replace {
+    if eitri::fs::symlink_metadata(b, root.join(&name)).is_ok() && !replace {
         return Err(villa::Error::invalid(format!(
             "{name} is installed already: install it with --replace to put these files in its place"
         )));
@@ -1034,8 +1033,7 @@ pub fn install(
     private_dir(b, root).map_err(|e| villa::Error::invalid(e.to_string()))?;
     // ROOT by its true name, as SRC: a link above it (macOS's /var, a moved home) is the system's; the files below
     // it are written with none followed
-    let root = &root
-        .canonicalize()
+    let root = &eitri::fs::canonicalize(b, root)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", root.display())))?;
     let dest = root.join(&name);
     let parent = root.parent().ok_or_else(|| {
@@ -1059,7 +1057,7 @@ pub fn install(
             eitri::write_regular(b, pinned.fd.as_fd(), Path::new(file), bytes, 0o600)
                 .map_err(|e| villa::Error::io(format!("{file}: {e}")))?;
         }
-        if dest.symlink_metadata().is_ok() {
+        if eitri::fs::symlink_metadata(b, &dest).is_ok() {
             eitri::fs::rename(b, &dest, &old)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
         }
@@ -1104,7 +1102,7 @@ pub fn remove(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<()>
         )));
     }
     let dir = root.join(name);
-    if dir.symlink_metadata().is_err() {
+    if eitri::fs::symlink_metadata(b, &dir).is_err() {
         return Err(villa::Error::invalid(format!(
             "no plugin {name} is installed"
         )));

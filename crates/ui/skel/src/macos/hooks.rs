@@ -175,19 +175,29 @@ fn ct_font(arg: &str) -> ShellResult<String> {
     ))
 }
 
-/// `(FILE)`: ImageIO's own decode of FILE's first frame in sRGB, premultiplied ARGB words (`images::decode`, the
-/// GUI rows' oracle for what an image puts on the surface): `(W H [PIXELS...])`, rows top down; nil when ImageIO
-/// cannot read it.  FILE is the rest of the argument list (a path without blanks).
+/// `(HEX)`: ImageIO's own decode of the image file whose bytes are HEX (two digits a byte) in its first frame in sRGB,
+/// premultiplied ARGB words (`images::decode`, the GUI rows' oracle for what an image puts on the surface): `(W H
+/// [PIXELS...])`, rows top down; nil when ImageIO cannot read it.  The caller reads the file: the UI thread reads no
+/// file (it holds no token).
 fn imageio_pixels(arg: &str) -> ShellResult<String> {
-    let path = arg
+    let hex = arg
         .trim()
         .trim_start_matches('(')
         .trim_end_matches(')')
         .trim();
-    // a test hook on the UI thread, which holds no token: the read takes one of its own
-    let bytes = saman::entry(|b| eitri::fs::read(b, path))
-        .map_err(|_| ShellError::Arg)?
-        .map_err(|_| ShellError::Arg)?;
+    let digits = hex.as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return Err(ShellError::Arg);
+    }
+    let bytes = digits
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|p| u8::from_str_radix(p, 16).ok())
+        })
+        .collect::<Option<Vec<u8>>>()
+        .ok_or(ShellError::Arg)?;
     Ok(match super::super::images::decode(&bytes, 0) {
         Some(d) => {
             let px: Vec<String> = d.argb.iter().map(u32::to_string).collect();

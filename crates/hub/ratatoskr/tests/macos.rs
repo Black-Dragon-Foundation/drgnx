@@ -234,7 +234,10 @@ mod macos {
                 .collect();
             behind.sort();
             assert_eq!(behind, ["sentinel"], "nothing written behind a link");
-            assert!(!d.path().parent().unwrap().join("escape.txt").exists());
+            assert!(!eitri::fs::present(
+                b,
+                d.path().parent().unwrap().join("escape.txt")
+            ));
 
             assert_eq!(
                 write(b, job.as_fd(), b"out.txt", b"returned").unwrap(),

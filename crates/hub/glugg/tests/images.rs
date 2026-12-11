@@ -224,7 +224,7 @@ fn decrqss_still_answers_and_a_save_file_is_refused() {
         assert!(m.slices().is_empty());
         assert_eq!(m.texts()[0], "x");
         assert!(
-            !dir.path().join("t.img").exists()
+            !eitri::fs::present(b, dir.path().join("t.img"))
                 || eitri::fs::read_dir(b, dir.path().join("t.img"))
                     .unwrap()
                     .next()
@@ -325,15 +325,15 @@ fn a_canvas_file_goes_once_no_row_names_it_and_the_editor_acked() {
         );
         settle(b, &mut w, &mut m, 0);
         let file = m.slices()[0].3[0].as_str().unwrap().to_owned();
-        assert!(Path::new(&file).exists());
+        assert!(eitri::fs::present(b, Path::new(&file)));
         // the program deletes its images: the rows no longer name the file, and the ack lets it go
         w.output(b, b"\x1b_Ga=d,q=2\x1b\\", 100);
         settle(b, &mut w, &mut m, 100);
         assert!(m.slices().is_empty());
-        assert!(!Path::new(&file).exists());
+        assert!(!eitri::fs::present(b, Path::new(&file)));
         w.end(b);
         assert!(
-            !dir.path().join("t.img").exists(),
+            !eitri::fs::present(b, dir.path().join("t.img")),
             "the directory goes with the worker"
         );
     })
@@ -376,7 +376,7 @@ fn over_disk_max_a_row_above_the_screen_shows_its_alt() {
             .expect("the first image's row, above the screen");
         assert_eq!(old.3[0].as_str(), Some(""), "{s:?}");
         assert_eq!(old.3[5].as_str(), Some("[image 10×20]"));
-        assert!(!Path::new(&first).exists());
+        assert!(!eitri::fs::present(b, Path::new(&first)));
         assert!(
             s.iter()
                 .any(|x| x.0 > 0 && !x.3[0].as_str().unwrap().is_empty())

@@ -69,7 +69,7 @@ fn install(b2: &saman::Blocking, spec: &Spec) -> villa::Result<Option<PathBuf>> 
     let px = format!("drgnx-px-{arch}-linux-musl");
     for file in ["sleipnir", "drgnx-key", px.as_str()] {
         let to = dir.join(file);
-        if to.exists() {
+        if eitri::fs::present(b2, &to) {
             continue;
         }
         let bytes = if file == "sleipnir" {

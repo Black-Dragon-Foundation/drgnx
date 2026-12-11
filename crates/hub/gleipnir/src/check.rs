@@ -70,7 +70,7 @@ pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFac
     HostFacts {
         container: ["/run/.containerenv", "/.dockerenv"]
             .iter()
-            .any(|p| Path::new(p).exists()),
+            .any(|p| eitri::fs::present(b, Path::new(p))),
         os_ids: ids,
         os_version: version,
         apparmor_restrict_userns: read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")

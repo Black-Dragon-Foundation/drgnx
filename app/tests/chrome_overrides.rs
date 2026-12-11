@@ -350,7 +350,7 @@ fn default_chrome_ignores_overrides() {
         let r = docs.reset(b, &mut env.e, "notices", "1");
         assert!(r.is_err(), "a reset in the default chrome did something");
         assert!(
-            env.dir.join("notices.luau").is_file(),
+            eitri::fs::is_file(b, env.dir.join("notices.luau")),
             "the file was touched"
         );
     })
@@ -378,7 +378,7 @@ fn chrome_reset_restores_the_shipped_part() {
         // the user's file is never deleted: it is the backup
         let kept = eitri::fs::read_to_string(b, &aside).unwrap();
         assert_eq!(kept, part("mine"));
-        assert!(!env.dir.join("notices.luau").exists());
+        assert!(!eitri::fs::present(b, env.dir.join("notices.luau")));
         // a part with no override has nothing to reset, and a name that is no part is not found
         assert!(docs.reset(b, &mut env.e, "notices", "43").is_err());
         assert!(docs.reset(b, &mut env.e, "nothing", "44").is_err());
@@ -391,7 +391,7 @@ fn an_override_made_after_start_applies_at_once() {
     saman::entry(|b| {
         let mut env = env();
         // the folder is not there at the start
-        assert!(!env.dir.exists());
+        assert!(!eitri::fs::present(b, &env.dir));
         let mut docs = ChromeDocs::new(
             b,
             &mut env.e,
@@ -476,7 +476,7 @@ fn chrome_overrides_converge_over_random_events() {
                         file = Some(Err(()));
                     }
                     Step::Delete => {
-                        if env.dir.join("notices.luau").exists() {
+                        if eitri::fs::present(b, env.dir.join("notices.luau")) {
                             eitri::fs::remove_file(b, env.dir.join("notices.luau")).unwrap();
                         }
                         file = None;

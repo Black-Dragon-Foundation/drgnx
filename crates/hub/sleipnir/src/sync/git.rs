@@ -81,7 +81,7 @@ impl Git {
 
     /// A git command with `args`, hardened as the module says: the runner's tool environment (no `GIT_*` variable of its
     /// own comes through) and the variables below. Its stdin is null unless the caller gives it input ([`spawn`]).
-    pub fn cmd<I, S>(&self, args: I) -> draugr::Spec
+    pub fn cmd<I, S>(&self, b: &saman::Blocking, args: I) -> draugr::Spec
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -96,12 +96,15 @@ impl Git {
         draugr::Spec {
             program: "git".into(),
             args: a,
-            env: crate::tool::tool_env_os(&[
-                ("GIT_DIR", self.git_dir.as_os_str()),
-                ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
-                ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
-                ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
-            ]),
+            env: crate::tool::tool_env_os(
+                b,
+                &[
+                    ("GIT_DIR", self.git_dir.as_os_str()),
+                    ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
+                    ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
+                    ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+                ],
+            ),
             cwd: None,
             stdin_null: true,
             pass_fds: vec![],

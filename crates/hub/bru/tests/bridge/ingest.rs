@@ -249,8 +249,8 @@ fn materialise_writes_only_changed_files() {
         remove(b, &mut st, s, ada, c);
         let third = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!((third.files, third.removed), (0, 1));
-        assert!(!root.join("c.txt").exists());
-        assert!(root.join("d/b.txt").exists());
+        assert!(!eitri::fs::present(b, root.join("c.txt")));
+        assert!(eitri::fs::present(b, root.join("d/b.txt")));
     })
     .unwrap();
 }

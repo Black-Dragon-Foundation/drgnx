@@ -142,10 +142,16 @@ mod tests {
             let done = reg.run_sources(b, high, &policy, &BTreeSet::new(), NOW);
             let gone: Vec<&str> = done.iter().map(|e| e.id.as_str()).collect();
             assert_eq!(gone, [format!("model/{}", name(&old))], "{done:?}");
-            assert!(pinned.exists(), "the table pins it");
-            assert!(recent.exists(), "the newest revision of the model stays");
-            assert!(lone.exists(), "the only revision of its model stays");
-            assert!(!old.exists());
+            assert!(eitri::fs::present(b, &pinned), "the table pins it");
+            assert!(
+                eitri::fs::present(b, &recent),
+                "the newest revision of the model stays"
+            );
+            assert!(
+                eitri::fs::present(b, &lone),
+                "the only revision of its model stays"
+            );
+            assert!(!eitri::fs::present(b, &old));
         })
         .unwrap();
     }

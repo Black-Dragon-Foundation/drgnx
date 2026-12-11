@@ -62,7 +62,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
         None,
     )
     .unwrap();
-    assert!(r.join(".git/hook-ran").exists(), "the pre-commit hook ran");
+    assert!(eitri::fs::present(b, r.join(".git/hook-ran")), "the pre-commit hook ran");
     let log = run::git(b,
         &r,
         As::Reader,

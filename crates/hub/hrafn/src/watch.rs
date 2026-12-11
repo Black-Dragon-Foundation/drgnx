@@ -349,7 +349,7 @@ impl Router {
         match name {
             Some("index.lock") => vec![WatchEvent::Lock {
                 tree: key.to_string(),
-                held: path.exists(),
+                held: eitri::fs::present(b, path),
             }],
             Some("HEAD") => {
                 self.note_head(b, key);
@@ -511,10 +511,14 @@ mod host {
             let root = self.root.clone();
             self.tree(b, &root, &mut Vec::new())?;
             let dirs = [Some(self.gitdir.clone()), self.common.clone()];
-            for g in dirs.into_iter().flatten().filter(|g| g.is_dir()) {
+            for g in dirs
+                .into_iter()
+                .flatten()
+                .filter(|g| eitri::fs::is_dir(b, g))
+            {
                 self.watch(&g)?;
                 let refs = g.join("refs");
-                if refs.is_dir() {
+                if eitri::fs::is_dir(b, &refs) {
                     self.tree(b, &refs, &mut Vec::new())?;
                 }
             }

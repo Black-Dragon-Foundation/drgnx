@@ -941,7 +941,7 @@ fn exec_runs_in_the_starters_sandbox() {
         // (`<target>/<profile>/ratatoskr`, skuld::profile_dir) takes its place.
         let hub = skuld::workspace_bin("ratatoskr", None, None);
         assert!(
-            hub.is_file(),
+            eitri::fs::is_file_async(&hub).await,
             "{} is not built (cargo test builds it with the package's tests)",
             hub.display()
         );
@@ -995,7 +995,7 @@ fn exec_runs_in_the_starters_sandbox() {
         let lines = row.summary.unwrap().lines;
         assert!(lines.contains(&"wrote-inside".to_string()), "{lines:?}");
         assert!(lines.contains(&"denied-outside".to_string()), "{lines:?}");
-        assert!(wt.join("inside").exists());
+        assert!(eitri::fs::present_async(&wt.join("inside")).await);
     })
 }).unwrap();
 }
@@ -1110,7 +1110,7 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
         let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
-        assert!(!ran.exists(), "podman was asked to pull or run");
+        assert!(!eitri::fs::present_async(&ran).await, "podman was asked to pull or run");
     })
 }).unwrap();
 }
@@ -1148,7 +1148,7 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
         let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
-        assert!(!ran.exists(), "podman was asked to pull or run");
+        assert!(!eitri::fs::present_async(&ran).await, "podman was asked to pull or run");
     })
 }).unwrap();
 }
@@ -1560,7 +1560,7 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
             eitri::fs::write_async(&gate, "").await.unwrap();
             assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
             assert_eq!(ended(&r, &kept).await.status, ExecStatus::Done);
-            assert!(!d.path().join("ran-stopped").exists());
+            assert!(!eitri::fs::present_async(&d.path().join("ran-stopped")).await);
             // a job queued when its hub went away (no slot there): the next hub, on the same job store, starts it
             let e = tempfile::tempdir().unwrap();
             let gone = plain(b, e.path(), 0);
@@ -2768,7 +2768,7 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
             "{result}"
         );
         let dir = d.path().join("exec").join(&id);
-        assert!(!dir.join("key.sock").exists());
+        assert!(!eitri::fs::present_async(&dir.join("key.sock")).await);
     })
 }).unwrap();
 }

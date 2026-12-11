@@ -522,7 +522,7 @@ pub async fn claim_steps(
     let _attached = found.as_ref().map(|hub| hub.attach_agent(flight.clone()));
     while let Some(c) = rx.recv().await {
         if let (true, Some(hub)) = (c.open.may_write(), &found) {
-            let named = named_rels(&ctx.cwd, &c);
+            let named = named_rels(&ctx.cwd, &c).await;
             let cause = spor::Cause {
                 session: Some(ctx.session.clone()),
                 step: Some(c.open.key.to_string()),
@@ -548,7 +548,7 @@ pub async fn claim_steps(
 }
 
 /// The files step C named (its detail's path, its diffs' paths), relative to CWD; paths outside it are left out.
-pub(super) fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
+pub(super) async fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
     let named = c
         .detail
         .as_ref()
@@ -556,11 +556,11 @@ pub(super) fn named_rels(cwd: &Path, c: &ClosedStep) -> Vec<String> {
         .into_iter()
         .chain(c.diffs.iter().map(|d| d.0.as_str()));
     let mut rels: Vec<String> = Vec::new();
-    let root = resolve(cwd);
+    let root = resolve_async(cwd).await;
     for p in named {
         let p = Path::new(p);
         let rel = if p.is_absolute() {
-            match resolve(p).strip_prefix(&root) {
+            match resolve_async(p).await.strip_prefix(&root) {
                 Ok(r) => r.to_path_buf(),
                 Err(_) => continue,
             }

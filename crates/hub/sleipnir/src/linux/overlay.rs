@@ -339,13 +339,16 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let o = make(b, d.path(), "tree").unwrap();
             assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
-            assert!(o.upper.is_dir() && o.work.is_dir());
+            assert!(eitri::fs::is_dir(b, &o.upper) && eitri::fs::is_dir(b, &o.work));
             eitri::fs::create_dir_all(b, o.upper.join("packages/app/node_modules")).unwrap();
             let locked = o.work.join("work");
             eitri::fs::create_dir_all(b, locked.join("x")).unwrap();
             eitri::fs::set_permissions(b, &locked, std::fs::Permissions::from_mode(0o000)).unwrap();
             remove(b, &o);
-            assert!(!o.upper.exists() && !o.work.exists(), "the layer is gone");
+            assert!(
+                !eitri::fs::present(b, &o.upper) && !eitri::fs::present(b, &o.work),
+                "the layer is gone"
+            );
         })
         .unwrap();
     }

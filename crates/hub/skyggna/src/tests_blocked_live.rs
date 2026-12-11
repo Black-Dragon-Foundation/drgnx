@@ -217,7 +217,7 @@ async fn run(
     let stopped = stop_in(&ev, &file).await;
     if let Some(f) = wait_for {
         for _ in 0..3000 {
-            if f.exists() {
+            if eitri::fs::present_async(&f).await {
                 break;
             }
             crate::clock::sleep(Duration::from_millis(20)).await;

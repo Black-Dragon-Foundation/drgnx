@@ -80,7 +80,7 @@ fn as_browser(b: &saman::Blocking, a: &[String]) -> villa::Result<()> {
         }
         libc::close(4);
     }
-    if !wait_for(|| dir.join("go").exists()) {
+    if !wait_for(|| eitri::fs::present(b, dir.join("go"))) {
         return Err(Error::timeout(format!("{MODE}: the stand-in agent's go")));
     }
     let mut out = Vec::new();

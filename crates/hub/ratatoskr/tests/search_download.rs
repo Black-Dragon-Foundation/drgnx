@@ -31,10 +31,10 @@ const FILES: [(&str, usize); 4] = [
 ];
 const CUT_AT: usize = 100_000;
 
-fn mock_bin() -> PathBuf {
+fn mock_bin(b: &saman::Blocking) -> PathBuf {
     let bin = skuld::workspace_bin("ratatoskr-mock", None, Some("RATATOSKR_MOCK"));
     assert!(
-        bin.exists(),
+        eitri::fs::present(b, &bin),
         "{} is missing: build it first (cargo build -p domr --bin ratatoskr-mock) or name it in RATATOSKR_MOCK",
         bin.display()
     );
@@ -94,7 +94,7 @@ fn rig(b2: &saman::Blocking, flags: &[&str]) -> Rig {
         licence: "Apache-2.0",
     }));
     let log = root.path().join("mock.log");
-    let mut mock = Command::new(mock_bin())
+    let mut mock = Command::new(mock_bin(b2))
         .arg("hf")
         .arg("--dir")
         .arg(served.path())
@@ -198,7 +198,10 @@ fn download_verifies_and_renames() {
                 .unwrap();
             assert_eq!(r.state(b), ModelState::Ready);
             for (name, _) in FILES {
-                assert!(!r.dir().join(format!("{name}.part")).exists(), "{name}");
+                assert!(
+                    !eitri::fs::present_async(&r.dir().join(format!("{name}.part"))).await,
+                    "{name}"
+                );
             }
             let seen = seen.into_inner().unwrap();
             let total = download_bytes(r.spec);
@@ -376,9 +379,9 @@ fn bad_sum_never_loads() {
             let got = r.run().await;
             assert_eq!(got, Err(DownloadError::Corrupt("config.json".into())));
             assert_ne!(r.state(b), ModelState::Ready);
-            assert!(!r.dir().join("config.json").exists());
+            assert!(!eitri::fs::present_async(&r.dir().join("config.json")).await);
             assert!(
-                !r.dir().join("config.json.part").exists(),
+                !eitri::fs::present_async(&r.dir().join("config.json.part")).await,
                 "not resumed from"
             );
         })
@@ -549,9 +552,10 @@ fn engine_download_needs_consent_for_its_bytes() {
                 .mode();
             assert_eq!(mode & 0o111, 0o111, "llama-server runs: {mode:o}");
             assert_eq!(engine_install::installed(b, a, &dir), Some(exe));
-            assert!(dir.join("bin/llama-b1/libllama.so").is_file());
+            assert!(eitri::fs::is_file_async(&dir.join("bin/llama-b1/libllama.so")).await);
             assert!(
-                !dir.join("engine.tar.gz").exists() && !dir.join("engine.tar.gz.part").exists(),
+                !eitri::fs::present_async(&dir.join("engine.tar.gz")).await
+                    && !eitri::fs::present_async(&dir.join("engine.tar.gz.part")).await,
                 "the archive goes once unpacked"
             );
         })
@@ -581,7 +585,7 @@ fn archive_entry_outside_dir_is_refused() {
             );
             let mut landed = Vec::new();
             for d in [r.root.path(), &engines, &dir, &dir.join("bin")] {
-                if d.join("evil").exists() {
+                if eitri::fs::present_async(&d.join("evil")).await {
                     landed.push(d.display().to_string());
                 }
             }
@@ -616,7 +620,10 @@ fn wrong_sum_keeps_part_and_says_so() {
                 "kept whole"
             );
             assert_eq!(engine_install::installed(b, a, &dir), None);
-            assert!(!dir.join("bin").exists(), "nothing unpacked");
+            assert!(
+                !eitri::fs::present_async(&dir.join("bin")).await,
+                "nothing unpacked"
+            );
         })
     })
     .unwrap()
@@ -681,7 +688,7 @@ fn no_download_on_an_idle_path() {
         assert_eq!(s["tier2"], "idle", "{s}");
         assert_eq!(r.requests(b, "resolve"), Vec::<Value>::new(), "no transfer");
         assert!(
-            !root.dir.path().join("h/xk/drgnx/engines").exists(),
+            !eitri::fs::present(b, root.dir.path().join("h/xk/drgnx/engines")),
             "no engine folder"
         );
         hub.end(b);
@@ -699,7 +706,7 @@ fn an_install_end_reopens_the_open_projects() {
         let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../test/fixtures/test-tiny");
         let tiny = &ratatoskr::search::TEST_TINY;
-        let mut mock = Command::new(support::mock_binary())
+        let mut mock = Command::new(support::mock_binary(b))
             .arg("hf")
             .arg("--dir")
             .arg(&served)
@@ -857,9 +864,11 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
             "{a}"
         );
         assert!(
-            !model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny)
-                .join("model.safetensors")
-                .exists(),
+            !eitri::fs::present(
+                b,
+                model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny)
+                    .join("model.safetensors")
+            ),
             "nothing imported beside the download"
         );
         hub.end(b);

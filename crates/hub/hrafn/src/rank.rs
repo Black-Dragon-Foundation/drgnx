@@ -244,7 +244,10 @@ pub fn names(
     exclude: &[String],
 ) -> io::Result<Vec<String>> {
     let exclude: Vec<Glob> = exclude.iter().map(|g| Glob::config(g)).collect();
-    let mut out = if root.ancestors().any(|d| d.join(".git").exists()) {
+    let mut out = if root
+        .ancestors()
+        .any(|d| eitri::fs::present(b, d.join(".git")))
+    {
         git_names(b, root)?
     } else {
         let mut out = Vec::new();

@@ -416,7 +416,10 @@ fn import_verifies_sums() {
             cache::import(b, &spec, source.path(), &other),
             Err(CacheError::Corrupt(_))
         ));
-        assert!(!other.join("sub/data.bin").exists() && !other.join("sub/data.bin.part").exists());
+        assert!(
+            !eitri::fs::present(b, other.join("sub/data.bin"))
+                && !eitri::fs::present(b, other.join("sub/data.bin.part"))
+        );
         assert!(!matches!(cache::state(b, &spec, &other), ModelState::Ready));
     })
     .unwrap();

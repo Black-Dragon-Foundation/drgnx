@@ -605,10 +605,10 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             .await
             .unwrap();
         assert!(
-            !hrafn::CodeStore::path_of(state.path(), &a_id).exists(),
+            !eitri::fs::present_async(&hrafn::CodeStore::path_of(state.path(), &a_id)).await,
             "the store is gone"
         );
-        assert!(!packs.exists(), "the packs are gone");
+        assert!(!eitri::fs::present_async(&packs).await, "the packs are gone");
         assert_eq!(gone.packs, 1);
         assert!(gone.bytes > 0);
         assert_eq!(

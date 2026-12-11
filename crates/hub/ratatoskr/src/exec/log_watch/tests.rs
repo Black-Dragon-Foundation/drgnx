@@ -95,7 +95,7 @@ fn a_plain_local_jobs_chunk_arrives_before_the_job_ends() {
             }
         }
         // the job waits for the file: it has not ended, and no end was sent
-        assert!(!go.exists());
+        assert!(!eitri::fs::present_async(&go).await);
         assert!(rx.try_recv().is_err());
         eitri::fs::write_async(&go, "go").await.unwrap();
         let end = loop {

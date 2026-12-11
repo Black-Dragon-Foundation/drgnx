@@ -223,7 +223,7 @@ fn an_agent_session_dir_reaches_nothing_else_beside_the_socket() {
         let backend = backend_dir.join("backend.sock");
         paths::private_dir(b, &backend_dir).unwrap();
         eitri::fs::write(b, &backend, "").unwrap();
-        assert!(!session.join("backend.sock").exists());
+        assert!(!eitri::fs::present(b, session.join("backend.sock")));
         assert!(!backend.starts_with(&session) && !session.starts_with(&backend_dir));
         let spec = |run: Option<Bind>, read: Vec<PathBuf>, sockets: Vec<PathBuf>| Spec {
             read,
@@ -954,15 +954,21 @@ fn a_one_shot_run_removes_only_the_stubs_it_made() {
         }
         eitri::fs::write(b, stubs_file(&scratch), list).unwrap();
         remove_stubs_since(b, &scratch, &wt, mark);
-        assert!(!wt.join("mise.toml").exists() && !wt.join(".claude").exists());
-        assert!(wt.join(".envrc").is_file(), "the session's own stub stays");
+        assert!(
+            !eitri::fs::present(b, wt.join("mise.toml"))
+                && !eitri::fs::present(b, wt.join(".claude"))
+        );
+        assert!(
+            eitri::fs::is_file(b, wt.join(".envrc")),
+            "the session's own stub stays"
+        );
         assert_eq!(
             eitri::fs::read_to_string(b, stubs_file(&scratch)).unwrap(),
             format!("{}\n", wt.join(".envrc").display())
         );
         // the session's end removes its own as before
         remove_stubs(b, &scratch, &wt);
-        assert!(!wt.join(".envrc").exists());
+        assert!(!eitri::fs::present(b, wt.join(".envrc")));
     })
     .unwrap();
 }
@@ -990,19 +996,22 @@ fn a_job_removes_the_stubs_its_launch_made() {
         );
         eitri::fs::write(b, wt.join(".codex").join("x"), "").unwrap();
         remove_made(b, &list);
-        assert!(!wt.join("mise.toml").exists() && !wt.join(".claude").exists());
         assert!(
-            wt.join(".codex").join("x").exists(),
+            !eitri::fs::present(b, wt.join("mise.toml"))
+                && !eitri::fs::present(b, wt.join(".claude"))
+        );
+        assert!(
+            eitri::fs::present(b, wt.join(".codex").join("x")),
             "a folder written meanwhile stays"
         );
         assert_eq!(
             eitri::fs::read_to_string(b, wt.join(".envrc")).unwrap(),
             "export A=1\n"
         );
-        assert!(!list.exists());
+        assert!(!eitri::fs::present(b, &list));
         // nothing missing: no list
         note_missing(b, &list, &wt, &protected[..1]).unwrap();
-        assert!(!list.exists());
+        assert!(!eitri::fs::present(b, &list));
     })
     .unwrap();
 }
@@ -1172,7 +1181,7 @@ fn a_resume_on_a_copy_writes_only_the_jails_own_folder() {
             eitri::fs::read_to_string(b, own.join("A/subagents/agent-1.jsonl")).unwrap(),
             "{\"s\":1}\n"
         );
-        assert!(!own.join("B.jsonl").exists());
+        assert!(!eitri::fs::present(b, own.join("B.jsonl")));
         // the copy's folder is bound where claude-agent-acp's Claude Code reads the conversation: the config dir's
         // projects/<cwd, every non-alphanumeric as ->, spelled here as the adapter does, not by the hub's own helper
         let folder: String = shape
@@ -1354,7 +1363,8 @@ exit $fail"#,
         names.sort();
         assert_eq!(names, ["A", "A.jsonl", "B.jsonl"]);
         assert!(
-            !dir.join("projects/hard.jsonl").exists() && !dir.join("projects/new.jsonl").exists()
+            !eitri::fs::present(b2, dir.join("projects/hard.jsonl"))
+                && !eitri::fs::present(b2, dir.join("projects/new.jsonl"))
         );
     })
     .unwrap();
@@ -1512,7 +1522,7 @@ fn the_users_kimi_sign_in_is_bound_as_one_folder_and_refused_when_missing() {
         let home = fx.p("kimihome");
         let dest = fx.p("state/agents/kimi-code-user/credentials");
         let refused = |home: Option<&std::ffi::OsStr>| {
-            let r = user_login_bind(home, dest.clone())
+            let r = user_login_bind(b2, home, dest.clone())
                 .err()
                 .unwrap_or_else(|| panic!("{home:?} is refused"));
             assert_eq!(r.rule, Rule::Setup);
@@ -1538,8 +1548,8 @@ fn the_users_kimi_sign_in_is_bound_as_one_folder_and_refused_when_missing() {
         // the real folder: bound read-write, from the home's own path, at the place asked
         eitri::fs::create_dir_all(b2, &creds).unwrap();
         eitri::fs::write(b2, creds.join("managed-kimi-code.json"), "{}").unwrap();
-        let b =
-            user_login_bind(Some(home.as_os_str()), dest.clone()).unwrap_or_else(|r| panic!("{r}"));
+        let b = user_login_bind(b2, Some(home.as_os_str()), dest.clone())
+            .unwrap_or_else(|r| panic!("{r}"));
         assert_eq!((b.mode, b.source, b.dest), (Mode::Rw, creds, dest));
     })
     .unwrap();
@@ -1613,7 +1623,7 @@ if echo y > {h}/config.toml 2>/dev/null; then echo "WROTE config.toml"; exit 1; 
         eitri::fs::read_to_string(b2, dir.join("projects.json")).unwrap(),
         "{\"old\":1}\n"
     );
-    assert!(!dir.join(".projects-write-lock").exists() && !dir.join("cache").exists());
+    assert!(!eitri::fs::present(b2, dir.join(".projects-write-lock")) && !eitri::fs::present(b2, dir.join("cache")));
     assert_eq!(
         eitri::fs::read_to_string(b2, dir.join("sessions/s1.jsonl")).unwrap(),
         "s\n"

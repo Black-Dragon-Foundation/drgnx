@@ -376,7 +376,7 @@ impl Replay {
         if !self.claimed {
             let claims = self.claims.clone();
             self.conns
-                .retain(|c| !claims.join(c.n.to_string()).exists());
+                .retain(|c| !eitri::fs::present(b, claims.join(c.n.to_string())));
         }
         let mut kept = Vec::new();
         let mut nearest: Option<(u64, Option<Value>, String)> = None;
@@ -560,7 +560,7 @@ impl Replay {
         while let Some(d) = dirs.pop() {
             for e in eitri::fs::read_dir(b2, &d).into_iter().flatten().flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                if eitri::fs::is_dir(b2, &p) {
                     dirs.push(p);
                 } else if let Ok(rel) = p.strip_prefix(&files) {
                     let to = wt.join(rel);
@@ -600,7 +600,8 @@ impl Replay {
                 .is_ok_and(|s| s.success())
         };
         let b = bundle.to_string_lossy().into_owned();
-        let unbundled = !bundle.exists() || git(&["bundle", "unbundle", b.as_str()]);
+        let unbundled =
+            !eitri::fs::present(b2, &bundle) || git(&["bundle", "unbundle", b.as_str()]);
         if !(unbundled && git(&["update-ref", "HEAD", head]) && git(&["read-tree", "HEAD"])) {
             self.miss(b2,
                 &json!({}),

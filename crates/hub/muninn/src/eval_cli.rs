@@ -523,8 +523,8 @@ fn yield_table(y: &MapYields) -> String {
     s
 }
 
-fn project_name(root: &Path) -> String {
-    root.canonicalize()
+fn project_name(b: &saman::Blocking, root: &Path) -> String {
+    eitri::fs::canonicalize(b, root)
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "project".into())
@@ -608,7 +608,7 @@ fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Re
     );
     let rows = rows?;
     let dir =
-        out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(root)));
+        out.unwrap_or_else(|| PathBuf::from("crates/hub/hrafn/eval").join(project_name(b, root)));
     eval::write_sets(b, &dir, &rows).map_err(|e| villa::Error::io(e.to_string()))?;
     let mut per: std::collections::BTreeMap<&str, usize> = Default::default();
     for r in &rows {
@@ -902,7 +902,7 @@ fn run_set(
     let spec = spec_of(model.as_deref())?;
     let rows_path = rows.unwrap_or_else(|| {
         PathBuf::from("crates/hub/hrafn/eval")
-            .join(project_name(root))
+            .join(project_name(b, root))
             .join(format!("{set}.jsonl"))
     });
     let questions: Vec<EvalRow> = eval::read_set(b, &rows_path)

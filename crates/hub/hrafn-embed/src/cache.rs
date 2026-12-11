@@ -117,7 +117,7 @@ pub fn state(b: &saman::Blocking, spec: &ModelSpec, dir: &Path) -> ModelState {
 pub fn verify(b: &saman::Blocking, spec: &ModelSpec, dir: &Path) -> Result<(), CacheError> {
     for file in spec.files {
         let path = dir.join(file.name);
-        if !path.exists() {
+        if !eitri::fs::present(b, &path) {
             return Err(CacheError::Missing(file.name.to_string()));
         }
         let sum =
@@ -140,7 +140,7 @@ pub fn import(
     let io_err = |e: io::Error| CacheError::Io(e.to_string());
     for file in spec.files {
         let source = from.join(file.name);
-        if !source.exists() {
+        if !eitri::fs::present(b, &source) {
             return Err(CacheError::Missing(file.name.to_string()));
         }
         let dest = dir.join(file.name);

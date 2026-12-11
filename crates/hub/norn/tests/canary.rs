@@ -47,7 +47,7 @@ struct Fx {
 impl Fx {
     fn new(b: &saman::Blocking) -> Fx {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let home = root.join("home");
         let (notes, other) = (canary(b), canary(b));
         let fx = Fx {
@@ -115,7 +115,7 @@ fn files_under(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for e in eitri::fs::read_dir(b, dir).into_iter().flatten().flatten() {
         let p = e.path();
-        if p.is_dir() && !p.is_symlink() {
+        if eitri::fs::is_dir(b, &p) && !eitri::fs::is_symlink(b, &p) {
             out.extend(files_under(b, &p));
         } else {
             out.push(p);

@@ -694,8 +694,8 @@ fn pin_protected(
         if out.contains(&p) {
             continue;
         }
-        if p.symlink_metadata().is_err() {
-            if !p.parent().is_some_and(Path::is_dir) {
+        if eitri::fs::symlink_metadata(b, &p).is_err() {
+            if !p.parent().is_some_and(|d| eitri::fs::is_dir(b, d)) {
                 continue;
             }
             let is_file = p
@@ -777,7 +777,10 @@ pub fn note_missing(
 ) -> std::io::Result<()> {
     let missing: Vec<String> = protected
         .iter()
-        .filter(|p| p.symlink_metadata().is_err() && p.parent().is_some_and(Path::is_dir))
+        .filter(|p| {
+            eitri::fs::symlink_metadata(b, p).is_err()
+                && p.parent().is_some_and(|d| eitri::fs::is_dir(b, d))
+        })
         .map(|p| format!("{}\n", p.display()))
         .collect();
     if missing.is_empty() {
@@ -816,7 +819,7 @@ fn remove_listed<'a>(b: &saman::Blocking, lines: impl Iterator<Item = &'a str>, 
             let r = r.as_bytes();
             index.windows(r.len().max(1)).any(|w| w == r)
         });
-        let Ok(m) = p.symlink_metadata() else {
+        let Ok(m) = eitri::fs::symlink_metadata(b, p) else {
             continue;
         };
         if tracked {
@@ -847,7 +850,7 @@ pub struct GitDirs {
 /// linked worktree) whose folder names the common one in `commondir`.  None: not a git worktree.
 pub fn git_dirs(b: &saman::Blocking, worktree: &Path) -> Option<GitDirs> {
     let dot = worktree.join(".git");
-    let meta = dot.symlink_metadata().ok()?;
+    let meta = eitri::fs::symlink_metadata(b, &dot).ok()?;
     if meta.is_dir() {
         let d = eitri::fs::canonicalize(b, &dot).ok()?;
         return Some(GitDirs {
@@ -880,13 +883,13 @@ pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
     }
     let mut pins: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
-        if p.symlink_metadata().is_ok() && !pins.contains(&p) {
+        if eitri::fs::symlink_metadata(b, &p).is_ok() && !pins.contains(&p) {
             pins.push(p);
         }
     };
     // a repository always has a hooks folder; make it if it is gone, so a hook cannot be added later
     let hooks = g.common.join("hooks");
-    if !hooks.exists() {
+    if !eitri::fs::present(b, &hooks) {
         annall::done(eitri::fs::create_dir(b, &hooks), "std::fs::create_dir");
     }
     for dir in [&g.common, &g.gitdir] {
@@ -903,7 +906,7 @@ pub fn git_access(b: &saman::Blocking, worktree: &Path) -> Vec<PathBuf> {
             };
             for e in rd.flatten() {
                 let p = e.path();
-                if !p.is_dir() || p.is_symlink() {
+                if !eitri::fs::is_dir(b, &p) || eitri::fs::is_symlink(b, &p) {
                     continue;
                 }
                 for n in ["hooks", "config", "config.worktree"] {
@@ -1255,12 +1258,9 @@ fn resume_grant(
     g: &mut LoginGrants,
 ) -> villa::Result<()> {
     use runstav::methods::past::PastRoute;
-    let real_dir = dir
-        .canonicalize()
+    let real_dir = eitri::fs::canonicalize(b, dir)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", dir.display())))?;
-    let root = r
-        .root
-        .canonicalize()
+    let root = eitri::fs::canonicalize(b, &r.root)
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", r.root.display())))?;
     if real_dir != root {
         return Err(villa::Error::invalid(
@@ -1392,6 +1392,7 @@ fn copy_private(b: &saman::Blocking, from: &Path, to: &Path) -> villa::Result<()
 /// session sees) read-write at DEST, its place in the session's own home (the CLI refreshes its token in place). HOME
 /// is the user's, as the process has it; a missing or empty HOME, a missing folder or a link is refused with the reason.
 fn user_login_bind(
+    b: &saman::Blocking,
     home: Option<&std::ffi::OsStr>,
     dest: PathBuf,
 ) -> Result<gleipnir::Bind, Refusal> {
@@ -1400,9 +1401,8 @@ fn user_login_bind(
         .map(|h| las::kimi_user_credentials(Path::new(h)));
     match source {
         Some(source)
-            if source.is_dir()
-                && source
-                    .symlink_metadata()
+            if eitri::fs::is_dir(b, &source)
+                && eitri::fs::symlink_metadata(b, &source)
                     .is_ok_and(|m| !m.file_type().is_symlink()) =>
         {
             Ok(gleipnir::Bind {
@@ -1428,10 +1428,8 @@ fn login_grants_base(
     target: gleipnir::Target,
 ) -> Result<LoginGrants, Refusal> {
     use las::LoginUse;
-    let real = |p: &Path| {
-        p.symlink_metadata()
-            .is_ok_and(|m| !m.file_type().is_symlink())
-    };
+    let real =
+        |p: &Path| eitri::fs::symlink_metadata(b, p).is_ok_and(|m| !m.file_type().is_symlink());
     let mut g = LoginGrants::default();
     // a hub-owned home: its root is the session's own folder, bound first; its shared entries are bound inside it
     // (a grant of the real path would be hidden by that bind), and the lock's read-only files after them
@@ -1474,7 +1472,7 @@ fn login_grants_base(
             LoginUse::Read => read_login_entry(b, &p, target, &mut g),
             LoginUse::File | LoginUse::Dir => {
                 if matches!(used, LoginUse::Dir) {
-                    make_login_dir(&p)?;
+                    make_login_dir(b, &p)?;
                 }
                 if real(&p) {
                     if per_session {
@@ -1501,6 +1499,7 @@ fn login_grants_base(
             // the user's own sign-in: the one folder of the real home that the session sees, read-write (the CLI
             // refreshes its token in place), at this place of the session's own home
             LoginUse::User => g.binds.push(user_login_bind(
+                b,
                 std::env::var_os(stig::HOME_VAR).as_deref(),
                 p,
             )?),
@@ -1514,10 +1513,10 @@ fn login_grants_base(
         return Ok(g);
     }
     if let Some(projects) = project.parent() {
-        make_login_dir(projects)?;
+        make_login_dir(b, projects)?;
     }
-    make_login_dir(&project)?;
-    if !project.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+    make_login_dir(b, &project)?;
+    if !eitri::fs::symlink_metadata(b, &project).is_ok_and(|m| m.is_dir()) {
         return Ok(g);
     }
     if own_cwd {
@@ -1542,7 +1541,7 @@ fn login_grants_base(
 /// is read at its true name, and on the full tier that file is bound read-only at P, where the CLI looks for it
 /// (without a mount namespace P leads there itself); a link that leads nowhere gives nothing.
 fn read_login_entry(b: &saman::Blocking, p: &Path, target: gleipnir::Target, g: &mut LoginGrants) {
-    let Ok(meta) = p.symlink_metadata() else {
+    let Ok(meta) = eitri::fs::symlink_metadata(b, p) else {
         return;
     };
     if !meta.file_type().is_symlink() {
@@ -1564,10 +1563,10 @@ fn read_login_entry(b: &saman::Blocking, p: &Path, target: gleipnir::Target, g: 
 
 /// Make the folder P in a login dir (0700) when it is missing and its parent is a folder, not a link; a link anywhere
 /// is never followed here and is refused by the spec's true-name rule.
-fn make_login_dir(p: &Path) -> Result<(), Refusal> {
+fn make_login_dir(b: &saman::Blocking, p: &Path) -> Result<(), Refusal> {
     use std::os::unix::fs::DirBuilderExt;
-    let real_dir = |d: &Path| d.symlink_metadata().is_ok_and(|m| m.is_dir());
-    if p.symlink_metadata().is_ok() || !p.parent().is_some_and(real_dir) {
+    let real_dir = |d: &Path| eitri::fs::symlink_metadata(b, d).is_ok_and(|m| m.is_dir());
+    if eitri::fs::symlink_metadata(b, p).is_ok() || !p.parent().is_some_and(real_dir) {
         return Ok(());
     }
     match std::fs::DirBuilder::new().mode(0o700).create(p) {
@@ -1702,7 +1701,11 @@ pub fn session_spec(
     let mut read = shape.read.clone();
     // What the CLI uses of its own login dir, for it alone (`login_grants`); never the dir itself, never the home.
     let mut login_binds = Vec::new();
-    if let Some(dir) = plan.login_dir.as_ref().filter(|d| d.exists()) {
+    if let Some(dir) = plan
+        .login_dir
+        .as_ref()
+        .filter(|d| eitri::fs::present(b3, d))
+    {
         let g = login_grants(b2, dir, shape, scratch, target)?;
         read.extend(g.read);
         write.extend(g.write);
@@ -1909,8 +1912,7 @@ pub fn session_spec(
     let spec_browser = browser.map(|(web_port, b)| {
         // the program's own folder (a download's, or one outside /usr and /opt) and fontconfig's cache, read by the
         // agent's layer and by the browser's
-        let mut extra_read: Vec<PathBuf> = Path::new(FONTCONFIG_CACHE)
-            .is_dir()
+        let mut extra_read: Vec<PathBuf> = eitri::fs::is_dir(b3, Path::new(FONTCONFIG_CACHE))
             .then(|| PathBuf::from(FONTCONFIG_CACHE))
             .into_iter()
             .collect();

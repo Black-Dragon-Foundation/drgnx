@@ -345,7 +345,7 @@ fn below_min_abi_exits_125_with_status() {
             r.message
         );
         assert_eq!(o.code, Some(inner::EXIT_SETUP));
-        assert!(!marker.exists(), "nothing was exec'd");
+        assert!(!eitri::fs::present(b, &marker), "nothing was exec'd");
     })
     .unwrap();
 }
@@ -391,7 +391,7 @@ fn relay_ready_before_exec() {
             let r = refusal(&o);
             assert!(r.message.contains(why), "{script}: {}", r.message);
             assert_eq!(o.code, Some(inner::EXIT_SETUP), "{script}");
-            assert!(!marker.exists(), "{script}");
+            assert!(!eitri::fs::present(b, &marker), "{script}");
         }
     })
     .unwrap();
@@ -499,7 +499,7 @@ fn install_failure(b: &saman::Blocking, nr: libc::c_long, name: &str, want: &str
     assert_eq!(r.rule, Rule::Setup);
     assert!(r.message.contains(want), "{}", r.message);
     assert_eq!(o.code, Some(inner::EXIT_SETUP));
-    assert!(!marker.exists());
+    assert!(!eitri::fs::present(b, &marker));
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
             return;
         }
         let dir = fixture();
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let marker = root.join("marker");
         eitri::fs::write(b, &marker, "seen\n").unwrap();
         let sock = root.join("trace.sock");
@@ -693,7 +693,7 @@ fn a_whole_tree_spec_hands_its_listener_over() {
             r.message
         );
         assert_eq!(o.code, Some(inner::EXIT_SETUP));
-        assert!(!touched.exists(), "nothing was exec'd");
+        assert!(!eitri::fs::present(b, &touched), "nothing was exec'd");
     })
     .unwrap();
 }
@@ -713,7 +713,7 @@ fn a_reduced_run_end_to_end() {
         use gleipnir::backend::linux::reduced;
         use gleipnir::{Layers, Net, Spec, Target};
         let dir = fixture();
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         for d in ["home", "w", "t", "out"] {
             eitri::fs::create_dir(b, root.join(d)).unwrap();
         }
@@ -793,7 +793,7 @@ fn a_reduced_run_end_to_end() {
             eitri::fs::read_to_string(b, root.join("w/f")).unwrap(),
             "in\n"
         );
-        assert!(!out.join("f").exists());
+        assert!(!eitri::fs::present(b, out.join("f")));
     })
     .unwrap();
 }
@@ -910,7 +910,7 @@ fn a_browser_host_is_ready_before_exec() {
         let r = refusal(&o);
         assert!(r.message.contains(why), "{script}: {}", r.message);
         assert_eq!(o.code, Some(inner::EXIT_SETUP), "{script}");
-        assert!(!marker.exists(), "{script}");
+        assert!(!eitri::fs::present(b, &marker), "{script}");
     }
     let mut v1 = s.clone();
     v1.version = inner::VERSION_V1;
@@ -935,7 +935,7 @@ fn a_browser_host_is_ready_before_exec() {
         "{}",
         refusal(&o).message
     );
-    assert!(!marker.exists());
+    assert!(!eitri::fs::present(b, &marker));
 }).unwrap();
 }
 
@@ -951,7 +951,7 @@ fn a_browser_child_is_layered_before_it_runs() {
     }
     let probe = Path::new(HELPER).with_file_name("gleipnir-probe");
     assert!(
-        probe.exists(),
+        eitri::fs::present(b2, &probe),
         "build gleipnir-probe first: {}",
         probe.display()
     );
@@ -1017,7 +1017,7 @@ fn a_browser_child_is_layered_before_it_runs() {
         [("connect-unix".to_owned(), "reached".to_owned())],
         "control: the agent reaches hub.sock"
     );
-    assert!(!dir.path().join("agent-file").exists());
+    assert!(!eitri::fs::present(b2, dir.path().join("agent-file")));
 }).unwrap();
 }
 

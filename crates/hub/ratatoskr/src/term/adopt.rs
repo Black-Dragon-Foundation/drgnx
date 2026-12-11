@@ -30,7 +30,7 @@ impl Hello {
 /// that started at its start time (a reused pid is not).
 pub fn alive(b: &saman::Blocking, rec: &Record) -> bool {
     if let Some(unit) = &rec.unit
-        && crate::exec::unit::systemd_user()
+        && crate::exec::unit::systemd_user(b)
         && let Ok(s) = crate::proc::Command::new("systemctl")
             .args(["--user", "is-active", "--quiet", &scope_unit(unit)])
             .stdin(std::process::Stdio::null())

@@ -136,7 +136,7 @@ fn csharp_chunks_and_their_vector_keys_stay_as_designed() {
         }
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/golden/chunks-csharp.golden");
-        if !path.exists() {
+        if !eitri::fs::present(b2, &path) {
             eitri::replace_file(b2, &path, out.as_bytes()).unwrap();
             panic!("chunks-csharp.golden was missing and is written now: read it, then commit it");
         }

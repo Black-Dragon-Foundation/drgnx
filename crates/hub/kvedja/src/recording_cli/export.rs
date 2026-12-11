@@ -281,7 +281,7 @@ mod tests {
             let to = dir.path().join("test/fixtures/recordings/x");
             let e = export_run(b, &run, &to).unwrap_err();
             assert!(e.to_string().contains("not mock"), "{e}");
-            assert!(!to.exists(), "nothing is left made");
+            assert!(!eitri::fs::present(b, &to), "nothing is left made");
         })
         .unwrap();
     }
@@ -301,7 +301,7 @@ mod tests {
             let to = dir.path().join("out");
             let e = export_run(b, &run, &to).unwrap_err();
             assert!(e.to_string().contains("256 KiB"), "{e}");
-            assert!(!to.exists(), "nothing is left made");
+            assert!(!eitri::fs::present(b, &to), "nothing is left made");
         })
         .unwrap();
     }
@@ -315,14 +315,14 @@ mod tests {
             let run = make_run(b, dir.path(), "mock", "{\"seq\":1}\n");
             let to = dir.path().join("out");
             export_run(b, &run, &to).unwrap();
-            assert!(!to.join("bundle").exists());
-            assert!(!to.join("work.db").exists());
+            assert!(!eitri::fs::present(b, to.join("bundle")));
+            assert!(!eitri::fs::present(b, to.join("work.db")));
             assert_eq!(
                 eitri::fs::read_to_string(b, to.join("transcript.json")).unwrap(),
                 "{\"entries\":[]}"
             );
-            assert!(to.join("manifest.json").exists());
-            assert!(to.join("llm.jsonl").exists());
+            assert!(eitri::fs::present(b, to.join("manifest.json")));
+            assert!(eitri::fs::present(b, to.join("llm.jsonl")));
             assert_eq!(
                 eitri::fs::read_to_string(b, to.join("effects/1-4/files/a.txt")).unwrap(),
                 "hello\n"
@@ -404,7 +404,7 @@ mod tests {
             let to = dir.path().join("out");
             let e = export_hooks(b, &run, &src, &to, home.to_str()).unwrap_err();
             assert!(e.to_string().contains("still names a path"), "{e}");
-            assert!(!to.exists(), "nothing is left made");
+            assert!(!eitri::fs::present(b, &to), "nothing is left made");
         })
         .unwrap();
     }

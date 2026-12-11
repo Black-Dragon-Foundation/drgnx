@@ -293,7 +293,7 @@ pub trait Timeline: Send + Sync {
     /// The task session SID ended: the checkpoint cap may prune its snapshots.
     fn session_finished(&self, sid: &str);
     /// A step row as the wire's step.
-    fn wire_for(&self, s: norn::read::steps::Step) -> runstav::methods::timeline::Step;
+    fn wire_for(&self, s: norn::read::steps::Step) -> Boxed<'_, runstav::methods::timeline::Step>;
 }
 
 /// The edit history (`history`, compiled until B1a Task 15b re-implements these calls).

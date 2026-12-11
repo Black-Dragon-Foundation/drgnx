@@ -126,7 +126,7 @@ fn list(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     for e in entries.flatten() {
         let p = e.path();
         out.push(p.clone());
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             list(b, &p, out);
         }
     }

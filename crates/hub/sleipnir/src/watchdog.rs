@@ -376,7 +376,7 @@ pub fn jobs(b: &saman::Blocking, root: &Path) -> usize {
         rd.flatten()
             .filter(|e| {
                 let d = e.path();
-                d.join(META).exists() && !d.join(COLLECTED).exists()
+                eitri::fs::present(b, d.join(META)) && !eitri::fs::present(b, d.join(COLLECTED))
             })
             .count()
     })

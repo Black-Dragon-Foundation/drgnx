@@ -25,7 +25,7 @@ fn compact_all(b: &saman::Blocking, st: &mut Store, s: StreamId, keep: &Keep) ->
 fn files(b: &saman::Blocking, root: &Path, out: &mut Vec<Vec<u8>>) {
     for e in eitri::fs::read_dir(b, root).expect("a folder").flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             files(b, &p, out);
         } else {
             out.push(eitri::fs::read(b, &p).expect("a file"));

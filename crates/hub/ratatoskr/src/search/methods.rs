@@ -2513,7 +2513,7 @@ impl Hub {
                 Some("root"),
             )
         })?;
-        if !hrafn::CodeStore::path_of(&state, &id).exists() {
+        if !eitri::fs::present_async(&hrafn::CodeStore::path_of(&state, &id)).await {
             return Err(error(
                 ErrorCode::InvalidParams,
                 "no index of this root",
@@ -2707,7 +2707,7 @@ pub(crate) async fn files(p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
         return Err(error(ErrorCode::InvalidParams, "1 to 200", Some("n")));
     }
     let root = PathBuf::from(p.root.as_str());
-    if !root.is_dir() {
+    if !eitri::fs::is_dir_async(&root).await {
         return Err(error(
             ErrorCode::InvalidParams,
             "an existing folder",
@@ -2799,7 +2799,7 @@ async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error>
             error(ErrorCode::InvalidParams, e.to_string(), Some(path))
         })?;
     // git names files under its canonical top level
-    let real = root.canonicalize().unwrap_or(root);
+    let real = eitri::fs::canonicalize_async(&root).await.unwrap_or(root);
     Ok(globs.only(
         list.files
             .iter()

@@ -399,7 +399,10 @@ fn scan_skips_a_link_out_of_root() {
         assert_eq!(found.len(), 1, "{found:?}");
         let ok = found[0].as_ref().unwrap();
         assert_eq!(ok.manifest.name.as_str(), "deny-rm");
-        assert_eq!(ok.dir, root.canonicalize().unwrap().join("deny-rm"));
+        assert_eq!(
+            ok.dir,
+            eitri::fs::canonicalize(b, &root).unwrap().join("deny-rm")
+        );
         let raw = bytes(&base());
         assert_eq!(ok.hash, plugin_hash(&raw, b"\0asm"));
     })

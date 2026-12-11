@@ -1463,6 +1463,16 @@ async fn propose_job(
             return Err(invalid(format!("task {}: {why}", t.n)));
         }
     }
+    // the plan's repo, looked for in its own folder only when neither the plan's line nor the caller names one
+    let dominating = if read.repo.is_none() && repo.is_none() {
+        let plan_file = file.clone();
+        crate::clock::blocking(move |b| plan::dominating_repo(b, &plan_file))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let repo = read
         .repo
         .clone()
@@ -1475,7 +1485,7 @@ async fn propose_job(
                 }
             })
         })
-        .or_else(|| plan::dominating_repo(&file))
+        .or(dominating)
         .ok_or_else(|| {
             invalid("No repository for this job: give one, or a **Repo:** line in the plan")
         })?;

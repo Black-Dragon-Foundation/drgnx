@@ -169,7 +169,7 @@ pub fn clean(
     }
     // the old debris, listed and then removed, once
     let done = layout.root.join(DEBRIS_DONE);
-    if !done.exists() {
+    if !eitri::fs::present(b, &done) {
         let found = debris(b, layout, state);
         for p in &found {
             say(&format!("removing {}", p.display()));

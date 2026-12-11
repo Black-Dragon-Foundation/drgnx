@@ -324,7 +324,11 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         let text = eitri::fs::read_to_string_async(&plan).await.unwrap();
         assert!(text.contains("**Status:** blocked"), "{text}");
         let decision = org.join("docs/decisions/org/0001-warm-targets.md");
-        assert!(decision.is_file(), "{}", decision.display());
+        assert!(
+            eitri::fs::is_file_async(&decision).await,
+            "{}",
+            decision.display()
+        );
         w.f.end_now().await;
     })
 }

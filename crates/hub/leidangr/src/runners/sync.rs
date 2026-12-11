@@ -35,7 +35,7 @@ fn git_out<S: AsRef<OsStr>>(
     what: &str,
     args: &[S],
 ) -> villa::Result<Vec<u8>> {
-    let out = draugr::run(b, git.cmd(args), GIT_LIMIT)
+    let out = draugr::run(b, git.cmd(b, args), GIT_LIMIT)
         .map_err(|e| villa::Error::invalid(format!("git ({what}): {e}")))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -72,7 +72,7 @@ fn present(b: &saman::Blocking, git: &Git, refs: &[String]) -> Vec<String> {
         .filter(|r| {
             draugr::run(
                 b,
-                git.cmd(["cat-file", "-e", &format!("{r}^{{commit}}")]),
+                git.cmd(b, ["cat-file", "-e", &format!("{r}^{{commit}}")]),
                 GIT_LIMIT,
             )
             .is_ok_and(|o| o.status.success())
@@ -126,7 +126,7 @@ pub fn origin_of(b: &saman::Blocking, top: &Path) -> villa::Result<Origin> {
     let git = user_git(b, top).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let url = draugr::run(
         b,
-        git.cmd(["config", "--get", "remote.origin.url"]),
+        git.cmd(b, ["config", "--get", "remote.origin.url"]),
         GIT_LIMIT,
     )
     .map_err(|e| villa::Error::invalid(format!("git (read the origin): {e}")))?;
@@ -651,7 +651,7 @@ pub fn show_file(
     }
     let git = user_git(b, top)?;
     let spec = format!("{commit}:{path}");
-    let exists = draugr::run(b, git.cmd(["cat-file", "-e", &spec]), GIT_LIMIT)
+    let exists = draugr::run(b, git.cmd(b, ["cat-file", "-e", &spec]), GIT_LIMIT)
         .map_err(|e| villa::Error::invalid(format!("git (look for {path}): {e}")))?;
     if !exists.status.success() {
         return Ok(None);
@@ -1663,7 +1663,10 @@ mod tests {
             );
             let path = file.path.clone();
             file.end(b2);
-            assert!(!path.exists(), "the hub's temporary file goes with it");
+            assert!(
+                !eitri::fs::present(b2, &path),
+                "the hub's temporary file goes with it"
+            );
         })
         .unwrap();
     }

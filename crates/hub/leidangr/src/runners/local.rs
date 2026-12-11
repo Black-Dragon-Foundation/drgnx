@@ -1315,11 +1315,11 @@ mod tests {
                 .map(|e| e.id.as_str())
                 .collect();
             assert_eq!(removed, vec!["build:idle"]);
-            assert!(!root.join("slots-target/idle").exists());
-            assert!(root.join("slots-target/busy/f").exists());
-            assert!(root.join("slots-target/young/f").exists());
-            assert!(root.join("stray").exists());
-            assert!(outside.join("keep").exists());
+            assert!(!eitri::fs::present(b, root.join("slots-target/idle")));
+            assert!(eitri::fs::present(b, root.join("slots-target/busy/f")));
+            assert!(eitri::fs::present(b, root.join("slots-target/young/f")));
+            assert!(eitri::fs::present(b, root.join("stray")));
+            assert!(eitri::fs::present(b, outside.join("keep")));
         })
         .unwrap();
     }

@@ -131,11 +131,10 @@ fn a_plan_stages_the_grammar_and_answers_in_eld() {
             "{answer}"
         );
         assert!(answer.contains(":abi 14"), "{answer}");
-        assert!(
-            d.path()
-                .join(format!("staging/grammars/json/{commit}"))
-                .is_dir()
-        );
+        assert!(eitri::fs::is_dir(
+            b,
+            d.path().join(format!("staging/grammars/json/{commit}"))
+        ));
     })
     .unwrap();
 }
@@ -151,7 +150,7 @@ fn a_wrong_hash_or_query_answers_not_ok_and_stages_nothing() {
             answer.starts_with("(:ok nil :error \"the json tree hash"),
             "{answer}"
         );
-        assert!(!d.path().join("staging/grammars").exists());
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
         let (code, answer) = sync(
             b,
             &plan(
@@ -168,7 +167,7 @@ fn a_wrong_hash_or_query_answers_not_ok_and_stages_nothing() {
             answer.contains("queries/tags.scm") && answer.contains("no_such_node"),
             "{answer}"
         );
-        assert!(!d.path().join("staging/grammars").exists());
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
     })
     .unwrap();
 }

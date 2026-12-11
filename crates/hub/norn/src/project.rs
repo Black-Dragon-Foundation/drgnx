@@ -173,7 +173,7 @@ fn git_at(
             dir.display()
         ))
     };
-    if !dir.is_dir() {
+    if !eitri::fs::is_dir(b, dir) {
         return Ok(None);
     }
     let (argv, extra) = command(&GitCall {

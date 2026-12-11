@@ -35,7 +35,7 @@ fn made_new(class: Class, exts: &[&str], want: bool) {
         conn.execute("insert into a(x) values (1)", []).unwrap();
         for ext in exts {
             let file = side(&path, ext);
-            assert!(file.exists(), "{}", file.display());
+            assert!(eitri::fs::present(b, &file), "{}", file.display());
             assert_eq!(
                 eitri::nocow_of(b, &file).unwrap(),
                 must_say(b, want, &probe),

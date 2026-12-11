@@ -501,7 +501,7 @@ fn the_pause_dance_swaps_a_path_for_a_link() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         // a true name: the swap goes through eitri, which refuses a link in a path
-        let root = dir.path().canonicalize().unwrap();
+        let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
         let fifo = root.join("f");
         let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
@@ -533,8 +533,8 @@ fn the_pause_dance_swaps_a_path_for_a_link() {
         ))
         .unwrap();
         assert_eq!(String::from_utf8_lossy(&out).trim(), "got-go");
-        assert!(task.is_symlink());
-        assert!(root.join("task.orig").is_dir());
+        assert!(eitri::fs::is_symlink(b, &task));
+        assert!(eitri::fs::is_dir(b, root.join("task.orig")));
     })
     .unwrap();
 }

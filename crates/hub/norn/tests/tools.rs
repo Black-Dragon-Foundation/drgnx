@@ -662,14 +662,14 @@ fn hello_git_read_runs_no_hook_or_fsmonitor() {
                 Some("main".into())
             );
             assert!(
-                !canary.exists(),
+                !eitri::fs::present_async(&canary).await,
                 "a hook or the fsmonitor ran: {:?}",
                 eitri::read_string_async(&canary, 1 << 20).await
             );
             // the control: plain git runs the planted fsmonitor
             plain_git(b, &root, &repo, &["status", "--porcelain"]);
             assert!(
-                canary.exists(),
+                eitri::fs::present_async(&canary).await,
                 "the fixture's fsmonitor never ran, so the test proves nothing"
             );
         })

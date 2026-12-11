@@ -544,11 +544,13 @@ fn shutdown_ends_the_kernel_says_so_and_removes_its_connection_file() {
             let file = private_folder(b, &w.d.path().join("s"))
                 .unwrap()
                 .join(format!("kernel-{id}-k1.json"));
-            assert!(file.exists());
+            assert!(eitri::fs::present_async(&file).await);
             let exit = w.hub.shutdown(7, &id).await.unwrap();
             assert!(exit.signal.is_some() || exit.code.is_some());
             assert_eq!(w.events.state().as_deref(), Some("dead"));
-            skuld::wait_until("the file to go", 30, || (!file.exists()).then_some(()));
+            skuld::wait_until("the file to go", 30, || {
+                (!eitri::fs::present(b, &file)).then_some(())
+            });
             assert!(w.hub.kernel_name(7, &id).is_none());
             assert!(
                 w.hub.shutdown(7, &id).await.is_err(),
@@ -664,11 +666,11 @@ fn restart_ends_the_kernel_and_starts_a_new_one_with_a_new_connection() {
             kernel_side(&folder, &id, 2, seen2.clone());
             assert_eq!(w.hub.restart(7, &id).await.unwrap(), "fake");
             assert!(
-                !folder.join(format!("kernel-{id}-k1.json")).exists(),
+                !eitri::fs::present_async(&folder.join(format!("kernel-{id}-k1.json"))).await,
                 "the old connection file went"
             );
             assert!(
-                folder.join(format!("kernel-{id}-k2.json")).exists(),
+                eitri::fs::present_async(&folder.join(format!("kernel-{id}-k2.json"))).await,
                 "a new one, with its own key"
             );
             w.hub.execute(7, &id, &[sync("b", "after")]).await.unwrap();
@@ -723,10 +725,12 @@ fn a_notebook_is_its_connections_and_ends_with_it() {
             let file = private_folder(b, &w.d.path().join("s"))
                 .unwrap()
                 .join(format!("kernel-{id}-k1.json"));
-            assert!(file.exists());
+            assert!(eitri::fs::present_async(&file).await);
             w.hub.gone(7).await;
             assert!(w.hub.tail(7, &id, "a").await.is_err());
-            skuld::wait_until("the file to go", 30, || (!file.exists()).then_some(()));
+            skuld::wait_until("the file to go", 30, || {
+                (!eitri::fs::present(b, &file)).then_some(())
+            });
         })
     })
     .unwrap();
@@ -747,7 +751,7 @@ fn a_pump_whose_editor_is_gone_stops_and_the_kernel_with_it() {
             w.events.1.store(true, Ordering::SeqCst);
             w.hub.execute(7, &id, &[sync("a", "SLOW")]).await.unwrap();
             skuld::wait_until("the kernel to be ended", 30, || {
-                (!file.exists()).then_some(())
+                (!eitri::fs::present(b, &file)).then_some(())
             });
             skuld::wait_until("the slot to be free", 30, || {
                 w.hub.kernel_name(7, &id).is_none().then_some(())
@@ -1147,7 +1151,7 @@ fn a_notebook_closed_while_its_kernel_starts_does_not_keep_the_kernel() {
                 h2.start(7, &id2, None, None).await
             });
             skuld::wait_until("the kernel to be starting", 30, || {
-                file.exists().then_some(())
+                eitri::fs::present(b, &file).then_some(())
             });
             hub.close(7, &id).await;
             let _peer = {
@@ -1165,7 +1169,7 @@ fn a_notebook_closed_while_its_kernel_starts_does_not_keep_the_kernel() {
                 "{e}"
             );
             skuld::wait_until("the kernel's connection file to go", 30, || {
-                (!file.exists()).then_some(())
+                (!eitri::fs::present(b, &file)).then_some(())
             });
             assert!(hub.tail(7, &id, "a").await.is_err());
         })

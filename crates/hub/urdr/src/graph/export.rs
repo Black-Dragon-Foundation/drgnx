@@ -533,7 +533,7 @@ fn export_sync(
 
         // Swap the finished directory in; an older export moves aside first and goes after.
         discard_dir(b2, &old);
-        let had = dir.exists();
+        let had = eitri::fs::present(b2, dir);
         if had {
             eitri::rename_dir(b2, dir, &old).map_err(|e| e.to_string())?;
         }
@@ -817,7 +817,7 @@ pub async fn import(writer: &WriterHandle, dir: PathBuf, allow: Allow) -> Report
                     })
                     .collect();
             let links: Vec<(u64, LinkLine)> = match dir.join("links.jsonl") {
-                p if p.exists() => read_lines(b, &p, &mut refused)?,
+                p if eitri::fs::present(b, &p) => read_lines(b, &p, &mut refused)?,
                 _ => Vec::new(),
             };
             Ok::<_, std::io::Error>((ents, links, refused, skipped))
@@ -1038,7 +1038,7 @@ mod tests {
                 assert_eq!(changed.len(), 1);
                 assert!(after[changed[0]].contains("A, renamed"));
                 assert_eq!(links_before, lines(&dir, "links.jsonl").await);
-                assert!(!tmp_of(&dir).exists());
+                assert!(!eitri::fs::present_async(&tmp_of(&dir)).await);
             })
         })
         .unwrap();
@@ -1072,7 +1072,7 @@ mod tests {
                         .iter()
                         .any(|l| l.contains("touched"))
                 );
-                assert!(!plain.join("link_stat.jsonl").exists());
+                assert!(!eitri::fs::present_async(&plain.join("link_stat.jsonl")).await);
                 let full = d.root.join("export").join("full");
                 let opts = Opts {
                     with_activity: true,
@@ -1201,7 +1201,10 @@ mod tests {
                     good,
                     "the earlier export is intact"
                 );
-                assert!(!tmp_of(&dir).exists(), "no half-written directory stays");
+                assert!(
+                    !eitri::fs::present_async(&tmp_of(&dir)).await,
+                    "no half-written directory stays"
+                );
                 // A first export that crashes leaves nothing at all.
                 let fresh = d.root.join("export").join("fresh");
                 let calls = Arc::new(std::sync::atomic::AtomicUsize::new(1));
@@ -1213,7 +1216,10 @@ mod tests {
                 });
                 let r = export(&d.pool, fresh.clone(), Opts::default(), boom).await;
                 assert!(r.error.is_some());
-                assert!(!fresh.exists() && !tmp_of(&fresh).exists());
+                assert!(
+                    !eitri::fs::present_async(&fresh).await
+                        && !eitri::fs::present_async(&tmp_of(&fresh)).await
+                );
             })
         })
         .unwrap();
@@ -1252,8 +1258,11 @@ mod tests {
                         .unwrap(),
                     "mine"
                 );
-                assert!(repo.join("src").is_dir());
-                assert!(!tmp_of(&repo).exists() && !work.join("repo.old").exists());
+                assert!(eitri::fs::is_dir_async(&repo.join("src")).await);
+                assert!(
+                    !eitri::fs::present_async(&tmp_of(&repo)).await
+                        && !eitri::fs::present_async(&work.join("repo.old")).await
+                );
                 let mode = eitri::fs::metadata_async(&work)
                     .await
                     .unwrap()
@@ -1272,8 +1281,11 @@ mod tests {
                         .unwrap();
                     let r = export(&d.pool, work.join(name), Opts::default(), all()).await;
                     assert!(r.error.is_some(), "{side}");
-                    assert!(work.join(side).join("keep").exists(), "{side}");
-                    assert!(!work.join(name).exists(), "{side}");
+                    assert!(
+                        eitri::fs::present_async(&work.join(side).join("keep")).await,
+                        "{side}"
+                    );
+                    assert!(!eitri::fs::present_async(&work.join(name)).await, "{side}");
                 }
                 let r = export(&d.pool, work.join("plain"), Opts::default(), all()).await;
                 let e = r.error.expect("a file is refused");

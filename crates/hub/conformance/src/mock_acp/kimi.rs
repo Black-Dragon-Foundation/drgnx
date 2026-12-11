@@ -89,9 +89,9 @@ pub fn denied(b: &saman::Blocking, name: &str) -> bool {
 
 /// What `session/new` logs for Kimi Code: whether argv has a flag that does not ask, and whether its config is
 /// there.
-pub fn note(argv: &[String]) -> Value {
+pub fn note(b: &saman::Blocking, argv: &[String]) -> Value {
     let config = std::env::var_os("KIMI_CODE_HOME")
-        .is_some_and(|h| std::path::Path::new(&h).join("config.toml").is_file());
+        .is_some_and(|h| eitri::fs::is_file(b, std::path::Path::new(&h).join("config.toml")));
     json!({"yolo": argv.iter().any(|a| NO_ASK.contains(&a.as_str())), "config": config})
 }
 

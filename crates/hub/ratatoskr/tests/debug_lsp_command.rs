@@ -428,7 +428,7 @@ fn session_is_the_sessions_own_folder_in_fill_steps() {
                 .await
                 .unwrap_or_else(|e| panic!("{e}"));
             let dir = PathBuf::from(args["sessionDir"].as_str().unwrap());
-            assert!(dir.is_dir(), "{}", dir.display());
+            assert!(eitri::fs::is_dir_async(&dir).await, "{}", dir.display());
             assert_eq!(
                 dir.parent().unwrap(),
                 r.launcher.work_base,

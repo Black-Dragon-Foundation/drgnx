@@ -76,7 +76,7 @@ fn fit_sums() {
     out.push_str(")\n");
     let path = repo_root().join("test/fixtures/rows-fit-sums.eld");
     // written when missing (delete it to write it again: the GUI row then measures the new sums)
-    if !path.exists() {
+    if !eitri::fs::present(b, &path) {
         eitri::replace_file(b, &path, out.as_bytes()).unwrap();
     }
     assert_eq!(

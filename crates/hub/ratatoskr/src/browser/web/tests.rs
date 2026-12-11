@@ -537,7 +537,7 @@ fn the_socket_is_0600_and_goes_with_the_proxy() {
             & 0o777;
         assert_eq!(mode, 0o600);
         w.end().await;
-        assert!(!path.exists());
+        assert!(!eitri::fs::present_async(&path).await);
         f.end_now().await;
     })
 }

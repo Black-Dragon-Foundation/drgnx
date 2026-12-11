@@ -21,7 +21,8 @@ pub(crate) struct Appears {
 }
 
 impl Appears {
-    /// The watch for SOCKET, set at once. Where the OS gives no watch, the link has its backoff only (said once).
+    /// The watch for SOCKET, set by the link's task before its first dial ([`Appears::rearm`]: this reads no disk). Where
+    /// the OS gives no watch, the link has its backoff only (said once).
     pub(crate) fn new(socket: &Path) -> Appears {
         let wake = Arc::new(Notify::new());
         let (sock, cap) = (socket.to_path_buf(), socket.with_extension("cap"));
@@ -51,14 +52,12 @@ impl Appears {
                 None
             }
         };
-        let mut a = Appears {
+        Appears {
             socket: socket.to_path_buf(),
             wake,
             os,
             dir: None,
-        };
-        a.rearm();
-        a
+        }
     }
 
     /// Ends at the next change that touches the socket's path: the socket, its cap file, or a folder above them.
@@ -67,16 +66,22 @@ impl Appears {
     }
 
     /// The watch on the nearest folder that exists now (the hub's own folder may not be made yet).
-    pub(crate) fn rearm(&mut self) {
+    pub(crate) async fn rearm(&mut self) {
+        let mut want = None;
+        for d in self.socket.ancestors().skip(1) {
+            if eitri::fs::is_dir_async(d).await {
+                want = Some(d.to_path_buf());
+                break;
+            }
+        }
+        self.watch(want);
+    }
+
+    /// The watch moved to WANT, the nearest folder that exists (it moves only when that changed).
+    fn watch(&mut self, want: Option<PathBuf>) {
         let Some(os) = self.os.as_mut() else {
             return;
         };
-        let want = self
-            .socket
-            .ancestors()
-            .skip(1)
-            .find(|d| d.is_dir())
-            .map(Path::to_path_buf);
         if want == self.dir {
             return;
         }
@@ -96,7 +101,7 @@ impl Appears {
     }
 
     /// Whether the socket is there now.
-    pub(crate) fn here(&self) -> bool {
-        self.socket.exists()
+    pub(crate) async fn here(&self) -> bool {
+        eitri::fs::present_async(&self.socket).await
     }
 }

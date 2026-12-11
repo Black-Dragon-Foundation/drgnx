@@ -221,8 +221,10 @@ async fn slice_of(f: &dyn Host, id: &str, from: u64, n: Option<u64>) -> Result<S
         .await
         .map_err(|e| session::internal(format!("agents/slice: {e}")))?;
     let more = rows.len() as u64 > n;
-    let mut steps: Vec<runstav::methods::timeline::Step> =
-        rows.into_iter().map(|r| f.timeline().wire_for(r)).collect();
+    let mut steps: Vec<runstav::methods::timeline::Step> = Vec::with_capacity(rows.len());
+    for r in rows {
+        steps.push(f.timeline().wire_for(r).await);
+    }
     steps.truncate(n as usize);
     let mids: HashSet<String> = steps.iter().filter_map(|s| s.message_id.clone()).collect();
     let entries = s.entries_for(&mids, SLICE_ENTRIES);

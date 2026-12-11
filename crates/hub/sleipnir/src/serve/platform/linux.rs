@@ -118,9 +118,9 @@ impl LinuxPlatform {
     }
 
     /// Job ID's slice: under the timing slice for a timing job (its slice is there), else under the work slice.
-    fn slice_of(&self, id: &str) -> villa::Result<String> {
+    fn slice_of(&self, b: &saman::Blocking, id: &str) -> villa::Result<String> {
         let timing = slices::timing_job_slice(SLICE_ROOT, id)?;
-        if self.probe.slice_dir(&timing).is_dir() {
+        if eitri::fs::is_dir(b, self.probe.slice_dir(&timing)) {
             return Ok(timing);
         }
         slices::job_slice(SLICE_ROOT, id)
@@ -207,7 +207,7 @@ impl Platform for LinuxPlatform {
     /// then `gpu` and `kvm` where this user can open them ([`Probe::devices`]), and `account:admin` for an
     /// administrator's login.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
-        let env = crate::tool::tool_env_os(&[]);
+        let env = crate::tool::tool_env_os(b, &[]);
         // a `podman info` that took longer than its bound is not known to refuse the caps: it is late, not a refusal
         let (limits, late) =
             match podman::check_limits(b, Path::new("podman"), &env, run::SYSTEMCTL_LIMIT) {
@@ -243,7 +243,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn current_mib(&self, b: &saman::Blocking, id: &str) -> Option<u64> {
-        let slice = self.slice_of(id).ok()?;
+        let slice = self.slice_of(b, id).ok()?;
         self.probe.cgroup(b, &slice).ok().map(|c| c.used_mib())
     }
 
@@ -740,7 +740,7 @@ impl Platform for LinuxPlatform {
         max_mib: u64,
     ) -> Option<Sized> {
         let near = self
-            .slice_of(id)
+            .slice_of(b, id)
             .ok()
             .and_then(|s| self.probe.cgroup(b, &s).ok())
             .is_some_and(|c| c.current / (1024 * 1024) * 100 > cap_mib * resize::GROW_AT_PCT);
@@ -765,8 +765,8 @@ impl Platform for LinuxPlatform {
         resize::apply(b, r)
     }
 
-    fn weight_unit(&self, id: &str) -> Option<String> {
-        self.slice_of(id).ok()
+    fn weight_unit(&self, b: &saman::Blocking, id: &str) -> Option<String> {
+        self.slice_of(b, id).ok()
     }
 
     fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()> {
@@ -879,7 +879,7 @@ impl Platform for LinuxPlatform {
     fn df(&self, b: &saman::Blocking, root: &Path) -> io::Result<crate::sync::guard::Df> {
         // a test build's facts file sets the disk the guard sees, as it does the machine's
         #[cfg(feature = "test-hooks")]
-        if self.probe.folder.join(probe::TEST_MACHINE).exists() {
+        if eitri::fs::present(b, self.probe.folder.join(probe::TEST_MACHINE)) {
             let d = self.probe.disk_seen(b)?;
             let gb = crate::sync::guard::GB;
             return Ok(crate::sync::guard::Df {
@@ -969,8 +969,8 @@ impl Platform for LinuxPlatform {
         Some((roots, gpu))
     }
 
-    fn job_cgroup(&self, id: &str) -> Option<std::path::PathBuf> {
-        let slice = self.slice_of(id).ok()?;
+    fn job_cgroup(&self, b: &saman::Blocking, id: &str) -> Option<std::path::PathBuf> {
+        let slice = self.slice_of(b, id).ok()?;
         Some(self.probe.slice_dir(&slice))
     }
 }
@@ -1010,7 +1010,7 @@ pub(in crate::serve) fn unallocated(b: &saman::Blocking, btrfs: &Path, dev: &str
     };
     for fs_dir in eitri::fs::read_dir(b, btrfs).ok()?.flatten() {
         let devices = fs_dir.path().join("devices");
-        if !devices.join(dev).exists() {
+        if !eitri::fs::present(b, devices.join(dev)) {
             continue;
         }
         let mut size = 0u64;

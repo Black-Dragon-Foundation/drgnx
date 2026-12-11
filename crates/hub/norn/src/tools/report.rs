@@ -584,7 +584,7 @@ async fn hello_register(
             home.display()
         ));
     }
-    if !cwd.is_dir() {
+    if !eitri::fs::is_dir_async(&cwd).await {
         return Err(format!("{} is not a folder", cwd.display()));
     }
     let kind = who.outside_kind().map(str::to_owned);

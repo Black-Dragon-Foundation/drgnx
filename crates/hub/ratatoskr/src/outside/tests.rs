@@ -557,7 +557,7 @@ fn an_unknown_ext_id_is_refused_not_a_worker() {
                 "{method}"
             );
         }
-        assert!(!w.root.join("docs/plans/org/ghost.md").exists());
+        assert!(!eitri::fs::present_async(&w.root.join("docs/plans/org/ghost.md")).await);
         // a session id the hub does not hold keeps today's worker column
         let (who, _) = who_for(&w.f, &agent("s-gone")).await.unwrap();
         assert_eq!(who.role, Some(Role::Worker));
@@ -978,7 +978,7 @@ fn plan_write_by_a_bound_worker_outside_agent_creates_its_plan() {
                 .await
                 .unwrap();
             let v: Value = serde_json::from_str(&text).unwrap();
-            assert!(w.root.join("docs/plans/org/mine.md").is_file());
+            assert!(eitri::fs::is_file_async(&w.root.join("docs/plans/org/mine.md")).await);
             let tx = v["tx"].as_i64().unwrap();
             let actor: String =
                 w.f.writer
@@ -1028,7 +1028,7 @@ fn a_bound_chat_outside_agent_cannot_change_the_graph() {
                 e.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
                 "{e}"
             );
-            assert!(!w.root.join("docs/plans/org/mine.md").exists());
+            assert!(!eitri::fs::present_async(&w.root.join("docs/plans/org/mine.md")).await);
             w.f.end_now().await;
         })
     })
@@ -1270,7 +1270,7 @@ fn an_outside_agent_only_asks_to_mark_done() {
                 .await
                 .unwrap_err();
             assert!(e.starts_with("an agent may not approve a record"), "{e}");
-            assert!(!w.root.join("docs/specs/org/mine.md").exists());
+            assert!(!eitri::fs::present_async(&w.root.join("docs/specs/org/mine.md")).await);
             assert_eq!(w.cards().await, cards, "the approval made no card");
             w.f.end_now().await;
         })
@@ -1538,7 +1538,7 @@ fn a_claimed_folder_other_than_the_bridges_is_refused() {
                 .await
                 .unwrap_err();
             names_both(&e, &w.root, &w.other);
-            assert!(!w.root.join("docs/plans/org/mine.md").exists());
+            assert!(!eitri::fs::present_async(&w.root.join("docs/plans/org/mine.md")).await);
             w.f.end_now().await;
         })
     })

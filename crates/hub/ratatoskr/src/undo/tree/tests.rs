@@ -318,7 +318,7 @@ fn commit_takes_only_its_paths() {
                 "other.txt"
             );
             assert_eq!(sh_on(&wt, &["diff", "--name-only"]).await, "");
-            assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
+            assert!(!eitri::fs::present_async(&wt.join(".git").join(COMMIT_INDEX)).await);
             f.end_now().await;
         })
     })

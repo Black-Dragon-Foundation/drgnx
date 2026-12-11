@@ -283,11 +283,11 @@ fn walk(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             if name == "target"
                 || name.starts_with('.')
                 || members.contains_key(&p)
-                || p.join("Cargo.toml").is_file()
+                || eitri::fs::is_file(b, p.join("Cargo.toml"))
             {
                 continue;
             }

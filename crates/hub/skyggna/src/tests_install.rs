@@ -211,7 +211,7 @@ fn an_archive_that_climbs_or_links_installs_nothing() {
                 assert!(e.message().contains("unsafe"), "{name}: {e}");
                 assert_eq!(left(b, tools.path()), 0, "{name}");
             }
-            assert!(!tools.path().parent().unwrap().join("evil").exists());
+            assert!(!eitri::fs::present_async(&tools.path().parent().unwrap().join("evil")).await);
         })
     })
     .unwrap();
@@ -239,7 +239,7 @@ fn a_link_inside_the_archive_is_made_and_one_that_leaves_it_is_not() {
                 .await
                 .unwrap();
             let link = tools.path().join("jdk/legal/b/LICENSE");
-            assert!(link.is_symlink());
+            assert!(eitri::fs::is_symlink_async(&link).await);
             assert_eq!(
                 eitri::fs::read_link_async(&link).await.unwrap(),
                 Path::new("../a/LICENSE")
@@ -309,8 +309,8 @@ fn installing_again_replaces_the_folder_whole() {
         install::install(&plan, tools.path(), &Source::Dir(src.path().into()), &[])
             .await
             .unwrap();
-        assert!(!tools.path().join("js-debug/old.js").exists());
-        assert!(tools.path().join("js-debug/new.js").exists());
+        assert!(!eitri::fs::present_async(&tools.path().join("js-debug/old.js")).await);
+        assert!(eitri::fs::present_async(&tools.path().join("js-debug/new.js")).await);
     })
 }
 
@@ -418,7 +418,7 @@ fn an_install_of_parts_is_all_or_none_and_a_file_part_is_one_checked_file() {
             "{e}"
         );
         assert!(
-            !tools.join("jdk").exists() && !tools.join("jv").exists(),
+            !eitri::fs::present_async(&tools.join("jdk")).await && !eitri::fs::present_async(&tools.join("jv")).await,
             "{e}"
         );
         assert!(left(b, &tools) == 0, "scratch left in {tools:?}");
@@ -559,13 +559,13 @@ fn an_install_waits_while_another_install_of_the_same_adapter_holds_its_lock() {
             !task.is_finished(),
             "the install ran while the target was locked"
         );
-        assert!(!tools.path().join("js-debug").exists());
+        assert!(!eitri::fs::present_async(&tools.path().join("js-debug")).await);
         drop(lock);
         crate::clock::timeout(std::time::Duration::from_secs(30), task)
             .await
             .expect("the install ends once the lock is free")
             .unwrap()
             .unwrap();
-        assert!(tools.path().join("js-debug/new.js").is_file());
+        assert!(eitri::fs::is_file_async(&tools.path().join("js-debug/new.js")).await);
     })
 }

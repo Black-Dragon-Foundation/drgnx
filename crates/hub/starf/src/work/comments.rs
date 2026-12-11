@@ -468,11 +468,13 @@ async fn true_path(p: &Path) -> PathBuf {
 }
 
 /// The top of the git checkout FILE is in (the first folder up with a `.git`).
-fn checkout_of(file: &Path) -> Option<PathBuf> {
-    file.ancestors()
-        .skip(1)
-        .find(|d| d.join(".git").exists())
-        .map(Path::to_path_buf)
+async fn checkout_of(file: &Path) -> Option<PathBuf> {
+    for d in file.ancestors().skip(1) {
+        if eitri::fs::present_async(d.join(".git")).await {
+            return Some(d.to_path_buf());
+        }
+    }
+    None
 }
 
 /// For each live session, its newest write in FILE (a records file): FILE as the same path in its tree (its own
@@ -480,7 +482,7 @@ fn checkout_of(file: &Path) -> Option<PathBuf> {
 /// session made.
 async fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
     let file = true_path(file).await;
-    let rel_in_repo = checkout_of(&file).and_then(|top| {
+    let rel_in_repo = checkout_of(&file).await.and_then(|top| {
         file.strip_prefix(&top)
             .ok()
             .map(|r| r.to_string_lossy().into_owned())
@@ -500,7 +502,7 @@ async fn newest_writes(f: &dyn Host, file: &Path) -> Vec<(i64, String)> {
         let rel = match file.strip_prefix(&tree_root) {
             Ok(r) => r.to_string_lossy().into_owned(),
             Err(_) => match &rel_in_repo {
-                Some(r) if tree_root.join(r).exists() => r.clone(),
+                Some(r) if eitri::fs::present_async(&tree_root.join(r)).await => r.clone(),
                 _ => continue,
             },
         };

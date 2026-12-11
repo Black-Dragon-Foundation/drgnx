@@ -100,7 +100,7 @@ use stund::Instant;
 
 /// Whether Claude Code's conversation SID is where it reads it for the session's `cwd`: `$CLAUDE_CONFIG_DIR` (else
 /// `$HOME/.claude`) `/projects/<cwd, every character that is not an ASCII letter or digit as `-`>/<SID>.jsonl`.
-fn claude_conversation_exists(sid: &str, params: &Value) -> bool {
+fn claude_conversation_exists(b: &saman::Blocking, sid: &str, params: &Value) -> bool {
     let Some(cwd) = params["cwd"].as_str() else {
         return false;
     };
@@ -117,10 +117,12 @@ fn claude_conversation_exists(sid: &str, params: &Value) -> bool {
             folder.extend(std::iter::repeat_n('-', c.len_utf16()));
         }
     }
-    dir.join("projects")
-        .join(folder)
-        .join(format!("{sid}.jsonl"))
-        .is_file()
+    eitri::fs::is_file(
+        b,
+        dir.join("projects")
+            .join(folder)
+            .join(format!("{sid}.jsonl")),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -490,7 +492,10 @@ impl Agent {
         let mut sid = format!("s{}", self.next_session);
         self.next_session += 1;
         // another process's sessions in the state folder keep their ids
-        while self.sessions.contains_key(&sid) || self.state_file(&sid).is_some_and(|p| p.exists())
+        while self.sessions.contains_key(&sid)
+            || self
+                .state_file(&sid)
+                .is_some_and(|p| eitri::fs::present(b, &p))
         {
             sid = format!("s{}", self.next_session);
             self.next_session += 1;
@@ -558,7 +563,7 @@ impl Agent {
                 self.log("gemini", n);
             }
             Kind::Kimi => {
-                let n = kimi::note(&self.argv);
+                let n = kimi::note(b, &self.argv);
                 self.log("kimi", n);
             }
             Kind::Dsh => {
@@ -764,7 +769,7 @@ impl Agent {
                             // claude-agent-acp resumes by Claude Code's own session id, read from
                             // `<config dir>/projects/<cwd as a folder name>/<id>.jsonl`; no file, no session
                             if self.kind == Kind::Claude
-                                && !claude_conversation_exists(&sid, &params)
+                                && !claude_conversation_exists(b, &sid, &params)
                             {
                                 return rpc_error(&id, -32002, "Resource not found");
                             }
@@ -1448,7 +1453,7 @@ impl Agent {
             }
             "hold" => {
                 // a handshake with the scenario, not a time: the turn goes on once the file is there
-                while !std::path::Path::new(rest).exists() {
+                while !eitri::fs::present(b2, std::path::Path::new(rest)) {
                     if self.sleep(b2, sid, Duration::from_millis(50)) {
                         return true;
                     }
@@ -1458,7 +1463,7 @@ impl Agent {
             // there, so the scenario places the late answer after what it does meanwhile
             "linger" => {
                 let mut cancelled = false;
-                while !std::path::Path::new(rest).exists() {
+                while !eitri::fs::present(b2, std::path::Path::new(rest)) {
                     cancelled |= self.sleep(b2, sid, Duration::from_millis(50));
                 }
                 return cancelled;

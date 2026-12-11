@@ -37,8 +37,8 @@ fn child(b: &saman::Blocking, entry: &str, env: &[(&str, &str)]) -> Child {
     )
 }
 
-fn exists(p: &Path) -> Option<()> {
-    p.exists().then_some(())
+fn exists(b: &saman::Blocking, p: &Path) -> Option<()> {
+    eitri::fs::present(b, p).then_some(())
 }
 
 fn boot_id(b: &saman::Blocking) -> String {
@@ -86,7 +86,7 @@ fn child_admits() {
         rs.with_admit_lock(b, || {
             mark("inside");
             skuld::wait_until("the test's go", 60, || {
-                exists(&dir.join(format!("{name}.go")))
+                exists(b, &dir.join(format!("{name}.go")))
             });
             let others = rs.read_others(b, &name);
             let used = forseti::count_others(
@@ -118,7 +118,7 @@ fn child_admits() {
         })
         .unwrap();
         skuld::wait_until("the test's exit", 120, || {
-            exists(&dir.join(format!("{name}.exit")))
+            exists(b, &dir.join(format!("{name}.exit")))
         });
     })
     .unwrap();
@@ -142,7 +142,7 @@ fn two_admissions_in_one_second_cannot_both_fit() {
                 ("SLEIPNIR_ADMIT_NAME", "sched-a"),
             ],
         );
-        skuld::wait_until("a inside the lock", 60, || exists(&f("sched-a.inside")));
+        skuld::wait_until("a inside the lock", 60, || exists(b2, &f("sched-a.inside")));
         let mut b = child(
             b2,
             "child_admits",
@@ -156,28 +156,28 @@ fn two_admissions_in_one_second_cannot_both_fit() {
             "b gets inside while a holds the lock",
         );
         assert!(
-            !f("sched-b.inside").exists(),
+            !eitri::fs::present(b2, f("sched-b.inside")),
             "b was inside the lock while a held it"
         );
         eitri::replace_file(b2, std::path::Path::new(&f("sched-a.go")), b"").unwrap();
         skuld::wait_until("a decided", 60, || {
-            exists(&f("sched-a.admitted")).or(exists(&f("sched-a.refused")))
+            exists(b2, &f("sched-a.admitted")).or(exists(b2, &f("sched-a.refused")))
         });
-        skuld::wait_until("b inside the lock", 60, || exists(&f("sched-b.inside")));
+        skuld::wait_until("b inside the lock", 60, || exists(b2, &f("sched-b.inside")));
         eitri::replace_file(b2, std::path::Path::new(&f("sched-b.go")), b"").unwrap();
         skuld::wait_until("b decided", 60, || {
-            exists(&f("sched-b.admitted")).or(exists(&f("sched-b.refused")))
+            exists(b2, &f("sched-b.admitted")).or(exists(b2, &f("sched-b.refused")))
         });
         let admitted: Vec<&str> = ["sched-a", "sched-b"]
             .into_iter()
-            .filter(|n| f(&format!("{n}.admitted")).exists())
+            .filter(|n| eitri::fs::present(b2, f(&format!("{n}.admitted"))))
             .collect();
         assert_eq!(
             admitted,
             ["sched-a"],
             "one admission fits the budget, and it is the first"
         );
-        assert!(f("sched-b.refused").exists());
+        assert!(eitri::fs::present(b2, f("sched-b.refused")));
         let held: u64 = Reservations::at(&f("run"))
             .read_others(b2, "nobody")
             .iter()
@@ -1068,7 +1068,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     sleipnir::linux::overlay::remove(b, &first);
     sleipnir::linux::overlay::remove(b, &second);
     assert!(
-        !first.upper.exists() && !second.upper.exists(),
+        !eitri::fs::present(b, &first.upper) && !eitri::fs::present(b, &second.upper),
         "the layers go"
     );
 }).unwrap();
@@ -1215,7 +1215,7 @@ fn fleet_a_host_stage_runs_under_the_guard_without_a_container() {
         let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
         assert!(log.contains("from-the-stage"), "{log}");
         assert!(log.contains(&j.source.display().to_string()), "{log}");
-        assert!(j.source.join("marker").exists());
+        assert!(eitri::fs::present(b, j.source.join("marker")));
         assert!(
             podman(b, &["container", "exists", "sltest-run-h1"])
                 .is_some_and(|o| !o.status.success())
@@ -1403,7 +1403,7 @@ fn progress_slow_but_printing_is_not_stopped() {
     start_job(b, "sltest-g3-1", &s, &j);
     let r = result_of(b, &j);
     assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
-    assert!(!j.dir.join("stuck.txt").exists());
+    assert!(!eitri::fs::present(b, j.dir.join("stuck.txt")));
     let log = eitri::read_string(b, std::path::Path::new(&s.log), eitri::SMALL_FILE).unwrap();
     let deadline: u64 = log
         .lines()
@@ -1447,12 +1447,15 @@ fn a_keyed_job_refuses_without_swap_max_0() {
         );
         let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Infra("setup".into()), "{r:?}");
-        assert!(!ran.exists(), "the keyed command ran where it could swap");
+        assert!(
+            !eitri::fs::present(b, &ran),
+            "the keyed command ran where it could swap"
+        );
         eitri::fs::remove_file(b, j.dir.join("result.json")).unwrap();
         start_job(b, "sltest-k1-1", &s, &j);
         let r = result_of(b, &j);
         assert_eq!(r.verdict, forseti::Verdict::Pass, "{r:?}");
-        assert!(ran.exists());
+        assert!(eitri::fs::present(b, &ran));
     })
     .unwrap();
 }
@@ -1503,7 +1506,7 @@ fn a_job_survives_its_starter() {
             "child_starts_a_job",
             &[("SLEIPNIR_STARTER_DIR", j.dir.to_str().unwrap())],
         );
-        skuld::wait_until("the job started", 60, || exists(&j.dir.join("started")));
+        skuld::wait_until("the job started", 60, || exists(b, &j.dir.join("started")));
         starter.kill().unwrap();
         starter.wait().unwrap();
         assert!(

@@ -67,7 +67,7 @@ const REFUSED: &[&str] = &[
 const SHIM: &str = "sleipnir's brew shim (a Mac job runs Homebrew read-only and offline)";
 
 /// The shim's answer to `brew ARGS` under PREFIX.
-pub fn answer(args: &[String], prefix: &Path) -> Answer {
+pub fn answer(b: &saman::Blocking, args: &[String], prefix: &Path) -> Answer {
     let Some(first) = args.first() else {
         return Answer::Brew;
     };
@@ -106,7 +106,7 @@ pub fn answer(args: &[String], prefix: &Path) -> Answer {
     let mut out = Vec::new();
     for n in names {
         let p = prefix.join(folder).join(n);
-        if installed && !p.exists() {
+        if installed && !eitri::fs::present(b, &p) {
             return Answer::Fail(format!(
                 "{SHIM}: {n} is not installed ({} is missing)",
                 p.display()
@@ -121,7 +121,7 @@ pub fn answer(args: &[String], prefix: &Path) -> Answer {
 /// [`PREFIX`] and names the shim if that fails. The exit code.
 pub fn run(b: &saman::Blocking, args: &[String]) -> i32 {
     let prefix = Path::new(PREFIX);
-    match answer(args, prefix) {
+    match answer(b, args, prefix) {
         Answer::Say(lines) => {
             for l in lines {
                 annall::oline!("{l}");
@@ -219,29 +219,29 @@ mod tests {
             let d = prefix(b);
             let p = d.path();
             let s = |x: &Path| x.display().to_string();
-            assert_eq!(answer(&args("--prefix"), p), Answer::Say(vec![s(p)]));
+            assert_eq!(answer(b, &args("--prefix"), p), Answer::Say(vec![s(p)]));
             assert_eq!(
-                answer(&args("--prefix --installed libgccjit"), p),
+                answer(b, &args("--prefix --installed libgccjit"), p),
                 Answer::Say(vec![s(&p.join("opt/libgccjit"))])
             );
             assert_eq!(
-                answer(&args("--prefix libgccjit gmp"), p),
+                answer(b, &args("--prefix libgccjit gmp"), p),
                 Answer::Say(vec![s(&p.join("opt/libgccjit")), s(&p.join("opt/gmp"))])
             );
             assert_eq!(
-                answer(&args("--prefix homebrew/core/libgccjit --installed"), p),
+                answer(b, &args("--prefix homebrew/core/libgccjit --installed"), p),
                 Answer::Say(vec![s(&p.join("opt/libgccjit"))])
             );
-            match answer(&args("--prefix --installed gmp"), p) {
+            match answer(b, &args("--prefix --installed gmp"), p) {
                 Answer::Fail(m) => assert!(m.contains("brew shim") && m.contains("gmp"), "{m}"),
                 a => panic!("{a:?}"),
             }
             assert_eq!(
-                answer(&args("--cellar"), p),
+                answer(b, &args("--cellar"), p),
                 Answer::Say(vec![s(&p.join("Cellar"))])
             );
             assert_eq!(
-                answer(&args("--cellar gmp"), p),
+                answer(b, &args("--cellar gmp"), p),
                 Answer::Say(vec![s(&p.join("Cellar/gmp"))])
             );
         })
@@ -270,7 +270,7 @@ mod tests {
                 "-v install gmp",
                 "--debug upgrade",
             ] {
-                match answer(&args(c), d.path()) {
+                match answer(b, &args(c), d.path()) {
                     Answer::Fail(m) => {
                         let cmd = c.split_whitespace().find(|w| !w.starts_with('-')).unwrap();
                         assert!(
@@ -324,7 +324,7 @@ mod tests {
                 "config",
                 "",
             ] {
-                assert_eq!(answer(&args(c), d.path()), Answer::Brew, "{c}");
+                assert_eq!(answer(b, &args(c), d.path()), Answer::Brew, "{c}");
             }
         })
         .unwrap();

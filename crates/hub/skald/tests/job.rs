@@ -192,7 +192,7 @@ fn a_wrong_tree_hash_changes_nothing() {
         )
         .unwrap_err();
         assert!(matches!(e, JobError::TreeHash { .. }), "{e}");
-        assert!(!d.path().join("staging/grammars").exists());
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
     })
     .unwrap();
 }
@@ -210,7 +210,7 @@ fn a_commit_the_repository_lacks_is_a_fetch_failure() {
         )
         .unwrap_err();
         assert!(matches!(e, JobError::Fetch(_)), "{e}");
-        assert!(!d.path().join("staging/grammars").exists());
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
     })
     .unwrap();
 }
@@ -235,7 +235,7 @@ fn a_query_naming_a_missing_node_fails_the_job() {
             other => panic!("{other}"),
         }
         assert!(
-            !d.path().join("staging/grammars").exists(),
+            !eitri::fs::present(b, d.path().join("staging/grammars")),
             "a failed query stages nothing"
         );
     })
@@ -259,7 +259,7 @@ fn a_grammar_below_the_abi_floor_is_refused() {
             ),
             "{e}"
         );
-        assert!(!d.path().join("staging/grammars").exists());
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
     })
     .unwrap();
 }
@@ -298,7 +298,7 @@ fn a_checker_that_crashes_fails_the_job_and_not_the_caller() {
             JobError::Load(m) => assert!(m.contains("crashed") && m.contains("11"), "{m}"),
             other => panic!("{other}"),
         }
-        assert!(!d.path().join("staging/grammars").exists());
+        assert!(!eitri::fs::present(b, d.path().join("staging/grammars")));
     })
     .unwrap();
 }
@@ -396,7 +396,7 @@ fn sync_from_sources_needs_no_network() {
         let staged = run(b, &[unit(&nowhere, &commit, &tree)], &[], &o).unwrap();
         assert_eq!(staged[0].tree_sha256, tree);
         assert_eq!(staged[0].abi, 14);
-        assert!(staged[0].lib.exists());
+        assert!(eitri::fs::present(b, &staged[0].lib));
     })
     .unwrap();
 }

@@ -33,10 +33,10 @@ pub struct RealHost<'a> {
 
 impl RealHost<'_> {
     /// The binary that asks the hub things: the install's stable path when it is there, else this one.
-    fn me(&self, layout: Option<&Layout>) -> PathBuf {
+    fn me(&self, b: &saman::Blocking, layout: Option<&Layout>) -> PathBuf {
         layout
             .map(Layout::stable)
-            .filter(|p| p.exists())
+            .filter(|p| eitri::fs::present(b, p))
             .or_else(|| std::env::current_exe().ok())
             .unwrap_or_else(|| PathBuf::from("ratatoskr"))
     }
@@ -81,7 +81,7 @@ impl RealHost<'_> {
     fn ask_green(&self, b: &saman::Blocking, target: &str) -> villa::Result<bool> {
         let out = self.output(
             b,
-            &self.me(None),
+            &self.me(b, None),
             &["jobs", "green", target],
             Duration::from_secs(120),
         )?;
@@ -234,7 +234,7 @@ impl Host for RealHost<'_> {
         saman::lock(&self.held).take();
         let out = self.output(
             b,
-            &self.me(Some(layout)),
+            &self.me(b, Some(layout)),
             &["ensure", "--timeout", &START.as_secs().to_string()],
             START + Duration::from_secs(10),
         )?;
@@ -284,7 +284,7 @@ impl Host for RealHost<'_> {
     fn runners(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<Vec<String>> {
         let v = self.json_of(
             b,
-            &self.me(Some(layout)),
+            &self.me(b, Some(layout)),
             &["runner", "list", "--json"],
             Duration::from_secs(60),
             &[0],
@@ -307,7 +307,7 @@ impl Host for RealHost<'_> {
     ) -> villa::Result<()> {
         let out = self.output(
             b,
-            &self.me(Some(layout)),
+            &self.me(b, Some(layout)),
             &["runner", "upgrade", name],
             UPGRADE,
         )?;

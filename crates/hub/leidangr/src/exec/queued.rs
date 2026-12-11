@@ -246,7 +246,7 @@ impl Inner {
     fn confine(b: &saman::Blocking, mut spec: ExecSpec) -> Result<ExecSpec, Refusal> {
         let cwd = eitri::fs::canonicalize(b, &spec.cwd)
             .ok()
-            .filter(|c| c.is_dir())
+            .filter(|c| eitri::fs::is_dir(b, c))
             .ok_or_else(|| refusal(format!("{} is not a folder", spec.cwd.display())))?;
         match (&spec.starter, spec.worktree.take()) {
             (Starter::Session(_) | Starter::Sealed(_), Some(wt)) => {
@@ -841,7 +841,9 @@ impl Inner {
                 // a patch that comes while its session's revert runs is kept, and the revert lists it
                 let patch = crate::runners::queue::returned_file(&dir, "patch", "");
                 let held = match (&history, &session) {
-                    (Some(history), Some(sid)) if patch.metadata().is_ok_and(|m| m.len() > 0) => {
+                    (Some(history), Some(sid))
+                        if eitri::fs::metadata(b, &patch).is_ok_and(|m| m.len() > 0) =>
+                    {
                         history.patch_returned(b, sid, &id)
                     }
                     _ => false,

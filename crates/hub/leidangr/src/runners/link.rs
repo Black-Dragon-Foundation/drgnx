@@ -694,7 +694,7 @@ pub(super) mod tests {
                 FS.now()
             );
             assert!(
-                !log.exists() && heard.try_recv().is_err(),
+                !eitri::fs::present(b, &log) && heard.try_recv().is_err(),
                 "the write went on without the class"
             );
             held.release();

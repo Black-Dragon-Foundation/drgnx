@@ -10,6 +10,7 @@ mod capture {
 
     fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
         let mut spec = sleipnir::tool::spec(
+            b,
             Path::new("git"),
             &[
                 "-c",

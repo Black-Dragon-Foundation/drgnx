@@ -183,7 +183,7 @@ impl DenyList {
             warnings: Vec::new(),
         };
         if list.load_user_entries(b, home, config_dir) {
-            if config_dir.join(ALLOW_FILE).exists() {
+            if eitri::fs::present(b, config_dir.join(ALLOW_FILE)) {
                 list.warnings.push(format!(
                     "{ALLOW_FILE}: not applied while {DENY_FILE} has problems; no file is opened"
                 ));
@@ -253,7 +253,7 @@ impl DenyList {
             denied.push(self.org.clone());
         }
         for s in &self.sessions {
-            if inside(s) && s.exists() {
+            if inside(s) && eitri::fs::present(b, s) {
                 denied.push(s.clone());
             }
         }
@@ -831,7 +831,7 @@ mod tests {
     impl Home {
         fn new(b: &saman::Blocking) -> Home {
             let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().canonicalize().unwrap();
+            let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
             let (home, config) = (root.join("home"), root.join("config"));
             eitri::fs::create_dir_all(b, &home).unwrap();
             eitri::fs::create_dir_all(b, &config).unwrap();
@@ -1383,7 +1383,7 @@ mod tests {
                 RootVerdict::Contains { denied } => {
                     for p in [".claude/projects", ".codex/sessions", ".gemini/tmp"] {
                         assert!(
-                            denied.contains(&h.home.join(p).canonicalize().unwrap()),
+                            denied.contains(&eitri::fs::canonicalize(b, h.home.join(p)).unwrap()),
                             "{p}: {denied:?}"
                         );
                     }

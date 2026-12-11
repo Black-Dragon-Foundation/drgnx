@@ -111,7 +111,7 @@ async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
                 "--force".as_ref(),
                 p.as_os_str(),
             ]);
-            if p.exists()
+            if eitri::fs::present(b, &p)
                 && let Err(e) = eitri::fs::remove_dir_all(b, &p)
             {
                 tracing::warn!(path = %p.display(), "the fork's tree is not removed: {e}");
@@ -251,7 +251,7 @@ pub async fn drop_fork(f: &Front, c: &Caller, p: w::ForkDropParams) -> Result<w:
         tracing::warn!(sid = id, "the fork's agent is not stopped: {}", e.message);
     }
     // the fork's stream stays: compare still reads it
-    if cwd.is_dir() && ours {
+    if eitri::fs::is_dir_async(&cwd).await && ours {
         remove_tree(source_repo(f, &source).await, &cwd).await;
     }
     Ok(w::Done { ok: true })

@@ -195,8 +195,8 @@ impl Terms {
         session: Option<String>,
         s: Spawn,
     ) -> villa::Result<Record> {
-        self.spawn_as(conn, session, s, crate::exec::unit::systemd_user())
-            .await
+        let systemd = crate::clock::blocking(crate::exec::unit::systemd_user).await?;
+        self.spawn_as(conn, session, s, systemd).await
     }
 
     /// [`Terms::spawn`], in a scope or not (SYSTEMD).

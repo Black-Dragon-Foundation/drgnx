@@ -200,13 +200,13 @@ fn retire_removes_only_segments_taken_and_saved() {
         1,
         "the hub has taken all: only segment 0 is before the segment of the newest save point's event"
     );
-    assert!(!folder.join("0000.seg").exists());
+    assert!(!eitri::fs::present(b, folder.join("0000.seg")));
     assert!(
-        folder.join("0001.seg").exists(),
+        eitri::fs::present(b, folder.join("0001.seg")),
         "it holds the event the file has"
     );
     assert!(
-        folder.join("0002.seg").exists(),
+        eitri::fs::present(b, folder.join("0002.seg")),
         "the segment being written stays"
     );
     assert_eq!(

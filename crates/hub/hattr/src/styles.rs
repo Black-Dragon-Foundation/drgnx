@@ -114,7 +114,7 @@ pub fn names_in(b: &saman::Blocking, dir: &Path) -> Vec<String> {
 /// refused with the names that exist.
 pub fn resolve_in(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Style> {
     let file = dir.join(format!("{name}.md"));
-    if valid_name(name) && file.is_file() {
+    if valid_name(name) && eitri::fs::is_file(b, &file) {
         let text = eitri::read_string(b, &file, (MAX_BYTES * 2) as u64)?;
         return parse(name, &text);
     }

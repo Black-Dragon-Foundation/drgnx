@@ -168,7 +168,7 @@ fn write(b: &saman::Blocking, path: &Path, text: &str) -> io::Result<()> {
 impl Fixture {
     pub fn new(b: &saman::Blocking) -> io::Result<Fixture> {
         let dir = tempfile::Builder::new().prefix("glp-").tempdir_in("/tmp")?;
-        let root = dir.path().canonicalize()?;
+        let root = eitri::fs::canonicalize(b, dir.path())?;
         let p = |rel: &str| root.join(rel);
         let mut canaries = Vec::new();
         let mut canary = |name: &'static str| -> String {
@@ -552,7 +552,7 @@ impl Fixture {
             // The developer dir the hub gives the Seatbelt profile: the active one, by its true name (an Xcode too,
             // whose git draugr refuses).
             "DEVELOPER_DIR" => s(developer_dir(b)?),
-            "LLDB_FRAMEWORKS" => s(lldb_frameworks(&developer_dir(b)?)),
+            "LLDB_FRAMEWORKS" => s(lldb_frameworks(b, &developer_dir(b)?)),
             "FAKE_BWRAP" => {
                 s(self
                     .root_dirs
@@ -602,7 +602,7 @@ impl Fixture {
         rt.block_on(async {
             for name in SESSION_SOCKETS {
                 let path = self.path("run/drgnx/s/S1").join(name);
-                if !path.exists() {
+                if !eitri::fs::present_async(&path).await {
                     serve_unix(
                         tokio::net::UnixListener::bind(&path)?,
                         Arc::new(AtomicUsize::new(0)),
@@ -959,7 +959,7 @@ fn developer_dir(b: &saman::Blocking) -> villa::Result<PathBuf> {
 /// Where LLDB.framework lives for the developer dir DEV: beside an Xcode's `Contents/Developer` (its
 /// `SharedFrameworks`, read only under the loopback flag), in the Command Line Tools' own `Library/PrivateFrameworks`
 /// (inside the developer dir), or, with neither, DEV itself.
-fn lldb_frameworks(dev: &Path) -> PathBuf {
+fn lldb_frameworks(b: &saman::Blocking, dev: &Path) -> PathBuf {
     if let Some(app) = dev
         .ends_with("Contents/Developer")
         .then(|| dev.parent())
@@ -968,7 +968,7 @@ fn lldb_frameworks(dev: &Path) -> PathBuf {
         return app.join("SharedFrameworks");
     }
     let private = dev.join("Library/PrivateFrameworks");
-    if private.is_dir() {
+    if eitri::fs::is_dir(b, &private) {
         private
     } else {
         dev.to_path_buf()
@@ -987,17 +987,20 @@ mod tests {
             let dev = t.path().join("Xcode.app/Contents/Developer");
             eitri::fs::create_dir_all(b, &dev).unwrap();
             assert_eq!(
-                lldb_frameworks(&dev),
+                lldb_frameworks(b, &dev),
                 t.path().join("Xcode.app/Contents/SharedFrameworks")
             );
             // the Command Line Tools: their own Library/PrivateFrameworks, inside the developer dir
             let clt = t.path().join("CommandLineTools");
             eitri::fs::create_dir_all(b, clt.join("Library/PrivateFrameworks")).unwrap();
-            assert_eq!(lldb_frameworks(&clt), clt.join("Library/PrivateFrameworks"));
+            assert_eq!(
+                lldb_frameworks(b, &clt),
+                clt.join("Library/PrivateFrameworks")
+            );
             // neither: the developer dir itself
             let bare = t.path().join("bare");
             eitri::fs::create_dir_all(b, &bare).unwrap();
-            assert_eq!(lldb_frameworks(&bare), bare);
+            assert_eq!(lldb_frameworks(b, &bare), bare);
         })
         .unwrap();
     }
@@ -1050,7 +1053,7 @@ mod tests {
             let root = a.root.clone();
             a.end();
             b.end();
-            assert!(!root.exists(), "the fixture removes itself");
+            assert!(!eitri::fs::present(b2, &root), "the fixture removes itself");
         })
         .unwrap();
     }

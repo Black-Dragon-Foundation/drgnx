@@ -323,7 +323,7 @@ pub fn place(
 ) -> Result<PathBuf, ImportError> {
     let io = |e: std::io::Error| ImportError::Io(format!("{}: {e}", file.name));
     let source = from.join(file.name);
-    if !source.is_file() {
+    if !eitri::fs::is_file(b, &source) {
         return Err(ImportError::Missing {
             file: file.name.to_string(),
         });
@@ -342,7 +342,7 @@ pub fn place(
         eitri::fs::create_dir_all(b, parent).map_err(io)?;
     }
     let part = dir.join(format!("{}.import", file.name));
-    if part.exists() {
+    if eitri::fs::present(b, &part) {
         eitri::fs::remove_file(b, &part).map_err(io)?;
     }
     if eitri::fs::hard_link(b, &source, &part).is_err() {
@@ -537,7 +537,7 @@ mod tests {
                 place(b, from.path(), to.path(), &bad),
                 Err(ImportError::Corrupt { file: "f".into() })
             );
-            assert!(!to.path().join("f").exists());
+            assert!(!eitri::fs::present(b, to.path().join("f")));
             assert_eq!(
                 place(b, from.path(), to.path(), &ModelFile { name: "g", ..good }),
                 Err(ImportError::Missing { file: "g".into() })

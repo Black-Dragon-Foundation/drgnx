@@ -188,7 +188,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             r.write(b, d.path()).unwrap();
             assert_eq!(ResultJson::read(b, d.path()).unwrap(), r);
-            assert!(!d.path().join(".result.json.tmp").exists());
+            assert!(!eitri::fs::present(b, d.path().join(".result.json.tmp")));
         })
         .unwrap();
     }

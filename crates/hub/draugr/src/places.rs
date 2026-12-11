@@ -30,19 +30,19 @@ const PROBE_ENV: &[&str] = &[
 ];
 
 /// PROGRAM as a file: itself when it has a folder, else the first folder of `PATH` that holds it.
-fn find_program(program: &str) -> Option<PathBuf> {
+fn find_program(b: &saman::Blocking, program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         return Some(PathBuf::from(program));
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| eitri::fs::is_file(b, candidate))
 }
 
 /// Run PROBE with a limit of two seconds: its stdout, or None when the program is missing, fails or is too slow.
 pub fn run_probe(b: &saman::Blocking, probe: &Probe) -> Option<String> {
-    let program = find_program(probe.program)?;
+    let program = find_program(b, probe.program)?;
     let spec = Spec {
         program,
         args: probe.args.iter().map(OsString::from).collect(),

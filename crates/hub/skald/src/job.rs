@@ -361,7 +361,7 @@ fn build(
 ) -> Result<(), JobError> {
     let build_err = |m: String| JobError::Build(m);
     let parser = src.join("parser.c");
-    if !parser.is_file() {
+    if !eitri::fs::is_file(b, &parser) {
         return Err(build_err(format!(
             "{name}: no parser.c in {}",
             src.display()
@@ -388,14 +388,14 @@ fn build(
     };
     let mut c_build = base(false);
     c_build.file(&parser);
-    if src.join("scanner.c").is_file() {
+    if eitri::fs::is_file(b, src.join("scanner.c")) {
         c_build.file(src.join("scanner.c"));
     }
     let mut objects = c_build
         .try_compile_intermediates()
         .map_err(|e| build_err(format!("{name}: {e}")))?;
     let mut linker = c_build.get_compiler();
-    if src.join("scanner.cc").is_file() {
+    if eitri::fs::is_file(b, src.join("scanner.cc")) {
         let mut cpp = base(true);
         cpp.file(src.join("scanner.cc"));
         objects.extend(
@@ -640,7 +640,7 @@ fn run_in(
                     )));
                 }
                 let at = dir.join(&u.name).join(&u.commit);
-                if !at.is_dir() {
+                if !eitri::fs::is_dir(b, &at) {
                     return Err(JobError::Fetch(format!(
                         "{} at {}: there is no source in {}",
                         u.name,
@@ -704,7 +704,7 @@ fn run_in(
     }
     for (s, lib_dir) in &built {
         let dest = s.lib.parent().expect("a folder");
-        if dest.exists() {
+        if eitri::fs::present(b, dest) {
             continue;
         }
         eitri::fs::create_dir_all(b, dest.parent().expect("a folder"))

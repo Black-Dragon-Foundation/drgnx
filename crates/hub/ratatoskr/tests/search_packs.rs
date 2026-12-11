@@ -340,7 +340,7 @@ fn unknown_fingerprint_is_refused() {
                 "{refused:?}"
             );
             assert!(
-                !b.dir.path().join("vectors").exists(),
+                !eitri::fs::present_async(&b.dir.path().join("vectors")).await,
                 "no cache file for a refused fingerprint"
             );
             let taken = import(&b, &pack, &[], &[other], true).await.unwrap();

@@ -41,21 +41,25 @@ impl Mock {
         let file = dir.join("script.json");
         eitri::fs::write(b, &file, script.to_string()).unwrap();
         let log = dir.join("mock.log");
-        let mut child =
-            crate::proc::Command::new(skuld::workspace_bin_built("domr", "ratatoskr-mock", None))
-                .args(["llm", "--script"])
-                .arg(&file)
-                .arg("--log")
-                .arg(&log)
-                .arg("--parent")
-                .arg(std::process::id().to_string())
-                .spawn(
-                    b,
-                    crate::proc::Io::Inherit,
-                    crate::proc::Io::Pipe,
-                    crate::proc::Io::Inherit,
-                )
-                .unwrap();
+        let mut child = crate::proc::Command::new(skuld::workspace_bin_built(
+            b,
+            "domr",
+            "ratatoskr-mock",
+            None,
+        ))
+        .args(["llm", "--script"])
+        .arg(&file)
+        .arg("--log")
+        .arg(&log)
+        .arg("--parent")
+        .arg(std::process::id().to_string())
+        .spawn(
+            b,
+            crate::proc::Io::Inherit,
+            crate::proc::Io::Pipe,
+            crate::proc::Io::Inherit,
+        )
+        .unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)

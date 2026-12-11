@@ -787,9 +787,8 @@ fn the_start_loads_every_store_and_a_new_root_reads_nothing() {
             .await;
         first.written().await;
         assert!(
-            dir.path()
-                .join(format!("{:016x}.json", root_key("/r")))
-                .exists()
+            eitri::fs::present_async(&dir.path().join(format!("{:016x}.json", root_key("/r"))))
+                .await
         );
         assert_eq!(
             d.breakpoints("/r", None, Some("/r/b.js")).await["breakpoints"],

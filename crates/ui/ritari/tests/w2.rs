@@ -745,9 +745,9 @@ fn session_restore_after_commit_is_already_mapped() {
 }
 
 /// Wait for a recorder's control socket to go: it has quit and cleaned up.
-fn wait_until_gone(path: &std::path::Path) {
+fn wait_until_gone(b: &saman::Blocking, path: &std::path::Path) {
     let end = Instant::now() + Duration::from_secs(5);
-    while path.exists() {
+    while eitri::fs::present(b, path) {
         assert!(Instant::now() < end, "the recorder did not quit");
         stund::sleep_blocking(Duration::from_millis(10));
     }
@@ -766,7 +766,7 @@ fn session_persists_across_instances() {
             session_toplevel(&mut env, &session, "main", false, 320, 240);
             let control = env.rec.control_path();
             ok(env.rec.control(b, json!({"cmd": "quit"})));
-            wait_until_gone(&control);
+            wait_until_gone(b, &control);
             created_id(&heard)
         };
         let mut env = Env::new(b, "mutter", &args);
@@ -809,8 +809,8 @@ fn quit_frees_the_socket_name() {
         let mut a = start();
         ok(send(b2, &dir.join("control"), json!({"cmd": "quit"})));
         assert!(a.wait().unwrap().success());
-        assert!(!dir.join("nh-quit-sock").exists());
-        assert!(!dir.join("nh-quit-sock.lock").exists());
+        assert!(!eitri::fs::present(b2, dir.join("nh-quit-sock")));
+        assert!(!eitri::fs::present(b2, dir.join("nh-quit-sock.lock")));
         let mut b = start();
         assert!(eitri::socket::connect_unix(b2, dir.join("nh-quit-sock")).is_ok());
         b.kill();
@@ -921,10 +921,10 @@ fn restart_rebind_frees_and_reuses_the_name() {
     saman::entry(|b| {
         let env = Env::new(b, "sway", &[]);
         restart(b, &env, "rebind", 300);
-        assert!(!socket_path(&env).exists());
+        assert!(!eitri::fs::present(b, socket_path(&env)));
         assert!(eitri::socket::connect_unix(b, socket_path(&env)).is_err());
         let end = Instant::now() + Duration::from_secs(5);
-        while !socket_path(&env).exists() {
+        while !eitri::fs::present(b, socket_path(&env)) {
             assert!(Instant::now() < end, "the name was not bound again");
             stund::sleep_blocking(Duration::from_millis(10));
         }

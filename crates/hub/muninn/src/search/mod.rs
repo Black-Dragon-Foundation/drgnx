@@ -421,7 +421,7 @@ impl Search {
             });
             return Ok(pool);
         }
-        let ncpu_systemd = engine_systemd();
+        let ncpu_systemd = engine_systemd().await;
         let pin = Arc::new(Mutex::new((
             resolved.pin.clone(),
             resolved.pin_path.clone(),
@@ -674,14 +674,19 @@ pub static TEST_TINY: ModelSpec = ModelSpec {
 };
 
 /// `systemd-run`, when the user's systemd manager is there to hold the engine's CPU and memory limits.
-fn engine_systemd() -> Option<PathBuf> {
+async fn engine_systemd() -> Option<PathBuf> {
     let runtime = stig::system_runtime_dir()?;
-    runtime.join("systemd").is_dir().then_some(())?;
-    std::env::var_os("PATH")?
-        .to_string_lossy()
-        .split(':')
-        .map(|d| PathBuf::from(d).join("systemd-run"))
-        .find(|p| p.is_file())
+    eitri::fs::is_dir_async(runtime.join("systemd"))
+        .await
+        .then_some(())?;
+    let path = std::env::var_os("PATH")?;
+    for d in path.to_string_lossy().split(':') {
+        let program = PathBuf::from(d).join("systemd-run");
+        if eitri::fs::is_file_async(&program).await {
+            return Some(program);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

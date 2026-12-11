@@ -447,7 +447,7 @@ fn the_probe_is_the_real_spec_and_its_dir_is_removed() {
         assert!(args.iter().any(|a| a == "--"));
         assert!(canary.ends_with("outside/canary"));
         assert!(
-            !canary.exists(),
+            !eitri::fs::present_async(&canary).await,
             "the probe's directory is removed after the run"
         );
     });

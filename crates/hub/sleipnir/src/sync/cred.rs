@@ -164,6 +164,7 @@ pub(crate) fn serve(
                 input.push(b'\n');
             }
             let mut add = crate::tool::spec(
+                b2,
                 Path::new("ssh-add"),
                 &["-q", "-"],
                 &[

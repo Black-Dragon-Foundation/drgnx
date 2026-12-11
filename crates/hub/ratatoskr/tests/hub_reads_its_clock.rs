@@ -28,7 +28,7 @@ fn sources(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
         .collect();
     entries.sort();
     for p in entries {
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             sources(b, &p, out);
         } else if p.extension().is_some_and(|e| e == "rs") {
             out.push(p);

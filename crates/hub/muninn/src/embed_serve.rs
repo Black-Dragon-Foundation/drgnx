@@ -526,7 +526,7 @@ fn certificate(
 > {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let (cert, key) = (dir.join("cert.der"), dir.join("key.der"));
-    if !(cert.exists() && key.exists()) {
+    if !(eitri::fs::present(b, &cert) && eitri::fs::present(b, &key)) {
         let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned(), ip.to_string()])
             .map_err(|e| format!("the certificate: {e}"))?;
         write_private(b, dir, "key.der", &made.signing_key.serialize_der())

@@ -841,7 +841,7 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
         // so the agent's next write takes no tree for it
         snap.before_write("a1", &wt, vec![cell]).await;
         let repo = eykt::snapshot::repo_of(&dir.path().join("cp"), &wt);
-        let refs = if repo.exists() {
+        let refs = if eitri::fs::present_async(&repo).await {
             let out = crate::proc::Command::new("git")
                 .arg("--git-dir")
                 .arg(&repo)
@@ -1266,10 +1266,13 @@ fn a_workers_fs_write_keeps_the_fence() {
         read_only: false,
         held: false,
     };
-    assert!(
-        f.check(&dir.path().join("a.rs").to_string_lossy(), true)
-            .is_ok()
-    );
+    saman::entry(|b| {
+        assert!(
+            f.check(b, &dir.path().join("a.rs").to_string_lossy(), true)
+                .is_ok()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1287,12 +1290,12 @@ fn the_fence_keeps_files_inside_the_directory() {
             held: false,
         };
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        assert!(f.check(&s(&cwd.join("a.txt")), true).is_ok());
-        assert!(f.check(&s(&cwd.join("sub/new.txt")), true).is_ok());
-        assert!(f.check(&s(&dir.path().join("secret")), false).is_err());
-        assert!(f.check(&s(&cwd.join("../secret")), false).is_err());
-        assert!(f.check(&s(&cwd.join("link")), false).is_err());
-        assert!(f.check("relative.txt", false).is_err());
+        assert!(f.check(b, &s(&cwd.join("a.txt")), true).is_ok());
+        assert!(f.check(b, &s(&cwd.join("sub/new.txt")), true).is_ok());
+        assert!(f.check(b, &s(&dir.path().join("secret")), false).is_err());
+        assert!(f.check(b, &s(&cwd.join("../secret")), false).is_err());
+        assert!(f.check(b, &s(&cwd.join("link")), false).is_err());
+        assert!(f.check(b, "relative.txt", false).is_err());
         // while the user holds the wheel nothing is written; reads stay
         let held = Fence {
             cwd: cwd.clone(),
@@ -1300,9 +1303,9 @@ fn the_fence_keeps_files_inside_the_directory() {
             read_only: false,
             held: true,
         };
-        let refused = held.check(&s(&cwd.join("a.txt")), true).unwrap_err();
+        let refused = held.check(b, &s(&cwd.join("a.txt")), true).unwrap_err();
         assert!(refused.contains(wheel::HELD), "{refused}");
-        assert!(held.check(&s(&cwd.join("a.txt")), false).is_ok());
+        assert!(held.check(b, &s(&cwd.join("a.txt")), false).is_ok());
     })
     .unwrap();
 }
@@ -1317,16 +1320,19 @@ fn a_brainstorm_writes_only_its_document() {
         read_only: true,
         held: false,
     };
-    assert!(f.check(&doc.to_string_lossy(), true).is_ok());
-    assert!(
-        f.check(&dir.path().join("src.rs").to_string_lossy(), true)
-            .is_err()
-    );
-    // the project stays readable
-    assert!(
-        f.check(&dir.path().join("src.rs").to_string_lossy(), false)
-            .is_ok()
-    );
+    saman::entry(|b| {
+        assert!(f.check(b, &doc.to_string_lossy(), true).is_ok());
+        assert!(
+            f.check(b, &dir.path().join("src.rs").to_string_lossy(), true)
+                .is_err()
+        );
+        // the project stays readable
+        assert!(
+            f.check(b, &dir.path().join("src.rs").to_string_lossy(), false)
+                .is_ok()
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1339,9 +1345,12 @@ fn a_chat_in_a_project_reads_it_and_writes_nothing() {
         held: false,
     };
     let src = dir.path().join("src.rs");
-    assert!(f.check(&src.to_string_lossy(), false).is_ok());
-    let refused = f.check(&src.to_string_lossy(), true).unwrap_err();
-    assert!(refused.contains("writes nothing"), "{refused}");
+    saman::entry(|b| {
+        assert!(f.check(b, &src.to_string_lossy(), false).is_ok());
+        let refused = f.check(b, &src.to_string_lossy(), true).unwrap_err();
+        assert!(refused.contains("writes nothing"), "{refused}");
+    })
+    .unwrap();
 }
 
 /// The editor's agents panel and review start a session with a profile and a project cwd and nothing else: that

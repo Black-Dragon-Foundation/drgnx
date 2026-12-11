@@ -30,6 +30,7 @@ mod git {
 
     fn real_git(b: &saman::Blocking, dir: &Path, git: &Path, args: &[&str]) {
         let mut spec = sleipnir::tool::spec(
+            b,
             git,
             &[
                 "-c",
@@ -63,7 +64,7 @@ mod git {
             let path = std::env::var_os("PATH").unwrap();
             let git = std::env::split_paths(&path)
                 .map(|d| d.join("git"))
-                .find(|g| g.is_file())
+                .find(|g| eitri::fs::is_file(b2, g))
                 .expect("git on PATH");
 
             // the user's repository, made with the real git before anything hostile is set
@@ -237,7 +238,10 @@ mod git {
                     assert!(args.iter().any(|a| a.starts_with("--work-tree=")), "{call}");
                 }
             }
-            assert!(!marker.exists(), "an inherited config started a program");
+            assert!(
+                !eitri::fs::present(b2, &marker),
+                "an inherited config started a program"
+            );
         })
         .unwrap();
     }

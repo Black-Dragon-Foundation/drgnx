@@ -54,14 +54,20 @@ fn virtual_clock_advances_timers() {
 
 #[test]
 fn a_dropped_sandbox_leaves_nothing_installed() {
-    let home = {
+    saman::entry(|b| {
+        let home = {
+            let sb = raun::Sandbox::new();
+            sb.home().to_path_buf()
+        };
+        assert!(
+            !eitri::fs::present(b, &home),
+            "the temp HOME is removed with the sandbox"
+        );
+        // the clock is tokio's again: no virtual clock answers
         let sb = raun::Sandbox::new();
-        sb.home().to_path_buf()
-    };
-    assert!(!home.exists(), "the temp HOME is removed with the sandbox");
-    // the clock is tokio's again: no virtual clock answers
-    let sb = raun::Sandbox::new();
-    assert_eq!(sb.clock().elapsed(), Duration::ZERO);
+        assert_eq!(sb.clock().elapsed(), Duration::ZERO);
+    })
+    .unwrap();
 }
 
 #[test]

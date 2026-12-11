@@ -231,12 +231,16 @@ struct Awake {
 }
 
 impl Awake {
-    fn start() -> Option<Awake> {
+    fn start(b: &saman::Blocking) -> Option<Awake> {
         let pool = saman::Executor::new(1).ok()?;
         let pid = std::process::id().to_string();
-        let spec =
-            crate::linux::run::spec(Path::new("/usr/bin/caffeinate"), &["-i", "-w", &pid], &[]);
-        let child = pool.block_on(draugr::spawn(spec)).ok()?;
+        let spec = crate::linux::run::spec(
+            b,
+            Path::new("/usr/bin/caffeinate"),
+            &["-i", "-w", &pid],
+            &[],
+        );
+        let child = pool.drive(draugr::spawn(spec)).ok()?;
         Some(Awake { pool, child })
     }
 
@@ -291,7 +295,7 @@ fn watch(
     });
     let disk_every = (disk::EVERY.as_millis() / TICK.as_millis()).max(1) as u32;
     // idle sleep held off while job-exec lives (a Mac on battery still sleeps at lid close)
-    let awake = cfg!(target_os = "macos").then(Awake::start).flatten();
+    let awake = cfg!(target_os = "macos").then(|| Awake::start(b)).flatten();
     let mut tick = 0u32;
     loop {
         if tick > 0
@@ -328,7 +332,7 @@ fn watch(
             seen.timed_out = true;
             break;
         }
-        if dir.join(KILL_REASON).exists() {
+        if eitri::fs::present(b, dir.join(KILL_REASON)) {
             seen.stopped = true;
             break;
         }
@@ -384,7 +388,7 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
             .counts_rows
             .then(|| parse::judge(&parsed, &spec.expect)),
     };
-    let disturbed = dir.join(crate::linux::jobexec::DISTURBED).exists();
+    let disturbed = eitri::fs::present(b, dir.join(crate::linux::jobexec::DISTURBED));
     let verdict = match forseti::classify::classify(&ev) {
         Verdict::Red if disturbed => Verdict::Suspect("disturbed: evicted while it ran".into()),
         v => v,
@@ -556,8 +560,11 @@ mod tests {
             );
             let (r, stop) = run_unchecked(b, d.path(), &s, refusal(&s));
             assert!(matches!(r.verdict, Verdict::Infra(_)), "{:?}", r.verdict);
-            assert!(!stop && !marker.exists());
-            assert!(d.path().join(crate::linux::result::RESULT).exists());
+            assert!(!stop && !eitri::fs::present(b, &marker));
+            assert!(eitri::fs::present(
+                b,
+                d.path().join(crate::linux::result::RESULT)
+            ));
         })
         .unwrap();
     }

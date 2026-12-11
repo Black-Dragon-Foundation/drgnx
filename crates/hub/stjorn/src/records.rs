@@ -7,6 +7,7 @@
 
 pub mod adopt;
 pub mod disk;
+mod gitlog;
 mod ignore;
 pub mod memories;
 pub mod mirror;
@@ -23,6 +24,8 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+pub(crate) use gitlog::git_out;
+use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
 use norn::deny::{DenyList, RootVerdict, Verdict};
@@ -166,7 +169,7 @@ fn walk(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
     };
     for e in rd.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        if eitri::fs::is_dir(b, &p) {
             walk(b, &p, out);
         } else if p.extension().is_some_and(|x| x == "md") {
             out.push(p);
@@ -266,7 +269,9 @@ fn discover(
         ("board.org", RecordKind::Board),
     ] {
         let p = root.join(name);
-        if p.is_file() && (kind != RecordKind::Board || only == Some(RecordKind::Board)) {
+        if eitri::fs::is_file(b2, &p)
+            && (kind != RecordKind::Board || only == Some(RecordKind::Board))
+        {
             take(p, kind, &mut out);
         }
     }
@@ -459,11 +464,11 @@ fn lexical(p: &Path) -> PathBuf {
 }
 
 /// P with its longest existing head resolved through links (`canonicalize`) and the rest, which does not exist yet, kept.
-fn canonical_beyond(p: &Path) -> PathBuf {
+fn canonical_beyond(b: &saman::Blocking, p: &Path) -> PathBuf {
     let mut head = p;
     let mut tail = Vec::new();
     loop {
-        if let Ok(mut c) = head.canonicalize() {
+        if let Ok(mut c) = eitri::fs::canonicalize(b, head) {
             c.extend(tail.iter().rev());
             return c;
         }
@@ -491,11 +496,11 @@ fn backup(
     let date = today(at);
     let mut dir = base.join(&date);
     let mut n = 1;
-    while dir.exists() {
+    while eitri::fs::present(b, &dir) {
         n += 1;
         dir = base.join(format!("{date}-{n}"));
     }
-    let real_dir = canonical_beyond(&dir);
+    let real_dir = canonical_beyond(b, &dir);
     let mut copies = Vec::new();
     for f in found {
         // a file outside the root (a spec a plan names elsewhere) goes under `outside/` by its absolute path: joined
@@ -505,12 +510,10 @@ fn backup(
             Err(_) => Path::new("outside").join(f.path.strip_prefix("/").unwrap_or(&f.path)),
         };
         let to = lexical(&dir.join(&rel));
-        let real_to = canonical_beyond(&to);
+        let real_to = canonical_beyond(b, &to);
         let inside = to.starts_with(&dir) && to != dir && real_to.starts_with(&real_dir);
         let itself = to == lexical(&f.path)
-            || f.path
-                .canonicalize()
-                .is_ok_and(|real_from| real_from == real_to);
+            || eitri::fs::canonicalize(b, &f.path).is_ok_and(|real_from| real_from == real_to);
         if !inside || itself {
             return Err(err(format!(
                 "backup: {} would be copied {}; nothing imported",
@@ -892,7 +895,7 @@ async fn forget_gone(
                 .map_err(structure::wire_of)?;
         }
         let kind = kind_in(&pieces(db, &path).await?);
-        let leaves = !path.exists()
+        let leaves = !eitri::fs::present_async(&path).await
             || skip.is_some()
             || matches!(
                 kind,
@@ -906,7 +909,7 @@ async fn forget_gone(
         let at = path.clone();
         if let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await?
             && ledger == path
-            && !path.exists()
+            && !eitri::fs::present_async(&path).await
         {
             clear_ledger_marks(db, &plan).await?;
         }
@@ -1040,13 +1043,13 @@ fn sdd_plan_named_by(b: &saman::Blocking, ledger: &Path) -> Option<PathBuf> {
     }
     let named = Path::new(name);
     if named.is_absolute() {
-        return named.is_file().then(|| named.to_path_buf());
+        return eitri::fs::is_file(b, named).then(|| named.to_path_buf());
     }
     ledger
         .parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| c.is_file())
+        .find(|c| eitri::fs::is_file(b, c))
 }
 
 /// The sdd ledger that names the plan PLAN: `.superpowers/sdd/*/progress.md` of the plan's folder or an ancestor.
@@ -1058,7 +1061,9 @@ fn sdd_ledger_of(b: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
         let mut found: Vec<PathBuf> = dirs
             .flatten()
             .map(|d| d.path().join("progress.md"))
-            .filter(|p| p.is_file() && sdd_plan_named_by(b, p).as_deref() == Some(plan))
+            .filter(|p| {
+                eitri::fs::is_file(b, p) && sdd_plan_named_by(b, p).as_deref() == Some(plan)
+            })
             .collect();
         found.sort();
         if let Some(l) = found.into_iter().next() {
@@ -1107,9 +1112,7 @@ fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf
     let name = path.file_name()?.to_str()?;
     let beside = name.strip_suffix(".ledger.md").or_else(|| {
         let s = name.strip_suffix(".md")?;
-        path.with_file_name(format!("{s}.ledger.md"))
-            .is_file()
-            .then_some(s)
+        eitri::fs::is_file(b, path.with_file_name(format!("{s}.ledger.md"))).then_some(s)
     });
     match beside {
         Some(stem) => Some((
@@ -1230,11 +1233,14 @@ fn other_ledgers(b: &saman::Blocking, plan: &Path, ledger: &Path) -> Vec<PathBuf
     let beside = name
         .strip_suffix(".md")
         .map(|s| plan.with_file_name(format!("{s}.ledger.md")));
-    [beside.filter(|p| p.is_file()), sdd_ledger_of(b, plan)]
-        .into_iter()
-        .flatten()
-        .filter(|p| p != ledger)
-        .collect()
+    [
+        beside.filter(|p| eitri::fs::is_file(b, p)),
+        sdd_ledger_of(b, plan),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p != ledger)
+    .collect()
 }
 
 /// The spec a plan's `**Spec:** \`path\`` line names: the file `path` is, seen from the plan's folder or one of its
@@ -1251,18 +1257,21 @@ fn plan_spec_of(b2: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
     // `..` makes the plain path another file
     let plain = |p: PathBuf| {
         let l = lexical(&p);
-        match (l.canonicalize(), p.canonicalize()) {
+        match (
+            eitri::fs::canonicalize(b2, &l),
+            eitri::fs::canonicalize(b2, &p),
+        ) {
             (Ok(a), Ok(b)) if a == b => l,
             _ => p,
         }
     };
     if named.is_absolute() {
-        return named.is_file().then(|| plain(named.to_path_buf()));
+        return eitri::fs::is_file(b2, named).then(|| plain(named.to_path_buf()));
     }
     plan.parent()?
         .ancestors()
         .map(|a| a.join(named))
-        .find(|c| c.is_file())
+        .find(|c| eitri::fs::is_file(b2, c))
         .map(plain)
 }
 
@@ -1449,7 +1458,7 @@ async fn commits_reachable(db: &CoordDb, tasks: &[Piece]) -> Result<(), Error> {
         repos.dedup();
         for repo in repos {
             let dir = PathBuf::from(&repo);
-            if repo.is_empty() || !dir.is_dir() {
+            if repo.is_empty() || !eitri::fs::is_dir(b, &dir) {
                 continue;
             }
             let shas: Vec<&str> = probe
@@ -1785,7 +1794,9 @@ async fn ledger_branch(
     else {
         return Ok(());
     };
-    let worktree = Path::new(&top).is_dir().then(|| top.clone());
+    let worktree = eitri::fs::is_dir_async(&Path::new(&top))
+        .await
+        .then(|| top.clone());
     let want = json!({
         "branch": name,
         "worktree": worktree,
@@ -1833,81 +1844,6 @@ async fn ledger_branch(
     })
     .await
     .map_err(fail)
-}
-
-/// A commit a ledger names: its full sha, its time and its subject.
-struct GitCommit {
-    sha: String,
-    date: i64,
-    subject: String,
-}
-
-/// What `git ARGS` prints in REPO, or none when it fails.
-pub(crate) fn git_out(b: &saman::Blocking, repo: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::proc::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .output(b)
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-/// The main checkout of the repository DIR is in (never a linked worktree, which may go).
-fn main_repo(b: &saman::Blocking, dir: &Path) -> Option<PathBuf> {
-    let common = git_out(
-        b,
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let common = PathBuf::from(common);
-    Some(if common.file_name().is_some_and(|n| n == ".git") {
-        common.parent()?.to_path_buf()
-    } else {
-        common
-    })
-}
-
-fn git_log(b: &saman::Blocking, repo: &Path, args: &[&str]) -> Vec<GitCommit> {
-    let mut a = vec!["log", "--format=%H%x09%ct%x09%s"];
-    a.extend_from_slice(args);
-    git_out(b, repo, &a)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut p = l.splitn(3, '\t');
-            Some(GitCommit {
-                sha: p.next()?.to_owned(),
-                date: p.next()?.parse().ok()?,
-                subject: p.next().unwrap_or("").to_owned(),
-            })
-        })
-        .collect()
-}
-
-/// The commits a mark names (`A..B`: the commits after A up to B; one sha: that commit) in the first of REPOS that has
-/// them: (the repo, the commits).  None when no repository has them (the range is stale).
-fn resolve_commits(
-    b2: &saman::Blocking,
-    repos: &[PathBuf],
-    named: &[String],
-) -> Option<(PathBuf, Vec<GitCommit>)> {
-    repos.iter().find_map(|repo| {
-        let has = |sha: &str| {
-            git_out(b2, repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some()
-        };
-        match named {
-            [a, b] if has(a) && has(b) => {
-                Some((repo.clone(), git_log(b2, repo, &[&format!("{a}..{b}")])))
-            }
-            [one] if has(one) => Some((repo.clone(), git_log(b2, repo, &["-1", one]))),
-            _ => None,
-        }
-    })
 }
 
 /// A ledger's commits as links: for each mark that names commits, the commits (entities `commit:SHA`) `implements` the
@@ -2188,8 +2124,11 @@ pub async fn import_core(
     if let Some(one) = one {
         let shown = one.display();
         let (lex, root_lex) = (lexical(one), lexical(root));
-        let under = lex.strip_prefix(&root_lex).is_ok()
-            && canonical_beyond(&lex).starts_with(canonical_beyond(&root_lex));
+        let under = lex.strip_prefix(&root_lex).is_ok() && {
+            let (lex, root_lex) = (lex.clone(), root_lex.clone());
+            on_fs(move |b| canonical_beyond(b, &lex).starts_with(canonical_beyond(b, &root_lex)))
+                .await?
+        };
         if !under {
             return Err(err(format!("{shown} is not under {}", root.display())));
         }

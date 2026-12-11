@@ -43,7 +43,7 @@ pub fn launch(
     let spec = draugr::Spec {
         program: program.to_path_buf(),
         args: args.iter().map(|a| (*a).to_os_string()).collect(),
-        env: crate::tool::tool_env(&[]),
+        env: crate::tool::tool_env(b2, &[]),
         cwd: None,
         stdin_null: true,
         pass_fds,

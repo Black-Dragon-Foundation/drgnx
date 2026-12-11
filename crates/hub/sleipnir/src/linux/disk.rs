@@ -42,7 +42,7 @@ pub fn size(b: &saman::Blocking, dir: &Path) -> u64 {
 /// How much the running attempt in DIR grew since its helper started; none for an attempt that has no start record
 /// or has ended.
 pub fn growth(b: &saman::Blocking, dir: &Path) -> Option<u64> {
-    if dir.join(RESULT).exists() {
+    if eitri::fs::present(b, dir.join(RESULT)) {
         return None;
     }
     let start: u64 = eitri::read_string(
@@ -72,7 +72,7 @@ pub fn grew_most(b2: &saman::Blocking, root: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| eitri::fs::is_dir(b2, p))
         .collect();
     dirs.sort();
     let mut best: Option<(u64, PathBuf)> = None;
@@ -118,7 +118,7 @@ pub fn check(
     dir: &Path,
     container: Option<&str>,
 ) -> bool {
-    if dir.join(KILL_REASON).exists() {
+    if eitri::fs::present(b, dir.join(KILL_REASON)) {
         return false;
     }
     // over its own cap the job is stopped whatever the disk's free space; below the floor, the one that grew most
@@ -364,7 +364,7 @@ mod tests {
             };
             free(21);
             assert!(!check(b, &probe, root, &big, None), "above the floor");
-            assert!(!big.join(KILL_REASON).exists());
+            assert!(!eitri::fs::present(b, big.join(KILL_REASON)));
             free(19);
             assert!(
                 !check(b, &probe, root, &small, None),
@@ -378,7 +378,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(reason.trim(), format!("infra: {}", infra::DISK));
-            assert!(!small.join(KILL_REASON).exists());
+            assert!(!eitri::fs::present(b, small.join(KILL_REASON)));
         })
         .unwrap();
     }

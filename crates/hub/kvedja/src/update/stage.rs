@@ -48,7 +48,7 @@ pub fn stage(
     manifest.verify(b, from)?;
     let id = version_id(&manifest.commit, &manifest.build_id);
     let dest = layout.version(&id);
-    if dest.is_dir() && judged(b, &manifest, &dest, ask).is_ok() {
+    if eitri::fs::is_dir(b, &dest) && judged(b, &manifest, &dest, ask).is_ok() {
         return Ok(Staged {
             bytes: size_of(b, &manifest, &dest),
             id,
@@ -56,7 +56,7 @@ pub fn stage(
         });
     }
     let new = layout.staging(&id);
-    if new.exists() {
+    if eitri::fs::present(b, &new) {
         eitri::fs::remove_dir_all(b, &new)
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
@@ -67,7 +67,7 @@ pub fn stage(
         annall::done(eitri::fs::remove_dir_all(b, &new), "stage cleanup");
         return Err(e);
     }
-    if dest.exists() {
+    if eitri::fs::present(b, &dest) {
         // a version of this name that failed its checks is no use
         eitri::fs::remove_dir_all(b, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
@@ -108,7 +108,7 @@ pub fn adopt_flat(
     let (commit, build_id) = (text("commit"), text("build_id"));
     let id = version_id(&commit, &build_id);
     let (dest, new) = (layout.version(&id), layout.staging(&id));
-    if new.exists() {
+    if eitri::fs::present(b, &new) {
         eitri::fs::remove_dir_all(b, &new)
             .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
     }
@@ -125,7 +125,7 @@ pub fn adopt_flat(
         annall::done(eitri::fs::remove_dir_all(b, &new), "adopt cleanup");
         return Err(e);
     }
-    if dest.exists() {
+    if eitri::fs::present(b, &dest) {
         eitri::fs::remove_dir_all(b, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
     }

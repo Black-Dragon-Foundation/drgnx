@@ -134,7 +134,7 @@ pub fn open_store_within(
         Mode::ReadWriteExisting {
             expect_schema,
             synchronous_full,
-        } => return open_existing(&spec.path, expect_schema, synchronous_full),
+        } => return open_existing(b, &spec.path, expect_schema, synchronous_full),
         Mode::ReadWrite {
             file_mode,
             synchronous_full,
@@ -182,12 +182,17 @@ pub fn open_store_within(
 
 /// An existing file, read-write, of exactly schema `expect`. Nothing is created, migrated or written: the schema is
 /// read first, and a mismatch closes the connection untouched.
-fn open_existing(path: &Path, expect: u32, synchronous_full: bool) -> Result<Connection> {
+fn open_existing(
+    b: &saman::Blocking,
+    path: &Path,
+    expect: u32,
+    synchronous_full: bool,
+) -> Result<Connection> {
     // No SQLITE_OPEN_CREATE: a file that vanishes between the check and the open is `Missing` too.
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let missing = |e: rusqlite::Error| match e {
         rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::CannotOpen => {
-            if path.exists() {
+            if eitri::fs::present(b, path) {
                 Error::Sqlite(e)
             } else {
                 Error::Missing
@@ -195,7 +200,7 @@ fn open_existing(path: &Path, expect: u32, synchronous_full: bool) -> Result<Con
         }
         e => Error::Sqlite(e),
     };
-    if !path.exists() {
+    if !eitri::fs::present(b, path) {
         return Err(Error::Missing);
     }
     let conn = Connection::open_with_flags(path, flags).map_err(missing)?;
@@ -386,7 +391,7 @@ mod tests {
                 open_store(b, &spec(file.clone(), 6)),
                 Err(Error::Missing)
             ));
-            assert!(!file.exists());
+            assert!(!eitri::fs::present(b, &file));
             // Schema 5: refused, bytes unchanged.
             {
                 let c = Connection::open(&file).unwrap();

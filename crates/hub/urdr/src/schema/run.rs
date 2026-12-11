@@ -52,7 +52,7 @@ fn create_empty(b: &saman::Blocking, s: &Schema, path: &Path, mode: u32) -> Resu
     }
     match eitri::create_new_nocow(b, path, mode) {
         Ok(_) => Ok(()),
-        Err(e) if path.exists() => {
+        Err(e) if eitri::fs::present(b, path) => {
             tracing::warn!(file = s.file, path = %path.display(), "NOCOW was refused for a derived store file: {e}");
             Ok(())
         }
@@ -74,7 +74,7 @@ fn nocow_side_files(b: &saman::Blocking, s: &Schema, path: &Path, mode: u32) {
         name.push(ext);
         let name = std::path::PathBuf::from(name);
         if let Err(e) = eitri::create_new_nocow(b, &name, mode)
-            && !name.exists()
+            && !eitri::fs::present(b, &name)
         {
             tracing::warn!(file = s.file, path = %name.display(), "a derived store's side file was not made: {e}");
         }
@@ -84,7 +84,7 @@ fn nocow_side_files(b: &saman::Blocking, s: &Schema, path: &Path, mode: u32) {
 /// The file at PATH made whole at the target. A file another opener made first is opened as it is (`Error::Refused` from
 /// the manager means "not empty").
 fn make_file(b: &saman::Blocking, s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
-    if !path.exists() {
+    if !eitri::fs::present(b, path) {
         // a taken name is fine: another opener made it first
         create_empty(b, s, path, cfg.file_mode)?;
     }
