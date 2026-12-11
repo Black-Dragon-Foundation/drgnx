@@ -529,27 +529,87 @@ impl<'ast> Visit<'ast> for TokenInDrop<'_> {
 
 /// The calls of a statement that pass the blocking token (`no-guard-across-token`). A closure is not entered: it runs
 /// elsewhere or later, and its own token is its own.
+/// The guards alive change as the statement runs, in source order: `drop(g)` ends one (not inside an `if` or a `match`,
+/// where it may not run), and `g = saman::lock(..)` takes one again (a loop that lets go to wait and takes it back).
 struct TokenCalls<'a> {
     tokens: &'a [String],
-    found: Vec<Span>,
+    aliases: &'a Aliases,
+    /// The names of the guards alive now.
+    held: Vec<String>,
+    /// How many `if` and `match` the visit is inside.
+    branch: usize,
+    found: Vec<(Span, String)>,
+}
+
+impl TokenCalls<'_> {
+    fn pass(&mut self, span: Span, args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>) {
+        if !self.held.is_empty() && args.iter().any(|a| passes_token(a, self.tokens)) {
+            self.found.push((span, self.held.join("`, `")));
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for TokenCalls<'_> {
     fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
 
-    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-        if c.args.iter().any(|a| passes_token(a, self.tokens)) {
-            self.found.push(c.span());
+    fn visit_expr_if(&mut self, i: &'ast syn::ExprIf) {
+        self.branch += 1;
+        visit::visit_expr_if(self, i);
+        self.branch -= 1;
+    }
+
+    fn visit_expr_match(&mut self, m: &'ast syn::ExprMatch) {
+        self.branch += 1;
+        visit::visit_expr_match(self, m);
+        self.branch -= 1;
+    }
+
+    fn visit_expr_assign(&mut self, a: &'ast syn::ExprAssign) {
+        visit::visit_expr_assign(self, a);
+        if let Expr::Path(left) = &*a.left
+            && let Some(name) = left.path.get_ident()
+            && makes_guard(self.aliases, &a.right)
+            && !self.held.iter().any(|h| name == h)
+        {
+            self.held.push(name.to_string());
         }
+    }
+
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        if let Expr::Path(f) = &*c.func
+            && f.path.segments.last().is_some_and(|s| s.ident == "drop")
+            && let Some(Expr::Path(arg)) = c.args.first()
+            && let Some(name) = arg.path.get_ident()
+            && self.held.iter().any(|h| name == h)
+        {
+            if self.branch == 0 {
+                self.held.retain(|h| name != h);
+            }
+            return;
+        }
+        self.pass(c.span(), &c.args);
         visit::visit_expr_call(self, c);
     }
 
     fn visit_expr_method_call(&mut self, m: &'ast syn::ExprMethodCall) {
-        if m.args.iter().any(|a| passes_token(a, self.tokens)) {
-            self.found.push(m.method.span());
-        }
+        self.pass(m.method.span(), &m.args);
         visit::visit_expr_method_call(self, m);
     }
+}
+
+/// Whether E makes a `saman::lock` guard (written `saman::lock(..)`, or through the file's `use`).
+fn makes_guard(aliases: &Aliases, e: &Expr) -> bool {
+    let Expr::Call(c) = e else {
+        return false;
+    };
+    let Expr::Path(p) = &*c.func else {
+        return false;
+    };
+    aliases.resolve(&segments(&p.path)).iter().any(|full| {
+        full.len() >= 2
+            && full.last().is_some_and(|l| l == "lock")
+            && full.get(full.len() - 2).is_some_and(|s| s == "saman")
+    })
 }
 
 /// Whether E is one of TOKENS (the token's names in scope), as it is passed: `b`, `&b`, `&*b`.
@@ -811,59 +871,35 @@ impl Scanner<'_> {
             if let syn::Stmt::Local(l) = stmt
                 && let syn::Pat::Ident(name) = &l.pat
                 && let Some(init) = &l.init
-                && self.makes_guard(&init.expr)
+                && makes_guard(self.aliases, &init.expr)
             {
                 held.push(name.ident.to_string());
-                continue;
-            }
-            if let syn::Stmt::Expr(Expr::Call(c), _) = stmt
-                && let Expr::Path(f) = &*c.func
-                && f.path.segments.last().is_some_and(|s| s.ident == "drop")
-                && let Some(Expr::Path(arg)) = c.args.first()
-                && let Some(name) = arg.path.get_ident()
-            {
-                held.retain(|h| name != h);
                 continue;
             }
             if held.is_empty() {
                 continue;
             }
-            let found = {
-                let mut calls = TokenCalls {
-                    tokens: &self.tokens,
-                    found: Vec::new(),
-                };
-                calls.visit_stmt(stmt);
-                calls.found
+            let mut calls = TokenCalls {
+                tokens: &self.tokens,
+                aliases: self.aliases,
+                held,
+                branch: 0,
+                found: Vec::new(),
             };
-            for span in found {
+            calls.visit_stmt(stmt);
+            held = calls.held;
+            for (span, guards) in calls.found {
                 self.hit(
                     span,
                     &id,
                     "no-guard-across-token",
                     format!(
-                        "a call that takes the token while the `saman::lock` guard `{}` is alive: every taker of the lock waits \
-                         for this step. End the guard first (`drop`, or an inner block), run the step, take the lock again",
-                        held.join("`, `")
+                        "a call that takes the token while the `saman::lock` guard `{guards}` is alive: every taker of the lock \
+                         waits for this step. End the guard first (`drop`, or an inner block), run the step, take the lock again"
                     ),
                 );
             }
         }
-    }
-
-    /// Whether E makes a `saman::lock` guard (written `saman::lock(..)`, or through the file's `use`).
-    fn makes_guard(&self, e: &Expr) -> bool {
-        let Expr::Call(c) = e else {
-            return false;
-        };
-        let Expr::Path(p) = &*c.func else {
-            return false;
-        };
-        self.aliases.resolve(&segments(&p.path)).iter().any(|full| {
-            full.len() >= 2
-                && full.last().is_some_and(|l| l == "lock")
-                && full.get(full.len() - 2).is_some_and(|s| s == "saman")
-        })
     }
 
     /// `no-runtime-under-token`: NAME, a call that starts a runtime on this thread, in a function that takes the token.

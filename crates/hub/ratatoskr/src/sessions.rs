@@ -2228,7 +2228,20 @@ mod tests {
                         .load(std::sync::atomic::Ordering::Relaxed),
                     1
                 );
-                let held = saman::lock(&h.front.mcp.live);
+                // a thread of its own holds the table (it waits with no token: no step runs under the guard)
+                let (held_tx, held_now) = std::sync::mpsc::channel::<()>();
+                let (let_go, let_go_rx) = std::sync::mpsc::channel::<()>();
+                let holder = {
+                    let h = h.clone();
+                    saman::spawn_thread("publisher-test-holder", move |_b| {
+                        let table = saman::lock(&h.front.mcp.live);
+                        saman::delivered(held_tx.send(()), "test: the table is held");
+                        saman::delivered(saman::recv_held(&let_go_rx), "test: the table is let go");
+                        drop(table);
+                    })
+                    .unwrap()
+                };
+                saman::recv(b2, &held_now).expect("the table was never held");
                 let (done_tx, done) = std::sync::mpsc::channel::<usize>();
                 let (hub, p) = (h.clone(), published.clone());
                 let round = saman::spawn_thread("publisher-test-round", move |_b| {
@@ -2239,7 +2252,8 @@ mod tests {
                 // a bound on a failure only: the round ends at once when it does not wait
                 let ended = saman::recv_timeout(b2, &done, std::time::Duration::from_secs(30));
                 // the table is let go before any assert, so a failure does not leave a thread waiting
-                drop(held);
+                saman::delivered(let_go.send(()), "test: the holder waits");
+                saman::join(b2, holder).unwrap();
                 assert_eq!(
                     ended.ok(),
                     Some(1),
@@ -2276,16 +2290,15 @@ mod tests {
                     .unwrap();
                 let rt = tokio::runtime::Handle::current();
                 let (in_serve_tx, in_serve) = std::sync::mpsc::channel::<()>();
-                // the serve step waits for the gate, which this test holds until the second ask is made (a step that runs
-                // in async code takes no token, so it waits on the lock)
-                let gate = Arc::new(std::sync::Mutex::new(()));
-                let held = saman::lock(&gate);
+                // the serve step waits for the gate, which this test opens when the second ask is made (a step that runs
+                // in async code takes no token, so it waits with `recv_held`)
+                let (open_gate, gate) = std::sync::mpsc::channel::<()>();
                 let first = {
-                    let (h, rt, sid, gate) = (h.clone(), rt.clone(), a.sid.clone(), gate.clone());
+                    let (h, rt, sid) = (h.clone(), rt.clone(), a.sid.clone());
                     saman::spawn_thread("gateway-test-first", move |_b| {
                         rt.block_on(h.front.mcp.gateway_socket(&sid, move |_, _| {
                             saman::delivered(in_serve_tx.send(()), "test: in serve");
-                            drop(saman::lock(&gate));
+                            saman::delivered(saman::recv_held(&gate), "test: the gate opens");
                         }))
                         .ok()
                     })
@@ -2306,7 +2319,7 @@ mod tests {
                     })
                     .unwrap()
                 };
-                drop(held);
+                saman::delivered(open_gate.send(()), "test: the serve step waits");
                 let (one, two) = (
                     saman::join(b2, first).unwrap(),
                     saman::join(b2, second).unwrap(),

@@ -58,7 +58,7 @@ const FULL: Kind = Kind {
 };
 
 /// One browser at a time: both kinds use the one own dir.
-static SERIAL: Mutex<()> = Mutex::new(());
+static SERIAL: saman::Serial = saman::Serial::new();
 
 fn mock() -> PathBuf {
     Path::new(RATATOSKR).with_file_name("ratatoskr-mock")
@@ -396,7 +396,7 @@ fn run(b: &saman::Blocking, kind: &Kind) {
     if !wanted(b, kind) {
         return;
     }
-    let _one = saman::lock(&SERIAL);
+    let _turn = SERIAL.enter(b);
     annall::done(
         eitri::fs::remove_dir_all(b, OWN_DIR),
         "std::fs::remove_dir_all",

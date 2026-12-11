@@ -1143,7 +1143,7 @@ pub struct Queue {
     redact: Mutex<HashMap<(String, u32), Redacting>>,
     /// What each job here uses (MiB), read at each tick ([`Queue::read_local_use`]); none: the jobs here count as
     /// using nothing beyond their reservations.
-    local_use: Mutex<Option<LocalUse>>,
+    local_use: Mutex<Option<Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>>>,
     /// Told of the machine a session was moved to, to keep it with the session's row ([`Queue::keep_machines_with`]).
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
@@ -2720,7 +2720,7 @@ impl Queue {
 
     /// Count what each job here uses from now on, as READ says (design §0.3 R2, C1): the hub gives its jobs' slices.
     pub fn read_local_use(&self, read: LocalUse) {
-        *saman::lock(&self.local_use) = Some(read);
+        *saman::lock(&self.local_use) = Some(Arc::from(read));
     }
 
     /// The machine a session is moved to is kept with the session's row by KEEP (the sessions' store is not the
@@ -2755,8 +2755,9 @@ impl Queue {
     /// here, replacing the last): a job whose slice can't be read counts its whole reservation, and the queue says so
     /// once for it.
     fn count_local_use(&self, b: &saman::Blocking, st: &mut Core) {
-        let read = saman::lock(&self.local_use);
-        let Some(read) = read.as_ref() else { return };
+        // the reader is copied out: no lock is held while it reads the slices
+        let read = saman::lock(&self.local_use).clone();
+        let Some(read) = read else { return };
         let here = st.local_running(&HashMap::new());
         let mut measured = BTreeMap::new();
         for rj in &here {

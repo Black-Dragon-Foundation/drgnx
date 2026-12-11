@@ -174,7 +174,8 @@ async task has none:
   guard that is alive while a call takes the token (a wait, a file read, a process, a `recv`) holds every other taker
   of the lock behind that step. In one block, after `let g = saman::lock(..)` and before `drop(g)` or the block's end,
   no call passes the token (`b`, `&b`, a parameter of type `&saman::Blocking`, a closure's `b`). A closure is not
-  entered. The fix is at the cause: end the guard first (an inner block, or `drop`), run the step, take the lock again.
+  entered. A `drop(g)` ends the guard (not inside an `if` or a `match`, where it may not run), and `g = saman::lock(..)`
+  takes it again. The fix is at the cause: end the guard first (an inner block, or `drop`), run the step, take the lock again.
   A step that must run one at a time and holds no data (a flush, an open, a write of one file) takes a turn of a
   `saman::Serial` (`enter(b)`), and the data it reads and writes sits behind short locks of its own.
 - **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's

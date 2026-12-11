@@ -11,7 +11,6 @@
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// The schema of the list's file.
 const SCHEMA: i64 = 1;
@@ -79,7 +78,7 @@ impl Project {
 pub struct Recent {
     file: Option<PathBuf>,
     /// One write at a time: a write reads the file fresh under it, so two opens at once both land.
-    write: Mutex<()>,
+    write: saman::Serial,
 }
 
 impl Recent {
@@ -87,7 +86,7 @@ impl Recent {
     pub fn none() -> Recent {
         Recent {
             file: None,
-            write: Mutex::new(()),
+            write: saman::Serial::new(),
         }
     }
 
@@ -95,7 +94,7 @@ impl Recent {
     pub fn at(file: PathBuf) -> Recent {
         Recent {
             file: Some(file),
-            write: Mutex::new(()),
+            write: saman::Serial::new(),
         }
     }
 
@@ -113,7 +112,7 @@ impl Recent {
             return Ok(());
         };
         let root = eitri::fs::canonicalize(b, root).map_err(villa::Error::from)?;
-        let _one = saman::lock(&self.write);
+        let _turn = self.write.enter(b);
         let mut rows = read(b, file)?;
         rows.retain(|r| *r != root);
         rows.insert(0, root);

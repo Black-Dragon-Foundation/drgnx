@@ -306,7 +306,7 @@ pub struct Probe {
     /// look runs at a time (`nvidia-smi pmon` samples for a second): a caller that waited for one of its device begun
     /// after it asked takes its answer; nothing older is ever returned (no time to live).
     said: std::sync::Mutex<Said>,
-    looking: std::sync::Mutex<()>,
+    looking: saman::Serial,
 }
 
 impl Default for Probe {
@@ -320,7 +320,7 @@ impl Probe {
         Probe {
             last: std::sync::Mutex::new(None),
             said: std::sync::Mutex::new((0, None)),
-            looking: std::sync::Mutex::new(()),
+            looking: saman::Serial::new(),
         }
     }
 
@@ -328,7 +328,7 @@ impl Probe {
     /// reason; none when none does or when this machine cannot tell. Blocking.
     pub fn foreign(&self, b: &saman::Blocking, device: &str, own: &[i32]) -> Option<String> {
         let asked = saman::lock(&self.said).0;
-        let _one = saman::lock(&self.looking);
+        let _turn = self.looking.enter(b);
         {
             let said = saman::lock(&self.said);
             // a look begun after this call asked ended while it waited: its answer is as new as one of its own

@@ -137,10 +137,15 @@ fn intake_doc(
     let now = now_ms();
     let mut ready: Vec<(skra::StreamId, Vec<Event>)> = Vec::new();
     let mut waiting: BTreeSet<EventId> = BTreeSet::new();
-    let mut seen = saman::lock(&waits.seen);
+    // the store's steps run before the waiting table is taken
+    let mut splits = Vec::new();
     for (task, evs) in groups {
         let s = st.stream_for(b2, task, branch)?;
         let split = st.split_ready(b2, s, &evs)?;
+        splits.push((s, split));
+    }
+    let mut seen = saman::lock(&waits.seen);
+    for (s, split) in splits {
         for (ev, parent) in split.held {
             let first = *seen.entry((root.to_path_buf(), doc, ev.id)).or_insert(now);
             let over = waiting.len() >= max;

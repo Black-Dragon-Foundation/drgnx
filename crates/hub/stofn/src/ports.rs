@@ -149,14 +149,16 @@ impl Blocks {
     /// The first block no session holds whose ports are all free; an error naming the range when there is none.
     pub fn claim(&self, b: &saman::Blocking) -> villa::Result<Block> {
         lock_dir(b, &self.dir).map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let mut taken = saman::lock(&self.taken);
         let mut first = self.range.start;
         while first.saturating_add(self.len) <= self.range.end {
-            if !taken.contains(&first)
+            // No lock is held across the file lock and the probe: the exclusive file lock is what keeps two claims of one
+            // block apart, in this process too (each open file has its own lock).
+            let held = saman::lock(&self.taken).contains(&first);
+            if !held
                 && let Some(lock) = lock(b, &self.dir.join(format!("block-{first}")))
                 && (first..first + self.len).all(self.probe)
             {
-                taken.insert(first);
+                saman::lock(&self.taken).insert(first);
                 return Ok(Block {
                     first,
                     len: self.len,

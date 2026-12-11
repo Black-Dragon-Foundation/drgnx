@@ -369,6 +369,8 @@ fn run(
     let mut backings = Backings::default();
     let mut scale_gens: BTreeMap<u64, u64> = BTreeMap::new();
     loop {
+        // asked before the lock: a wake that finds nothing to do ends the wait, so this runs again
+        let due = c.due(b);
         let taken = {
             let (m, cv) = queue;
             let mut q = saman::lock(m);
@@ -386,13 +388,13 @@ fn run(
                     break Some(next.1);
                 }
                 // a wait bounded only while something is due (the GPU's drop): else no timer runs
-                match c.due(b) {
+                match due {
                     Some(d) => {
-                        let (g, waited) = cv
+                        let (g, _waited) = cv
                             .wait_timeout(q, d)
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         q = g;
-                        if waited.timed_out() && q.waiting.is_empty() && !q.stop {
+                        if q.waiting.is_empty() && !q.stop {
                             break None;
                         }
                     }

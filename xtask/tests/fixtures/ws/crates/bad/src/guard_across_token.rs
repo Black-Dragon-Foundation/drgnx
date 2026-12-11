@@ -32,3 +32,18 @@ pub fn holds_no_token(m: &std::sync::Mutex<u8>) -> u8 {
     let g = saman::lock(m);
     plain(&g)
 }
+pub fn retakes(b: &saman::Blocking, m: &std::sync::Mutex<Vec<u8>>) {
+    let mut g = saman::lock(m);
+    while g.is_empty() {
+        drop(g);
+        wait(b);
+        g = saman::lock(m);
+    }
+}
+pub fn drops_in_a_branch(b: &saman::Blocking, m: &std::sync::Mutex<u8>, c: bool) {
+    let g = saman::lock(m);
+    if c {
+        drop(g);
+    }
+    wait(b);
+}

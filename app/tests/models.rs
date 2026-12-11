@@ -159,11 +159,15 @@ fn the_rules_hold_over_random_intents_on_the_tafl_models() {
             walk(&walk_progress);
         })
         .expect("the walk's thread");
-        let g = saman::lock(&done.0);
-        let (_g, r) = done
-            .1
-            .wait_timeout_while(g, BOUND, |ended| !*ended)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // the guard ends with this block: the join below holds no lock
+        let r = {
+            let g = saman::lock(&done.0);
+            let (_g, r) = done
+                .1
+                .wait_timeout_while(g, BOUND, |ended| !*ended)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            r
+        };
         assert!(!r.timed_out(), "the walk hung: {}", saman::lock(&progress));
         saman::join(b2, walk).unwrap_or_else(|e| std::panic::resume_unwind(e));
     })

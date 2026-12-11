@@ -13,12 +13,11 @@ use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 use stund::Instant;
 
 /// `open` reads `NIDHOGG_SHELL_FORCE_CSD`; a test that sets it holds this lock, and every open takes it.
-pub static ENV: Mutex<()> = Mutex::new(());
+pub static ENV: saman::Serial = saman::Serial::new();
 
 pub struct Recorder {
     child: raun::proc::TestChild,
@@ -95,7 +94,7 @@ impl Recorder {
     }
 
     pub fn open(&self, b: &saman::Blocking) -> WaylandShell {
-        let _env = saman::lock(&ENV);
+        let _env = ENV.enter(b);
         self.open_locked(b)
     }
 
