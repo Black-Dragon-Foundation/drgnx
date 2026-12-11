@@ -1361,7 +1361,7 @@ loop that answers pings and frames: a pass inline once kept a runner under load 
 runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). What it removes:
 
 - containers of its prefix labelled `drgnx.runner=<hub id>` whose `drgnx.job` attempt doesn't run, the job's
-  container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::podman::leftovers`, the sweep the
+  container (`<prefix>-<id>`) before its relay sidecar (`<prefix>-px-<id>`): `linux::sweep::leftovers`, the sweep the
   hub shares, over `podman ps -a --format json` (a running job's sidecar stays). An attempt counts as running only
   while its job slice `drgnx-runner-work-<id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`;
   when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.

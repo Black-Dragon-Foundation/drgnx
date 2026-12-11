@@ -200,7 +200,7 @@ pub fn check_limits(
 
 /// At hub start: remove what this hub (OWNER, its tag) left behind (a podman client killed with the hub leaves its
 /// container): the containers labelled `drgnx.owner=<OWNER>` whose `drgnx.job` is not in RUNNING, the jobs' before
-/// the sidecars (S11; `podman::leftovers`, shared with the runners), then the relay images other than PX_CURRENT.  A
+/// the sidecars (S11; `sweep::leftovers`, shared with the runners), then the relay images other than PX_CURRENT.  A
 /// sibling hub's containers carry another tag and are never touched; ones made before the labels are left (they are
 /// `--rm`).  Answers how many containers it removed.
 pub fn remove_leftovers(
@@ -221,7 +221,7 @@ pub fn remove_leftovers(
     };
     let mut n = 0;
     if let Some(ps) = json(&["ps", "-a", "--filter", &label, "--format", "json"]) {
-        let left = podman::leftovers(&ps, None, ("drgnx.owner", owner), running);
+        let left = sleipnir::linux::sweep::leftovers(&ps, None, ("drgnx.owner", owner), running);
         for name in left.jobs.iter().chain(&left.sidecars) {
             if run_limited(b, shell, podman, &["rm", "-f", name], limit)
                 .is_ok_and(|o| o.status.success())
@@ -239,7 +239,7 @@ pub fn remove_leftovers(
             "json",
         ])
     {
-        for tag in podman::old_px_tags(&images, current) {
+        for tag in sleipnir::linux::sweep::old_px_tags(&images, current) {
             // an image a sibling hub's sidecar still runs from stays: `rmi` without force refuses it
             annall::done(
                 run_limited(b, shell, podman, &["rmi", &tag], limit),

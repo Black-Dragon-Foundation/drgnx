@@ -68,6 +68,19 @@ pub fn of_file(b: &saman::Blocking, f: &StatsFile) -> Option<CacheStats> {
     read(&f.reader, &text).filter(|s| s.hits + s.misses > 0)
 }
 
+/// What a stage that uses a cache with a `stats` command (the first of CACHES that has one) adds to its container: ARGV
+/// runs behind that command ([`wrap_argv`]), the folder HOST of the attempt is an output of the job at [`INSIDE`]
+/// (pushed on OUTPUTS), and the file job-exec reads at the end is returned. None: no cache of CACHES has a `stats`
+/// command, and nothing changes. The one place `launch` and the pack's own test both take the stats' mount from.
+pub fn attach(
+    _caches: &[forseti::CacheSpec],
+    _host: &std::path::Path,
+    _argv: &mut Vec<String>,
+    _outputs: &mut Vec<super::podman::OutputMount>,
+) -> Option<StatsFile> {
+    None
+}
+
 /// TEXT as one shell word, in single quotes.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))

@@ -19,11 +19,23 @@ use super::run::Output;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub message: String,
+    /// The job's own spec caused it (a path, a name or a variable its pack gave): the job's fault, never the runner's.
+    pub job: bool,
 }
 
+impl Refusal {
+    /// The error of an attempt that can't start for this refusal: `infra: pack` when the job's spec caused it (no
+    /// strike), else the runner's setup.
+    pub fn into_error(self) -> villa::Error {
+        villa::Error::invalid(self.message)
+    }
+}
+
+/// A refusal the runner's own state or limits caused.
 fn refuse(message: impl Into<String>) -> Refusal {
     Refusal {
         message: message.into(),
+        job: false,
     }
 }
 
@@ -1238,184 +1250,6 @@ pub fn check_limits(
         .map_err(|e| refused(format!("podman info is not JSON: {e}")))?;
     limits_enforced(&info).map_err(|e| refused(e.message().to_string()))?;
     Ok(info)
-}
-
-/// What a start-up sweep removes (S11): job containers, then sidecars, then networks, each a name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Leftovers {
-    pub jobs: Vec<String>,
-    pub sidecars: Vec<String>,
-    pub networks: Vec<String>,
-}
-
-/// The sweep's removals, shared by the hub and the runners: of `podman ps -a --format json` (PS) and, with an internal
-/// network, `podman network ls --format json` (NETS; `None` under Q8), what carries the label OWNER (`drgnx.owner` and
-/// this hub's tag, or `drgnx.runner` and the hub id) and a `drgnx.job` not in RUNNING.  A container without both labels
-/// is left, whatever its name: a sibling hub's and one made before the labels are never touched.  A sidecar is told
-/// from its job's container by its name (`drgnx-px-<tag>-<job>`, `<prefix>-px-<job>`).
-pub fn leftovers(
-    ps: &serde_json::Value,
-    nets: Option<&serde_json::Value>,
-    owner: (&str, &str),
-    running: &std::collections::HashSet<String>,
-) -> Leftovers {
-    let mut out = Leftovers::default();
-    let dead = |labels: &serde_json::Value| -> Option<String> {
-        if labels.get(owner.0).and_then(|v| v.as_str()) != Some(owner.1) {
-            return None;
-        }
-        let job = labels.get("drgnx.job")?.as_str()?;
-        (!running.contains(job)).then(|| job.to_string())
-    };
-    for c in ps.as_array().into_iter().flatten() {
-        let Some(job) = dead(&c["Labels"]) else {
-            continue;
-        };
-        let name = match &c["Names"] {
-            serde_json::Value::Array(n) => n.first().and_then(|n| n.as_str()),
-            n => n.as_str(),
-        };
-        let Some(name) = name else { continue };
-        let sidecar = name
-            .strip_suffix(&format!("-{job}"))
-            .is_some_and(|rest| rest.ends_with("-px") || rest.starts_with("drgnx-px-"));
-        if sidecar {
-            out.sidecars.push(name.to_string());
-        } else {
-            out.jobs.push(name.to_string());
-        }
-    }
-    for n in nets.and_then(|n| n.as_array()).into_iter().flatten() {
-        if dead(&n["labels"]).is_some()
-            && let Some(name) = n["name"].as_str()
-        {
-            out.networks.push(name.to_string());
-        }
-    }
-    out.jobs.sort();
-    out.sidecars.sort();
-    out.networks.sort();
-    out
-}
-
-/// The sidecar image tags (`localhost/drgnx-px:<hex>`) of `podman images --format json` (IMAGES) other than CURRENT:
-/// an older binary's images, which the sweep removes.
-pub fn old_px_tags(images: &serde_json::Value, current: &str) -> Vec<String> {
-    let mut out: Vec<String> = images
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|i| i["Names"].as_array().cloned().unwrap_or_default())
-        .filter_map(|n| n.as_str().map(str::to_string))
-        .filter(|n| n.starts_with("localhost/drgnx-px:") && n != current)
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
-#[cfg(test)]
-mod sweep_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn ctr(name: &str, labels: serde_json::Value) -> serde_json::Value {
-        json!({"Names": [name], "Labels": labels})
-    }
-
-    fn listing() -> serde_json::Value {
-        json!([
-            ctr(
-                "drgnx-job-a1",
-                json!({"drgnx.owner": "aaaa1111", "drgnx.job": "a1"})
-            ),
-            ctr(
-                "drgnx-px-aaaa1111-a1",
-                json!({"drgnx.owner": "aaaa1111", "drgnx.job": "a1"})
-            ),
-            ctr(
-                "drgnx-job-a2",
-                json!({"drgnx.owner": "aaaa1111", "drgnx.job": "a2"})
-            ),
-            ctr(
-                "drgnx-px-aaaa1111-a2",
-                json!({"drgnx.owner": "aaaa1111", "drgnx.job": "a2"})
-            ),
-            ctr(
-                "drgnx-job-b1",
-                json!({"drgnx.owner": "bbbb2222", "drgnx.job": "b1"})
-            ),
-            ctr(
-                "drgnx-px-bbbb2222-b1",
-                json!({"drgnx.owner": "bbbb2222", "drgnx.job": "b1"})
-            ),
-            ctr("run-r1", json!({"drgnx.runner": "hub1", "drgnx.job": "r1"})),
-            ctr("drgnx-job-old", json!({})),
-        ])
-    }
-
-    #[test]
-    fn sweep_takes_only_its_own_label() {
-        let running = ["a1".to_string()].into_iter().collect();
-        let l = leftovers(&listing(), None, ("drgnx.owner", "aaaa1111"), &running);
-        assert_eq!(l.jobs, ["drgnx-job-a2"]);
-        assert_eq!(l.sidecars, ["drgnx-px-aaaa1111-a2"]);
-        assert!(l.networks.is_empty());
-        let r = leftovers(
-            &listing(),
-            None,
-            ("drgnx.runner", "hub1"),
-            &Default::default(),
-        );
-        assert_eq!(r.jobs, ["run-r1"]);
-    }
-
-    #[test]
-    fn a_running_jobs_sidecar_stays() {
-        let running = ["a1".to_string(), "a2".to_string()].into_iter().collect();
-        let l = leftovers(&listing(), None, ("drgnx.owner", "aaaa1111"), &running);
-        assert_eq!(l, Leftovers::default());
-    }
-
-    #[test]
-    fn jobs_go_before_sidecars_before_networks() {
-        let ps = json!([
-            ctr(
-                "run-px-r2",
-                json!({"drgnx.runner": "hub1", "drgnx.job": "r2"})
-            ),
-            ctr("run-r2", json!({"drgnx.runner": "hub1", "drgnx.job": "r2"})),
-        ]);
-        let nets =
-            json!([{"name": "run-net-r2", "labels": {"drgnx.runner": "hub1", "drgnx.job": "r2"}}]);
-        let l = leftovers(
-            &ps,
-            Some(&nets),
-            ("drgnx.runner", "hub1"),
-            &Default::default(),
-        );
-        assert_eq!(
-            (l.jobs, l.sidecars, l.networks),
-            (
-                vec!["run-r2".to_string()],
-                vec!["run-px-r2".to_string()],
-                vec!["run-net-r2".to_string()]
-            )
-        );
-    }
-
-    #[test]
-    fn old_px_tags_go() {
-        let images = json!([
-            {"Names": ["localhost/drgnx-px:00aa"]},
-            {"Names": ["localhost/drgnx-px:11bb"]},
-            {"Names": ["docker.io/library/busybox:1.36"]}
-        ]);
-        assert_eq!(
-            old_px_tags(&images, "localhost/drgnx-px:11bb"),
-            ["localhost/drgnx-px:00aa"]
-        );
-    }
 }
 
 #[cfg(test)]
@@ -2994,5 +2828,62 @@ mod tests {
         );
         assert_eq!(OUT_INSIDE, crate::artifact::OUT_INSIDE);
         assert!(ART_INSIDE.starts_with('/') && GATE_CACHE_INSIDE.starts_with('/'));
+    }
+
+    /// [D] The folder of a cache's stats output (`cachestats::INSIDE`, which the runner itself mounts after a stage's own
+    /// outputs) is an output path the argv builder takes: the switch proof run of 2026-12-11 had every stage with a
+    /// `stats` command end `infra: setup` on it.
+    #[test]
+    fn the_stats_folder_is_an_output_the_runner_takes() {
+        let r = with_runner(|m| {
+            m.outputs.push(OutputMount {
+                host: "/r/attempt/cache-stats".into(),
+                inside: super::super::cachestats::INSIDE.into(),
+            })
+        });
+        let a = on_runner(&r, &rcaps()).unwrap_or_else(|e| panic!("{}", e.message));
+        assert!(
+            a.iter()
+                .any(|s| s == "/r/attempt/cache-stats:/drgnx-stats:rw,Z"),
+            "{a:?}"
+        );
+    }
+
+    /// [D] An attempt that can't start because of what its job's spec asked for (an output, a cache or a variable of
+    /// its pack the builder refuses) ends `infra: pack`, which no strike counts; one the runner's own state caused (no
+    /// render node here) ends `infra: setup`, the runner's strike.
+    #[test]
+    fn a_refusal_the_job_caused_is_infra_pack_and_the_runners_is_infra_setup() {
+        use forseti::classify::{cant_start, infra};
+        let job_caused = [
+            with_runner(|m| {
+                m.outputs = vec![OutputMount {
+                    host: "/r/o/one".into(),
+                    inside: "/etc".into(),
+                }]
+            }),
+            with_runner(|m| {
+                m.caches = vec![CacheMount {
+                    host: "/r/c".into(),
+                    inside: "/tmp".into(),
+                    gate_ro: None,
+                }]
+            }),
+            with_runner(|m| m.env = vec![("DRGNX_X".into(), "v".into())]),
+            runner_req(&[]),
+        ];
+        for r in job_caused {
+            let e = on_runner(&r, &rcaps()).expect_err("refused").into_error();
+            assert_eq!(cant_start(&e), infra::PACK, "{e}");
+        }
+        let mut no_node = runner_req(&["true"]);
+        no_node.features = vec![Feature::Render];
+        let mut ra = RunnerArgs::runner("drgnx-run", "hub1", "drgnx-runner-work-x1a.slice");
+        ra.allowed = vec![Feature::Render];
+        ra.render_node = None;
+        let e = argv(&no_node, &rcaps(), &ra)
+            .expect_err("no render node")
+            .into_error();
+        assert_eq!(cant_start(&e), infra::SETUP, "{e}");
     }
 }

@@ -4569,7 +4569,7 @@ command stays the hub's child. `Runner::open` re-attaches every folder without a
 job's (its meta names a `relay`): its relay died with the old hub, so the job's container is removed and the job
 recorded `infra` ("the hub restarted, and a networked job can't keep its relay"); a graceful stop ends the running
 ones the same way first (`Runner::end_networked`, "the hub stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
-tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::linux::podman::leftovers`, shared with
+tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::linux::sweep::leftovers`, shared with
 the runners), and relay images (`localhost/drgnx-px:<tag>`) other than the current binary's. A sibling hub's
 containers carry its own tag and stay; unlabelled ones (made before the labels) are left. Every job but the editor's
 servers (a user's `no_timebox` job, up for days, started at once) goes through the queue ("Runners: the queue"), whose

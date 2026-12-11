@@ -2,7 +2,7 @@
 //! machine share ([`reserve`]), and the executor: the slice tree ([`slices`]), a job's unit ([`unit`]), job-exec
 //! ([`jobexec`]) and its `result.json` ([`result`]), a job's disk watch ([`disk`]), live resizing ([`resize`]), the row parsers ([`parse`]), the one
 //! podman argv ([`podman`]), a stage's writable layer over its tree ([`overlay`]), whether podman can run a networked job ([`netcheck`]), a confined SELinux login that can't
-//! run containers ([`confined`]), jobq's shim ([`shim`]) and the progress guard ([`progress`]).
+//! run containers ([`confined`]), jobq's shim ([`shim`]), the start-up sweep's removals ([`sweep`]) and the progress guard ([`progress`]).
 //!
 //! systemd and the cgroup files are a desktop-distro fact, so those modules are `target_os = "linux"` only. Android
 //! (`target_os = "android"`) has no user manager to run jobs under: it gets none of them, and a runner there refuses
@@ -18,6 +18,7 @@ pub mod parse;
 pub mod podman;
 pub mod result;
 pub mod shim;
+pub mod sweep;
 pub mod testrun;
 
 /// also a Mac's job-exec's (no job helper there)

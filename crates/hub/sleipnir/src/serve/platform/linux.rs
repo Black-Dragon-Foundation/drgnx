@@ -501,9 +501,7 @@ impl Platform for LinuxPlatform {
         if let super::artifacts::Plan::Host { argv: host, .. } = &plan {
             argv = host.clone();
         } else {
-            for a in
-                podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))?
-            {
+            for a in podman::argv(&creq, &caps, &ra).map_err(podman::Refusal::into_error)? {
                 argv.push(
                     a.into_string()
                         .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,

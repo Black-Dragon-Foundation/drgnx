@@ -746,6 +746,28 @@ fn net_of(
     Ok((hosts, hash, base))
 }
 
+/// The preset of the stage E of FOUND's pack (none: it names none) and its caches, resolved from CANON: a cache the preset
+/// declares too keeps the preset's `size-env` (the tool's own size limit; the key has it in the preset's canon). What
+/// the stage's job carries as its `outputs` and `caches` comes from here, for the plan and for the pack's own test.
+fn preset_and_caches(
+    found: &Found,
+    e: &Entry,
+    canon: &Canon,
+) -> villa::Result<(Option<vordr::preset::Preset>, Vec<CacheSpec>)> {
+    let preset = match &e.preset {
+        Some(_) => Some(vordr::preset::resolve(&found.pack, e, canon.clone())?.preset),
+        None => None,
+    };
+    let mut caches = caches_of(canon);
+    for c in caches.iter_mut().filter(|c| c.size_env.is_none()) {
+        c.size_env = preset
+            .as_ref()
+            .and_then(|p| p.caches.iter().find(|d| d.name == c.name))
+            .and_then(|d| d.size_env.clone());
+    }
+    Ok((preset, caches))
+}
+
 fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     let found = cx.found;
     let e: Entry = found
@@ -846,21 +868,9 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     };
     // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
     // where the stage wrote it) go to the runner with the job
-    let preset = match &e.preset {
-        Some(_) => Some(vordr::preset::resolve(&found.pack, &e, canon.clone())?.preset),
-        None => None,
-    };
+    let (preset, caches) = preset_and_caches(found, &e, &canon)?;
     // the stage's own `unit-mib`, else its preset's (a rustc of the `cargo` preset peaks near 2.5 GiB)
     let preset_unit_mib = preset.as_ref().and_then(|p| p.unit_mib);
-    // a cache the preset declares too keeps the preset's `size-env` (the tool's own size limit; the key has it in the
-    // preset's canon)
-    let mut caches = caches_of(&canon);
-    for c in caches.iter_mut().filter(|c| c.size_env.is_none()) {
-        c.size_env = preset
-            .as_ref()
-            .and_then(|p| p.caches.iter().find(|d| d.name == c.name))
-            .and_then(|d| d.size_env.clone());
-    }
     let mut derived = Derived {
         outputs: preset
             .as_ref()
@@ -2110,5 +2120,94 @@ run = ["true"]
             a.key
         );
     }).unwrap();
+    }
+
+    /// [D] (the switch proof run of 2026-12-11: clippy, build, xtask and bundle ended `infra: setup` on the pack's `stats`
+    /// output, and no test had run the repository's own pack through a runner's setup) every container stage of the
+    /// repository's own `.drgnx/jobs.toml`, resolved as `plan_stage` resolves it, passes the setup checks of
+    /// `podman::argv`, the function `sleipnir serve` builds a job's container with: its outputs and caches, and the folder
+    /// of its stats command's output, which the runner adds as `launch` does (`cachestats::attach`).
+    #[test]
+    fn every_stage_of_the_repos_own_pack_passes_the_runners_setup() {
+        use sleipnir::linux::podman::{
+            CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
+        };
+        use sleipnir::linux::{cachestats, overlay, podman};
+        saman::entry(|b| {
+            let text = include_str!("../../../../../.drgnx/jobs.toml").to_string();
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let caps = Caps {
+                images: vec![ContainerImage {
+                    name: "tools".into(),
+                    image: format!("registry.example/tools@sha256:{D}"),
+                }],
+                memory: "4G".into(),
+                cpus: 2,
+                pids: podman::PIDS,
+                proxy: None,
+                net_hosts: vec![],
+                pins: vec![],
+            };
+            let ra = RunnerArgs::runner("drgnx-run", "hub1", "drgnx-runner-work-x1a.slice");
+            let mut with_stats = 0;
+            for e in f.pack.stages.iter().filter(|e| !e.host) {
+                let canon = f.pack.resolve(&e.name).unwrap();
+                let (preset, caches) = preset_and_caches(&f, e, &canon).unwrap();
+                let mut outputs: Vec<OutputMount> = preset
+                    .map(|p| p.outputs)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|d| OutputMount {
+                        host: format!("/r/attempt/{}", d.name).into(),
+                        inside: overlay::output_inside(std::path::Path::new(""), d),
+                    })
+                    .collect();
+                let mut argv = vec!["true".to_string()];
+                let stats = cachestats::attach(
+                    &caches,
+                    std::path::Path::new("/r/attempt/cache-stats"),
+                    &mut argv,
+                    &mut outputs,
+                );
+                let wants = caches.iter().any(|c| c.stats.is_some());
+                assert_eq!(stats.is_some(), wants, "stage {}: its stats file", e.name);
+                with_stats += usize::from(wants);
+                let req = ContainerReq {
+                    features: vec![],
+                    image: "tools".into(),
+                    argv,
+                    worktree: "/r/slots/k1".into(),
+                    subdir: Default::default(),
+                    job: "x1a".into(),
+                    net: false,
+                    keys: None,
+                    runner: Some(RunnerMounts {
+                        writes_tree: false,
+                        overlay: None,
+                        outputs,
+                        caches: caches
+                            .iter()
+                            .map(|c| CacheMount {
+                                host: format!("/r/cache/{}", c.name).into(),
+                                inside: c.inside.clone(),
+                                gate_ro: None,
+                            })
+                            .collect(),
+                        git_ro: None,
+                        jobserver: None,
+                        uses: vec![],
+                        out: None,
+                        env: vec![],
+                    }),
+                };
+                if let Err(r) = podman::argv(&req, &caps, &ra) {
+                    panic!("stage {}: the runner refuses it: {}", e.name, r.message);
+                }
+            }
+            assert!(with_stats > 0, "no stage of the pack has a stats command");
+        })
+        .unwrap();
     }
 }

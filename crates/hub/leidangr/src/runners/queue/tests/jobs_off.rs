@@ -45,6 +45,45 @@ fn a_light_job_goes_to_the_runner_while_jobs_are_off() {
     .unwrap();
 }
 
+// [D] pure (the switch proof run of 2026-12-11: `fmt` and `deny` waited 25 minutes): under the project's default send mode
+// (`heavy`) a light stage stays off the runners while this machine takes jobs; with the switch off every job goes to a
+// runner (docs/guide/jobs.md), so the light stage goes to r1 at once, and `jobs why` of its placement does not name the
+// send mode as what kept a machine off
+#[test]
+fn a_light_stage_of_a_heavy_send_project_goes_to_the_runner_while_jobs_are_off() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = two_machines(b, dir.path());
+            let light = |id: &str| {
+                let mut s = stage_job(id, Priority::P3, 64);
+                s.place.send = SendMode::Heavy;
+                s.spec.weight = forseti::Weight::Light;
+                s
+            };
+            // the switch on: the send mode keeps the light stage here, on this machine's own runner
+            q.submit_on_owner(light("x0"), 99);
+            q.tick(99);
+            assert_eq!(
+                q.row_on_owner("x0").unwrap().machine.as_deref(),
+                Some(LOCAL),
+                "the send mode keeps a light stage on this machine while its jobs are on"
+            );
+            jobs(&q, false, 100);
+            q.submit_on_owner(light("x1"), 100);
+            q.tick(100);
+            let row = q.row_on_owner("x1").unwrap();
+            assert_eq!(
+                row.machine.as_deref(),
+                Some("r1"),
+                "waiting: {:?}",
+                row.waiting
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a job fixed to this machine waits with the reason that names the switch and the command that turns it on,
 // and never starts; the switch turned on lets it start, at the next try
 #[test]
