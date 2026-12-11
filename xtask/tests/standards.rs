@@ -1329,7 +1329,8 @@ fn an_expired_wait_is_never_an_answer() {
             "[time/no-timeout-verdict]",
         );
         let at: Vec<&str> = found.iter().filter_map(|l| l.split(':').nth(1)).collect();
-        assert_eq!(at, ["4", "9", "15", "21"], "{out}");
+        // 4 to 21: awaited timeouts; 56 and 62: the blocking waits of channels
+        assert_eq!(at, ["4", "9", "15", "21", "56", "62"], "{out}");
     })
     .unwrap();
 }

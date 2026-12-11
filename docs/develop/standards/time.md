@@ -65,7 +65,9 @@ and `stund::days_from_civil(y, m, d)` (proleptic Gregorian, days since 1970-01-0
 year, a month's length or a weekday is worked out from those two, never written again in another crate.
 
 **Enforced by:** clippy's `disallowed-methods` on the calls above and `disallowed-types` on the instants (xtask's test
-`a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), the scan rule `no-timeout-verdict` (the result of an awaited `timeout(..)` or `real_timeout(..)` that is read in place
+`a_tokio_or_std_instant_is_refused_and_stunds_are_not` shows it), the scan rule `no-timeout-verdict` (the result of an awaited `timeout(..)` or `real_timeout(..)`, or of a channel's
+`recv_timeout(..)` (a condition variable's `wait_timeout` is not one: its `Err` is a poisoned lock; `Err(Disconnected)` is
+the other end's own end and is liveness), that is read in place
 and turned into another error, a flag (`.is_ok()`, `.ok()`, `.unwrap_or*`) or an absent value; the `Err` arm of a match
 or `if let` that gives `Err(Error::not_found(..))`, `false`, `None`, `Some(..)` or `Ok(..)`; xtask's test
 `an_expired_wait_is_never_an_answer` shows it), and the scan rule `no-calendar-math` (a function

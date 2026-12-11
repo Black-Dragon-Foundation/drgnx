@@ -267,10 +267,25 @@ fn mentions_fn_trait(sig: &syn::Signature) -> bool {
 /// stopped waiting", never an answer about the thing waited for.
 const TIMEOUT_FNS: &[&str] = &["timeout", "real_timeout"];
 
-/// Whether E is `timeout(d, f).await` (or `real_timeout`, by any path), with parentheses looked through.
+/// The blocking waits of a channel with a bound (`std::sync::mpsc`'s, saman's): what they give back is "the bound passed" or
+/// "the other end is gone", and only the second says anything of the other end. (A condition variable's `wait_timeout`
+/// is not here: its `Err` is a poisoned lock, and its expiry is a flag the waiter reads.)
+const BLOCKING_WAITS: &[&str] = &["recv_timeout", "recv_deadline"];
+
+/// Whether E is a bounded wait read in place: `timeout(d, f).await` (or `real_timeout`, by any path), or a call of
+/// [`BLOCKING_WAITS`], with parentheses looked through.
 fn awaits_timeout(e: &Expr) -> bool {
     match e {
         Expr::Paren(p) => awaits_timeout(&p.expr),
+        Expr::MethodCall(m) => BLOCKING_WAITS.contains(&m.method.to_string().as_str()),
+        Expr::Call(c) => match &*c.func {
+            Expr::Path(p) => p
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| BLOCKING_WAITS.contains(&s.ident.to_string().as_str())),
+            _ => false,
+        },
         Expr::Await(a) => match &*a.base {
             Expr::Call(c) => match &*c.func {
                 Expr::Path(p) => p
@@ -377,8 +392,16 @@ fn panics(e: &Expr) -> bool {
         _ => false,
     }
 }
+
+/// Whether PAT is `Err(..)` of the expiry: not `Err(Disconnected)`, which is the other end's own end (liveness).
 fn is_err_pat(pat: &syn::Pat) -> bool {
-    matches!(pat, syn::Pat::TupleStruct(t) if t.path.is_ident("Err"))
+    let syn::Pat::TupleStruct(t) = pat else {
+        return false;
+    };
+    t.path.is_ident("Err")
+        && !t.elems.iter().any(|e| {
+            matches!(e, syn::Pat::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Disconnected"))
+        })
 }
 
 pub fn scan(file: &syn::File, rules: &Rules) -> Vec<Hit> {

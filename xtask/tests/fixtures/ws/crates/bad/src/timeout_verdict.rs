@@ -49,3 +49,23 @@ pub async fn tries_again(f: F) -> u8 {
         }
     }
 }
+
+pub fn a_receive_that_ends_as_not_found(rx: R) -> Result<u8, villa::Error> {
+    match saman::recv_timeout(b, &rx, D) {
+        Ok(v) => Ok(v),
+        Err(RecvTimeoutError::Timeout) => Err(villa::Error::not_found("none")),
+        Err(RecvTimeoutError::Disconnected) => Err(villa::Error::unavailable("gone")),
+    }
+}
+
+pub fn a_receive_as_a_flag(rx: R) -> bool {
+    rx.recv_timeout(D).is_ok()
+}
+
+pub fn a_receive_with_a_typed_end(rx: R) -> Waited {
+    match rx.recv_timeout(D) {
+        Ok(v) => Waited::Got(v),
+        Err(RecvTimeoutError::Disconnected) => Waited::Gone,
+        Err(RecvTimeoutError::Timeout) => Waited::Late,
+    }
+}
