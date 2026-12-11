@@ -492,7 +492,7 @@ mod tools {
                     }
                 });
                 let was_asked = saman::spawn_blocking("test-close-asked", move |b| {
-                    saman::recv_timeout(b, &asked, Duration::from_secs(10)).is_ok()
+                    saman::recv_timeout(b, &asked, Duration::from_secs(10))
                 })
                 .await
                 .unwrap();
@@ -507,7 +507,7 @@ mod tools {
                     }
                 });
                 let answered = saman::spawn_blocking("test-close-other-done", move |b| {
-                    saman::recv_timeout(b, &done, Duration::from_secs(10)).is_ok()
+                    saman::recv_timeout(b, &done, Duration::from_secs(10))
                 })
                 .await
                 .unwrap();
@@ -515,8 +515,14 @@ mod tools {
                 release.send(()).unwrap();
                 other.await.unwrap();
                 update.await.unwrap();
-                assert!(was_asked, "the setting was not asked before the write");
-                assert!(answered, "the writer waited while the setting was asked");
+                assert!(
+                    was_asked.is_ok(),
+                    "the setting was not asked before the write"
+                );
+                assert!(
+                    answered.is_ok(),
+                    "the writer waited while the setting was asked"
+                );
             })
         })
         .unwrap()

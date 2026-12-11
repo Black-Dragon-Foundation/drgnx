@@ -135,7 +135,7 @@ conformance = "crates/owner/tests/conformance.rs"
 id = "time"
 owner = "villa"
 clippy_types = ["std::time::Instant", "tokio::time::Instant"]
-scan = ["no-calendar-math"]
+scan = ["no-calendar-math", "no-timeout-verdict"]
 conformance = "crates/owner/tests/conformance.rs"
 
 [[store]]

@@ -1283,7 +1283,9 @@ and `Refused` stay said once.
 
 `gleipnir::check` (`src/check.rs`) says whether the sandbox starts on this host, and when it does not, why and what
 to do. `ratatoskr sandbox check [--json] [--tier full|reduced]` runs it (exit 0 when it works, else 1; the text is
-`backend bwrap 0.12.0: ok (Landlock ABI 10, seccomp)`, or `not available: REASON` and `fix: FIX`), and
+`backend bwrap 0.12.0: ok (Landlock ABI 10, seccomp)`, or `not available: REASON` and `fix: FIX`; a probe that did not
+finish in time is `not decided: REASON`, with `late: true` in the JSON, because we stopped waiting and the sandbox is
+not judged by that), and
 `ratatoskr doctor` carries its answer as a `sandbox` section `{backend, version, ok, reason, fix, landlock_abi,
 in_use}`. `in_use` is true: every session starts in the sandbox (`agents/launch.rs`), and a host where the check fails starts none.
 

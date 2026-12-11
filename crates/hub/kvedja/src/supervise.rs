@@ -486,7 +486,11 @@ fn start(
                 &args,
                 deadline,
                 || stund::real::sleep_blocking(Duration::from_millis(50)),
-                || client::ping(b, socket, Duration::from_secs(1)).is_some(),
+                || {
+                    client::ping(b, socket, Duration::from_secs(1))
+                        .pid()
+                        .is_some()
+                },
             )?;
             Ok(None)
         }
@@ -592,7 +596,10 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         ));
         return 3;
     }
-    if client::ping(b, &socket, Duration::from_secs(1)).is_some() {
+    if client::ping(b, &socket, Duration::from_secs(1))
+        .pid()
+        .is_some()
+    {
         if say {
             annall::out_line(&(socket.display()).to_string());
         }
@@ -625,7 +632,10 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     };
     let mut ended = None;
     loop {
-        if client::ping(b, &socket, Duration::from_secs(1)).is_some() {
+        if client::ping(b, &socket, Duration::from_secs(1))
+            .pid()
+            .is_some()
+        {
             if say {
                 annall::out_line(&(socket.display()).to_string());
             }

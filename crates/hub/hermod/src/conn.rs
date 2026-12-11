@@ -203,8 +203,10 @@ impl Conn {
         saman::spawn("hermod-watchdog", async move {
             let status = child.wait().await.ok().flatten();
             let mut reader = reader;
-            if stund::real::timeout(DRAIN, &mut reader).await.is_err() {
-                drop(reader);
+            match stund::real::timeout(DRAIN, &mut reader).await {
+                Ok(_) => {}
+                // we stopped waiting for the reader to drain: it is dropped
+                Err(_) => drop(reader),
             }
             sh.closed.send_replace(true);
             // a turn waiting for an `idle` that will not come ends with the child
@@ -323,9 +325,11 @@ impl Sent<'_> {
     async fn answer(self, method: &str, deadline: Option<Duration>) -> Answer {
         let wait = async { self.answer.await.unwrap_or(Err(Error::Closed)) };
         match deadline {
-            Some(d) => stund::real::timeout(d, wait)
-                .await
-                .unwrap_or_else(|_| Err(Error::Deadline(method.to_string()))),
+            Some(d) => match stund::real::timeout(d, wait).await {
+                Ok(answer) => answer,
+                // the typed end of a wait: we stopped waiting for this method's answer
+                Err(stund::Elapsed) => Err(Error::Deadline(method.to_string())),
+            },
             None => wait.await,
         }
     }

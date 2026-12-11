@@ -1098,8 +1098,10 @@ impl Session {
             client.close("the session has ended");
             proc.wait().await;
         };
-        if clock::timeout(POLITE, polite).await.is_ok() {
-            return;
+        match clock::timeout(POLITE, polite).await {
+            // we stopped waiting for the polite end: the process is taken down
+            Err(stund::Elapsed) => {}
+            Ok(_) => return,
         }
         self.client.close("the session has ended");
         self.kill().await;
@@ -1108,8 +1110,9 @@ impl Session {
     /// SIGTERM, 1 s, SIGKILL, and the process's end.
     async fn kill(&mut self) {
         self.proc.signal(Sig::Term);
-        if clock::timeout(TERM_GRACE, self.proc.wait()).await.is_ok() {
-            return;
+        match clock::timeout(TERM_GRACE, self.proc.wait()).await {
+            Err(stund::Elapsed) => {}
+            Ok(_) => return,
         }
         self.proc.signal(Sig::Kill);
         self.proc.wait().await;
@@ -1118,8 +1121,9 @@ impl Session {
     /// Wait for the adapter's process: 2 s on its own, then SIGTERM, 1 s, SIGKILL, and its end.
     async fn reap(&mut self) {
         self.client.close("the session has ended");
-        if clock::timeout(POLITE, self.proc.wait()).await.is_ok() {
-            return;
+        match clock::timeout(POLITE, self.proc.wait()).await {
+            Err(stund::Elapsed) => {}
+            Ok(_) => return,
         }
         self.kill().await;
     }

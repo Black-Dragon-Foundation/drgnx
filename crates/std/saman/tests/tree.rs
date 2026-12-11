@@ -317,11 +317,12 @@ fn a_stuck_blocking_owner_does_not_hold_the_runtimes_drop() {
         saman::delivered(dropped.send(()), "the drop's end");
     })
     .expect("a helper thread");
-    let in_time = ended
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .is_ok();
+    let in_time = ended.recv_timeout(std::time::Duration::from_secs(2));
     saman::delivered(release.send(()), "the owner's release");
-    assert!(in_time, "the runtime's drop waited for the stuck owner");
+    assert!(
+        in_time.is_ok(),
+        "the runtime's drop waited for the stuck owner"
+    );
 }
 
 #[test]

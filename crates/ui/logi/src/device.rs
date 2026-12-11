@@ -343,7 +343,9 @@ impl Dev {
         }));
         match poll {
             Ok(Ok(_)) => self.check(),
-            Ok(Err(wgpu::PollError::Timeout)) => Err(format!("no answer in {WAIT:?}")),
+            Ok(Err(wgpu::PollError::Timeout)) => Err(format!(
+                "gave up waiting {WAIT:?} for the device: it may still be working"
+            )),
             Ok(Err(e)) => Err(e.to_string()),
             Err(_) => Err("the driver lost the device".into()),
         }

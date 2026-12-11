@@ -397,11 +397,11 @@ impl Sequencer {
         self.release();
         let outs: Vec<Arc<Outbox>> = lock(&self.conns).values().map(|h| h.out.clone()).collect();
         for out in outs {
-            if clock::real_timeout(END_WITHIN, out.flushed(END_WITHIN))
-                .await
-                .is_err()
-            {
-                tracing::warn!("the hub ends with lines not yet written to a connection");
+            match clock::real_timeout(END_WITHIN, out.flushed(END_WITHIN)).await {
+                Ok(_) => {}
+                Err(stund::Elapsed) => {
+                    tracing::warn!("the hub ends with lines not yet written to a connection");
+                }
             }
         }
     }

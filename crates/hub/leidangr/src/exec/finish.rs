@@ -150,8 +150,10 @@ impl Inner {
         // the log is whole before the result reads it; the key socket goes with the job
         if let Some(k) = keyed {
             let mut pump = k.pump;
-            if crate::clock::real_timeout(DRAIN, &mut pump).await.is_err() {
-                pump.abort();
+            match crate::clock::real_timeout(DRAIN, &mut pump).await {
+                Ok(_) => {}
+                // we stopped waiting for the pump to drain: it is aborted
+                Err(stund::Elapsed) => pump.abort(),
             }
             if let Some(socket) = k.socket {
                 socket.end_async().await;
@@ -505,18 +507,21 @@ impl Inner {
             // the wait too, and a wait that runs out fails the request, naming the job
             #[cfg(feature = "test-hooks")]
             if crate::clock::is_virtual() {
-                if crate::clock::real_timeout(STOP_WAIT, ended).await.is_err() {
-                    tracing::error!(
-                        "job {id}: its end did not come within {STOP_WAIT:?} of real time of the stop"
-                    );
-                    return Err(error(
-                        ErrorCode::Internal,
-                        format!(
-                            "job {id}: its end did not come within {} s of real time of the stop (the hub's clock \
-                             stands still while a request is served)",
-                            STOP_WAIT.as_secs()
-                        ),
-                    ));
+                match crate::clock::real_timeout(STOP_WAIT, ended).await {
+                    Ok(_) => {}
+                    Err(stund::Elapsed) => {
+                        tracing::error!(
+                            "job {id}: its end did not come within {STOP_WAIT:?} of real time of the stop"
+                        );
+                        return Err(error(
+                            ErrorCode::Internal,
+                            format!(
+                                "job {id}: its end did not come within {} s of real time of the stop (the hub's clock \
+                                 stands still while a request is served)",
+                                STOP_WAIT.as_secs()
+                            ),
+                        ));
+                    }
                 }
                 return self.row(id).await.ok_or_else(|| no_job(id));
             }

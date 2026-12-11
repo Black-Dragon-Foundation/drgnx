@@ -210,17 +210,8 @@ impl Shots {
     }
 }
 
-/// A [`timeout`] that ran out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Elapsed;
-
-impl std::fmt::Display for Elapsed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("deadline has elapsed")
-    }
-}
-
-impl std::error::Error for Elapsed {}
+/// A [`timeout`] that ran out: `stund`'s, the one type of "we stopped waiting" (docs/develop/standards/time.md).
+pub use stund::Elapsed;
 
 /// The hub's instants (`stund`'s, which the virtual clock is installed behind) and the system's own ([`real_now`]).
 pub use stund::real::Instant as RealInstant;
@@ -292,7 +283,7 @@ pub fn timeout<F: Future>(d: Duration, f: F) -> impl Future<Output = Result<F::O
         if let Some(v) = virt::current() {
             return virt::timeout(&v, d, f).await;
         }
-        stund::real::timeout(d, f).await.map_err(|_| Elapsed)
+        stund::real::timeout(d, f).await
     }
 }
 
@@ -1077,13 +1068,17 @@ mod virt {
                 } else {
                     give_up
                 };
-                if stund::real::timeout(next.saturating_duration_since(real_instant()), note)
+                // the wait's end only wakes this loop; the settle ends at its own limit, read on the real clock
+                match stund::real::timeout(next.saturating_duration_since(real_instant()), note)
                     .await
-                    .is_err()
-                    && real_instant() >= give_up
                 {
-                    self.gave_up(&last, busy, before.is_none());
-                    return;
+                    Ok(_) => {}
+                    Err(stund::Elapsed) => {
+                        if real_instant() >= give_up {
+                            self.gave_up(&last, busy, before.is_none());
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -1423,13 +1418,16 @@ mod virt {
                 } else {
                     give_up
                 };
-                if stund::real::timeout(next.saturating_duration_since(real_instant()), note)
+                // the wait's end only wakes this loop; the settle ends at its own limit, read on the real clock
+                match stund::real::timeout(next.saturating_duration_since(real_instant()), note)
                     .await
-                    .is_err()
-                    && real_instant() >= give_up
-                    && !held
                 {
-                    return self.gave_up_real(ok, &last, before.is_none());
+                    Ok(_) => {}
+                    Err(stund::Elapsed) => {
+                        if real_instant() >= give_up && !held {
+                            return self.gave_up_real(ok, &last, before.is_none());
+                        }
+                    }
                 }
             }
         }

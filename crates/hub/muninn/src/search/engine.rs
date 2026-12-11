@@ -483,9 +483,11 @@ pub(super) async fn http(
         s.read_to_end(&mut raw).await.map_err(|e| e.to_string())?;
         crate::embed::split_response(&raw)
     };
-    crate::clock::timeout(REQUEST_WAIT, crate::clock::real(asked))
-        .await
-        .unwrap_or_else(|_| Err("the engine did not answer in time".into()))
+    match crate::clock::timeout(REQUEST_WAIT, crate::clock::real(asked)).await {
+        Ok(answer) => answer,
+        // we stopped waiting; whether the engine died is read from its exit (`died` of the step), not from this
+        Err(stund::Elapsed) => Err("gave up waiting for the engine to answer".into()),
+    }
 }
 
 /// The vectors of TEXTS from the engine on PORT, in one request, normalised.
@@ -1394,12 +1396,22 @@ impl Owner {
             let begun = crate::clock::real_now();
             let got = post_embeddings(port, &batch).await;
             let died = match (&got, reaped) {
-                (Err(Fail::Broke(_)), Some(mut reaped)) => crate::clock::timeout(
-                    REAP_WAIT,
-                    crate::clock::real(async move { reaped.wait_for(|d| *d).await.is_ok() }),
-                )
-                .await
-                .unwrap_or(false),
+                (Err(Fail::Broke(_)), Some(reaped)) => {
+                    // the process's exit says whether it died: wait a while for that signal, then read it; the wait's
+                    // end alone says nothing
+                    let mut waiting = reaped.clone();
+                    annall::done(
+                        crate::clock::timeout(
+                            REAP_WAIT,
+                            crate::clock::real(async move {
+                                waiting.wait_for(|d| *d).await.map(|_| ())
+                            }),
+                        )
+                        .await,
+                        "the engine's exit",
+                    );
+                    *reaped.borrow()
+                }
                 (Err(Fail::Broke(_)), None) => true,
                 _ => false,
             };

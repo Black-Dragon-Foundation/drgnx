@@ -182,7 +182,7 @@ clippy_types = [
     "tokio::time::Interval",
     "tokio::time::Sleep",
 ]
-scan = ["no-calendar-math"]
+scan = ["no-calendar-math", "no-timeout-verdict"]
 conformance = "crates/hub/stund/tests/conformance.rs"
 
 [[standard]]

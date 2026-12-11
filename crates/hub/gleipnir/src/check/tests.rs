@@ -361,6 +361,37 @@ fn a_sandbox_that_reads_the_canary_fails_the_check() {
     });
 }
 
+/// A probe that did not finish (`exit` none) decides nothing: the check is late, and says that we stopped waiting, not
+/// that the sandbox is missing; a probe that ended with a code is decided
+#[test]
+fn a_probe_that_did_not_finish_is_a_late_check_and_one_that_failed_is_not() {
+    async fn silent(_p: Prepared, _t: Duration) -> Ran {
+        Ran {
+            layers: Ok(report()),
+            exit: None,
+            stderr: String::new(),
+        }
+    }
+    async fn failing(_p: Prepared, _t: Duration) -> Ran {
+        Ran {
+            layers: Ok(report()),
+            exit: Some(3),
+            stderr: String::new(),
+        }
+    }
+    saman::block_on_current(async {
+        let late = run_check(silent).await;
+        assert!(!late.ok && late.late, "{late:?}");
+        assert!(late.text().starts_with("not decided: "), "{}", late.text());
+        assert_eq!(late.to_json()["late"], true);
+        let failed = run_check(failing).await;
+        assert!(!failed.ok && !failed.late, "{failed:?}");
+        assert!(failed.text().starts_with("not available: "));
+        let gave_up = Check::late(Duration::from_secs(5));
+        assert!(gave_up.late && !gave_up.ok);
+    });
+}
+
 #[test]
 fn the_probe_passes_when_the_read_is_blocked_and_fails_otherwise() {
     saman::block_on_current(async {

@@ -381,8 +381,12 @@ impl Queue {
                 heard.await;
             }
         };
-        if crate::clock::timeout(within, settle).await.is_err() {
-            tracing::info!("runners: {name}: no hello-ok within {within:?}; it shows unreachable");
+        match crate::clock::timeout(within, settle).await {
+            Ok(()) => {}
+            // the runner's state is the owner's; we only stopped waiting for it to settle
+            Err(stund::Elapsed) => {
+                tracing::info!("runners: {name}: no hello-ok within {within:?}; stopped waiting");
+            }
         }
     }
 

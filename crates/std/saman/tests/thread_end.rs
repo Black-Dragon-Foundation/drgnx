@@ -39,14 +39,17 @@ fn thread(name: &str, responsive: bool) -> (ThreadEnd, Sender<()>) {
     (t, release)
 }
 
-/// The result of FN on a thread of its own, or none when it does not come in LONG: a hang fails a test, never stalls it.
-fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// The result of FN on a thread of its own, or the timeout when it does not come in LONG: a hang fails a test, never
+/// stalls it.
+fn within<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
     let (tx, rx): (Sender<T>, Receiver<T>) = channel();
     saman::spawn_thread("thread-end-test-helper", move |_b| {
         saman::delivered(tx.send(f()), "the helper's result");
     })
     .expect("a helper thread");
-    rx.recv_timeout(HELPER_BOUND).ok()
+    rx.recv_timeout(HELPER_BOUND)
 }
 
 #[test]
@@ -83,7 +86,7 @@ fn a_drop_without_an_end_asks_and_does_not_join() {
     // the thread ignores the ask: a drop that joined would never come back
     let dropped = within(move || drop(t));
     saman::delivered(release.send(()), "the release");
-    assert!(dropped.is_some(), "the drop waited for the thread");
+    assert!(dropped.is_ok(), "the drop waited for the thread");
 }
 
 #[test]
@@ -92,14 +95,14 @@ fn a_drop_asks_the_thread_to_end() {
     let stopper = t.stopper();
     // a drop that joined without asking would never come back
     let dropped = within(move || drop(t));
-    assert!(dropped.is_some(), "the drop waited for the thread");
+    assert!(dropped.is_ok(), "the drop waited for the thread");
     // the ask came from the drop: the thread ends by its own signal
     let ended = within(move || {
         while !stopper.ended() {
             std::thread::yield_now();
         }
     });
-    assert!(ended.is_some(), "the drop did not ask");
+    assert!(ended.is_ok(), "the drop did not ask");
 }
 
 #[test]
