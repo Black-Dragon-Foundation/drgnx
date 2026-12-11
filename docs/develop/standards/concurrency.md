@@ -177,6 +177,13 @@ async task has none:
   entered. The fix is at the cause: end the guard first (an inner block, or `drop`), run the step, take the lock again.
   A step that must run one at a time and holds no data (a flush, an open, a write of one file) takes a turn of a
   `saman::Serial` (`enter(b)`), and the data it reads and writes sits behind short locks of its own.
+  A step that must stay atomic with its data (a journal's rotation with its appends, a listing with its snapshot, a
+  refresh with its cache) is the same form in three parts: the turn, a short lock to look at the state, the disk step
+  with no lock, a short lock to change the state. Where a lock cannot cover two changes that must go together, they are
+  one short hold (`Journal::rotate` ends a segment and switches to the next in one). The data lock is never the order
+  of steps; the turn is. Examples: `skra::Journal`, `hrafn::files::Listing`, `safn::Cache::refresh_shared`,
+  `skjal::edit_in` (an owner that keeps documents behind its lock gives a `Slot`; `mynd::DocStore` and the tests'
+  surfaces do).
 - **Beats** (`saman::beat`): a loop that must never stall (the hub's accept loop, the control thread, the runners queue's
   owner, the runtime's canary tasks) owns a `Beat`: atomics only (idle, busy or dead; a label; a progress counter; the
   time of the last change). The loop sets it busy with a label before work and idle after, and bumps the counter. The

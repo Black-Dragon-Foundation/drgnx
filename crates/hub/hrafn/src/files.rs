@@ -1363,6 +1363,7 @@ pub fn list_with(
 #[derive(Default)]
 pub struct Listing {
     snap: std::sync::Mutex<Snapshot>,
+    step: saman::Serial,
 }
 
 impl Listing {
@@ -1375,6 +1376,7 @@ impl Listing {
         config: &Config,
         allow: &Allow<'_>,
     ) -> io::Result<Vec<Listed>> {
+        let _turn = self.step.enter(b);
         let mut snap = std::mem::take(&mut *saman::lock(&self.snap));
         let listed = list_with(b, root, git, config, allow, &mut snap);
         *saman::lock(&self.snap) = snap;

@@ -24,10 +24,12 @@ pub const CACHE_SWEEP: Duration = Duration::from_secs(3600);
 pub struct Caches {
     state: PathBuf,
     dir: PathBuf,
-    /// The caches opened, by fingerprint hex. A cache is opened inside the blocking closure that holds this lock, so a
-    /// fingerprint is opened once, whoever asks and whether or not the asker is still there when the open ends (a task a
-    /// stop aborts leaves its open running: the next asker waits for it on the lock and takes its cache).
+    /// The caches opened, by fingerprint hex. Locked to look and to enter, never over an open.
     open: Arc<Mutex<HashMap<String, Arc<VectorCache>>>>,
+    /// The open of a cache, one at a time inside the blocking closure that runs it, so a fingerprint is opened once,
+    /// whoever asks and whether or not the asker is still there when the open ends (a task a stop aborts leaves its open
+    /// running: the next asker waits for it on the turn and takes its cache).
+    opening: Arc<saman::Serial>,
     /// The fingerprints (hex) whose cache has the repo stores registered as holders.
     registered: Mutex<std::collections::HashSet<String>>,
     cap: Mutex<Option<u64>>,
@@ -70,6 +72,7 @@ impl Caches {
             state: state.to_path_buf(),
             dir: state.join("vectors"),
             open: Default::default(),
+            opening: Default::default(),
             registered: Default::default(),
             cap: Mutex::new(None),
             bus: Arc::default(),
@@ -123,8 +126,10 @@ impl Caches {
         // locked to look and to enter, never over the open
         let (dir, name, record) = (self.dir.clone(), hex.clone(), id.record.to_json());
         let open = Arc::clone(&self.open);
+        let opening = Arc::clone(&self.opening);
         let bus = Arc::clone(&self.bus);
         let c = crate::clock::blocking(move |b| {
+            let _turn = opening.enter(b);
             let held = saman::lock(&open).get(&name).cloned();
             if let Some(c) = held {
                 return Ok(c);

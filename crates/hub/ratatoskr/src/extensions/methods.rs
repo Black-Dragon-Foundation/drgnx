@@ -109,6 +109,9 @@ impl Files for RealFiles {
 #[derive(Default)]
 pub struct Hub {
     cache: Arc<Mutex<Cache>>,
+    /// A refresh of the cache (the looks at the files and the reads): one at a time. The cache is locked for short
+    /// looks and changes, never across a file.
+    refreshing: Arc<saman::Serial>,
     files: OnceLock<Arc<RealFiles>>,
     /// Each connection's Recommended set (`extensions/recommended`): its version and ids, until the connection goes.
     recommended: Mutex<HashMap<u64, (u64, Ids)>>,
@@ -160,11 +163,12 @@ impl Hub {
     /// The index as the files are now, with PLUGINS (the hub's plugins as rows) in place of the last ones.
     async fn index_with(&self, plugins: Option<Vec<w::Row>>) -> Result<Arc<Index>, Error> {
         let (cache, files) = (self.cache.clone(), self.files()?);
+        let step = self.refreshing.clone();
         crate::clock::blocking(move |b| {
             if let Some(rows) = plugins {
                 saman::lock(&cache).set_plugins(rows);
             }
-            Cache::refresh_shared(&cache, b, &*files)
+            Cache::refresh_shared(&cache, &step, b, &*files)
         })
         .await
         .map_err(internal)

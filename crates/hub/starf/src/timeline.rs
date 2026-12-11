@@ -131,11 +131,18 @@ impl Timeline {
 }
 
 /// An edit step's checkpoint, taken once: by the step writer when it writes the step's anchors, or by the session
-/// before it serves the agent's next write, whichever comes first ([`Snap::before_write`]).  The writer holds it while
-/// it takes its own, so no write is served meanwhile: each takes it on a blocking thread, for the whole of its snapshot,
-/// and never across an await.
+/// before it serves the agent's next write, whichever comes first ([`Snap::before_write`]).  The writer takes its turn
+/// of the cell while it takes its own, so no write is served meanwhile: each takes its turn on a blocking thread, for the
+/// whole of its snapshot, and never across an await. The cell's mark is locked for a short look or change only.
 #[derive(Clone, Debug, Default)]
-pub struct EditCell(Arc<std::sync::Mutex<Mark>>);
+pub struct EditCell(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    mark: std::sync::Mutex<Mark>,
+    /// The turn of whoever takes a tree for the cell.
+    step: saman::Serial,
+}
 
 #[derive(Debug, Default)]
 enum Mark {
@@ -151,7 +158,10 @@ enum Mark {
 impl EditCell {
     /// The writer is done with it: nothing more to take.
     pub fn is_done(&self) -> bool {
-        self.0.try_lock().is_ok_and(|m| matches!(*m, Mark::Done))
+        self.0
+            .mark
+            .try_lock()
+            .is_ok_and(|m| matches!(*m, Mark::Done))
     }
 
     /// The tree before a later write, for [`Snap::before_write`]: GIVEN (the tree of an earlier cell of the same call) or
@@ -163,14 +173,15 @@ impl EditCell {
         given: Option<String>,
         make: impl FnOnce(&saman::Blocking) -> villa::Result<String>,
     ) -> villa::Result<Option<String>> {
-        if !matches!(*saman::lock(&self.0), Mark::Open) {
+        let _turn = self.0.step.enter(b);
+        if !matches!(*saman::lock(&self.0.mark), Mark::Open) {
             return Ok(given);
         }
         let t = match given {
             Some(t) => t,
             None => make(b)?,
         };
-        let mut m = saman::lock(&self.0);
+        let mut m = saman::lock(&self.0.mark);
         if matches!(*m, Mark::Open) {
             *m = Mark::Before(t.clone());
         }
@@ -179,7 +190,7 @@ impl EditCell {
 
     /// The writer takes the cell: the tree kept before a later write, when there is one; the cell is done from now on.
     fn finish(&self) -> Option<String> {
-        match std::mem::replace(&mut *saman::lock(&self.0), Mark::Done) {
+        match std::mem::replace(&mut *saman::lock(&self.0.mark), Mark::Done) {
             Mark::Before(t) => Some(t),
             _ => None,
         }
@@ -189,7 +200,7 @@ impl EditCell {
     /// taken already stays held by its ref (the edit steps closed before one write share it) until the session's refs
     /// are pruned.
     pub async fn close(&self) {
-        *saman::lock(&self.0) = Mark::Done;
+        *saman::lock(&self.0.mark) = Mark::Done;
     }
 }
 
@@ -296,6 +307,8 @@ impl Snap {
         // the cell is taken on the blocking thread, for the whole of the snapshot: no write is served meanwhile (the
         // writer's own tree is the one the step keeps, so the cell is done whatever comes of it)
         let tree = crate::clock::blocking(move |b| {
+            // the cell's turn for the whole of the snapshot: no write is served meanwhile
+            let _turn = cell.as_ref().map(|c| c.0.step.enter(b));
             let before = cell.as_ref().and_then(EditCell::finish);
             if stopped {
                 return None;

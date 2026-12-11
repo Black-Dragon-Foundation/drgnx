@@ -4,7 +4,9 @@
 //!
 //! - **One writer.** [`DocStore::edit`] (and the IME's and the excerpts' edits, through the same body) edits the
 //!   document, moves every view's cursors and every excerpt set over it through the edit, and publishes one change on
-//!   the bus, all under the store's lock. Nothing else edits a document.
+//!   the bus. One edit runs at a time (the writer's turn, a `saman::Serial`); the state's lock is held for each short
+//!   step (the document takes a piece with the views over it, the publish), never for the journal's disk waits. Nothing
+//!   else edits a document.
 //! - **One version, on the bus.** Each edit is one more version of the store `docs`, published under the lock, so the
 //!   versions are strictly ordered and the bus gets them in order. A publish never waits: a full ring joins or drops
 //!   its oldest entries. The UI follows the bus (`Documents::follow`, which never waits) and gives each view model
@@ -112,6 +114,9 @@ impl skjal::Slot for Door<'_> {
 
 struct Shared {
     state: Mutex<State>,
+    /// The one writer's turn ([`DocStore::write`]): the journal is written with no lock of `state` held, so the order of
+    /// the edits (and the event numbers they draw) is the turns', not the lock's.
+    writer: saman::Serial,
     bus: straumr::Bus,
     owner: straumr::Volatile,
 }
@@ -148,6 +153,7 @@ impl DocStore {
         DocStore {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
+                writer: saman::Serial::new(),
                 bus,
                 owner,
             }),
@@ -217,6 +223,7 @@ impl DocStore {
     ) -> villa::Result<u64> {
         // each piece of an edit goes to the journal with no lock held, and is taken by the document with the views and
         // excerpt sets over it moved through it, in one short hold ([`Door::commit`])
+        let _turn = self.shared.writer.enter(b);
         let door = Door { store: self, doc };
         let mut done = 0usize;
         let mut failed = None;

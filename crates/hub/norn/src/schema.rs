@@ -288,8 +288,10 @@ pub fn open_rule_with(
     let opened: Arc<std::sync::Mutex<Option<urdr::schema::Opened>>> =
         Arc::new(std::sync::Mutex::new(first.ok()));
     let (path, install) = (path.to_path_buf(), install.clone());
+    let managing = saman::Serial::new();
     Arc::new(
         move |b: &saman::Blocking, conn: &mut Connection, _path: &Path| {
+            let turn = managing.enter(b);
             // the schema manager's open is one step at a time (`managing`); `opened` is locked to look and to set it
             let pending = saman::lock(&opened).is_none();
             if pending {
@@ -302,6 +304,7 @@ pub fn open_rule_with(
                     }
                 }
             }
+            drop(turn);
             let refused = match saman::lock(&opened).as_ref() {
                 Some(urdr::schema::Opened::Refused { found, why }) => {
                     Some(refused_text(*found, why))

@@ -279,6 +279,10 @@ fn pieces(bytes: &[u8], last: bool) -> Vec<usize> {
 #[derive(Default)]
 pub struct LogFeed {
     subs: Mutex<BTreeMap<(u64, String), Sub>>,
+    /// The steps that read a log and change a subscriber with it ([`LogFeed::wrote`], [`LogFeed::subscribe`],
+    /// [`LogFeed::ended`]): one at a time, so no write falls between a subscription's read of the log and its entry in
+    /// the map. The map is locked for short looks and changes, never across a read of the log.
+    step: saman::Serial,
 }
 
 impl LogFeed {
@@ -292,6 +296,7 @@ impl LogFeed {
         to: u64,
         at_ms: u64,
     ) {
+        let _turn = self.step.enter(b);
         let keys: Vec<(u64, String)> = saman::lock(&self.subs)
             .keys()
             .filter(|k| k.1 == job)
@@ -343,6 +348,7 @@ impl LogFeed {
         } = f;
         // the log's end, the read of the bytes and the entry in the map are one step, so no write falls between them: a
         // write told (`wrote`) before it is in the log's end read below, one told after it finds the entry
+        let _turn = self.step.enter(b2);
         let len = eitri::fs::metadata(b2, path).map_or(0, |m| m.len());
         let first = super::logbytes::first_of(b, path);
         let (from, pruned) = if at < first {
@@ -385,6 +391,7 @@ impl LogFeed {
     /// Job JOB ended with its log at END bytes (kept at PATH): its subscribers get what is left and the end, and are
     /// done. What a backed-up connection could not take then is lost with the subscription: it reads the job's row.
     pub fn ended(&self, b: &saman::Blocking, job: &str, path: &Path, end: u64, status: ExecStatus) {
+        let _turn = self.step.enter(b);
         let keys: Vec<(u64, String)> = saman::lock(&self.subs)
             .keys()
             .filter(|k| k.1 == job)

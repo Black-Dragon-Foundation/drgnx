@@ -774,9 +774,11 @@ impl Cache {
     /// locked for a look at its state and for the change, never across a stat or a read of a file.
     pub fn refresh_shared(
         cache: &std::sync::Mutex<Cache>,
+        step: &saman::Serial,
         b2: &saman::Blocking,
         files: &dyn Files,
     ) -> Arc<Index> {
+        let _turn = step.enter(b2);
         let seen = Cache::look(b2, files);
         let wants = saman::lock(cache).changed(&seen);
         let read = wants
@@ -961,11 +963,13 @@ mod tests {
         saman::entry(|b| {
             let cache = Arc::new(std::sync::Mutex::new(Cache::default()));
             let files = Arc::new(Shared::default());
+            let step = Arc::new(saman::Serial::new());
             let callers: Vec<_> = (0..2)
                 .map(|_| {
-                    let (cache, files) = (Arc::clone(&cache), Arc::clone(&files));
+                    let (cache, files, step) =
+                        (Arc::clone(&cache), Arc::clone(&files), Arc::clone(&step));
                     saman::spawn_thread("catalog-refresh", move |b| {
-                        Cache::refresh_shared(&cache, b, &*files);
+                        Cache::refresh_shared(&cache, &step, b, &*files);
                     })
                     .unwrap()
                 })

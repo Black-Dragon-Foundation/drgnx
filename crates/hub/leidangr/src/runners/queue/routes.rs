@@ -191,6 +191,7 @@ impl QRoute {
         // The redactor's offset and the copy's end go together: the redactor takes a chunk, the copy gets its output, and
         // no other chunk of the attempt falls between. The map is locked to take the redactor's step and to read its
         // offset, never across the file's.
+        let _turn = q.redact_step.enter(b);
         let (out, upto) = {
             let mut red = saman::lock(&q.redact);
             let Some(rd) = red.get_mut(&key) else {

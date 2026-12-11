@@ -28,9 +28,10 @@ struct State {
     next: u64,
 }
 
-/// The test's document owner: the editor's `Surface` and the test's own handle on the same documents.
+/// The test's document owner: the editor's `Surface` and the test's own handle on the same documents. The second part is
+/// the writer's turn: one edit at a time, the state locked for each short step only.
 #[derive(Clone, Default)]
-struct Owner(Arc<Mutex<State>>);
+struct Owner(Arc<Mutex<State>>, Arc<saman::Serial>);
 
 impl Owner {
     fn add_doc(&self, d: Document) -> u64 {
@@ -109,6 +110,7 @@ impl Surface for Owner {
         ins: String,
     ) -> villa::Result<()> {
         // the document is locked for each short step, never across the journal's disk waits
+        let _turn = self.1.enter(b);
         let id = doc_id(&saman::lock(&self.0), doc)?;
         skjal::edit_in(b, &Door(&*self, id), by, Edit { at, del, ins })
     }
