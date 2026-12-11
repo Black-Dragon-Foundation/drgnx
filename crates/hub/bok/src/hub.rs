@@ -436,16 +436,18 @@ impl Notebooks {
         let open = self
             .get(conn, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        // rendered and written on the FS class's thread with the book's lock held for both: two saves keep their order,
-        // and no lock is held across an await
+        // rendered and written on the FS class's thread, one save at a time: two saves keep their order. The book's lock
+        // is held for the render only, never for the write, and no lock is held across an await
         let cells: Option<Vec<CellSync>> = cells.map(<[CellSync]>::to_vec);
         saman::blocking::FS
             .run("bok-save", move |b| {
-                let mut book = saman::lock(&open.book);
-                if let Some(c) = &cells {
-                    book.sync(c);
-                }
-                let (path, text) = book.rendered();
+                let (path, text) = {
+                    let mut book = saman::lock(&open.book);
+                    if let Some(c) = &cells {
+                        book.sync(c);
+                    }
+                    book.rendered()
+                };
                 crate::book::write_text(b, &path, &text)
             })
             .await??;

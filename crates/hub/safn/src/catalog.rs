@@ -744,16 +744,68 @@ impl Cache {
     }
 
     /// Looks at every source, reads the ones that changed and returns the index.  A source that is gone is empty; one
-    /// that does not read keeps its last good copy and leaves a note.
+    /// that does not read keeps its last good copy and leaves a note. The three steps ([`Cache::look`],
+    /// [`Cache::changed`], [`Cache::take`]) run here one after the other; a cache that other callers use runs them
+    /// through [`Cache::refresh_shared`], which keeps the files' I/O out of the lock.
     pub fn refresh(&mut self, b2: &saman::Blocking, files: &dyn Files) -> Arc<Index> {
-        for src in Src::ALL {
-            let now = files.stat(b2, src);
+        let seen = Cache::look(b2, files);
+        let read = self
+            .changed(&seen)
+            .into_iter()
+            .map(|src| (src, files.read(b2, src)))
+            .collect();
+        self.take(seen, read)
+    }
+
+    /// The signature of every source now: the stat of each file, with no cache and no lock.
+    pub fn look(b2: &saman::Blocking, files: &dyn Files) -> Vec<(Src, Option<Sig>)> {
+        Src::ALL.iter().map(|s| (*s, files.stat(b2, *s))).collect()
+    }
+
+    /// The sources of SEEN that are there and changed since the last look: the ones to read.
+    pub fn changed(&self, seen: &[(Src, Option<Sig>)]) -> Vec<Src> {
+        seen.iter()
+            .filter(|(src, now)| now.is_some() && self.seen.get(src) != Some(now))
+            .map(|(src, _)| *src)
+            .collect()
+    }
+
+    /// [`Cache::refresh`] for a cache in a lock that other callers use. A refresh is one step at a time (STEP); CACHE is
+    /// locked for a look at its state and for the change, never across a stat or a read of a file.
+    pub fn refresh_shared(
+        cache: &std::sync::Mutex<Cache>,
+        b2: &saman::Blocking,
+        files: &dyn Files,
+    ) -> Arc<Index> {
+        let seen = Cache::look(b2, files);
+        let wants = saman::lock(cache).changed(&seen);
+        let read = wants
+            .into_iter()
+            .map(|src| (src, files.read(b2, src)))
+            .collect();
+        saman::lock(cache).take(seen, read)
+    }
+
+    /// The change a look and its reads make: SEEN is what [`Cache::look`] found, READ the bytes of the sources
+    /// [`Cache::changed`] named. A source that is gone is empty; one that does not read keeps its last good copy and
+    /// leaves a note. The index it returns is built again only when something changed.
+    pub fn take(
+        &mut self,
+        seen: Vec<(Src, Option<Sig>)>,
+        mut read: HashMap<Src, io::Result<Vec<u8>>>,
+    ) -> Arc<Index> {
+        for (src, now) in seen {
             if self.seen.get(&src) == Some(&now) {
+                continue;
+            }
+            let got = read.remove(&src).filter(|_| now.is_some());
+            if now.is_some() && got.is_none() {
+                // not asked for: it came after the look that named the reads, and the next look finds it changed
                 continue;
             }
             self.seen.insert(src, now);
             self.dirty = true;
-            if now.is_none() {
+            let Some(got) = got else {
                 self.notes.remove(&src);
                 match src {
                     Src::Catalog => self.catalog = None,
@@ -765,10 +817,9 @@ impl Cache {
                     Src::Packages => self.packages.clear(),
                 }
                 continue;
-            }
+            };
             self.reads += 1;
-            let loaded = files
-                .read(b2, src)
+            let loaded = got
                 .map_err(|e| villa::Error::io(e.to_string()))
                 .and_then(|b| match src {
                     Src::Catalog => parse_catalog(&b).map(|c| self.catalog = Some(c)),
@@ -872,6 +923,63 @@ mod tests {
                 .map(|(_, b)| b.clone())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
+    }
+
+    /// Files that two threads may ask: it counts the looks and the reads, and its first read is held until the second
+    /// caller has looked too (or a bound of spins passes: a caller that must wait for the first ends the hold).
+    #[derive(Default)]
+    struct Shared {
+        looks: std::sync::atomic::AtomicU32,
+        reads: std::sync::atomic::AtomicU32,
+    }
+
+    impl Files for Shared {
+        fn stat(&self, _b: &saman::Blocking, src: Src) -> Option<Sig> {
+            self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Sig {
+                mtime_ns: 1,
+                size: src as u64,
+            })
+        }
+        fn read(&self, _b: &saman::Blocking, _src: Src) -> io::Result<Vec<u8>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            if self.reads.fetch_add(1, SeqCst) == 0 {
+                for _ in 0..5_000_000 {
+                    if self.looks.load(SeqCst) >= 2 * Src::ALL.len() as u32 {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            }
+            Ok(b"{}".to_vec())
+        }
+    }
+
+    // two refreshes at once read each changed source once: the second finds the first's look in the cache
+    #[test]
+    fn two_refreshes_at_once_read_a_changed_file_once() {
+        saman::entry(|b| {
+            let cache = Arc::new(std::sync::Mutex::new(Cache::default()));
+            let files = Arc::new(Shared::default());
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (cache, files) = (Arc::clone(&cache), Arc::clone(&files));
+                    saman::spawn_thread("catalog-refresh", move |b| {
+                        Cache::refresh_shared(&cache, b, &*files);
+                    })
+                    .unwrap()
+                })
+                .collect();
+            for c in callers {
+                saman::join(b, c).expect("a refresh ends");
+            }
+            assert_eq!(
+                files.reads.load(std::sync::atomic::Ordering::SeqCst),
+                Src::ALL.len() as u32,
+                "each source was read once"
+            );
+        })
+        .unwrap();
     }
 
     fn module(name: &str, packages: &[&str]) -> w::ModuleEntry {

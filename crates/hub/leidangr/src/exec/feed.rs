@@ -132,8 +132,50 @@ impl Sub {
         }));
     }
 
+    /// What a take of the log up to END does for this subscriber: nothing (it has the bytes), a gap (a resync waits at its
+    /// queue's end: the client reads the gap itself), or a read of the log from a byte.
+    fn want(&self, end: u64) -> Want {
+        if self.next >= end {
+            Want::Nothing
+        } else if matches!(self.queue.back(), Some(FeedEvent::Resync(_))) {
+            Want::Behind
+        } else {
+            Want::Read(self.next)
+        }
+    }
+
+    /// Queues what a read WANT asked for found (CHUNKS, from [`read_chunks`]); END is the log's end the take is for.
+    fn queue_take(&mut self, id: &str, end: u64, want: Want, chunks: Vec<Piece>) {
+        match want {
+            Want::Nothing => {}
+            Want::Behind => {
+                self.push(id, vec![], end);
+                self.next = end;
+            }
+            Want::Read(from) => {
+                let at = chunks.last().map_or(from, |c| c.to);
+                let events = chunks
+                    .into_iter()
+                    .map(|c| {
+                        FeedEvent::Chunk(LogChunk {
+                            id: id.to_string(),
+                            attempt: self.attempt,
+                            from: c.from,
+                            to: c.to,
+                            at_ms: c.at_ms,
+                            text: c.text,
+                        })
+                    })
+                    .collect();
+                self.push(id, events, at);
+                self.next = at;
+            }
+        }
+    }
+
     /// The bytes from `next` to END of the log at PATH, as chunks queued (each at its time AT_MS, or the log's own note
-    /// of it when AT_MS is 0); `last`: the job ended, so a character cut at the end is sent as it is.
+    /// of it when AT_MS is 0); `last`: the job ended, so a character cut at the end is sent as it is. For a subscriber
+    /// that no map holds: one that sits in the map takes in two steps ([`LogFeed::wrote`]), its read outside the lock.
     fn take(
         &mut self,
         b: &saman::Blocking,
@@ -143,37 +185,59 @@ impl Sub {
         at_ms: u64,
         last: bool,
     ) {
-        if self.next >= end {
-            return;
-        }
-        if matches!(self.queue.back(), Some(FeedEvent::Resync(_))) {
-            // still behind: the client reads the gap itself
-            self.push(id, vec![], end);
-            self.next = end;
-            return;
-        }
-        let bytes = super::logbytes::read_range(b, path, self.next, end);
-        let mut events = Vec::new();
-        let mut at = self.next;
-        for len in pieces(&bytes, last) {
-            let piece = &bytes[(at - self.next) as usize..][..len];
-            events.push(FeedEvent::Chunk(LogChunk {
-                id: id.to_string(),
-                attempt: self.attempt,
-                from: at,
-                to: at + len as u64,
-                at_ms: if at_ms == 0 {
-                    super::logbytes::time_of(b, path, at)
-                } else {
-                    at_ms
-                },
-                text: String::from_utf8_lossy(piece).into_owned(),
-            }));
-            at += len as u64;
-        }
-        self.push(id, events, at);
-        self.next = at;
+        let want = self.want(end);
+        let chunks = match want {
+            Want::Read(from) => read_chunks(b, path, from, end, at_ms, last),
+            _ => Vec::new(),
+        };
+        self.queue_take(id, end, want, chunks);
     }
+}
+
+/// What a take does for a subscriber ([`Sub::want`]).
+#[derive(Clone, Copy)]
+enum Want {
+    Nothing,
+    Behind,
+    Read(u64),
+}
+
+/// One chunk read from a log, before it is queued.
+struct Piece {
+    from: u64,
+    to: u64,
+    at_ms: u64,
+    text: String,
+}
+
+/// The chunks of the bytes from FROM to END of the log at PATH, each at its time AT_MS (or the log's own note of it when
+/// AT_MS is 0). It reads the file, so it holds no lock.
+fn read_chunks(
+    b: &saman::Blocking,
+    path: &Path,
+    from: u64,
+    end: u64,
+    at_ms: u64,
+    last: bool,
+) -> Vec<Piece> {
+    let bytes = super::logbytes::read_range(b, path, from, end);
+    let mut out = Vec::new();
+    let mut at = from;
+    for len in pieces(&bytes, last) {
+        let piece = &bytes[(at - from) as usize..][..len];
+        out.push(Piece {
+            from: at,
+            to: at + len as u64,
+            at_ms: if at_ms == 0 {
+                super::logbytes::time_of(b, path, at)
+            } else {
+                at_ms
+            },
+            text: String::from_utf8_lossy(piece).into_owned(),
+        });
+        at += len as u64;
+    }
+    out
 }
 
 /// The lengths of the chunks BYTES is cut into: each at most [`CHUNK`], cut after the last `\n` of its window when it
@@ -228,18 +292,35 @@ impl LogFeed {
         to: u64,
         at_ms: u64,
     ) {
-        let mut subs = saman::lock(&self.subs);
-        let mut gone = Vec::new();
-        for (key, sub) in subs.iter_mut().filter(|(k, _)| k.1 == job) {
-            let alive = sub.drain();
-            sub.attempt = attempt;
-            sub.take(b, job, path, to, at_ms, false);
+        let keys: Vec<(u64, String)> = saman::lock(&self.subs)
+            .keys()
+            .filter(|k| k.1 == job)
+            .cloned()
+            .collect();
+        for key in keys {
+            // the queue and the place of the take are read under the lock, the log outside it, the chunks queued under it
+            // again: a subscription that ended meanwhile (`unsubscribe`, `closed`) is gone from the map and stays gone
+            let (alive, want) = {
+                let mut subs = saman::lock(&self.subs);
+                let Some(sub) = subs.get_mut(&key) else {
+                    continue;
+                };
+                let alive = sub.drain();
+                sub.attempt = attempt;
+                (alive, sub.want(to))
+            };
+            let chunks = match want {
+                Want::Read(from) => read_chunks(b, path, from, to, at_ms, false),
+                _ => Vec::new(),
+            };
+            let mut subs = saman::lock(&self.subs);
+            let Some(sub) = subs.get_mut(&key) else {
+                continue;
+            };
+            sub.queue_take(job, to, want, chunks);
             if !(alive && sub.drain()) {
-                gone.push(key.clone());
+                subs.remove(&key);
             }
-        }
-        for key in gone {
-            subs.remove(&key);
         }
     }
 
@@ -260,10 +341,8 @@ impl LogFeed {
             path,
             at,
         } = f;
-        // the log's end, the read of the bytes and the entry in the map are one step under the lock, so no write falls
-        // between them: a write told (`wrote`) before this lock is in the log's end read below, one told after it finds
-        // the entry
-        let mut subs = saman::lock(&self.subs);
+        // the log's end, the read of the bytes and the entry in the map are one step, so no write falls between them: a
+        // write told (`wrote`) before it is in the log's end read below, one told after it finds the entry
         let len = eitri::fs::metadata(b2, path).map_or(0, |m| m.len());
         let first = super::logbytes::first_of(b, path);
         let (from, pruned) = if at < first {
@@ -286,7 +365,7 @@ impl LogFeed {
             return Ok(Subscribed { from, pruned });
         }
         if sub.drain() {
-            subs.insert((conn, job.to_string()), sub);
+            saman::lock(&self.subs).insert((conn, job.to_string()), sub);
         }
         Ok(Subscribed { from, pruned })
     }
@@ -306,10 +385,13 @@ impl LogFeed {
     /// Job JOB ended with its log at END bytes (kept at PATH): its subscribers get what is left and the end, and are
     /// done. What a backed-up connection could not take then is lost with the subscription: it reads the job's row.
     pub fn ended(&self, b: &saman::Blocking, job: &str, path: &Path, end: u64, status: ExecStatus) {
-        let mut subs = saman::lock(&self.subs);
-        let keys: Vec<(u64, String)> = subs.keys().filter(|k| k.1 == job).cloned().collect();
+        let keys: Vec<(u64, String)> = saman::lock(&self.subs)
+            .keys()
+            .filter(|k| k.1 == job)
+            .cloned()
+            .collect();
         for key in keys {
-            let Some(mut sub) = subs.remove(&key) else {
+            let Some(mut sub) = saman::lock(&self.subs).remove(&key) else {
                 continue;
             };
             if sub.drain() {
@@ -675,6 +757,116 @@ mod tests {
             // an unsubscribe of a job it does not follow says so
             assert!(!feed.unsubscribe(1, "j1"));
             assert!(feed.unsubscribe(2, "j1"));
+        })
+        .unwrap();
+    }
+
+    /// A subscription to job `j` of the log at LOG (one line in it), whose sink is held at its first event until DONE
+    /// is set (or a bound of spins passes: the call that must wait for the subscription ends it). The first event is
+    /// sent after the log's end and the bytes are read and before the entry in the map: the step's middle. Returns the
+    /// thread of the subscribe, and the flag that is set when the sink is held.
+    fn subscribing_held(
+        feed: &Arc<LogFeed>,
+        log: &Path,
+        probe: &Probe,
+        done: &Arc<AtomicBool>,
+    ) -> (std::thread::JoinHandle<()>, Arc<AtomicBool>) {
+        let held = Arc::new(AtomicBool::new(false));
+        let (feed, log, done, held2) = (
+            Arc::clone(feed),
+            log.to_path_buf(),
+            Arc::clone(done),
+            Arc::clone(&held),
+        );
+        let got = Arc::clone(&probe.got);
+        let sink: Sink = Box::new(move |e| {
+            if !held2.swap(true, Ordering::SeqCst) {
+                for _ in 0..5_000_000 {
+                    if done.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            }
+            saman::lock(&got).push(e.clone());
+            Delivery::Sent
+        });
+        let thread = saman::spawn_thread("feed-subscribe", move |b| {
+            feed.subscribe(b, Follow::new(b, 1, "j", &log, 0), None, sink)
+                .unwrap();
+        })
+        .unwrap();
+        (thread, held)
+    }
+
+    /// Spins until FLAG is set; a bound fails the test instead of hanging it.
+    fn until(flag: &AtomicBool) {
+        for _ in 0..500_000_000u64 {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            std::hint::spin_loop();
+        }
+        panic!("a thread did not reach its step");
+    }
+
+    // a write told while a subscription is between its read of the log and its entry in the map is not lost: the write
+    // waits for the subscription, then finds the entry
+    #[test]
+    fn a_write_told_while_a_subscription_starts_reaches_it() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            append(b, &log, b"first\n");
+            let feed = Arc::new(LogFeed::default());
+            let probe = Probe::new(false);
+            let done = Arc::new(AtomicBool::new(false));
+            let (subscribing, held) = subscribing_held(&feed, &log, &probe, &done);
+            until(&held);
+            let end = append(b, &log, b"second\n");
+            feed.wrote(b, "j", 1, &log, end, 1);
+            done.store(true, Ordering::SeqCst);
+            saman::join(b, subscribing).expect("the subscribe ends");
+            assert_eq!(
+                probe.text(),
+                "first\nsecond\n",
+                "no byte lost or sent twice"
+            );
+            let chunks = probe.chunks();
+            assert!(
+                chunks.windows(2).all(|w| w[0].to == w[1].from),
+                "the chunks join: {chunks:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    // the end of a job told while a subscription is between its read and its entry reaches it: the end waits for the
+    // subscription, then finds the entry
+    #[test]
+    fn a_jobs_end_told_while_a_subscription_starts_reaches_it() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let first = append(b, &log, b"first\n");
+            let feed = Arc::new(LogFeed::default());
+            let probe = Probe::new(false);
+            let done = Arc::new(AtomicBool::new(false));
+            let (subscribing, held) = subscribing_held(&feed, &log, &probe, &done);
+            until(&held);
+            feed.ended(b, "j", &log, first, ExecStatus::Done);
+            done.store(true, Ordering::SeqCst);
+            saman::join(b, subscribing).expect("the subscribe ends");
+            let got = probe.events();
+            assert!(
+                matches!(got.last(), Some(FeedEvent::End(e)) if e.end == first),
+                "the subscriber got the end: {got:?}"
+            );
+            assert_eq!(
+                feed.count(1),
+                0,
+                "a subscription to an ended job is not kept"
+            );
         })
         .unwrap();
     }

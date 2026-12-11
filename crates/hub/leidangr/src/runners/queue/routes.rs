@@ -70,6 +70,19 @@ impl Routes {
         );
     }
 
+    /// A row for the keyed JOB's current attempt N on RUNNER: its log goes through a redactor.
+    #[cfg(test)]
+    pub(super) fn add_keyed_row(&self, runner: &str, job: &str, n: u32, nonce: Nonce) {
+        saman::lock(&self.by).insert(
+            (runner.to_string(), job.to_string(), n),
+            Entry {
+                nonce,
+                late: false,
+                keyed: true,
+            },
+        );
+    }
+
     /// The route of R's frames from RUNNER: none when the hub never gave RUNNER that attempt with that nonce.
     pub(super) fn find(&self, runner: &str, r: &JobRef) -> Option<Entry> {
         let by = saman::lock(&self.by);
@@ -175,41 +188,48 @@ impl QRoute {
         } = c;
         let q = self.0.upgrade()?;
         let key = (r.job.clone(), r.attempt);
-        let mut red = saman::lock(&q.redact);
-        let Some(rd) = red.get_mut(&key) else {
-            tracing::info!(
-                "runners: {runner}: the log of keyed job {} attempt {} is not kept: its keys aren't back yet",
-                r.job,
-                r.attempt
-            );
-            return None;
-        };
-        if offset > rd.consumed {
-            return Some(Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "a log chunk at {offset}, past the copy's end at {}",
-                    rd.consumed
-                ),
-            )));
-        }
-        let skip = (rd.consumed - offset) as usize;
-        let before = eitri::fs::metadata(b, path).map_or(0, |m| m.len());
-        if skip < bytes.len() {
-            let out = rd.r.redact(&bytes[skip..]);
-            rd.consumed += (bytes.len() - skip) as u64;
-            if let Err(e) = append_end(b, path, &out)
-                .and_then(|()| note_time(b, path, before + out.len() as u64, at_ms))
-            {
-                return Some(Err(e));
+        // The redactor's offset and the copy's end go together: the redactor takes a chunk, the copy gets its output, and
+        // no other chunk of the attempt falls between. The map is locked to take the redactor's step and to read its
+        // offset, never across the file's.
+        let (out, upto) = {
+            let mut red = saman::lock(&q.redact);
+            let Some(rd) = red.get_mut(&key) else {
+                tracing::info!(
+                    "runners: {runner}: the log of keyed job {} attempt {} is not kept: its keys aren't back yet",
+                    r.job,
+                    r.attempt
+                );
+                return None;
+            };
+            if offset > rd.consumed {
+                return Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "a log chunk at {offset}, past the copy's end at {}",
+                        rd.consumed
+                    ),
+                )));
             }
+            let skip = (rd.consumed - offset) as usize;
+            let out = (skip < bytes.len()).then(|| {
+                rd.consumed += (bytes.len() - skip) as u64;
+                rd.r.redact(&bytes[skip..])
+            });
+            (out, rd.consumed)
+        };
+        let before = eitri::fs::metadata(b, path).map_or(0, |m| m.len());
+        if let Some(out) = out
+            && let Err(e) = append_end(b, path, &out)
+                .and_then(|()| note_time(b, path, before + out.len() as u64, at_ms))
+        {
+            return Some(Err(e));
         }
         // the copy's own offsets: a redacted log may be shorter or longer than the runner's
         let after = eitri::fs::metadata(b, path).map_or(before, |m| m.len());
         Some(Ok(Appended {
             from: before,
             to: after,
-            upto: rd.consumed,
+            upto,
         }))
     }
 }

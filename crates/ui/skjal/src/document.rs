@@ -189,6 +189,73 @@ pub struct SaveReceipt {
     doc: DocId,
 }
 
+/// What opens a document's journal ([`Document::journal_plan`]): it holds no document, so it runs with no lock held.
+#[derive(Debug)]
+pub struct JournalPlan {
+    root: PathBuf,
+    id: DocId,
+    space: SeqSpace,
+}
+
+impl JournalPlan {
+    /// Opens the journal. The numbers start above every journal under the root, also of the documents this process has
+    /// not opened.
+    pub fn open(self, b: &saman::Blocking) -> villa::Result<Arc<Journal>> {
+        self.space.seed(b, &self.root)?;
+        Ok(Arc::new(Journal::open(b, &self.root, self.id)?))
+    }
+}
+
+/// An edit piece checked and built ([`Document::stage`]), not yet in the journal or the buffer.
+#[derive(Debug)]
+pub struct Staged {
+    by: WriterId,
+    e: Edit,
+    event: Event,
+    seq: u64,
+}
+
+impl Staged {
+    /// The event the piece makes, to queue in the journal.
+    pub fn event(&self) -> &Event {
+        &self.event
+    }
+}
+
+/// An owner's door to one document that it keeps behind its own lock: `with` runs F on the document with the lock held,
+/// for F only, and gives what F gives.
+pub trait Slot {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R>;
+
+    /// The commit of a staged piece. An owner whose state moves with the document (the views over it) does both in one
+    /// hold of its lock, and overrides this.
+    fn commit(&self, staged: Staged) -> villa::Result<()> {
+        self.with(|d| d.commit(staged))
+    }
+}
+
+/// The edit `e` by `by` in the document `slot` holds, piece by piece: each is checked and built, queued in the journal
+/// and then taken by the document, in that order (the journal first). The journal's open and its append wait on the
+/// disk, so they run with no lock held; the document is locked for each short step. The caller lets one edit of a writer
+/// run at a time (a `saman::Serial` turn): staging draws the writer's next number and the commit takes it.
+pub fn edit_in<S: Slot>(b: &saman::Blocking, slot: &S, by: WriterId, e: Edit) -> villa::Result<()> {
+    for piece in slot.with(|d| d.pieces(e))? {
+        if let Some(plan) = slot.with(|d| Ok(d.journal_plan()))? {
+            let journal = plan.open(b)?;
+            slot.with(|d| {
+                d.adopt_journal(journal);
+                Ok(())
+            })?;
+        }
+        let (staged, journal) = slot.with(|d| Ok((d.stage(by, piece)?, d.journal_handle())))?;
+        if let Some(j) = journal {
+            j.append(b, staged.event())?;
+        }
+        slot.commit(staged)?;
+    }
+    Ok(())
+}
+
 fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
@@ -412,12 +479,8 @@ impl Document {
     }
 
     fn journal(&mut self, b: &saman::Blocking) -> villa::Result<Option<&Journal>> {
-        if self.journal.is_none()
-            && let Some(root) = &self.journal_root
-        {
-            // the numbers start above every journal under the root, also of the documents this process has not opened
-            self.space.seed(b, root)?;
-            self.journal = Some(Arc::new(Journal::open(b, root, self.id)?));
+        if let Some(plan) = self.journal_plan() {
+            self.journal = Some(plan.open(b)?);
         }
         Ok(self.journal.as_deref())
     }
@@ -425,32 +488,119 @@ impl Document {
     /// Applies `e` by writer `by`: to the buffer and, as events, to the journal. A replacement is two events (the
     /// delete, then the insert). Never calls the hub. `Refused` on a read-only document.
     pub fn edit(&mut self, b: &saman::Blocking, by: WriterId, e: Edit) -> villa::Result<()> {
+        for piece in self.pieces(e)? {
+            self.edit_one(b, by, piece)?;
+        }
+        Ok(())
+    }
+
+    /// The edits `e` is made of, each one event: the delete, then the insert. `Refused` on a read-only document.
+    pub fn pieces(&self, e: Edit) -> villa::Result<Vec<Edit>> {
         if self.read_only {
             return Err(villa::Error::refused("This document is read-only."));
         }
+        let mut out = Vec::new();
         if e.del > 0 {
-            self.edit_one(
-                b,
-                by,
-                Edit {
-                    at: e.at,
-                    del: e.del,
-                    ins: String::new(),
-                },
-            )?;
+            out.push(Edit {
+                at: e.at,
+                del: e.del,
+                ins: String::new(),
+            });
         }
         if !e.ins.is_empty() {
-            self.edit_one(
-                b,
-                by,
-                Edit {
-                    at: e.at,
-                    del: 0,
-                    ins: e.ins,
-                },
-            )?;
+            out.push(Edit {
+                at: e.at,
+                del: 0,
+                ins: e.ins,
+            });
         }
+        Ok(out)
+    }
+
+    /// What opening the document's journal needs, when it is not open and the document has a journal root (its first
+    /// edit): the open waits on the disk, so an owner that keeps the document behind a lock runs it with no lock held
+    /// ([`JournalPlan::open`]) and hands the journal back ([`Document::adopt_journal`]).
+    pub fn journal_plan(&self) -> Option<JournalPlan> {
+        match (&self.journal, &self.journal_root) {
+            (None, Some(root)) => Some(JournalPlan {
+                root: root.clone(),
+                id: self.id,
+                space: self.space.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The journal [`Document::journal_plan`] gave opened, for the document to use; one that is open already stays.
+    pub fn adopt_journal(&mut self, journal: Arc<Journal>) {
+        if self.journal.is_none() {
+            self.journal = Some(journal);
+        }
+    }
+
+    /// The document's journal, when it is open.
+    pub fn journal_handle(&self) -> Option<Arc<Journal>> {
+        self.journal.clone()
+    }
+
+    /// The first step of an edit for an owner that keeps the document behind a lock: the piece `e` (from
+    /// [`Document::pieces`]) is checked and its event built with the writer's next number, which the document does not
+    /// take yet. The caller queues the event in the journal ([`Document::journal_handle`]) with no lock held, then
+    /// [`Document::commit`]s. One caller at a time stages and commits for one writer: the number is drawn here and
+    /// taken there.
+    pub fn stage(&self, by: WriterId, e: Edit) -> villa::Result<Staged> {
+        self.check_range(&e)?;
+        let seq = self.space.next(by);
+        let event = self.event_for(by, seq, &e);
+        Ok(Staged { by, e, event, seq })
+    }
+
+    /// The last step of an edit: the staged piece goes into the buffer, the writer's number, the version and the save
+    /// point's event.
+    pub fn commit(&mut self, staged: Staged) -> villa::Result<()> {
+        let Staged { by, e, event, seq } = staged;
+        self.buffer.apply(
+            e,
+            Stamp {
+                writer: WriterKey(by.0),
+                seq,
+            },
+        )?;
+        self.space.raise(by, seq + 1);
+        self.took(by, event.id);
         Ok(())
+    }
+
+    /// The event of the edit `e` (a delete or an insert, from [`Document::pieces`]) with number `seq` by `by`.
+    fn event_for(&self, by: WriterId, seq: u64, e: &Edit) -> Event {
+        let op = if e.del > 0 {
+            Op::Delete {
+                doc: self.id,
+                pos: e.at,
+                len: e.del,
+                text: self.buffer.slice(e.at..e.at + e.del),
+            }
+        } else {
+            Op::Insert {
+                doc: self.id,
+                pos: e.at,
+                text: e.ins.clone(),
+            }
+        };
+        Event {
+            id: EventId { writer: by, seq },
+            parents: self.version.clone(),
+            task: None,
+            time_ms: now_ms(),
+            op,
+        }
+    }
+
+    /// The document took the event `id` by `by` as its own latest.
+    fn took(&mut self, by: WriterId, id: EventId) {
+        self.writers.insert(by);
+        self.version = Version(vec![id]);
+        self.last_journaled = Some(id);
     }
 
     /// The edit `e` is inside the text: the buffer would take it.
@@ -477,28 +627,7 @@ impl Document {
         let space = self.space.clone();
         let mut numbers = space.lock();
         let seq = numbers.next(by);
-        let id = EventId { writer: by, seq };
-        let op = if e.del > 0 {
-            Op::Delete {
-                doc: self.id,
-                pos: e.at,
-                len: e.del,
-                text: self.buffer.slice(e.at..e.at + e.del),
-            }
-        } else {
-            Op::Insert {
-                doc: self.id,
-                pos: e.at,
-                text: e.ins.clone(),
-            }
-        };
-        let ev = Event {
-            id,
-            parents: self.version.clone(),
-            task: None,
-            time_ms: now_ms(),
-            op,
-        };
+        let ev = self.event_for(by, seq, &e);
         if let Some(j) = &journal {
             j.append(b, &ev)?;
         }
@@ -511,9 +640,7 @@ impl Document {
         )?;
         numbers.raise(by, seq + 1);
         drop(numbers);
-        self.writers.insert(by);
-        self.version = Version(vec![id]);
-        self.last_journaled = Some(id);
+        self.took(by, ev.id);
         Ok(())
     }
 

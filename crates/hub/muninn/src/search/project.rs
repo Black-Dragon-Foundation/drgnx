@@ -479,7 +479,7 @@ struct Inner {
     /// Directories Hrafn watches at most: half of `max_user_watches`.
     watch_budget: Mutex<Option<usize>>,
     /// What the base's last listing read: the next reads and hashes only the files whose status moved.
-    listing: Mutex<hrafn::files::Snapshot>,
+    listing: hrafn::files::Listing,
     /// The project's history index (§11B), opened on first use.
     history: tokio::sync::OnceCell<Arc<History>>,
     /// The fingerprints (hex) whose cache holds the history's keys as of its last read.
@@ -659,7 +659,7 @@ impl Project {
                 gate_wait: Mutex::new(GATE_WAIT),
                 listings: flight::Flight::new(),
                 watch_budget: Mutex::new(None),
-                listing: Mutex::new(Default::default()),
+                listing: Default::default(),
                 history: tokio::sync::OnceCell::new(),
                 history_held: Mutex::new(HashSet::new()),
                 #[cfg(feature = "test-hooks")]
@@ -810,13 +810,11 @@ impl Project {
             let mut h = saman::lock(&self.inner.watcher);
             *h = Some(w);
         }
-        {
-            let mut b = saman::lock(&self.inner.watch_budget);
-            *b = eitri::fs::read_to_string(b2, MAX_USER_WATCHES)
-                .ok()
-                .and_then(|t| t.trim().parse::<usize>().ok())
-                .map(|n| n / 2);
-        }
+        let budget = eitri::fs::read_to_string(b2, MAX_USER_WATCHES)
+            .ok()
+            .and_then(|t| t.trim().parse::<usize>().ok())
+            .map(|n| n / 2);
+        *saman::lock(&self.inner.watch_budget) = budget;
     }
 
     /// TASK is the project's own for its whole life: [`Project::close`] ends it and waits for it.
@@ -1957,14 +1955,12 @@ impl Inner {
 
     /// The file list (blocking: git and a read of every file).
     fn list(&self, b: &saman::Blocking) -> io::Result<Vec<Listed>> {
-        let mut snap = saman::lock(&self.listing);
-        hrafn::files::list_with(
+        self.listing.list(
             b,
             &self.base,
             &GitCli,
             &self.config,
             &|b: &saman::Blocking, p: &str| self.allowed(b, p),
-            &mut snap,
         )
     }
 

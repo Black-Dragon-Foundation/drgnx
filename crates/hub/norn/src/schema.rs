@@ -290,10 +290,11 @@ pub fn open_rule_with(
     let (path, install) = (path.to_path_buf(), install.clone());
     Arc::new(
         move |b: &saman::Blocking, conn: &mut Connection, _path: &Path| {
-            let mut held = saman::lock(&opened);
-            if held.is_none() {
+            // the schema manager's open is one step at a time (`managing`); `opened` is locked to look and to set it
+            let pending = saman::lock(&opened).is_none();
+            if pending {
                 match manage(b, &path, &install) {
-                    Ok(o) => *held = Some(o),
+                    Ok(o) => *saman::lock(&opened) = Some(o),
                     Err(e) => {
                         return OpenOutcome::NotReady(format!(
                             "work.db: cannot open the schema yet: {e}"
@@ -301,14 +302,15 @@ pub fn open_rule_with(
                     }
                 }
             }
-            match held.as_ref() {
+            let refused = match saman::lock(&opened).as_ref() {
                 Some(urdr::schema::Opened::Refused { found, why }) => {
-                    OpenOutcome::NotReady(refused_text(*found, why))
+                    Some(refused_text(*found, why))
                 }
-                _ => {
-                    drop(held);
-                    open(conn)
-                }
+                _ => None,
+            };
+            match refused {
+                Some(text) => OpenOutcome::NotReady(text),
+                None => open(conn),
             }
         },
     )

@@ -161,11 +161,10 @@ impl Hub {
     async fn index_with(&self, plugins: Option<Vec<w::Row>>) -> Result<Arc<Index>, Error> {
         let (cache, files) = (self.cache.clone(), self.files()?);
         crate::clock::blocking(move |b| {
-            let mut cache = saman::lock(&cache);
             if let Some(rows) = plugins {
-                cache.set_plugins(rows);
+                saman::lock(&cache).set_plugins(rows);
             }
-            cache.refresh(b, &*files)
+            Cache::refresh_shared(&cache, b, &*files)
         })
         .await
         .map_err(internal)

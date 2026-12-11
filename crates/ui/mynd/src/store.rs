@@ -65,6 +65,49 @@ impl State {
                 .is_ok_and(|(d, _)| docs.is_none_or(|s| s.contains(&d)))
         })
     }
+
+    /// Every view's cursors and every excerpt set over document DOC are moved to its text as it is now.
+    fn rebase(&mut self, doc: DocId) -> villa::Result<()> {
+        let buf = self.docs.get(doc)?.buffer();
+        for v in self.views.values_mut().filter(|v| v.doc == doc) {
+            v.rebase(buf)?;
+        }
+        let only = BTreeSet::from([doc]);
+        let shown: Vec<u64> = self
+            .sets
+            .iter()
+            .filter(|(_, x)| self.shows(x, Some(&only)))
+            .map(|(n, _)| *n)
+            .collect();
+        for n in shown {
+            if let Some(x) = self.sets.get_mut(&n) {
+                x.rebase(&self.docs)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The store's door to one document for [`skjal::edit_in`]: the state is locked for each short step, never across the
+/// journal's disk waits.
+struct Door<'a> {
+    store: &'a DocStore,
+    doc: DocId,
+}
+
+impl skjal::Slot for Door<'_> {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R> {
+        let mut s = saman::lock(&self.store.shared.state);
+        f(s.docs.get_mut(self.doc)?)
+    }
+
+    /// The document takes the piece, and the views and sets over it move through it, in one hold: a reader never sees
+    /// the text changed and the cursors not.
+    fn commit(&self, staged: skjal::Staged) -> villa::Result<()> {
+        let mut s = saman::lock(&self.store.shared.state);
+        s.docs.get_mut(self.doc)?.commit(staged)?;
+        s.rebase(self.doc)
+    }
 }
 
 struct Shared {
@@ -172,13 +215,13 @@ impl DocStore {
         eds: Vec<Edit>,
         carets: Option<(u64, Vec<Sel>)>,
     ) -> villa::Result<u64> {
-        let mut g = saman::lock(&self.shared.state);
-        let s = &mut *g;
-        let d = s.docs.get_mut(doc)?;
+        // each piece of an edit goes to the journal with no lock held, and is taken by the document with the views and
+        // excerpt sets over it moved through it, in one short hold ([`Door::commit`])
+        let door = Door { store: self, doc };
         let mut done = 0usize;
         let mut failed = None;
         for ed in eds {
-            if let Err(err) = d.edit(b, by, ed) {
+            if let Err(err) = skjal::edit_in(b, &door, by, ed) {
                 failed = Some(err);
                 break;
             }
@@ -190,27 +233,15 @@ impl DocStore {
                 None => Ok(self.shared.owner.cursor().version),
             };
         }
+        let mut g = saman::lock(&self.shared.state);
+        let s = &mut *g;
         s.writes += 1;
-        let buf = s.docs.get(doc)?.buffer();
-        for (n, v) in s.views.iter_mut().filter(|(_, v)| v.doc == doc) {
-            v.rebase(buf)?;
-            if let Some((at, sels)) = &carets
-                && at == n
-                && failed.is_none()
-            {
+        if let Some((at, sels)) = &carets
+            && failed.is_none()
+        {
+            let buf = s.docs.get(doc)?.buffer();
+            if let Some(v) = s.views.get_mut(at).filter(|v| v.doc == doc) {
                 v.cursors.set(by, buf, sels);
-            }
-        }
-        let only = BTreeSet::from([doc]);
-        let shown: Vec<u64> = s
-            .sets
-            .iter()
-            .filter(|(_, x)| s.shows(x, Some(&only)))
-            .map(|(n, _)| *n)
-            .collect();
-        for n in shown {
-            if let Some(x) = s.sets.get_mut(&n) {
-                x.rebase(&s.docs)?;
             }
         }
         self.shared.owner.transition(straumr::Delta::Docs {

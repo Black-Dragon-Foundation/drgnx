@@ -1355,3 +1355,29 @@ pub fn list_with(
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
 }
+
+/// The listings of one project: the one [`Snapshot`] they reuse and leave, and one listing at a time on it. The snapshot
+/// is locked to take it out and to put it back, never across the listing (git and a read of every changed file), so
+/// nothing that asks for the snapshot's state waits for a listing; a listing that begins while another runs waits for it
+/// and reuses what it read.
+#[derive(Default)]
+pub struct Listing {
+    snap: std::sync::Mutex<Snapshot>,
+}
+
+impl Listing {
+    /// [`list_with`] on the project's snapshot.
+    pub fn list(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        git: &dyn Git,
+        config: &Config,
+        allow: &Allow<'_>,
+    ) -> io::Result<Vec<Listed>> {
+        let mut snap = std::mem::take(&mut *saman::lock(&self.snap));
+        let listed = list_with(b, root, git, config, allow, &mut snap);
+        *saman::lock(&self.snap) = snap;
+        listed
+    }
+}

@@ -993,6 +993,39 @@ fn a_cell_that_never_started_keeps_its_outputs_in_the_notebook_and_the_file() {
     .unwrap();
 }
 
+// two saves at once keep their order: the file holds what the notebook holds after both, not the text of the save that
+// rendered first and wrote last
+#[test]
+fn two_saves_at_once_leave_the_file_as_the_notebook_is() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world(b, "signal").await;
+            let opened = w.hub.open(7, &w.path, None).await.unwrap();
+            let id = opened.id;
+            // large cells: a write takes long enough for the other save to render in the middle of it
+            let (one, two) = ("A".repeat(4 << 20), "B".repeat(4 << 20));
+            for round in 0..20 {
+                let (cells_a, cells_b) = ([sync("a", &one)], [sync("a", &two)]);
+                let (a, b2) = tokio::join!(
+                    w.hub.save(7, &id, Some(&cells_a)),
+                    w.hub.save(7, &id, Some(&cells_b))
+                );
+                a.unwrap();
+                b2.unwrap();
+                let book = w.hub.get(7, &id).unwrap();
+                let (_, now) = saman::lock(&book.book).rendered();
+                let file = eitri::fs::read_async(&w.path).await.unwrap();
+                assert!(
+                    file == now.as_bytes(),
+                    "round {round}: the file does not hold what the notebook holds"
+                );
+            }
+            w.hub.close(7, &id).await;
+        })
+    })
+    .unwrap();
+}
+
 #[test]
 fn at_most_a_hundred_tails_a_second_go_for_a_notebook() {
     let t0 = crate::clock::now();

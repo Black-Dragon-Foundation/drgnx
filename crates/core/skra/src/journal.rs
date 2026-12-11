@@ -50,27 +50,30 @@ struct Held {
 }
 
 impl Held {
+    /// The share of the lock on `dir`. The open and the lock of the file are one step at a time (`TAKING`), and the map is
+    /// locked only to read or change it: a taker never waits on the disk with the map held, and no two takers both open
+    /// the file.
     fn take(b: &saman::Blocking, dir: &Path) -> villa::Result<Held> {
-        let mut held = saman::lock(&HELD);
-        if let Some((n, _)) = held.get_mut(dir) {
-            *n += 1;
-        } else {
-            let file = eitri::open_lock(b, &dir.join("lock"), 0o600)?;
-            match file.try_lock() {
-                Ok(()) => {}
-                Err(std::fs::TryLockError::WouldBlock) => {
-                    return Err(villa::Error::conflict(format!(
-                        "another process writes the journal {}",
-                        dir.display()
-                    )));
-                }
-                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
-            }
-            held.insert(dir.to_path_buf(), (1, file));
-        }
-        Ok(Held {
+        let held = || Held {
             dir: dir.to_path_buf(),
-        })
+        };
+        if let Some((n, _)) = saman::lock(&HELD).get_mut(dir) {
+            *n += 1;
+            return Ok(held());
+        }
+        let file = eitri::open_lock(b, &dir.join("lock"), 0o600)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(villa::Error::conflict(format!(
+                    "another process writes the journal {}",
+                    dir.display()
+                )));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        saman::lock(&HELD).insert(dir.to_path_buf(), (1, file));
+        Ok(held())
     }
 }
 
@@ -228,22 +231,26 @@ impl Journal {
         })
     }
 
-    /// Ends the segment being written and starts the next one. The `End` is queued first: the syncer is one FIFO, so no
-    /// frame of the next segment is on disk before it, and nothing waits on the disk.
-    fn rotate(&self, b: &saman::Blocking, cur: &mut Cur) -> villa::Result<()> {
+    /// Ends the segment being written and starts the next one. The next segment is opened first (an open writes no frame);
+    /// then the `End` is queued and the switch is made in one short step under the data lock, so [`Journal::pos`] never
+    /// shows an ended segment as current. The syncer is one FIFO, so no frame of the next segment is on disk before the
+    /// `End`, and nothing waits on the disk. The caller holds a turn of `step`: no second rotation starts meanwhile.
+    fn rotate(&self, b: &saman::Blocking) -> villa::Result<()> {
+        let num = saman::lock(&self.cur).num + 1;
+        let next = Segment::open(b, &self.dir, &seg_name(num))?;
+        let mut cur = saman::lock(&self.cur);
         cur.seg.append(&Record::End)?;
-        let num = cur.num + 1;
-        cur.seg = Segment::open(b, &self.dir, &seg_name(num))?;
+        cur.seg = next;
         cur.num = num;
         Ok(())
     }
 
     fn put(&self, b: &saman::Blocking, r: &Record) -> villa::Result<()> {
-        let mut cur = saman::lock(&self.cur);
-        if cur.seg.next_offset() >= SEGMENT_BYTES {
-            self.rotate(b, &mut cur)?;
+        let full = saman::lock(&self.cur).seg.next_offset() >= SEGMENT_BYTES;
+        if full {
+            self.rotate(b)?;
         }
-        cur.seg.append(r)?;
+        saman::lock(&self.cur).seg.append(r)?;
         Ok(())
     }
 
@@ -288,9 +295,10 @@ impl Journal {
         upto: Option<EventId>,
         seqs: Vec<(WriterId, u64)>,
     ) -> villa::Result<()> {
-        let mut cur = saman::lock(&self.cur);
-        cur.seg.append(&Record::Saved { doc, upto, seqs })?;
-        self.rotate(b, &mut cur)
+        saman::lock(&self.cur)
+            .seg
+            .append(&Record::Saved { doc, upto, seqs })?;
+        self.rotate(b)
     }
 
     /// The events of `doc` that the file does not hold, in order: what a restart replays on the file's text. At a save
