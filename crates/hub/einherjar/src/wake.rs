@@ -58,12 +58,13 @@ pub async fn deliver(front: &dyn Host, done: &ExecDone) {
     let Some(sid) = done.session.clone() else {
         return;
     };
-    if let Err(e) = front
+    match front
         .agent_hub()
         .wake(front, &sid, wake_text(done), wake_key(&done.id))
         .await
     {
-        tracing::warn!(sid, job = done.id, "no wake yet: {}", e.message);
+        Ok(()) => tracing::info!(sid, job = done.id, "wake: delivered to the session's cell"),
+        Err(e) => tracing::warn!(sid, job = done.id, "no wake yet: {}", e.message),
     }
 }
 
@@ -205,6 +206,7 @@ pub async fn run(front: Arc<dyn Host>, mut events: tokio::sync::broadcast::Recei
         match events.recv().await {
             Ok(JobEvent::Done(done)) => {
                 front.manager().job_ended(&done);
+                tracing::info!(job = done.id, session = ?done.session, "wake: a job ended");
                 if done.session.is_some() {
                     let front = front.clone();
                     crate::clock::spawn("wake:job-end", async move {

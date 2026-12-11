@@ -736,8 +736,14 @@ impl Inner {
                 }
                 // it ran here and its process is gone: the store's restart ends it, and its end comes back
                 if !alive {
+                    tracing::info!(
+                        job = id,
+                        pid = ?m.pid,
+                        "exec: a job that ran here has no process now: the store's restart ends it"
+                    );
                     continue;
                 }
+                tracing::info!(job = id, pid = ?m.pid, "exec: a job adopted: its process is watched again");
                 running.insert(id.clone());
                 // its group is the job store's again: the hub's writer records it, and the next hub finds the row
                 let adopted_pid = m.pid.filter(|_| alive);
