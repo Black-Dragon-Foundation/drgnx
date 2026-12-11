@@ -11,13 +11,15 @@ use runstav::methods::runners as wire;
 /// How long the user's `reclaim` waits for the runner's plan.
 const RECLAIM_WAIT: Duration = Duration::from_secs(30);
 
-/// The plan MACHINE's runner answers on RX. A link that ended before the answer is the runner's absence; a wait that ran
-/// out says only that we stopped waiting (the runner may still plan it, and its link is not judged by a timer).
+/// The plan MACHINE's runner answers on RX, waited for up to WAIT. A link that ended before the answer is the runner's
+/// absence; a wait that ran out says only that we stopped waiting (the runner may still plan it, and its link is not
+/// judged by a timer).
 pub(super) async fn reclaim_answer(
     machine: &str,
     rx: tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>,
+    wait: Duration,
 ) -> villa::Result<Vec<forseti::disk::plan::Evict>> {
-    match crate::clock::timeout(RECLAIM_WAIT, rx).await {
+    match crate::clock::timeout(wait, rx).await {
         Ok(Ok(plan)) => Ok(plan),
         Ok(Err(_)) => Err(villa::Error::unavailable(format!(
             "{machine} ended the link before it answered the reclaim"
@@ -283,7 +285,7 @@ impl Queue {
         let rx = self
             .ask_owner(move |_, q, st| q.disk_reclaim_in(st, &name, dry_run))
             .await??;
-        reclaim_answer(machine, rx).await
+        reclaim_answer(machine, rx, RECLAIM_WAIT).await
     }
 
     /// The progress guard stopped job ID: a notice for the hub, told (the guard's task never waits for the owner).

@@ -118,34 +118,25 @@ fn reclaim_is_planned_by_the_runner() {
 /// before the end is the answer
 #[test]
 fn a_reclaim_wait_that_runs_out_is_a_timeout_not_a_verdict_on_the_runner() {
+    use super::super::asks::reclaim_answer;
+    // a wait of no length ends at its first look: no clock decides how long the runner had
+    let none = Duration::ZERO;
+    let some = Duration::from_secs(30);
     saman::block_on_current(async move {
-        let clock = stund::Manual::default();
-        let _clock = clock.on_this_thread();
         // the sender stays: the runner is still there, and has not answered
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let asking = saman::spawn(
-            "test:reclaim-wait",
-            super::super::asks::reclaim_answer("r1", rx),
-        );
-        skuld::wait_until_async("the wait is on the clock", 10, || async {
-            (clock.sleepers() > 0).then_some(())
-        })
-        .await;
-        clock.advance(Duration::from_secs(30));
-        let late = asking.await.unwrap().unwrap_err();
+        let late = reclaim_answer("r1", rx, none).await.unwrap_err();
         assert_eq!(late.kind(), villa::Kind::Timeout, "{late:?}");
         drop(tx);
         // a link that ended before the answer is the runner's absence
         let (tx, rx) = tokio::sync::oneshot::channel::<Vec<forseti::disk::plan::Evict>>();
         drop(tx);
-        let gone = super::super::asks::reclaim_answer("r1", rx)
-            .await
-            .unwrap_err();
+        let gone = reclaim_answer("r1", rx, some).await.unwrap_err();
         assert_eq!(gone.kind(), villa::Kind::Unavailable, "{gone:?}");
-        // a plan before the end is the answer
+        // a plan that is there is the answer, even when the wait is of no length
         let (tx, rx) = tokio::sync::oneshot::channel();
         tx.send(Vec::new()).unwrap();
-        let plan = super::super::asks::reclaim_answer("r1", rx).await.unwrap();
+        let plan = reclaim_answer("r1", rx, none).await.unwrap();
         assert!(plan.is_empty());
     });
 }
