@@ -1016,7 +1016,7 @@ mod tests {
     fn pair_off_tools_answer_with_the_hint() {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
-            let root = eitri::fs::canonicalize(&d.path()).unwrap();
+            let root = eitri::fs::canonicalize_async(&d.path()).await.unwrap();
             eitri::fs::write_async(root.join("a.txt"), "a\n")
                 .await
                 .unwrap();
@@ -1050,7 +1050,7 @@ mod tests {
     /// A checkout with a.txt, and a door whose editor (connection 1) is OUT.
     fn fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
         let d = tempfile::tempdir().unwrap();
-        let root = eitri::fs::canonicalize(&d.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, d.path()).unwrap();
         eitri::fs::write(b, root.join("a.txt"), "a\n").unwrap();
         let editors = Arc::new(Editors::default());
         let out = Arc::new(Outbox::new(1));
@@ -1376,7 +1376,8 @@ mod tests {
         saman::block_on_current(async move {
             let (d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
-            let outside = eitri::fs::canonicalize(&d.path().join(".."))
+            let outside = eitri::fs::canonicalize_async(&d.path().join(".."))
+                .await
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
             eitri::fs::write_async(&outside, "secret\n").await.unwrap();
@@ -1411,7 +1412,8 @@ mod tests {
                 "A\n"
             );
             assert!(
-                eitri::fs::symlink_metadata(&root.join("in.txt"))
+                eitri::fs::symlink_metadata_async(&root.join("in.txt"))
+                    .await
                     .unwrap()
                     .file_type()
                     .is_symlink()
@@ -1454,7 +1456,7 @@ mod tests {
                 eitri::fs::read_to_string_async(&outside).await.unwrap(),
                 "secret\n"
             );
-            assert!(!eitri::fs::present(&root.join("nothing")));
+            assert!(!eitri::fs::present_async(&root.join("nothing")).await);
             eitri::fs::remove_file_async(&outside).await.unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
         })
@@ -1501,7 +1503,12 @@ mod tests {
             .unwrap();
             assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "b\n");
             assert_eq!(
-                eitri::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+                eitri::fs::metadata_async(&f)
+                    .await
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o640
             );
             if user.is_ok() {

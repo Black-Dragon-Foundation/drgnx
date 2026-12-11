@@ -97,13 +97,16 @@ impl Fx {
 
     /// The settings file with every mock profile but WITHOUT.
     pub fn write_settings(&self, b: &saman::Blocking, without: Option<&str>) {
-        let (file, text) = self.settings(without);
+        let (file, text) = self.settings(b, without);
         settings_file(b, &file, text);
     }
 
     /// [`Fx::write_settings`] from async code: one blocking hop.
     pub async fn rewrite_settings(&self, without: Option<&str>) {
-        let (file, text) = self.settings(without);
+        let (this, without) = (self, without.map(str::to_owned));
+        let (file, text) = crate::clock::blocking(|b| this.settings(b, without.as_deref()))
+            .await
+            .unwrap();
         crate::clock::blocking(move |b| settings_file(b, &file, text))
             .await
             .unwrap();

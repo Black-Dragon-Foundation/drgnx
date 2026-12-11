@@ -841,7 +841,7 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
         // so the agent's next write takes no tree for it
         snap.before_write("a1", &wt, vec![cell]).await;
         let repo = eykt::snapshot::repo_of(&dir.path().join("cp"), &wt);
-        let refs = if eitri::fs::present(&repo) {
+        let refs = if eitri::fs::present_async(&repo).await {
             let out = crate::proc::Command::new("git")
                 .arg("--git-dir")
                 .arg(&repo)

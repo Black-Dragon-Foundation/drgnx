@@ -219,7 +219,7 @@ mod tests {
 
     fn checkout(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
-        let root = eitri::fs::canonicalize(&d.path()).unwrap();
+        let root = eitri::fs::canonicalize(b, d.path()).unwrap();
         eitri::fs::create_dir_all(b, root.join("src")).unwrap();
         eitri::fs::write(b, root.join("src/main.rs"), "fn main() {}\n").unwrap();
         (d, root)
