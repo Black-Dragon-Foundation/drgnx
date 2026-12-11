@@ -881,6 +881,25 @@ fn a_guard_held_across_a_token_call_is_refused() {
 }
 
 #[test]
+fn a_guard_from_a_helper_of_another_file_is_held_too() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        // `numbers()` is declared in another file of the crate and gives back a `MutexGuard` made by `saman::lock`; the
+        // call that passes the token while it is alive is a hit, the same call after `drop` is not
+        let hits = lines(
+            &out,
+            "crates/bad/src/guard_helper_use.rs",
+            "[concurrency/no-guard-across-token]",
+        );
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["3"], "{out}");
+    })
+    .unwrap();
+}
+
+#[test]
 fn hand_written_luau_binding_fails() {
     saman::entry(|b| {
         let ws = fixture(b);
