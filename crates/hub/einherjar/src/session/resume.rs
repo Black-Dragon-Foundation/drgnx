@@ -625,6 +625,10 @@ impl SessionCell {
                 format!("session {sid} ended while it launched"),
             )));
         };
+        // the row is `Live` from `landed`: the process serves the cell from the same step.  A wake or a send that comes
+        // while the row is written finds this process, which starts its turn; a cell with no process drops the turn
+        // its core decided, and the prompt is lost.
+        s.cell().install(s.clone());
         // the user held its wheel when the hub ended: still held, from the same snapshot
         if lock(&s.state).core().wheel().is_some() {
             s.pair.hold(&sid, true);

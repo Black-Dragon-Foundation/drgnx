@@ -30,6 +30,9 @@ pub struct SessionCell {
     host: Arc<crate::host::HubCell>,
     /// What `asession` records of the session (name, profile, role, folder …): a processless cell's snapshot.
     rec: Mutex<Option<Row>>,
+    /// The turns the core started for a cell no process served (a launch landed and was not installed yet): the core
+    /// counts them as running, so the install starts them ([`SessionCell::install`]).  Last in the lock order.
+    unstarted: Mutex<Vec<TurnEffect>>,
     /// The cell itself, for the publish a change arms.
     me: std::sync::Weak<SessionCell>,
     /// A publish is armed and not told yet: the changes that come before it are told by it ([`SessionCell::changed`]).
@@ -85,6 +88,7 @@ impl SessionCell {
             process: Mutex::new(None),
             host,
             rec: Mutex::new(None),
+            unstarted: Mutex::new(Vec::new()),
             me: me.clone(),
             armed: AtomicBool::new(false),
         })
@@ -202,8 +206,10 @@ impl SessionCell {
                 );
                 return false;
             }
-            *slot = Some(s);
+            *slot = Some(s.clone());
         }
+        // a turn the core started while no process served the cell starts now
+        s.start_unstarted();
         self.changed();
         true
     }
@@ -273,11 +279,20 @@ impl SessionCell {
                 life::Effect::Turn(TurnEffect::Exited) => {
                     rest.push(life::Effect::Refused(life::Refusal::Exited));
                 }
+                // a turn the core started: it counts it as running, so it is kept for the process that installs
+                life::Effect::Turn(e @ TurnEffect::StartTurn { .. }) => {
+                    lock(&self.unstarted).push(e);
+                }
                 life::Effect::Turn(_) => {}
                 e => rest.push(e),
             }
         }
         rest
+    }
+
+    /// The turns the core started while no process served the cell, taken once ([`SessionCell::install`] starts them).
+    pub(super) fn take_unstarted(&self) -> Vec<TurnEffect> {
+        std::mem::take(&mut *lock(&self.unstarted))
     }
 
     /// The prompts an end discarded that the store gave the session: they wait in the store again, for its next
