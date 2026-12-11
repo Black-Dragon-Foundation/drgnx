@@ -8,10 +8,8 @@
 //! resumes its parts), one of this run goes on; `Installed`, `Failed` and `NotInstalled` stay as they are.
 
 use hrafn_embed::ModelFile;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 /// A model's install row.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -187,7 +185,6 @@ pub struct Installs {
     db: urdr::Handle,
     /// This hub run: an `Installing` row of another run was cut off.
     run: String,
-    locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Runs of this process, so two owners made in the same microsecond are two runs.
@@ -204,7 +201,6 @@ impl Installs {
                 std::process::id(),
                 RUNS.fetch_add(1, Ordering::Relaxed)
             ),
-            locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -214,26 +210,34 @@ impl Installs {
         serde_json::from_str(&text).ok()
     }
 
-    /// The one writer: MODEL's row under EV, read and written under MODEL's lock. The row after it, or why not. The
-    /// transition itself is [`step`], a plain `fn`; this is the store round trip around it.
+    /// The one writer: MODEL's row under EV, read and written as one job of the store's writer, so two events never
+    /// read the same row. The row after it, or why not. The transition itself is [`step`], a plain `fn`; this is the
+    /// store round trip around it.
     pub async fn apply(&self, model: &str, ev: Event) -> Result<Option<Install>, Refused> {
-        let lock = {
-            let mut locks = saman::lock(&self.locks);
-            locks.entry(model.to_owned()).or_default().clone()
-        };
-        let _held = lock.lock().await;
-        let row = self.row(model).await;
+        let run = self.run.clone();
         let now = crate::clock::wall_secs().max(0.0) as u64;
-        let next = step(row.as_ref(), &ev, &self.run, now)?;
-        if next != row
-            && let Some(n) = &next
-        {
-            match serde_json::to_string(n) {
-                Ok(text) => super::kept::put_install(&self.db, model, &text).await,
-                Err(e) => tracing::warn!("the install of {model} does not encode: {e}"),
+        let name = model.to_owned();
+        super::kept::change_install(&self.db, model, move |old| {
+            let row: Option<Install> = old.and_then(|text| serde_json::from_str(&text).ok());
+            match step(row.as_ref(), &ev, &run, now) {
+                Err(refused) => (None, Err(refused)),
+                Ok(next) => {
+                    let body = match &next {
+                        Some(n) if next != row => match serde_json::to_string(n) {
+                            Ok(text) => Some(text),
+                            Err(e) => {
+                                tracing::warn!("the install of {name} does not encode: {e}");
+                                None
+                            }
+                        },
+                        _ => None,
+                    };
+                    (body, Ok(next))
+                }
             }
-        }
-        Ok(next)
+        })
+        .await
+        .unwrap_or(Ok(None))
     }
 
     /// The restart story for MODELS: an install cut off by the hub's end has failed.

@@ -302,6 +302,7 @@ impl Live {
         })
         .await
         .unwrap();
+        f.start_owners();
         f.refresh_settings().await;
         f
     }

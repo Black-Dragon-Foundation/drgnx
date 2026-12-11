@@ -243,13 +243,22 @@ struct Inner {
 }
 
 /// The hub's predictor: the checks it runs and what they found.
-#[derive(Default)]
 pub struct Live {
     front: OnceLock<Weak<dyn Host>>,
     inner: Mutex<Inner>,
-    /// One check job at a time, in the order the edits closed (tokio's lock is fair): the first clash a pair gets
-    /// names the first file edited, whatever batch each edit's step was written in.
-    turn: tokio::sync::Mutex<()>,
+    /// One check job at a time, in the order the edits closed: the first clash a pair gets names the first file
+    /// edited, whatever batch each edit's step was written in. [`Live::start`] starts it; before that no check runs.
+    turn: saman::ordered::Ordered,
+}
+
+impl Default for Live {
+    fn default() -> Live {
+        Live {
+            front: OnceLock::new(),
+            inner: Mutex::default(),
+            turn: saman::ordered::Ordered::new("predict-checks"),
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -292,11 +301,24 @@ impl Live {
         }
         let (me, sid) = (self.clone(), sid.to_owned());
         crate::clock::spawn("predict:edited", async move {
-            let _turn = me.turn.lock().await;
-            for file in files {
-                me.run(&front, &sid, &file).await;
+            let job = me.clone();
+            let ran = me
+                .turn
+                .run(async move {
+                    for file in files {
+                        job.run(&front, &sid, &file).await;
+                    }
+                })
+                .await;
+            if let Err(e) = ran {
+                tracing::debug!("the conflict checks of an edit did not run: {e}");
             }
         });
+    }
+
+    /// The owner of the check jobs started in TREE, on the runtime the caller runs in, before the first edit.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.turn.start(tree);
     }
 
     async fn run(&self, front: &Arc<dyn Host>, sid: &str, file: &Path) {

@@ -7,6 +7,7 @@
 
 pub mod adopt;
 pub mod disk;
+mod gitlog;
 mod ignore;
 pub mod memories;
 pub mod mirror;
@@ -23,6 +24,8 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+pub(crate) use gitlog::git_out;
+use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
 use norn::deny::{DenyList, RootVerdict, Verdict};
@@ -70,15 +73,52 @@ pub type Reanchor = Arc<
 /// The records' bindings: what an imported file's read runs after it, and the settings `records.adopt` lives in.  It
 /// holds no file's state: an imported file is read from disk each time, a mirror's state is its row
 /// ([`mirror`]).  Cheap to clone.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Mirrors {
     reanchor: Arc<std::sync::OnceLock<Reanchor>>,
     /// The hub's settings, for `records.adopt` (the hub binds them once; unbound, every folder is adopted).
     settings: Arc<std::sync::OnceLock<Arc<hattr::Settings>>>,
-    /// One imported file read at a time (tokio's mutex is fair): two reads of one file never land out of order.
-    read_queue: Arc<tokio::sync::Mutex<()>>,
+    /// One imported file read at a time, in the order the reads came: two reads of one file never land out of order.
+    /// Each read is one job of this owner ([`Mirrors::start`] starts it; before that a read is refused).
+    read_queue: Arc<Reads>,
     /// The mirrors' queue and a test's hooks: every mirror move takes it ([`mirror`]).
     lane: Arc<mirror::MirrorLane>,
+}
+
+impl Default for Mirrors {
+    fn default() -> Mirrors {
+        Mirrors {
+            reanchor: Arc::default(),
+            settings: Arc::default(),
+            read_queue: Arc::new(Reads(saman::ordered::Ordered::new("records-reads"))),
+            lane: Arc::default(),
+        }
+    }
+}
+
+/// The owner of the reads. The last handle of the bindings ends it by asking: its drop never waits.
+struct Reads(saman::ordered::Ordered);
+
+impl std::ops::Deref for Reads {
+    type Target = saman::ordered::Ordered;
+    fn deref(&self) -> &saman::ordered::Ordered {
+        &self.0
+    }
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+impl Mirrors {
+    /// The owners of the reads and of the mirror moves started in TREE, on the runtime the caller runs in, before the
+    /// first read or move.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.read_queue.start(tree);
+        self.lane.start(tree);
+    }
 }
 
 fn now() -> f64 {
@@ -928,7 +968,17 @@ impl Mirrors {
 
     /// [`Mirrors::sync`]'s read of the file into its records, one read at a time.
     async fn read_one(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
-        let _q = self.read_queue.lock().await;
+        let (db, path) = (db.clone(), path.to_path_buf());
+        self.read_queue
+            .run(async move { read_file(&db, &path).await })
+            .await
+            .map_err(err)?
+    }
+}
+
+/// The read of the imported file at PATH into its records: a job of [`Mirrors`]' read owner.
+async fn read_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    {
         let at = path.to_path_buf();
         let too_big = crate::clock::blocking(move |b| {
             eitri::fs::metadata(b, &at).is_ok_and(|m| m.len() > MAX_RECORD_BYTES)
@@ -956,7 +1006,9 @@ impl Mirrors {
             .map_err(structure::wire_of)?;
         Ok((a.created.len() + a.updated.len() + a.retired.len()) as u64)
     }
+}
 
+impl Mirrors {
     /// Every imported file the graph knows, read now.
     pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
         for path in record_files(db).await? {
@@ -1792,81 +1844,6 @@ async fn ledger_branch(
     })
     .await
     .map_err(fail)
-}
-
-/// A commit a ledger names: its full sha, its time and its subject.
-struct GitCommit {
-    sha: String,
-    date: i64,
-    subject: String,
-}
-
-/// What `git ARGS` prints in REPO, or none when it fails.
-pub(crate) fn git_out(b: &saman::Blocking, repo: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::proc::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_INDEX_FILE")
-        .output(b)
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-/// The main checkout of the repository DIR is in (never a linked worktree, which may go).
-fn main_repo(b: &saman::Blocking, dir: &Path) -> Option<PathBuf> {
-    let common = git_out(
-        b,
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let common = PathBuf::from(common);
-    Some(if common.file_name().is_some_and(|n| n == ".git") {
-        common.parent()?.to_path_buf()
-    } else {
-        common
-    })
-}
-
-fn git_log(b: &saman::Blocking, repo: &Path, args: &[&str]) -> Vec<GitCommit> {
-    let mut a = vec!["log", "--format=%H%x09%ct%x09%s"];
-    a.extend_from_slice(args);
-    git_out(b, repo, &a)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut p = l.splitn(3, '\t');
-            Some(GitCommit {
-                sha: p.next()?.to_owned(),
-                date: p.next()?.parse().ok()?,
-                subject: p.next().unwrap_or("").to_owned(),
-            })
-        })
-        .collect()
-}
-
-/// The commits a mark names (`A..B`: the commits after A up to B; one sha: that commit) in the first of REPOS that has
-/// them: (the repo, the commits).  None when no repository has them (the range is stale).
-fn resolve_commits(
-    b2: &saman::Blocking,
-    repos: &[PathBuf],
-    named: &[String],
-) -> Option<(PathBuf, Vec<GitCommit>)> {
-    repos.iter().find_map(|repo| {
-        let has = |sha: &str| {
-            git_out(b2, repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some()
-        };
-        match named {
-            [a, b] if has(a) && has(b) => {
-                Some((repo.clone(), git_log(b2, repo, &[&format!("{a}..{b}")])))
-            }
-            [one] if has(one) => Some((repo.clone(), git_log(b2, repo, &["-1", one]))),
-            _ => None,
-        }
-    })
 }
 
 /// A ledger's commits as links: for each mark that names commits, the commits (entities `commit:SHA`) `implements` the

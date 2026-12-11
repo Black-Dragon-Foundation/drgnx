@@ -177,7 +177,7 @@ mod ssh_config {
                 // the hub's master, with the same agent in its environment, forwards nothing
                 // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
                 unsafe { std::env::set_var("SSH_AUTH_SOCK", &sock) };
-                let t = OpensshTransport::new(h.runtime());
+                let t = OpensshTransport::for_fleet_row(h.runtime());
                 let r = runner(
                     &["sh", "-c", "echo sock=${SSH_AUTH_SOCK:-}"],
                     &["cat"],
@@ -223,7 +223,7 @@ mod ssh_config {
             assert!(ran.exists(), "the control runs the user's local command");
             eitri::fs::remove_file_async(&ran).await.unwrap();
 
-            let t = OpensshTransport::new(h.runtime());
+            let t = OpensshTransport::for_fleet_row(h.runtime());
             let r = runner(
                 &[
                     "sh",
@@ -279,7 +279,7 @@ mod ssh_config {
                 drop(child.stdin.take());
                 child.wait().unwrap();
 
-                let t = OpensshTransport::new(h.runtime());
+                let t = OpensshTransport::for_fleet_row(h.runtime());
                 let mut ch = t
                     .open(&runner(&READY_CAT, &["cat"], &["cat"]))
                     .await
@@ -315,7 +315,7 @@ mod transport {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "");
-                let t = OpensshTransport::new(h.runtime());
+                let t = OpensshTransport::for_fleet_row(h.runtime());
                 let mut ch = t
                     .open(&runner(&READY_CAT, &["cat"], &["cat"]))
                     .await
@@ -356,7 +356,7 @@ mod transport {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "");
-                let t = Arc::new(OpensshTransport::new(h.runtime()));
+                let t = Arc::new(OpensshTransport::for_fleet_row(h.runtime()));
                 let r = runner(&READY_CAT, &READY_CAT, &READY_CAT);
                 let mut ch = t.open(&r).await.unwrap();
                 let tx = &mut ch.control.tx;
@@ -404,7 +404,7 @@ mod transport {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "");
-                let t = OpensshTransport::new(h.runtime());
+                let t = OpensshTransport::for_fleet_row(h.runtime());
                 let want = LinkError::NeedsLogin(Login::TailscaleCheck {
                     url: Some("https://login.example.invalid/a/0123abcd".into()),
                 });
@@ -462,7 +462,7 @@ exec sleep 600
                 path.push(&old);
                 // SAFETY: the fleet rows run with --test-threads=1, and nothing else reads the environment meanwhile
                 unsafe { std::env::set_var("PATH", &path) };
-                let t = OpensshTransport::new(h.runtime());
+                let t = OpensshTransport::for_fleet_row(h.runtime());
                 let r = runner(&["cat"], &["cat"], &["cat"]);
                 let opened = stund::real::timeout(Duration::from_secs(60), t.open(&r)).await;
                 unsafe { std::env::set_var("PATH", &old) };
@@ -507,7 +507,7 @@ exec sleep 600
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let h = Harness::new(b, "");
-                let t = OpensshTransport::new(h.runtime());
+                let t = OpensshTransport::for_fleet_row(h.runtime());
                 let mut ch = t
                     .open(&runner(&["cat"], &["cat"], &["sh", "-c", SSHD_PID]))
                     .await

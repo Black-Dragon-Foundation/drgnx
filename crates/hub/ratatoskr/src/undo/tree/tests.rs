@@ -521,6 +521,8 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
             ("GIT_COMMITTER_NAME".into(), "t".into()),
             ("GIT_COMMITTER_EMAIL".into(), "t@t".into()),
         ]);
+        // the front's stop tree: `end_now` below ends it
+        git.start(&f.tree);
         let src = crate::runner::RunGit::task_worktree(&git, &repo, "r1", "s1", &base)
             .await
             .unwrap();

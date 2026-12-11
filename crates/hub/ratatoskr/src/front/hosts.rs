@@ -208,45 +208,45 @@ impl einherjar::host::Host for Front {
     }
 }
 
-impl einherjar::host::Mcp for crate::sessions::Sessions {
+impl einherjar::host::Mcp for crate::sessions::McpHandle {
     fn socket_of(&self, sid: &str) -> Option<PathBuf> {
-        Self::socket_of(self, sid)
+        self.0.socket_of(sid)
     }
     fn search_socket_of(&self, sid: &str) -> Option<PathBuf> {
-        Self::search_socket_of(self, sid)
+        self.0.search_socket_of(sid)
     }
     fn plugins_socket_of(&self, sid: &str) -> Option<PathBuf> {
-        Self::plugins_socket_of(self, sid)
+        self.0.plugins_socket_of(sid)
     }
     fn note_who(&self, sid: &str, who: norn::matrix::Who) {
-        Self::note_who(self, sid, who);
+        self.0.note_who(sid, who);
     }
     fn open(
         &self,
         p: runstav::methods::mcp::SessionParams,
     ) -> Boxed<'_, Result<runstav::methods::mcp::SessionAnswer, Error>> {
-        Box::pin(Self::open(self, p))
+        Box::pin(self.0.open(p))
     }
     fn close<'a>(&'a self, sid: &'a str) -> Boxed<'a, Result<bool, Error>> {
-        Box::pin(Self::close(self, sid))
+        Box::pin(self.0.close(sid))
     }
     fn mark_manager(&self, sid: &str) {
-        Self::mark_manager(self, sid);
+        self.0.mark_manager(sid);
     }
     fn manager_tools<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
-        Box::pin(Self::manager_tools(self, sid))
+        Box::pin(self.0.manager_tools(sid))
     }
     fn mark_before_tool(&self, sid: &str) {
-        Self::mark_before_tool(self, sid);
+        self.0.mark_before_tool(sid);
     }
     fn mark_project_chat(&self, sid: &str) {
-        Self::mark_project_chat(self, sid);
+        self.0.mark_project_chat(sid);
     }
     fn plugins_flag(&self, sid: &str) -> Arc<std::sync::atomic::AtomicBool> {
-        Self::plugins_flag(self, sid)
+        self.0.plugins_flag(sid)
     }
     fn served(&self, sid: &str) -> einherjar::host::Served {
-        Self::served(self, sid)
+        self.0.served(sid)
     }
 }
 

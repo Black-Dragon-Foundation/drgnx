@@ -714,6 +714,8 @@ mod tests {
         kept: urdr::Handle,
         _store: urdr::Store,
         _decisions: urdr::Store,
+        /// The tree of the settings' owner of turns: each runtime of a test starts it ([`settings`]).
+        owners: saman::tree::Tree,
     }
 
     fn rig(b: &saman::Blocking, text: &str) -> Rig {
@@ -729,6 +731,7 @@ mod tests {
             kept,
             _store,
             _decisions,
+            owners: saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together),
         }
     }
 
@@ -756,10 +759,12 @@ mod tests {
             .unwrap()
     }
 
-    async fn settings(r: &Rig) -> Settings {
-        let s = Settings::new();
+    async fn settings(r: &Rig) -> std::sync::Arc<Settings> {
+        let s = std::sync::Arc::new(Settings::new());
         s.open(r.dir.path().to_path_buf(), r.db.clone());
         s.keep_overrides(r.kept.clone());
+        // the owner of the turns runs on this runtime
+        s.start_turns(&r.owners);
         s.refresh().await;
         s
     }
@@ -789,7 +794,7 @@ mod tests {
     fn project_beats_global_beats_file_beats_default() {
         saman::block_on_current(async move {
             let bare = rig_on_fs("").await;
-            assert_eq!(default(&settings(&bare).await, None).0, Value::Null);
+            assert_eq!(default(&*settings(&bare).await, None).0, Value::Null);
             let r = rig_on_fs("agents.default = \"file\"\n").await;
             let s = settings(&r).await;
             assert_eq!(default(&s, None), (json!("file"), true));
@@ -880,13 +885,16 @@ mod tests {
     fn the_sets_survive_a_rebuild_of_runtime_db() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
+            let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
             let start = |dir: &std::path::Path| {
                 let dir = dir.to_path_buf();
+                let owners = owners.clone();
                 async move {
                     let (runtime_store, db, kept_store, kept) = open_both(&dir).await;
-                    let s = Settings::new();
+                    let s = std::sync::Arc::new(Settings::new());
                     s.open(dir, db);
                     s.keep_overrides(kept);
+                    s.start_turns(&owners);
                     (runtime_store, kept_store, s)
                 }
             };

@@ -332,8 +332,9 @@ pub struct Sessions {
     outside: Arc<AtomicUsize>,
     /// The hub ends: every outside bridge's connection closes ([`Sessions::end_outside`]).
     outside_end: CancellationToken,
-    /// One open or close at a time: a row and its socket change together.
-    serial: tokio::sync::Mutex<()>,
+    /// One open or close at a time: a row and its socket change together, as one turn of this owner ([`Sessions::start`]
+    /// starts it; before that a turn is refused). A turn that was queued runs to its end when its caller is dropped.
+    turns: saman::ordered::Ordered,
     /// The front (for the `agents.mcp` setting and the questions a `search.sock` answers), once bound.
     front: OnceLock<std::sync::Weak<Front>>,
     /// The owner of every socket's accept loop in the hub's stop tree, given at construction.
@@ -342,6 +343,25 @@ pub struct Sessions {
     search_tools: OnceLock<Arc<[Box<dyn Tool<crate::search::mcp::SearchCtx>>]>>,
     /// The columns a session's abilities run as (`bridge` says them before the session opens).
     whos: Mutex<BTreeMap<String, norn::matrix::Who>>,
+}
+
+/// The front's hold on its [`Sessions`]: the moves that are one turn of the owner (`open`, `close`, `manager_tools`) take
+/// the shared handle, so the einherjar host trait is implemented here, on the handle.
+#[derive(Clone)]
+pub struct McpHandle(pub(crate) Arc<Sessions>);
+
+impl McpHandle {
+    pub fn new(sessions: Sessions) -> McpHandle {
+        McpHandle(Arc::new(sessions))
+    }
+}
+
+impl std::ops::Deref for McpHandle {
+    type Target = Arc<Sessions>;
+
+    fn deref(&self) -> &Arc<Sessions> {
+        &self.0
+    }
 }
 
 /// An `mcp/session` (or the front's work before it) slower than this, in real time, logs how long each stage took.
@@ -755,7 +775,7 @@ impl Sessions {
             live: Mutex::new(BTreeMap::new()),
             outside: Arc::new(AtomicUsize::new(0)),
             outside_end: CancellationToken::new(),
-            serial: tokio::sync::Mutex::new(()),
+            turns: saman::ordered::Ordered::new("sessions-turns"),
             managers: Mutex::new(BTreeSet::new()),
             manager_list: Default::default(),
             before_tool: Mutex::new(BTreeSet::new()),
@@ -766,6 +786,27 @@ impl Sessions {
             search_tools: OnceLock::new(),
             whos: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The owner of the opens and closes started in TREE, on the runtime the caller runs in, before the first one.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        self.turns.start(tree);
+    }
+
+    /// F as one turn: after every turn queued before it, before the next. The owner's end is an error.
+    async fn turn<T, Fut>(
+        self: &Arc<Self>,
+        f: impl FnOnce(Arc<Sessions>) -> Fut + Send + 'static,
+    ) -> Result<T, Error>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = Result<T, Error>> + Send + 'static,
+    {
+        let me = self.clone();
+        self.turns
+            .run(async move { f(me).await })
+            .await
+            .map_err(|e| internal(format!("the sessions' owner has ended: {e}")))?
     }
 
     /// The columns session SID's abilities run as: said before the session opens, kept until it closes.
@@ -907,13 +948,17 @@ impl Sessions {
     }
 
     /// `mcp/session`.
-    pub async fn open(&self, p: SessionParams) -> Result<SessionAnswer, Error> {
+    pub async fn open(self: &Arc<Self>, p: SessionParams) -> Result<SessionAnswer, Error> {
         self.open_with(p, bind_socket).await
     }
 
     /// [`Sessions::open`] with the socket bound by BIND, on a blocking thread (the tests look between the row and the
     /// bind).
-    pub async fn open_with<B>(&self, p: SessionParams, bind: B) -> Result<SessionAnswer, Error>
+    pub async fn open_with<B>(
+        self: &Arc<Self>,
+        p: SessionParams,
+        bind: B,
+    ) -> Result<SessionAnswer, Error>
     where
         B: FnOnce(&saman::Blocking, &Path) -> io::Result<std::os::unix::net::UnixListener>
             + Send
@@ -940,7 +985,26 @@ impl Sessions {
             .map_err(|e| internal(format!("the owner's start time: {e}")))?
             .ok_or_else(|| invalid("owner", format!("process {owner} is not running")))?;
         stages.mark("owner");
-        let _one = self.serial.lock().await;
+        self.turn(move |me| async move { me.opened(p, bind, stages, owner, owner_start).await })
+            .await
+    }
+
+    /// The part of [`Sessions::open_with`] that is one turn: the row, the socket and the table change together.
+    async fn opened<B>(
+        &self,
+        p: SessionParams,
+        bind: B,
+        mut stages: Stages,
+        owner: i32,
+        owner_start: u64,
+    ) -> Result<SessionAnswer, Error>
+    where
+        B: FnOnce(&saman::Blocking, &Path) -> io::Result<std::os::unix::net::UnixListener>
+            + Send
+            + 'static,
+    {
+        let store = self.store()?;
+        let agent = p.agent.as_str().to_owned();
         stages.mark("serial lock");
         let sid = match &p.sid {
             Some(s) => s.as_str().to_owned(),
@@ -1025,8 +1089,22 @@ impl Sessions {
 
     /// ROOTS debug now (a session started or ended there): the running sessions working on them that lack the
     /// debugger's tools get them, told to their agents at once (no restart). Tools are never taken back mid-session.
-    pub async fn debug_seen(&self, roots: Vec<String>) {
-        let _one = self.serial.lock().await;
+    pub async fn debug_seen(self: &Arc<Self>, roots: Vec<String>) {
+        let seen = self
+            .turn(move |me| async move {
+                me.debug_seen_now(roots).await;
+                Ok(())
+            })
+            .await;
+        if let Err(e) = seen {
+            tracing::warn!(
+                "the debugger's tools were not told to the sessions: {}",
+                e.message
+            );
+        }
+    }
+
+    async fn debug_seen_now(&self, roots: Vec<String>) {
         let rows: Vec<Row> = saman::lock(&self.live)
             .values()
             .filter(|l| {
@@ -1067,8 +1145,23 @@ impl Sessions {
 
     /// Session SID was made a manager after its socket opened (the socket is the session's, and stays through the
     /// swap that restarts it as one): its socket serves the manager tools now, told to its agent at once.
-    pub async fn manager_tools(&self, sid: &str) {
-        let _one = self.serial.lock().await;
+    pub async fn manager_tools(self: &Arc<Self>, sid: &str) {
+        let sid = sid.to_owned();
+        let told = self
+            .turn(move |me| async move {
+                me.manager_tools_now(&sid).await;
+                Ok(())
+            })
+            .await;
+        if let Err(e) = told {
+            tracing::warn!(
+                "the manager's tools were not told to the session: {}",
+                e.message
+            );
+        }
+    }
+
+    async fn manager_tools_now(&self, sid: &str) {
         let marked = saman::lock(&self.managers).contains(sid);
         let (row, debug) = {
             let live = saman::lock(&self.live);
@@ -1383,10 +1476,14 @@ impl Sessions {
     }
 
     /// `mcp/session-close`: false when there is no such session.
-    pub async fn close(&self, sid: &str) -> Result<bool, Error> {
-        let store = self.store()?;
-        let _one = self.serial.lock().await;
-        Ok(self.end(store, sid, "closed").await)
+    pub async fn close(self: &Arc<Self>, sid: &str) -> Result<bool, Error> {
+        self.store()?;
+        let sid = sid.to_owned();
+        self.turn(move |me| async move {
+            let store = me.store()?;
+            Ok(me.end(store, &sid, "closed").await)
+        })
+        .await
     }
 
     /// SID's socket, connections, directory and row gone (WHY logged); false when it was not live.  The caller holds
@@ -1428,7 +1525,7 @@ impl Sessions {
     }
 
     /// Close the sessions whose owner is gone (each tick).
-    pub async fn prune(&self) {
+    pub async fn prune(self: &Arc<Self>) {
         // the owners are looked up in /proc off the hub's workers, and outside the lock
         let rows: Vec<(String, Row)> = saman::lock(&self.live)
             .iter()
@@ -1446,7 +1543,7 @@ impl Sessions {
     }
 
     /// Close the sessions OWNER owns, as if it had died (`__test_owner_gone`): how many.
-    pub async fn owner_gone(&self, owner: u32) -> usize {
+    pub async fn owner_gone(self: &Arc<Self>, owner: u32) -> usize {
         let theirs: Vec<String> = saman::lock(&self.live)
             .iter()
             .filter(|(_, l)| l.row.owner == owner)
@@ -1456,19 +1553,26 @@ impl Sessions {
             .await
     }
 
-    async fn close_all(&self, sids: &[String], why: &str) -> usize {
-        let Ok(store) = self.store() else { return 0 };
-        let _one = self.serial.lock().await;
-        let mut n = 0;
-        for sid in sids {
-            n += usize::from(self.end(store, sid, why).await);
+    async fn close_all(self: &Arc<Self>, sids: &[String], why: &str) -> usize {
+        if self.store().is_err() {
+            return 0;
         }
-        n
+        let (sids, why) = (sids.to_vec(), why.to_owned());
+        self.turn(move |me| async move {
+            let store = me.store()?;
+            let mut n = 0;
+            for sid in &sids {
+                n += usize::from(me.end(store, sid, &why).await);
+            }
+            Ok(n)
+        })
+        .await
+        .unwrap_or(0)
     }
 
     /// At start, after the reaper and before serving: the rows of live owners bound again at their paths, the others
     /// dropped with their directories.
-    pub async fn restore(&self) {
+    pub async fn restore(self: &Arc<Self>) {
         let Ok(store) = self.store() else { return };
         let all = match rows(&store.db).await {
             Ok(r) => r,
@@ -1477,7 +1581,19 @@ impl Sessions {
                 return;
             }
         };
-        let _one = self.serial.lock().await;
+        let restored = self
+            .turn(move |me| async move {
+                me.restore_rows(all).await;
+                Ok(())
+            })
+            .await;
+        if let Err(e) = restored {
+            tracing::warn!("the sessions were not restored: {}", e.message);
+        }
+    }
+
+    async fn restore_rows(&self, all: Vec<Row>) {
+        let Ok(store) = self.store() else { return };
         // the owners are looked up in /proc off the hub's workers; a lookup that failed to run keeps the row
         let looked = all.clone();
         let alive = crate::clock::blocking(move |b| {
@@ -1769,7 +1885,9 @@ mod tests {
 
     /// [`hub`] for an async test: made on a blocking thread.
     async fn hub_on() -> Hub {
-        crate::clock::blocking(hub).await.unwrap()
+        let h = crate::clock::blocking(hub).await.unwrap();
+        h.front.start_owners();
+        h
     }
 
     fn front(b: &saman::Blocking, dir: &Path, socket: &Path) -> Front {
@@ -2277,6 +2395,7 @@ mod tests {
                 let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
                     .await
                     .unwrap();
+                next.start_owners();
                 next.mcp
                     .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
                 next.mcp.restore().await;

@@ -93,13 +93,15 @@ fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
 
 /// The records' fixture and the repository in it, made on a blocking thread (the tests run on a runtime).
 async fn fixed() -> (Fix, PathBuf) {
-    crate::clock::blocking(|b| {
+    let (f, r) = crate::clock::blocking(|b| {
         let f = fix(b);
         let r = repo(b, f._dir.path());
         (f, r)
     })
     .await
-    .unwrap()
+    .unwrap();
+    f.start();
+    (f, r)
 }
 
 /// [`put`] from a test on a runtime.

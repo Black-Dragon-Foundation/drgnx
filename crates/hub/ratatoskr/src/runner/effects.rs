@@ -339,9 +339,11 @@ pub(crate) mod tests {
     /// [`front_in`] from async code: one blocking hop (the stores open).
     pub(crate) async fn front(dir: &Path) -> Front {
         let dir = dir.to_owned();
-        crate::clock::blocking(move |b| front_in(b, &dir))
+        let f = crate::clock::blocking(move |b| front_in(b, &dir))
             .await
-            .unwrap()
+            .unwrap();
+        f.start_owners();
+        f
     }
 
     /// A plan of TASKS (`TaskWrite`s as JSON), written as the user; its id.

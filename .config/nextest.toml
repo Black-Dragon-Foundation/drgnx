@@ -18,3 +18,10 @@ lavapipe = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = "package(logi) & binary(gpu)"
 test-group = "lavapipe"
+
+# The tests that start a real hub and run the hook against it: the hook gives each of its calls 4 s, so a hub that
+# waits for a core past that makes the hook answer nothing (under the full run they took 5 s to 24 s, alone under 1 s).
+# Each takes the cores of four tests, so the full run leaves them the cores they were made for.
+[[profile.default.overrides]]
+filter = "package(ratatoskr) & test(/^agents_hook::/)"
+threads-required = 4

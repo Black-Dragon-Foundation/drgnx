@@ -67,7 +67,8 @@ fn image(b: &saman::Blocking, runner: &str) -> String {
 }
 
 struct Hub {
-    reg: Registry,
+    _owners: saman::tree::Tree,
+    reg: Arc<Registry>,
     queue: ratatoskr::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     store: Arc<MemStore>,
@@ -100,7 +101,8 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     let run = dir.path().join("run");
     eitri::fs::create_dir_all(b, &run).unwrap();
     let store = Arc::new(MemStore::default());
-    let reg = Registry::new(Cfg {
+    let owners = saman::tree::Tree::strict("fleet-test", saman::tree::Mode::InOrder);
+    let reg = Arc::new(Registry::new(Cfg {
         transport: Arc::new(OpensshTransport::new(&run)),
         store: store.clone(),
         queue: queue.clone(),
@@ -111,8 +113,10 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
         bundle_foreign: None,
         images: Arc::new(move || images.clone()),
         toolchains: Arc::new(Vec::new),
-    });
+    }));
+    reg.start(&owners);
     Hub {
+        _owners: owners,
         reg,
         queue,
         events,

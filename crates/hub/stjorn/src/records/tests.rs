@@ -1847,6 +1847,7 @@ fn a_new_hub_reads_an_imported_file_from_the_file_alone() {
         let p = imported(&f).await;
         let before = eitri::fs::read_to_string_async(&p).await.unwrap();
         let fresh = Mirrors::default();
+        fresh.start(&f.owners);
         assert_eq!(fresh.sync(&f.db, &p).await.unwrap(), 0);
         assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), before);
     })

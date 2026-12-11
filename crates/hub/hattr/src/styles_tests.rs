@@ -238,7 +238,9 @@ fn an_override_refuses_a_name_that_no_style_has() {
     let root = tempfile::tempdir().unwrap();
     stig::init_for_test(root.path());
     saman::block_on_current(async move {
-        let s = Settings::new();
+        let owners = saman::tree::Tree::strict("hattr-test", saman::tree::Mode::Together);
+        let s = std::sync::Arc::new(Settings::new());
+        s.start_turns(&owners);
         let set = |v: serde_json::Value| overrides::Override {
             name: STYLE_KEY.into(),
             value: v,

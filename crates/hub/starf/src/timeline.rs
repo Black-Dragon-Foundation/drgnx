@@ -132,9 +132,10 @@ impl Timeline {
 
 /// An edit step's checkpoint, taken once: by the step writer when it writes the step's anchors, or by the session
 /// before it serves the agent's next write, whichever comes first ([`Snap::before_write`]).  The writer holds it while
-/// it takes its own, so no write is served meanwhile.
+/// it takes its own, so no write is served meanwhile: each takes it on a blocking thread, for the whole of its snapshot,
+/// and never across an await.
 #[derive(Clone, Debug, Default)]
-pub struct EditCell(Arc<tokio::sync::Mutex<Mark>>);
+pub struct EditCell(Arc<std::sync::Mutex<Mark>>);
 
 #[derive(Debug, Default)]
 enum Mark {
@@ -157,7 +158,7 @@ impl EditCell {
     /// taken already stays held by its ref (the edit steps closed before one write share it) until the session's refs
     /// are pruned.
     pub async fn close(&self) {
-        *self.0.lock().await = Mark::Done;
+        *saman::lock(&self.0) = Mark::Done;
     }
 }
 
@@ -216,26 +217,34 @@ impl Snap {
         }
         let mut tree: Option<String> = None;
         for c in cells {
-            let mut m = c.0.lock().await;
-            if !matches!(*m, Mark::Open) {
-                continue;
-            }
-            if tree.is_none() {
-                let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
-                match crate::clock::blocking(move |b| {
-                    snapshot::write_tree_before(b, &root, &wt, &sid_)
-                })
-                .await
-                {
-                    Ok(Ok(t)) => tree = Some(t),
-                    Ok(Err(e)) => {
-                        tracing::warn!(sid, "the tree before a write is not taken: {e}");
-                        return;
-                    }
-                    Err(_) => return,
+            // the cell is taken on the blocking thread, for the whole of the snapshot: the writer that holds it is waited for
+            let (root, wt, sid_, given) = (
+                self.root.clone(),
+                worktree.to_path_buf(),
+                sid.to_string(),
+                tree.take(),
+            );
+            match crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
+                let mut m = saman::lock(&c.0);
+                if !matches!(*m, Mark::Open) {
+                    return Ok(given);
                 }
+                let t = match given {
+                    Some(t) => t,
+                    None => snapshot::write_tree_before(b, &root, &wt, &sid_)?,
+                };
+                *m = Mark::Before(t.clone());
+                Ok(Some(t))
+            })
+            .await
+            {
+                Ok(Ok(t)) => tree = t,
+                Ok(Err(e)) => {
+                    tracing::warn!(sid, "the tree before a write is not taken: {e}");
+                    return;
+                }
+                Err(_) => return,
             }
-            *m = Mark::Before(tree.clone().unwrap_or_default());
         }
     }
 
@@ -252,36 +261,40 @@ impl Snap {
         (turn, cell): (Option<&str>, Option<&EditCell>),
         editors: &crate::settings::agents::Editors,
     ) -> Option<String> {
-        let mut held = match cell {
-            Some(c) => Some(c.0.lock().await),
-            None => None,
-        };
-        let before = match held
-            .as_deref_mut()
-            .map(|m| std::mem::replace(m, Mark::Done))
-        {
-            Some(Mark::Before(t)) => Some(t),
-            _ => None,
-        };
-        if self.state.stopped.load(Ordering::Relaxed) {
-            return None;
-        }
-        let (root, wt, sid_, turn) = (
+        let stopped = self.state.stopped.load(Ordering::Relaxed);
+        let (root, wt, sid_, turn, cell) = (
             self.root.clone(),
             worktree.to_path_buf(),
             sid.to_string(),
             turn.map(str::to_string),
+            cell.cloned(),
         );
-        let tree = crate::clock::blocking(move |b| match (before, turn) {
-            (Some(t), _) => snapshot::put_write_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t),
-            (None, Some(t)) => snapshot::put_turn_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t),
-            (None, None) => snapshot::take(b, &root, &wt, &sid_, seq, &[]),
+        // the cell is taken on the blocking thread, for the whole of the snapshot: no write is served meanwhile (the
+        // writer's own tree is the one the step keeps, so the cell is done whatever comes of it)
+        let tree = crate::clock::blocking(move |b| {
+            let mut held = cell.as_ref().map(|c| saman::lock(&c.0));
+            let before = match held
+                .as_deref_mut()
+                .map(|m| std::mem::replace(m, Mark::Done))
+            {
+                Some(Mark::Before(t)) => Some(t),
+                _ => None,
+            };
+            if stopped {
+                return None;
+            }
+            Some(match (before, turn) {
+                (Some(t), _) => snapshot::put_write_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t),
+                (None, Some(t)) => {
+                    snapshot::put_turn_tree(b, &root, &wt, &sid_, seq, &t).map(|()| t)
+                }
+                (None, None) => snapshot::take(b, &root, &wt, &sid_, seq, &[]),
+            })
         })
         .await
-        .ok()?
+        .ok()??
         .map_err(|e| tracing::warn!(sid, "snapshot not taken: {e}"))
         .ok()?;
-        drop(held);
         let cap = self.settings.current().loaded.values.agents_checkpoint_cap;
         let (root, finished) = (self.root.clone(), saman::lock(&self.state.finished).clone());
         let state = Arc::clone(&self.state);

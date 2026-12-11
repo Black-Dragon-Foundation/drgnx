@@ -146,8 +146,12 @@ pub struct Trails {
     /// them in place of the timeline's.
     #[cfg(feature = "test-hooks")]
     scene: Mutex<BTreeMap<String, SceneTrail>>,
-    /// One refresh at a time, so a view's patches go out in the order its data was read.
-    busy: tokio::sync::Mutex<()>,
+    /// The ticket of each view's last drawn read. A refresh takes its ticket before it reads and draws only when no later
+    /// read has drawn, so a view's patches go out in the order its data was read and an old read never draws over a newer
+    /// one. The draw is one step under this lock, with no await in it.
+    drawn: Mutex<BTreeMap<(u64, String), u64>>,
+    /// The next ticket.
+    tickets: std::sync::atomic::AtomicU64,
     /// Each Timeline's and Schedule's now-line: when it was last drawn.
     lines: Mutex<BTreeMap<(u64, String), NowLine>>,
 }
@@ -168,6 +172,7 @@ impl Trails {
         lock(&self.views).retain(|k, _| k.0 != conn);
         lock(&self.data).retain(|k, _| k.0 != conn);
         lock(&self.lines).retain(|k, _| k.0 != conn);
+        lock(&self.drawn).retain(|k, _| k.0 != conn);
     }
 
     /// KEY's now-line at NOW over WINDOW: when it is drawn (now when it is due, else when it was last), and the window
@@ -230,7 +235,8 @@ impl Trails {
             self.refresh(f, key).await;
             return true;
         }
-        let _one = self.busy.lock().await;
+        // what follows reads and draws with no await: one step, after any draw that began before it
+        let _drawing = lock(&self.drawn);
         let Some(data) = lock(&self.data).get(key).cloned() else {
             return true;
         };
@@ -279,7 +285,8 @@ impl Trails {
         };
         crate::clock::spawn("trail:near", async move {
             let trails = &f.core.trails;
-            let _one = trails.busy.lock().await;
+            // reads and draws with no await: one step, after any draw that began before it
+            let _drawing = lock(&trails.drawn);
             let near = f.core.map.near(conn);
             let mine: Vec<((u64, String), Arc<Data>)> = lock(&trails.data)
                 .iter()
@@ -321,7 +328,7 @@ impl Trails {
 
     /// KEY's view read again and drawn for each class its editor sent an env for.
     async fn refresh(&self, f: &Front, key: &(u64, String)) {
-        let _one = self.busy.lock().await;
+        let ticket = self.tickets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let Some(sub) = lock(&self.views).get(key).cloned() else {
             return;
         };
@@ -393,6 +400,12 @@ impl Trails {
                 Data::Flow(Box::new(flow_facts(f, key.0, &map, job).await), part)
             }
         };
+        // the draw: one step, with no await; a later read has drawn already when its ticket is higher
+        let mut drawn = lock(&self.drawn);
+        if drawn.get(key).is_some_and(|d| *d > ticket) {
+            return;
+        }
+        drawn.insert(key.clone(), ticket);
         let data = Arc::new(data);
         lock(&self.data).insert(key.clone(), data.clone());
         let near = match *data {

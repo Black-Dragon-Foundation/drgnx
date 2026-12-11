@@ -215,6 +215,45 @@ pub async fn put_install(db: &urdr::Handle, model: &str, body: &str) {
     put(db, "install", model, body).await
 }
 
+/// MODEL's install row read, changed by CHANGE and written, as one job of the store's writer: no other change of the
+/// row runs between the read and the write. CHANGE gets the row's JSON (none: no row) and gives the JSON to write (none:
+/// leave the row) with its answer. None when the store does not answer.
+pub async fn change_install<T: Send + 'static>(
+    db: &urdr::Handle,
+    model: &str,
+    change: impl FnOnce(Option<String>) -> (Option<String>, T) + Send + 'static,
+) -> Option<T> {
+    let owned = model.to_owned();
+    let done = db
+        .write(move |c| {
+            let old = match c.query_row(
+                "select body from kept where kind = 'install' and name = ?1",
+                [owned.as_str()],
+                |r| r.get(0),
+            ) {
+                Ok(v) => Some(v),
+                Err(urdr::SqliteError::QueryReturnedNoRows) => None,
+                Err(e) => return Err(e.into()),
+            };
+            let (body, out) = change(old);
+            if let Some(body) = body {
+                c.execute(
+                    "insert or replace into kept(kind, name, body) values ('install', ?1, ?2)",
+                    (owned.as_str(), body),
+                )?;
+            }
+            Ok(out)
+        })
+        .await;
+    match done {
+        Ok(out) => Some(out),
+        Err(e) => {
+            tracing::warn!(model, "search.db does not take the install row: {e}");
+            None
+        }
+    }
+}
+
 /// PROVIDER's pinned certificate sha256.
 pub async fn pin(db: &urdr::Handle, provider: &str) -> Option<String> {
     get(db, "pin", provider).await

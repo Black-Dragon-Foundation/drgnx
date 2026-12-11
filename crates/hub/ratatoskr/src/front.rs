@@ -77,7 +77,7 @@ pub struct Front {
     /// The repositories whose refs the merge queue's watcher follows ([`stjorn::refs`]).
     pub ref_watches: stjorn::refs::RefWatches,
     /// The tools on the sessions' sockets and for outside bridges ([`crate::sessions`]).
-    pub mcp: Sessions,
+    pub mcp: crate::sessions::McpHandle,
     /// The gateway ([`crate::gateway`]).
     pub gate: Gate,
     /// What the hub read of the settings files and the shipped defaults ([`crate::settings`]).
@@ -89,7 +89,7 @@ pub struct Front {
     /// The follow feed: where each followed session is, to the follow views ([`crate::editor::follow`]).
     pub follows: Arc<crate::editor::follow::Follows>,
     /// Hrafn: the built-in model's worker, the open projects, the `search/*` methods ([`crate::search::methods`]).
-    pub search: crate::search::Hub,
+    pub search: Arc<crate::search::Hub>,
     /// The Extensions view's catalog, the lock and the module table, merged in memory ([`crate::extensions`]).
     pub extensions: crate::extensions::Hub,
     /// The runs the orchestration gates started, in flight ([`crate::orch::gates`]).
@@ -260,13 +260,19 @@ impl Front {
                 db: coord_db,
                 signals,
             },
-            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_lists, &tree),
+            mcp: crate::sessions::McpHandle::new(Sessions::new(
+                uid,
+                tools.clone(),
+                tool_list.clone(),
+                outside_lists,
+                &tree,
+            )),
             gate,
             settings,
             editors,
             pair,
             follows,
-            search: crate::search::Hub::new(&tree),
+            search: Arc::new(crate::search::Hub::new(&tree)),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -311,6 +317,17 @@ impl Front {
             next_conn: AtomicU64::new(1),
             conns: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The owners of turns the front's parts keep, started in the front's stop tree, on the runtime the caller runs in:
+    /// the hub's start does it before the front serves a request, a test front's builder does it after
+    /// [`Front::with_graph`]. A part's turn before it is refused. They end with the tree ([`Front::end`]).
+    pub fn start_owners(&self) {
+        self.gate.start(&self.tree);
+        self.mcp.start(&self.tree);
+        self.settings.start_turns(&self.tree);
+        self.core.records.start(&self.tree);
+        self.core.predict.start(&self.tree);
     }
 
     pub fn next_conn(&self) -> u64 {
@@ -1654,9 +1671,11 @@ mod tests {
     /// [`front`] for an async test: made on a blocking thread.
     async fn front_on(dir: &std::path::Path) -> Front {
         let dir = dir.to_path_buf();
-        crate::clock::blocking(move |b| front(b, &dir))
+        let f = crate::clock::blocking(move |b| front(b, &dir))
             .await
-            .unwrap()
+            .unwrap();
+        f.start_owners();
+        f
     }
 
     // a front dropped without `end` is a leak: it panics in tests (its drop never blocks: it logs and asks the hub to stop)
@@ -1688,6 +1707,32 @@ mod tests {
                 },
             );
             f.end(&saman::Cancel::new()).await;
+        })
+    }
+
+    // the front's start brings every owner of turns of its parts up before a request can reach them (a request to a part
+    // whose owner never started is refused as unavailable), and the front's end ends each of them clean
+    #[test]
+    fn the_fronts_start_runs_the_owner_of_every_part_and_its_end_ends_them() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front_on(dir.path()).await;
+            f.start_owners();
+            let ends = f.end(&saman::Cancel::new()).await;
+            for part in [
+                "gateway-registrations",
+                "sessions-turns",
+                "settings-turns",
+                "records-reads",
+                "records-mirrors",
+                "predict-checks",
+            ] {
+                let end = ends
+                    .iter()
+                    .find(|(name, _)| name.contains(part))
+                    .unwrap_or_else(|| panic!("no owner {part} in the front's tree"));
+                assert!(end.1.is_clean(), "{part}: {}", end.1);
+            }
         })
     }
 

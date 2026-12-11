@@ -89,7 +89,7 @@ impl Hub {
 
     /// `search/import`: FILE's vectors merged into the caches, for the keys a repo store of this machine references.
     pub(super) async fn import(
-        &self,
+        self: &Arc<Self>,
         front: &Front,
         p: w::ImportParams,
     ) -> Result<w::ImportAnswer, Error> {
@@ -114,8 +114,17 @@ impl Hub {
             known.push(engine.identity().fp);
         }
         let mut projects: Vec<Arc<Project>> = Vec::new();
-        for slot in self.projects.all().await {
-            projects.extend(slot.lock().await.as_ref().map(|o| o.project.clone()));
+        for slot in self.projects.all() {
+            // after the open that runs now
+            let read = slot
+                .turn(|held| async move {
+                    let project = held.as_ref().map(|o| o.project.clone());
+                    (held, project)
+                })
+                .await;
+            if let Ok(project) = read {
+                projects.extend(project);
+            }
         }
         let open: Vec<s::packs::HeldStore<'_>> = projects
             .iter()
