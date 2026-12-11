@@ -797,6 +797,7 @@ impl Queue {
             island: None,
             disk: disk_of(LOCAL),
             notes: notes_of(LOCAL),
+            degraded: self.local.degraded(),
         };
         if let Some((m, _)) = self.local.state(b2, &running, st.last_local_start, now) {
             local.free_mib = m.mem_available_mib;
@@ -816,9 +817,6 @@ impl Queue {
             local
                 .notes
                 .extend(forseti::why::ladder_line(&out, &state, now));
-        }
-        if let Some(line) = self.local.degraded() {
-            local.notes.push(line);
         }
         local.notes.extend(st.guards.values().cloned());
         // the in-process runner is registered as `local` (runners::here): what runs on it is this machine's too, so it
@@ -843,6 +841,7 @@ impl Queue {
                 island: None,
                 disk: disk_of(name),
                 notes: notes_of(name),
+                degraded: None,
             });
         }
         lines

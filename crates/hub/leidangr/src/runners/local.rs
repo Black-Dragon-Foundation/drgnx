@@ -177,6 +177,32 @@ impl Default for Admission {
     }
 }
 
+/// Why this machine admits jobs by count and not by its live state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeDown {
+    /// The probe could not be made at the hub's start: the reason.
+    Missing(String),
+    /// The probe failed at the last try: the reason.
+    Failed(String),
+}
+
+impl ProbeDown {
+    /// The wire's name of the state.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ProbeDown::Missing(_) => "probe-missing",
+            ProbeDown::Failed(_) => "probe-down",
+        }
+    }
+
+    fn why(&self) -> String {
+        let (ProbeDown::Missing(e) | ProbeDown::Failed(e)) = self;
+        format!(
+            "{e}: jobs are admitted by count ({FIXED_SLOTS} at once), light jobs only, the battery rule kept"
+        )
+    }
+}
+
 /// The hub's own machine.
 pub struct LocalRunner {
     admission: Admission,
@@ -197,8 +223,9 @@ pub struct LocalRunner {
     battery_ok: AtomicBool,
     heavy_until: AtomicU64,
     max_job_mib: AtomicU64,
-    /// The probe failed at the last try: jobs are admitted by count ([`LocalRunner::fallback_limits`]).
-    degraded: AtomicBool,
+    /// Why jobs are admitted by count ([`LocalRunner::fallback_limits`]): the probe is missing, or it failed at the last
+    /// try. None while the probe admits. The one state of this fact; `jobs status` and `status.degraded` read it.
+    degraded: std::sync::Mutex<Option<ProbeDown>>,
     /// The jobs that started here on battery because `battery_ok` allowed it.
     battery_runs: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// The jobs whose reservation was released, in order (a test reads what a slot's drop did: no probe is in a
@@ -265,18 +292,20 @@ impl LocalRunner {
         }
     }
 
-    /// This machine admitted a job by count because its probe failed or is missing: `jobs --once` says so.
-    pub fn note_degraded(&self) {
-        self.degraded.store(true, Ordering::Relaxed);
+    /// Sets or clears why jobs are admitted by count: the one writer of [`LocalRunner::degraded`]'s state.
+    fn set_degraded(&self, to: Option<ProbeDown>) {
+        *saman::lock(&self.degraded) = to;
     }
 
-    /// The line `jobs --once` shows while the probe is down.
-    pub fn degraded(&self) -> Option<String> {
-        self.degraded.load(Ordering::Relaxed).then(|| {
-            format!(
-                "probe down: jobs admitted by count ({FIXED_SLOTS} at once), light jobs only, the battery rule kept"
-            )
-        })
+    /// The state `jobs status` and `status.degraded` show while the probe is down or missing; none while it admits.
+    pub fn degraded(&self) -> Option<runstav::methods::hub::Degraded> {
+        saman::lock(&self.degraded)
+            .as_ref()
+            .map(|d| runstav::methods::hub::Degraded {
+                part: "runners/local".to_string(),
+                kind: d.kind().to_string(),
+                why: d.why(),
+            })
     }
 
     /// Whether job ID started here on battery under `battery_ok`.
@@ -330,19 +359,25 @@ impl LocalRunner {
     /// This machine, admitting by ADMISSION; its jobs' disk is FOLDER's filesystem.
     pub fn new(b: &saman::Blocking, admission: Admission, folder: &Path) -> LocalRunner {
         #[cfg(target_os = "linux")]
-        let probe = match admission {
-            Admission::Live => sleipnir::linux::probe::Probe::system(
+        let (probe, missing) = match admission {
+            Admission::Live => match sleipnir::linux::probe::Probe::system(
                 b,
                 "local",
                 SCHEDULER,
                 SCHEDULER,
                 folder,
                 Profile::Workstation,
-            )
-            .map_err(|e| tracing::warn!("runners: this machine's probe: {e}"))
-            .ok(),
-            Admission::Fixed(_) => None,
+            ) {
+                Ok(p) => (Some(p), None),
+                Err(e) => {
+                    tracing::warn!("runners: this machine's probe: {e}");
+                    (None, Some(ProbeDown::Missing(format!("no probe: {e}"))))
+                }
+            },
+            Admission::Fixed(_) => (None, None),
         };
+        #[cfg(not(target_os = "linux"))]
+        let missing: Option<ProbeDown> = None;
         LocalRunner {
             admission,
             #[cfg(target_os = "linux")]
@@ -355,7 +390,7 @@ impl LocalRunner {
             battery_ok: AtomicBool::new(false),
             heavy_until: AtomicU64::new(0),
             max_job_mib: AtomicU64::new(0),
-            degraded: AtomicBool::new(false),
+            degraded: std::sync::Mutex::new(missing),
             battery_runs: Default::default(),
             #[cfg(test)]
             released: Default::default(),
@@ -506,17 +541,24 @@ impl LocalRunner {
             };
             match self.live(b, p, &ask, at) {
                 Ok(r) => {
-                    self.degraded.store(false, Ordering::Relaxed);
+                    self.set_degraded(None);
                     return r;
                 }
-                Err(e) => self.warn(&format!("this machine's probe failed ({e})")),
+                Err(e) => {
+                    let why = format!("this machine's probe failed ({e})");
+                    self.warn(&why);
+                    self.set_degraded(Some(ProbeDown::Failed(why)));
+                }
             }
         }
         if self.probe_missing() {
             self.warn("this machine has no probe");
+            let mut d = saman::lock(&self.degraded);
+            if d.is_none() {
+                *d = Some(ProbeDown::Missing("no probe".to_string()));
+            }
         }
         // the count admits, but the laptop's own rules hold: light jobs only, the battery rule, its ceiling
-        self.note_degraded();
         let mut m = counted(running, last, now);
         m.on_ac = self.on_ac(b);
         admit_on_with(job, eff, exp, &m, &self.fallback_limits(), basis)
@@ -961,10 +1003,22 @@ mod tests {
                 Err(WaitReason::LightOnly)
             );
             assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &l).is_ok());
+            // what the probe said at the start is cleared: a container may have no probe
+            r.set_degraded(None);
             assert_eq!(r.degraded(), None);
-            r.note_degraded();
-            let line = r.degraded().expect("the machine says its probe is down");
-            assert!(line.contains("light"), "{line}");
+            r.set_degraded(Some(ProbeDown::Failed("the probe failed (x)".into())));
+            let d = r.degraded().expect("the machine says its probe is down");
+            assert_eq!(
+                (d.part.as_str(), d.kind.as_str()),
+                ("runners/local", "probe-down")
+            );
+            assert!(
+                d.why.contains("light") && d.why.contains("(x)"),
+                "{}",
+                d.why
+            );
+            r.set_degraded(Some(ProbeDown::Missing("no probe: y".into())));
+            assert_eq!(r.degraded().expect("missing").kind, "probe-missing");
         })
         .unwrap();
     }
@@ -1004,6 +1058,11 @@ mod tests {
                 )
             };
             assert_eq!(admit(&r), Err(WaitReason::OnBattery));
+            #[cfg(target_os = "linux")]
+            assert!(
+                r.degraded().is_some(),
+                "a machine admitting by count without a probe says so"
+            );
             eitri::fs::write(b, sys.join("class/power_supply/AC/online"), "1\n").unwrap();
             assert!(admit(&r).is_ok());
         })

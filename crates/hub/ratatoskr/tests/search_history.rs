@@ -1456,3 +1456,22 @@ fn a_released_history_holds_its_keys_again_at_its_next_report() {
     })
     .unwrap()
 }
+
+/// A dead part shows a state. A git that cannot list the nested repositories (its index is damaged) is an error of the
+/// filter's read, not a filter that quietly lacks the nested repositories' rules.
+#[test]
+fn a_filter_read_over_a_git_that_cannot_list_is_an_error() {
+    saman::entry(|b| {
+        let r = Repo::new(b);
+        r.file(b, "a.txt", "one\n", "one");
+        eitri::fs::write(b, r.root.join(".git/index"), "not an index").unwrap();
+        let got = Filter::read(
+            b,
+            &r.root,
+            &Default::default(),
+            Arc::new(|_: &saman::Blocking, _: &str| true),
+        );
+        assert!(got.is_err(), "the read says git could not list");
+    })
+    .unwrap()
+}

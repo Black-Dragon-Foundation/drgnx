@@ -812,8 +812,13 @@ async fn graph(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
 
 /// The session's jobs stopped: every one it runs or queued here or on a runner. The queued ones first: a running job
 /// that ends frees its slot, and the queue would start the next one before its turn to be stopped came.
-async fn stop_jobs(f: &Front, sid: &str) {
-    let mut rows = f.core.exec.list(Some(sid), true).await;
+async fn stop_jobs(f: &Front, sid: &str) -> Result<(), String> {
+    let mut rows = f
+        .core
+        .exec
+        .list(Some(sid), true)
+        .await
+        .map_err(|e| e.message)?;
     rows.sort_by_key(|r| r.status != runstav::methods::exec::ExecStatus::Queued);
     for row in rows {
         if let Err(e) = f.core.exec.stop(&row.id).await {
@@ -825,6 +830,7 @@ async fn stop_jobs(f: &Front, sid: &str) {
             );
         }
     }
+    Ok(())
 }
 
 /// S done step by step as the core says, from the start or (RESUME), after a restart, from its running row.  The row of
@@ -912,10 +918,14 @@ async fn steps(
                 }
                 continue;
             }
-            E::StopJobs => {
-                stop_jobs(f, &p.sid).await;
-                V::Done(S::Quiet)
-            }
+            E::StopJobs => match stop_jobs(f, &p.sid).await {
+                Ok(()) => V::Done(S::Quiet),
+                Err(e) => {
+                    // the jobs cannot be listed, so none can be shown stopped: the revert does not go on over them
+                    why = format!("the session's jobs cannot be read: {e}");
+                    V::Failed(S::Quiet)
+                }
+            },
             E::Rescan => {
                 let (root, cwd) = (p.root.clone(), p.cwd.clone());
                 let now =

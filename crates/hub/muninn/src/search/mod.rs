@@ -514,6 +514,13 @@ impl Search {
         Ok(pool)
     }
 
+    /// Why the built-in worker, when there is one, runs on the CPU path after a lost GPU; none while it runs on the device
+    /// it chose (or is not started). Read from the worker's own facts when asked.
+    pub fn cpu_fallback(&self) -> Option<String> {
+        let worker = saman::lock(&self.builtin).clone()?;
+        worker.facts().fallback_reason()
+    }
+
     /// The built-in model's worker, once its install row says it is installed (and its files are there); never a
     /// download. None while it is not.
     pub async fn builtin(&self) -> Option<Arc<worker::WorkerEmbedder>> {

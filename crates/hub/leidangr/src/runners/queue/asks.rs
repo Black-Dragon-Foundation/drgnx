@@ -696,6 +696,12 @@ impl Queue {
         self.ask_owner(move |_, q, st| q.pending_in(st, &id)).await
     }
 
+    /// Why this machine admits jobs by count (its probe is down or missing); none while the probe admits. Read from the
+    /// local runner's own state, not through the owner: it answers while the owner is busy.
+    pub fn local_degraded(&self) -> Option<runstav::methods::hub::Degraded> {
+        self.local.degraded()
+    }
+
     /// Every job the job store holds (LIVE: only those that have not ended).
     pub async fn jobs(&self, live: bool) -> villa::Result<Vec<QJob>> {
         self.ask_owner(move |_, q, st| q.jobs_in(st, live)).await

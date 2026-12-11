@@ -1524,18 +1524,31 @@ impl Runner {
             || saman::lock(&self.unsettled.jobs)
                 .iter()
                 .any(|(_, cwd)| cwd.starts_with(top))
-            || self
-                .list(None, true)
-                .await
-                .iter()
-                .any(|r| Path::new(&r.cwd).starts_with(top))
+            || match self.list(None, true).await {
+                Ok(rows) => rows.iter().any(|r| Path::new(&r.cwd).starts_with(top)),
+                // jobs that cannot be read cannot be shown to be absent: the tree counts as busy
+                Err(e) => {
+                    tracing::warn!(
+                        "exec: the tree {} counts as busy: {}",
+                        top.display(),
+                        e.message
+                    );
+                    true
+                }
+            }
     }
 
-    /// The jobs, newest first; SESSION only that session's, RUNNING only those that run.
-    pub async fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
-        match self.inner.get() {
-            Some(i) => i.list(session, running).await,
-            None => vec![],
+    /// The jobs, newest first; SESSION only that session's, RUNNING only those that run. Before the runners ever opened
+    /// nothing runs, so the list is empty and true; when their queue did not open ([`Runner::down`]) or the job store
+    /// cannot be read it is an error, never an empty list that says "no jobs".
+    pub async fn list(&self, session: Option<&str>, running: bool) -> Result<Vec<ExecRow>, Error> {
+        match (self.inner.get(), self.down()) {
+            (Some(i), _) => i.list(session, running).await,
+            (None, Some(why)) => Err(error(
+                ErrorCode::Internal,
+                format!("the jobs are down: {why}"),
+            )),
+            (None, None) => Ok(vec![]),
         }
     }
 

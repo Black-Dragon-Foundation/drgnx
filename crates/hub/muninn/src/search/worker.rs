@@ -579,8 +579,36 @@ pub struct WorkerFacts {
     pub device_arg: Option<String>,
     /// The last worker's `ready` object.
     pub ready: Option<Value>,
-    /// The last fallback it reported.
+    /// The fallback the last worker reported: set by its `fallback` line, gone when the next worker says `ready` (a worker
+    /// that starts again chooses its device anew, so the fact must not outlive the worker it is about).
     pub fallback: Option<Value>,
+}
+
+impl WorkerFacts {
+    /// Takes the worker's line V when it is about the worker itself (`ready` or `fallback`); false for any other line.
+    pub fn note(&mut self, v: &Value) -> bool {
+        if let Some(r) = v.get("ready") {
+            self.ready = Some(r.clone());
+            self.fallback = None;
+            return true;
+        }
+        if let Some(fb) = v.get("fallback") {
+            self.fallback = Some(fb.clone());
+            return true;
+        }
+        false
+    }
+
+    /// Why the worker runs on the CPU path after a lost device; none while it runs on the device it chose.
+    pub fn fallback_reason(&self) -> Option<String> {
+        let fb = self.fallback.as_ref()?;
+        Some(
+            fb.get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("no reason given")
+                .to_owned(),
+        )
+    }
 }
 
 enum Reply {
@@ -1000,18 +1028,9 @@ fn tell_end(sup: &Mutex<saman::supervise::Supervised>, pending: &Mutex<Pending>)
 }
 
 fn answer(pending: &Mutex<Pending>, facts: &Mutex<WorkerFacts>, v: Value) {
-    if let Some(r) = v.get("ready") {
-        {
-            let mut f = saman::lock(facts);
-            f.ready = Some(r.clone());
-        }
-        return;
-    }
-    if let Some(fb) = v.get("fallback") {
-        tracing::warn!("search: the embed worker fell back to the CPU path: {fb}");
-        {
-            let mut f = saman::lock(facts);
-            f.fallback = Some(fb.clone());
+    if saman::lock(facts).note(&v) {
+        if let Some(fb) = v.get("fallback") {
+            tracing::warn!("search: the embed worker fell back to the CPU path: {fb}");
         }
         return;
     }

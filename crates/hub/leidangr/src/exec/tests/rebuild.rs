@@ -53,7 +53,7 @@ fn a_submit_cut_short_by_a_panic_is_not_entered_and_runs_once_when_asked_again()
             let d = tempfile::tempdir().unwrap();
             let r = open(b, d.path());
             // the queue has restored: its asks are answered
-            assert!(r.list(None, true).await.is_empty());
+            assert!(r.list(None, true).await.unwrap().is_empty());
             let q = r.queue().unwrap();
             let ran = d.path().join("ran");
             let script = format!("echo ran >> {}", ran.display());
@@ -67,7 +67,10 @@ fn a_submit_cut_short_by_a_panic_is_not_entered_and_runs_once_when_asked_again()
                 ))
                 .await;
             assert!(first.is_err(), "the cut short submit is refused");
-            assert!(r.list(None, true).await.is_empty(), "no job is stored");
+            assert!(
+                r.list(None, true).await.unwrap().is_empty(),
+                "no job is stored"
+            );
             let id = r
                 .start(spec(
                     Starter::User,

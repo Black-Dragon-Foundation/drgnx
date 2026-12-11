@@ -107,8 +107,19 @@ pub const TREE_SWEEP: Duration = Duration::from_secs(3600);
 pub struct FreshEmbed {
     /// Keys of the dirty set embedded and written to the cache.
     pub embedded: usize,
-    /// Keys of the dirty set still without a vector: the time limit ran out first (tier 2 fills them).
+    /// Keys of the dirty set still without a vector (tier 2 fills them).
     pub left: usize,
+    /// Why some are left: none when none are.
+    pub why: Option<FreshWhy>,
+}
+
+/// Why a query's fresh step left keys without a vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FreshWhy {
+    /// No source of the cache's model answered: the last reason (a probe's error, or that none answered in time).
+    SourceDown(String),
+    /// The time limit ran out first.
+    Timeout,
 }
 
 /// Which view answers a query about a root.
@@ -988,12 +999,15 @@ impl Project {
         let mut out = FreshEmbed {
             embedded: 0,
             left: chunks(&items),
+            why: None,
         };
         if items.is_empty() {
             return Ok(out);
         }
         let mut sources = Vec::new();
         let mut fp = None;
+        // the last probe that failed: a source that is down is a reason, never just skipped
+        let mut down: Option<String> = None;
         for s in self.inner.sources() {
             // a probe is within the limit too: a server that does not answer never holds the query
             let rest = deadline.saturating_duration_since(clock::now());
@@ -1001,7 +1015,14 @@ impl Project {
                 Some(id) => id,
                 None => match clock::timeout(rest, s.probe()).await {
                     Ok(Ok(id)) => id,
-                    Ok(Err(_)) | Err(_) => continue,
+                    Ok(Err(e)) => {
+                        down = Some(format!("{}: {}", s.id(), e.0));
+                        continue;
+                    }
+                    Err(_) => {
+                        down = Some(format!("{}: no answer within the limit", s.id()));
+                        continue;
+                    }
                 },
             };
             if id.fp.hex() == cache.fp_hex() {
@@ -1009,13 +1030,20 @@ impl Project {
                 sources.push(s);
             }
         }
-        let Some(fp) = fp else { return Ok(out) };
+        let Some(fp) = fp else {
+            out.why =
+                Some(FreshWhy::SourceDown(down.unwrap_or_else(|| {
+                    "no source states this model now".to_string()
+                })));
+            return Ok(out);
+        };
         let mut chain = SourceChain::new(fp, sources);
         chain.set_gates(false, true);
         let batch = chain.batch();
         for part in items.chunks(batch) {
             let rest = deadline.saturating_duration_since(clock::now());
             if rest.is_zero() {
+                out.why = Some(FreshWhy::Timeout);
                 break;
             }
             let filled = clock::timeout(rest, chain.fill(cache, part, clock::now())).await;
@@ -1027,8 +1055,22 @@ impl Project {
                     out.embedded += n;
                     out.left = out.left.saturating_sub(n);
                 }
-                Ok(FillOutcome::AllDown | FillOutcome::Nothing) | Err(_) => break,
+                Ok(FillOutcome::AllDown) => {
+                    out.why = Some(FreshWhy::SourceDown(down.unwrap_or_else(|| {
+                        "every source is down, held or not due".to_string()
+                    })));
+                    break;
+                }
+                Ok(FillOutcome::Nothing) => break,
+                Err(_) => {
+                    out.why = Some(FreshWhy::Timeout);
+                    break;
+                }
             }
+        }
+        // nothing is left (only path keys were dirty): no reason is owed
+        if out.left == 0 {
+            out.why = None;
         }
         // fresh is per cache: what this one now has is no longer fresh for it, and still is for the others
         Ok(out)

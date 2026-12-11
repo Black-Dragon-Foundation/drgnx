@@ -245,7 +245,7 @@ fn answer(hits: Vec<Hit>) -> Answer {
         hits,
         lag: Lag::default(),
         model: None,
-        notice: None,
+        notices: Vec::new(),
     }
 }
 

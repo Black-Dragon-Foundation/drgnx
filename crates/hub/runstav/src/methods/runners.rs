@@ -942,6 +942,9 @@ pub struct MachineLine {
     /// Extra lines under the machine: the filesystem's allocation and its alarm, the guard's and the ladder's state.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub notes: Vec<String>,
+    /// Set while the machine admits jobs by count because its probe is down or missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degraded: Option<super::hub::Degraded>,
 }
 
 /// A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.

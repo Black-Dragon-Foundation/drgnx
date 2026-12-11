@@ -38,7 +38,7 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
             let d = tempfile::tempdir().unwrap();
             let r = open(b, d.path());
             let id = ended_unrecorded(&r, d.path(), forseti::Verdict::Red).await;
-            let running = r.list(None, true).await;
+            let running = r.list(None, true).await.unwrap();
             assert!(
                 running.iter().all(|row| row.id != id),
                 "the ended job is no running row: {running:?}"
@@ -51,6 +51,62 @@ fn ghost_rows_do_not_survive_a_hub_restart() {
             assert!(
                 matches!(row.end_reason, Some(EndReason::StepFailed { .. })),
                 "{row:?}"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// [D] (a dead part shows a state) The list is the job store's. Runners that never opened run nothing, so the list is
+/// empty and true; runners whose queue did not open, or whose store cannot be read, answer an error that names why, never
+/// an empty list that says "no jobs", and the tree-busy question counts jobs it cannot read as busy.
+#[test]
+fn a_list_the_store_cannot_give_is_an_error_not_no_jobs() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let never = Runner::default();
+            assert!(
+                never.list(None, false).await.unwrap().is_empty(),
+                "nothing ever ran"
+            );
+            // the queue does not open: a folder where the store's file belongs
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_async(d.path().join("jobs.db"))
+                .await
+                .unwrap();
+            let down = open(b, d.path());
+            let e = down
+                .list(None, false)
+                .await
+                .expect_err("the runners are down");
+            assert!(e.message.contains("the jobs are down"), "{}", e.message);
+            assert!(e.message.contains("the job store"), "{}", e.message);
+            assert!(
+                down.busy_in(d.path()).await,
+                "jobs that cannot be read are not shown absent"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// [D] (a dead part shows a state) The queue's owner is gone while the runners are open: the list is an error naming
+/// the store, not an empty list.
+#[test]
+fn a_list_over_a_stopped_queue_is_an_error() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let r = open(b, d.path());
+        assert!(r.shutdown_queue(b).is_some(), "the owner ended");
+        saman::block_on_current(async move {
+            let e = stund::real::timeout(Duration::from_secs(30), r.list(None, false))
+                .await
+                .expect("the list answers")
+                .expect_err("the store cannot be read");
+            assert!(
+                e.message.contains("the job store could not be read"),
+                "{}",
+                e.message
             );
         })
     })
