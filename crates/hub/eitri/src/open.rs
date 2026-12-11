@@ -241,8 +241,40 @@ pub(crate) fn raw_open(
     if matches!(how, How::Pin(Kind::Dir)) {
         oflags |= OFlags::DIRECTORY;
     }
-    rustix::fs::openat(dir.unwrap_or(rustix::fs::CWD), path, oflags, Mode::empty())
-        .map_err(|e| refused(e, path))
+    let real = through_root_link(Path::new("/"), 0, path);
+    rustix::fs::openat(
+        dir.unwrap_or(rustix::fs::CWD),
+        &*real,
+        oflags,
+        Mode::empty(),
+    )
+    .map_err(|e| refused(e, path))
+}
+
+/// The system volume's root holds links that the system itself owns (macOS: `/var`, `/tmp` and `/etc` point into
+/// `/private`). `$TMPDIR` is under `/var`, so every temporary folder has one in its path, and `O_NOFOLLOW_ANY`
+/// refuses it. No name is listed here: the link is read from the disk. If the first folder of the absolute PATH
+/// under ROOT is a link that OWNER (the system's user, 0) owns, its target replaces it, once. A link that anyone
+/// else owns, or one deeper in the path, is still refused.
+#[cfg(any(target_os = "macos", test))]
+fn through_root_link<'a>(root: &Path, owner: u32, path: &'a Path) -> std::borrow::Cow<'a, Path> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(rest) = path.strip_prefix(root) else {
+        return std::borrow::Cow::Borrowed(path);
+    };
+    let mut parts = rest.components();
+    let Some(Component::Normal(first)) = parts.next() else {
+        return std::borrow::Cow::Borrowed(path);
+    };
+    let link = root.join(first);
+    let system_link = std::fs::symlink_metadata(&link)
+        .is_ok_and(|m| m.file_type().is_symlink() && m.uid() == owner);
+    match std::fs::read_link(&link) {
+        Ok(target) if system_link => {
+            std::borrow::Cow::Owned(root.join(target).join(parts.as_path()))
+        }
+        _ => std::borrow::Cow::Borrowed(path),
+    }
 }
 
 /// Every other OS: no open that refuses links, so nothing opens (fails closed). Android never gets here (it takes
@@ -294,6 +326,7 @@ mod tests {
     use std::fs;
     use std::os::fd::AsFd;
     use std::os::unix::fs::{MetadataExt, symlink};
+    use std::path::PathBuf;
 
     fn tree() -> (tempfile::TempDir, OwnedFd) {
         let root = tempfile::tempdir().unwrap();
@@ -304,6 +337,35 @@ mod tests {
         symlink("../b/f", root.path().join("a/lf")).unwrap();
         let fd = fs::File::open(root.path()).unwrap().into();
         (root, fd)
+    }
+
+    #[test]
+    fn a_root_link_the_system_owns_is_read_from_the_disk_and_followed_once() {
+        // a volume root of our own: `var` is a link into `private/var`
+        let (root, _fd) = tree();
+        let r = root.path();
+        fs::create_dir_all(r.join("private/var/folders")).unwrap();
+        symlink("private/var", r.join("var")).unwrap();
+        let owner = fs::symlink_metadata(r.join("var")).unwrap().uid();
+        let go = |owner: u32, p: &Path| through_root_link(r, owner, p).into_owned();
+        assert_eq!(
+            go(owner, &r.join("var/folders/x")),
+            r.join("private/var/folders/x")
+        );
+        assert_eq!(go(owner, &r.join("var")), r.join("private/var"));
+        // another owner: left as it is, so the open refuses it
+        assert_eq!(
+            go(owner + 1, &r.join("var/folders/x")),
+            r.join("var/folders/x")
+        );
+        // not a link, not under the root, deeper than the first folder: left as it is
+        for same in [
+            r.join("b/f"),
+            PathBuf::from("/elsewhere/var/f"),
+            r.join("a/l/f"),
+        ] {
+            assert_eq!(go(owner, &same), same);
+        }
     }
 
     #[test]
