@@ -232,3 +232,64 @@ proptest::proptest! {
         .expect("the test thread takes the token")?;
     }
 }
+
+/// An owner that keeps the set behind a lock and takes no turn of its own: `edit_in` alone must keep the numbers apart.
+struct Door(std::sync::Arc<std::sync::Mutex<Docs>>, DocId);
+
+impl skjal::Slot for Door {
+    fn with<R>(&self, f: impl FnOnce(&mut Document) -> villa::Result<R>) -> villa::Result<R> {
+        f(saman::lock(&self.0).get_mut(self.1)?)
+    }
+}
+
+#[test]
+fn two_edit_in_calls_of_one_writer_on_two_documents_never_draw_the_same_number() {
+    saman::entry(|b| {
+        const N: usize = 200;
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let (pa, pb) = (file(b, &sb, "a.txt", ""), file(b, &sb, "b.txt", ""));
+        let (da, db) = (open(b, &pa, &root), open(b, &pb, &root));
+        let ids = [da.id, db.id];
+        let mut docs = Docs::new();
+        docs.insert(da);
+        docs.insert(db);
+        let docs = std::sync::Arc::new(std::sync::Mutex::new(docs));
+        let threads: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                let door = Door(docs.clone(), id);
+                saman::spawn_thread("edit-in", move |b| {
+                    for _ in 0..N {
+                        skjal::edit_in(b, &door, ME, ins(0, "x")).expect("an edit");
+                    }
+                })
+                .expect("a thread")
+            })
+            .collect();
+        for t in threads {
+            saman::join(b, t).expect("an editor ends");
+        }
+        for id in ids {
+            let journal = saman::lock(&docs)
+                .get(id)
+                .expect("open")
+                .journal_sync()
+                .expect("the journal is open");
+            journal.sync(b).expect("sync");
+        }
+        let numbers: Vec<u64> = ids
+            .iter()
+            .flat_map(|id| events(b, &root, *id))
+            .map(|e| e.id.seq)
+            .collect();
+        let unique: std::collections::BTreeSet<u64> = numbers.iter().copied().collect();
+        assert_eq!(numbers.len(), 2 * N, "every edit is one event");
+        assert_eq!(
+            unique.len(),
+            2 * N,
+            "two events of one writer have one number"
+        );
+    })
+    .unwrap();
+}

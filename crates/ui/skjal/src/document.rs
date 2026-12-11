@@ -236,10 +236,13 @@ pub trait Slot {
 
 /// The edit `e` by `by` in the document `slot` holds, piece by piece: each is checked and built, queued in the journal
 /// and then taken by the document, in that order (the journal first). The journal's open and its append wait on the
-/// disk, so they run with no lock held; the document is locked for each short step. The caller lets one edit of a writer
-/// run at a time (a `saman::Serial` turn): staging draws the writer's next number and the commit takes it.
+/// disk, so they run with no lock held; the document is locked for each short step. Staging draws the writer's next
+/// number and the commit takes it, so a piece runs in the number space's turn (`SeqSpace::enter`), from the draw to the
+/// commit: no two pieces of the set draw one number, whoever calls and whatever the caller's own order.
 pub fn edit_in<S: Slot>(b: &saman::Blocking, slot: &S, by: WriterId, e: Edit) -> villa::Result<()> {
+    let space = slot.with(|d| Ok(d.space.clone()))?;
     for piece in slot.with(|d| d.pieces(e))? {
+        // the journal's open reads the root's journals in the space's turn itself: it runs before this piece's turn
         if let Some(plan) = slot.with(|d| Ok(d.journal_plan()))? {
             let journal = plan.open(b)?;
             slot.with(|d| {
@@ -247,6 +250,7 @@ pub fn edit_in<S: Slot>(b: &saman::Blocking, slot: &S, by: WriterId, e: Edit) ->
                 Ok(())
             })?;
         }
+        let _turn = space.enter(b);
         let (staged, journal) = slot.with(|d| Ok((d.stage(by, piece)?, d.journal_handle())))?;
         if let Some(j) = journal {
             j.append(b, staged.event())?;
