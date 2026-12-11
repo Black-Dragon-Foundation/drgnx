@@ -1,6 +1,8 @@
 //! T1 tests of the pointer against nh-recorder: motion in device pixels, scroll frames, cursor shapes and press serials.
 //! The harness is `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

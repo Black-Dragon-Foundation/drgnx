@@ -4,6 +4,8 @@
 //! commits that are not counted (5), an ack in the middle of a wait (6) and readiness without any compositor event (7).
 //! The harness is `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

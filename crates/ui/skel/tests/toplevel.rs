@@ -1,6 +1,8 @@
 //! T1 tests of xdg toplevels against nh-recorder: configure sequencing, states, close and decoration negotiation.
 //! The harness is `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

@@ -1,6 +1,8 @@
 //! The keyboard.  T0 tests drive `Xkb` and `RepeatState` directly (they need xkeyboard-config and the X11 locale
 //! data, which the check container installs); the T1 test runs against nh-recorder (harness: `common/mod.rs`).
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 #[allow(clippy::module_inception)]

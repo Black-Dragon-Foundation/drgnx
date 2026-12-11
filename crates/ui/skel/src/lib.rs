@@ -27,7 +27,7 @@ pub mod trace;
 pub mod units;
 pub mod vars;
 pub mod wait;
-#[cfg(feature = "wayland")]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 pub mod wayland;
 pub mod wheel;
 
@@ -35,28 +35,31 @@ use api::{ShellBackend, ShellResult};
 use std::ffi::CStr;
 
 /// Connect to `display` (`None`: the environment's).  The backends are added here as they are written.
-#[cfg(feature = "wayland")]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 pub fn open(b: &saman::Blocking, display: Option<&CStr>) -> ShellResult<Box<dyn ShellBackend>> {
     let shell = wayland::WaylandShell::open(b, display)?;
     Ok(Box::new(shell))
 }
 
 /// macOS: the AppKit backend, on the main thread; there is no display name.
-#[cfg(all(not(feature = "wayland"), feature = "macos", target_os = "macos"))]
+#[cfg(all(feature = "macos", target_os = "macos"))]
 pub fn open(_display: Option<&CStr>) -> ShellResult<Box<dyn ShellBackend>> {
     Ok(Box::new(macos::MacShell::open()?))
 }
 
 /// Without a backend (the Android check builds without `wayland`), nothing can connect.
-#[cfg(not(any(feature = "wayland", all(feature = "macos", target_os = "macos"))))]
+#[cfg(not(any(
+    all(feature = "wayland", target_os = "linux"),
+    all(feature = "macos", target_os = "macos")
+)))]
 pub fn open(_display: Option<&CStr>) -> ShellResult<Box<dyn ShellBackend>> {
     Err(api::ShellError::Unsupported)
 }
 
-#[cfg(feature = "wayland")]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 pub use wayland::reader::is_reader_thread;
 /// Whether the calling thread is a backend's reader thread: never, without a backend.
-#[cfg(not(feature = "wayland"))]
+#[cfg(not(all(feature = "wayland", target_os = "linux")))]
 pub fn is_reader_thread() -> bool {
     false
 }

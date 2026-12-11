@@ -1,6 +1,8 @@
 //! T1 tests of the bell, idle inhibit, xdg-foreign handles, activation tokens and sessions against nh-recorder.
 //! `NH_RECORDER` names the recorder binary; each test starts its own with a temporary `XDG_RUNTIME_DIR`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

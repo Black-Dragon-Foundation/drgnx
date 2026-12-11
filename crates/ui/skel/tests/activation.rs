@@ -1,6 +1,8 @@
 //! T1 tests of xdg-activation against nh-recorder: a token from the environment, and a token the shell requests.
 //! `NH_RECORDER` names the recorder binary; each test starts its own with a temporary `XDG_RUNTIME_DIR`.
 
+#![cfg(target_os = "linux")]
+
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::{ShellBackend, ShellError, WindowDesc};

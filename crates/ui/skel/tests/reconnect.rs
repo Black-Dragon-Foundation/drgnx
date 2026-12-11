@@ -4,6 +4,8 @@
 //! The descriptor and thread counts of the twenty-cycle tests are the process's, so every test here holds `SERIAL`:
 //! those two exclusively, the others shared.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

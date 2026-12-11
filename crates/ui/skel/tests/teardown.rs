@@ -1,6 +1,8 @@
 //! T1 test of closing the shell after the display went: nothing it opened stays behind.  Alone in its binary, so that
 //! the process's descriptor and thread counts are this test's own.  The harness is `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

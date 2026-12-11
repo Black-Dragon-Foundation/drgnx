@@ -3,6 +3,8 @@
 //! errors (`invalid_grab`, `not_the_topmost_popup`) as protocol errors, which end the connection.  The harness is
 //! `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

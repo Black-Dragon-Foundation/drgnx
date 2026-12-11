@@ -16,6 +16,10 @@ pub mod models;
 pub mod project;
 pub mod raster;
 pub mod render;
+#[cfg(target_os = "linux")]
+pub mod run;
+#[cfg(not(target_os = "linux"))]
+#[path = "run_other.rs"]
 pub mod run;
 pub mod scene;
 pub mod self_check;

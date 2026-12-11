@@ -72,10 +72,10 @@ pub fn error(e: ShellError, what: &str) -> villa::Error {
     base(format!("The window could not {what}.")).with_detail(format!("{e:?}"))
 }
 
-#[cfg(feature = "wayland")]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 pub use native::Native;
 
-#[cfg(feature = "wayland")]
+#[cfg(all(feature = "wayland", target_os = "linux"))]
 mod native {
     use super::*;
     use crate::api::ShellBackend;

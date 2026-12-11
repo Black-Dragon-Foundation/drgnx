@@ -2,6 +2,8 @@
 //! starts its own recorder with a temporary `XDG_RUNTIME_DIR` and connects by absolute socket path.  The recorder's
 //! `offer` stands in for another client that owns a selection, its `read` for another client that pastes.
 
+#![cfg(target_os = "linux")]
+
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use rustix::process::{Pid, Signal, kill_process};

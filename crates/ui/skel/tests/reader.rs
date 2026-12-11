@@ -1,6 +1,8 @@
 //! T1 tests of the connection, the capabilities and the reader thread, against nh-recorder.
 //! The harness is `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

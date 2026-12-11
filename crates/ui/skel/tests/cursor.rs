@@ -1,6 +1,8 @@
 //! T1 tests of the cursor against nh-recorder: the Xcursor theme without `wp_cursor_shape_manager_v1`, and the hidden
 //! pointer.  `NH_RECORDER` names the recorder binary; each test starts its own with a temporary `XDG_RUNTIME_DIR`.
 
+#![cfg(target_os = "linux")]
+
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::{NHSHELL_CURSOR_HIDDEN, NHSHELL_CURSOR_TEXT, ShellBackend, WindowDesc};

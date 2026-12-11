@@ -46,13 +46,6 @@ kvardi.workspace = true
 eitri.workspace = true  # the compositor socket's connect
 glitnir = { path = "../glitnir", version = "0.1.0" }
 mot = { path = "../../std/mot", version = "0.1.0" }  # the corner caps' gap colour
-wayland-client = { version = "0.31", optional = true }
-wayland-cursor = { version = "0.31", optional = true }
-wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
-wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }
-wayland-scanner = { version = "0.31", optional = true }
-xkbcommon = { version = "0.9", default-features = false, optional = true }
-rustix = { version = "1", features = ["fs", "mm", "event", "pipe", "net", "process"], optional = true }
 libc = { workspace = true }
 # text and the system's fonts, as librsvg has them; no raster images inside SVG (their decoders would duplicate Glitnir's)
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
@@ -60,6 +53,16 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 [dev-dependencies]
 raun.workspace = true
 tempfile.workspace = true  # each recorder test's scratch folder
+
+# Wayland is Linux's: no other target has these crates in its graph, whatever features are on
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", optional = true }
+wayland-cursor = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", features = ["client_system"], optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"], optional = true }
+wayland-scanner = { version = "0.31", optional = true }
+xkbcommon = { version = "0.9", default-features = false, optional = true }
+rustix = { version = "1", features = ["fs", "mm", "event", "pipe", "net", "process"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", features = ["exception"], optional = true }

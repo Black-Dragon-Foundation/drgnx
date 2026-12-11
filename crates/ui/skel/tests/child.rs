@@ -3,6 +3,8 @@
 //! temporary `XDG_RUNTIME_DIR`.  The recorder's `tree` reply has sorted keys, so each surface's object opens with
 //! `{"above":`.
 
+#![cfg(target_os = "linux")]
+
 use glitnir::geom::Rect;
 use kvardi::Px;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};

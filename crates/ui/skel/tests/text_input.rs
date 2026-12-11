@@ -3,6 +3,8 @@
 //! cut to 4000 bytes, and the preedit cleared when focus is lost.  Each test starts its own recorder with a temporary
 //! `XDG_RUNTIME_DIR`.  Windows are bare surfaces, as in the keyboard tests: their id is the surface's protocol id.
 
+#![cfg(target_os = "linux")]
+
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fd::BorrowedFd;
 use skel::api::*;

@@ -2,6 +2,8 @@
 //! point, the touch-down serial a popup grab may use, and the pinch's cumulative scale.  The harness is
 //! `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

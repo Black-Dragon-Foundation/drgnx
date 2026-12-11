@@ -2,6 +2,8 @@
 //! `dnd_motion`, `dnd_leave`, `dnd_drop`, checked through `dnd_log`), and drags out of it, with the recorder as the
 //! foreign target (`drag_target`, `drag_drop`, `drag_cancel`, `drag_log`).  The harness is `common/mod.rs`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::*;

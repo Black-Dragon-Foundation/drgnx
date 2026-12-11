@@ -3,6 +3,8 @@
 //! viewporter, per-window pacing and the nine-slice shadow.
 //! test-pattern: real compositor (`ritari`), one recorder per test.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::{Recorder, number, sync};
