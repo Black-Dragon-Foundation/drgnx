@@ -741,6 +741,7 @@ impl Queue {
                 images,
                 on_battery,
                 sampled_ms,
+                running,
                 ..
             } => {
                 if st
@@ -768,7 +769,11 @@ impl Queue {
                         on_battery,
                     });
                 }
-                return;
+                // what it holds started, as it says now: an attempt it said it holds and no more is gone from there
+                AEvent::Ready {
+                    runner: runner.into(),
+                    running,
+                }
             }
             Frame::KeyUse { r, name, at } => {
                 // the runner's word: recorded as runner-reported, for an attempt the hub placed there only

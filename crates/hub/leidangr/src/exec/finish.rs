@@ -5,11 +5,10 @@ use crate::runners::job::Phase;
 /// The answer to the user's stop of job ID, one the queue made itself (an artifact's build), from what the job store
 /// said of the stop (STOPPED). It has no folder, so the row is the made one.
 pub(super) fn queue_stop_answer(id: &str, stopped: villa::Result<Phase>) -> Result<ExecRow, Error> {
-    stopped
-        .ok()
-        .filter(|p| p.ended().is_some())
-        .map(|_| stopped_row(id))
-        .ok_or_else(|| no_job(id))
+    match stopped {
+        Ok(_) => Ok(stopped_row(id)),
+        Err(e) => Err(error(ErrorCode::InvalidParams, e.message().to_string())),
+    }
 }
 
 impl Inner {

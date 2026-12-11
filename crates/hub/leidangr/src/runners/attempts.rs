@@ -351,7 +351,26 @@ impl Core {
                 }
             }
             Event::Hello { runner, listed } => self.hello(&runner, &listed, &mut out),
-            Event::Ready { .. } => {}
+            Event::Ready { runner, running } => {
+                let gone: Vec<_> = self
+                    .attempts
+                    .iter()
+                    .filter(|((job, attempt), a)| {
+                        a.runner == runner
+                            && a.held
+                            && a.state == AttemptState::Running
+                            && !running.contains(&JobRef {
+                                job: job.clone(),
+                                attempt: *attempt,
+                                nonce: a.nonce,
+                            })
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for key in gone {
+                    self.end(&key, RUNNER_LOST, &mut out);
+                }
+            }
             Event::GraceEnded { job, attempt } => {
                 let key = (job, attempt);
                 if self
