@@ -558,7 +558,7 @@ fn proc_strings(b2: &saman::Blocking, pid: u32, environ: bool) -> R<Vec<String>>
 }
 
 #[cfg(target_os = "macos")]
-fn proc_strings(pid: u32, environ: bool) -> R<Vec<String>> {
+fn proc_strings(_b: &saman::Blocking, pid: u32, environ: bool) -> R<Vec<String>> {
     let mut argmax: libc::c_int = 0;
     let mut size = std::mem::size_of::<libc::c_int>();
     let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
@@ -649,7 +649,7 @@ fn environ_refused(b: &saman::Blocking, pid: u32) -> R {
 /// macOS's protection is `PT_DENY_ATTACH`, which only an attach would show (and it signals the attacher): nothing is
 /// checked here; a hub that could not deny it refuses keys and says so (`server::harden`).
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn environ_refused(_pid: u32) -> R {
+fn environ_refused(_b: &saman::Blocking, _pid: u32) -> R {
     Ok(())
 }
 

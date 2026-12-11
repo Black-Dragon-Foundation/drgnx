@@ -346,6 +346,7 @@ fn seatbelt_prepared(run: macos::Run) -> Prepared {
 }
 
 /// What the look for the host's bwrap found.
+#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Probed {
     /// A root-owned bwrap, and the version it prints.
@@ -360,12 +361,6 @@ pub(crate) enum Probed {
 #[cfg(target_os = "linux")]
 pub(crate) fn host_bwrap(b: &saman::Blocking, only: Option<&std::path::Path>) -> Probed {
     linux::bwrap::probe(b, only)
-}
-
-/// The bwrap this host has: none off Linux.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn host_bwrap(_b: &saman::Blocking, _only: Option<&std::path::Path>) -> Probed {
-    Probed::Absent
 }
 
 /// Whether this host is macOS, and then whether `/usr/bin/sandbox-exec` is there where only root can change it.

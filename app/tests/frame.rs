@@ -314,6 +314,8 @@ mod window {
         .unwrap();
     }
 
+    // the Wayland shell is Linux's
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_frame_commits_every_layer_atomically() {
         saman::entry(|b2| {

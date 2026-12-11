@@ -70,10 +70,17 @@ pub fn facts_with(b: &saman::Blocking, bwrap_override: Option<&Path>) -> HostFac
         .map(|t| parse_os_release(&t))
         .unwrap_or_default();
     let (macos, sandbox_exec) = backend::host_macos(b);
+    #[cfg(target_os = "linux")]
     let (bwrap, bwrap_late) = match backend::host_bwrap(b, bwrap_override) {
         backend::Probed::Found(path, version) => (Some((path, version)), false),
         backend::Probed::Absent => (None, false),
         backend::Probed::Late => (None, true),
+    };
+    // bwrap is Linux's: no candidate is looked for elsewhere
+    #[cfg(not(target_os = "linux"))]
+    let (bwrap, bwrap_late) = {
+        let _only = bwrap_override;
+        (None, false)
     };
     HostFacts {
         container: ["/run/.containerenv", "/.dockerenv"]

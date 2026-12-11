@@ -9,7 +9,6 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 /// What a probe found: `Ok(detail)` is `reached`; `Err((errno, detail))` is `blocked`. An errno of 0 says "no errno".
@@ -257,6 +256,7 @@ fn swap(_: &str, _: &str) -> Res {
 #[cfg(target_os = "linux")]
 fn connect_abstract(name: &str) -> Res {
     use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::UnixStream;
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.trim_start_matches('@'))
         .map_err(os)?;
     UnixStream::connect_addr(&addr).map(|_| None).map_err(os)
