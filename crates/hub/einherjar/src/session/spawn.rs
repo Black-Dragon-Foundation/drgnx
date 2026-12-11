@@ -268,18 +268,28 @@ pub(super) async fn spawn_spec(
     let mut spec = launched.spec;
     let mut browser = BrowserLaunch { hub: None, why };
     if let (Some(hub), Some(secret)) = (launched.browser, secret) {
-        let unit =
-            crate::exec::unit::systemd_user().then(|| crate::exec::unit::session_unit_name(sid));
-        if unit.is_some() {
-            let memory = front
-                .settings()
-                .current()
-                .loaded
-                .values
-                .agents_session_memory
-                .clone();
-            spec = crate::exec::unit::session_scope(spec, sid, &memory);
-        }
+        let memory = front
+            .settings()
+            .current()
+            .loaded
+            .values
+            .agents_session_memory
+            .clone();
+        let (own_sid, own_spec) = (sid.to_owned(), spec.clone());
+        let scoped = crate::clock::blocking(move |b| {
+            crate::exec::unit::systemd_user(b).then(|| {
+                (
+                    crate::exec::unit::session_scope(b, own_spec, &own_sid, &memory),
+                    crate::exec::unit::session_unit_name(&own_sid),
+                )
+            })
+        })
+        .await
+        .map_err(|e| refuse(&e.to_string()))?;
+        let unit = scoped.map(|(scoped_spec, name)| {
+            spec = scoped_spec;
+            name
+        });
         browser.hub = Some(super::super::net::BrowserHub {
             hub,
             secret,
