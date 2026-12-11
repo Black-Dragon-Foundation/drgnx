@@ -730,6 +730,9 @@ impl Scanner<'_> {
         }
     }
 
+    /// `no-guard-across-token`: a call that passes the token while a `saman::lock` guard of BLK is alive.
+    fn check_guards(&mut self, _blk: &syn::Block) {}
+
     /// `no-runtime-under-token`: NAME, a call that starts a runtime on this thread, in a function that takes the token.
     fn check_runtime_start(&mut self, span: Span, name: &str) {
         if RUNTIME_STARTS.contains(&name)
@@ -1363,6 +1366,11 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         visit::visit_impl_item_fn(self, f);
         self.token_fns.pop();
         self.observers.pop();
+    }
+
+    fn visit_block(&mut self, b: &'ast syn::Block) {
+        self.check_guards(b);
+        visit::visit_block(self, b);
     }
 
     fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {

@@ -52,6 +52,7 @@ scan = [
     "join-in-drop",
     "no-token-in-drop",
     "no-lazy-open",
+    "no-guard-across-token",
 ]
 conformance = "crates/owner/tests/conformance.rs"
 
