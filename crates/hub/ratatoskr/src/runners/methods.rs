@@ -160,6 +160,8 @@ mod on {
         }
         #[cfg(target_os = "macos")]
         {
+            // `sysctlbyname` reads no file: the token is shown for the one place that does (Linux's `boot_id`)
+            let _only_when_used_elsewhere = b;
             let mut buf = [0u8; 64];
             let mut len = buf.len();
             // SAFETY: a NUL-terminated name, a buffer of LEN bytes and its length; no new value
