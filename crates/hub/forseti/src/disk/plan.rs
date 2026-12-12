@@ -157,26 +157,43 @@ pub fn plan(
     run.out
 }
 
-/// The ids that the `keep-newest` rule holds: the newest N of each name within a kind, active items counted.
+/// The ids that the `keep-newest` rule holds: the newest N of each name within a kind, active items counted. A project
+/// that sets its own `keep-newest` for the kind holds the newest of its own items of a name by its N, in place of the
+/// kind's (the resolver clamped it to the kind's).
 fn newest_held<'a>(items: &'a [Entry], p: &DiskPolicy) -> BTreeSet<&'a str> {
     let mut held = BTreeSet::new();
     for kind in ItemKind::ALL {
-        let Some(n) = p.kind(kind).keep_newest else {
-            continue;
+        let own_n = |owner: &str| {
+            p.projects
+                .get(owner)
+                .and_then(|c| c.kinds.get(&kind))
+                .and_then(|k| k.keep_newest)
         };
-        let mut by_name: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        // by (the project when it has its own N, the name): the rule's N and the items it counts
+        let mut by_name: BTreeMap<(Option<&str>, &str), (u32, Vec<&Entry>)> = BTreeMap::new();
         for e in items.iter().filter(|e| e.item.kind == kind) {
             let name = e.item.name.as_deref().unwrap_or(&e.item.id);
-            by_name.entry(name).or_default().push(e);
+            let (owner, n) = match own_n(&e.item.owner) {
+                Some(n) => (Some(e.item.owner.as_str()), n),
+                None => match p.kind(kind).keep_newest {
+                    Some(n) => (None, n),
+                    None => continue,
+                },
+            };
+            by_name
+                .entry((owner, name))
+                .or_insert((n, vec![]))
+                .1
+                .push(e);
         }
-        for list in by_name.values_mut() {
+        for (n, list) in by_name.values_mut() {
             list.sort_by(|a, b| {
                 b.item
                     .created
                     .cmp(&a.item.created)
                     .then_with(|| a.item.id.cmp(&b.item.id))
             });
-            held.extend(list.iter().take(n as usize).map(|e| e.item.id.as_str()));
+            held.extend(list.iter().take(*n as usize).map(|e| e.item.id.as_str()));
         }
     }
     held
