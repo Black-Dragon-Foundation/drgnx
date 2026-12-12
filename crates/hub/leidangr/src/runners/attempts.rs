@@ -992,7 +992,11 @@ mod tests {
             attempt: 1,
             offset: 7,
         };
-        assert_eq!(c.step(701, Event::Tick), [ask.clone()], "asked");
+        assert_eq!(
+            c.step(701, Event::Tick),
+            std::slice::from_ref(&ask),
+            "asked"
+        );
         assert_eq!(c.step(702, Event::Tick), [], "asked once");
         assert_eq!(state(&c), AttemptState::Running);
         // no word after the wait: ended, with its reason, back to the queue
