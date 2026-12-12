@@ -157,6 +157,9 @@ pub fn plan(
     run.out
 }
 
+/// What `keep-newest` counts together: the items of one name, of one project when it sets its own number.
+type Group<'a> = (Option<&'a str>, &'a str);
+
 /// The ids that the `keep-newest` rule holds: the newest N of each name within a kind, active items counted. A project
 /// that sets its own `keep-newest` for the kind holds the newest of its own items of a name by its N, in place of the
 /// kind's (the resolver clamped it to the kind's).
@@ -170,7 +173,7 @@ fn newest_held<'a>(items: &'a [Entry], p: &DiskPolicy) -> BTreeSet<&'a str> {
                 .and_then(|k| k.keep_newest)
         };
         // by (the project when it has its own N, the name): the rule's N and the items it counts
-        let mut by_name: BTreeMap<(Option<&str>, &str), (u32, Vec<&Entry>)> = BTreeMap::new();
+        let mut by_name: BTreeMap<Group, (u32, Vec<&Entry>)> = BTreeMap::new();
         for e in items.iter().filter(|e| e.item.kind == kind) {
             let name = e.item.name.as_deref().unwrap_or(&e.item.id);
             let (owner, n) = match own_n(&e.item.owner) {
