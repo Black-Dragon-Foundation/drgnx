@@ -27,6 +27,22 @@ impl Queue {
             self.apply(b, st, effects, now, &mut t.outcomes);
             Self::put_attempts(st, &job);
         }
+        // a running attempt silent past its wall maximum is asked once, then ended: the hub's own bound
+        let effects = st.attempts.step(now, AEvent::Tick);
+        let jobs: std::collections::BTreeSet<String> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ResumeLog { job, .. }
+                | Effect::Requeue { job, .. }
+                | Effect::Lost { job }
+                | Effect::Verdict { job, .. } => Some(job.clone()),
+                _ => None,
+            })
+            .collect();
+        self.apply(b, st, effects, now, &mut t.outcomes);
+        for job in jobs {
+            Self::put_attempts(st, &job);
+        }
         // what ended outside a tick (a release, a stop, a need's cascade at entry) is told now
         t.outcomes.append(&mut st.outbox);
         // the store's retention (the old ended jobs and every table that grows beside them), at the first tick and once a

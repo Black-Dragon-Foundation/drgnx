@@ -295,6 +295,8 @@ impl Core {
                 Some(_) => {
                     if let Some(a) = self.get_mut(&r) {
                         a.held = true;
+                        a.heard = now;
+                        a.asked = None;
                         if matches!(a.state, AttemptState::Offered) {
                             a.state = AttemptState::Running;
                         }
@@ -304,6 +306,10 @@ impl Core {
             Event::FrameFrom { runner, r } => {
                 if self.frame_ok(&runner, &r).is_none() {
                     out.push(ignore(&runner, &r, "a frame"));
+                } else if let Some(a) = self.get_mut(&r) {
+                    // any frame of it is word from its runner: the ask past its wall maximum is answered
+                    a.heard = now;
+                    a.asked = None;
                 }
             }
             Event::Refused { runner, r } => match self.frame_ok(&runner, &r) {
@@ -379,7 +385,7 @@ impl Core {
                     self.detach(now, &key, &mut out);
                 }
             }
-            Event::Hello { runner, listed } => self.hello(&runner, &listed, &mut out),
+            Event::Hello { runner, listed } => self.hello(now, &runner, &listed, &mut out),
             Event::Ready { runner, running } => {
                 let gone: Vec<_> = self
                     .attempts
@@ -420,8 +426,38 @@ impl Core {
                     self.end(&key, PREEMPTED, &mut out);
                 }
             }
-            // stub: nothing is asked and nothing ends
-            Event::Tick => {}
+            Event::Tick => {
+                // a running attempt with no frame past its wall maximum is asked once; with no word ASK_WAIT_S later it
+                // ends. The hub does not wait for its runner's retry: the attempt reaches an end on the hub's own clock.
+                let keys: Vec<_> = self
+                    .attempts
+                    .iter()
+                    .filter(|(_, a)| a.state == AttemptState::Running && a.box_s > 0)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for key in keys {
+                    let a = self.attempts.get_mut(&key).expect("an attempt");
+                    match a.asked {
+                        None if now > a.heard.saturating_add(a.box_s) => {
+                            a.asked = Some(now);
+                            out.push(Effect::ResumeLog {
+                                job: key.0.clone(),
+                                attempt: key.1,
+                                offset: a.log_offset,
+                            });
+                        }
+                        Some(t) if now >= t.saturating_add(ASK_WAIT_S) => {
+                            self.end_why(
+                                &key,
+                                RUNNER_LOST,
+                                Some(EndWhy::NoWordPastWallMax),
+                                &mut out,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
             Event::Cancel { job } => {
                 let Some(row) = self.jobs.get_mut(&job) else {
                     return out;
@@ -524,8 +560,20 @@ impl Core {
     /// KEY ends without a verdict from its runner: cancelled if its job is, else requeued if restartable, else lost.
     /// A late attempt (not its job's current one) ends lost, saying nothing: its job has moved on.
     fn end(&mut self, key: &(String, u32), reason: &str, out: &mut Vec<Effect>) {
+        self.end_why(key, reason, None, out);
+    }
+
+    /// [`Self::end`], keeping WHY, the typed reason the hub ended it on its own account (none: its runner's loss).
+    fn end_why(
+        &mut self,
+        key: &(String, u32),
+        reason: &str,
+        why: Option<EndWhy>,
+        out: &mut Vec<Effect>,
+    ) {
         let row = self.jobs.get(&key.0).cloned();
         let a = self.attempts.get_mut(key).expect("an attempt");
+        a.why = why;
         let current = row.as_ref().is_some_and(|j| j.current == key.1);
         match row {
             Some(j) if current && j.cancelled => {
@@ -555,7 +603,7 @@ impl Core {
     /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored: one that runs is cancelled
     /// (nobody waits for it, and it holds the machine: serve frame loop design, 7b), and once it no longer runs the
     /// runner is told `done`, so its folder goes.
-    fn hello(&mut self, runner: &str, listed: &[Listed], out: &mut Vec<Effect>) {
+    fn hello(&mut self, now: u64, runner: &str, listed: &[Listed], out: &mut Vec<Effect>) {
         let mut alive = Vec::new();
         let mut running = Vec::new();
         for l in listed {
@@ -595,6 +643,9 @@ impl Core {
                 s if s.open() && listed_alive => {
                     a.state = AttemptState::Running;
                     a.held = running.contains(&key);
+                    // the runner names it: word from its runner
+                    a.heard = now;
+                    a.asked = None;
                     out.push(Effect::ResumeLog {
                         job: key.0.clone(),
                         attempt: key.1,
@@ -611,7 +662,10 @@ impl Core {
                         });
                     }
                 }
-                s if s.open() => self.end(&key, RUNNER_LOST, out),
+                // the hub holds it open and its runner does not know it: the typed reason says so
+                s if s.open() => {
+                    self.end_why(&key, RUNNER_LOST, Some(EndWhy::RunnerDoesNotKnowIt), out)
+                }
                 // a late attempt still running there: its log and result are kept as that attempt's
                 AttemptState::Requeued if listed_alive => out.push(Effect::ResumeLog {
                     job: key.0.clone(),

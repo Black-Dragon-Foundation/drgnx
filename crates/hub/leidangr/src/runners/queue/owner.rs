@@ -501,6 +501,7 @@ fn kind_of(m: &Msg) -> String {
                     .unwrap_or_else(|| "frame".into()),
             },
             LinkEvent::Logged { .. } => "logged".into(),
+            LinkEvent::LogGap { .. } => "log-gap".into(),
             LinkEvent::Clock { .. } => "clock".into(),
             LinkEvent::Lost { .. } => "lost".into(),
             LinkEvent::Bye { .. } => "bye".into(),

@@ -335,12 +335,30 @@ pub const CPU_LIMIT_MIN_RUNS: usize = 10;
 /// The least a learned CPU limit is, in CPU seconds.
 pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 
-/// The CPU limit of a job, in CPU seconds, from the history of its key (stub: none): the larger of 3 times the p95 and 2
+/// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2
 /// times the largest `cpu_s` of the undisturbed cold passes of the runners SAME_CLASS names (the same CPU model and
 /// architecture), and [`CPU_LIMIT_FLOOR_S`]; none under [`CPU_LIMIT_MIN_RUNS`] such runs (the pack's maximum stands).
 /// A machine under load stretches a job's wall time, not its CPU time, so this limit does not end a correct job there.
-pub fn cpu_limit_s(_rows: &[HistRow], _same_class: &dyn Fn(&HistRow) -> bool) -> Option<u64> {
-    None
+pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<u64> {
+    let mut cpu: Vec<f64> = rows
+        .iter()
+        .filter(|r| {
+            r.verdict == Verdict::Pass
+                && !r.disturbed
+                && (!r.warm || r.sz.reuse != Reuse::SameEpoch)
+                && same_class(r)
+        })
+        .map(|r| r.cpu_s)
+        .collect();
+    if cpu.len() < CPU_LIMIT_MIN_RUNS {
+        return None;
+    }
+    cpu.sort_by(f64::total_cmp);
+    let rank = (cpu.len() * 95).div_ceil(100).max(1);
+    let p95 = cpu[rank - 1];
+    let max = cpu[cpu.len() - 1];
+    let limit = (3.0 * p95).max(2.0 * max).ceil() as u64;
+    Some(limit.max(CPU_LIMIT_FLOOR_S))
 }
 
 /// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that

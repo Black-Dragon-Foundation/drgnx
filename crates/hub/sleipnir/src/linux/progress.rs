@@ -112,6 +112,8 @@ pub struct Tracker {
     thrash_since: Option<Duration>,
     /// The share of one core the job used over the last reading's window.
     cpu_share: f64,
+    /// The slice's `cpu.stat usage_usec` at the first reading: what the job used is read from it.
+    start_cpu: u64,
 }
 
 /// What `jobs --once` shows of a job under the guard: how long it has printed nothing, its CPU over the last window as
@@ -150,6 +152,7 @@ impl Tracker {
             active_at: start.at,
             thrash_since: None,
             cpu_share: 0.0,
+            start_cpu: start.cpu_usec,
         }
     }
 
@@ -197,6 +200,13 @@ impl Tracker {
             && since(t) >= secs(THRASH_S)
         {
             return stop(Rule::Thrash, since(t));
+        }
+        // the CPU the job used, not the time it took: a loaded machine stretches the wall, never the CPU time
+        if let Some(limit) = l.cpu_s
+            && r.cpu_usec > 0
+            && r.cpu_usec.saturating_sub(self.start_cpu) >= limit.saturating_mul(1_000_000)
+        {
+            return stop(Rule::Cpu, since(self.start));
         }
         if since(self.active_at) >= secs(l.stall_s) {
             return stop(Rule::Stall, since(self.active_at));

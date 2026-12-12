@@ -54,7 +54,20 @@ pub enum Out {
     },
 }
 
-/// The level-triggered outbox (stub: events only, the rest wrong on purpose).
+/// One attempt's log slot: a cursor into its log file, never its bytes.
+struct LogSlot {
+    r: JobRef,
+    /// The log's length now.
+    len: u64,
+    /// The next byte to send.
+    sent: u64,
+    /// The bytes the hub holds (its `Logged`), or the offset it attached at.
+    acked: u64,
+    /// The clock of the take that first sent the chunk that starts at each offset: a resend keeps it.
+    stamps: std::collections::BTreeMap<u64, u64>,
+}
+
+/// The level-triggered outbox.
 ///
 /// One slot per state kind and one per (attempt, log): a newer state replaces an older one of its kind, and a log slot is
 /// a cursor into the attempt's log file, never its bytes. Events never merge and never wait. The writer takes events,
@@ -65,6 +78,9 @@ pub struct Slots {
     window: u64,
     chunk: u64,
     events: std::collections::VecDeque<Vec<u8>>,
+    ping: bool,
+    states: std::collections::BTreeMap<&'static str, Vec<u8>>,
+    logs: std::collections::BTreeMap<(String, u32, [u8; 16]), LogSlot>,
 }
 
 impl Slots {
@@ -74,6 +90,9 @@ impl Slots {
             window,
             chunk,
             events: std::collections::VecDeque::new(),
+            ping: false,
+            states: std::collections::BTreeMap::new(),
+            logs: std::collections::BTreeMap::new(),
         }
     }
 
@@ -83,39 +102,86 @@ impl Slots {
     }
 
     /// The state of KIND: replaces the one before it that was not written yet.
-    pub fn put_state(&mut self, _kind: &'static str, bytes: Vec<u8>) {
-        self.events.push_back(bytes);
+    pub fn put_state(&mut self, kind: &'static str, bytes: Vec<u8>) {
+        self.states.insert(kind, bytes);
     }
 
     /// A `ping` is due: written once, stamped when it is written.
-    pub fn put_ping(&mut self) {}
+    pub fn put_ping(&mut self) {
+        self.ping = true;
+    }
+
+    fn slot(&mut self, r: &JobRef) -> &mut LogSlot {
+        self.logs
+            .entry((r.job.clone(), r.attempt, r.nonce.0))
+            .or_insert_with(|| LogSlot {
+                r: r.clone(),
+                len: 0,
+                sent: 0,
+                acked: 0,
+                stamps: std::collections::BTreeMap::new(),
+            })
+    }
 
     /// R's log is LEN bytes long now.
-    pub fn log_grew(&mut self, _r: &JobRef, _len: u64) {}
+    pub fn log_grew(&mut self, r: &JobRef, len: u64) {
+        let s = self.slot(r);
+        s.len = s.len.max(len);
+    }
 
     /// The hub attached to R at OFFSET (the length of its own copy): the log is sent from there, the window starts there.
     /// LEN is the log's length now.
-    pub fn attach(&mut self, _r: &JobRef, _offset: u64, _len: u64) {}
+    pub fn attach(&mut self, r: &JobRef, offset: u64, len: u64) {
+        let s = self.slot(r);
+        s.len = len;
+        s.sent = offset;
+        s.acked = offset;
+    }
 
     /// The hub holds R's log up to UPTO (its `Logged`): the window opens.
-    pub fn acked(&mut self, _r: &JobRef, _upto: u64) {}
+    pub fn acked(&mut self, r: &JobRef, upto: u64) {
+        let s = self.slot(r);
+        s.acked = s.acked.max(upto);
+    }
 
     /// What the writer takes now (NOW_MS: its clock); none when nothing is due or every log waits for credit.
-    pub fn next(&mut self, _now_ms: u64) -> Option<Out> {
-        if self.window == 0 && self.chunk == 0 {
-            return None;
+    pub fn next(&mut self, now_ms: u64) -> Option<Out> {
+        if let Some(e) = self.events.pop_front() {
+            return Some(Out::Bytes(e));
         }
-        self.events.pop_front().map(Out::Bytes)
+        if std::mem::take(&mut self.ping) {
+            return Some(Out::Ping { ms: now_ms });
+        }
+        if let Some(kind) = self.states.keys().next().copied() {
+            return self.states.remove(kind).map(Out::Bytes);
+        }
+        let (window, chunk) = (self.window, self.chunk.max(1));
+        for s in self.logs.values_mut() {
+            if s.sent >= s.len || s.sent.saturating_sub(s.acked) >= window {
+                continue;
+            }
+            let from = s.sent;
+            let len = chunk.min(s.len - from);
+            s.sent = from + len;
+            let at_ms = *s.stamps.entry(from).or_insert(now_ms);
+            return Some(Out::Log {
+                r: s.r.clone(),
+                from,
+                len,
+                at_ms,
+            });
+        }
+        None
     }
 
     /// The slots held now (events waiting, state kinds, pings, attempts with a log slot).
     pub fn len(&self) -> usize {
-        self.events.len()
+        self.events.len() + self.states.len() + usize::from(self.ping) + self.logs.len()
     }
 
     /// Whether nothing is held.
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty()
+        self.len() == 0
     }
 }
 

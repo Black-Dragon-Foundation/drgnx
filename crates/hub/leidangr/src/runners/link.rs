@@ -83,9 +83,16 @@ pub struct LinkSeen {
     pub transport: Option<String>,
 }
 
-/// The line the hub logs for a lost link: WHY, then what it saw ([`LinkSeen`]), so the loss names its side (stub: WHY).
-pub fn lost_text(why: &str, _seen: &LinkSeen) -> String {
-    why.to_string()
+/// The line the hub logs for a lost link: WHY, then what it saw ([`LinkSeen`]), so the loss names its side.
+pub fn lost_text(why: &str, seen: &LinkSeen) -> String {
+    format!(
+        "{why}: {} frames queued, oldest {} ms, slowest read {} ms, slowest append {} ms, transport {}",
+        seen.depth,
+        seen.oldest_ms,
+        seen.read_ms,
+        seen.append_ms,
+        seen.transport.as_deref().unwrap_or("unknown")
+    )
 }
 
 /// What a session tells the hub.
@@ -103,6 +110,13 @@ pub enum LinkEvent {
         runner: String,
         r: JobRef,
         upto: u64,
+    },
+    /// A log chunk of R began past the end of the hub's copy (the copy is COPY_LEN long): the hub attaches again at
+    /// COPY_LEN, so the log goes on from there.
+    LogGap {
+        runner: String,
+        r: JobRef,
+        copy_len: u64,
     },
     /// The runner's clock against the hub's, read from its `pong` to the hub's `ping`: the health check's clock reading.
     /// SLOW: the oldest call its `serve` had in flight as it answered (none: none).
@@ -359,7 +373,20 @@ async fn pump_loop(
                             "events send",
                         );
                     }
-                    Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
+                    Some(Err(e)) => {
+                        tracing::warn!("runners: {runner}: {} log: {e}", r.job);
+                        // a gap is answered, never left: the runner is asked for the log from the copy's end
+                        if let Some(gap) = e.get_ref().and_then(|g| g.downcast_ref::<LogGap>()) {
+                            annall::done(
+                                events.send(LinkEvent::LogGap {
+                                    runner: runner.clone(),
+                                    r,
+                                    copy_len: gap.copy_len,
+                                }),
+                                "events send",
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -515,7 +542,7 @@ pub fn append_timed(
     if offset > len {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("a log chunk at {offset}, past the copy's end at {len}"),
+            LogGap { copy_len: len },
         ));
     }
     let skip = (len - offset) as usize;

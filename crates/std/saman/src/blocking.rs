@@ -120,9 +120,11 @@ impl Class {
         };
         self.running.fetch_add(1, Ordering::Relaxed);
         let running = Count(&self.running);
+        let class = self.name;
         crate::spawn_blocking(task, move |b| {
             let _held = permit;
             let _running = running;
+            let _listed = Listed::new(class, task);
             f(b)
         })
         .await
@@ -142,9 +144,51 @@ pub struct Call {
     pub age_ms: u64,
 }
 
-/// The blocking calls that run now, the longest first (stub: none).
+/// The calls on a blocking thread now: `(id, class, task, tid, began)`.
+type Running = (u64, &'static str, &'static str, i64, stund::real::Instant);
+
+fn running_calls() -> &'static std::sync::Mutex<Vec<Running>> {
+    static CALLS: OnceLock<std::sync::Mutex<Vec<Running>>> = OnceLock::new();
+    CALLS.get_or_init(std::sync::Mutex::default)
+}
+
+/// The blocking calls that run now, the longest first.
 pub fn calls() -> Vec<Call> {
-    Vec::new()
+    let mut calls: Vec<Call> = crate::lock(running_calls())
+        .iter()
+        .map(|(_, class, task, tid, began)| Call {
+            class,
+            task,
+            tid: *tid,
+            age_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
+        .collect();
+    calls.sort_by_key(|c| std::cmp::Reverse(c.age_ms));
+    calls
+}
+
+/// A call's entry in the list of [`calls`]: made on its blocking thread, gone when it ends (a panic too).
+struct Listed(u64);
+
+impl Listed {
+    fn new(class: &'static str, task: &'static str) -> Listed {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        crate::lock(running_calls()).push((
+            id,
+            class,
+            task,
+            crate::stall::tid(),
+            stund::real::instant(),
+        ));
+        Listed(id)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        crate::lock(running_calls()).retain(|c| c.0 != self.0);
+    }
 }
 
 /// A count that goes down when this drops (the counts of [`Class::now`] never leak).

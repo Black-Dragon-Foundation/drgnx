@@ -504,6 +504,10 @@ pub struct Serve<W: Write + 'static> {
     units_ask: BTreeMap<(String, u32), Vec<String>>,
     /// Attempts whose units were listed and that wait for the hub's plan, with when they began waiting.
     parked: BTreeMap<(String, u32), (Prepared, u64)>,
+    /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
+    /// each tick until one is answered ([`attempt_phase::owed_after`]). Never kept past this `serve`: the hub attaches
+    /// again at its next hello.
+    owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
     hello: bool,
     last_start: forseti::LastStart,
     stop_admitting: bool,
@@ -638,6 +642,7 @@ impl<W: Write + 'static> Serve<W> {
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
+            owed_attach: BTreeMap::new(),
             hello: false,
             last_start: forseti::LastStart::default(),
             stop_admitting: false,
@@ -1554,12 +1559,28 @@ impl<W: Write + 'static> Serve<W> {
                     );
                     Next::Go
                 }
+                // a refused read (its class is full) is owed, never dropped: the hub shows the attempt running until the
+                // runner answers, so the attach is asked again at the next tick
                 Err(e) => {
-                    annall::eline!("sleipnir serve: attach for {r:?}: {e}");
+                    annall::eline!("sleipnir serve: attach for {r:?}: {e}: asked again");
+                    if attempt_phase::owed_after(attempt_phase::Attach::Refused) {
+                        let key = (r.job.clone(), r.attempt);
+                        s.owed_attach.insert(key, (r, offset));
+                    }
                     Next::Go
                 }
             },
         )
+    }
+
+    /// The attaches that got no answer, asked again now (one tick's try each; a refusal puts it back).
+    fn retry_attaches(&mut self) -> Next {
+        for (_, (r, offset)) in std::mem::take(&mut self.owed_attach) {
+            if self.attach(&r, offset) == Next::Stop {
+                return Next::Stop;
+            }
+        }
+        Next::Go
     }
 
     fn attached(&mut self, r: &JobRef, offset: u64) -> Next {
@@ -1873,6 +1894,9 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.island_sync();
         self.telemetry_push();
+        if self.retry_attaches() == Next::Stop {
+            return Next::Stop;
+        }
         // an attempt whose units plan never came runs as it is
         if self.units_unparked() == Next::Stop {
             return Next::Stop;

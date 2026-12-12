@@ -308,6 +308,7 @@ impl Queue {
         let heard = match &ev {
             LinkEvent::Frame { runner, .. }
             | LinkEvent::Logged { runner, .. }
+            | LinkEvent::LogGap { runner, .. }
             | LinkEvent::Clock { runner, .. }
             | LinkEvent::Lost { runner, .. }
             | LinkEvent::Bye { runner } => runner,
@@ -321,6 +322,22 @@ impl Queue {
                 // the log grew: a sign of life, at the hub's own time
                 if st.attempts.frame_ok(&runner, &r) == Some(false) {
                     st.live.touch(&r.job, now, super::live::Fact::Log);
+                }
+            }
+            // the hub's copy ends before the chunk began: attach again there, so the runner sends what the copy lacks
+            LinkEvent::LogGap {
+                runner,
+                r,
+                copy_len,
+            } => {
+                st.attempts.logged(&r, copy_len);
+                if st.attempts.frame_ok(&runner, &r) == Some(false) {
+                    let ask = vec![Effect::ResumeLog {
+                        job: r.job.clone(),
+                        attempt: r.attempt,
+                        offset: copy_len,
+                    }];
+                    self.apply(b, st, ask, now, &mut out);
                 }
             }
             // read where the pong was received (the session), never against this event's handling

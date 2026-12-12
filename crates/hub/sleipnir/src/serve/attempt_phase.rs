@@ -53,7 +53,7 @@ pub enum Event {
 pub fn is_named(named: &[JobRef], r: &JobRef) -> bool {
     named
         .iter()
-        .any(|n| n.job == r.job && n.attempt == r.attempt)
+        .any(|n| n.job == r.job && n.attempt == r.attempt && n.nonce == r.nonce)
 }
 
 /// An attempt folder the hello scan found.
@@ -77,16 +77,55 @@ pub enum Action {
 /// The hello's plan for SEEN under NAMED: GRACE_S is an attempt's grace in seconds, NOW the clock.
 pub fn plan(
     seen: &[Seen],
-    _named: &[JobRef],
-    _now: u64,
-    _grace_s: &dyn Fn(&JobRef) -> u64,
+    named: &[JobRef],
+    now: u64,
+    grace_s: &dyn Fn(&JobRef) -> u64,
 ) -> Vec<(JobRef, Action)> {
-    seen.iter().map(|s| (s.r.clone(), Action::Offer)).collect()
+    seen.iter()
+        .map(|s| {
+            let action = if is_named(named, &s.r) {
+                Action::Offer
+            } else if s.state == AttemptState::Running {
+                Action::Hold {
+                    until: now.saturating_add(grace_s(&s.r)),
+                }
+            } else {
+                Action::Close
+            };
+            (s.r.clone(), action)
+        })
+        .collect()
 }
 
-/// The phase after EVENT at second NOW, with GRACE_S the attempt's grace.
-pub fn next(p: &Phase, _e: &Event, _now: u64, _grace_s: u64) -> Phase {
-    *p
+/// The phase after EVENT at second NOW, with GRACE_S the attempt's grace. A running attempt the hub does not name is
+/// held, never ended: its grace is fixed when it is first held, and a later hello does not grow it.
+pub fn next(p: &Phase, e: &Event, now: u64, grace_s: u64) -> Phase {
+    let held = |result| Phase::Held {
+        until: now.saturating_add(grace_s),
+        why: Why::NotNamedByHub,
+        result,
+    };
+    match (*p, *e) {
+        (Phase::Closed, _) => Phase::Closed,
+        (Phase::Finished | Phase::Lost, Event::Collect) => Phase::Closed,
+        (Phase::Finished | Phase::Lost, _) => *p,
+        (Phase::Running, Event::Hello { named: false }) => held(false),
+        (Phase::Running, Event::Result) => Phase::Finished,
+        (Phase::Running, Event::Exit | Event::Stop) => Phase::Lost,
+        (Phase::Running, _) => Phase::Running,
+        (Phase::Held { result: true, .. }, Event::Hello { named: true }) => Phase::Finished,
+        (Phase::Held { result: false, .. }, Event::Hello { named: true }) => Phase::Running,
+        (Phase::Held { until, .. }, Event::Tick { .. }) if now >= until => Phase::Closed,
+        (Phase::Held { until, why, .. }, Event::Result) => Phase::Held {
+            until,
+            why,
+            result: true,
+        },
+        (Phase::Held { result: false, .. }, Event::Exit) => Phase::Lost,
+        (Phase::Held { result: true, .. }, Event::Stop) => Phase::Finished,
+        (Phase::Held { result: false, .. }, Event::Stop) => Phase::Lost,
+        (Phase::Held { .. }, _) => *p,
+    }
 }
 
 /// What an attempt's folder says: the facts a restart reads.
@@ -135,13 +174,27 @@ pub enum Attach {
 
 /// Whether the attach is still owed after OUTCOME: an attach that got no answer is asked again at the next take, never
 /// dropped with a line in the log.
-pub fn owed_after(_outcome: Attach) -> bool {
-    false
+pub fn owed_after(outcome: Attach) -> bool {
+    outcome == Attach::Refused
 }
 
-/// The phase a restart reads from D.
-pub fn restore(_d: &Disk) -> Phase {
-    Phase::Lost
+/// The phase a restart reads from D: the folder's facts, never whether files merely exist.
+pub fn restore(d: &Disk) -> Phase {
+    if d.collected {
+        Phase::Closed
+    } else if let Some(until) = d.held_until {
+        Phase::Held {
+            until,
+            why: Why::NotNamedByHub,
+            result: d.result,
+        }
+    } else if d.result {
+        Phase::Finished
+    } else if d.unit_active {
+        Phase::Running
+    } else {
+        Phase::Lost
+    }
 }
 
 /// Whether P is an end: nothing more happens to it but its collection.
