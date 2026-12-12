@@ -99,5 +99,13 @@ harness = false
 name = "mynd_lua_cells"
 harness = false
 
+[[bench]]
+name = "ui_stream_tokens"
+harness = false
+
+[[bench]]
+name = "ui_hour"
+harness = false
+
 [lints]
 workspace = true

@@ -207,6 +207,12 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   `hover_site(os, pointer)` and `link_source_line(module, line)` are the two directions for the markup tab: the tab
   highlights the line that `hover_site` names, and a line the user points at links its blocks. A block that Rust code
   built has no line.
+- **A streamed message.** `crates/ui/mynd/tests/samples/message.rs` is the agent message of the spec: a heading, one text
+  block per paragraph (so a token changes only the last block and its damage is one line), a code block with Copy and
+  Apply, and a status line that the producer sets when a block completes (an assistive technology hears a completed
+  block, never a token). `tests/stream.rs` holds the two rows; `benches/ui_stream_tokens.rs` (at most 1 % of a core at
+  120 Hz and 50 tokens a second) and `benches/ui_hour.rs` (heap, cells and blocks flat over sixty virtual minutes) are
+  the measured gates; both run on the desktop with `cargo bench -p mynd --bench NAME`.
 - **Why.** `Documents::why(e, block)` and `why_at(e, window, point)` answer with the chain of cells that drew a block: its
   own cell (`text`, `icon`, `rows`, …), then each cell that one read, down to model fields such as `File.name`. It
   reads `Engine::sources`, so it is the graph that drew the block, never a second record.
