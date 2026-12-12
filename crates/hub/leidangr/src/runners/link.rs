@@ -95,6 +95,38 @@ pub fn lost_text(why: &str, seen: &LinkSeen) -> String {
     )
 }
 
+/// What the reader and the pump of one link measure for [`lost_text`]: written by them, read once, at the loss.
+#[derive(Default)]
+struct LinkStats {
+    /// Frames queued for the pump and not taken yet.
+    depth: std::sync::atomic::AtomicUsize,
+    /// When (hub ms) the frame the pump works on was queued; 0 while the pump is idle.
+    working_since_queued: std::sync::atomic::AtomicU64,
+    /// The slowest handling of one frame by the reader, ms (its time from the frame's receipt to the next read).
+    read_ms: std::sync::atomic::AtomicU64,
+    /// The slowest append of a log frame by the pump, ms.
+    append_ms: std::sync::atomic::AtomicU64,
+}
+
+impl LinkStats {
+    /// What the link looked like at NOW_MS.
+    fn seen(&self, now_ms: u64) -> LinkSeen {
+        use std::sync::atomic::Ordering::Relaxed;
+        let queued = self.working_since_queued.load(Relaxed);
+        LinkSeen {
+            depth: self.depth.load(Relaxed),
+            oldest_ms: if queued == 0 {
+                0
+            } else {
+                now_ms.saturating_sub(queued)
+            },
+            read_ms: self.read_ms.load(Relaxed),
+            append_ms: self.append_ms.load(Relaxed),
+            transport: None,
+        }
+    }
+}
+
 /// What a session tells the hub.
 #[derive(Debug)]
 pub enum LinkEvent {
@@ -186,13 +218,14 @@ impl Session {
         );
         // the reader never waits for a disk: what follows a frame is queued, in order, for the pump
         let (seq, pumped) = mpsc::unbounded_channel();
+        let stats = Arc::new(LinkStats::default());
         let reader = crate::clock::spawn(
             "runners:link-read",
-            read_loop(runner.to_string(), id, rx, seq, out.clone()),
+            read_loop(runner.to_string(), id, rx, seq, out.clone(), stats.clone()),
         );
         let pump = crate::clock::spawn(
             "runners:link-pump",
-            pump_loop(runner.to_string(), route, pumped, events),
+            pump_loop(runner.to_string(), route, pumped, events, stats),
         );
         let mut tasks = vec![writer, reader, pump];
         // the runner's standard error is read for as long as the link lives: a pipe nobody reads is closed when it is
@@ -335,10 +368,14 @@ enum Seq {
 async fn pump_loop(
     runner: String,
     route: Arc<dyn Route>,
-    mut queued: mpsc::UnboundedReceiver<Seq>,
+    mut queued: mpsc::UnboundedReceiver<(u64, Seq)>,
     events: mpsc::UnboundedSender<LinkEvent>,
+    stats: Arc<LinkStats>,
 ) {
-    while let Some(s) = queued.recv().await {
+    use std::sync::atomic::Ordering::Relaxed;
+    while let Some((queued_at, s)) = queued.recv().await {
+        stats.depth.fetch_sub(1, Relaxed);
+        stats.working_since_queued.store(queued_at.max(1), Relaxed);
         match s {
             Seq::Event(e) => {
                 annall::done(events.send(e), "events send");
@@ -350,12 +387,16 @@ async fn pump_loop(
                 bytes,
             } => {
                 let (route, who, at) = (route.clone(), runner.clone(), r.clone());
+                let began = wall_ms();
                 let written = saman::blocking::FS
                     .run("link-log", move |b| {
                         route.write_log(b, &who, &at, offset, at_ms, &bytes)
                     })
                     .await
                     .unwrap_or_else(|e| Some(Err(std::io::Error::other(e.to_string()))));
+                stats
+                    .append_ms
+                    .fetch_max(wall_ms().saturating_sub(began), Relaxed);
                 match written {
                     None => tracing::info!(
                         "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
@@ -390,6 +431,7 @@ async fn pump_loop(
                 }
             }
         }
+        stats.working_since_queued.store(0, Relaxed);
     }
 }
 
@@ -399,12 +441,17 @@ async fn read_loop(
     runner: String,
     link: u64,
     rx: Reader,
-    seq: mpsc::UnboundedSender<Seq>,
+    seq: mpsc::UnboundedSender<(u64, Seq)>,
     out: mpsc::UnboundedSender<Frame>,
+    stats: Arc<LinkStats>,
 ) {
-    let tell = |e: LinkEvent| {
-        annall::done(seq.send(Seq::Event(e)), "events send");
+    use std::sync::atomic::Ordering::Relaxed;
+    // each frame queued for the pump is counted and stamped, so a loss can say how deep and how old the queue was
+    let queue = |s: Seq| {
+        stats.depth.fetch_add(1, Relaxed);
+        annall::done(seq.send((wall_ms(), s)), "events send");
     };
+    let tell = |e: LinkEvent| queue(Seq::Event(e));
     let mut rx = BufReader::new(rx);
     let why = loop {
         let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
@@ -451,15 +498,12 @@ async fn read_loop(
                 bytes,
             } => {
                 // the append is the pump's: the reader goes on to the next frame (a ping) at once
-                annall::done(
-                    seq.send(Seq::Log {
-                        r,
-                        offset,
-                        at_ms,
-                        bytes,
-                    }),
-                    "events send",
-                );
+                queue(Seq::Log {
+                    r,
+                    offset,
+                    at_ms,
+                    bytes,
+                });
             }
             frame => tell(LinkEvent::Frame {
                 runner: runner.clone(),
@@ -467,7 +511,11 @@ async fn read_loop(
                 frame,
             }),
         }
+        stats
+            .read_ms
+            .fetch_max(wall_ms().saturating_sub(got_ms), Relaxed);
     };
+    let why = lost_text(&why, &stats.seen(wall_ms()));
     tell(LinkEvent::Lost { runner, why });
 }
 
