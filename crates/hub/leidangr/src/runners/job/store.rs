@@ -240,23 +240,13 @@ pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
 
 /// What a start finds in the file and nothing else needs to read again: the allow-lists, the opt-in features, this
 /// machine's switches and the attempts, as the file held them.
+#[derive(Default)]
 pub(super) struct Boot {
     pub allow: Vec<super::tables::AllowRow>,
     pub features: Vec<(String, Vec<String>)>,
     /// This machine's switches (`runner switch`; each at its default unless the file has its row).
     pub switches: super::tables::LocalSwitches,
     pub attempts: Vec<(String, u32, Attempt)>,
-}
-
-impl Default for Boot {
-    fn default() -> Boot {
-        Boot {
-            allow: vec![],
-            features: vec![],
-            switches: Default::default(),
-            attempts: vec![],
-        }
-    }
 }
 
 /// The store: the owner's state in memory, the open batch of its turn, and the writer that commits the batches.
