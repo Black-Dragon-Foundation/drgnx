@@ -296,7 +296,25 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   folders that are no folder) and whether the app has a project. The window's centre embeds the document while it has
   none (`WindowView.welcome`, `window.luau`). A row is a presentation of `Recent`; its command `welcome.open-recent` says
   which row, and the run loop's `App::run_start` opens the project, because a click has no blocking token. The keys `1`
-  to `9` show on the rows; binding them waits for the app's key dispatch (`project.open-recent` takes the index).
+  to `9` open the rows ([key dispatch](#key-dispatch)). The first action has the `autofocus` of mynd: the page's first
+  frame gives it the focus and its ring.
+- **`palette`** (`app/chrome/palette.luau`) is opened on `Palette` (`app/src/palette.rs`) over the window, as a third root
+  of the window's documents (`ChromeDocs::open_palette`), and closed again. `Models` is the one owner of its rows
+  (`set_commands`, `set_files`) and keeps the commands that ran (`order`: the recent ones first, then by title). The
+  field and the list are one mynd group: the focus stays in the field, Up and Down move the list, Enter runs the selected
+  row's default typed command, which writes the choice to an outbox that `App::run_palette` takes after the step. The query
+  filters with `ui.match` (native). A command with a required `path` lights the files (`Documents::pick("File")`).
+
+### Key dispatch
+
+`ShellEvent::Key` becomes a `mynd::KeyEvent` at the edge (`KeyEvent::from_skel`); `App::step` queues it, and the run loop
+does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: Esc (closes the palette), the documents
+(`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
+(`keys::default_keymap`, the profile `vscode`; `App::run_id` is the one place that knows which handler a command id has),
+Enter on the focused block's `press` (`Documents::focus_press`), `1` to `9` on the start page, and last a character as the
+text of a focused field. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
+(or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
+focus of a window that has none.
 
 ## The window bench
 

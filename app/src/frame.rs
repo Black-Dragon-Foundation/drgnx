@@ -159,6 +159,12 @@ pub struct App {
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
+    /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
+    pub(crate) palette: crate::palette::Models,
+    /// The keymap the chords resolve through (the profile `vscode`).
+    pub(crate) keymap: mynd::Keymap,
+    /// The keys the step took and the run loop has not done yet.
+    pub(crate) keys_in: Vec<(u64, mynd::KeyEvent)>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     pub(crate) theme: ThemeSwitch,
     /// The shaped lines of the windows' text.
@@ -299,6 +305,8 @@ impl App {
         docs.documents()
             .on_save_done(move || saved.send(Msg::Saved));
         welcome.install(docs.documents());
+        let palette = crate::palette::Models::new(&mut engine);
+        palette.install(docs.documents());
         let _hub_watch = link.as_ref().map(|l| {
             let (link, mut rx) = (l.clone(), l.hub().watch_state());
             l.pool().spawn("app:hub-state-watch", async move {
@@ -325,6 +333,9 @@ impl App {
             _explorer_watch: None,
             file_intents: Vec::new(),
             welcome,
+            palette,
+            keymap: crate::keys::default_keymap(),
+            keys_in: Vec::new(),
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -801,6 +812,13 @@ impl App {
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 false
+            }
+            // a key waits for the run loop's turn (no I/O here): [`App::run_keys`]
+            ShellEvent::Key(k) => {
+                if let Some(key) = mynd::KeyEvent::from_skel(&k) {
+                    self.queue_key(ev.window, key);
+                }
+                return Ok(scaled);
             }
             ShellEvent::FrameDone(_) => {
                 w.in_flight = false;

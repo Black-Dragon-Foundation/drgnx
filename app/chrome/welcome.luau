@@ -15,8 +15,9 @@ local function section(ui, title)
 end
 
 -- One action of the Start column: the draft's `.arow` (30 px, radius r-btn, an icon, the name, the key at the end).
-local function action(ui, icon, name, command, key)
-  ui.row({ press = command, width = "fill", center = true, gap = 8, pad = { x = 8, y = 6 }, round = "r-btn", label = name }, function(ui)
+local function action(ui, icon, name, command, key, first)
+  ui.row({ press = command, width = "fill", center = true, gap = 8, pad = { x = 8, y = 6 }, round = "r-btn", label = name,
+           autofocus = first }, function(ui)
     ui.icon(icon, { colour = "subtle" })
     ui.text(name)
     ui.spacer()
@@ -39,7 +40,8 @@ ui.doc("welcome", function(ui, s)
         ui.column({ gap = 2, width = 300 }, function(ui)
           -- the draft's first run has no heading: the rows follow the line directly; with a Recent column, "Start" names it
           ui.when(function() return s.has_recent end, function(ui) section(ui, "Start") end)
-          action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", "Ctrl O")
+          action(ui, "folder-open", "Open folder\u{2026}", "file.open-folder", "Ctrl O", true)
+          action(ui, "search", "All commands", "palette.open", "Ctrl Shift P", false)
         end)
       end)
       -- the one status line at the foot: a hub that is away says why, with what needs it (the draft's `.inplace.warn`)

@@ -1,0 +1,114 @@
+//! Keys on the app (`drgnx::keys`): the app's key dispatch. A key reaches the documents first (Tab, a list's or a field's
+//! keys), then the chords of the keymap (`ctrl+o`), then Enter runs what has the focus; `1` to `9` open the start page's
+//! recent projects while the page shows and no field has the focus.
+//! test-pattern: the `App` is made on a hub that is not there (as in `start.rs`), the first frame is `App::scene_frame`
+//! (it places the blocks, so Tab and the autofocus have a layout), and a key is `App::key`, the step's own function.
+
+use drgnx::explorer::Intent;
+use drgnx::frame::{App, Changed};
+use drgnx::project::Recent;
+use drgnx::settings::Files;
+use mynd::{KeyCode, KeyEvent, Named};
+use std::path::{Path, PathBuf};
+
+const W: u64 = 1;
+
+/// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
+/// UI thread does. The body ends with what it made, the app before its pool.
+macro_rules! tests {
+    ($(fn $name:ident($b:ident) $body:block)*) => {
+        $(
+            #[test]
+            fn $name() {
+                saman::entry(|$b: &saman::Blocking| {
+                    let made = $body;
+                    drop(made);
+                })
+                .unwrap();
+            }
+        )*
+    };
+}
+
+fn folder(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    eitri::fs::create_dir_all(b, &p).unwrap();
+    eitri::fs::canonicalize(b, p).unwrap()
+}
+
+/// An app whose hub is not there, with the recent projects ROOTS, and its first frame drawn.
+fn app_with(b: &saman::Blocking, rt: &saman::Executor, dir: &Path, roots: &[&PathBuf]) -> App {
+    let files = Files::in_dir(dir);
+    let list = Recent::at(files.recent.clone());
+    for r in roots {
+        list.remember(b, r).unwrap();
+    }
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(dir.join("none.sock"), erindi::Opts::default(), &pool);
+    let mut app = App::open(b, &files, hub, pool).unwrap();
+    app.add_window(W, (1440, 900), 120);
+    app.scene_frame(b, W, &mot::Theme::builtin()[0]).unwrap();
+    app
+}
+
+fn enter() -> KeyEvent {
+    KeyEvent::plain(KeyCode::Named(Named::Enter))
+}
+
+tests! {
+fn the_digits_open_the_start_pages_recent_rows(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two) = (folder(b, dir.path(), "one"), folder(b, dir.path(), "two"));
+    let mut app = app_with(b, &rt, dir.path(), &[&one, &two]);
+    // the page lists `two` (key 1) and `one` (key 2)
+    assert_eq!(app.start_rows().len(), 2);
+    app.key(b, W, KeyEvent::ch('2'));
+    assert_eq!(app.run_start(b).unwrap(), Changed::Redraw);
+    assert_eq!(app.project().unwrap().root(), one);
+    // with a project open the page is gone, and a digit opens nothing
+    app.key(b, W, KeyEvent::ch('1'));
+    assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
+    assert_eq!(app.project().unwrap().root(), one);
+    (app, rt)
+}
+
+fn a_digit_past_the_last_row_opens_nothing(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let one = folder(b, dir.path(), "one");
+    let mut app = app_with(b, &rt, dir.path(), &[&one]);
+    app.key(b, W, KeyEvent::ch('5'));
+    assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
+    assert!(app.project().is_none());
+    (app, rt)
+}
+
+fn the_chord_ctrl_o_asks_for_a_folder(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(b, &rt, dir.path(), &[]);
+    app.key(b, W, KeyEvent::ctrl('o'));
+    assert_eq!(app.take_file_intents(), vec![Intent::OpenFolder]);
+    (app, rt)
+}
+
+fn enter_runs_the_row_that_has_the_focus_and_the_first_action_has_it_at_the_first_frame(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(b, &rt, dir.path(), &[]);
+    // no Tab: the page's first action took the focus when the page was first drawn
+    app.key(b, W, enter());
+    assert_eq!(app.take_file_intents(), vec![Intent::OpenFolder]);
+    (app, rt)
+}
+
+fn a_key_that_nothing_takes_changes_nothing(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(b, &rt, dir.path(), &[]);
+    assert_eq!(app.key(b, W, KeyEvent::ch('x')), Changed::Nothing);
+    assert!(app.take_file_intents().is_empty());
+    (app, rt)
+}
+}

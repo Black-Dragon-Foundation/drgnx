@@ -343,6 +343,24 @@ impl App {
         // the pointer is in the window's logical px; the documents lay out in zoomed ones
         let k = scale.output / scale.effective();
         let at = (Lp(at.0 * k), Lp(at.1 * k));
+        // a command waits for a file (the palette's choice): the click gives it, the next `App::run_palette` runs it
+        if self.docs.docs().picking().is_some() {
+            for ev in [
+                mynd::PointerEv::Down {
+                    window: os,
+                    at,
+                    button: mynd::Button::Primary,
+                },
+                mynd::PointerEv::Up {
+                    window: os,
+                    at,
+                    button: mynd::Button::Primary,
+                },
+            ] {
+                self.docs.documents().pointer(&mut self.engine, ev);
+            }
+            return Changed::Redraw;
+        }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
             return Changed::Nothing;
         };
@@ -391,6 +409,10 @@ impl App {
             }
             // the start page's rows and button
             "welcome.open-recent" | "welcome.forget" => self.welcome_press(id, arg),
+            // the palette: a row's choice (the app runs it after the step: [`App::run_palette`]) and the commands that open it
+            "palette.run" | "palette.open-file" => self.palette_press(id, arg),
+            "palette.open" => self.palette_open(os, crate::palette::Mode::Commands),
+            "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
             // with no project the Explorer is not made: the start page's own action takes it
             "file.open-folder" if self.project.is_none() => self.welcome_press(id, arg),
             // the Explorer's rows, head and cards
