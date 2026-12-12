@@ -39,6 +39,9 @@ inputs = [
   "test/container/mise.toml",
   "test/container/mise.lock",
 ]
+# an artifact build with no `mem` gets 4 GiB at most; a cold build of this image (the Rust toolchain with its targets, zig,
+# sccache, cargo-deny and nextest, unpacked in parallel under the build's package cache) was killed there (signal 9)
+mem = [2048, 12288]
 
 # What the jobs fetch, each by a job with a network and no secret (docs/guide/job-packs.md, "Fetching what a job needs"):
 # the grammar sources at their pinned commits (`.gitlinks`, kept equal to the packs' pins by vordr's tests), the advisory

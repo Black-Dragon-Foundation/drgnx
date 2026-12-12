@@ -2546,4 +2546,102 @@ run = ["true"]
         })
         .unwrap();
     }
+
+    /// [D] pure (the proof run of 2026-12-12, the toolchain image built cold after `mise.toml` changed: its build was
+    /// killed with signal 9 inside `mise install`): an artifact build with no `mem` runs in the default range, 4 GiB at
+    /// most, and a cold image build (Rust with three targets, zig, sccache, cargo-deny and nextest, unpacked in parallel,
+    /// under a package cache) does not fit there. The repository's own pack, planned as the hub plans it, gives its
+    /// image artifact a cap that holds a cold build, and a low `MIN` (job-packs.md, "Memory, cores and `{jobs}`").
+    #[test]
+    fn the_repos_own_toolchain_image_builds_with_room_for_a_cold_build() {
+        saman::entry(|b| {
+            let text = include_str!("../../../../../.drgnx/jobs.toml").to_string();
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            // the Containerfile and every file it copies (the build's inputs)
+            let files = [
+                (
+                    "Containerfile.rust",
+                    include_str!("../../../../../test/container/Containerfile.rust"),
+                ),
+                (
+                    "rust-packages.sh",
+                    include_str!("../../../../../test/container/rust-packages.sh"),
+                ),
+                (
+                    "mise.sh",
+                    include_str!("../../../../../test/container/mise.sh"),
+                ),
+                (
+                    "mise-tools.sh",
+                    include_str!("../../../../../test/container/mise-tools.sh"),
+                ),
+                (
+                    "mise.toml",
+                    include_str!("../../../../../test/container/mise.toml"),
+                ),
+                (
+                    "mise.lock",
+                    include_str!("../../../../../test/container/mise.lock"),
+                ),
+            ];
+            let tree = MapTree(
+                files
+                    .iter()
+                    .map(|(n, t)| (format!("test/container/{n}"), t.as_bytes().to_vec()))
+                    .collect(),
+            );
+            let listing: Vec<(String, String)> = files
+                .iter()
+                .map(|(n, _)| (format!("test/container/{n}"), "b1".to_string()))
+                .collect();
+            let facts = TreeFacts {
+                tree_key: "tree-1",
+                listing: &listing,
+                base_listing: None,
+                now: 0,
+                overlay: &[],
+                env_stamp: "s",
+                project: "p",
+                arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
+                tree: &tree,
+            };
+            let ws = words(&["fmt"]);
+            let planned = graph(
+                b,
+                &f,
+                &Request {
+                    check: "c1",
+                    role: Role::Author,
+                    fresh: false,
+                    words: &ws,
+                    image: None,
+                },
+                &facts,
+                &NoRegistry,
+                &mut TagDigests::default(),
+                vec![],
+            )
+            .unwrap();
+            let image = planned[0]
+                .job
+                .artifacts
+                .iter()
+                .find(|u| u.name == "ci-rust-image")
+                .expect("the stage's toolchain is the image artifact");
+            let spec = image.build.as_ref().expect("the image's build");
+            assert!(
+                spec.mem_mib.max >= 12 * 1024,
+                "the image build's cap is {} MiB: a cold build of the toolchain image needs 12 GiB",
+                spec.mem_mib.max
+            );
+            assert!(
+                spec.mem_mib.min <= 2048,
+                "the image build's MIN is {} MiB: a low MIN lets it run when the machine has room for less",
+                spec.mem_mib.min
+            );
+        })
+        .unwrap();
+    }
 }
