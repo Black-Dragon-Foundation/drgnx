@@ -166,10 +166,13 @@ fn arg<'a>(args: &'a Value, k: &str) -> villa::Result<&'a str> {
         .ok_or_else(|| villa::Error::invalid(format!("{k} is needed")))
 }
 
-/// The hub's side of session SID's debugger tool OP with ARGS.
-pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
-    // a session the hub runs, or a bound outside agent (`ext:…`: its binding is read now, the caps apply)
-    let (who, base) = if crate::outside::is_ext(sid) {
+/// Who session SID is for the matrix, and its own context: a session the hub runs, or a bound outside agent (`ext:…`:
+/// its binding is read now, the caps apply). The agent tools that the matrix gates (the debugger's, the UI's) start here.
+pub(crate) async fn who_of(
+    f: &Front,
+    sid: &str,
+) -> villa::Result<(norn::matrix::Who, crate::matrix_gate::ActionCtx)> {
+    if crate::outside::is_ext(sid) {
         let caller = crate::dispatch::Caller {
             class: runstav::registry::Class::Agent,
             sid: Some(sid.to_owned()),
@@ -178,7 +181,7 @@ pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa:
         };
         crate::outside::who_for(f, &caller)
             .await
-            .map_err(|e| villa::Error::invalid(e.message))?
+            .map_err(|e| villa::Error::invalid(e.message))
     } else {
         let me = f
             .core
@@ -186,11 +189,16 @@ pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa:
             .find_process(sid)
             .map_err(|e| e.message)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        (
+        Ok((
             me.who(),
             crate::matrix_gate::ActionCtx::of_session(&stjorn::host::Host::runs(f).scopes(), sid),
-        )
-    };
+        ))
+    }
+}
+
+/// The hub's side of session SID's debugger tool OP with ARGS.
+pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
+    let (who, base) = who_of(f, sid).await?;
     let a = action_of(op, &args)
         .ok_or_else(|| villa::Error::invalid(format!("no debugger tool {op}")))?;
     let stages = crate::stages::Stages::new(op, sid);

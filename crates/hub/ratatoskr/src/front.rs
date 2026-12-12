@@ -1093,7 +1093,7 @@ impl Front {
                 } else {
                     Err(p.error.unwrap_or_default())
                 };
-                Ok(json!(self.editors.ui_answered(p.req, answer)))
+                Ok(json!(self.editors.ui_answered(s.conn, p.req, answer)))
             }
             // the pair door: the editor's answers to pair-apply, pair-reconcile and pair-read (crate::pair::door)
             Params::PairAnswer(p) => Ok(json!(self.pair.answer(s.conn, p))),

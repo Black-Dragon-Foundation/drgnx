@@ -182,6 +182,7 @@ pub use kvedja::supervise;
 pub use stjorn::supervisor;
 pub mod term;
 pub mod timeline;
+pub mod ui_agent;
 pub mod undo;
 pub use kvedja::update;
 pub mod version;
