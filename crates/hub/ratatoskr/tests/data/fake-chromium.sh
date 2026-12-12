@@ -20,6 +20,8 @@
 #   (127.0.0.1, localhost: Chromium does not proxy them), through --proxy-server's HTTP proxy otherwise (absolute-form).
 #   A connect that fails is tried again for 5 s. The result is {"frameId":"F1","status":CODE,"body":BODY}, BODY the
 #   response's body with everything but letters, digits, space, `.`, `_` and `-` left out (0 and "": no answer).
+# - With a file $HOME/announce, it sends {"method":"Fake.up"} once it is about to read fd 3: a test waits on that
+#   message (the event "the script runs and listens") instead of on a time.
 # - The pipe's end (EOF on fd 3) ends it.
 printf '%s\0' "$@" > "$HOME/argv"
 cat "/proc/$$/environ" > "$HOME/environ"
@@ -48,6 +50,7 @@ fetch() (
   done 2>/dev/null
   exit 1
 )
+if [[ -e $HOME/announce ]]; then out '{"method":"Fake.up"}'; fi
 while IFS= read -r -d '' msg <&3; do
   id= method= sid= target=
   [[ $msg =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}

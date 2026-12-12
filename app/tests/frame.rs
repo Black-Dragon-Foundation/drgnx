@@ -94,6 +94,9 @@ mod window {
     use std::time::Duration;
     use stund::Instant;
 
+    /// The wait that only ends a hung run: what a test waits on is an event, and a passing run never reaches this.
+    const HANG: Duration = Duration::from_secs(60);
+
     /// A recorder (nh-recorder) on a manual clock: frames only on `present`.
     struct Recorder {
         /// Killed when the recorder is dropped.
@@ -153,24 +156,23 @@ mod window {
                 .collect()
         }
 
-        /// The toplevel commits that attached a buffer, so far.
-        fn buffer_commits(&self, b: &saman::Blocking) -> usize {
-            self.toplevel_commits(b)
-                .iter()
-                .filter(|c| !c["buffer"].is_null())
-                .count()
-        }
-
-        /// Wait (3 s at most) until `n` toplevel commits with a buffer are in the log.
+        /// Wait until `n` toplevel commits with a buffer are in the log: the recorder answers when the n-th is there (its
+        /// `wait`), so how long the editor takes to start is the machine's, not a deadline of the test. `HANG` only ends
+        /// a run whose editor never starts.
         fn wait_buffer_commits(&self, b: &saman::Blocking, n: usize) {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while self.buffer_commits(b) < n {
-                assert!(
-                    Instant::now() < deadline,
-                    "the editor never committed a frame"
-                );
-                stund::sleep_blocking(Duration::from_millis(10));
-            }
+            let mut s = eitri::socket::connect_unix(b, self.dir.path().join("control")).unwrap();
+            writeln!(
+                s,
+                r#"{{"cmd":"wait","for":"commits","n":{n},"timeout_ms":{}}}"#,
+                HANG.as_millis()
+            )
+            .unwrap();
+            let mut line = String::new();
+            BufReader::new(s).read_line(&mut line).unwrap();
+            assert!(
+                line.contains("\"ok\":true"),
+                "the editor never committed a frame: {line}"
+            );
         }
     }
 
@@ -271,6 +273,12 @@ mod window {
             rec.wait_buffer_commits(b, 1);
             rec.control(b, r#"{"cmd":"present","advance_ns":16666667}"#);
             let pid = u32::try_from(ed.pid()).unwrap();
+            // the link is ready when the stub has answered the editor's `hello`: the event, then the count
+            pool.block_on(async {
+                stund::real::timeout(HANG, stub.hello_answered(1))
+                    .await
+                    .expect("the editor never said hello to the hub")
+            });
             // the first frame's callback and its log line settle first
             vag::wakeups(b, pid, Duration::from_secs(1)).unwrap();
             assert_eq!(stub.connections(), 1, "the link is ready before the count");

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// What a test tells the stub's current connection.
 enum Ctl {
@@ -33,6 +33,8 @@ pub struct Stub {
     seen: mpsc::UnboundedReceiver<Value>,
     ctl: mpsc::UnboundedSender<Ctl>,
     conns: Arc<AtomicUsize>,
+    /// The `hello`s answered so far: the event a test waits on ([`Stub::hello_answered`]).
+    hellos: Arc<watch::Sender<usize>>,
     canned: Canned,
     _task: saman::Task<()>,
 }
@@ -69,6 +71,7 @@ impl Stub {
         let (seen_tx, seen) = mpsc::unbounded_channel();
         let (ctl, ctl_rx) = mpsc::unbounded_channel();
         let conns = Arc::new(AtomicUsize::new(0));
+        let hellos = Arc::new(watch::channel(0).0);
         let canned = Canned::default();
         let task = saman::spawn(
             "stub:hub",
@@ -79,6 +82,7 @@ impl Stub {
                     bad_proof,
                     seen: seen_tx,
                     conns: conns.clone(),
+                    hellos: hellos.clone(),
                     canned: canned.clone(),
                 },
                 ctl_rx,
@@ -90,6 +94,7 @@ impl Stub {
             seen,
             ctl,
             conns,
+            hellos,
             canned,
             _task: task,
         }
@@ -103,6 +108,14 @@ impl Stub {
     /// How many connections the stub took.
     pub fn connections(&self) -> usize {
         self.conns.load(Ordering::SeqCst)
+    }
+
+    /// Returns once the stub has answered N `hello`s (at once when it has): the link of a client is ready then. An event,
+    /// not a poll: the answer's write sets it.
+    pub async fn hello_answered(&self, n: usize) {
+        let mut seen = self.hellos.subscribe();
+        // the sender lives as long as the stub, so the wait only ends with the count
+        seen.wait_for(|c| *c >= n).await.expect("the stub ended");
     }
 
     /// The next request the stub received (waiting for it).
@@ -141,6 +154,7 @@ struct Serve {
     bad_proof: bool,
     seen: mpsc::UnboundedSender<Value>,
     conns: Arc<AtomicUsize>,
+    hellos: Arc<watch::Sender<usize>>,
     canned: Canned,
 }
 
@@ -181,6 +195,9 @@ async fn serve(listener: UnixListener, s: Serve, mut ctl: mpsc::UnboundedReceive
                     }
                     if w.write_all(format!("{}\n", out.1).as_bytes()).await.is_err() {
                         break;
+                    }
+                    if v["method"] == "hello" {
+                        s.hellos.send_modify(|n| *n += 1);
                     }
                 }
                 c = ctl.recv() => match c {
