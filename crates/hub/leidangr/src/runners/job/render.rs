@@ -41,6 +41,7 @@ fn requeue(r: Requeue) -> &'static str {
         Requeue::Moved => "moved by you",
         Requeue::Evicted => "evicted for a whole-machine run",
         Requeue::Oom => "ended `oom`: it runs again with more memory or fewer jobs",
+        Requeue::Ladder => "its runner's memory ladder evicted it; it runs again",
         Requeue::NotStarted => "the hub restarted before its start here, which never ran",
     }
 }

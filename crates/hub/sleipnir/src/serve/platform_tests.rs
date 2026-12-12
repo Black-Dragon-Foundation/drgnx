@@ -1160,6 +1160,54 @@ fn the_platforms_pressure_event_sets_the_ladder() {
     .unwrap();
 }
 
+/// [D] The ladder stops an attempt once (the switch proof of 2026-12-12: three "evicted" lines of one build in 4 s, and
+/// every pick a `podman kill` on the control class, where the calls of a loaded machine piled up to its bound of 64): an
+/// attempt whose kill reason is written is on its way out, so the next tick of the ladder at danger does not pick it again.
+#[test]
+fn the_ladder_picks_an_attempt_once_while_it_is_on_its_way_out() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
+        let (mut s, out, calls, _) =
+            serve_with(b, d.path(), Profile::Workstation, pressure.clone());
+        s.handle(
+            b,
+            Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: "hubA".into(),
+            },
+        );
+        s.ready(b);
+        out.take();
+        offer(b, &mut s);
+        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
+        s.handle(
+            b,
+            Frame::Start {
+                r: jr(),
+                image: Some("img".into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        *saman::lock(&pressure) = Some(Level::Danger);
+        s.ready(b);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        // the settle is over: the ladder may act again, and the attempt has not ended yet
+        s.ladder_state = Default::default();
+        s.ready(b);
+        assert_eq!(
+            saman::lock(&calls).killed,
+            vec!["j1".to_string()],
+            "the attempt is stopping: no second kill of it"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] The memory ladder never weighs the hub's health canary (the fault of 2026-12-08: "the canary `true` ended
 /// evicted" on the desktop, under pressure from other load): at danger a running canary, this hub's only attempt, is
 /// neither evicted nor killed. It frees nothing, and its end would fail the runner's health check.

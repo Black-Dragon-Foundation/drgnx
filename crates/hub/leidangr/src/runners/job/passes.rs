@@ -46,6 +46,8 @@ pub struct Evidence {
     pub failure: Option<super::phase::Failure>,
     /// What the attempt's compiler cache did for it, as its runner read it ([`Event::Verdict`]).
     pub cache: Option<super::phase::CacheStats>,
+    /// For an attempt its runner's ladder evicted: the rule's facts ([`Event::Evicted`]).
+    pub evict: Option<super::transition::EvictRun>,
 }
 
 /// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
@@ -80,8 +82,10 @@ impl Store {
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
         // an `oom` with its re-run facts is the re-run rule's event: back to the queue larger, or ended for its reason
-        let event = match (&verdict, oom) {
-            (Verdict::Oom, Some(run)) => Event::Oom(run),
+        let event = match (&verdict, oom, &ev.evict) {
+            (Verdict::Oom, Some(run), _) => Event::Oom(run),
+            // an eviction with its facts is the eviction rule's event: back to the queue, counted, or ended `evicted`
+            (Verdict::Evicted, _, Some(run)) => Event::Evicted(run.clone()),
             _ => Event::Verdict {
                 verdict,
                 failure: ev.failure.clone(),

@@ -38,7 +38,12 @@ impl<W: Write + 'static> Serve<W> {
     /// reason first. One step, then a settle ([`forseti::ladder::step`]). The hub's health canary is never a candidate.
     /// EVENT: the kernel's own pressure level at the read, on a platform that has one (a Mac): it sets the level, and
     /// evicts rather than kills. The pauses, resumes and kills run on the control class.
-    pub(super) fn ladder(&mut self, m: &forseti::MachineState, event: Option<Level>) {
+    pub(super) fn ladder(
+        &mut self,
+        b: &saman::Blocking,
+        m: &forseti::MachineState,
+        event: Option<Level>,
+    ) {
         let now = now_s();
         let fall_mib_s = match self
             .last_avail
@@ -68,10 +73,18 @@ impl<W: Write + 'static> Serve<W> {
                 .values()
                 .any(|l| l.meta.r.job == job && l.meta.spec.kind == forseti::Kind::Canary)
         };
+        // an attempt whose kill reason is written is on its way out (its slice stops, which can take half a minute): the
+        // step on it is showing, so it is never picked again (each pick is a `podman kill` on the control class, and the
+        // calls of one machine under pressure pile up there)
+        let stopping = |job: &str| {
+            self.live.values().any(|l| {
+                l.meta.r.job == job && eitri::fs::present(b, l.dir.join(jobexec::KILL_REASON))
+            })
+        };
         let jobs: Vec<forseti::LadderJob> = m
             .running
             .iter()
-            .filter(|rj| !canary(&rj.id.0))
+            .filter(|rj| !canary(&rj.id.0) && !stopping(&rj.id.0))
             .map(|rj| forseti::LadderJob {
                 job: rj.clone(),
                 grew_mib: rj.current_mib.saturating_sub(rj.reserve_mib),

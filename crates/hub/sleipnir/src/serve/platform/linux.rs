@@ -698,7 +698,10 @@ impl Platform for LinuxPlatform {
         unit::active(b, unit)
     }
 
-    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+    fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str) -> villa::Result<()> {
+        if !has_container(b, dir) {
+            return Ok(());
+        }
         let name = self.container(id);
         run::limited(
             b,
@@ -1066,9 +1069,51 @@ pub(in crate::serve) fn job_caps(grant: &forseti::Grant, image: String, pins: Pi
     }
 }
 
+/// Whether the attempt in DIR runs in a container of its own: its `job.json` names the container the job's helper
+/// watches. A host job (an image build: `podman build` run by job-exec itself) has none, and `podman kill NAME` for it
+/// finds no container; unreadable, it is taken to have one (the kill is tried).
+fn has_container(b: &saman::Blocking, dir: &Path) -> bool {
+    let Ok(text) = eitri::read_string(b, &dir.join(crate::linux::jobexec::SPEC), eitri::SMALL_FILE)
+    else {
+        return true;
+    };
+    let Ok(spec) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return true;
+    };
+    spec["helper"]["container"].is_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] pure (a file; the switch proof run of 2026-12-12: an image build evicted by the ladder was killed with `podman
+    // kill`, which found no container and held a control thread of `serve` for as long as podman's storage lock): a host
+    // job, which has no container, is not killed through podman: job-exec stops it when it sees the kill reason
+    #[test]
+    fn a_host_build_has_no_container_to_kill() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let dir = |name: &str, job: &str| {
+                let d = t.path().join(name);
+                eitri::fs::create_dir_all(b, &d).unwrap();
+                eitri::fs::write_atomic(b, &d.join(crate::linux::jobexec::SPEC), job).unwrap();
+                d
+            };
+            let boxed = dir("a", r#"{"helper":{"container":"drgnx-j1"}}"#);
+            let host = dir("b", r#"{"helper":{"container":null}}"#);
+            let bare = dir("c", r#"{"helper":null}"#);
+            assert!(
+                has_container(b, &boxed),
+                "a container job is killed with podman"
+            );
+            assert!(!has_container(b, &host), "a host build has none");
+            assert!(!has_container(b, &bare), "a job with no helper has none");
+            // not readable: tried
+            assert!(has_container(b, &t.path().join("none")));
+        })
+        .unwrap();
+    }
 
     // [D] pure (the switch proof run of 2026-12-12: a nextest stage with 16 test threads, each starting a hub, ended with
     // `OS can't spawn worker thread: Resource temporarily unavailable` under a fixed 512 processes, and two tests hung):

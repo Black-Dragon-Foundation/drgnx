@@ -558,6 +558,7 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         proc: None,
         exit: None,
         oom_grants: vec![],
+        evictions: 0,
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }

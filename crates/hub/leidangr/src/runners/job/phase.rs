@@ -78,6 +78,9 @@ pub enum Requeue {
     /// Its attempt ended `oom` and the re-run rule gives a strictly larger next attempt ([`forseti::rerun`]); counted
     /// apart from evictions and from the attempt count.
     Oom,
+    /// Its runner's memory ladder evicted it ([`forseti::Verdict::Evicted`]): the machine was short of memory, not the job
+    /// at fault. It runs again when the machine takes it; the jobs that need it go on waiting.
+    Ladder,
 }
 
 /// Why a job is held before it may be placed.
@@ -410,6 +413,10 @@ pub struct Job {
     /// an attempt nor resets the count (job-sizing design §5.6). Not the attempt counter: that is `attempt`.
     #[serde(default)]
     pub oom_grants: Vec<forseti::OomGrant>,
+    /// How many attempts its runners' memory ladders evicted: with `evict-max` it ends the job, and a restart keeps the
+    /// count, so a job never runs on after it.
+    #[serde(default)]
+    pub evictions: u32,
     pub attempt: u32,
     pub phase: Phase,
 }

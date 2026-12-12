@@ -586,6 +586,7 @@ impl Core {
         spec: &JobSpec,
         project: Option<&Value>,
         machine: &str,
+        evictions: u32,
     ) -> forseti::Basis {
         let settings = self.settings_of(machine, project);
         let (here, elsewhere): (Vec<HistRow>, Vec<HistRow>) = self
@@ -609,7 +610,7 @@ impl Core {
             unit_mib: spec.derived.unit_mib,
             has_jobs: spec.command.iter().any(|a| a.contains("{jobs}")),
             oom_jobs: None,
-            evictions: 0,
+            evictions,
             settings,
         }
     }

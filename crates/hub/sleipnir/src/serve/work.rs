@@ -156,7 +156,7 @@ impl Ctx {
         if let Err(e) = jobexec::kill_reason(b, dir, reason) {
             annall::eline!("sleipnir serve: the kill reason of {id}: {e}");
         }
-        if let Err(e) = self.platform.kill(b, id) {
+        if let Err(e) = self.platform.kill(b, dir, id) {
             annall::eline!("sleipnir serve: {e}");
         }
     }

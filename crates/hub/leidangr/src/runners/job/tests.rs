@@ -703,6 +703,95 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
     .unwrap();
 }
 
+// [D] pure (a file; the switch proof of 2026-12-12: the runner's ladder evicted the toolchain image's build, and every job
+// that needed the image ended "needed job failed"): an attempt its runner's ladder evicted is the machine's, not the
+// job's. A job that may run again goes back to the queue with its reason and no end, so the jobs that need it keep
+// waiting; one that may not run again ends `evicted`.
+#[test]
+fn an_attempt_the_ladder_evicted_goes_back_to_the_queue_and_holds_no_end() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("xa", &[]), &ctx(100)).unwrap();
+        s.submit(job("xb", &["xa"]), &ctx(100)).unwrap();
+        running_on(&mut s, "xa", "r1", 101);
+        let evicted = || {
+            Event::Evicted(super::transition::EvictRun {
+                max: 2,
+                state: "the machine had 900 MiB of memory available".into(),
+            })
+        };
+        let fx = s.apply("xa", evicted(), &ctx(110)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xa"),
+                Phase::Ready {
+                    why: Why::New(Some(super::phase::Requeue::Ladder)),
+                    ..
+                }
+            ),
+            "{:?}",
+            phase(&s, "xa")
+        );
+        assert!(
+            fx.iter().all(|(_, e)| !matches!(e, Effect::Ended(_))),
+            "an eviction is no end, so no job that needs it is told one: {fx:?}"
+        );
+        assert!(
+            render::phase(&phase(&s, "xa")).contains("memory ladder"),
+            "`jobs why` names the cause"
+        );
+        // the count is the job's, in the store: a restarted hub reads it
+        assert_eq!(s.get("xa").unwrap().evictions, 1);
+        let mut s = reload(b, t.path());
+        assert_eq!(
+            s.get("xa").unwrap().evictions,
+            1,
+            "the count survives a restart"
+        );
+        // the `evict-max`th eviction (2) ends it `evicted`, naming the count and what the machine had; it never loops
+        s.apply(
+            "xa",
+            super::testkit::placed(Site::Runner("r1".into()), 2, 120),
+            &ctx(120),
+        )
+        .unwrap();
+        s.apply("xa", Event::Accepted, &ctx(121)).unwrap();
+        s.apply("xa", evicted(), &ctx(130)).unwrap();
+        match phase(&s, "xa") {
+            Phase::Ended(End {
+                verdict: Verdict::Evicted,
+                failure: Some(Failure::Infra { class, detail }),
+                ..
+            }) => {
+                assert_eq!(class, "evicted");
+                assert!(detail.contains("2 times"), "{detail}");
+                assert!(detail.contains("evict-max 2"), "{detail}");
+                assert!(detail.contains("900 MiB of memory available"), "{detail}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(s.get("xa").unwrap().evictions, 2);
+        // a job that may not run again ends at the first: nothing puts it back
+        s.submit(job("xc", &[]), &ctx(100)).unwrap();
+        s.edit("xc", |j| j.spec.restartable = false).unwrap();
+        running_on(&mut s, "xc", "r1", 111);
+        s.apply("xc", evicted(), &ctx(140)).unwrap();
+        assert!(
+            matches!(
+                phase(&s, "xc"),
+                Phase::Ended(End {
+                    verdict: Verdict::Evicted,
+                    ..
+                })
+            ),
+            "{:?}",
+            phase(&s, "xc")
+        );
+    })
+    .unwrap();
+}
+
 // [D] pure (a file; D1): the typed failure of a fetch job is kept in its end and read back after a restart
 #[test]
 fn a_failed_fetch_job_keeps_its_typed_reason() {

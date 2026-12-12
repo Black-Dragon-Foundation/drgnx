@@ -1562,6 +1562,7 @@ impl Queue {
                 .collect(),
             failure: None,
             cache: None,
+            evict: None,
         }
     }
 
@@ -1811,6 +1812,37 @@ impl Queue {
         self.start(b2, st, runner, r);
     }
 
+    /// What the eviction rule needs for job ID's attempt that ended VERDICT on RUNNER: `evict-max` for its key and
+    /// machine, and what the runner last said of its memory (its last `ready`: the machine's ladder state as the hub has
+    /// it). None for any other verdict, and for a job the store no longer holds.
+    fn evict_run(
+        st: &Core,
+        id: &str,
+        verdict: &forseti::Verdict,
+        runner: Option<&str>,
+    ) -> Option<jb::EvictRun> {
+        if !matches!(verdict, forseti::Verdict::Evicted) {
+            return None;
+        }
+        let j = st.job(id)?;
+        let machine = runner.unwrap_or(LOCAL);
+        let max = st
+            .basis_on(&j.spec, j.place.sizing.as_ref(), machine, j.evictions)
+            .settings
+            .evict_max;
+        let state = match runner
+            .and_then(|r| st.runners.get(r))
+            .and_then(|r| r.ready.as_ref())
+        {
+            Some(now) => format!(
+                "at its last report the machine had {} MiB of memory available and {} MiB free for jobs",
+                now.available_mib, now.budget.mem_mib
+            ),
+            None => "the machine had reported no memory yet".to_string(),
+        };
+        Some(jb::EvictRun { max, state })
+    }
+
     /// What the `oom` re-run rule needs for job ID's attempt that ended VERDICT with RESULT on RUNNER (design §5.6): the
     /// attempt's cap and `{jobs}`, what the estimate wants now (the attempt's censored row is in the history already),
     /// and the job's own ceiling. None for any other verdict, and for a job the store no longer holds.
@@ -1826,7 +1858,7 @@ impl Queue {
         }
         let j = st.job(id)?;
         let machine = runner.unwrap_or(LOCAL);
-        let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine);
+        let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine, j.evictions);
         let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
         let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
         let want = forseti::grant::need(&basis.estimate, jobs, basis.settings.unit_mib);
@@ -2035,6 +2067,8 @@ impl Queue {
                     let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
                     // what its compiler cache did for it, as the runner read it after the job
                     evidence.cache = cache_of(&result);
+                    // an eviction by its runner's ladder: the store counts it, and ends the job at `evict-max`
+                    evidence.evict = Self::evict_run(st, &job, &verdict, runner.as_deref());
                     // what it failed with, from the runner's result (a verdict it says nothing of is filled by the
                     // store's transition)
                     if let Some(j) = st.job(&job) {
