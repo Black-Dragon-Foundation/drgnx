@@ -292,7 +292,7 @@ Each is enforced; hitting one slows indexing and never fails it silently.
 
 While another program works on the engine's GPU, indexing waits after the batch it is on and goes on when the program
 stops. `ratatoskr search status` names the program (`held`, with the reason). Two things count: a process other than
-our own engines that uses at least 10 percent of the GPU (NVIDIA: `nvidia-smi pmon`; AMD and Intel: the DRM client list in
+our own engines that uses at least 10 percent of the GPU (NVIDIA: the driver's library, read inside the hub, so a look runs no program; AMD and Intel: the DRM client list in
 `/proc`), and free video memory under what the engine needs. A program that only holds a context open and does nothing
 (a compositor) does not hold the GPU, and the hub's own engines and its own looks at the GPU never count: an engine's
 memory is measured when it starts, again at every restart. While indexing waits, the hub looks at the GPU every few

@@ -3,8 +3,8 @@
 //! Two signals, either of which pauses the engine after the batch it is on, with the reason in `search status`; the
 //! engine goes on when both clear:
 //!
-//! 1. **Another process works on the device.** NVIDIA: `nvidia-smi pmon` (NVML's process list: compute and graphics
-//!    contexts with their SM share). AMD and Intel: the DRM `fdinfo` of every process (`drm-pdev`, `drm-client-id`
+//! 1. **Another process works on the device.** NVIDIA: NVML's process utilisation, read in this process by `skynja`
+//!    (what `nvidia-smi pmon` shows: compute and graphics contexts with their SM share; no program is run). AMD and Intel: the DRM `fdinfo` of every process (`drm-pdev`, `drm-client-id`
 //!    and the `drm-engine-gfx` / `drm-engine-compute` nanoseconds), two samples apart. Our own engine processes never
 //!    count. A context that sits idle (a compositor's, a browser's) does not hold the device: the process must use at
 //!    least [`BUSY_PCT`] percent of an engine over the sample.
@@ -12,14 +12,14 @@
 //!    of what the engine needs ([`super::engine_limits::vram_need_mib`]). The hub's own engines never count: their
 //!    memory ([`Ours`], while each lives) is counted back into both readings.
 //!
-//! The free memory is read without a GPU context where the machine allows it ([`free_native`]: `nvidia-smi
-//! --query-gpu=memory.free`, the amdgpu driver's `mem_info_vram_*`), else by the engine's `--list-devices` (a process
+//! The free memory is read without a GPU context where the machine allows it ([`free_native`]: NVML in this process,
+//! the amdgpu driver's `mem_info_vram_*`), else by the engine's `--list-devices` (a process
 //! with a GPU context of its own, about 118 MB, up to 20 s). Either way one read runs per device at a time ([`reading`]):
 //! the requests that come while it runs share its answer, and nothing is kept after it. (On 2026-11-28 a read per
 //! request, each probe's own memory read as taken, kept the engine held while 87 probes, about 10 GB, filled the
 //! laptop's memory.)
 //!
-//! The parsing is pure over text, so tests state the lists; [`Probe`] reads this machine.
+//! The judgments are pure over the readings, so tests state the lists; [`Probe`] reads this machine.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -77,6 +77,13 @@ pub fn parse_fdinfo(pid: i32, name: &str, text: &str) -> Option<Client> {
     })
 }
 
+/// The NVML of this process, loaded on the first look (a machine without the driver's library has none: its answers are
+/// the same as a machine without `nvidia-smi`'s, nothing held and no free memory read).
+fn nvml() -> Option<&'static skynja::Nvml> {
+    static NVML: std::sync::OnceLock<Option<skynja::Nvml>> = std::sync::OnceLock::new();
+    NVML.get_or_init(skynja::Nvml::load).as_ref()
+}
+
 /// The processes (name and pid) that used at least [`BUSY_PCT`] percent of an engine of the device at PDEV between the
 /// samples BEFORE and AFTER, ELAPSED apart; OWN are our engines' pids, which never count.
 pub fn busy_clients(
@@ -111,20 +118,12 @@ pub fn busy_clients(
         .collect()
 }
 
-/// The processes of GPU number GPU in `nvidia-smi pmon -c 1 -s u` output that use at least [`BUSY_PCT`] percent of the
-/// SM (compute and graphics contexts alike), but not OWN pids.
-pub fn busy_nvidia(pmon: &str, gpu: u32, own: &[i32]) -> Vec<String> {
-    pmon.lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split_whitespace().collect();
-            // gpu pid type sm mem enc dec jpg ofa command
-            let (g, pid, sm) = (f.first()?, f.get(1)?, f.get(3)?);
-            let (g, pid): (u32, i32) = (g.parse().ok()?, pid.parse().ok()?);
-            let sm: f64 = sm.parse().ok()?;
-            (g == gpu && !own.contains(&pid) && sm >= BUSY_PCT)
-                .then(|| format!("{} (pid {pid})", f.get(9).copied().unwrap_or("?")))
-        })
+/// The processes among BUSY (what NVML says of a card: compute and graphics contexts alike) that use at least
+/// [`BUSY_PCT`] percent of the SM, but not OWN pids.
+pub fn busy_nvidia(busy: &[skynja::Busy], own: &[i32]) -> Vec<String> {
+    busy.iter()
+        .filter(|b| !own.contains(&b.pid) && f64::from(b.sm_percent) >= BUSY_PCT)
+        .map(|b| format!("{} (pid {})", b.name, b.pid))
         .collect()
 }
 
@@ -155,13 +154,8 @@ pub fn busy_reason(names: &[String]) -> Option<String> {
 /// it gets.
 pub type FreeFn = std::sync::Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
 
-/// The free MiB in `nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits` output.
-pub fn parse_nvidia_free(text: &str) -> Option<u64> {
-    text.lines().next()?.trim().parse().ok()
-}
-
 /// DEVICE's free video memory in MiB without a GPU context of its own (a CUDA context costs a probe about 118 MB and
-/// takes the very memory it measures): `nvidia-smi --query-gpu=memory.free` for a CUDA device, the driver's
+/// takes the very memory it measures): NVML, read in this process, for a CUDA device (no process is run), the driver's
 /// `mem_info_vram_total` and `mem_info_vram_used` for an AMD one (ROCm, Vulkan); none when neither tells. Blocking.
 pub fn free_native(b: &saman::Blocking, device: &str) -> Option<u64> {
     let index: u32 = device
@@ -169,16 +163,7 @@ pub fn free_native(b: &saman::Blocking, device: &str) -> Option<u64> {
         .parse()
         .ok()?;
     if device.starts_with("CUDA") {
-        let out = crate::proc::Command::new("nvidia-smi")
-            .args([
-                "--query-gpu=memory.free",
-                "--format=csv,noheader,nounits",
-                "-i",
-                &index.to_string(),
-            ])
-            .output(b)
-            .ok()?;
-        return parse_nvidia_free(&String::from_utf8_lossy(&out.stdout));
+        return nvml()?.free_mib(index as usize);
     }
     let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(b, index)?);
     let read = |f: &str| -> Option<u64> {
@@ -303,7 +288,7 @@ struct Sample {
 pub struct Probe {
     last: std::sync::Mutex<Option<Sample>>,
     /// Looks begun, and the last answer with the number of the look that gave it, its device and its own pids. One
-    /// look runs at a time (`nvidia-smi pmon` samples for a second): a caller that waited for one of its device begun
+    /// look runs at a time (an AMD look measures between two samples): a caller that waited for one of its device begun
     /// after it asked takes its answer; nothing older is ever returned (no time to live).
     said: std::sync::Mutex<Said>,
     looking: saman::Serial,
@@ -356,15 +341,7 @@ impl Probe {
             .parse()
             .ok()?;
         if device.starts_with("CUDA") {
-            let out = crate::proc::Command::new("nvidia-smi")
-                .args(["pmon", "-c", "1", "-s", "u"])
-                .output(b)
-                .ok()?;
-            return busy_reason(&busy_nvidia(
-                &String::from_utf8_lossy(&out.stdout),
-                index,
-                own,
-            ));
+            return busy_reason(&busy_nvidia(&nvml()?.busy(index as usize), own));
         }
         let pdev = drm_pdev(b, index)?;
         let now = crate::clock::real_now();
@@ -442,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_foreign_client_holds_and_an_idle_one_or_our_own_does_not() {
+    fn a_busy_foreign_client_holds_and_an_idle_one_or_our_own_does_not_on_drm() {
         let c = |pid, name: &str, id, ns| parse_fdinfo(pid, name, &fdinfo(id, ns)).unwrap();
         let before = [
             c(10, "game", 1, 0),
@@ -476,11 +453,36 @@ mod tests {
     }
 
     #[test]
-    fn nvidia_pmon_names_the_busy_process_of_the_chosen_gpu() {
-        let pmon = "# gpu pid type sm mem enc dec jpg ofa command\n# Idx # C/G % % % % % % name\n\
-                    0 4242 C 87 12 - - - - train.py\n0 900 G 2 1 - - - - Xorg\n1 77 C 99 1 - - - - other\n\
-                    0 55 C 60 1 - - - - ours\n";
-        assert_eq!(busy_nvidia(pmon, 0, &[55]), ["train.py (pid 4242)"]);
+    fn a_busy_nvidia_process_holds_and_an_idle_one_or_our_own_does_not() {
+        let p = |pid, name: &str, sm_percent| skynja::Busy {
+            pid,
+            name: name.into(),
+            sm_percent,
+        };
+        let seen = [
+            p(4242, "train.py", 87),
+            p(900, "Xorg", 2),
+            p(55, "ours", 60),
+        ];
+        assert_eq!(busy_nvidia(&seen, &[55]), ["train.py (pid 4242)"]);
+    }
+
+    /// A look at an NVIDIA card (its free memory, the processes that work on it) starts no process: it was two
+    /// `nvidia-smi` runs per look, a CPU peak at each of the many looks of an index run (the user, 2026-12-12).
+    #[test]
+    fn a_look_at_a_cuda_device_starts_no_process() {
+        saman::entry(|b| {
+            let before = draugr::spawn::started();
+            // what they answer depends on the host (no GPU: none); that they run no program does not
+            std::hint::black_box(free_native(b, "CUDA0"));
+            std::hint::black_box(Probe::new().foreign(b, "CUDA0", &[]));
+            assert_eq!(
+                draugr::spawn::started(),
+                before,
+                "a look runs no program (NVML is read in this process)"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
@@ -492,14 +494,6 @@ mod tests {
         assert!(vram_taken(Some(5000), None, 2000).is_none());
         // the engine's own memory is not "taken": free under the need with nothing lost since the start is fine
         assert!(vram_taken(Some(500), Some(500), 3000).is_none());
-    }
-
-    #[test]
-    fn nvidia_smi_says_the_free_memory_in_mib() {
-        assert_eq!(parse_nvidia_free("5532\n"), Some(5532));
-        assert_eq!(parse_nvidia_free("  812 \n"), Some(812));
-        assert_eq!(parse_nvidia_free("[N/A]\n"), None);
-        assert_eq!(parse_nvidia_free(""), None);
     }
 
     #[test]

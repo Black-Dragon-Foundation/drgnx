@@ -1361,8 +1361,8 @@ impl Owner {
         if job.at >= order.len() {
             return Next::Done(Ok(()));
         }
-        // a document request looks at the device before each batch; a question never does (a look on NVIDIA is
-        // `nvidia-smi pmon`, a second's sample)
+        // a document request looks at the device before each batch; a question never does (a look on NVIDIA reads
+        // NVML in this process: no program is run)
         if !job.question
             && let Some(device) = s.device.clone().filter(|d| d != "none")
         {

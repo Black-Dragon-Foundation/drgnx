@@ -73,6 +73,7 @@ kanna = { clean = true, state = true }
 dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
 muninn = { clean = true, state = true }
+skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
 leidangr = { clean = true, state = true }
 stjorn = { clean = true, state = true }

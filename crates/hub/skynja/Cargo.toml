@@ -1,0 +1,15 @@
+[package]
+name = "skynja"
+description = "The GPU as NVIDIA's driver library tells it, read in this process: free video memory and the processes that work on a card"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libloading.workspace = true
+saman.workspace = true  # the reader's lock
+
+[lints]
+workspace = true
