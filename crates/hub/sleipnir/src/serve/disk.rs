@@ -577,7 +577,7 @@ impl Ctx {
 
     /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
     /// never reported as empty.
-    fn disk_read(&self, b: &saman::Blocking) -> Option<DiskRead> {
+    fn disk_read(&self, b: &saman::Blocking, _probe_image_store: bool) -> Option<DiskRead> {
         let root = &self.cfg.root;
         let mut reg = match Register::open(b, root) {
             Ok(r) => r,
@@ -1334,11 +1334,12 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         }
         let ctx = self.ctx();
+        let probe = !self.disk.guarding;
         self.call(
             &calls::PROBE,
             "disk-report",
             None,
-            move |b| ctx.disk_read(b),
+            move |b| ctx.disk_read(b, probe),
             |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
@@ -1817,6 +1818,39 @@ mod tests {
                 ),
                 "{reason:?}"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root, the fake machine: a report read while a pass removes items does not ask podman for the image
+    // store's figures (the probe adds disk load to the pass); one read when no pass runs does
+    #[test]
+    fn a_report_read_during_a_pass_does_not_probe_the_image_store() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let cfg = crate::serve::Config {
+                root: d.path().join("root"),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                profile: forseti::Profile::Dedicated,
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                reserve_mib: None,
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                scheduler: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let calls = fake.calls.clone();
+            let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
+            assert!(s.ctx().disk_read(b, false).is_some());
+            assert_eq!(saman::lock(&calls).podman_dfs, 0);
+            assert!(s.ctx().disk_read(b, true).is_some());
+            assert_eq!(saman::lock(&calls).podman_dfs, 1);
         })
         .unwrap();
     }
