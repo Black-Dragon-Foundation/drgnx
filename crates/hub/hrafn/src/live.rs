@@ -71,6 +71,18 @@ pub async fn read(
     root: &Path,
     allow: Arc<Allow<'static>>,
 ) -> Result<Live, StoreError> {
+    read_within(store, view, root, allow, OWED_BUDGET).await
+}
+
+/// [`read`] with BUDGET as the parse time, so a test fixes it (`Duration::MAX` reads every file up to [`OWED_MAX`] on any
+/// machine; zero reads none) and never races the clock.
+pub async fn read_within(
+    store: &CodeStore,
+    view: View,
+    root: &Path,
+    allow: Arc<Allow<'static>>,
+    budget: Duration,
+) -> Result<Live, StoreError> {
     let v = view.tree();
     // the view's owed rows: its own row of a path, else the base's (a tombstone has no blob and is owed nothing)
     let owed: Vec<(String, String)> = store
@@ -95,19 +107,21 @@ pub async fn read(
         .run("hrafn-live", move |b| {
             let owed: Vec<(String, String)> =
                 owed.into_iter().filter(|(p, _)| allow(b, p)).collect();
-            parse_owed(b, &set, &root, owed)
+            parse_owed(b, &set, &root, owed, budget)
         })
         .await
         .map_err(|e| StoreError::Io(std::io::Error::other(e.to_string())))?;
     Ok(live)
 }
 
-/// The owed files OWED (path and class, in path order) read under ROOT and parsed with SET, up to the budget.
+/// The owed files OWED (path and class, in path order) read under ROOT and parsed with SET, up to [`OWED_MAX`] files and
+/// BUDGET of parse time.
 fn parse_owed(
     b: &saman::Blocking,
     set: &crate::chunk::ParserSet,
     root: &Path,
     owed: Vec<(String, String)>,
+    budget: Duration,
 ) -> Live {
     use std::os::fd::AsFd;
     let mut live = Live::default();
@@ -117,7 +131,7 @@ fn parse_owed(
         return live;
     };
     for (path, class) in owed {
-        if live.files.len() >= OWED_MAX || started.elapsed() >= OWED_BUDGET {
+        if live.files.len() >= OWED_MAX || started.elapsed() >= budget {
             live.unread.push(path);
             continue;
         }

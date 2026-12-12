@@ -4,13 +4,38 @@
 //!
 //! test-pattern: pure (D): the store thread answers in order, the files are on a temporary disk, nothing waits.
 
-use hrafn::live::{self, OWED_MAX};
+use hrafn::live::OWED_MAX;
 use hrafn::map::usages_in;
 use hrafn::snapshot::Change;
 use hrafn::symbols::{Find, Match, SymbolsError, find, find_in, outline_in};
 use hrafn::{CodeStore, DoorKind, FileRow, Scope, TreeId, View, classify};
 use std::path::Path;
 use std::sync::Arc;
+
+/// `hrafn::live` for these tests: `read` has no parse-time budget (the real one is 150 ms of the machine's clock, which a
+/// loaded machine spends on the first grammar load), so what a test asserts never depends on the machine's speed. The
+/// budget's own rule is the test `a_spent_parse_budget_leaves_every_owed_file_unread`.
+use unbudgeted::live;
+
+mod unbudgeted {
+    pub mod live {
+        pub use hrafn::live::*;
+        use hrafn::rules::Allow;
+        use hrafn::{CodeStore, StoreError, View};
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        pub async fn read(
+            store: &CodeStore,
+            view: View,
+            root: &Path,
+            allow: Arc<Allow<'static>>,
+        ) -> Result<Live, StoreError> {
+            read_within(store, view, root, allow, Duration::MAX).await
+        }
+    }
+}
 
 /// The file before the save: one definition.
 const BEFORE: &str = "pub fn old_name() {}\n";
@@ -219,6 +244,48 @@ fn past_the_budget_the_owed_files_are_named_and_not_answered() {
                 outline_in(&s, View::Base, &want[0], &l).await,
                 Err(SymbolsError::NotIndexed)
             ));
+        });
+    })
+    .unwrap();
+}
+
+/// The parse-time budget is a bound on the answer's work: with none of it left, no owed file is read, each is named in
+/// path order, and none of them is answered from its stored row. (The budget is a parameter, so the order is forced and
+/// no clock is read.)
+#[test]
+fn a_spent_parse_budget_leaves_every_owed_file_unread() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let root = tempfile::tempdir().unwrap();
+            let (_dir, s, _t) = store(b, root.path()).await;
+            for i in 0..3 {
+                let text = format!("pub fn n{i}_fn() {{}}\n");
+                save(
+                    b,
+                    &s,
+                    View::Base,
+                    root.path(),
+                    &format!("src/n{i}.rs"),
+                    &text,
+                )
+                .await;
+            }
+            let l = live::read_within(
+                &s,
+                View::Base,
+                root.path(),
+                allow_all(),
+                std::time::Duration::ZERO,
+            )
+            .await
+            .unwrap();
+            assert!(l.files.is_empty(), "{:?}", l.files);
+            assert_eq!(l.unread, ["src/n0.rs", "src/n1.rs", "src/n2.rs"]);
+            let got = find_in(&s, View::Base, &exact("n0_fn"), &l).await.unwrap();
+            assert!(
+                got.hits.is_empty(),
+                "an unread file is not guessed: {got:?}"
+            );
         });
     })
     .unwrap();
