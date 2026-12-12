@@ -71,14 +71,77 @@ fn is_listed(m: &Msg) -> bool {
     matches!(m, Msg::Listed(_))
 }
 
-/// The next request of METHOD (the ones before it are dropped).
-async fn until(stub: &mut Stub, method: &str) -> Value {
-    loop {
-        let r = stub.next().await;
-        if r["method"] == method {
-            return r;
+/// The hub stub with the requests it got that no wait has taken yet: the link sends from several tasks, so the order of
+/// its requests is not fixed, and a wait for one request must never throw another away.
+struct Wire {
+    stub: Stub,
+    queue: Vec<Value>,
+}
+
+impl Wire {
+    fn start(rt: &saman::Executor) -> Wire {
+        Wire {
+            stub: rt.block_on(Stub::start(false)),
+            queue: Vec::new(),
         }
     }
+}
+
+impl std::ops::Deref for Wire {
+    type Target = Stub;
+    fn deref(&self) -> &Stub {
+        &self.stub
+    }
+}
+
+impl std::ops::DerefMut for Wire {
+    fn deref_mut(&mut self) -> &mut Stub {
+        &mut self.stub
+    }
+}
+
+/// The first request that PICK takes (the oldest one the wire got and no wait took, or the next to come); the others
+/// stay for later waits. One bound: a request that never comes fails the test with WHAT, never a wait with no end.
+async fn take(wire: &mut Wire, what: &str, pick: impl Fn(&Value) -> bool) -> Value {
+    if let Some(i) = wire.queue.iter().position(&pick) {
+        return wire.queue.remove(i);
+    }
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let r = wire.stub.next().await;
+            if pick(&r) {
+                return r;
+            }
+            wire.queue.push(r);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the hub stub never got {what}"))
+}
+
+/// The next request of METHOD.
+async fn until(wire: &mut Wire, method: &str) -> Value {
+    take(wire, &format!("a `{method}` request"), |r| {
+        r["method"] == method
+    })
+    .await
+}
+
+/// The first `explorer/list` request and the first `bus/subscribe` that follows the store `explorer`.
+async fn list_and_follow(wire: &mut Wire) -> (Value, Value) {
+    let list = until(wire, "explorer/list").await;
+    let follow = take(
+        wire,
+        "a `bus/subscribe` that follows the store `explorer`",
+        |r| {
+            r["method"] == "bus/subscribe"
+                && r["params"]["cursors"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|c| c["store"] == "explorer"))
+        },
+    )
+    .await;
+    (list, follow)
 }
 
 fn listing(names: &[&str]) -> Value {
@@ -97,7 +160,7 @@ tests! {
 fn a_frame_waits_for_its_done_and_says_so(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let stub = rt.block_on(Stub::start(false));
+    let stub = Wire::start(&rt);
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(!app.frame_in_flight(1), "nothing was drawn yet");
@@ -122,7 +185,7 @@ fn a_frame_waits_for_its_done_and_says_so(b) {
 fn a_dock_with_no_view_shows_its_header_only(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let stub = rt.block_on(Stub::start(false));
+    let stub = Wire::start(&rt);
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     common::configure(&mut app, 1, (1440, 900));
     assert!(common::draw(&mut app, b, 1), "the first frame");
@@ -137,7 +200,7 @@ fn a_dock_with_no_view_shows_its_header_only(b) {
 fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let stub = rt.block_on(Stub::start(false));
+    let stub = Wire::start(&rt);
     let root = dir.path().join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();
@@ -178,7 +241,7 @@ fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
 fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let mut stub = rt.block_on(Stub::start(false));
+    let mut stub = Wire::start(&rt);
     let root = dir.path().join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();
@@ -186,22 +249,13 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
     // the root's listing is asked for with a watch, and the repository the marks are read in
-    let asked = rt.block_on(until(&mut stub, "explorer/list"));
+    // and the bus store `explorer` is followed
+    let (asked, _follow) = rt.block_on(list_and_follow(&mut stub));
     assert_eq!(asked["params"]["dir"], root.to_string_lossy().as_ref());
     assert_eq!(asked["params"]["repo"], root.to_string_lossy().as_ref());
     assert_eq!(asked["params"]["watch"], true);
     rt.block_on(told(b, &mut app, is_listed));
     assert_eq!(lines(&mut app), ["  a.rs"]);
-    // the bus store `explorer` is followed
-    rt.block_on(async {
-        loop {
-            let sub = until(&mut stub, "bus/subscribe").await;
-            let stores = sub["params"]["cursors"].as_array().cloned().unwrap_or_default();
-            if stores.iter().any(|c| c["store"] == "explorer") {
-                break;
-            }
-        }
-    });
     // the hub says the root changed: one listing again, and the rows are the new ones
     stub.answer("explorer/list", listing(&["a.rs", "b.rs"]));
     stub.push(&json!({"event": "bus/change", "data": {
@@ -243,7 +297,7 @@ fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
 fn typing_filters_the_rows_the_hub_listed(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let stub = rt.block_on(Stub::start(false));
+    let stub = Wire::start(&rt);
     let root = dir.path().join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();
@@ -265,7 +319,7 @@ fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
     use drgnx::explorer::Intent;
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let mut stub = rt.block_on(Stub::start(false));
+    let mut stub = Wire::start(&rt);
     let root = dir.path().join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();
@@ -309,7 +363,7 @@ fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
 fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let stub = rt.block_on(Stub::start(false));
+    let stub = Wire::start(&rt);
     let root = dir.path().join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();
