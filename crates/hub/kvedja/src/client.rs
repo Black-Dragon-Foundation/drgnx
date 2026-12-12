@@ -56,6 +56,29 @@ pub(crate) fn read_line(r: &mut BufReader<UnixStream>, deadline: Instant) -> vil
     }
 }
 
+/// The next line of R, waited for until WITHIN of the time this thread ran has passed ([`stund::Budget`]): the wait looks
+/// at the clock every step, and a look that comes late (the host did not run this process: a paused VM, a stopped
+/// container) counts as one step, so a freeze is not the hub's slowness. A wait the host never runs ends at six
+/// windows and the error says so. Errors as [`read_line`].
+pub(crate) fn read_line_within(
+    r: &mut BufReader<UnixStream>,
+    within: Duration,
+) -> villa::Result<String> {
+    let step = (within / 20).clamp(Duration::from_millis(5), Duration::from_millis(250));
+    let mut budget = stund::Budget::new(within, step);
+    loop {
+        match read_line(r, eykt::clock::real_now() + step) {
+            Err(e) if e.kind() == villa::Kind::Timeout => {
+                if budget.look(stund::real::instant(), true).is_zero() {
+                    let why = budget.over().map(|o| o.to_string()).unwrap_or_default();
+                    return Err(villa::Error::timeout(GAVE_UP).with_detail(why));
+                }
+            }
+            other => return other,
+        }
+    }
+}
+
 /// How a call waits for its answer: until a deadline, or for as long as the hub is seen alive.
 pub enum Wait<'a> {
     /// Until DEADLINE, then [`villa::Kind::Timeout`].

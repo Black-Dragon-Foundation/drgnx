@@ -21,12 +21,12 @@ pub fn ask(
     method: &str,
     within: Duration,
 ) -> villa::Result<Value> {
-    let deadline = eykt::clock::real_now() + within;
     let mut s = crate::client::connect(b, ctl, within)?;
     s.write_all(format!("{}\n", request_line(1, method)).as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", ctl.display())))?;
     let mut r = BufReader::new(s);
-    let line = crate::client::read_line(&mut r, deadline)?;
+    // the window is the time this thread ran: a host that froze the process does not make the hub late
+    let line = crate::client::read_line_within(&mut r, within)?;
     let v: Value = serde_json::from_str(&line)
         .map_err(|e| villa::Error::invalid(format!("the control socket's answer: {e}")))?;
     if let Some(msg) = answer_error(&v) {
