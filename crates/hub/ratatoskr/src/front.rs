@@ -99,6 +99,8 @@ pub struct Front {
     pub debug: crate::debug::wire::Hub,
     /// The open notebooks and their kernels ([`crate::notebook::rpc`]).
     pub notebooks: crate::notebook::rpc::Hub,
+    /// The folders each connection watches for the Explorer ([`crate::explorer`]).
+    pub explorer: crate::explorer::Dirs,
     /// Test hooks (`--test-ignore-shutdown`): `shutdown` is answered and ignored, so `stop` reaches its signal.
     pub ignore_shutdown: AtomicBool,
     /// The store's other folders (home, config, `<state>/hub`), once the server opened it.
@@ -258,6 +260,7 @@ impl Front {
             groups: crate::orch::groups::Listed::default(),
             debug: crate::debug::wire::Hub::default(),
             notebooks: crate::notebook::rpc::Hub::default(),
+            explorer: crate::explorer::Dirs::default(),
             ignore_shutdown: AtomicBool::new(false),
             dirs: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
@@ -435,6 +438,7 @@ impl Front {
         self.core.terms.gone(conn);
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
+        self.explorer.gone(conn);
         // the job logs and test progress it followed (no queue yet: none was followed)
         if let Some(q) = self.core.exec.queue() {
             q.feed().closed(conn);
@@ -1097,7 +1101,7 @@ impl Front {
             }
             // the Explorer's listing of one folder, with its watch (crate::view::explorer::list)
             Params::ExplorerList(p) => arm!(
-                crate::view::explorer::list::list(self, &caller, p)
+                crate::explorer::list(self, &caller, p)
                     .await
                     .map(|r| json!(r))
             ),

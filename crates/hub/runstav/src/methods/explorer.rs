@@ -38,7 +38,9 @@ pub struct ListParams {
 }
 
 /// What git says about a path (the strongest first by rank, as in the Explorer's marks).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Mark {
     Ignored,

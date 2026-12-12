@@ -417,11 +417,6 @@ fn read_status(root: &std::path::Path) -> Result<Vec<u8>, String> {
     }
 }
 
-/// ROOT's git status, read now (`explorer/list` marks one folder's entries with it); git's complaint when it cannot.
-pub(crate) fn status_of(root: &std::path::Path) -> Result<Status, String> {
-    read_status(root).map(|out| parse(&out, IGNORED_LIMIT))
-}
-
 /// The event `git-letters-error` for VIEW and ROOT: git's complaint ERROR.
 pub fn error_event(view: &str, root: &std::path::Path, error: &str) -> serde_json::Value {
     json!({"view": view, "root": root.to_string_lossy(), "error": error})

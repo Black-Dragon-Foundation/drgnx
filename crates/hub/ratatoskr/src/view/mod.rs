@@ -630,8 +630,6 @@ pub struct Views {
     files: files::Files,
     /// The Explorer's listings (`explorer/subscribe`).
     explorers: explorer::Explorers,
-    /// The folders each connection watches for the Explorer (`explorer/list` with `watch`).
-    pub(crate) explorer_dirs: explorer::list::Dirs,
     /// The Extensions lists (`extensions/list`).
     lists: extensions::Lists,
     /// The Buffers panels' open buffers (`buffers/set`).
@@ -672,7 +670,6 @@ impl Default for Views {
             letters: git::Letters::default(),
             files: files::Files::default(),
             explorers: explorer::Explorers::default(),
-            explorer_dirs: explorer::list::Dirs::default(),
             lists: extensions::Lists::default(),
             buffers: buffers::Buffers::default(),
             outlines: outline::Outlines::default(),
@@ -1070,7 +1067,6 @@ impl Views {
         self.letters.gone(conn);
         self.files.gone(conn);
         self.explorers.gone(conn);
-        self.explorer_dirs.gone(conn);
         self.lists.gone(conn);
         self.buffers.gone(conn);
         self.outlines.gone(conn);
