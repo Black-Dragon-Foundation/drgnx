@@ -423,6 +423,35 @@ fn an_offer_caps_the_time_box_at_three_p95() {
     .unwrap();
 }
 
+// [D] pure (the switch proof run of 2026-12-12: a doctest stage that compiled was stopped at 57 s, three times its warm
+// runs' 19 s): an offer is never known warm, so the box reads the runs that began cold; warm runs alone leave the pack's
+#[test]
+fn a_cold_start_is_not_boxed_by_the_warm_runs() {
+    saman::entry(|b| {
+        saman::entry(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let mut spec = blank_spec("x1");
+            spec.timeout_s = 3600;
+            let warm = |wall: f64| {
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100, "warm": true})
+            };
+            let cold = |wall: f64| {
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100, "warm": false})
+            };
+            q.hand(move |_, q, st| {
+                q.record_run(st, &spec, "r1", &warm(19.0), 10);
+                q.record_run(st, &spec, "r1", &warm(19.0), 20);
+                assert_eq!(st.timeout_on(&spec, "r1"), 3600, "warm runs alone");
+                q.record_run(st, &spec, "r1", &cold(240.0), 30);
+                assert_eq!(st.timeout_on(&spec, "r1"), 720, "three times the cold run");
+            });
+        })
+        .unwrap();
+    })
+    .unwrap();
+}
+
 // [D] pure (a cgroup tree in a folder, as `slices.rs`'s rows): a job here counts what its slice uses (design §0.3
 // R2, C1): `memory.current` 3 GiB less 0.5 GiB of page cache is 2,560 MiB, read at each tick
 #[cfg(target_os = "linux")]

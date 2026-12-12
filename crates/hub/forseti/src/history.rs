@@ -306,12 +306,13 @@ pub fn expected(
 
 /// The p95 of the wall time, in seconds, of the last 5 undisturbed `rows` (this machine's), else of `other` machines'
 /// × `speed_ratio`; none without history. Only passes count: a red says nothing of how long a pass takes (a stage
-/// whose image lacks its tool fails in a second). The progress guard's wall is three of it, capped by the pack
+/// whose image lacks its tool fails in a second). Only runs that began cold count: a start is never known warm when the
+/// job is offered, so warm runs (a stage compiled in 19 s) must not box a cold compile. The progress guard's wall is three of it, capped by the pack
 /// (`sleipnir::linux::progress::wall_limit`).
 pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Option<u64> {
     let passes = |rs: &[HistRow]| -> Vec<HistRow> {
         rs.iter()
-            .filter(|r| r.verdict == Verdict::Pass)
+            .filter(|r| r.verdict == Verdict::Pass && (!r.warm || r.sz.reuse != Reuse::SameEpoch))
             .cloned()
             .collect()
     };
@@ -417,7 +418,36 @@ mod tests {
         assert_eq!(e.io_p95_mbps, None);
     }
 
-    /// [D] pure (design §5.7, the wall): the p95 of the last 5 undisturbed runs' wall time here, else elsewhere's ×
+    /// A run that built its output folder from nothing (no folder borrowed): what the wall's p95 is read from.
+    fn cold(mut r: HistRow) -> HistRow {
+        r.sz.reuse = Reuse::None;
+        r
+    }
+
+    /// [D] pure (the switch proof run of 2026-12-12: a doctest stage that compiled was stopped at 57 s, three times the 19 s
+    /// of its warm runs): a wall limit is read from the runs that began cold, because a start is never known warm when the
+    /// job is offered. Warm runs alone give no p95 (the pack's limit stands), and a warm run never lowers the limit of
+    /// the cold ones.
+    #[test]
+    fn the_wall_p95_reads_cold_runs_only() {
+        let warm = [row(0.3, 1.0, 1, 1, false), row(0.3, 1.0, 1, 2, false)];
+        assert_eq!(wall_p95_s(&warm, &[], 1.0), None, "warm runs alone");
+        assert_eq!(wall_p95_s(&[], &warm, 1.0), None, "warm runs elsewhere");
+        let mixed = [
+            cold(row(4.0, 1.0, 1, 1, false)),
+            row(0.3, 1.0, 1, 2, false),
+            row(0.3, 1.0, 1, 3, false),
+        ];
+        assert_eq!(wall_p95_s(&mixed, &[], 1.0), Some(240), "the cold run's");
+        // a slot that was cold, whatever its folder (a first start on a runner)
+        let first = HistRow {
+            warm: false,
+            ..row(5.0, 1.0, 1, 4, false)
+        };
+        assert_eq!(wall_p95_s(&[first], &[], 1.0), Some(300));
+    }
+
+    /// [D] pure (design §5.7, the wall): the p95 of the last 5 undisturbed cold runs' wall time here, else elsewhere's ×
     /// the speed ratio, else none (no history: the pack's limit alone).
     #[test]
     fn wall_p95_comes_from_the_last_undisturbed_runs() {
@@ -429,7 +459,8 @@ mod tests {
             row(11.0, 1.0, 1, 5, false),
             row(30.0, 1.0, 1, 6, false),
             row(9.0, 1.0, 1, 7, false),
-        ];
+        ]
+        .map(cold);
         assert_eq!(wall_p95_s(&rows, &[], 2.0), Some(1800));
         assert_eq!(wall_p95_s(&[], &rows, 2.0), Some(3600));
         assert_eq!(wall_p95_s(&[], &[], 2.0), None);
@@ -443,7 +474,7 @@ mod tests {
             verdict: Verdict::Red,
             ..row(wall_min, 1.0, 1, at, false)
         };
-        let rows = [row(2.0, 1.0, 1, 1, false), red(0.01, 2), red(0.01, 3)];
+        let rows = [row(2.0, 1.0, 1, 1, false), red(0.01, 2), red(0.01, 3)].map(cold);
         assert_eq!(wall_p95_s(&rows, &[], 1.0), Some(120));
         assert_eq!(wall_p95_s(&rows[1..], &[], 1.0), None);
     }
