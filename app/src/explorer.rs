@@ -23,6 +23,7 @@
 use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
 use crate::views::Head;
+use kvardi::Lp;
 use runstav::methods::explorer::{ListAnswer, Mark};
 use serde_json::json;
 use std::cell::RefCell;
@@ -121,7 +122,7 @@ impl File {
                 self.name,
                 self.end()
             ),
-            "note" => format!("{indent}  {}", self.name),
+            "note" | "skeleton" | "more" | "empty" => format!("{indent}  {}", self.name),
             _ => format!("{indent}  {}{}", self.name, self.end()),
         }
     }
@@ -208,6 +209,48 @@ impl mynd::Present for File {
                     ui.text(move |r| f.get(r).name).style(mynd::Style::Muted);
                 },
             );
+            // the first listing: bars where the rows will be (nothing moves while nothing changes)
+            ui.when(
+                move |r| f.get(r).kind == "skeleton",
+                move |ui| {
+                    for w in [92u32, 120, 74] {
+                        ui.when(
+                            move |r| f.get(r).bar == w,
+                            move |ui| {
+                                ui.row(|_| {})
+                                    .width(Lp(w as f32))
+                                    .height(Lp(10.0))
+                                    .fill(T::Raised)
+                                    .round(T::RChip);
+                            },
+                        );
+                    }
+                },
+            );
+            // a folder with more entries than its window: the count, and the way to see them all
+            ui.when(
+                move |r| f.get(r).kind == "more",
+                move |ui| {
+                    ui.icon(|_| mynd::Icon("info")).colour(T::Subtle);
+                    ui.text(move |r| f.get(r).name).style(mynd::Style::Muted);
+                    ui.when(
+                        move |r| f.get(r).tone != "whole",
+                        move |ui| {
+                            ui.button("file.show-all", f);
+                        },
+                    );
+                },
+            );
+            // the project's own folder, empty: what to do, never a blank card
+            ui.when(
+                move |r| f.get(r).kind == "empty",
+                move |ui| {
+                    ui.icon(|_| mynd::Icon("folder-open")).colour(T::Subtle);
+                    ui.text(move |r| f.get(r).name);
+                    ui.button("file.new", f);
+                    ui.button("file.open-folder", f);
+                },
+            );
             ui.when(
                 move |r| f.get(r).kind == "folder",
                 move |ui| {
@@ -254,7 +297,9 @@ impl mynd::Present for File {
             letter(ui, f, &["renamed"], "R", T::Info);
             ui.text(move |r| f.get(r).git_age)
                 .style(mynd::Style::Subtle);
-        });
+        })
+        // a click on the row runs the type's default command (the app takes it: `App::press`)
+        .press("file.preview", Some(f.erase()));
     }
 
     fn commands(c: &mut mynd::Commands<Self>) {
@@ -446,13 +491,20 @@ impl Explorer {
 
     /// The user types QUERY to filter (Esc is the empty text, which also ends the field). The field shows while it holds
     /// text or was started ([`Explorer::start_filter`]).
-    pub fn set_filter(&mut self, _query: &str) {}
+    pub fn set_filter(&mut self, query: &str) {
+        self.filter = query.to_owned();
+        self.filtering = !query.is_empty();
+    }
 
     /// The filter field shows (the button, or typing in the tree).
-    pub fn start_filter(&mut self) {}
+    pub fn start_filter(&mut self) {
+        self.filtering = true;
+    }
 
     /// The "Changed" chip: only changed files and their folders, or all.
-    pub fn toggle_changed(&mut self) {}
+    pub fn toggle_changed(&mut self) {
+        self.changed_only = !self.changed_only;
+    }
 
     /// The "Changed" chip is on.
     pub fn changed_only(&self) -> bool {
@@ -460,7 +512,11 @@ impl Explorer {
     }
 
     /// The folder DIR shows whole, not the first window of it: it is listed again with the whole listing asked for.
-    pub fn show_all(&mut self, _dir: PathBuf) {}
+    pub fn show_all(&mut self, dir: PathBuf) {
+        if self.listed.contains_key(&dir) && self.all.insert(dir.clone()) {
+            self.want_list(dir);
+        }
+    }
 
     /// The folders that show whole.
     pub fn all(&self) -> &BTreeSet<PathBuf> {
@@ -468,11 +524,23 @@ impl Explorer {
     }
 
     /// Why the hub is away, as [`crate::views::away_text`] says it (empty: it is not).
-    pub fn set_away(&mut self, _text: &str) {}
+    pub fn set_away(&mut self, text: &str) {
+        self.away = text.to_owned();
+    }
 
-    /// The rows that match the filter and the rows there are: the file rows of the folders listed, no more.
+    /// The files that pass the filter and the chip, and the files there are: of the folders listed, no more (the hub lists
+    /// the folders that are open or kept, never the whole tree).
     pub fn counts(&self) -> (u32, u32) {
-        (0, 0)
+        let (mut found, mut of) = (0u32, 0u32);
+        for l in self.listed.values() {
+            if let Listed::Ready { entries, .. } = l {
+                for it in entries.iter().filter(|it| !it.folder) {
+                    of += 1;
+                    found += u32::from(self.passes(it));
+                }
+            }
+        }
+        (found, of)
     }
 
     /// The folder's state, for a test or a status line.
@@ -677,6 +745,17 @@ impl Explorer {
         out
     }
 
+    /// Whether a filter or the "Changed" chip narrows the rows.
+    fn narrowed(&self) -> bool {
+        !self.filter.is_empty() || self.changed_only
+    }
+
+    /// Whether the entry IT passes the filter and the chip.
+    fn passes(&self, it: &Item) -> bool {
+        crate::views::matches(&self.filter, &it.name)
+            && (!self.changed_only || (!it.git.is_empty() && it.git != "ignored"))
+    }
+
     fn walk(&self, dir: &Path, depth: u32, out: &mut Vec<File>) {
         let note = |text: String| {
             let mut n = File::row("note", &dir.join("#note"), text, depth);
@@ -684,7 +763,24 @@ impl Explorer {
             n
         };
         match self.listed.get(dir) {
-            None | Some(Listed::Loading) => out.push(note("Loading".to_owned())),
+            None | Some(Listed::Loading) => {
+                // bars where the rows will be: three for the project's first listing, one for a folder
+                let widths: &[u32] = if dir == self.root {
+                    &[92, 120, 74]
+                } else {
+                    &[92]
+                };
+                for (i, w) in widths.iter().enumerate() {
+                    let mut bar = File::row(
+                        "skeleton",
+                        &dir.join(format!("#bar{i}")),
+                        "Loading".to_owned(),
+                        depth,
+                    );
+                    bar.bar = *w;
+                    out.push(bar);
+                }
+            }
             Some(Listed::Failed(why)) => {
                 let mut why = why.clone();
                 if let Some(c) = why.get_mut(0..1) {
@@ -695,27 +791,45 @@ impl Explorer {
                 out.push(n);
             }
             Some(Listed::Ready { entries, total }) => {
-                if entries.is_empty() {
-                    let text = if dir == self.root {
-                        "This folder is empty. New file, or open another folder."
+                if entries.is_empty() && !self.narrowed() {
+                    if dir == self.root {
+                        // the project's own folder: the card with its two actions
+                        let text = "This folder is empty. Make the first file here, or open another folder.";
+                        out.push(File::row(
+                            "empty",
+                            &dir.join("#empty"),
+                            text.to_owned(),
+                            depth,
+                        ));
                     } else {
-                        "This folder is empty."
-                    };
-                    out.push(note(text.to_owned()));
+                        out.push(note("This folder is empty.".to_owned()));
+                    }
                 }
                 for it in entries {
                     let path = dir.join(&it.name);
                     if it.folder {
                         self.folder_row(path, it, depth, out);
-                    } else {
+                    } else if self.passes(it) {
                         let mut f = File::row("file", &path, it.name.clone(), depth);
                         f.git.clone_from(&it.git);
                         out.push(f);
                     }
                 }
                 let shown = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-                if *total > shown {
-                    out.push(note(format!("{} more. Filter to find one.", total - shown)));
+                if *total > shown && !self.narrowed() {
+                    let whole = self.all.contains(dir);
+                    let left = total - shown;
+                    let text = if whole {
+                        format!("{left} more. Filter to find one.")
+                    } else {
+                        format!("{left} more. Filter to find one or show all.")
+                    };
+                    let mut more = File::row("more", &dir.join("#more"), text, depth);
+                    more.path = format!("{}#more", dir.to_string_lossy());
+                    if whole {
+                        more.tone = "whole".into();
+                    }
+                    out.push(more);
                 }
             }
         }
@@ -734,14 +848,22 @@ impl Explorer {
             label = format!("{label}/{}", only.name);
             git.clone_from(&only.git);
         }
-        let open = self.open.contains(&node);
+        // while the rows are narrowed, a folder whose listing is here opens to show what it holds that passes
+        let listed = matches!(self.listed.get(&node), Some(Listed::Ready { .. }));
+        let open = self.open.contains(&node) || (self.narrowed() && listed);
+        let mut kids = Vec::new();
+        if open {
+            self.walk(&node, depth + 1, &mut kids);
+        }
+        let own = self.passes(it);
+        if self.narrowed() && !own && kids.is_empty() {
+            return;
+        }
         let mut f = File::row("folder", &node, label, depth);
         f.open = open;
         f.git = git;
         out.push(f);
-        if open {
-            self.walk(&node, depth + 1, out);
-        }
+        out.extend(kids);
     }
 
     /// The one writer of the list: it holds [`Explorer::plan`] after this. True when it changed.
@@ -792,6 +914,14 @@ impl Explorer {
         }
     }
 
+    /// The row that object A is, if it is one of the list now.
+    pub fn row_of(&self, e: &mut Engine, a: AnyObj) -> Option<File> {
+        e.pull(self.shown)
+            .into_iter()
+            .find(|(o, _)| o.erase() == a)
+            .map(|(_, f)| f)
+    }
+
     /// The rows of the list now (what a document reads), for a test.
     pub fn shown(&self, e: &mut Engine) -> Vec<File> {
         e.pull(self.shown).into_iter().map(|(_, f)| f).collect()
@@ -817,15 +947,21 @@ fn items(a: &ListAnswer) -> Vec<Item> {
 
 /// Ask the hub for WANTS: each listing's answer is posted to the UI thread ([`Msg::Listed`]); the end of a watch says
 /// nothing but a failure. ROOT is the repository the marks are read in.
-pub fn fetch(link: &Link, root: &Path, wants: Vec<Want>) {
+pub fn fetch(link: &Link, root: &Path, all: &BTreeSet<PathBuf>, wants: Vec<Want>) {
     for want in wants {
         let (dir, watch) = match want {
             Want::List(d) => (d, true),
             Want::Unwatch(d) => (d, false),
         };
+        // a folder the user asked to see whole is listed up to the method's own most
+        let limit = match (watch, all.contains(&dir)) {
+            (false, _) => 1,
+            (true, true) => runstav::methods::explorer::LIMIT_MAX,
+            (true, false) => WINDOW,
+        };
         let params = json!({
             "dir": dir.to_string_lossy(),
-            "limit": if watch { WINDOW } else { 1 },
+            "limit": limit,
             "repo": root.to_string_lossy(),
             "watch": watch,
         });
@@ -888,6 +1024,7 @@ impl App {
         if let Some(link) = self.link.clone() {
             self._explorer_watch = Some(follow(&link));
         }
+        self.explorer_away();
         self.explorer_step();
     }
 
@@ -919,7 +1056,7 @@ impl App {
         };
         let wants = x.take_wants();
         if !wants.is_empty() {
-            fetch(link, x.root(), wants);
+            fetch(link, x.root(), x.all(), wants);
         }
         x.sync(&mut self.engine)
     }
@@ -984,14 +1121,74 @@ impl App {
 
     /// The user types QUERY to filter the Explorer (Esc is the empty text). The key routing is the focus's; this is what it
     /// calls.
-    pub fn explorer_filter(&mut self, _query: &str) -> Changed {
-        Changed::Nothing
+    pub fn explorer_filter(&mut self, query: &str) -> Changed {
+        if let Some(x) = self.explorer.as_mut() {
+            x.set_filter(query);
+        }
+        self.explorer_redraw()
+    }
+
+    /// The Explorer's rows and head hold what its state holds: a redraw when they changed.
+    fn explorer_redraw(&mut self) -> Changed {
+        if self.explorer_step() {
+            self.all_dirty()
+        } else {
+            Changed::Nothing
+        }
     }
 
     /// The hub link's state is the Explorer's away note ([`crate::views::away_text`]), written through when the link says
     /// its state changed. True when the head changed.
     pub(crate) fn explorer_away(&mut self) -> bool {
-        false
+        let (Some(x), Some(link)) = (self.explorer.as_mut(), self.link.as_ref()) else {
+            return false;
+        };
+        x.set_away(&crate::views::away_text(&link.hub().state()));
+        x.sync(&mut self.engine)
+    }
+
+    /// A click on a part of the Explorer: the command ID of a row (a click, a menu) or of its head and cards, with the
+    /// object ARG it was on. What is not the Explorer's is nothing.
+    pub(crate) fn explorer_press(&mut self, id: &str, arg: Option<AnyObj>) -> Changed {
+        let Some(x) = self.explorer.as_mut() else {
+            return Changed::Nothing;
+        };
+        let row = arg.and_then(|a| x.row_of(&mut self.engine, a));
+        match id {
+            "file.preview" | "file.open" | "file.reveal" | "file.rename" | "file.copy-path" => {
+                let Some(a) = arg else {
+                    return Changed::Nothing;
+                };
+                if let Err(e) = self.explorer_command(id, &[a]) {
+                    tracing::warn!("the command `{id}` failed: {e}");
+                    return Changed::Nothing;
+                }
+            }
+            "explorer.toggle-changed" => x.toggle_changed(),
+            "explorer.filter" => x.start_filter(),
+            "explorer.collapse-all" => x.collapse_all(),
+            "file.new" => {
+                let dir = match row {
+                    Some(f) if f.kind == "folder" => PathBuf::from(f.path),
+                    _ => x.root().to_path_buf(),
+                };
+                self.file_intents.push(Intent::New(dir));
+                return Changed::Nothing;
+            }
+            "file.open-folder" => {
+                self.file_intents.push(Intent::OpenFolder);
+                return Changed::Nothing;
+            }
+            "file.show-all" => {
+                if let Some(f) = row
+                    && let Some(dir) = f.path.strip_suffix("#more")
+                {
+                    x.show_all(PathBuf::from(dir));
+                }
+            }
+            _ => return Changed::Nothing,
+        }
+        self.explorer_redraw()
     }
 
     /// What the file commands asked since the last call.
@@ -1007,6 +1204,51 @@ bod::command! {
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(json!({ "explorer": "focus" })),
+}
+
+bod::command! {
+    id: "explorer.filter",
+    title: "Filter the Explorer",
+    doc: "Show the filter field of the Explorer and move the typing to it. Typing in the tree does the same. Esc clears the filter.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "explorer": "filter" })),
+}
+
+bod::command! {
+    id: "explorer.toggle-changed",
+    title: "Show only changed files",
+    doc: "Turn the Changed chip of the Explorer on or off: on, the Explorer lists the files git marks as changed and the folders that hold them.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "explorer": "toggle-changed" })),
+}
+
+bod::command! {
+    id: "file.new",
+    title: "New file",
+    doc: "Make a new file in the folder of the row that was clicked, or in the project's folder.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "file": "new" })),
+}
+
+bod::command! {
+    id: "file.open-folder",
+    title: "Open folder\u{2026}",
+    doc: "Choose a folder and open it as the project.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "file": "open-folder" })),
+}
+
+bod::command! {
+    id: "file.show-all",
+    title: "Show all",
+    doc: "List the whole folder of the Explorer row that was clicked, not only its first 5,000 entries (at most 20,000).",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "file": "show-all" })),
 }
 
 bod::command! {

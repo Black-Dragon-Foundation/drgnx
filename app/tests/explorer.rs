@@ -150,7 +150,8 @@ fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
         .expect("the head never said that the hub is away");
     });
     let head = app.explorer_head().unwrap();
-    assert_eq!(head.away,"Hub not connected: no hub is running.");
+    // the typed reason of the failed dial, in the one sentence
+    assert_eq!(head.away, "Hub not connected: the hub refused the connection.");
     assert_eq!(head.title, "proj");
     (app, rt)
 }
@@ -158,7 +159,7 @@ fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
 fn typing_filters_the_rows_the_hub_listed(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let mut stub = rt.block_on(Stub::start(false));
+    let stub = rt.block_on(Stub::start(false));
     let root = dir.path().join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     let root = eitri::fs::canonicalize(b, root).unwrap();

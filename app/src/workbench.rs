@@ -358,7 +358,8 @@ impl App {
                 let on = !self.windows.get(&os).is_some_and(|w| w.maximised);
                 self.shell_act(os, WindowAct::Maximise(on))
             }
-            _ => Changed::Nothing,
+            // the Explorer's rows, head and cards
+            _ => self.explorer_press(id, arg),
         }
     }
 

@@ -78,9 +78,10 @@ fn the_head_says_what_is_on_and_what_is_away() {
         .open(&mut e, "head", mynd::Args::new().with_obj(h), at)
         .unwrap();
     let root = docs.root(inst).unwrap();
+    docs.sync(&mut e);
     assert_eq!(
         docs.text(&mut e, root),
-        "drgnx Changed Hub away Listing… gate 5 of 9,412 Hub not connected: no hub is running."
+        "drgnx Changed Hub away Listing\u{2026} New file Filter Collapse all gate 5 of 9,412 Hub not connected: no hub is running."
     );
     // every chip and note leaves when its state does
     e.write(tafl::Origin::Model, |w| {
@@ -92,7 +93,10 @@ fn the_head_says_what_is_on_and_what_is_away() {
         });
     });
     docs.sync(&mut e);
-    assert_eq!(docs.text(&mut e, root), "drgnx");
+    assert_eq!(
+        docs.text(&mut e, root),
+        "drgnx New file Filter Collapse all"
+    );
 }
 
 #[test]

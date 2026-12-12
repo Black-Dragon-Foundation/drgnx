@@ -31,19 +31,39 @@ tafl::model! {
 
 /// The note that says the hub is away, from the link's typed state; empty when the hub answers or is still being dialled
 /// for the first time. A failure names its typed reason.
-pub fn away_text(_state: &erindi::State) -> String {
-    String::new()
+pub fn away_text(state: &erindi::State) -> String {
+    match state {
+        erindi::State::Backoff { why, .. } | erindi::State::GaveUp { why } => {
+            format!("Hub not connected: {why}.")
+        }
+        erindi::State::Closed { .. } => "The link to the hub is closed.".to_owned(),
+        erindi::State::Connecting { .. }
+        | erindi::State::Handshake { .. }
+        | erindi::State::Ready { .. } => String::new(),
+    }
 }
 
-/// Whether NAME matches the query QUERY: every character in order is not asked, the text must be in the name, without
-/// regard to case. An empty query matches every name.
-pub fn matches(_query: &str, _name: &str) -> bool {
-    false
+/// Whether NAME matches the query QUERY: the query is in the name in one piece, without regard to case. An empty query
+/// matches every name.
+pub fn matches(query: &str, name: &str) -> bool {
+    query.is_empty() || name.to_lowercase().contains(&query.to_lowercase())
 }
 
 /// `5 of 9,412`: how many rows match, of how many there are, with a comma between thousands.
-pub fn count_line(_found: u32, _of: u32) -> String {
-    String::new()
+pub fn count_line(found: u32, of: u32) -> String {
+    format!("{} of {}", thousands(found), thousands(of))
+}
+
+fn thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 impl mynd::Present for Head {
@@ -78,15 +98,15 @@ impl mynd::Present for Head {
                         ui.label("Listing\u{2026}").style(mynd::Style::Subtle);
                     },
                 );
-                ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
-                ui.icon_button(mynd::Icon("filter"), "Filter", "explorer.filter");
-                ui.icon_button(mynd::Icon("list"), "Collapse all", "explorer.collapse-all");
+                ui.icon_button(mynd::Icon("plus"), "New file", "file.new");
+                ui.icon_button(mynd::Icon("search"), "Filter", "explorer.filter");
+                ui.icon_button(mynd::Icon("minus"), "Collapse all", "explorer.collapse-all");
             });
             ui.when(
                 move |r| h.get(r).filtering,
                 move |ui| {
                     ui.row(move |ui| {
-                        ui.icon(|_| mynd::Icon("filter")).colour(T::Subtle);
+                        ui.icon(|_| mynd::Icon("search")).colour(T::Subtle);
                         ui.text(move |r| h.get(r).filter);
                         ui.spacer();
                         ui.text(move |r| {
@@ -115,7 +135,7 @@ impl mynd::Present for Head {
 }
 
 /// The icons the head draws (Lucide, the look's set): `tests::the_icons_of_the_head_are_in_the_look_set` holds each to it.
-pub const ICONS: [&str; 4] = ["file-plus", "filter", "list", "unplug"];
+pub const ICONS: [&str; 4] = ["plus", "search", "minus", "unplug"];
 
 #[cfg(test)]
 mod tests;
