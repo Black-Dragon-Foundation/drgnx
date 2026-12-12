@@ -107,11 +107,17 @@ fn hover_names_the_source_line_and_the_line_links_its_blocks() {
             .unwrap();
         // the chrome's blocks are placed by a frame
         app.commit(b).expect("a frame of the chrome");
-        let site = (0..90)
+        let (at, site) = (0..90)
             .flat_map(|y| (0..144).map(move |x| (x as f32 * 10.0, y as f32 * 10.0)))
-            .find_map(|at| app.hover_site(W, at))
+            .find_map(|at| app.hover_site(W, at).map(|s| (at, s)))
             .expect("some block of the Luau chrome has a source line");
         assert!(site.line > 0, "{site:?}");
+        // a pointer move over that block is what the markup pane reads
+        assert_eq!(app.hover_link(), None);
+        app.pointer_move(W, at);
+        assert_eq!(app.hover_link(), Some(&site));
+        app.pointer_move(W, (-50.0, -50.0));
+        assert_eq!(app.hover_link(), None, "the pointer left every block");
         assert_eq!(
             app.link_source_line(&site.module, site.line),
             Changed::Redraw

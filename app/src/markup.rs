@@ -90,6 +90,12 @@ impl App {
         self.docs.docs().site_at(os, self.lp_at(os, at))
     }
 
+    /// The line the last pointer move found under the pointer (None over a block that Rust code built, or over nothing):
+    /// the markup pane of MODULE takes it to decorate its line (`Documents::hover_link`).
+    pub fn hover_link(&self) -> Option<&mynd::Site> {
+        self.hover.as_ref()
+    }
+
     /// Link the blocks that line LINE of module MODULE built (the markup tab's hover, the reverse of
     /// [`App::hover_site`]): the next frame draws each with a ring. A line that built none ends the link. `Redraw`
     /// when the link changed.

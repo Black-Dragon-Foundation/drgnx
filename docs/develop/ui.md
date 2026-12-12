@@ -204,9 +204,11 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   `Tree` holds the call being served while `lua::api::call` runs, and `Tree::add` stamps it). `Documents::site_of(block)`
   and `site_at(window, point)` name the line of a block and of the block under a point; `blocks_on(module, line)` names the
   blocks of a line. `Documents::link(blocks)` lights blocks: the frame draws each with an accent ring. The app's
-  `hover_site(os, pointer)` and `link_source_line(module, line)` are the two directions for the markup tab: the tab
-  highlights the line that `hover_site` names, and a line the user points at links its blocks. A block that Rust code
-  built has no line.
+  `hover_site(os, pointer)` and `link_source_line(module, line)` are the two directions for the markup pane. Every
+  pointer move stores the line under the pointer (`App::hover_link`). The pane's view decorates a set of `LinkLine`
+  items as `Deco::Link` (a whole-row background in the accent tint), and `Documents::hover_link(window, point, module,
+  doc)` makes the item for the hovered block: its source line, held by anchors. A block that Rust code built has no
+  line.
 - **A streamed message.** `crates/ui/mynd/tests/samples/message.rs` is the agent message of the spec: a heading, one text
   block per paragraph (so a token changes only the last block and its damage is one line), a code block with Copy and
   Apply, and a status line that the producer sets when a block completes (an assistive technology hears a completed

@@ -264,7 +264,7 @@ impl Emit<'_> {
                 }
                 let x0 = if row == a.row { cell(a.col) } else { 0 };
                 let x1 = if row == z.row { cell(z.col) } else { r.w };
-                if x1 <= x0 && bk.deco != Deco::CurrentLine {
+                if x1 <= x0 && bk.deco != Deco::CurrentLine && bk.deco != Deco::Link {
                     continue;
                 }
                 let (x0, x1) = if bk.deco == Deco::CurrentLine

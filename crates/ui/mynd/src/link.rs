@@ -7,6 +7,7 @@ use std::sync::Arc;
 use kvardi::Lp;
 use skra::DocId;
 use tafl::{Obj, Rd};
+use vefr::Bias;
 
 use crate::block::BlockId;
 use crate::host::Documents;
@@ -37,12 +38,23 @@ impl Documents {
     /// build.
     pub fn hover_link(
         &self,
-        _window: u64,
-        _at: (Lp, Lp),
-        _module: &str,
-        _doc: DocId,
+        window: u64,
+        at: (Lp, Lp),
+        module: &str,
+        doc: DocId,
     ) -> Option<LinkLine> {
-        None
+        let site = self.site_at(window, at).filter(|s| &*s.module == module)?;
+        let line = usize::try_from(site.line).ok()?.checked_sub(1)?;
+        self.text_doc(doc, |d| {
+            let b = d.buffer();
+            let r = b.line_chars(line)?;
+            Some(LinkLine {
+                from: TextPos(b.anchor(r.start, Bias::Right)),
+                to: TextPos(b.anchor(r.end, Bias::Left)),
+            })
+        })
+        .ok()
+        .flatten()
     }
 
     /// The line of the Luau call that built block B; none for a block that Rust code built.

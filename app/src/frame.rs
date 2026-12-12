@@ -145,6 +145,9 @@ pub struct App {
     /// The agents that called the UI's agent API, in the order they first called: an agent's number is its place here
     /// (what tafl writes as the origin of its commands).
     pub(crate) agents: Vec<String>,
+    /// The Luau line that built the block under the pointer (the hover link of show markup), as the last pointer move
+    /// found it.
+    pub(crate) hover: Option<mynd::Site>,
     /// Window actions that wait for the run loop (it owns the shell): closed, minimised, maximised.
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
@@ -274,6 +277,7 @@ impl App {
             wins: BTreeMap::new(),
             docs,
             agents: Vec::new(),
+            hover: None,
             shell_acts: Vec::new(),
             _hub_watch,
             windows: BTreeMap::new(),
