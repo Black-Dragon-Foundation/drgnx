@@ -17,5 +17,4 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$job"}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "fallback", "data": {"job": "$job", "from": "mock-a", "to": "mock-b"}}, "within_ms": 90000}
 {"do": "file", "path": "$ROOT/b.log", "contains": "You are continuing this task", "within_ms": 60000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"tasks": [{"n": 1, "agent": "$string"}], "agents": [{"profile": "mock-b"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 3, "result": {"tasks": [{"n": 1, "agent": "$string"}], "agents": [{"profile": "mock-b"}]}}, "within_ms": 10000, "every_ms": 200}

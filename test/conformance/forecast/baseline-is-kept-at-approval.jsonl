@@ -20,14 +20,12 @@
 {"do": "send", "conn": "c", "json": {"id": 21, "method": "forecast/get", "params": {"job": "$job"}}}
 {"do": "expect", "conn": "c", "json": {"id": 21, "result": {"baseline": {"made_at": "$capture:ma", "tasks": [{"n": 1, "start": {"p50": "$number", "p90": "$number"}, "finish": {"p50": "$number", "p90": "$number"}}], "finish": {"p50": "$number", "p90": "$number"}}}}, "within_ms": 5000}
 {"do": "file", "path": "$ROOT/w.log", "contains": "\"prompt\"", "within_ms": 90000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"agents": [{"id": "$capture:sid"}]}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 3, "result": {"agents": [{"id": "$capture:sid"}]}}, "within_ms": 10000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "budget/set", "params": {"scope": {"worker": "$sid"}, "limits": [{"amount": 0.005, "unit": "usd-est"}]}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"scope": {"worker": "$sid"}}}}
 {"do": "expect", "conn": "e", "json": {"event": "budget-limit", "data": {"data": {"unit": "usd-est", "estimate": true, "sessions": ["$sid"]}}}, "within_ms": 30000}
 {"do": "expect", "conn": "e", "json": {"event": "card", "data": {"job": "$job", "kind": "budget"}}, "within_ms": 5000}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "job/status", "params": {"id": "$job"}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"id": "$job", "status": "paused"}}, "within_ms": 5000}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "job/status", "params": {"id": "$job"}}, "expect": {"id": 5, "result": {"id": "$job", "status": "paused"}}, "within_ms": 10000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/get", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"session": {"paused": true}}}}
 {"do": "sql_expect", "sql": "select count(*), min(state) from card where job = '$job' and kind = 'budget'", "rows": [[1, "open"]]}

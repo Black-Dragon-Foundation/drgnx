@@ -385,6 +385,10 @@ fn a_background_task_needs_an_end_pattern_and_a_known_matcher() {
     );
 }
 
+/// The wait that only ends a hung run: the tests wait for lines and for files the script and the test make for each other,
+/// so how long that takes is the machine's. A passing run never reaches it.
+const HANG: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn watch(label: &str, script: &str, cwd: &Path, begins: Option<&str>, ends: &str) -> Step {
     Step {
         background: Some(tasks::Background {
@@ -404,19 +408,37 @@ fn a_background_task_lets_the_start_go_at_its_end_pattern_and_ends_with_its_watc
         let d = tempfile::tempdir().unwrap();
         let env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
             vec![("PATH".into(), "/usr/bin:/bin".into())];
-        // the pid file is written after a pause, just before the end line: a start that went early finds none
-        let script = "echo 'done early'; echo 'starting'; echo 'oops' >&2; sleep 1; echo $$ > pid; echo 'done 1'; \
-                  sleep 1; echo 'later' ; exec sleep 600";
+        // the order is the files', not a clock's: the pid file is written after `go`, just before the end line, so a start
+        // that went early finds none; the last line comes after `go2`, which the test makes once it listens
+        let script = "echo 'done early'; echo 'starting'; echo 'oops' >&2; : > ready; \
+                  while [ ! -e go ]; do sleep 0.01; done; echo $$ > pid; echo 'done 1'; \
+                  while [ ! -e go2 ]; do sleep 0.01; done; echo 'later' ; exec sleep 600";
         let steps = vec![
             watch("w", script, d.path(), Some("^starting"), "^done"),
             step("after", "test -s pid && echo after >> log", d.path()),
         ];
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let watches =
-            crate::clock::timeout(std::time::Duration::from_secs(20), tasks::run(&steps, &env))
+        let run = crate::clock::timeout(HANG, tasks::run(&steps, &env));
+        let release = async {
+            let ready = d.path().join("ready");
+            crate::clock::timeout(HANG, async {
+                while !eitri::fs::present_async(&ready).await {
+                    crate::clock::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the script never reached its wait");
+            // the start waits for the end pattern: nothing after it has run
+            assert!(
+                !eitri::fs::present_async(d.path().join("log")).await,
+                "the start went before the end pattern"
+            );
+            eitri::fs::write_async(d.path().join("go"), "")
                 .await
-                .expect("the start went at the end pattern")
                 .unwrap();
+        };
+        let (watches, ()) = tokio::join!(run, release);
+        let watches = watches.expect("the start went at the end pattern").unwrap();
         assert_eq!(
             eitri::fs::read_to_string_async(d.path().join("log"))
                 .await
@@ -427,7 +449,10 @@ fn a_background_task_lets_the_start_go_at_its_end_pattern_and_ends_with_its_watc
         watches[0].listen(Box::new(move |line: &str| {
             annall::done(tx.send(line.to_owned()), "tx send");
         }));
-        let line = crate::clock::timeout(std::time::Duration::from_secs(20), rx.recv())
+        eitri::fs::write_async(d.path().join("go2"), "")
+            .await
+            .unwrap();
+        let line = crate::clock::timeout(HANG, rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -441,7 +466,7 @@ fn a_background_task_lets_the_start_go_at_its_end_pattern_and_ends_with_its_watc
         // SAFETY: kill(2) with signal 0 only asks whether the process exists.
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
         drop(watches);
-        let gone = crate::clock::timeout(std::time::Duration::from_secs(20), async {
+        let gone = crate::clock::timeout(HANG, async {
             // SAFETY: as above.
             while unsafe { libc::kill(pid, 0) } == 0 {
                 crate::clock::sleep(std::time::Duration::from_millis(20)).await;

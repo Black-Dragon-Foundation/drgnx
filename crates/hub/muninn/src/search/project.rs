@@ -718,11 +718,12 @@ impl Project {
     /// The pressure of this project's stores, each as its thread last said it: the code store and the vector caches
     /// opened ([`store_pressure_wire`]).
     pub async fn store_pressures(&self) -> Vec<runstav::methods::hub::StorePressure> {
-        self.inner
-            .stores()
-            .await
+        let stores = self.inner.stores().await;
+        // one reading of the clock for every store's age
+        let now = stund::Instant::now();
+        stores
             .iter()
-            .map(|(name, r, _)| store_pressure_wire(name, r))
+            .map(|(name, r, _)| store_pressure_wire(name, r, now))
             .collect()
     }
 
@@ -2545,9 +2546,11 @@ impl Inner {
             // the reading that holds goes stale
             let stores = self.stores().await;
             let readings: Vec<_> = stores.iter().map(|s| s.1).collect();
-            if let Some(why) = pressure::holds(&readings, overriding) {
+            // one reading of the clock for the whole decision: what holds, and for how long
+            let now = stund::Instant::now();
+            if let Some(why) = pressure::holds(&readings, overriding, now) {
                 self.publish(Tier2::Waiting(Wait::StoreSlow(why)));
-                let bound = pressure::recheck_in(&readings, overriding);
+                let bound = pressure::recheck_in(&readings, overriding, now);
                 let mut watches: Vec<_> = stores.into_iter().map(|s| s.2).collect();
                 tokio::select! {
                     () = self.wake.notified() => {}

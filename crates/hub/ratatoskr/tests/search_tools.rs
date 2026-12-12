@@ -1173,6 +1173,8 @@ fn stdio_serves_the_same_tools() {
             let root = Root::new(b);
             let (proj, _wt) = project(b, &root, "proj");
             let (hub, _c) = ready(b, &root);
+            // the first answer of a hub that has just started can be from the rows of an earlier pass: wait for the pass
+            base_pass_done(b, &root, &proj).await;
             let mut child = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
                 .args(["search", "mcp"])
                 .arg(&proj)

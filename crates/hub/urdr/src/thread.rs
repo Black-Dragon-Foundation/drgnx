@@ -102,7 +102,7 @@ fn feed(gauge: &mut Gauge, out: &Out, event: Event) {
     });
     if moved {
         let reading = gauge.reading();
-        tracing::info!(store = out.name.as_str(), state = %reading.text(), "the store's pressure changed");
+        tracing::info!(store = out.name.as_str(), state = %reading.text(now),"the store's pressure changed");
         // the fact on the change bus, when the hub made this store a publisher: one change for each move of the pressure
         if let Some(owner) = out.bus.get() {
             let at = stund::wall()
