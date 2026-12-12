@@ -180,6 +180,21 @@ impl Emit<'_> {
                 argb: t.colour(ring).to_argb(),
             });
         }
+        if matches!(n.kind, Kind::Text { .. }) {
+            let mut top = b;
+            while let Some(p) = tree.get(top).and_then(|x| x.parent) {
+                top = p;
+            }
+            let whole = self.lay.placed.get(&top).map(|p| p.rect);
+            if let Some(rect) = whole.filter(|_| top != b) {
+                self.push(Prim::Quad {
+                    id: name.item(6),
+                    rect: rect.to_px(self.scale),
+                    radius: 0.0,
+                    fill: (text.len() as u32) | 0x0100_0000,
+                });
+            }
+        }
         // the hover link's blocks lie under their content
         if self.linked.contains(&b) {
             self.push(Prim::Ring {

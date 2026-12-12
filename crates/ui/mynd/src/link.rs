@@ -44,7 +44,7 @@ impl Documents {
         doc: DocId,
     ) -> Option<LinkLine> {
         let site = self.site_at(window, at).filter(|s| &*s.module == module)?;
-        let line = usize::try_from(site.line).ok()?.checked_sub(1)?;
+        let line = usize::try_from(site.line).ok()?;
         self.text_doc(doc, |d| {
             let b = d.buffer();
             let r = b.line_chars(line)?;
