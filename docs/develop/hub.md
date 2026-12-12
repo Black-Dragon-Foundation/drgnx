@@ -1764,7 +1764,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `git/unstage` | user | `{paths: [string], root: AbsPath}` | `boolean` | yes |
 | `graph/backup` | user | `{}` | `BackupAnswer` | no |
 | `graph/compact` | user | `{dry_run?: boolean}` | `{dry_run: boolean, link_stats: natnum, versions: natnum}` | yes |
-| `graph/entity` | user | `{as_of?: natnum, id: string, include?: ["links" \| "notes" \| "history"]}` | `EntityAnswer` | no |
+| `graph/entity` | user | `{as_of?: natnum, id: string, include?: ["links" \| "notes" \| "history"]}` | `{by: any, entity: any, history?: [any], links?: [any], notes?: [any]}` | no |
 | `graph/excise` | user | `{fields?: ["title" \| "status" \| "body" \| "assignee" \| "data"], reason: Text, rotate_backups?: boolean, target: ExciseTarget, transcripts?: boolean}` | `ExciseAnswer` | yes |
 | `graph/export` | user | `{history?: boolean, out?: AbsPath, project?: string, since?: natnum, with_activity?: boolean}` | `PortAnswer` | no |
 | `graph/grants` | user | `{edit?: {clear_expires?: boolean, expires?: number, id: string, ops?: [string]}, grant?: {access: "read" \| "edit-user-tasks" \| "options" \| "task-write", expires?: number, names?: [string], ops?: [string], what: string, who: string}, list?: {active?: boolean, effective_for?: string, profile?: string, project?: string, who?: string}, revoke?: string}` | `{edited?: boolean, grant?: GrantView, grants?: [GrantView], revoked?: boolean}` | yes |

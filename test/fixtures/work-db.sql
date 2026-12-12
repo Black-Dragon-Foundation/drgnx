@@ -13,7 +13,6 @@ create table tx (
   req text,
   state text not null default 'committed',
   reverts integer,
-  imported integer not null default 0,
   note text,
   answer text);
 create index tx_at on tx(at);
@@ -212,12 +211,12 @@ where e.retired_tx is null
 create view edge as
 select case when s.kind = 'file' then substr(s.id, 6) else s.id end as src,
   case when d.kind = 'file' then substr(d.id, 6) else d.id end as dst,
-  coalesce(json_extract(l.data, '$.was'), case l.kind when 'on_branch' then 'on-branch' else l.kind end) as kind,
+  case l.kind when 'on_branch' then 'on-branch' else l.kind end as kind,
   l.origin as origin,
   l.source as source
 from link l join entity s on s.n = l.src join entity d on d.n = l.dst
 where l.tx_to = 4611686018427387904 and s.retired_tx is null and d.retired_tx is null
-  and (l.kind in ('derives', 'implements', 'on_branch') or json_extract(l.data, '$.was') is not null);
+  and l.kind in ('derives', 'implements', 'on_branch');
 
 create view jtask as
 select substr(e.id, 6) as id,
@@ -258,6 +257,6 @@ select json_extract(e.data, '$.n') as n,
 from entity e
 where e.retired_tx is null and e.kind = 'decision';
 
-insert into kv (key, value) values ('schema', '21');
+insert into kv (key, value) values ('schema', '22');
 insert into kv (key, value) values ('compat-read', '6');
 insert into kv (key, value) values ('instance', 'fixture');

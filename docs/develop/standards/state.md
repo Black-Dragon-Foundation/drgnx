@@ -37,10 +37,14 @@ restart = "queued jobs are kept, running ones end as `lost`"
 marked `state` in `[crates]`; for the others the findings are listed with a count until their plan's batch fixes them.
 Test code (a `tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is not scanned.
 
+A table that several stores name (`meta`, which `urdr::schema` makes in every store) may be written from the writer
+modules of any of them: the scanner reads SQL text, not the connection it runs on. This leaves no hole: `one-door` keeps
+a module from naming another store's file, so a writer module has no connection to another store's `meta`.
+
 | Rule | Fails |
 |---|---|
 | `one-writer` | SQL that writes a table (`insert`, `replace`, `update`, `delete`, `create`, `alter`, `drop`) outside its store's writer or schema modules; a table no store names; SQL built at run time outside a writer; a raw graph write of a lifecycle kind outside its writer |
-| `one-door` | a store's database file name (`db`) outside its owner's modules |
+| `one-door` | a store's database file name (`db`), or the folder of its files (`dir`: `.join("code")`, `.join("vectors")`), outside its owner's modules |
 | `raw-graph-write` | `entity::create`, `update`, `retire`, `link::add`, `retire` or an `EntityNew` outside `[raw_graph]` |
 | `no-global-state` | in hub crates, a `static` holding a `Mutex`, `RwLock` or `RefCell`, `thread_local!` with a `RefCell`, `lazy_static`, `once_cell`, `Box::leak` (atomics are fine) |
 | `no-poll` | in hub crates, `sleep` or an interval inside a loop |

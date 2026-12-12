@@ -561,17 +561,16 @@ async fn entity_of(w: &Writer, p: api::EntityParams) -> Result<Value, Error> {
         let Some(cur) = entity::by_id(c, &id)? else {
             return Ok(None);
         };
-        let (ent, approximate) = match as_of {
+        let ent = match as_of {
             Some(t) => match hist::entity_as_of(c, cur.n, t)? {
-                Some(a) => (a.ent, a.approximate),
+                Some(e) => e,
                 None => return Ok(None),
             },
-            None => (cur, false),
+            None => cur,
         };
         let mut a = api::EntityAnswer {
             by: json!({"created": tx_by(c, ent.created_tx)?, "updated": tx_by(c, ent.updated_tx)?}),
             entity: json!(ent),
-            approximate: approximate.then_some(true),
             links: None,
             notes: None,
             history: None,
@@ -1351,7 +1350,7 @@ pub fn settle_close(
         let title = entity::by_id(tx.sql(), &task)?.and_then(|e| e.title);
         notices::notice(
             tx,
-            notices::Notice {
+            notices::InboxRow {
                 recipient: by,
                 entity: entity_n.unwrap_or(0),
                 task: task.clone(),

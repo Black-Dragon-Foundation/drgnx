@@ -16,7 +16,7 @@ use urdr::graph::{Tx, WriteError};
 
 use super::is_ready;
 use crate::scope::Caller;
-use crate::write::notices::{Notice, notice, unread};
+use crate::write::notices::{InboxRow, notice, unread};
 
 /// AGENT's unread notices (for `notices: n` on every tool answer). AGENT is the actor tasks name it by
 /// (`agent:SID`, `ext:KIND:PID-HASH`): an assignee or holder.
@@ -45,7 +45,7 @@ pub(crate) fn tell(
     let at = tx.at();
     notice(
         tx,
-        Notice {
+        InboxRow {
             recipient: recipient.to_owned(),
             entity: e.n,
             task: now.id.clone(),

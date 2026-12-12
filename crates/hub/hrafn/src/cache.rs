@@ -233,6 +233,11 @@ pub struct VectorCache {
 }
 
 impl VectorCache {
+    /// `<state>/vectors`: the folder of the caches (the one door to its name).
+    pub fn dir_of(state: &Path) -> PathBuf {
+        state.join("vectors")
+    }
+
     /// `<dir>/<fp_hex[..16]>.db`.
     pub fn file_of(dir: &Path, fp_hex: &str) -> PathBuf {
         dir.join(format!("{}.db", &fp_hex[..fp_hex.len().min(16)]))

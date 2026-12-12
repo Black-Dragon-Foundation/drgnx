@@ -1806,12 +1806,14 @@ fn ran(b2: &saman::Blocking, d: &Path) -> Vec<String> {
 #[test]
 fn a_graceful_stop_ends_networked_jobs() {
     saman::entry(|b| {
-        // every wait of this test, and the hold itself, ends within it: a side that never comes fails the test by name
-        const BOUND: Duration = Duration::from_secs(10);
+        // A hang guard, not a requirement: every wait of this test, and the hold itself, ends within it, so a side that
+        // never comes fails the test by name. The graceful stop has no time bound of its own to test here (its ack is an
+        // event), and a wall-clock bound a loaded machine can pass is a flake: only a hang reaches this one.
+        const HANG: Duration = Duration::from_secs(240);
         async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-            stund::real::timeout(BOUND, f)
+            stund::real::timeout(HANG, f)
                 .await
-                .unwrap_or_else(|_| panic!("{what} did not come within {BOUND:?}"))
+                .unwrap_or_else(|_| panic!("hung: {what} did not come within {HANG:?}"))
         }
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
@@ -1823,7 +1825,7 @@ fn a_graceful_stop_ends_networked_jobs() {
                     Box::pin(async move {
                         saman::delivered(tx.send(id.clone()), "test: a launch is held");
                         // a release that never comes lets the launch go on at the bound: the test's own waits name the side
-                        match stund::real::timeout(BOUND, go.wait_for(|g| *g)).await {
+                        match stund::real::timeout(HANG, go.wait_for(|g| *g)).await {
                             Ok(_) => {}
                             Err(stund::Elapsed) => {
                                 tracing::warn!(
@@ -2889,29 +2891,26 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
 
 /// A job this machine admits at once is launched before `start` answers: the queue's own tick (woken by the job
 /// entering it) never takes it first.  It did, now and then: `start` answered while the launch ran on another task,
-/// so a refused launch was not the start's answer, and a hub stopped at that moment left the job queued.
+/// so a refused launch was not the start's answer, and a hub stopped at that moment left the job queued.  The race
+/// itself is forced in the next test (the tick is run in the gap); this one is the plain case, once: a loop of starts
+/// to meet the race took 50 s of a gate and proved no more.
 #[test]
 fn a_job_admitted_at_once_is_launched_before_start_answers() {
     saman::entry(|b| {
         saman::Executor::new(4).unwrap().block_on(async move {
-            for i in 0..2000 {
-                let d = tempfile::tempdir().unwrap();
-                let r = open(b, d.path());
-                let id = r
-                    .start(spec(
-                        Starter::User,
-                        d.path(),
-                        "true",
-                        Duration::from_secs(30),
-                    ))
-                    .await
-                    .unwrap();
-                let m = r.inner.get().unwrap().meta(&id).await.unwrap();
-                assert!(
-                    m.pid.is_some(),
-                    "start {i} answered before its launch: {m:?}"
-                );
-            }
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let id = r
+                .start(spec(
+                    Starter::User,
+                    d.path(),
+                    "true",
+                    Duration::from_secs(30),
+                ))
+                .await
+                .unwrap();
+            let m = r.inner.get().unwrap().meta(&id).await.unwrap();
+            assert!(m.pid.is_some(), "start answered before its launch: {m:?}");
         })
     })
     .unwrap();

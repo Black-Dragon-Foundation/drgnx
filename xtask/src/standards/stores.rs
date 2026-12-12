@@ -24,6 +24,10 @@ pub struct Store {
     /// The database file the store lives in, when it has one (`runtime.db`): named only by its owner (`one-door`).
     #[serde(default)]
     pub db: Option<String>,
+    /// The folder of the store's files under the state folder, when its `db` is a template (`code/<id>.db`: `code`):
+    /// `.join("code")` is named only by its owner (`one-door`).
+    #[serde(default)]
+    pub dir: Option<String>,
     #[serde(default)]
     pub tables: Vec<String>,
     /// Graph kinds (work.db's entities) with a lifecycle: their raw writes sit in the writer modules only.

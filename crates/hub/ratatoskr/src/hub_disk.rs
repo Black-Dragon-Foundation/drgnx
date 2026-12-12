@@ -51,7 +51,7 @@ fn sources(front: &Arc<Front>) -> Vec<Arc<dyn DiskSource>> {
         Arc::new(ShadowReposSource::new(
             state.join("hub").join("checkpoints"),
         )),
-        Arc::new(VectorCachesSource::new(state.join("vectors"))),
+        Arc::new(VectorCachesSource::new(hrafn::VectorCache::dir_of(&state))),
     ]
 }
 

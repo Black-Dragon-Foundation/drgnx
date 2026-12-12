@@ -218,57 +218,6 @@ pub async fn adopt(
     Ok(report)
 }
 
-/// After work.db was made again (its schema changed; `norn::schema::open_rule`), the graph's records come back from the
-/// files: every plan, spec and decision record under ROOT (the org folder) is adopted, then every ledger (a ledger's
-/// notes are about the plan beside it, so the plans go first).  The user's own switch for ledgers does not apply: they
-/// were adopted before the reset, or they are not here.  A file the deny-list keeps out is never read, and a root it
-/// denies adopts nothing.  Never called on its own: whoever runs it names the store (a sandbox's in a test).
-pub async fn readopt(
-    lane: &super::mirror::MirrorLane,
-    db: &CoordDb,
-    root: &Path,
-    deny: &std::sync::Arc<norn::deny::DenyList>,
-) -> villa::Result<AdoptReport> {
-    use norn::deny::{RootVerdict, Verdict};
-    let (at, deny) = (root.to_path_buf(), deny.clone());
-    let paths = crate::clock::blocking(move |b| -> villa::Result<Vec<PathBuf>> {
-        if let RootVerdict::Denied { .. } = deny.check_root(b, &at) {
-            return Err(villa::Error::new(
-                villa::Kind::Refused,
-                super::PERSONAL_NOTES_REFUSAL,
-            ));
-        }
-        let ign = super::Ignore::load(b, &at)?;
-        let git = super::GitIgnore::load(b, &at)?;
-        let (found, _skipped) = super::discover(b, &at, None, &ign, &git);
-        let mut paths: Vec<(bool, PathBuf)> = found
-            .into_iter()
-            .filter(|f| {
-                matches!(
-                    f.kind,
-                    RecordKind::Plans
-                        | RecordKind::Specs
-                        | RecordKind::Decisions
-                        | RecordKind::Ledgers
-                )
-            })
-            .filter(|f| matches!(deny.check(b, &f.path), Verdict::Allowed | Verdict::OptedIn))
-            .map(|f| (f.kind == RecordKind::Ledgers, f.path))
-            .collect();
-        paths.sort();
-        let mut paths: Vec<PathBuf> = paths.into_iter().map(|(_, p)| p).collect();
-        // the memories and the research come back from their files too
-        paths.extend(
-            super::memories::discover(b, &at)
-                .into_iter()
-                .filter(|p| matches!(deny.check(b, p), Verdict::Allowed | Verdict::OptedIn)),
-        );
-        Ok(paths)
-    })
-    .await??;
-    adopt(lane, db, root, &paths, false, true).await
-}
-
 /// Whether the file at PATH is a mirror (a row that is not detached).
 pub async fn is_mirror(db: &CoordDb, path: &Path) -> villa::Result<bool> {
     Ok(super::mirror::head(db, path).await?.is_some())

@@ -263,6 +263,42 @@ pub struct HubStatus {
     /// works as it should. Read from each part's own state when asked, never kept here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub degraded: Vec<Degraded>,
+    /// The embedder, for a client with no project open (the start page), from the hub's start, the same whatever path
+    /// serves `status`: `none` (no engine runs here, and `why`: no GPU is visible and the CPU is not chosen), `waiting`
+    /// (the engine would run and cannot yet, and `why`: not installed, a driver that does not answer), `planned` (the
+    /// GPU, or by the user's choice the CPU, the engine will run on: what the machine offers, the reading `doctor`'s
+    /// `vendors` come from) and `running` (the device a built-in worker said it runs on, as `search/status`'s `worker`
+    /// has it, or the planned device once the engine's pool is up). Absent only in the first moments of the hub, before
+    /// the machine's GPUs are read. The indexer never falls back to the CPU silently: a machine without a GPU says so
+    /// here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedder: Option<EmbedderStatus>,
+}
+
+/// What the embedder's state is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbedderState {
+    None,
+    Waiting,
+    Planned,
+    Running,
+}
+
+/// The embedder with no project named.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EmbedderStatus {
+    pub state: EmbedderState,
+    /// The device, for `planned` and `running`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<super::search::Device>,
+    /// Why, for `none` and `waiting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Set when a lost GPU sent the work to the CPU path: the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 /// A part of the hub that is down or reduced and still answers: its state, never a silent fallback. A part with no row

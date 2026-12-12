@@ -17,13 +17,6 @@ use super::schema::SENTINEL;
 use super::tx::{Class, Tx, TxState};
 use super::writer::WriteError;
 
-/// An entity as of a tx; `approximate` when that version's tx was synthesized at the migration (`imported = 1`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AsOf {
-    pub ent: Ent,
-    pub approximate: bool,
-}
-
 /// One version of an entity, with its tx's author.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Version {
@@ -36,7 +29,6 @@ pub struct Version {
     pub session: Option<String>,
     /// The fields this version changed.
     pub fields: Vec<String>,
-    pub imported: bool,
 }
 
 /// A link row with the authors of the txs that added and retired it.
@@ -145,19 +137,9 @@ fn hist_version(conn: &Connection, n: i64, ver: i64) -> rusqlite::Result<Option<
     .optional()
 }
 
-fn tx_imported(conn: &Connection, tx: i64) -> rusqlite::Result<bool> {
-    Ok(conn
-        .query_row("select imported from tx where id = ?1", [tx], |r| {
-            r.get::<_, i64>(0)
-        })
-        .optional()?
-        .unwrap_or(0)
-        != 0)
-}
-
 /// Entity N as of TX: the current row if `updated_tx <= TX`, else the `entity_hist` row with `tx_from <= TX < tx_to`,
 /// none if it was created after TX.
-pub fn entity_as_of(conn: &Connection, n: i64, tx: i64) -> rusqlite::Result<Option<AsOf>> {
+pub fn entity_as_of(conn: &Connection, n: i64, tx: i64) -> rusqlite::Result<Option<Ent>> {
     let Some(cur) = entity::by_n(conn, n)? else {
         return Ok(None);
     };
@@ -165,11 +147,7 @@ pub fn entity_as_of(conn: &Connection, n: i64, tx: i64) -> rusqlite::Result<Opti
         return Ok(None);
     }
     if cur.updated_tx <= tx {
-        let approximate = tx_imported(conn, cur.updated_tx)?;
-        return Ok(Some(AsOf {
-            ent: cur,
-            approximate,
-        }));
+        return Ok(Some(cur));
     }
     // Versions are consecutive intervals: the first `tx_to` past TX is the one that held at TX (a zero-width row,
     // one tx writing twice, fails the `tx_from` test and the scan goes on to the real one).
@@ -186,29 +164,25 @@ pub fn entity_as_of(conn: &Connection, n: i64, tx: i64) -> rusqlite::Result<Opti
     let Some(h) = h else {
         return Ok(None);
     };
-    let approximate = tx_imported(conn, h.tx_from)?;
-    Ok(Some(AsOf {
-        ent: Ent {
-            n,
-            id: cur.id,
-            kind: h.kind,
-            project: h.snap.project,
-            title: h.snap.title,
-            status: h.snap.status,
-            body: h.snap.body,
-            priority: h.snap.priority,
-            assignee: h.snap.assignee,
-            lease: h.lease,
-            data: h.snap.data,
-            field_tx: h.field_tx,
-            origin: h.origin.unwrap_or(cur.origin),
-            source: cur.source,
-            ver: h.ver,
-            created_tx: cur.created_tx,
-            updated_tx: h.tx_from,
-            retired_tx: h.retired_tx,
-        },
-        approximate,
+    Ok(Some(Ent {
+        n,
+        id: cur.id,
+        kind: h.kind,
+        project: h.snap.project,
+        title: h.snap.title,
+        status: h.snap.status,
+        body: h.snap.body,
+        priority: h.snap.priority,
+        assignee: h.snap.assignee,
+        lease: h.lease,
+        data: h.snap.data,
+        field_tx: h.field_tx,
+        origin: h.origin.unwrap_or(cur.origin),
+        source: cur.source,
+        ver: h.ver,
+        created_tx: cur.created_tx,
+        updated_tx: h.tx_from,
+        retired_tx: h.retired_tx,
     }))
 }
 
@@ -284,7 +258,7 @@ pub fn history(conn: &Connection, n: i64, since: Option<i64>) -> rusqlite::Resul
     let since = since.unwrap_or(0);
     let mut out = Vec::new();
     let mut stmt = conn.prepare(
-        "select h.ver, h.tx_from, h.field_tx, t.at, t.actor, t.class, t.tool, t.session, t.imported \
+        "select h.ver, h.tx_from, h.field_tx, t.at, t.actor, t.class, t.tool, t.session \
          from entity_hist h join tx t on t.id = h.tx_from where h.n = ?1 and h.tx_from >= ?2 order by h.ver",
     )?;
     let rows = stmt.query_map(params![n, since], |r| {
@@ -298,11 +272,10 @@ pub fn history(conn: &Connection, n: i64, since: Option<i64>) -> rusqlite::Resul
             r.get::<_, String>(5)?,
             r.get::<_, Option<String>>(6)?,
             r.get::<_, Option<String>>(7)?,
-            r.get::<_, i64>(8)?,
         ))
     })?;
     for row in rows {
-        let (ver, tx, field_tx, at, actor, class, tool, session, imported) = row?;
+        let (ver, tx, field_tx, at, actor, class, tool, session) = row?;
         let map: BTreeMap<String, i64> = field_tx
             .and_then(|f| serde_json::from_str(&f).ok())
             .unwrap_or_default();
@@ -315,13 +288,12 @@ pub fn history(conn: &Connection, n: i64, since: Option<i64>) -> rusqlite::Resul
             tool,
             session,
             fields: fields_set_by(&map, tx),
-            imported: imported != 0,
         });
     }
     let cur = conn
         .query_row(
-            "select e.ver, e.updated_tx, e.field_tx, e.retired_tx, t.at, t.actor, t.class, t.tool, t.session, \
-             t.imported from entity e join tx t on t.id = e.updated_tx where e.n = ?1 and e.updated_tx >= ?2",
+            "select e.ver, e.updated_tx, e.field_tx, e.retired_tx, t.at, t.actor, t.class, t.tool, t.session \
+             from entity e join tx t on t.id = e.updated_tx where e.n = ?1 and e.updated_tx >= ?2",
             params![n, since],
             |r| {
                 let field_tx: String = r.get(2)?;
@@ -335,12 +307,11 @@ pub fn history(conn: &Connection, n: i64, since: Option<i64>) -> rusqlite::Resul
                     r.get::<_, String>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
-                    r.get::<_, i64>(9)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((ver, tx, field_tx, retired, at, actor, class, tool, session, imported)) = cur {
+    if let Some((ver, tx, field_tx, retired, at, actor, class, tool, session)) = cur {
         let map: BTreeMap<String, i64> = serde_json::from_str(&field_tx).unwrap_or_default();
         let mut fields = fields_set_by(&map, tx);
         if retired == Some(tx) {
@@ -355,7 +326,6 @@ pub fn history(conn: &Connection, n: i64, since: Option<i64>) -> rusqlite::Resul
             tool,
             session,
             fields,
-            imported: imported != 0,
         });
     }
     Ok(out)
@@ -717,7 +687,7 @@ mod tests {
     }
 
     fn as_title(conn: &Connection, n: i64, tx: i64) -> Option<String> {
-        entity_as_of(conn, n, tx).unwrap().and_then(|a| a.ent.title)
+        entity_as_of(conn, n, tx).unwrap().and_then(|e| e.title)
     }
 
     #[test]
@@ -742,8 +712,7 @@ mod tests {
         assert_eq!(as_title(&conn, n, t3).as_deref(), Some("b"));
         assert_eq!(as_title(&conn, n, t4).as_deref(), Some("c"));
         let old = entity_as_of(&conn, n, t1).unwrap().unwrap();
-        assert_eq!((old.ent.ver, old.ent.updated_tx), (1, t1));
-        assert!(!old.approximate);
+        assert_eq!((old.ver, old.updated_tx), (1, t1));
     }
 
     /// URDR-HIST-RETIRED-1: every version keeps its retirement, lease and origin, so an as-of read shows them as they
@@ -780,7 +749,7 @@ mod tests {
         });
         let (t4, ()) = run(&mut conn, user(), |tx| entity::retire(tx, n).unwrap());
         let (t5, _) = run(&mut conn, user(), |tx| entity::unretire(tx, n).unwrap());
-        let at = |t: i64| entity_as_of(&conn, n, t).unwrap().unwrap().ent;
+        let at = |t: i64| entity_as_of(&conn, n, t).unwrap().unwrap();
         assert_eq!(at(t1).lease, Lease::default());
         assert_eq!(at(t2).lease, held, "the lease held as of then");
         assert_eq!(at(t3).lease.holder, None);
@@ -802,19 +771,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(cols, 5);
-    }
-
-    #[test]
-    fn imported_is_approximate() {
-        let mut conn = db();
-        let mut m = TxMeta::new("hub", Class::System, "migrate");
-        m.imported = true;
-        let (t1, n) = create(&mut conn, m, "task:a", "a");
-        let t2 = set_title(&mut conn, agent(), n, "b");
-        assert!(entity_as_of(&conn, n, t1).unwrap().unwrap().approximate);
-        assert!(!entity_as_of(&conn, n, t2).unwrap().unwrap().approximate);
-        let (t3, ()) = run(&mut conn, user(), |_| ());
-        assert!(!entity_as_of(&conn, n, t3).unwrap().unwrap().approximate);
     }
 
     #[test]
@@ -1160,7 +1116,7 @@ mod tests {
     fn row_of(conn: &Connection, n: i64, tx: i64) -> Option<Row> {
         entity_as_of(conn, n, tx)
             .unwrap()
-            .map(|a| (a.ent.title, a.ent.status, a.ent.priority))
+            .map(|e| (e.title, e.status, e.priority))
     }
 
     #[test]
@@ -1297,7 +1253,7 @@ mod tests {
         )
         .unwrap();
         let a = entity_as_of(&conn, n, mid).unwrap().unwrap();
-        assert_eq!(a.ent.data, json!({"i": 5_000}));
+        assert_eq!(a.data, json!({"i": 5_000}));
         let calls = ops.swap(0, std::sync::atomic::Ordering::Relaxed);
         assert!(calls < 20, "an as-of hop ran {calls} x 100 VM steps");
         // The link read: the index range, never a table scan.

@@ -811,18 +811,10 @@ fn orphan_commits_and_unnamed_specs_are_retired() {
             {"source": {"kind": "commit"}, "entities": [{"id": "commit:aaaa1111", "kind": "commit", "data": {"sha": "aaaa1111", "repo": dir}}]},
             {"source": {"kind": "file", "path": ledger},
              "entities": [{"id": format!("file:{ledger}"), "kind": "file", "data": {"path": ledger}}],
-             "links": [{"src": format!("file:{ledger}"), "kind": "ledger-of", "dst": format!("file:{p}")},
-                       {"src": "commit:aaaa1111", "kind": "implements", "dst": task, "origin": "inferred"}]}
+             "links": [{"src": "commit:aaaa1111", "kind": "implements", "dst": task, "origin": "inferred"}]}
         ]}),
     );
     assert_eq!((a.changed, a.refused.len()), (6, 0), "{a:?}");
-    assert_eq!(
-        count(
-            &c,
-            "select count(*) from link where kind = 'relates' and json_extract(data, '$.was') = 'ledger-of'"
-        ),
-        1
-    );
     assert_eq!(
         count(
             &c,
@@ -837,8 +829,7 @@ fn orphan_commits_and_unnamed_specs_are_retired() {
         json!({"sources": [
             file_source(p),
             {"source": {"kind": "file", "path": ledger},
-             "entities": [{"id": format!("file:{ledger}"), "kind": "file", "data": {"path": ledger}}],
-             "links": [{"src": format!("file:{ledger}"), "kind": "ledger-of", "dst": format!("file:{p}")}]}
+             "entities": [{"id": format!("file:{ledger}"), "kind": "file", "data": {"path": ledger}}]}
         ]}),
     );
     assert_eq!(a.retired, 2, "{a:?}");

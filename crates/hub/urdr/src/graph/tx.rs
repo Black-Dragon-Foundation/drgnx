@@ -69,8 +69,6 @@ pub struct TxMeta {
     pub req: Option<String>,
     pub state: TxState,
     pub reverts: Option<i64>,
-    /// Synthesized at the migration from dated records: as-of answers are approximate.
-    pub imported: bool,
     pub note: Option<String>,
 }
 
@@ -88,7 +86,6 @@ impl TxMeta {
             req: None,
             state: TxState::Committed,
             reverts: None,
-            imported: false,
             note: None,
         }
     }
@@ -176,8 +173,8 @@ impl<'a> Tx<'a> {
     ) -> rusqlite::Result<Tx<'a>> {
         let sp = Savepoint::with_name(conn, SAVEPOINT)?;
         sp.execute(
-            "insert into tx (at, actor, class, session, profile, job, project, tool, req, state, reverts, imported, \
-             note) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "insert into tx (at, actor, class, session, profile, job, project, tool, req, state, reverts, \
+             note) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 at,
                 meta.actor,
@@ -190,7 +187,6 @@ impl<'a> Tx<'a> {
                 meta.req,
                 meta.state.as_str(),
                 meta.reverts,
-                meta.imported,
                 meta.note,
             ],
         )?;
@@ -264,11 +260,10 @@ mod tests {
             String,
             Option<String>,
             String,
-            i64,
             Option<String>,
         ) = c
             .query_row(
-                "select actor, class, tool, req, state, imported, note from tx where id = ?1",
+                "select actor, class, tool, req, state, note from tx where id = ?1",
                 [id],
                 |r| {
                     Ok((
@@ -278,7 +273,6 @@ mod tests {
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
-                        r.get(6)?,
                     ))
                 },
             )
@@ -291,7 +285,6 @@ mod tests {
                 "mcp:task_write/create".into(),
                 Some("r-1".into()),
                 "committed".into(),
-                0,
                 Some("why".into())
             )
         );

@@ -238,20 +238,17 @@ fn steer_becomes_current_on_delivery() {
 }
 
 /// Pattern D. Records the hub did not see a session write get no ask: an import, the scan's or the user's own
-/// writes, and a session's write before any user message.
+/// writes (none has a session), and a session's write before any user message.
 #[test]
-fn imported_records_get_none() {
-    let row = |session: Option<&str>, imported: bool| Written {
+fn writes_without_a_session_get_none() {
+    let row = |session: Option<&str>| Written {
         tx: 7,
         session: session.map(str::to_string),
-        imported,
         entity: "plan:p".into(),
         kind: "plan".into(),
     };
-    assert_eq!(write_of(&row(None, false)), None);
-    assert_eq!(write_of(&row(Some("m"), true)), None);
-    assert_eq!(write_of(&row(None, true)), None);
-    assert_eq!(write_of(&row(Some("m"), false)), Some(wrote("m", "plan:p")));
+    assert_eq!(write_of(&row(None)), None);
+    assert_eq!(write_of(&row(Some("m"))), Some(wrote("m", "plan:p")));
     // a session never asked anything writes: nothing
     let mut c = AskCore::new();
     assert_eq!(c.step(wrote("m", "plan:p")), []);

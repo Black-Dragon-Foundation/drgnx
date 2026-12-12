@@ -48,31 +48,6 @@ pub fn mirror_kind_of(root: &Path, path: &Path) -> Option<&'static str> {
     }
 }
 
-/// The memory and research files under ROOT, by path.
-pub(super) fn discover(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut files = |dir: PathBuf| {
-        if let Ok(rd) = eitri::fs::read_dir(b, dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if eitri::fs::is_file(b, &p) && mirror_kind_of(root, &p).is_some() {
-                    out.push(p);
-                }
-            }
-        }
-    };
-    files(root.join("kb/memory"));
-    if let Ok(rd) = eitri::fs::read_dir(b, root.join("docs/research")) {
-        for e in rd.flatten() {
-            if eitri::fs::is_dir(b, e.path()) {
-                files(e.path());
-            }
-        }
-    }
-    out.sort();
-    out
-}
-
 /// The problems of TEXT as the file at PATH of row kind KIND (none: it may be adopted).
 pub(super) fn problems(kind: &str, path: &Path, text: &str) -> Vec<ParseProblem> {
     let shown = path.to_string_lossy();

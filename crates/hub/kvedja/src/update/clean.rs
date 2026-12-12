@@ -115,9 +115,6 @@ pub fn debris(b: &saman::Blocking, layout: &Layout, state: &Path) -> Vec<PathBuf
     for f in matching(b, &state.join("search"), "", ".db") {
         all.push(f);
     }
-    for f in matching(b, &state.join("code"), "work-", ".db") {
-        all.push(f);
-    }
     all.sort();
     all.dedup();
     all

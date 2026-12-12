@@ -17,6 +17,7 @@
 //!   with its `Start` and end with `Done` or `Fail`; a second one while one runs joins it (`started: false`) or, for an
 //!   import, is refused.
 
+mod embedder;
 mod models;
 mod serve;
 mod slots;
@@ -33,6 +34,8 @@ use crate::clock;
 use crate::dispatch::Caller;
 use crate::embed::ProviderEmbedder;
 use crate::front::Front;
+use embedder::{device_of, text_of};
+pub use embedder::{embedder_of, embedder_of_plan};
 use hrafn::{Config, Lag, Query, Scope, VectorCache};
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
@@ -524,6 +527,11 @@ impl Hub {
                 installs
                     .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
                     .await;
+            });
+            // the machine's GPUs read once, at the hub's start: `status.embedder` plans from them
+            let machine = search.clone();
+            self.shots.spawn("search:machine", async move {
+                machine.machine().await;
             });
         }
         annall::done(
@@ -2630,14 +2638,9 @@ fn worker_status(b: Option<&WorkerEmbedder>) -> w::WorkerStatus {
         return w::WorkerStatus::default();
     };
     let f = b.facts();
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     w::WorkerStatus {
-        device: f.ready.as_ref().map(|r| w::Device {
-            kind: text(r, "device").unwrap_or_default(),
-            name: text(r, "name").unwrap_or_default(),
-            why: text(r, "why").unwrap_or_default(),
-        }),
-        fallback: f.fallback.as_ref().and_then(|v| text(v, "reason")),
+        device: device_of(&f),
+        fallback: f.fallback.as_ref().and_then(|v| text_of(v, "reason")),
         spawns: f.spawns,
         crashes: f.crashes,
     }

@@ -1685,7 +1685,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
         let d = tempfile::tempdir().unwrap();
         let layout = Layout::new(&d.path().join("data"));
         let state = d.path().join("state");
-        let debris = [layout.root.join("aside-1"), state.join("code/work-old.db")];
+        let debris = [layout.root.join("aside-1")];
         // the user's own backups of the flat layout: update did not make them, so it never removes them
         let theirs = [
             layout.root.join("ratatoskr.bak-20261101"),

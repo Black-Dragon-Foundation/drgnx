@@ -26136,13 +26136,6 @@
         "additionalProperties": false,
         "description": "One entity with who wrote it (`by` of its creating and its last tx); the store's columns as they are.",
         "properties": {
-          "approximate": {
-            "description": "An as-of read of a version whose tx was synthesized (its time is only approximate).",
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
           "by": {
             "description": "The authors: `{created: {tx, actor, class, at}, updated: {…}}`."
           },
@@ -26822,7 +26815,7 @@
         "properties": {
           "versions": {
             "default": [],
-            "description": "Each version: `{ver, tx, at, actor, class, tool, session, fields, imported}`.",
+            "description": "Each version: `{ver, tx, at, actor, class, tool, session, fields}`.",
             "items": true,
             "type": "array"
           }
@@ -27387,7 +27380,7 @@
             "type": "object"
           },
           "ParsedLink": {
-            "description": "One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as\n`on_branch`); `ledger-of` (a ledger's plan) is kept as `relates` with `data.was`.",
+            "description": "One link a source holds, by the ids of its ends.  `kind` is a link kind of storage §5.4 (`on-branch` is read as\n`on_branch`).",
             "properties": {
               "dst": {
                 "maxLength": 4352,
@@ -56204,6 +56197,76 @@
             ],
             "type": "object"
           },
+          "Device": {
+            "additionalProperties": false,
+            "description": "The device the built-in worker runs on, as it said first.",
+            "properties": {
+              "kind": {
+                "description": "`gpu` or `cpu`.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "why"
+            ],
+            "type": "object"
+          },
+          "EmbedderState": {
+            "description": "What the embedder's state is.",
+            "enum": [
+              "none",
+              "waiting",
+              "planned",
+              "running"
+            ],
+            "type": "string"
+          },
+          "EmbedderStatus": {
+            "additionalProperties": false,
+            "description": "The embedder with no project named.",
+            "properties": {
+              "device": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Device"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The device, for `planned` and `running`."
+              },
+              "fallback": {
+                "description": "Set when a lost GPU sent the work to the CPU path: the reason.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/EmbedderState"
+              },
+              "why": {
+                "description": "Why, for `none` and `waiting`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
           "GatewayStatus": {
             "additionalProperties": false,
             "description": "The gateway the front serves: its loopback port (none until it listens), the registrations held, and what it\ncarried since the hub started (requests answered, those that failed, fallbacks, request and answer bytes); the\nprovider table's size, the ids whose key the hub holds (never a key) and the clear-text warnings.",
@@ -56746,6 +56809,17 @@
               "string",
               "null"
             ]
+          },
+          "embedder": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EmbedderStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The embedder, for a client with no project open (the start page), from the hub's start, the same whatever path\nserves `status`: `none` (no engine runs here, and `why`: no GPU is visible and the CPU is not chosen), `waiting`\n(the engine would run and cannot yet, and `why`: not installed, a driver that does not answer), `planned` (the\nGPU, or by the user's choice the CPU, the engine will run on: what the machine offers, the reading `doctor`'s\n`vendors` come from) and `running` (the device a built-in worker said it runs on, as `search/status`'s `worker`\nhas it, or the planned device once the engine's pool is up). Absent only in the first moments of the hub, before\nthe machine's GPUs are read. The indexer never falls back to the CPU silently: a machine without a GPU says so\nhere."
           },
           "gateway": {
             "anyOf": [
@@ -61207,5 +61281,5 @@
   "proto": 1,
   "proto_min": 1,
   "records": 2,
-  "schema": 21
+  "schema": 22
 }

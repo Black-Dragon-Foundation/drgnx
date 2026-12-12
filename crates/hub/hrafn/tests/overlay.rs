@@ -339,7 +339,9 @@ fn overlay_matches_blob_diff_in_every_order() {
                 let f = &self.f;
                 // the pool's tasks run beside this future, which this thread drives and which holds the step's token
                 self.rt.drive(async {
-                    let cx = f.cx(Arc::new(GitCli));
+                    // the in-process door, which the hub also runs (`DoorKind::Gix`): the 90 orders start no git process
+                    // for the tree's reads; the invariant is still computed from the checkouts by `GitCli`
+                    let cx = f.cx(Arc::new(GixDoor));
                     match ev {
                         Ev::BaseEdit => {
                             write_async(&f.main, &[("b.txt", "beta-main\n")]).await;

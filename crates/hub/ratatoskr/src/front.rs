@@ -499,10 +499,14 @@ impl Front {
             Some(p) => Some(eitri::fs::metadata_async(p).await.map_or(0, |m| m.len())),
             None => None,
         };
-        self.status_with(wal)
+        let mut status = self.status_with(wal);
+        status.embedder = self.search.embedder(self).await;
+        status
     }
 
-    /// The hub's `status`, WAL_BYTES being the WAL's size (none: no writer). It reads no file.
+    /// The hub's `status`, WAL_BYTES being the WAL's size (none: no writer). It reads no file, so it has no
+    /// `embedder` (the install row is an async read): the wire's `status` is [`Front::status_async`], and this one
+    /// is for the tests that read the other fields.
     fn status_with(&self, wal_bytes: Option<u64>) -> HubStatus {
         let schema = self.schema.load(Ordering::Relaxed);
         let store = self.store_status(schema, wal_bytes);
@@ -532,6 +536,7 @@ impl Front {
             watch: Some(self.search.watch_status()),
             pressure: self.pressure_status(),
             degraded: self.degraded_status(),
+            embedder: None,
         }
     }
 

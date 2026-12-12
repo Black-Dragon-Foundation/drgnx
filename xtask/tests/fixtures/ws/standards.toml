@@ -144,6 +144,7 @@ name = "jobs"
 owner = "owner"
 class = "source"
 db = "runtime.db"
+dir = "jobsdir"
 tables = ["job"]
 writers = ["crates/hub/stately/src/store.rs"]
 migrations = ["crates/hub/stately/src/schema.rs"]

@@ -189,22 +189,15 @@ fn source_denied(b: &saman::Blocking, deny: &DenyList, s: &ParsedSource) -> bool
         .any(|l| id_denied(b, deny, &l.src) || id_denied(b, deny, &l.dst))
 }
 
-/// The link kind and data a parsed link NAME from FROM to TO is kept as: a kind of storage §5.4 that joins them
-/// (`on-branch` read as `on_branch`), or `relates` with `data.was` for schema 6's `ledger-of` (as the migration keeps
-/// it); `None` for anything else.
-fn link_as(name: &str, from: &str, to: &str) -> Option<(String, Option<Value>)> {
+/// The link kind a parsed link NAME from FROM to TO is kept as: a kind of storage §5.4 that joins them (`on-branch` read
+/// as `on_branch`); `None` for anything else.
+fn link_as(name: &str, from: &str, to: &str) -> Option<String> {
     let name = if name == "on-branch" {
         "on_branch"
     } else {
         name
     };
-    if kinds::link_allowed(name, from, to) {
-        Some((name.to_string(), None))
-    } else if name == "ledger-of" {
-        Some(("relates".into(), Some(json!({ "was": name }))))
-    } else {
-        None
-    }
+    kinds::link_allowed(name, from, to).then(|| name.to_string())
 }
 
 /// Whether ID is of KIND and carries PATH as a file source's entity must (`KIND:PATH`, or `KIND:PATH#…` for a
@@ -531,20 +524,19 @@ fn apply_want(
     }
 }
 
-/// A link a source should hold: `(src id, kind, dst id, data as JSON text, inferred)`.
-type WantLink = (String, String, String, Option<String>, bool);
+/// A link a source should hold: `(src id, kind, dst id, inferred)`.
+type WantLink = (String, String, String, bool);
 
 /// The links a source should hold: its own, and `parent_of` from each entity's `data.parent` where §5.4 allows it.
 fn wanted_links(s: &ParsedSource) -> BTreeSet<WantLink> {
     let mut out = BTreeSet::new();
     for l in s.links.iter().flat_map(|v| v.iter()) {
         let (from, to) = (kind_of(&l.src).unwrap_or(""), kind_of(&l.dst).unwrap_or(""));
-        if let Some((kind, data)) = link_as(&l.kind, from, to) {
+        if let Some(kind) = link_as(&l.kind, from, to) {
             out.insert((
                 l.src.to_string(),
                 kind,
                 l.dst.to_string(),
-                data.map(|d| d.to_string()),
                 l.origin == Some(LinkOrigin::Inferred),
             ));
         }
@@ -557,7 +549,6 @@ fn wanted_links(s: &ParsedSource) -> BTreeSet<WantLink> {
                 parent.to_string(),
                 "parent_of".into(),
                 e.id.to_string(),
-                None,
                 false,
             ));
         }
@@ -572,8 +563,8 @@ fn apply_links(
     wanted: &BTreeSet<WantLink>,
     full: bool,
 ) -> Result<(), WriteError> {
-    let mut want: BTreeMap<(i64, String, i64), (Option<Value>, Origin)> = BTreeMap::new();
-    for (src, kind, dst, data, inferred) in wanted {
+    let mut want: BTreeMap<(i64, String, i64), Origin> = BTreeMap::new();
+    for (src, kind, dst, inferred) in wanted {
         let (Some(s), Some(d)) = (live_n(tx, src)?, live_n(tx, dst)?) else {
             // an end that is not stored (refused, or never sent): no link
             continue;
@@ -583,8 +574,7 @@ fn apply_links(
         } else {
             Origin::Parsed
         };
-        let data = data.as_deref().and_then(|t| serde_json::from_str(t).ok());
-        want.insert((s, kind.clone(), d), (data, origin));
+        want.insert((s, kind.clone(), d), origin);
     }
     let have: Vec<(i64, String, i64)> = {
         let mut stmt = tx.sql().prepare(
@@ -602,8 +592,8 @@ fn apply_links(
             }
         }
     }
-    for ((s, kind, d), (data, origin)) in want {
-        link::add(tx, s, &kind, d, data, origin, Some(source))?;
+    for ((s, kind, d), origin) in want {
+        link::add(tx, s, &kind, d, None, origin, Some(source))?;
     }
     Ok(())
 }
