@@ -162,7 +162,16 @@ pub struct Child {
 /// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
 /// is consumed: its `PassFd`s are dropped once the child is started.
 pub async fn spawn(spec: Spec) -> io::Result<Child> {
-    registered(start(spec)?, &Opts::default()).await
+    spawn_launch(spec, &Opts::default(), |_| {}).await
+}
+
+/// The start of [`spawn`] and [`spawn_with`], with AFTER_MOVE as in [`start_with`] (a test makes the start slow there).
+async fn spawn_launch(
+    spec: Spec,
+    opts: &Opts,
+    after_move: impl FnOnce(&mut Moved) + Send + 'static,
+) -> io::Result<Child> {
+    registered(start_with(spec, opts, after_move)?, opts).await
 }
 
 /// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
@@ -178,7 +187,7 @@ pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
 
 /// [`spawn`] with OPTS: redirected streams, a controlling terminal, niceness, all of stderr.
 pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
-    registered(start_with(spec, opts, |_| {})?, opts).await
+    spawn_launch(spec, opts, |_| {}).await
 }
 
 /// CHILD registered as a live group of OPTS's owner (the forced end of the hub kills the live groups, `groups`), unless
@@ -1097,6 +1106,34 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    /// The start of an async `spawn` waits for the child to reach `exec` (std's spawn reads the exec report), which a
+    /// loaded machine can delay by seconds: it must not hold the runtime's worker meanwhile. The hook stands for the slow
+    /// start; it waits (bounded) for a task of the same current-thread runtime to run, which only happens when the start
+    /// is off the worker.
+    #[test]
+    fn an_async_spawn_leaves_the_runtime_free_while_the_child_starts() {
+        saman::block_on_current(async {
+            let (tick_tx, tick) = std::sync::mpsc::channel::<()>();
+            let (seen_tx, seen) = std::sync::mpsc::channel();
+            let hook = move |_: &mut Moved| {
+                seen_tx
+                    .send(tick.recv_timeout(Duration::from_secs(2)))
+                    .unwrap();
+            };
+            saman::spawn("test-tick", async move {
+                tick_tx.send(()).unwrap();
+            })
+            .detach("it ends at once");
+            let mut child = spawn_launch(sh("exit 0", true), &Opts::default(), hook)
+                .await
+                .unwrap();
+            seen.recv()
+                .unwrap()
+                .expect("the runtime's other task did not run while the child started");
+            assert!(child.wait().await.unwrap().unwrap().success());
+        })
     }
 
     #[test]
