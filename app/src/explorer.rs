@@ -65,6 +65,8 @@ tafl::model! {
         pub agents: String,
         pub errors: u32,
         pub git_age: String,
+        /// For a note: `info`, `warn` or `error`, which the row's icon and colour follow; empty for a file or folder.
+        pub tone: String,
     }
 }
 
@@ -84,6 +86,7 @@ impl File {
             agents: String::new(),
             errors: 0,
             git_age: String::new(),
+            tone: String::new(),
         }
     }
 
@@ -143,9 +146,111 @@ fn mark_name(m: Mark) -> &'static str {
     }
 }
 
+/// The icons a row draws (Lucide, the look's set): `tests::the_icons_of_a_row_are_in_the_look_set` holds each to the set.
+pub const ICONS: [&str; 9] = [
+    "chevron-down",
+    "chevron-right",
+    "folder",
+    "folder-open",
+    "file",
+    "file-code",
+    "file-text",
+    "info",
+    "circle-alert",
+];
+
+/// The icon of a file by its name's end.
+fn file_icon(name: &str) -> &'static str {
+    match name.rsplit('.').next() {
+        Some("rs" | "luau" | "lua" | "zig" | "c" | "h" | "py" | "js" | "ts" | "sh") => "file-code",
+        Some("md" | "toml" | "txt" | "json" | "yaml" | "yml") => "file-text",
+        _ => "file",
+    }
+}
+
+/// A git letter after the row's name, in the colour of its meaning (`window-dark.html`'s `gm` letters).
+fn letter(
+    ui: &mut mynd::Ui,
+    f: Obj<File>,
+    marks: &'static [&'static str],
+    text: &'static str,
+    tone: mot::Token,
+) {
+    ui.when(
+        move |r| marks.contains(&f.get(r).git.as_str()),
+        move |ui| {
+            ui.label(text).colour(tone);
+        },
+    );
+}
+
 impl mynd::Present for File {
+    /// The row of the approved look: indent, chevron (a folder's), icon, name, then the end column (agents, error count,
+    /// git letter, its age); a note is an icon and a sentence in the tone of its state.
     fn present(ui: &mut mynd::Ui, f: Obj<Self>) {
-        ui.text(move |r| f.get(r).line());
+        use mot::Token as T;
+        ui.row(move |ui| {
+            ui.text(move |r| "\u{2003}".repeat(2 * f.get(r).depth as usize));
+            ui.when(
+                move |r| f.get(r).kind == "note",
+                move |ui| {
+                    ui.icon(move |r| {
+                        mynd::Icon(match f.get(r).tone.as_str() {
+                            "error" => "circle-alert",
+                            _ => "info",
+                        })
+                    })
+                    .colour(T::Subtle);
+                    ui.text(move |r| f.get(r).name).style(mynd::Style::Muted);
+                },
+            );
+            ui.when(
+                move |r| f.get(r).kind == "folder",
+                move |ui| {
+                    ui.icon(move |r| {
+                        mynd::Icon(if f.get(r).open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        })
+                    })
+                    .colour(T::Subtle);
+                    ui.icon(move |r| {
+                        mynd::Icon(if f.get(r).open {
+                            "folder-open"
+                        } else {
+                            "folder"
+                        })
+                    })
+                    .colour(T::Muted);
+                    ui.text(move |r| f.get(r).name);
+                },
+            );
+            ui.when(
+                move |r| f.get(r).kind == "file",
+                move |ui| {
+                    ui.icon(move |r| mynd::Icon(file_icon(&f.get(r).name)))
+                        .colour(T::Muted);
+                    ui.text(move |r| f.get(r).name);
+                },
+            );
+            ui.spacer();
+            ui.text(move |r| f.get(r).agents).colour(T::Accent);
+            ui.when(
+                move |r| f.get(r).errors > 0,
+                move |ui| {
+                    ui.text(move |r| format!("{}", f.get(r).errors))
+                        .colour(T::Error);
+                },
+            );
+            letter(ui, f, &["modified"], "M", T::Warn);
+            letter(ui, f, &["added", "untracked"], "A", T::Ok);
+            letter(ui, f, &["deleted"], "D", T::Error);
+            letter(ui, f, &["conflict"], "C", T::Error);
+            letter(ui, f, &["renamed"], "R", T::Info);
+            ui.text(move |r| f.get(r).git_age)
+                .style(mynd::Style::Subtle);
+        });
     }
 
     fn commands(c: &mut mynd::Commands<Self>) {
@@ -497,7 +602,9 @@ impl Explorer {
                 if let Some(c) = why.get_mut(0..1) {
                     c.make_ascii_uppercase();
                 }
-                out.push(note(format!("{why}: {}", dir.display())));
+                let mut n = note(format!("{why}: {}", dir.display()));
+                n.tone = "error".into();
+                out.push(n);
             }
             Some(Listed::Ready { entries, total }) => {
                 if entries.is_empty() {

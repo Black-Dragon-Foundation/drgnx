@@ -266,6 +266,38 @@ fn git_marks_show_on_rows_and_a_folder_takes_its_own() {
 }
 
 #[test]
+fn the_icons_of_a_row_are_in_the_look_set() {
+    for name in ICONS {
+        assert!(
+            glitnir::icon::shapes(name).is_some(),
+            "the look's set has no icon `{name}`"
+        );
+    }
+    for file in ["a.rs", "b.md", "c.bin"] {
+        assert!(ICONS.contains(&file_icon(file)), "{file}");
+    }
+}
+
+#[test]
+fn the_document_draws_a_row_per_entry_with_its_name_and_its_letter() {
+    let mut f = Fix::new(&[]);
+    let mut m = item("m.rs", false);
+    m.git = "modified".into();
+    f.x.listed(PathBuf::from(ROOT), Ok((vec![item("d", true), m], 2)));
+    f.x.sync(&mut f.e);
+    let at = mynd::Placement {
+        window: 1,
+        rect: mynd::LpRect::default(),
+    };
+    let inst = f.docs.open(&mut f.e, "explorer", f.x.args(), at).unwrap();
+    let root = f.docs.root(inst).unwrap();
+    let list = f.docs.find(root, "list")[0];
+    f.docs.set_window(&mut f.e, list, 0, 10);
+    f.docs.sync(&mut f.e);
+    assert_eq!(f.docs.text(&mut f.e, root), "d m.rs M");
+}
+
+#[test]
 fn an_empty_end_slot_does_not_shift_the_row() {
     let mut f = Fix::new(&[("a.rs", false)]);
     let mut row = f.x.shown(&mut f.e)[0].clone();
