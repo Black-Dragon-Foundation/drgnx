@@ -101,6 +101,11 @@ impl mynd::Present for Head {
                 ui.icon_button(mynd::Icon("plus"), "New file", "file.new");
                 ui.icon_button(mynd::Icon("search"), "Filter", "explorer.filter");
                 ui.icon_button(mynd::Icon("minus"), "Collapse all", "explorer.collapse-all");
+                ui.icon_button(
+                    mynd::Icon("ellipsis"),
+                    "Changed files only",
+                    "explorer.toggle-changed",
+                );
             });
             ui.when(
                 move |r| h.get(r).filtering,
@@ -135,7 +140,7 @@ impl mynd::Present for Head {
 }
 
 /// The icons the head draws (Lucide, the look's set): `tests::the_icons_of_the_head_are_in_the_look_set` holds each to it.
-pub const ICONS: [&str; 4] = ["plus", "search", "minus", "unplug"];
+pub const ICONS: [&str; 5] = ["plus", "search", "minus", "ellipsis", "unplug"];
 
 #[cfg(test)]
 mod tests;

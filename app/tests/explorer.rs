@@ -177,6 +177,51 @@ fn typing_filters_the_rows_the_hub_listed(b) {
     (stub, app, rt)
 }
 
+fn the_head_buttons_and_the_rows_run_their_commands_through_the_app(b) {
+    use drgnx::explorer::Intent;
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let root = dir.path().join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    // two of four entries come: the row that says so has the way to see them all
+    stub.answer(
+        "explorer/list",
+        json!({"entries": [{"name": "a.rs", "folder": false}, {"name": "b.rs", "folder": false}], "total": 4}),
+    );
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    app.open_path(b, &root).unwrap();
+    rt.block_on(told(b, &mut app, is_listed));
+    // the head's buttons
+    app.press(1, "explorer.toggle-changed", None);
+    assert!(app.explorer_head().unwrap().changed_on);
+    app.press(1, "explorer.toggle-changed", None);
+    assert!(!app.explorer_head().unwrap().changed_on);
+    app.press(1, "explorer.filter", None);
+    assert!(app.explorer_head().unwrap().filtering);
+    app.press(1, "file.new", None);
+    app.press(1, "file.open-folder", None);
+    assert_eq!(
+        app.take_file_intents(),
+        vec![Intent::New(root.clone()), Intent::OpenFolder]
+    );
+    // a click on a file row previews the file
+    let rows = app.explorer_objects();
+    let a = rows.iter().find(|(_, f)| f.name == "a.rs").unwrap().0;
+    app.press(1, "file.preview", Some(a.erase()));
+    assert_eq!(app.take_file_intents(), vec![Intent::Preview(root.join("a.rs"))]);
+    // "Show all" on the row that says how many are left asks for the folder whole
+    let more = rows.iter().find(|(_, f)| f.kind == "more").unwrap().0;
+    app.press(1, "file.show-all", Some(more.erase()));
+    let again = rt.block_on(async {
+        let _first = until(&mut stub, "explorer/list").await;
+        until(&mut stub, "explorer/list").await
+    });
+    assert_eq!(again["params"]["limit"], 20_000);
+    (stub, app, rt)
+}
+
 fn a_folder_the_hub_cannot_read_shows_why_in_the_rows(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
