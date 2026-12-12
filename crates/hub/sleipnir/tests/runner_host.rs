@@ -1926,7 +1926,7 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
         // answer of its container, which looks for the pin's object file where the alternates say
         let look = |id: &str, alt: &str| -> String {
             let dir = j.dir.join(format!("git-{id}"));
-            eitri::fs::create_dir_all(b, &dir.join("objects/info")).unwrap();
+            eitri::fs::create_dir_all(b, dir.join("objects/info")).unwrap();
             let head = format!("{pin}\n");
             let alt = format!("{alt}\n");
             eitri::fs::write(b, dir.join("HEAD"), head.as_bytes()).unwrap();

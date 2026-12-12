@@ -147,6 +147,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     findings.extend(locks::check(b, &a.root, &separate));
     let files = rust_files(b, &scanned);
     let helpers = guard_helpers(b, &files);
+    let logging = log_crates(b, &a.root, &files);
     for (file, krate) in files {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
@@ -157,7 +158,10 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             continue;
         }
         let guards = helpers.get(&krate).cloned().unwrap_or_default();
-        findings.extend(scan_file(b, &a.root, &table, &file, &krate, guards));
+        let starts_log = logging.contains(&krate);
+        findings.extend(scan_file(
+            b, &a.root, &table, &file, &krate, guards, starts_log,
+        ));
     }
     Ok(report(&table, findings))
 }
@@ -327,6 +331,29 @@ fn guard_helpers(
     by_crate
 }
 
+/// The crates that start the process's log (`no-bare-exit`): one of their code files calls annall's `init`. A test file
+/// does not make a crate one.
+fn log_crates(b: &saman::Blocking, root: &Path, files: &[(PathBuf, String)]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (file, krate) in files {
+        if out.contains(krate) || is_test_path(&table::rel(root, file)) {
+            continue;
+        }
+        let Ok(text) = eitri::fs::read_to_string(b, file) else {
+            continue;
+        };
+        if !text.contains("annall") {
+            continue;
+        }
+        if let Ok(parsed) = syn::parse_file(&text)
+            && scan::starts_log(&parsed)
+        {
+            out.insert(krate.clone());
+        }
+    }
+    out
+}
+
 fn scan_file(
     b: &saman::Blocking,
     root: &Path,
@@ -334,6 +361,7 @@ fn scan_file(
     file: &Path,
     krate: &str,
     guard_helpers: BTreeSet<String>,
+    starts_log: bool,
 ) -> Vec<Finding> {
     let rel: PathBuf = table::rel(root, file).into();
     let text = match eitri::fs::read_to_string(b, file) {
@@ -365,6 +393,7 @@ fn scan_file(
         reactive: table.is_ui(krate) || rel.starts_with("crates/ui/"),
         opens: table.concurrency.opens.apis.clone(),
         guard_helpers,
+        starts_log: starts_log && !is_test_path(&rel.to_string_lossy()),
         ..Default::default()
     };
     for s in table.standard.iter().filter(|s| !s.owned_by(krate)) {

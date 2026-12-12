@@ -33,7 +33,7 @@ use crate::idle;
 use crate::lock::{self, LockError};
 use crate::sessions;
 use crate::store::WorkDb;
-use crate::{Exit, log, runtime_db};
+use crate::{Exit, runtime_db};
 use runstav::paths::{self, Env};
 use runstav::proof::Cap;
 use saman::tree::{End, Kind, Mode, Spec, Tree};
@@ -148,7 +148,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             _ => hub_dir,
         };
     let log_at = log_dir.clone();
-    let started = crate::clock::blocking(move |b| log::init(b, &log_at)).await;
+    let started = crate::clock::blocking(move |b| annall::daily::init(b, &log_at)).await;
     let _log = match started
         .map_err(|e| e.to_string())
         .and_then(|r| r.map_err(|e| e.to_string()))
@@ -1052,6 +1052,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     } else {
         drop(lock);
     }
+    // the log's last lines are in its file before the process can end: its worker thread does not keep the process
+    // alive, and the appender's own guard waits 100 ms at most (the wait here is for the worker's writes)
+    annall::done(crate::clock::blocking(annall::daily::flush).await, "server");
     exit
 }
 

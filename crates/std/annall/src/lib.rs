@@ -67,6 +67,20 @@ pub fn init(b: &saman::Blocking, cfg: LogConfig) -> villa::Result<Guard> {
     Ok(Guard { _worker: worker })
 }
 
+/// The end of a process that started the log ([`daily::init`], [`daily::init_named`], [`init`]), with exit code CODE: the
+/// lines logged so far are written first ([`daily::flush`]), then the process exits. The one door out: a bare
+/// `std::process::exit` loses the lines still queued, and the standards refuse it in a crate that starts the log.
+pub fn end(b: &saman::Blocking, code: i32) -> ! {
+    daily::flush(b);
+    std::process::exit(code)
+}
+
+/// [`end`] for a `main` that returns its code: the lines logged so far are written first, then CODE is the process's.
+pub fn ended(b: &saman::Blocking, code: u8) -> std::process::ExitCode {
+    daily::flush(b);
+    std::process::ExitCode::from(code)
+}
+
 /// A command's warnings on stderr as plain lines (no time, target or colour), for a command whose stdout is a wire (an
 /// MCP bridge) and whose stderr its host keeps. Whether it took effect: a subscriber already set is kept (false).
 pub fn init_cli_warnings() -> bool {

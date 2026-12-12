@@ -31,6 +31,16 @@ warnings and errors that carries a journal priority (`<3>`, `<4>`) and counts th
 `daily::init(dir)` starts it and returns a guard that flushes both queues. The `mcp-bridge` prints warnings on stderr
 through `annall::init_cli_warnings()`. No other crate builds or installs a subscriber.
 
+**The last lines before the end.** The file is written by a thread of its own, which does not keep the process alive,
+and the appender's guard waits 100 ms for it at most. So a process that starts the log ends through one door:
+`annall::end(b, code)` (it flushes, then exits) or, for a `main` that returns its code, `annall::ended(b, code)` (it
+flushes, then gives the `ExitCode`). A bare `std::process::exit` in a crate that starts the log (a code file that calls
+`annall::init`, `annall::daily::init` or `init_named`) is refused by the scan rule `no-bare-exit`. The hub's normal end
+calls `annall::daily::flush(b)` itself; the guard's drop cannot flush, it takes no token. `flush` waits for an event: the worker counts each line it writes and tells the waiter, and
+the wait ends when every line queued has been written (a line the lossy queue dropped is not waited for). Its bound
+(`daily::FLUSH_WITHIN`, 10 s) holds only a disk that does not answer; it returns false and says so on stderr. Never a
+sleep before `process::exit`.
+
 **For a test**, `annall::daily::capture()` (feature `test-support`) returns this thread's log lines, and
 `annall::daily::subscriber_to(make_writer, json)` a subscriber that writes every event to a writer of the test's, to set
 for the test's own scope (`tracing::subscriber::with_default`).
@@ -38,7 +48,8 @@ for the test's own scope (`tracing::subscriber::with_default`).
 **Enforced by:** clippy's `print_stdout`, `print_stderr` and `dbg_macro` (denied for every clean crate), clippy's
 `disallowed-methods` on `std::io::stdout` and `std::io::stderr`, and the scan rules `no-print` (`println!`, `print!`,
 `eprintln!`, `eprint!`, `dbg!`) and `no-subscriber-init` (a path into `tracing_subscriber`, or
-`tracing::subscriber::set_global_default`, outside annall; xtask's test `a_subscriber_is_set_up_only_by_annall`). Owner: `annall`. Conformance: `crates/std/annall/tests/conformance.rs`; xtask's test
+`tracing::subscriber::set_global_default`, outside annall; xtask's test `a_subscriber_is_set_up_only_by_annall`) and `no-bare-exit` (`std::process::exit` in a
+crate that starts the log; test `a_crate_that_starts_the_log_ends_only_through_annall`). Owner: `annall`. Conformance: `crates/std/annall/tests/conformance.rs`; xtask's test
 `cli_out_is_the_only_printer` shows a `println!` rejected.
 
 **Why.** A print goes nowhere in a GUI process and into the middle of a protocol in a server one; an unstructured line

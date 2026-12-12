@@ -169,7 +169,7 @@ pub(super) fn start(
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || server.run(b)));
         if ran.is_err() {
             // a hub with no control plane is not one to keep: the service manager starts a new one
-            std::process::exit(PANIC_EXIT);
+            annall::end(b, PANIC_EXIT);
         }
     })
     .map_err(|e| villa::Error::internal(format!("the control thread: {e}")))?;

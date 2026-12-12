@@ -571,25 +571,23 @@ mod tests {
     /// `STALE` a producer no longer counts it.
     #[test]
     fn an_idle_store_keeps_its_reading_and_a_stale_one_is_no_evidence() {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
         let mut g = Gauge::new(Limits::DEFAULT);
         g.observe(Instant::ORIGIN, Event::QueueAge(Duration::from_secs(5)));
         let before = g.reading();
         assert!(matches!(before.pressure, Pressure::Elevated { .. }));
-        clock.advance(STALE - Duration::from_secs(1));
+        let fresh = Instant::ORIGIN + (STALE - Duration::from_secs(1));
         assert_eq!(g.reading(), before, "no clock writes the state");
-        assert!(!g.reading().stale(Instant::now()));
-        assert!(g.reading().effective(Instant::now()) != Pressure::Normal);
-        clock.advance(Duration::from_secs(2));
+        assert!(!g.reading().stale(fresh));
+        assert!(g.reading().effective(fresh) != Pressure::Normal);
+        let old = fresh + Duration::from_secs(2);
         assert_eq!(g.reading(), before, "the state is still the last one");
-        assert!(g.reading().stale(Instant::now()));
+        assert!(g.reading().stale(old));
         assert_eq!(
-            g.reading().effective(Instant::now()),
+            g.reading().effective(old),
             Pressure::Normal,
             "a stale reading holds no producer"
         );
-        let text = g.reading().text(Instant::now());
+        let text = g.reading().text(old);
         assert!(text.contains("last seen 61 s ago"), "{text}");
     }
 

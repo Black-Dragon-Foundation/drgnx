@@ -18,6 +18,7 @@ pub const SCAN_RULES: &[&str] = &[
     "no-print",
     "no-env-home",
     "no-subscriber-init",
+    "no-bare-exit",
     "no-calendar-math",
     "no-timeout-verdict",
     "no-blocking-recv-on-ui",

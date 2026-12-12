@@ -81,7 +81,8 @@ pub fn end(b: &saman::Blocking, drains: &[Drain], restart: bool, log: &super::Lo
             g.pid
         ));
     }
-    // the log thread gets a moment to write what was said
-    stund::real::sleep_blocking(Duration::from_millis(100));
-    std::process::exit(if restart { 75 } else { 0 });
+    // what was said is written before the process ends: the control log thread has passed every line on, and the file's
+    // worker has written them (both waits are for their events; their bound only holds a disk that does not answer)
+    log.drain(b);
+    annall::end(b, if restart { 75 } else { 0 });
 }
