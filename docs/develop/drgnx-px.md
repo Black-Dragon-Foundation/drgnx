@@ -165,6 +165,10 @@ The owner's end runs where the job's proxy is (the hub, or a runner's job helper
 - `owner::wait_ready(out, want, limit)` reads exactly the first frame (nothing past it) and wants a `READY` naming
   `want` within `limit` (10 s, `READY_LIMIT`). Otherwise `End::Ready` with the reason: none in time, the relay gone
   before it, another frame first, another address.
+- The job helper (`sleipnir job-helper`) logs `the job's proxy was ready after N ms` for each relay that starts. When
+  no `READY` comes in time, its error says how long it waited, what stderr held (or that it was empty) and the status
+  `podman ps -a` gives the sidecar's container, so a slow podman, a container that never ran and a sidecar that never
+  wrote can be told apart.
 - `owner::run(out, inp, streams, events, beat, stall, log)` (or `owner::run_keyed` with a `KeySource` as well) then carries the channel on the shell with `Side::Owner`
   and returns how it ended (`End`: `Eof`, also for a pipe error or the sidecar's output ending mid-frame, logged as
   "the relay ended mid-frame"; `Violation`; `Stalled`; `IdsUsedUp`). It sends a `BEAT` every `beat` (10 s); a write

@@ -136,20 +136,53 @@ async fn take_down(
 /// The text of a relay that gave no good `READY`: WAITED is how long it was waited for, WHY what came, STDERR podman's and
 /// the sidecar's, STATE what podman says of the container (`container_state`).
 fn not_ready_text(
-    _waited: std::time::Duration,
+    waited: std::time::Duration,
     why: &ferja::owner::End,
     stderr: &str,
-    _state: &str,
+    state: &str,
 ) -> String {
+    let stderr = match stderr.trim() {
+        "" => "stderr empty".to_string(),
+        s => format!("stderr: {s}"),
+    };
+    let state = match state.trim() {
+        "" => "unknown",
+        s => s,
+    };
     format!(
-        "The job's proxy did not start within 10 s: {why:?}: {}",
-        stderr.trim()
+        "The job's proxy did not start within 10 s: {why:?} after {:.1} s; {stderr}; its container: {state}",
+        waited.as_secs_f64()
     )
 }
 
-/// What `podman ps -a` says of the container NAME: its status line, or why that is not known.
-async fn container_state(_name: &str) -> String {
-    String::new()
+/// What `podman ps -a` says of the container NAME: its status line, or why that is not known (empty).
+async fn container_state(name: &str) -> String {
+    let name = name.to_string();
+    let spec = saman::blocking::FS
+        .run("job-helper-ps-spec", move |b| {
+            let filter = format!("name=^{name}$");
+            crate::linux::run::spec(
+                b,
+                Path::new("podman"),
+                &[
+                    "ps",
+                    "-a",
+                    "--filter",
+                    filter.as_str(),
+                    "--format",
+                    "{{.Status}}",
+                ],
+                &[],
+            )
+        })
+        .await;
+    let Ok(Ok(spec)) = spec else {
+        return String::new();
+    };
+    match draugr::run::run_async(spec, Duration::from_secs(5)).await {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Err(_) => String::new(),
+    }
 }
 
 impl Relay {
@@ -189,6 +222,10 @@ impl Relay {
                     &state,
                 )));
             }
+            annall::eline!(
+                "sleipnir job-helper: the job's proxy was ready after {} ms",
+                started.elapsed().as_millis()
+            );
             let (streams_tx, streams_rx) = tokio::sync::mpsc::channel(owner::STREAMS_ROOM);
             let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(16);
             let proxy = start_proxy(
