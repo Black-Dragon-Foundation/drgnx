@@ -18,6 +18,11 @@ let mut child = draugr::spawn(draugr::Spec {
 let status = child.wait_deadline(Duration::from_secs(30)).await?;
 ```
 
+- `spawn` and `spawn_with` do the fork and exec on a thread of saman's `PROC` blocking class, never on the runtime's
+  worker: std waits until the child reaches `exec`, which a loaded machine can delay by seconds. `PROC` has 8 threads
+  because each wait is short, and its queue of 1024 holds a burst of starts. A caller that stops waiting leaves no child
+  (the group of one already started is ended). `spawn_now` takes the `&Blocking` token, so it runs on a blocking thread
+  already.
 - The environment is explicit: the child gets exactly `env`, built from the names you allow.
 - The child leads its own process group. `wait_deadline` kills the whole group (grandchildren too) once the deadline
   passes on the installed clock; `kill_group` and `reap` end a group by hand.

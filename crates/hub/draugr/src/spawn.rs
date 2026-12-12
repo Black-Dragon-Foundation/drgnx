@@ -162,7 +162,48 @@ pub struct Child {
 /// The child gets 0–2 and each [`PassFd`] at its target, nothing else (`move_above_targets`, `child_fds`). The spec
 /// is consumed: its `PassFd`s are dropped once the child is started.
 pub async fn spawn(spec: Spec) -> io::Result<Child> {
-    registered(start(spec)?, &Opts::default()).await
+    spawn_launch(spec, &Opts::default(), |_| {}).await
+}
+
+/// The start of [`spawn`] and [`spawn_with`], with AFTER_MOVE as in [`start_with`] (a test makes the start slow there).
+/// std's spawn waits until the child reaches `exec`, which a loaded machine delays by seconds, so the fork and exec run
+/// on a thread of saman's `PROC` class (a blocking thread of the caller's runtime, which the child's pipes register
+/// with), never on the runtime's worker. `PROC` has 8 threads because each wait is short, and its queue of 1024 holds a
+/// burst of starts. A caller that stops waiting leaves no child: the group of one already started is ended. A panic
+/// in the start (the debug check that no listening socket is passed) comes back as the error of the call, with its text.
+async fn spawn_launch(
+    spec: Spec,
+    opts: &Opts,
+    after_move: impl FnOnce(&mut Moved) + Send + 'static,
+) -> io::Result<Child> {
+    let started_opts = opts.clone();
+    let (reply, answer) = oneshot::channel();
+    saman::blocking::PROC
+        .run("draugr-spawn", move |_| {
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                start_with(spec, &started_opts, after_move)
+            }))
+            .unwrap_or_else(|panic| {
+                let why = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("no text");
+                Err(io::Error::other(format!(
+                    "the child's start panicked: {why}"
+                )))
+            });
+            if let Err(Ok(child)) = reply.send(started) {
+                // The caller stopped waiting: nobody owns this child, so its group ends now.
+                kill_cancelled(-child.pid);
+            }
+        })
+        .await
+        .map_err(io::Error::other)?;
+    let child = answer
+        .await
+        .map_err(|_| io::Error::other("the spawn was lost"))??;
+    registered(child, opts).await
 }
 
 /// [`spawn`] for a caller that holds the [`saman::Blocking`] token and cannot await (the hub's start, which runs inside
@@ -178,7 +219,7 @@ pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
 
 /// [`spawn`] with OPTS: redirected streams, a controlling terminal, niceness, all of stderr.
 pub async fn spawn_with(spec: Spec, opts: &Opts) -> io::Result<Child> {
-    registered(start_with(spec, opts, |_| {})?, opts).await
+    spawn_launch(spec, opts, |_| {}).await
 }
 
 /// CHILD registered as a live group of OPTS's owner (the forced end of the hub kills the live groups, `groups`), unless
@@ -780,9 +821,10 @@ mod tests {
         }
     }
 
+    /// The debug check panics ("a hub's listening socket was passed to a child") on the start's thread, which the async
+    /// spawn gives back as the error of the call, never as a child.
     #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "a hub's listening socket was passed to a child")]
     fn a_hubs_listening_socket_is_never_passed() {
         let dir = tempfile::tempdir().unwrap();
         let sock =
@@ -791,7 +833,14 @@ mod tests {
             let fd = Arc::new(OwnedFd::from(sock.try_clone().unwrap()));
             let mut spec = sh("exit 0", true);
             spec.pass_fds.push(pass(&fd, 3));
-            assert!(spawn(spec).await.is_err());
+            let Err(e) = spawn(spec).await else {
+                panic!("a listening socket was passed to a child");
+            };
+            assert!(
+                e.to_string()
+                    .contains("a hub's listening socket was passed to a child"),
+                "{e}"
+            );
         })
     }
 
@@ -1097,6 +1146,43 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    /// The start of an async `spawn` waits for the child to reach `exec` (std's spawn reads the exec report), which a
+    /// loaded machine can delay by seconds: it must not hold the runtime's worker meanwhile. The hook stands for the slow
+    /// start; it waits (bounded) for a task of the same current-thread runtime to run, which only happens when the start
+    /// is off the worker.
+    #[test]
+    fn an_async_spawn_leaves_the_runtime_free_while_the_child_starts() {
+        saman::block_on_current(async {
+            let (tick_tx, tick) = std::sync::mpsc::channel::<()>();
+            let (seen_tx, seen) = oneshot::channel::<bool>();
+            // the slow start: it looks for the other task's tick, for 2 s at most (the bound of a failure)
+            let hook = move |_: &mut Moved| {
+                let began = stund::real::instant();
+                let mut ran = false;
+                while !ran && began.elapsed() < Duration::from_secs(2) {
+                    ran = tick.try_recv().is_ok();
+                    std::thread::yield_now();
+                }
+                seen_tx.send(ran).unwrap();
+            };
+            saman::spawn("test-tick", async move {
+                tick_tx.send(()).unwrap();
+            })
+            .detach("it ends at once");
+            let mut child = spawn_launch(sh("exit 0", true), &Opts::default(), hook)
+                .await
+                .unwrap();
+            assert!(
+                stund::real::timeout(Duration::from_secs(10), seen)
+                    .await
+                    .expect("the hook answered within 10 s")
+                    .unwrap(),
+                "the runtime's other task did not run while the child started"
+            );
+            assert!(child.wait().await.unwrap().unwrap().success());
+        })
     }
 
     #[test]
