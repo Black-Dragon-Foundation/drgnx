@@ -319,6 +319,7 @@ impl Queue {
         match ev {
             LinkEvent::Logged { runner, r, upto } => {
                 st.attempts.logged(&r, upto);
+                st.attempts.heard_from(&r, now);
                 // the log grew: a sign of life, at the hub's own time
                 if st.attempts.frame_ok(&runner, &r) == Some(false) {
                     st.live.touch(&r.job, now, super::live::Fact::Log);
@@ -669,6 +670,7 @@ impl Queue {
             }
             // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
             Frame::Tests { r, progress } => {
+                st.attempts.heard_from(&r, now);
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
                     self.tests_feed
                         .changed(&r.job, &super::live::progress_wire(&progress));
@@ -677,6 +679,7 @@ impl Queue {
                 return;
             }
             Frame::Active { r, cpu } => {
+                st.attempts.heard_from(&r, now);
                 if cpu && st.attempts.frame_ok(runner, &r) == Some(false) {
                     st.live.touch(&r.job, now, super::live::Fact::Cpu);
                 }

@@ -750,6 +750,17 @@ impl Core {
         }
     }
 
+    /// Word came from R's runner about R at NOW (its log grew): the silence past its wall maximum starts again, and an
+    /// ask that was open is answered.
+    pub fn heard_from(&mut self, r: &JobRef, now: u64) {
+        if let Some(a) = self.get_mut(r)
+            && a.nonce == r.nonce
+        {
+            a.heard = now;
+            a.asked = None;
+        }
+    }
+
     /// The hub's copy of R's log now ends at UPTO.
     pub fn logged(&mut self, r: &JobRef, upto: u64) {
         if let Some(a) = self.get_mut(r)

@@ -42,8 +42,11 @@ fn a_running_call_is_listed_with_its_class_and_task() {
     static LISTED: Class = Class::new("test-listed", 1, 4);
     crate::block_on_current(async move {
         let (release, held) = hold(&LISTED);
+        // the count goes up when the call is made, the list when its closure begins on its thread
         assert!(
-            reached(|| LISTED.now().running == 1).await.is_ok(),
+            reached(|| calls().iter().any(|c| c.class == "test-listed"))
+                .await
+                .is_ok(),
             "the call holds its thread"
         );
         let mine: Vec<Call> = calls()

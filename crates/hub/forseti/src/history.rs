@@ -332,6 +332,9 @@ pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Opti
 
 /// The fewest cold passes a learned CPU limit is read from: fewer, and the pack's maximum stands.
 pub const CPU_LIMIT_MIN_RUNS: usize = 10;
+/// How many cold rows of a key and machine the prune keeps ([`crate::estimate::keep`]): the CPU limit needs more than
+/// the estimate's `cold-runs` window.
+pub const CPU_COLD_KEPT: usize = 20;
 /// The least a learned CPU limit is, in CPU seconds.
 pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 

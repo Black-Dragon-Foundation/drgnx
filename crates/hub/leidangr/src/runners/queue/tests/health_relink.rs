@@ -137,21 +137,16 @@ fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
     .unwrap();
 }
 
-// [D] pure: the hub's `named` frame after a `hello-ok` lists the attempts it holds on that runner, by whole reference
-// (here one running attempt, nonce included), and none it merely heard listed
+// [D] pure: the hub's `named` frame follows a `hello-ok` and lists the attempts the hub holds on that runner, and none it
+// merely heard listed
 #[test]
-fn the_named_frame_lists_the_attempts_the_hub_holds_with_their_nonces() {
+fn the_named_frame_follows_the_hello_ok_and_lists_only_what_the_hub_holds() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
-            add_unproven(&q, "r1", 600);
             let (mut heard, _answer) = add_heard(&q, "r1");
             hello(&q, "r1", true, 100);
-            q.tick(100);
-            let canary = canary_of(&q, "r1").expect("the check's canary is offered");
-            let r = current(&q, &canary);
-            admitted(&q, "r1", &r, 256, 100);
             let stale = JobRef {
                 job: "old1".into(),
                 attempt: 2,
@@ -160,32 +155,21 @@ fn the_named_frame_lists_the_attempts_the_hub_holds_with_their_nonces() {
             hello_listing(
                 &q,
                 "r1",
-                vec![
-                    AttemptInfo {
-                        r: r.clone(),
-                        state: AttemptState::Running,
-                        log_offset: 0,
-                    },
-                    AttemptInfo {
-                        r: stale,
-                        state: AttemptState::Running,
-                        log_offset: 0,
-                    },
-                ],
+                vec![AttemptInfo {
+                    r: stale,
+                    state: AttemptState::Running,
+                    log_offset: 0,
+                }],
                 101,
             );
+            // the hub holds nothing there: the frame is sent, with an empty list (whole references are
+            // `attempts::tests::a_listed_attempt_the_hub_never_gave_is_ignored_and_never_told_anything`)
             let named = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "named").await;
             let last = named.last().expect("a named frame");
-            let jobs: Vec<String> = last["attempts"]
-                .as_array()
-                .expect("a list")
-                .iter()
-                .map(|a| a["job"].as_str().unwrap_or_default().to_string())
-                .collect();
-            assert_eq!(jobs, std::slice::from_ref(&r.job), "{named:?}");
             assert_eq!(
-                last["attempts"][0]["nonce"],
-                serde_json::to_value(r.nonce).unwrap()
+                last["attempts"].as_array().map(Vec::len),
+                Some(0),
+                "{named:?}"
             );
         })
     })

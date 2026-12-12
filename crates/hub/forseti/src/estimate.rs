@@ -320,7 +320,9 @@ pub fn keep(rows: &[HistRow], now: u64, s: &SizingSettings) -> Vec<bool> {
     let mut order: Vec<usize> = (0..rows.len()).filter(|i| usable(&rows[*i])).collect();
     order.sort_by_key(|i| std::cmp::Reverse((rows[*i].at, *i)));
     let mut warm_left = s.keep_warm;
-    let mut cold_left = s.cold_runs;
+    // the estimate reads the newest `cold-runs`; the CPU limit ([`crate::history::cpu_limit_s`]) reads the passes of a
+    // longer history, so the prune keeps that many
+    let mut cold_left = s.cold_runs.max(crate::history::CPU_COLD_KEPT);
     let mut censored_left = 1;
     let mut predicted_left = s.warm_hits;
     for i in order {
