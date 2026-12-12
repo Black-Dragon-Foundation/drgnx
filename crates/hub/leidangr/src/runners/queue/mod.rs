@@ -50,6 +50,7 @@ mod hand;
 mod handle;
 mod inputs;
 mod jobs;
+mod kinds;
 mod live;
 mod owner;
 mod place;
@@ -1136,6 +1137,8 @@ pub struct Queue {
     feed: crate::exec::feed::LogFeed,
     /// The connections that follow running jobs' test progress, told by the owner at each change.
     tests_feed: TestsFeed,
+    /// What the owner thread spent on each kind of message ([`kinds`]), for the stall dump and the warning of a slow batch.
+    kinds: kinds::Kinds,
     links: mpsc::UnboundedSender<LinkEvent>,
     /// Told when a job enters the queue, so an idle tick loop wakes.
     wake: tokio::sync::Notify,
@@ -1649,6 +1652,7 @@ impl Queue {
             exec_root: cfg.exec_root,
             feed: Default::default(),
             tests_feed: Default::default(),
+            kinds: Default::default(),
             links,
             wake: tokio::sync::Notify::new(),
             heard: tokio::sync::Notify::new(),

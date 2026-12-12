@@ -452,6 +452,45 @@ fn a_cold_start_is_not_boxed_by_the_warm_runs() {
     .unwrap();
 }
 
+// [D] pure (the owner's diagnostics, a proof run of 2026-12-12 stalled it and nothing named the message): what the owner
+// spent on each kind of message is in the stall dump's lines: a runner's frame under its `t` word, an ask as `ask`
+#[test]
+fn the_owner_says_what_it_spent_on_each_kind_of_message() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            let r = JobRef {
+                job: "x1".into(),
+                attempt: 1,
+                nonce: Nonce([1; 16]),
+            };
+            let link = link_of(&q, "r1");
+            for i in 0..3 {
+                q.send_link(LinkEvent::Frame {
+                    runner: "r1".into(),
+                    link,
+                    frame: Frame::Row {
+                        r: r.clone(),
+                        name: format!("t{i}"),
+                        verdict: "pass".into(),
+                    },
+                })
+                .await;
+            }
+            // a setup after them: the owner has handled the three frames
+            q.core(|_| ());
+            let text = q.owner_kinds();
+            assert!(text.starts_with("in hand: "), "{text}");
+            assert!(text.contains("\nrow: 3 messages, "), "{text}");
+            assert!(text.contains("\nsetup: "), "{text}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (a cgroup tree in a folder, as `slices.rs`'s rows): a job here counts what its slice uses (design §0.3
 // R2, C1): `memory.current` 3 GiB less 0.5 GiB of page cache is 2,560 MiB, read at each tick
 #[cfg(target_os = "linux")]

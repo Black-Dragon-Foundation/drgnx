@@ -279,7 +279,12 @@ fn run(
     let mut woken = false;
     let mut waiting: Vec<(String, core::SubmitReply)> = vec![];
     let mut restores = vec![];
+    // what this batch spent on each kind of message, for the warning of a slow batch
+    let mut spent: std::collections::BTreeMap<String, kinds::Spent> = Default::default();
     for m in coalesce(msgs) {
+        let kind = kind_of(&m);
+        q.kinds.begin(&kind);
+        let began_msg = crate::clock::real_now();
         match m {
             Msg::Tick => {
                 q.tick_pending.store(false, Ordering::SeqCst);
@@ -355,6 +360,7 @@ fn run(
         }
         // the turn of this message ends: its batch is sent and what it made waits for the ack of it
         core.end_turn(b, q);
+        spend(q, &mut spent, kind, began_msg.elapsed());
     }
     let mut ends = vec![];
     // the owner ends: no tick. A submit that entered the store is answered "it waits", as the store holds it (a restart
@@ -370,12 +376,15 @@ fn run(
     }
     if tick {
         report.set_phase(Phase::Tick);
+        q.kinds.begin("tick");
+        let began_tick = crate::clock::real_now();
         // the checks that ended since the last batch are told before this one's own work
         ends = q.untold_ends(b, core, sent);
         let mut t = core.handle(b, q, Msg::Tick, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);
         fx.evict = std::mem::take(&mut t.evict);
+        spend(q, &mut spent, "tick".to_string(), began_tick.elapsed());
     }
     // each submit is answered with its own start, when this batch's tick placed it here; a reply nobody awaits any more
     // leaves the start to the job layer (it launches it, once)
@@ -470,9 +479,55 @@ fn run(
     let took = began.elapsed();
     report.batch_took(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
     if took > Duration::from_millis(100) {
-        tracing::warn!("runners: the queue's owner thread took {took:?} for a batch");
+        tracing::warn!(
+            "runners: the queue's owner thread took {took:?} for a batch; most of it: {}",
+            kinds::slowest(&spent).unwrap_or_default()
+        );
     }
     !stop
+}
+
+/// The kind a message is timed under ([`kinds`]): a runner's frame by its `t` word, any other by what it is.
+fn kind_of(m: &Msg) -> String {
+    match m {
+        Msg::Tick => "tick".into(),
+        Msg::Link(ev) => match &**ev {
+            LinkEvent::Frame { frame, .. } => match frame {
+                Frame::Key(_) => "key".into(),
+                Frame::Log { .. } => "log".into(),
+                other => other
+                    .loggable()
+                    .and_then(|text| kinds::tag_of(&text))
+                    .unwrap_or_else(|| "frame".into()),
+            },
+            LinkEvent::Logged { .. } => "logged".into(),
+            LinkEvent::Clock { .. } => "clock".into(),
+            LinkEvent::Lost { .. } => "lost".into(),
+            LinkEvent::Bye { .. } => "bye".into(),
+        },
+        Msg::Submit { .. } => "submit".into(),
+        Msg::Ask(_) => "ask".into(),
+        Msg::Setup(_) => "setup".into(),
+        Msg::FileDone { what, .. } => format!("file: {what}"),
+        Msg::Told(_) => "told".into(),
+        Msg::Restore { .. } => "restore".into(),
+        Msg::Acked => "acked".into(),
+        Msg::Stop => "stop".into(),
+    }
+}
+
+/// A message of KIND took TOOK: the queue's table (the stall dump) and this batch's (the slow batch's warning) hold it.
+fn spend(
+    q: &Queue,
+    spent: &mut std::collections::BTreeMap<String, kinds::Spent>,
+    kind: String,
+    took: Duration,
+) {
+    q.kinds.end(&kind, took);
+    let e = spent.entry(kind).or_default();
+    e.count += 1;
+    e.total += took;
+    e.longest = e.longest.max(took);
 }
 
 /// The name the stall report and its notice give the writer.
@@ -669,6 +724,12 @@ impl Queue {
     /// busy (`ratatoskr debug stacks`). Its times are on the hub's clock.
     pub fn owner_report(&self) -> saman::owner::ReportNow {
         self.mail.report().now()
+    }
+
+    /// What the owner thread has in hand now and for how long, and the kinds of message it spent most time on since the hub
+    /// began (the stall dump's lines; read under a lock of its own, so it answers while the owner is busy).
+    pub fn owner_kinds(&self) -> String {
+        self.kinds.text(8)
     }
 
     /// The owner thread's report itself (atomics, and its beat): the hub's control thread reads it for `status`.

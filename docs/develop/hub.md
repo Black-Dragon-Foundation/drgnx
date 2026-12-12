@@ -5095,6 +5095,10 @@ state.
 - **How far the writer is behind** (M12): `wdepth` is the batches sent and not acknowledged, `wage_ms` the age of the
   oldest of them on the hub's clock. `ratatoskr debug stacks` shows them in the owner's part, `status` as
   `jobs_writer`.
+- **What the owner spends on each kind of message** (`queue/kinds.rs`): the owner times every message under its kind (a
+  runner's frame by its `t` word, any other by what it is). The owner's part of the stall dump names the kind in hand and
+  for how long, then the kinds by total time (count, total, longest). The warning of a batch over 100 ms names the kind
+  that took most of it.
   - While `wdepth > 256` or `wage_ms > 30 s`, a tick decides no new start: each queued job waits with the typed reason
     `StoreBehind {depth, age_ms}` (written once for the episode). The jobs ahead bound this wait: it has no deadline.
   - An ask waits at most 30 s on the hub's clock for its ack (`ASK_ACK_BOUND`), then gets a `timeout` error,
