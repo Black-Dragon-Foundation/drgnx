@@ -90,6 +90,15 @@ impl Lease {
         Ok(())
     }
 
+    /// [`Lease::tick_real`] for a thread with no executor: the thread is blocked for real, whatever clock is installed.
+    pub fn tick_real_blocking(&mut self) -> Result<(), Expired> {
+        self.due()?;
+        let step = self.step();
+        crate::real::sleep_blocking(step);
+        self.waited += step;
+        Ok(())
+    }
+
     /// [`Lease::tick`] for a thread with no executor.
     pub fn tick_blocking(&mut self) -> Result<(), Expired> {
         self.due()?;

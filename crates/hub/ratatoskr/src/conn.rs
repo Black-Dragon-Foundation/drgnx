@@ -693,7 +693,8 @@ mod real_wait {
 
 /// `__test_block_workers {ms}` (test-hooks): both of the runtime's workers held in sync work (a blocking sleep) for MS of
 /// real time, from 100 ms after the answer (`true`) is written: the hub's main socket stops answering, and its control
-/// socket must not.
+/// socket must not. With `"until_dump": true` the hold ends when a dump the user asked for is written (MS is then the
+/// guard against a dump that never comes).
 #[cfg(feature = "test-hooks")]
 mod block_workers {
     use super::Outbox;
@@ -713,12 +714,23 @@ mod block_workers {
             return false;
         }
         let ms = req.params["ms"].as_u64().unwrap_or(1000);
+        // `until_dump`: the hold lasts until a dump file is written (MS is then only the guard against a dump that never
+        // comes), so a test reads the stall and its dump in the same stall, whatever the machine's speed
+        let seen = req.params["until_dump"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(crate::stacks::dumps_written);
         for _ in 0..WORKERS {
             // a named task: the stall check and the dump name the task that holds the worker
             eykt::stall::spawn("test:block", async move {
                 // the answer first, then the block
                 stund::real::sleep(Duration::from_millis(100)).await;
-                stund::real::sleep_blocking(Duration::from_millis(ms));
+                match seen {
+                    Some(seen) => {
+                        crate::stacks::hold_until_dump(seen, Duration::from_millis(ms));
+                    }
+                    None => stund::real::sleep_blocking(Duration::from_millis(ms)),
+                }
             });
         }
         if let Some(id) = req.id {

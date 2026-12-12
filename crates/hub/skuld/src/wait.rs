@@ -8,15 +8,18 @@ use stund::real::Instant;
 /// Polls `f` every 10 ms until it returns a value, and returns it. Panics naming `what` when `secs` pass first. The
 /// deadline only bounds a failure: a passing test never waits on it, so it is never a reason to widen one.
 pub fn wait_until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
-    let deadline = stund::real::instant() + Duration::from_secs(secs);
+    // the window is spent by the time this thread ran: a host that froze the process does not fail the wait
+    let step = Duration::from_millis(10);
+    let mut budget = stund::Budget::new(Duration::from_secs(secs), step);
     loop {
         if let Some(v) = f() {
             return v;
         }
-        if stund::real::instant() >= deadline {
-            panic!("skuld::wait_until: {what}: not within {secs} s");
+        if budget.look(stund::real::instant(), true).is_zero() {
+            let over = budget.over().map(|o| o.to_string()).unwrap_or_default();
+            panic!("skuld::wait_until: {what}: not within {secs} s ({over})");
         }
-        stund::real::sleep_blocking(Duration::from_millis(10));
+        stund::real::sleep_blocking(step);
     }
 }
 

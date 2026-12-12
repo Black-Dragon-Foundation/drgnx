@@ -79,15 +79,18 @@ pub async fn run_with_input_async(
             }
             Ok::<_, io::Error>(bytes)
         };
-        let Ok((written, bytes)) =
-            stund::timeout(deadline, async { tokio::join!(write, read) }).await
-        else {
-            // the child's group is ended and reaped; its stdout never closed in time
-            child.wait_deadline(Duration::ZERO).await?;
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the child did not finish in time",
-            ));
+        // the window is spent by the time this wait ran: a host that froze the process does not end the child's run
+        let joined = stund::within(deadline, async { tokio::join!(write, read) }).await;
+        let (written, bytes) = match joined {
+            Ok(done) => done,
+            Err(over) => {
+                // the child's group is ended and reaped; its stdout never closed in time
+                child.wait_deadline(Duration::ZERO).await?;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("the child did not finish in time: {over}"),
+                ));
+            }
         };
         written?;
         let status = child

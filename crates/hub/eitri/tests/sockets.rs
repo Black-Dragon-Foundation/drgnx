@@ -46,6 +46,23 @@ fn a_tcp_stream_reaches_a_loopback_listener_with_and_without_a_bound() {
     .unwrap();
 }
 
+/// A refused port refuses a connect, and nothing else can take it while it is held: a bind of the same port fails (a
+/// port that was bound and dropped could be given to another socket before the connect).
+#[test]
+fn a_refused_port_refuses_a_connect_and_stays_taken_while_held() {
+    let held = socket::refused_port().unwrap();
+    let port = held.port();
+    saman::entry(|b| {
+        let refused = socket::connect_tcp(b, ("127.0.0.1", port)).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+    })
+    .unwrap();
+    let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse);
+    drop(held);
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
+}
+
 #[test]
 fn each_async_form_gives_what_its_call_gives() {
     let d = tempfile::tempdir().unwrap();

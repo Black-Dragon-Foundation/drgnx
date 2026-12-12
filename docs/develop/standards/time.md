@@ -31,6 +31,15 @@ match stund::timeout(Duration::from_secs(5), reply).await {
 - With no clock installed these are tokio's. A test's `raun::Sandbox` installs a virtual clock; every timer then waits
   on virtual time that `sb.advance(d)` moves, so no test depends on how fast the machine is.
 - Waiting for something outside the clock (a child's exit, a socket) is an event wait and stays real.
+- **A window for something outside the process counts the time the waiter ran** (a child's output, a hub's answer, a
+  test's condition: `stund::within(window, f)`, `stund::Budget` for a loop that looks and sleeps). The host may freeze the
+  whole process (a paused VM, a stopped container, a laptop's sleep) and a plain deadline then passes with no work done.
+  A `Budget` looks at the waiter every step; a look that comes more than two steps late counts as one step, and a
+  stretch the thing waited for was busy in a way that is not its answer (a hub blocked on its disk) is not charged at all.
+  A wait the host never runs ends at six windows of wall time ([`stund::Budget::OUTER`]) and says it
+  (`stund::Over::HostStalled`: "the host did not run the wait for N s"), so nobody reads it as a slow answer. Under a
+  virtual clock a window is plain virtual time. `domr`'s waits (`hub::Deadline`), `draugr::run`'s deadline and
+  `skuld::wait_until` use it; a new wait for something outside the process does too, and widens no timeout.
 - **A wrapper keeps its future once.** `timeout` (stund's, `stund::real`'s, the hub's `eykt::clock::timeout` and
   `real_timeout`) puts F on the heap once, and `scope` keeps it in place. A wrapper written as an `async fn` that takes F
   by value keeps the argument and each branch's copy of it, and a debug build gives each copy room again in every

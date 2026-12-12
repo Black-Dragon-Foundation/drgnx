@@ -5,6 +5,9 @@
 //! installs a [`Provider`] (the hub's virtual clock, or [`Manual`] with the `test-hooks` feature) and the timer then waits
 //! on virtual time: the test chooses when it fires, and no assertion depends on how fast the machine is.
 //!
+//! A window for something outside the process ([`within`], [`Budget`]) is spent by the time the waiter ran, not by the time
+//! that passed: a host that freezes the process does not end the wait (docs/develop/standards/time.md).
+//!
 //! What a virtual clock cannot do is wait for something outside it (a child's exit, a socket): that is an event wait, and
 //! it stays real (docs/develop/runtime.md, "Virtual clocks").
 //!
@@ -27,6 +30,11 @@ pub use runtime::*;
 mod lease;
 #[cfg(feature = "runtime")]
 pub use lease::{Expired, Lease, Schedule};
+
+#[cfg(feature = "runtime")]
+mod budget;
+#[cfg(feature = "runtime")]
+pub use budget::{Budget, Over, within};
 
 #[cfg(feature = "runtime")]
 mod stamp;

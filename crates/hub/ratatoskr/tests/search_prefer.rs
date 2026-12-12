@@ -124,13 +124,9 @@ impl Server {
     }
 }
 
-/// A port nobody listens on.
-fn dead_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A port that is down, for as long as the value lives (no other test's socket can be given it).
+fn dead_port() -> eitri::socket::RefusedPort {
+    eitri::socket::refused_port().unwrap()
 }
 
 /// A gateway listening, with these providers.
@@ -362,8 +358,9 @@ fn localhost_resolves_to_127() {
             e.probe().await.unwrap();
             assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
             assert_eq!(embed::answered_family(&base).await, Some("ipv4"));
+            let down = dead_port();
             assert_eq!(
-                embed::answered_family(&format!("http://127.0.0.1:{}", dead_port())).await,
+                embed::answered_family(&format!("http://127.0.0.1:{}", down.port())).await,
                 None
             );
         })
@@ -453,10 +450,11 @@ fn entity_vectors_fill_with_builtin() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let dir = TempDir::new().unwrap();
+            let dead = dead_port();
             let g = gate(
                 b,
                 dir.path(),
-                json!([tei(&format!("http://127.0.0.1:{}", dead_port()))]),
+                json!([tei(&format!("http://127.0.0.1:{}", dead.port()))]),
             )
             .await;
             let down = g.embedders(&tei_chain()).unwrap().remove(0);

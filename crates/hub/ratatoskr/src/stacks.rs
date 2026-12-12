@@ -270,6 +270,24 @@ pub fn hold_next_task_dump(ms: u64) {
     TEST_HOLD_MS.store(ms, Ordering::Release);
 }
 
+/// How many dump files the user asked for this hub has written (test-hooks: a held worker lets go once one is written).
+#[cfg(feature = "test-hooks")]
+static DUMPS_WRITTEN: AtomicU64 = AtomicU64::new(0);
+
+/// The count of the user's dump files written so far (the test hook `__test_block_workers` with `until_dump`).
+#[cfg(feature = "test-hooks")]
+pub fn dumps_written() -> u64 {
+    DUMPS_WRITTEN.load(Ordering::Acquire)
+}
+
+/// Holds this thread (blocked, for real) until a dump file has been written after the count SEEN, at most GUARD: the
+/// guard only ends a hold that no dump ever releases (the test's own failure).
+#[cfg(feature = "test-hooks")]
+pub fn hold_until_dump(seen: u64, guard: Duration) {
+    let mut lease = stund::Lease::new("a dump file is written", Duration::from_millis(10), guard);
+    while dumps_written() <= seen && lease.tick_real_blocking().is_ok() {}
+}
+
 fn tasks_text() -> String {
     let Some(handle) = RUNTIME.get() else {
         return "the runtime is not known yet".into();
@@ -410,6 +428,11 @@ fn dump_at(
     let path = dump_path(dir, now);
     eitri::fs::write(b, &path, text.as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
+    // a stall's own dump does not count: the stall holds until the user's ask has its dump
+    #[cfg(feature = "test-hooks")]
+    if THIS_DUMP_IS_USERS.load(Ordering::Relaxed) {
+        DUMPS_WRITTEN.fetch_add(1, Ordering::AcqRel);
+    }
     Ok(path)
 }
 

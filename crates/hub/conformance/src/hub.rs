@@ -514,9 +514,9 @@ impl Hub {
             }
             if deadline.left(b).is_zero() {
                 return Err(format!(
-                    "no ping answer on {} within {} ms; the hub's log:\n{}",
+                    "no ping answer on {} {}; the hub's log:\n{}",
                     self.socket.display(),
-                    within.as_millis(),
+                    deadline.ended(within),
                     self.log_tail(b)
                 ));
             }
@@ -587,38 +587,44 @@ pub fn blocked_on_disk(b: &saman::Blocking, pid: u32) -> bool {
 /// How often a wait looks at what the hub is doing.
 pub const SLICE: Duration = Duration::from_millis(100);
 
-/// A wait's deadline that does not run while the hub is blocked on the disk.  A hub on a loaded machine answers late
-/// because the disk made it wait, not because it hangs or is slow in its own work; that time is not charged, so the
-/// limit still ends a hub that has stopped answering while it is idle or running.
+/// A wait's deadline that does not run while the hub is blocked on the disk, nor while the host did not run this
+/// process.  A hub on a loaded machine answers late because the disk made it wait, not because it hangs or is slow in
+/// its own work; that time is not charged, so the limit still ends a hub that has stopped answering while it is idle or
+/// running.  A host that freezes the whole run (a paused VM) spends one step of the window per look, not the freeze
+/// ([`stund::Budget`]); a wait the host never runs ends at six windows and says so ([`Deadline::ended`]).
 pub struct Deadline {
-    end: Instant,
-    last: Instant,
+    budget: stund::Budget,
     pid: Option<u32>,
 }
 
 impl Deadline {
     pub fn new(within: Duration, pid: Option<u32>) -> Deadline {
-        let now = Instant::now();
         Deadline {
-            end: now + within,
-            last: now,
+            budget: stund::Budget::new(within, SLICE),
             pid,
         }
     }
 
     /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk.
-    fn left_at(&mut self, now: Instant, blocked: bool) -> Duration {
-        if blocked {
-            self.end += now.saturating_duration_since(self.last);
-        }
-        self.last = now;
-        self.end.saturating_duration_since(now)
+    fn left_at(&mut self, now: stund::real::Instant, blocked: bool) -> Duration {
+        self.budget.look(now, !blocked)
     }
 
     /// The time left now (zero: the wait is over), looking at the hub.
     pub fn left(&mut self, b: &saman::Blocking) -> Duration {
         let blocked = self.pid.is_some_and(|pid| blocked_on_disk(b, pid));
-        self.left_at(Instant::now(), blocked)
+        self.left_at(stund::real::instant(), blocked)
+    }
+
+    /// Why the wait ended, for its failure text: `within N ms`, or that the host did not run the wait.
+    pub fn ended(&self, within: Duration) -> String {
+        match self.budget.over() {
+            Some(stund::Over::HostStalled { wall }) => format!(
+                "because the host did not run the wait for {} s",
+                wall.as_secs()
+            ),
+            _ => format!("within {} ms", within.as_millis()),
+        }
     }
 }
 
@@ -833,21 +839,22 @@ impl Conn {
     /// The child's exit status, waiting up to `within` (an error when the connection is not a child's or it runs on).
     pub(crate) fn wait_exit(
         &mut self,
+        b: &saman::Blocking,
         within: Duration,
     ) -> Result<std::process::ExitStatus, String> {
         let child = self
             .helper
             .as_mut()
             .ok_or("the connection is not a child process")?;
-        let deadline = Instant::now() + within;
+        let mut deadline = Deadline::new(within, None);
         loop {
             if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
                 return Ok(s);
             }
-            if Instant::now() > deadline {
+            if deadline.left(b).is_zero() {
                 return Err(format!(
-                    "the child is still running after {} ms",
-                    within.as_millis()
+                    "the child is still running {}",
+                    deadline.ended(within).replace("within", "after")
                 ));
             }
             stund::sleep_blocking(Duration::from_millis(20));
@@ -986,8 +993,8 @@ impl Conn {
                 Err(_) => {
                     let buffered: Vec<String> = self.buf.iter().cloned().collect();
                     return Err(format!(
-                        "no line matched {pattern} within {} ms ({why}); {}",
-                        within.as_millis(),
+                        "no line matched {pattern} {} ({why}); {}",
+                        deadline.ended(within),
                         self.recent(&buffered)
                     ));
                 }
@@ -1059,10 +1066,7 @@ impl Conn {
                 }
                 Ok(None) => return Err(format!("the connection closed before the answer to {id}")),
                 Err(_) => {
-                    return Err(format!(
-                        "no answer to {id} within {} ms",
-                        within.as_millis()
-                    ));
+                    return Err(format!("no answer to {id} {}", deadline.ended(within)));
                 }
             }
         }
@@ -1202,18 +1206,55 @@ impl Drop for Conn {
 mod tests {
     use super::*;
 
+    /// GOT is WANT, to a millisecond (the deadline began a moment before the test read its own clock).
+    fn near(got: Duration, want: Duration) {
+        let off = got.abs_diff(want);
+        assert!(off < Duration::from_millis(1), "{got:?} is not {want:?}");
+    }
+
     #[test]
     fn a_deadline_does_not_run_while_the_hub_is_blocked_on_the_disk() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
-        let end0 = d.end;
         let ms = Duration::from_millis;
-        // 3 s with the hub free: charged
-        assert_eq!(d.left_at(d.last + ms(3000), false), ms(2000));
-        // 4 s with the hub blocked: not charged, the 2 s are still left
-        assert_eq!(d.left_at(d.last + ms(4000), true), ms(2000));
-        // 2 s free: over
-        assert!(d.left_at(d.last + ms(2000), false).is_zero());
-        assert_eq!(d.end, end0 + ms(4000));
+        let mut at = stund::real::instant();
+        // looks every 100 ms (a slice) with the hub free: charged
+        for _ in 0..30 {
+            at += ms(100);
+            d.left_at(at, false);
+        }
+        near(d.left_at(at + ms(100), false), ms(1900));
+        at += ms(100);
+        // 4 s with the hub blocked (in slices): not charged, the 1.9 s are still left
+        for _ in 0..40 {
+            at += ms(100);
+            near(d.left_at(at, true), ms(1900));
+        }
+        // 1.9 s more with the hub free: over
+        for _ in 0..19 {
+            at += ms(100);
+            d.left_at(at, false);
+        }
+        assert!(d.left_at(at + ms(100), false).is_zero());
+    }
+
+    /// A freeze of the host (a paused VM: one look comes 13 s late) spends one slice, not 13 s; a host that never runs
+    /// the wait ends it at six windows, and the failure says so.
+    #[test]
+    fn a_deadline_does_not_run_while_the_host_does_not_run_the_wait() {
+        let mut d = Deadline::new(Duration::from_secs(10), None);
+        let mut at = stund::real::instant();
+        at += Duration::from_millis(100);
+        near(d.left_at(at, false), Duration::from_millis(9900));
+        at += Duration::from_secs(13);
+        near(d.left_at(at, false), Duration::from_millis(9800));
+        assert_eq!(d.ended(Duration::from_secs(10)), "within 10000 ms");
+        for _ in 0..5 {
+            at += Duration::from_secs(13);
+            d.left_at(at, false);
+        }
+        assert!(d.left_at(at + Duration::from_secs(13), false).is_zero());
+        let said = d.ended(Duration::from_secs(10));
+        assert!(said.contains("the host did not run the wait for"), "{said}");
     }
 
     #[test]
