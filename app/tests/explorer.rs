@@ -7,7 +7,9 @@ use drgnx::link::Msg;
 use drgnx::settings::Files;
 use erindi::stub::Stub;
 use serde_json::{Value, json};
-use skel::event::{ConfigureEv, Record, ShellEvent};
+use skel::event::{Record, ShellEvent};
+
+mod common;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
@@ -92,18 +94,38 @@ fn lines(app: &mut App) -> Vec<String> {
 }
 
 tests! {
+fn a_frame_waits_for_its_done_and_says_so(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let stub = rt.block_on(Stub::start(false));
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(!app.frame_in_flight(1), "nothing was drawn yet");
+    assert!(app.commit(b).is_some(), "the first frame");
+    // the frame is not shown yet: a change draws nothing, and the window says it waits
+    assert!(app.frame_in_flight(1));
+    assert_eq!(app.open_path(b, dir.path()).unwrap(), Changed::Redraw);
+    assert!(app.commit(b).is_none(), "no frame while one waits");
+    assert!(app.frame_in_flight(1));
+    // `common::draw` steps the FrameDone, and the next frame is drawn
+    app.step(Record::new(
+        ShellEvent::FrameDone(skel::event::FrameDoneEv::default()),
+        1,
+        0,
+    ))
+    .unwrap();
+    assert!(!app.frame_in_flight(1));
+    assert!(common::draw(&mut app, b, 1), "the change is drawn once the frame is shown");
+    (stub, app, rt)
+}
+
 fn a_dock_with_no_view_shows_its_header_only(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
     let stub = rt.block_on(Stub::start(false));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    let configure = Record::new(
-        ShellEvent::Configure(ConfigureEv { w: 1440, h: 900, states: 0, serial: 1 }),
-        1,
-        0,
-    );
-    app.step(configure).unwrap();
-    assert!(app.commit(b).is_some(), "the first frame");
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
     // no project is open, so the `explorer` document is not made: the left card has its header and nothing else
     let text = app.window_text(1);
     assert!(text.contains("Explorer"), "the left header: {text}");
@@ -121,16 +143,9 @@ fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
     let root = eitri::fs::canonicalize(b, root).unwrap();
     stub.answer("explorer/list", listing(&["only-in-the-dock.rs"]));
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    // the window has its first frame, as the live one has
-    // wide enough that the left dock is not folded (the fold table)
-    let size = (1440, 900);
-    let configure = Record::new(
-        ShellEvent::Configure(ConfigureEv { w: size.0, h: size.1, states: 0, serial: 1 }),
-        1,
-        0,
-    );
-    app.step(configure).unwrap();
-    assert!(app.commit(b).is_some(), "the first frame");
+    // the window has its first frame, as the live one has; wide enough that the left dock is not folded (the fold table)
+    common::configure(&mut app, 1, (1440, 900));
+    assert!(common::draw(&mut app, b, 1), "the first frame");
     // no project: the dock holds its header only, and there are the left dock, the editor and the right dock
     assert!(!app.window_text(1).contains("only-in-the-dock.rs"));
     let before = app.cards(1).len();
@@ -138,13 +153,13 @@ fn the_left_dock_shows_the_explorer_of_the_open_project(b) {
     assert_eq!(before, 3, "the cards before the project opens; the text: {text_before}");
     // the run loop draws after a step that changed something
     assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
-    app.commit(b);
+    common::draw(&mut app, b, 1);
     rt.block_on(stund::timeout(std::time::Duration::from_secs(10), async {
         loop {
             woken(&app).await;
             let (changed, msgs) = app.poll_hub_told(b).unwrap();
             if changed != Changed::Nothing {
-                app.commit(b);
+                common::draw(&mut app, b, 1);
             }
             if msgs.iter().any(is_listed) {
                 return;

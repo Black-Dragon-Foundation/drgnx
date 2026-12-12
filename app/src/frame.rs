@@ -799,6 +799,12 @@ impl App {
         ready.into_iter().find_map(|id| self.draw(b, id))
     }
 
+    /// Window ID has a frame that the compositor has not shown yet (`FrameDone` clears it): [`App::commit`] draws no
+    /// frame of it until then, whatever changed.
+    pub fn frame_in_flight(&self, id: u64) -> bool {
+        self.windows.get(&id).is_some_and(|w| w.in_flight)
+    }
+
     /// Window ID's frame, when its scene changed (or a configure waits for its ack).
     fn draw(&mut self, b: &saman::Blocking, id: u64) -> Option<Frame> {
         let scale = self.displays.scale(id).unwrap_or_default();
