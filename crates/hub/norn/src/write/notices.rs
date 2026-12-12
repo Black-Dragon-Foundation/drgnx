@@ -16,9 +16,10 @@ pub const KIND: &str = "task-changed";
 /// A coalesced notice keeps at most this many note ids (the newest).
 const NOTES_MAX: usize = 10;
 
-/// One notice: RECIPIENT is told that BY changed FIELDS of the task (entity `n` ENTITY, id TASK).
+/// One row of an agent's inbox (a `message` row): RECIPIENT is told that BY changed FIELDS of the task (entity `n` ENTITY,
+/// id TASK). It is not the user's `tidindi::Notice`: it never reaches the user's list.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Notice {
+pub struct InboxRow {
     pub recipient: String,
     pub entity: i64,
     pub task: String,
@@ -52,7 +53,7 @@ fn union(mut into: Vec<String>, more: impl IntoIterator<Item = String>) -> Vec<S
 
 /// Write N in TX at NOW: a new queued row, or, while the recipient has a queued notice about the same task, that row
 /// updated (fields, notes and says joined; title, by and tx the newest; `changes` counted). The row's id.
-pub fn notice(tx: &mut Tx<'_>, n: Notice, now: f64) -> Result<i64, WriteError> {
+pub fn notice(tx: &mut Tx<'_>, n: InboxRow, now: f64) -> Result<i64, WriteError> {
     let open: Option<(i64, Option<String>)> = tx
         .sql()
         .query_row(

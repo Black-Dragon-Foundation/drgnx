@@ -1351,7 +1351,7 @@ pub fn settle_close(
         let title = entity::by_id(tx.sql(), &task)?.and_then(|e| e.title);
         notices::notice(
             tx,
-            notices::Notice {
+            notices::InboxRow {
                 recipient: by,
                 entity: entity_n.unwrap_or(0),
                 task: task.clone(),

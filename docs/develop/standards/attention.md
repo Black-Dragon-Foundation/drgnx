@@ -17,6 +17,14 @@ let rows: Vec<rodd::Row> = notices.rows();   // newest first; a Sjá list
 - The row's text is `level: title: body`, which is what search, copy and the accessibility tree see; the level's mark
   uses the standard faces (`shadow`, `warning`, `error`).
 
+**One name, one thing.** Only `tidindi::Notice` is called a `Notice`, and only it reaches the user. Other types that
+look alike are other things, with their own names:
+- `norn::write::notices::InboxRow`: a row of an agent's inbox (the `message` table: "task X changed"). It is read by
+  agents through their tools, never shown in the user's list.
+- `leidangr::runners::checks::Notice` (to be renamed `WaitLine`): a job that has waited long enough to be told (`jobs why`); the hub turns one
+  into a `tidindi::Notice` (with a `key` per job) when it tells the user.
+- `kall`'s attention list is the editor's own rows of `tidindi`'s list, not a second model.
+
 **Enforced by:** the conformance test. Owner: `tidindi`. Conformance: `crates/std/tidindi/tests/conformance.rs`.
 
 **Why.** Every ad-hoc notification is one more place that cannot be searched, silenced or read by a screen reader.
