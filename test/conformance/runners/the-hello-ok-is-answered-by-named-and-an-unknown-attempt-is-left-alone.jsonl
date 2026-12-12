@@ -6,4 +6,5 @@
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": 5, "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [{"r": {"job": "x-never-given", "attempt": 1, "nonce": "00000000000000000000000000000001"}, "state": "running", "log_offset": 0}], "missing": []}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000, "label": "named"}
-{"do": "expect_silent", "conn": "r1", "for_ms": 1500, "after": "named"}
+{"do": "expect", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000, "label": "probe"}
+{"do": "expect_silent", "conn": "r1", "for_ms": 1500, "after": "probe"}
