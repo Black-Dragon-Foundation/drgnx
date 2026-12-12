@@ -617,6 +617,108 @@ fn a_separate_workspace_is_scanned_and_takes_lints() {
     .unwrap();
 }
 
+/// A separate workspace `sep` (excluded from the root) that depends on the path package `dep`, with LOCK as its
+/// Cargo.lock and DEP_DEPS as the extra dependency lines of `dep`'s manifest.
+fn nested(b: &saman::Blocking, ws: &Path, lock: &str, dep_deps: &str) {
+    let sep = ws.join("crates/sep");
+    let dep = ws.join("crates/dep");
+    eitri::fs::create_dir_all(b, sep.join("src")).unwrap();
+    eitri::fs::create_dir_all(b, dep.join("src")).unwrap();
+    put(
+        b,
+        sep.join("Cargo.toml"),
+        "[package]\nname = \"sep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\ndep = { path = \"../dep\" }\nserde = \"1\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    put(b, sep.join("src/lib.rs"), "").unwrap();
+    put(
+        b,
+        dep.join("Cargo.toml"),
+        format!("[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\n{dep_deps}"),
+    )
+    .unwrap();
+    put(b, dep.join("src/lib.rs"), "").unwrap();
+    put(b, sep.join("Cargo.lock"), lock).unwrap();
+    let root = ws.join("Cargo.toml");
+    let text = get(b, &root).unwrap();
+    put(
+        b,
+        &root,
+        text.replace(
+            "resolver = \"3\"",
+            "exclude = [\"crates/sep\"]\nresolver = \"3\"",
+        ),
+    )
+    .unwrap();
+}
+
+const LOCK_HEAD: &str = "version = 4\n\n";
+const LOCK_SERDE: &str = "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n";
+
+/// A nested workspace's Cargo.lock that lacks a dependency of the workspace's package, or of a path package it
+/// reaches, fails in the standards check: `cargo ... --locked` would fail on it (the runner's `deps-cargo` fetch does).
+#[test]
+fn a_stale_nested_lock_fails() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        // sep's lock lacks `serde`
+        nested(
+            b,
+            ws.path(),
+            &format!("{LOCK_HEAD}[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"sep\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n]\n\n{LOCK_SERDE}"),
+            "",
+        );
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        assert_eq!(
+            lines(&out, "crates/sep/Cargo.lock", "[standards/nested-lock]").len(),
+            1,
+            "{out}"
+        );
+        assert!(out.contains("`sep` lists no `serde`"), "{out}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_nested_lock_stale_in_a_path_package_fails() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        // dep gained `serde` after the lock was written
+        nested(
+            b,
+            ws.path(),
+            &format!("{LOCK_HEAD}[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"sep\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n \"serde\",\n]\n\n{LOCK_SERDE}"),
+            "serde = \"1\"\n",
+        );
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("`dep` lists no `serde`"), "{out}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_current_nested_lock_and_a_missing_one() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        nested(
+            b,
+            ws.path(),
+            &format!("{LOCK_HEAD}[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\ndependencies = [\n \"serde\",\n]\n\n[[package]]\nname = \"sep\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n \"serde\",\n]\n\n{LOCK_SERDE}"),
+            "serde = \"1\"\n",
+        );
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(!out.contains("[standards/nested-lock]"), "{out}");
+        // a lock that is not there is a finding too: `--locked` does not create it
+        eitri::fs::remove_file(b, ws.path().join("crates/sep/Cargo.lock")).unwrap();
+        let (code, out) = run(b, ws.path(), &[]);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("crates/sep/Cargo.lock:1: [standards/nested-lock] `sep`: no Cargo.lock"), "{out}");
+    })
+    .unwrap();
+}
+
 /// The size rule: no code file over 3,000 lines (AGENTS.md, "Size"); 3,000 exactly passes.
 #[test]
 fn a_file_over_3000_lines_fails() {

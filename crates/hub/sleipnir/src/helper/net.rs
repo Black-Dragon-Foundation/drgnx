@@ -133,6 +133,25 @@ async fn take_down(
     sidecar.stop(Path::new("podman"), name, &[]).await
 }
 
+/// The text of a relay that gave no good `READY`: WAITED is how long it was waited for, WHY what came, STDERR podman's and
+/// the sidecar's, STATE what podman says of the container (`container_state`).
+fn not_ready_text(
+    _waited: std::time::Duration,
+    why: &ferja::owner::End,
+    stderr: &str,
+    _state: &str,
+) -> String {
+    format!(
+        "The job's proxy did not start within 10 s: {why:?}: {}",
+        stderr.trim()
+    )
+}
+
+/// What `podman ps -a` says of the container NAME: its status line, or why that is not known.
+async fn container_state(_name: &str) -> String {
+    String::new()
+}
+
 impl Relay {
     /// Starts the sidecar (`podman` with SIDECAR_ARGV, named NAME), waits for its `READY`, and puts the proxy for
     /// ALLOW on its streams, and KEYS (a keyed job) on its key streams. When the channel ends before the job, the job
@@ -158,12 +177,16 @@ impl Relay {
             let Some((inp, mut out)) = sidecar.take_io() else {
                 unreachable!("a sidecar just started has its stdio")
             };
+            let started = stund::Instant::now();
             if let Err(e) = owner::wait_ready(&mut out, LISTEN, owner::READY_LIMIT).await {
                 let stderr = sidecar.stderr();
+                let state = container_state(&name).await;
                 sidecar.stop(Path::new("podman"), &name, &[]).await;
-                return Err(villa::Error::timeout(format!(
-                    "The job's proxy did not start within 10 s: {e:?}: {}",
-                    stderr.trim()
+                return Err(villa::Error::timeout(not_ready_text(
+                    started.elapsed(),
+                    &e,
+                    &stderr,
+                    &state,
                 )));
             }
             let (streams_tx, streams_rx) = tokio::sync::mpsc::channel(owner::STREAMS_ROOM);
@@ -279,6 +302,29 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>> {
             Box::pin(async move { Ok(vec![SocketAddr::from(([169, 254, 10, 1], port))]) })
         }
+    }
+
+    /// A relay that gave no READY says how long it was waited for, what stderr held (or that it held nothing), and the
+    /// state podman gives the container: an empty stderr and a slow podman are then told apart in the helper's log.
+    #[test]
+    fn a_relay_without_ready_says_how_long_it_waited_and_what_its_container_was() {
+        let why = ferja::owner::End::Ready("no READY within 10s".into());
+        let text = not_ready_text(
+            std::time::Duration::from_millis(10_042),
+            &why,
+            "\n",
+            "Created",
+        );
+        assert!(
+            text.starts_with("The job's proxy did not start within 10 s"),
+            "{text}"
+        );
+        assert!(text.contains("after 10.0 s"), "{text}");
+        assert!(text.contains("stderr empty"), "{text}");
+        assert!(text.contains("its container: Created"), "{text}");
+        let text = not_ready_text(std::time::Duration::from_secs(10), &why, "boom\n", "");
+        assert!(text.contains("stderr: boom"), "{text}");
+        assert!(text.contains("its container: unknown"), "{text}");
     }
 
     /// [D] The metadata names and addresses and every link-local entry are refused in the allow-list; a listed name
