@@ -55,7 +55,10 @@ export MISE_CEILING_PATHS="$root"
 # the data folder outlives one call, so the fixtures' test and the real check install the tools once (a locked install checks each file)
 tools="${TMPDIR:-/tmp}/workflows-check-mise-$(id -u)"
 export MISE_DATA_DIR="${MISE_DATA_DIR:-$tools/data}" MISE_CACHE_DIR="${MISE_CACHE_DIR:-$tools/cache}" MISE_STATE_DIR="${MISE_STATE_DIR:-$tools/state}"
-command -v mise >/dev/null || { echo "workflows-check: mise is not installed" >&2; exit 2; }
+# mise itself: the image may not have it; test/container/mise.sh installs the pinned release (sha256 checked)
+if ! command -v mise >/dev/null; then
+  bash "$root/test/container/mise.sh" >&2 || { echo "workflows-check: mise is not installed and mise.sh could not install it" >&2; exit 2; }
+fi
 if [ "$lockcheck" = 1 ]; then
   # does mise.lock hold what `mise lock` writes for mise.toml? (the lock is made here, on the desktop, never by hand)
   mkdir -p "$work/lock" && cp "$here/mise.toml" "$work/lock/mise.toml" || exit 2
