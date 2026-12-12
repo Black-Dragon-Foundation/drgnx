@@ -49,7 +49,8 @@ done
 # tooling/drgnx-check.sh, never on a laptop.
 mkdir -p "$work/cfg/global" "$work/cfg/system" || exit 2
 : > "$work/cfg/global.toml"
-export MISE_CONFIG_FILE="$here/mise.toml" MISE_TRUSTED_CONFIG_PATHS="$here" MISE_YES=1
+unset MISE_CONFIG_FILE
+export MISE_TRUSTED_CONFIG_PATHS="$here" MISE_YES=1
 export MISE_GLOBAL_CONFIG_FILE="$work/cfg/global.toml" MISE_CONFIG_DIR="$work/cfg/global" MISE_SYSTEM_CONFIG_DIR="$work/cfg/system"
 export MISE_CEILING_PATHS="$root"
 # the data folder outlives one call, so the fixtures' test and the real check install the tools once (a locked install checks each file)
@@ -62,14 +63,15 @@ fi
 if [ "$lockcheck" = 1 ]; then
   # does mise.lock hold what `mise lock` writes for mise.toml? (the lock is made here, on the desktop, never by hand)
   mkdir -p "$work/lock" && cp "$here/mise.toml" "$work/lock/mise.toml" || exit 2
-  ( cd "$work/lock" && MISE_CONFIG_FILE="$work/lock/mise.toml" MISE_TRUSTED_CONFIG_PATHS="$work/lock" MISE_CEILING_PATHS="$work/lock" \
+  ( cd "$work/lock" && MISE_TRUSTED_CONFIG_PATHS="$work/lock" MISE_CEILING_PATHS="$work/lock" \
       mise lock --platform linux-x64,linux-arm64 >&2 ) || { echo "workflows-check: mise lock failed" >&2; exit 2; }
   [ -f "$work/lock/mise.lock" ] || { echo "workflows-check: mise lock wrote no mise.lock" >&2; exit 2; }
   if diff -u "$here/mise.lock" "$work/lock/mise.lock"; then echo "workflows-check: mise.lock is what mise lock writes"; exit 0; fi
   echo "workflows-check: mise.lock differs from mise lock's output (above)" >&2; exit 1
 fi
-mise install --locked >&2 || { echo "workflows-check: mise could not install the pinned tools" >&2; exit 2; }
-actionlint=$(mise which actionlint) && zizmor=$(mise which zizmor) || { echo "workflows-check: the pinned tools are not found" >&2; exit 2; }
+# mise finds its config from the folder it runs in: here, next to mise.toml and mise.lock (the ceiling stops it above the repository)
+( cd "$here" && mise install --locked >&2 ) || { echo "workflows-check: mise could not install the pinned tools" >&2; exit 2; }
+actionlint=$(cd "$here" && mise which actionlint) && zizmor=$(cd "$here" && mise which zizmor) || { echo "workflows-check: the pinned tools are not found" >&2; exit 2; }
 
 found=0
 finding() { echo "$1"; found=1; }
