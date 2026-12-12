@@ -41,7 +41,9 @@ never on a developer laptop) judges every file under `.github/workflows` and `.g
 
 The tools are pinned by exact version in `.github/ci/mise.toml` and by URL and checksum in `.github/ci/mise.lock`;
 the script installs them with `mise install --locked` and reads no other mise config. `workflows-check.sh --lock-check`
-fails when `mise.lock` is not what `mise lock` writes for `mise.toml`. A bump is an edit of `mise.toml` and a new
+fails when `mise.lock` is not what `mise lock` writes for `mise.toml`; it checks the toolchain image's pair
+(`test/container/mise.toml` and `mise.lock`) the same way, because the image build (`mise install --locked`) refuses a
+lock that does not match its file, and a prebuilt image never shows that. A bump is an edit of `mise.toml` and a new
 `mise.lock` made by `mise lock --platform linux-x64,linux-arm64` inside the check container, never by hand.
 
 Exit codes: 0 no finding, 1 a finding (each is one line: `rule: file:line: reason`), 2 a tool error.

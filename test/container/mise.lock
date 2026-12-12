@@ -61,7 +61,7 @@ specifiers = ["1.100.0"]
 [tools.rust.options]
 components = "clippy,rustfmt"
 profile = "minimal"
-targets = "aarch64-unknown-linux-musl,x86_64-unknown-linux-musl"
+targets = "aarch64-unknown-linux-musl,wasm32-wasip2,x86_64-unknown-linux-musl"
 
 [[tools.zig]]
 version = "0.17.0"
