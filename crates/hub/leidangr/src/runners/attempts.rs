@@ -66,6 +66,19 @@ impl AttemptState {
     }
 }
 
+/// Why the hub ended an attempt that no verdict came for: a typed reason, kept with the attempt (never free text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndWhy {
+    /// The runner's `hello-ok` does not name an attempt the hub holds open: "the runner does not know it".
+    RunnerDoesNotKnowIt,
+    /// No frame came past the attempt's wall maximum, and the runner did not answer the hub's one ask: "no word past its
+    /// wall maximum".
+    NoWordPastWallMax,
+}
+
+/// How long the runner has to answer the hub's one ask after an attempt's wall maximum, in seconds.
+pub const ASK_WAIT_S: u64 = 60;
+
 /// An attempt as a runner's `hello-ok` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -140,6 +153,10 @@ pub enum Event {
     Preempting { runner: String },
     /// The hub started again with these attempts from its database: every open one is detached.
     HubRestarted,
+    /// The clock reached NOW: an open attempt with no frame past its wall maximum ([`Attempt::box_s`]) is asked once (an
+    /// `attach`, which its runner answers with its state), and ended with [`EndWhy::NoWordPastWallMax`] when
+    /// [`ASK_WAIT_S`] more pass with no frame.
+    Tick,
     /// The user stopped JOB.
     Cancel { job: String },
     /// JOB leaves its runner for REASON (the user restarted it on another machine, [`MOVED`]; or a whole-machine
@@ -194,6 +211,15 @@ pub struct Attempt {
     /// or a restarted hub learns it again from the runner's `hello-ok`.
     #[serde(skip)]
     pub held: bool,
+    /// Why the hub ended it without a verdict (none: it did not, or its runner said so).
+    #[serde(default)]
+    pub why: Option<EndWhy>,
+    /// When a frame about it last came, or the hub started again (seconds). Never kept.
+    #[serde(skip)]
+    pub heard: u64,
+    /// When the hub asked its runner past its wall maximum (once). Never kept.
+    #[serde(skip)]
+    pub asked: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,6 +275,9 @@ impl Core {
                         log_offset: 0,
                         box_s: 0,
                         held: false,
+                        why: None,
+                        heard: now,
+                        asked: None,
                     },
                 );
                 let cancelled = self.jobs.get(&job).is_some_and(|j| j.cancelled);
@@ -266,6 +295,8 @@ impl Core {
                 Some(_) => {
                     if let Some(a) = self.get_mut(&r) {
                         a.held = true;
+                        a.heard = now;
+                        a.asked = None;
                         if matches!(a.state, AttemptState::Offered) {
                             a.state = AttemptState::Running;
                         }
@@ -275,6 +306,10 @@ impl Core {
             Event::FrameFrom { runner, r } => {
                 if self.frame_ok(&runner, &r).is_none() {
                     out.push(ignore(&runner, &r, "a frame"));
+                } else if let Some(a) = self.get_mut(&r) {
+                    // any frame of it is word from its runner: the ask past its wall maximum is answered
+                    a.heard = now;
+                    a.asked = None;
                 }
             }
             Event::Refused { runner, r } => match self.frame_ok(&runner, &r) {
@@ -350,7 +385,7 @@ impl Core {
                     self.detach(now, &key, &mut out);
                 }
             }
-            Event::Hello { runner, listed } => self.hello(&runner, &listed, &mut out),
+            Event::Hello { runner, listed } => self.hello(now, &runner, &listed, &mut out),
             Event::Ready { runner, running } => {
                 let gone: Vec<_> = self
                     .attempts
@@ -389,6 +424,38 @@ impl Core {
             Event::Preempting { runner } => {
                 for key in self.on(&runner, AttemptState::open) {
                     self.end(&key, PREEMPTED, &mut out);
+                }
+            }
+            Event::Tick => {
+                // a running attempt with no frame past its wall maximum is asked once; with no word ASK_WAIT_S later it
+                // ends. The hub does not wait for its runner's retry: the attempt reaches an end on the hub's own clock.
+                let keys: Vec<_> = self
+                    .attempts
+                    .iter()
+                    .filter(|(_, a)| a.state == AttemptState::Running && a.box_s > 0)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for key in keys {
+                    let a = self.attempts.get_mut(&key).expect("an attempt");
+                    match a.asked {
+                        None if now > a.heard.saturating_add(a.box_s) => {
+                            a.asked = Some(now);
+                            out.push(Effect::ResumeLog {
+                                job: key.0.clone(),
+                                attempt: key.1,
+                                offset: a.log_offset,
+                            });
+                        }
+                        Some(t) if now >= t.saturating_add(ASK_WAIT_S) => {
+                            self.end_why(
+                                &key,
+                                RUNNER_LOST,
+                                Some(EndWhy::NoWordPastWallMax),
+                                &mut out,
+                            );
+                        }
+                        _ => {}
+                    }
                 }
             }
             Event::Cancel { job } => {
@@ -493,8 +560,20 @@ impl Core {
     /// KEY ends without a verdict from its runner: cancelled if its job is, else requeued if restartable, else lost.
     /// A late attempt (not its job's current one) ends lost, saying nothing: its job has moved on.
     fn end(&mut self, key: &(String, u32), reason: &str, out: &mut Vec<Effect>) {
+        self.end_why(key, reason, None, out);
+    }
+
+    /// [`Self::end`], keeping WHY, the typed reason the hub ended it on its own account (none: its runner's loss).
+    fn end_why(
+        &mut self,
+        key: &(String, u32),
+        reason: &str,
+        why: Option<EndWhy>,
+        out: &mut Vec<Effect>,
+    ) {
         let row = self.jobs.get(&key.0).cloned();
         let a = self.attempts.get_mut(key).expect("an attempt");
+        a.why = why;
         let current = row.as_ref().is_some_and(|j| j.current == key.1);
         match row {
             Some(j) if current && j.cancelled => {
@@ -521,27 +600,16 @@ impl Core {
     }
 
     /// RUNNER's `hello-ok`: each attempt it lists running or finished reattaches (its log resumes); each open one it
-    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored: one that runs is cancelled
-    /// (nobody waits for it, and it holds the machine: serve frame loop design, 7b), and once it no longer runs the
-    /// runner is told `done`, so its folder goes.
-    fn hello(&mut self, runner: &str, listed: &[Listed], out: &mut Vec<Effect>) {
+    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored, and nothing is sent for it:
+    /// the hub's `named` frame ([`Core::named`]) does not list it, so its runner holds one that runs for its grace and
+    /// then ends it, and closes one that ended (the hub never floods a runner with `done` and `cancel` for what an old
+    /// hub left in its folders).
+    fn hello(&mut self, now: u64, runner: &str, listed: &[Listed], out: &mut Vec<Effect>) {
         let mut alive = Vec::new();
         let mut running = Vec::new();
         for l in listed {
             if self.frame_ok(runner, &l.r).is_none() {
                 out.push(ignore(runner, &l.r, "a listed attempt"));
-                let tell = if l.state == ListedState::Running {
-                    Effect::SendCancel {
-                        runner: runner.into(),
-                        r: l.r.clone(),
-                    }
-                } else {
-                    Effect::SendDone {
-                        runner: runner.into(),
-                        r: l.r.clone(),
-                    }
-                };
-                out.push(tell);
                 continue;
             }
             if l.state != ListedState::Lost {
@@ -564,6 +632,9 @@ impl Core {
                 s if s.open() && listed_alive => {
                     a.state = AttemptState::Running;
                     a.held = running.contains(&key);
+                    // the runner names it: word from its runner
+                    a.heard = now;
+                    a.asked = None;
                     out.push(Effect::ResumeLog {
                         job: key.0.clone(),
                         attempt: key.1,
@@ -580,7 +651,10 @@ impl Core {
                         });
                     }
                 }
-                s if s.open() => self.end(&key, RUNNER_LOST, out),
+                // the hub holds it open and its runner does not know it: the typed reason says so
+                s if s.open() => {
+                    self.end_why(&key, RUNNER_LOST, Some(EndWhy::RunnerDoesNotKnowIt), out)
+                }
                 // a late attempt still running there: its log and result are kept as that attempt's
                 AttemptState::Requeued if listed_alive => out.push(Effect::ResumeLog {
                     job: key.0.clone(),
@@ -629,6 +703,22 @@ impl Core {
         Some(!current)
     }
 
+    /// The attempts the hub holds on RUNNER (open, or a late one it keeps the log of), by whole reference: what the
+    /// hub's `named` frame tells the runner, so it ends nothing the hub may still want.
+    pub fn named(&self, runner: &str) -> Vec<JobRef> {
+        self.attempts
+            .iter()
+            .filter(|(_, a)| {
+                a.runner == runner && (a.state.open() || a.state == AttemptState::Requeued)
+            })
+            .map(|((job, attempt), a)| JobRef {
+                job: job.clone(),
+                attempt: *attempt,
+                nonce: a.nonce,
+            })
+            .collect()
+    }
+
     /// The attempts RUNNER said it holds started and that run now: what a truthful `ready` of RUNNER lists.
     pub fn held(&self, runner: &str) -> Vec<JobRef> {
         self.attempts
@@ -657,6 +747,17 @@ impl Core {
     pub fn boxed(&mut self, r: &JobRef, box_s: u64) {
         if let Some(a) = self.get_mut(r) {
             a.box_s = box_s;
+        }
+    }
+
+    /// Word came from R's runner about R at NOW (its log grew): the silence past its wall maximum starts again, and an
+    /// ask that was open is answered.
+    pub fn heard_from(&mut self, r: &JobRef, now: u64) {
+        if let Some(a) = self.get_mut(r)
+            && a.nonce == r.nonce
+        {
+            a.heard = now;
+            a.asked = None;
         }
     }
 
@@ -919,6 +1020,185 @@ mod tests {
         }
     }
 
+    // [D] pure: a hello that does not name an attempt the hub holds open ends it with the typed reason "the runner does
+    // not know it": requeued when its job restarts, lost when it does not
+    #[test]
+    fn a_hello_that_lacks_an_open_attempt_ends_it_with_a_typed_reason() {
+        for restartable in [true, false] {
+            let mut c = running(600, restartable);
+            hello(&mut c, vec![]);
+            let a = c.attempt("j1", 1).expect("attempt 1");
+            assert_eq!(
+                a.state,
+                if restartable {
+                    AttemptState::Requeued
+                } else {
+                    AttemptState::Lost
+                }
+            );
+            assert_eq!(a.why, Some(EndWhy::RunnerDoesNotKnowIt));
+        }
+        // an attempt it does name keeps no reason
+        let mut c = running(600, true);
+        hello(&mut c, listed(ListedState::Running));
+        assert_eq!(c.attempt("j1", 1).expect("attempt 1").why, None);
+    }
+
+    /// j1's attempt 1, running, offered with a wall maximum of 600 s; the last frame came at 100.
+    fn boxed_running(restartable: bool) -> Core {
+        let mut c = running(600, restartable);
+        c.boxed(&r1(), 600);
+        c
+    }
+
+    // [D] pure: past its wall maximum with no frame, the hub asks its runner once (an `attach`, which the runner answers
+    // with its state); a frame answers; with none, 60 s later the attempt ends "no word past its wall maximum"
+    #[test]
+    fn an_attempt_silent_past_its_wall_maximum_is_asked_once_and_then_ended() {
+        let mut c = boxed_running(true);
+        assert_eq!(c.step(700, Event::Tick), [], "not past the maximum yet");
+        let ask = Effect::ResumeLog {
+            job: "j1".into(),
+            attempt: 1,
+            offset: 7,
+        };
+        assert_eq!(
+            c.step(701, Event::Tick),
+            std::slice::from_ref(&ask),
+            "asked"
+        );
+        assert_eq!(c.step(702, Event::Tick), [], "asked once");
+        assert_eq!(state(&c), AttemptState::Running);
+        // no word after the wait: ended, with its reason, back to the queue
+        assert_eq!(c.step(701 + ASK_WAIT_S - 1, Event::Tick), []);
+        let e = c.step(701 + ASK_WAIT_S, Event::Tick);
+        assert_eq!(e, [requeue_for(EndWhy::NoWordPastWallMax)]);
+        let a = c.attempt("j1", 1).expect("attempt 1");
+        assert_eq!(a.state, AttemptState::Requeued);
+        assert_eq!(a.why, Some(EndWhy::NoWordPastWallMax));
+        // a frame after the ask is the answer: it is asked again only past a new silence
+        let mut c = boxed_running(true);
+        assert_eq!(c.step(701, Event::Tick), [ask]);
+        c.step(
+            710,
+            Event::FrameFrom {
+                runner: A.into(),
+                r: r1(),
+            },
+        );
+        assert_eq!(c.step(701 + ASK_WAIT_S, Event::Tick), []);
+        assert_eq!(state(&c), AttemptState::Running);
+        // a job that does not restart is lost with the same reason
+        let mut c = boxed_running(false);
+        c.step(701, Event::Tick);
+        let e = c.step(701 + ASK_WAIT_S, Event::Tick);
+        assert_eq!(e, [Effect::Lost { job: "j1".into() }]);
+        assert_eq!(
+            c.attempt("j1", 1).expect("attempt 1").why,
+            Some(EndWhy::NoWordPastWallMax)
+        );
+    }
+
+    fn requeue_for(_why: EndWhy) -> Effect {
+        requeue()
+    }
+
+    /// One step of a random order: what the core hears next.
+    #[derive(Clone, Debug)]
+    enum Step {
+        Frame,
+        Finished,
+        HelloNamed,
+        HelloEmpty,
+        Cancel,
+        Tick(u64),
+    }
+
+    fn step_strategy() -> impl proptest::strategy::Strategy<Value = Step> {
+        use proptest::prelude::*;
+        prop_oneof![
+            Just(Step::Frame),
+            Just(Step::Finished),
+            Just(Step::HelloNamed),
+            Just(Step::HelloEmpty),
+            Just(Step::Cancel),
+            (1u64..2000).prop_map(Step::Tick),
+        ]
+    }
+
+    /// Runs STEPS from a running, boxed attempt (the clock only goes forward).
+    fn drive(restartable: bool, steps: &[Step]) -> (Core, u64) {
+        let mut c = boxed_running(restartable);
+        let mut now = 100u64;
+        for s in steps {
+            let ev = match s {
+                Step::Frame => Event::FrameFrom {
+                    runner: A.into(),
+                    r: r1(),
+                },
+                Step::Finished => Event::Finished {
+                    runner: A.into(),
+                    r: r1(),
+                    result: json!({"verdict": "Pass"}),
+                },
+                Step::HelloNamed => Event::Hello {
+                    runner: A.into(),
+                    listed: listed(ListedState::Running),
+                },
+                Step::HelloEmpty => Event::Hello {
+                    runner: A.into(),
+                    listed: vec![],
+                },
+                Step::Cancel => Event::Cancel { job: "j1".into() },
+                Step::Tick(d) => {
+                    now += d;
+                    Event::Tick
+                }
+            };
+            c.step(now, ev);
+        }
+        (c, now)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: 128, ..Default::default() })]
+
+        // [D] property (the state rule, hub side): over random orders of frames, hellos, stops and clocks, an attempt that
+        // is open and heard from nothing more ends within its wall maximum plus the ask's wait, with a typed reason, and a
+        // hello that lacks it ends it at once; a stop (Cancel) never leaves it open once its runner is silent.
+        #[test]
+        fn an_open_attempt_reaches_an_end_with_a_reason_when_its_runner_goes_silent(
+            restartable in proptest::prelude::any::<bool>(),
+            steps in proptest::collection::vec(step_strategy(), 0..30),
+        ) {
+            let (mut c, now) = drive(restartable, &steps);
+            let open = |c: &Core| c.attempt("j1", 1).is_some_and(|a| a.state.open());
+            // the runner says nothing more: two ticks, a wall maximum and an ask's wait apart, end it
+            if open(&c) {
+                c.step(now + 601 + 1, Event::Tick);
+                c.step(now + 601 + 1 + ASK_WAIT_S, Event::Tick);
+                c.step(now + 2 * (601 + 1 + ASK_WAIT_S), Event::Tick);
+                proptest::prop_assert!(!open(&c), "still open: {:?}", c.attempt("j1", 1));
+                let why = c.attempt("j1", 1).and_then(|a| a.why);
+                proptest::prop_assert_eq!(why, Some(EndWhy::NoWordPastWallMax));
+            }
+            // a hello that does not name it ends an open attempt at once, with its reason
+            let (mut c, now) = drive(restartable, &steps);
+            if open(&c) {
+                c.step(now + 1, Event::Hello { runner: A.into(), listed: vec![] });
+                proptest::prop_assert!(!open(&c));
+                let why = c.attempt("j1", 1).and_then(|a| a.why);
+                proptest::prop_assert_eq!(why, Some(EndWhy::RunnerDoesNotKnowIt));
+            }
+            // a restart is idempotent: a second restart at the same clock changes nothing
+            let (mut c, now) = drive(restartable, &steps);
+            c.step(now, Event::HubRestarted);
+            let once = c.clone();
+            c.step(now, Event::HubRestarted);
+            proptest::prop_assert_eq!(c, once);
+        }
+    }
+
     // [D] pure: each way into `detached`, and each row of the design's table out of it
     #[test]
     fn detached_is_exactly_the_designs() {
@@ -1124,12 +1404,11 @@ mod tests {
         );
     }
 
-    // [D] pure (the stale attempts of 2026-12-08: a runner listed ten old canaries at every hello, for days): an ended
-    // attempt the hub never gave the runner is told `done` there, so its folder goes; one still running is not (it is
-    // cancelled first: `a_running_attempt_the_hub_never_gave_is_cancelled`), and one the hub knows is never told `done`
-    // by a hello
+    // [D] pure (the stale attempts of 2026-12-08, and proof run 9's flood of `done` frames): an attempt the hub never gave
+    // the runner is ignored by the hello, running or ended: no `done`, no `cancel`. The runner decides by the hub's `named`
+    // frame (it holds a running one for its grace and then ends it; it closes an ended one)
     #[test]
-    fn a_listed_attempt_the_hub_never_gave_is_told_done() {
+    fn a_listed_attempt_the_hub_never_gave_is_ignored_and_never_told_anything() {
         let stale = |n: u8, state| Listed {
             r: JobRef {
                 job: format!("old{n}"),
@@ -1145,42 +1424,22 @@ mod tests {
         list.push(stale(3, ListedState::Finished));
         list.push(stale(4, ListedState::Running));
         let e = hello(&mut c, list);
-        let done: Vec<String> = e
-            .iter()
-            .filter_map(|x| match x {
-                Effect::SendDone { runner, r } if runner == A => Some(r.job.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(done, ["old2", "old3"], "{e:?}");
-    }
-
-    // [D] pure (serve frame loop design, 7b: unknown attempts held the desktop's slices) a running attempt the hub never
-    // gave the runner is cancelled there; the hub's own running attempt is not; an ended unknown one is told `done`
-    #[test]
-    fn a_running_attempt_the_hub_never_gave_is_cancelled() {
-        let stale = |n: u8, state| Listed {
-            r: JobRef {
-                job: format!("old{n}"),
-                attempt: 1,
-                nonce: Nonce([n; 16]),
-            },
-            state,
-            log_offset: 0,
-        };
-        let mut c = running(600, true);
-        let mut list = listed(ListedState::Running);
-        list.push(stale(3, ListedState::Finished));
-        list.push(stale(4, ListedState::Running));
-        let e = hello(&mut c, list);
-        let cancelled: Vec<String> = e
-            .iter()
-            .filter_map(|x| match x {
-                Effect::SendCancel { runner, r } if runner == A => Some(r.job.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(cancelled, ["old4"], "{e:?}");
+        // proof run 9: a hello that told `done` for every old folder filled the runner's control class; the hub says
+        // nothing for what it does not hold (its `named` frame does not list them, and the runner closes them itself)
+        assert!(
+            e.iter()
+                .all(|x| !matches!(x, Effect::SendDone { .. } | Effect::SendCancel { .. })),
+            "{e:?}"
+        );
+        assert_eq!(
+            e.iter()
+                .filter(|x| matches!(x, Effect::Ignore { .. }))
+                .count(),
+            3,
+            "{e:?}"
+        );
+        // the hub names what it holds, by whole reference
+        assert_eq!(c.named(A), [r1()]);
     }
 
     fn ready(c: &mut Core, runner: &str, running: Vec<JobRef>) -> Vec<Effect> {

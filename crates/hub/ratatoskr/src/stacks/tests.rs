@@ -143,6 +143,48 @@ fn a_worker_inside_a_poll_is_named_with_its_task_and_time() {
     assert!(workers_lines(&[]).contains("no runtime thread"));
 }
 
+// [D] a thread in the disk wait is named by the blocking call it runs (proof run 9: a `saman-worker` in D with no name for
+// the call); a thread in no wait gets no call line
+#[test]
+fn a_thread_in_the_disk_wait_names_its_blocking_call() {
+    let rows = [
+        (
+            7,
+            "saman-worker".to_string(),
+            "state D (disk sleep), wchan folio_wait_bit_common".to_string(),
+        ),
+        (
+            8,
+            "saman-worker".to_string(),
+            "state S (sleeping), wchan futex_do_wait".to_string(),
+        ),
+    ];
+    let calls = [
+        saman::blocking::Call {
+            class: "fs",
+            task: "link-log",
+            tid: 7,
+            age_ms: 2300,
+        },
+        saman::blocking::Call {
+            class: "git",
+            task: "not-this-one",
+            tid: 8,
+            age_ms: 9,
+        },
+    ];
+    let text = threads_lines(&rows, &calls);
+    assert!(text.starts_with("2 threads\n"), "{text}");
+    assert!(
+        text.contains("in the `fs` blocking call `link-log` for 2300 ms"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("not-this-one"),
+        "a thread that is not in the disk wait is not annotated: {text}"
+    );
+}
+
 // a part whose thread from an earlier dump has not ended is not asked again: one thread at most, the part named as such
 #[test]
 fn a_stuck_part_is_not_asked_again_while_its_thread_runs() {

@@ -74,6 +74,10 @@ pub struct JobExec {
     pub stall_s: Option<u64>,
     #[serde(default)]
     pub silent_s: Option<u64>,
+    /// The CPU time the job may use, in CPU seconds, from its history (`forseti::history::cpu_limit_s`); none: no such
+    /// limit (too few cold runs, or a host that does not read CPU time).
+    #[serde(default)]
+    pub cpu_s: Option<u64>,
     /// The preset's `unit-from-argv` pattern: how the peaks name a process's unit (none: its first path argument).
     #[serde(default)]
     pub unit_from_argv: Option<String>,
@@ -520,6 +524,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
     GuardLimits {
         stall_s: spec.stall_s.unwrap_or(progress::STALL_S),
         silent_s: spec.silent_s.unwrap_or(progress::SILENT_S),
+        cpu_s: spec.cpu_s,
         ..GuardLimits::defaults(spec.timeout_s.max(1))
     }
 }
@@ -747,6 +752,7 @@ mod tests {
             timeout_s: 60,
             stall_s: None,
             silent_s: None,
+            cpu_s: None,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,

@@ -36,7 +36,7 @@ thread_local! {
 
 /// The kernel's id of this thread: `/proc/thread-self` links to `<pid>/task/<tid>`.
 #[cfg(target_os = "linux")]
-fn tid() -> i64 {
+pub(crate) fn tid() -> i64 {
     std::fs::read_link("/proc/thread-self")
         .ok()
         .and_then(|p| p.file_name()?.to_str()?.parse().ok())
@@ -44,7 +44,7 @@ fn tid() -> i64 {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn tid() -> i64 {
+pub(crate) fn tid() -> i64 {
     0
 }
 

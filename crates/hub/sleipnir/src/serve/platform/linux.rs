@@ -519,6 +519,7 @@ impl Platform for LinuxPlatform {
             timeout_s: meta.spec.timeout_s,
             stall_s: meta.spec.derived.stall_s,
             silent_s: meta.spec.derived.silent_s,
+            cpu_s: meta.spec.derived.cpu_s,
             unit_from_argv: meta.spec.derived.unit_from_argv.clone(),
             // every runner job has its helper: the disk watch, and its keys and proxy when it has them
             helper: Some(HelperSpec {

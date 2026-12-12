@@ -308,6 +308,7 @@ impl Queue {
         let heard = match &ev {
             LinkEvent::Frame { runner, .. }
             | LinkEvent::Logged { runner, .. }
+            | LinkEvent::LogGap { runner, .. }
             | LinkEvent::Clock { runner, .. }
             | LinkEvent::Lost { runner, .. }
             | LinkEvent::Bye { runner } => runner,
@@ -318,9 +319,26 @@ impl Queue {
         match ev {
             LinkEvent::Logged { runner, r, upto } => {
                 st.attempts.logged(&r, upto);
+                st.attempts.heard_from(&r, now);
                 // the log grew: a sign of life, at the hub's own time
                 if st.attempts.frame_ok(&runner, &r) == Some(false) {
                     st.live.touch(&r.job, now, super::live::Fact::Log);
+                }
+            }
+            // the hub's copy ends before the chunk began: attach again there, so the runner sends what the copy lacks
+            LinkEvent::LogGap {
+                runner,
+                r,
+                copy_len,
+            } => {
+                st.attempts.logged(&r, copy_len);
+                if st.attempts.frame_ok(&runner, &r) == Some(false) {
+                    let ask = vec![Effect::ResumeLog {
+                        job: r.job.clone(),
+                        attempt: r.attempt,
+                        offset: copy_len,
+                    }];
+                    self.apply(b, st, ask, now, &mut out);
                 }
             }
             // read where the pong was received (the session), never against this event's handling
@@ -568,6 +586,12 @@ impl Queue {
                 }
                 // and hears what to keep on its disk
                 Self::send_pins(st, runner);
+                // and what the hub holds there: a running attempt it does not name is the runner's to hold and end, never
+                // the hub's to cancel (the hub may only have lost its record)
+                let held = st.attempts.named(runner);
+                if let Some(r) = st.runners.get(runner) {
+                    r.session.send(Frame::Named { attempts: held });
+                }
                 // this machine's own runner follows the user's live switches (battery, heavy hold, job ceiling)
                 if runner == LOCAL {
                     self.send_rules(st);
@@ -646,6 +670,7 @@ impl Queue {
             }
             // how far the current attempt's tests are, and that it used CPU: live facts, never a job's state
             Frame::Tests { r, progress } => {
+                st.attempts.heard_from(&r, now);
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
                     self.tests_feed
                         .changed(&r.job, &super::live::progress_wire(&progress));
@@ -654,6 +679,7 @@ impl Queue {
                 return;
             }
             Frame::Active { r, cpu } => {
+                st.attempts.heard_from(&r, now);
                 if cpu && st.attempts.frame_ok(runner, &r) == Some(false) {
                     st.live.touch(&r.job, now, super::live::Fact::Cpu);
                 }

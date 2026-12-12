@@ -52,6 +52,120 @@ pub struct Appended {
     pub upto: u64,
 }
 
+/// The reason an append is refused: the chunk starts past the copy's end. The hub answers with an attach at COPY_LEN
+/// (the length of its own copy), so the runner sends the log from there; a log that stops at a gap is never silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogGap {
+    pub copy_len: u64,
+}
+
+impl std::fmt::Display for LogGap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a log chunk past the copy's end at {}", self.copy_len)
+    }
+}
+
+impl std::error::Error for LogGap {}
+
+/// What the hub saw of a link when it was lost: the depth of the reader's queue to the pump, how old its oldest frame was,
+/// which of the reader and the pump had been slow last, and what the link's transport process was doing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkSeen {
+    /// Frames the reader had queued for the pump.
+    pub depth: usize,
+    /// The age of the oldest of them, ms.
+    pub oldest_ms: u64,
+    /// The slowest read of a frame since the last line, ms.
+    pub read_ms: u64,
+    /// The slowest append of a log frame since the last line, ms.
+    pub append_ms: u64,
+    /// The transport process (the ssh client): its kernel state and wait channel, when it is read.
+    pub transport: Option<String>,
+}
+
+/// The line the hub logs for a lost link: WHY, then what it saw ([`LinkSeen`]), so the loss names its side.
+pub fn lost_text(why: &str, seen: &LinkSeen) -> String {
+    format!(
+        "{why}: {} frames queued, oldest {} ms, slowest read {} ms, slowest append {} ms, transport {}",
+        seen.depth,
+        seen.oldest_ms,
+        seen.read_ms,
+        seen.append_ms,
+        seen.transport.as_deref().unwrap_or("unknown")
+    )
+}
+
+/// What the processes of a link's transport do: each process under PROC_ROOT (`/proc`) whose command line holds NEEDLE (the
+/// master's control socket, which every ssh process of the link names) as `pid N state S, wchan W`, joined by `; `. None
+/// when there is none, or where PROC_ROOT is not read (not Linux). Blocking: the loss reads it on a blocking class.
+pub fn transport_state(b: &saman::Blocking, proc_root: &Path, needle: &str) -> Option<String> {
+    let mut pids: Vec<u64> = eitri::fs::read_dir(b, proc_root)
+        .ok()?
+        .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+        .collect();
+    pids.sort_unstable();
+    let lines: Vec<String> = pids
+        .into_iter()
+        .filter_map(|pid| {
+            let dir = proc_root.join(pid.to_string());
+            let argv = eitri::fs::read(b, dir.join("cmdline")).ok()?;
+            if !String::from_utf8_lossy(&argv)
+                .replace('\0', " ")
+                .contains(needle)
+            {
+                return None;
+            }
+            let status = eitri::fs::read_to_string(b, dir.join("status")).unwrap_or_default();
+            let state = status
+                .lines()
+                .find_map(|l| l.strip_prefix("State:"))
+                .map_or("unknown", str::trim);
+            let wchan = eitri::fs::read_to_string(b, dir.join("wchan")).unwrap_or_default();
+            let wchan = wchan.trim();
+            Some(if wchan.is_empty() || wchan == "0" {
+                format!("pid {pid} state {state}")
+            } else {
+                format!("pid {pid} state {state}, wchan {wchan}")
+            })
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("; "))
+}
+
+/// What the reader and the pump of one link measure for [`lost_text`]: written by them, read once, at the loss.
+#[derive(Default)]
+struct LinkStats {
+    /// The transport's control socket (the master's): what its processes name in their command lines.
+    transport: Option<PathBuf>,
+    /// Frames queued for the pump and not taken yet.
+    depth: std::sync::atomic::AtomicUsize,
+    /// When (hub ms) the frame the pump works on was queued; 0 while the pump is idle.
+    working_since_queued: std::sync::atomic::AtomicU64,
+    /// The slowest handling of one frame by the reader, ms (its time from the frame's receipt to the next read).
+    read_ms: std::sync::atomic::AtomicU64,
+    /// The slowest append of a log frame by the pump, ms.
+    append_ms: std::sync::atomic::AtomicU64,
+}
+
+impl LinkStats {
+    /// What the link looked like at NOW_MS.
+    fn seen(&self, now_ms: u64) -> LinkSeen {
+        use std::sync::atomic::Ordering::Relaxed;
+        let queued = self.working_since_queued.load(Relaxed);
+        LinkSeen {
+            depth: self.depth.load(Relaxed),
+            oldest_ms: if queued == 0 {
+                0
+            } else {
+                now_ms.saturating_sub(queued)
+            },
+            read_ms: self.read_ms.load(Relaxed),
+            append_ms: self.append_ms.load(Relaxed),
+            transport: None,
+        }
+    }
+}
+
 /// What a session tells the hub.
 #[derive(Debug)]
 pub enum LinkEvent {
@@ -67,6 +181,13 @@ pub enum LinkEvent {
         runner: String,
         r: JobRef,
         upto: u64,
+    },
+    /// A log chunk of R began past the end of the hub's copy (the copy is COPY_LEN long): the hub attaches again at
+    /// COPY_LEN, so the log goes on from there.
+    LogGap {
+        runner: String,
+        r: JobRef,
+        copy_len: u64,
     },
     /// The runner's clock against the hub's, read from its `pong` to the hub's `ping`: the health check's clock reading.
     /// SLOW: the oldest call its `serve` had in flight as it answered (none: none).
@@ -128,6 +249,7 @@ impl Session {
         } = channels;
         let (out, queued) = mpsc::unbounded_channel();
         let id = NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let transport = control.transport().map(Path::to_path_buf);
         let (tx, rx, err, hold) = control.split();
         // the control session's hold lives with the writer: dropping it would end the session under the link
         let writer = crate::clock::spawn(
@@ -136,13 +258,24 @@ impl Session {
         );
         // the reader never waits for a disk: what follows a frame is queued, in order, for the pump
         let (seq, pumped) = mpsc::unbounded_channel();
+        let stats = Arc::new(LinkStats {
+            transport,
+            ..LinkStats::default()
+        });
         let reader = crate::clock::spawn(
             "runners:link-read",
-            read_loop(runner.to_string(), id, rx, seq, out.clone()),
+            read_loop(runner.to_string(), id, rx, seq, out.clone(), stats.clone()),
         );
         let pump = crate::clock::spawn(
             "runners:link-pump",
-            pump_loop(runner.to_string(), route, pumped, events),
+            pump_loop(
+                runner.to_string(),
+                route,
+                pumped,
+                events,
+                stats,
+                out.clone(),
+            ),
         );
         let mut tasks = vec![writer, reader, pump];
         // the runner's standard error is read for as long as the link lives: a pipe nobody reads is closed when it is
@@ -285,10 +418,15 @@ enum Seq {
 async fn pump_loop(
     runner: String,
     route: Arc<dyn Route>,
-    mut queued: mpsc::UnboundedReceiver<Seq>,
+    mut queued: mpsc::UnboundedReceiver<(u64, Seq)>,
     events: mpsc::UnboundedSender<LinkEvent>,
+    stats: Arc<LinkStats>,
+    out: mpsc::UnboundedSender<Frame>,
 ) {
-    while let Some(s) = queued.recv().await {
+    use std::sync::atomic::Ordering::Relaxed;
+    while let Some((queued_at, s)) = queued.recv().await {
+        stats.depth.fetch_sub(1, Relaxed);
+        stats.working_since_queued.store(queued_at.max(1), Relaxed);
         match s {
             Seq::Event(e) => {
                 annall::done(events.send(e), "events send");
@@ -300,12 +438,16 @@ async fn pump_loop(
                 bytes,
             } => {
                 let (route, who, at) = (route.clone(), runner.clone(), r.clone());
+                let began = wall_ms();
                 let written = saman::blocking::FS
                     .run("link-log", move |b| {
                         route.write_log(b, &who, &at, offset, at_ms, &bytes)
                     })
                     .await
                     .unwrap_or_else(|e| Some(Err(std::io::Error::other(e.to_string()))));
+                stats
+                    .append_ms
+                    .fetch_max(wall_ms().saturating_sub(began), Relaxed);
                 match written {
                     None => tracing::info!(
                         "runners: {runner}: a log frame about {} attempt {} ({:?}), which the hub never gave it: ignored",
@@ -314,6 +456,8 @@ async fn pump_loop(
                         r.nonce
                     ),
                     Some(Ok(Appended { upto, .. })) => {
+                        // the ack of the log's flow control: the runner may send up to a window past it
+                        annall::done(out.send(Frame::Logged { r: r.clone(), upto }), "out send");
                         annall::done(
                             events.send(LinkEvent::Logged {
                                 runner: runner.clone(),
@@ -323,10 +467,24 @@ async fn pump_loop(
                             "events send",
                         );
                     }
-                    Some(Err(e)) => tracing::warn!("runners: {runner}: {} log: {e}", r.job),
+                    Some(Err(e)) => {
+                        tracing::warn!("runners: {runner}: {} log: {e}", r.job);
+                        // a gap is answered, never left: the runner is asked for the log from the copy's end
+                        if let Some(gap) = e.get_ref().and_then(|g| g.downcast_ref::<LogGap>()) {
+                            annall::done(
+                                events.send(LinkEvent::LogGap {
+                                    runner: runner.clone(),
+                                    r,
+                                    copy_len: gap.copy_len,
+                                }),
+                                "events send",
+                            );
+                        }
+                    }
                 }
             }
         }
+        stats.working_since_queued.store(0, Relaxed);
     }
 }
 
@@ -336,12 +494,17 @@ async fn read_loop(
     runner: String,
     link: u64,
     rx: Reader,
-    seq: mpsc::UnboundedSender<Seq>,
+    seq: mpsc::UnboundedSender<(u64, Seq)>,
     out: mpsc::UnboundedSender<Frame>,
+    stats: Arc<LinkStats>,
 ) {
-    let tell = |e: LinkEvent| {
-        annall::done(seq.send(Seq::Event(e)), "events send");
+    use std::sync::atomic::Ordering::Relaxed;
+    // each frame queued for the pump is counted and stamped, so a loss can say how deep and how old the queue was
+    let queue = |s: Seq| {
+        stats.depth.fetch_add(1, Relaxed);
+        annall::done(seq.send((wall_ms(), s)), "events send");
     };
+    let tell = |e: LinkEvent| queue(Seq::Event(e));
     let mut rx = BufReader::new(rx);
     let why = loop {
         let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
@@ -388,15 +551,12 @@ async fn read_loop(
                 bytes,
             } => {
                 // the append is the pump's: the reader goes on to the next frame (a ping) at once
-                annall::done(
-                    seq.send(Seq::Log {
-                        r,
-                        offset,
-                        at_ms,
-                        bytes,
-                    }),
-                    "events send",
-                );
+                queue(Seq::Log {
+                    r,
+                    offset,
+                    at_ms,
+                    bytes,
+                });
             }
             frame => tell(LinkEvent::Frame {
                 runner: runner.clone(),
@@ -404,7 +564,21 @@ async fn read_loop(
                 frame,
             }),
         }
+        stats
+            .read_ms
+            .fetch_max(wall_ms().saturating_sub(got_ms), Relaxed);
     };
+    // what the link's ssh processes do now, read on a blocking class (a process in the disk wait is told by its state)
+    let mut seen = stats.seen(wall_ms());
+    if let Some(socket) = stats.transport.clone() {
+        seen.transport = crate::clock::blocking(move |b| {
+            transport_state(b, Path::new("/proc"), &socket.to_string_lossy())
+        })
+        .await
+        .ok()
+        .flatten();
+    }
+    let why = lost_text(&why, &seen);
     tell(LinkEvent::Lost { runner, why });
 }
 
@@ -479,7 +653,7 @@ pub fn append_timed(
     if offset > len {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("a log chunk at {offset}, past the copy's end at {len}"),
+            LogGap { copy_len: len },
         ));
     }
     let skip = (len - offset) as usize;
@@ -517,6 +691,94 @@ pub fn note_time(b: &saman::Blocking, path: &Path, to: u64, at_ms: u64) -> std::
 pub(super) mod tests {
     use super::super::transport::Channel;
     use super::*;
+
+    /// [D] pure (proof run 9: "the channel ended without bye" named no side): the line of a lost link carries the depth
+    /// and age of what the reader had queued, the slowest read and append, and the transport's state.
+    #[test]
+    fn a_lost_link_names_what_the_hub_saw() {
+        let seen = LinkSeen {
+            depth: 7,
+            oldest_ms: 1500,
+            read_ms: 12,
+            append_ms: 800,
+            transport: Some("S (sleeping), wchan poll_schedule_timeout".into()),
+        };
+        let text = lost_text("the channel ended without bye", &seen);
+        assert!(text.starts_with("the channel ended without bye"), "{text}");
+        for part in [
+            "7 frames queued",
+            "oldest 1500 ms",
+            "slowest read 12 ms",
+            "slowest append 800 ms",
+            "transport S (sleeping), wchan poll_schedule_timeout",
+        ] {
+            assert!(text.contains(part), "{part} not in {text}");
+        }
+        let none = lost_text("x", &LinkSeen::default());
+        assert!(none.contains("transport unknown"), "{none}");
+    }
+
+    /// [D] pure (a process table in a temp folder; proof run 9 named no state of the ssh side): the transport's state is
+    /// each process whose command line names the master's socket, with its kernel state and wait channel; another
+    /// process is not named, and a socket none names gives none.
+    #[test]
+    fn the_transport_is_read_from_the_process_table() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let put = |pid: &str, argv: &str, state: &str, wchan: &str| {
+                let dir = d.path().join(pid);
+                eitri::fs::create_dir_all(b, &dir).unwrap();
+                for (name, text) in [
+                    ("cmdline", argv.to_string()),
+                    ("status", format!("Name:\tx\nState:\t{state}\n")),
+                    ("wchan", wchan.to_string()),
+                ] {
+                    eitri::replace_file(b, Path::new(&dir.join(name)), text.as_bytes()).unwrap();
+                }
+            };
+            put(
+                "4242",
+                "ssh\0-S\0/run/drgnx/r1/master\0host\0",
+                "D (disk sleep)",
+                "folio_wait_bit",
+            );
+            put("7", "bash\0", "S (sleeping)", "do_wait");
+            let socket = "/run/drgnx/r1/master";
+            assert_eq!(
+                transport_state(b, d.path(), socket).as_deref(),
+                Some("pid 4242 state D (disk sleep), wchan folio_wait_bit")
+            );
+            assert_eq!(transport_state(b, d.path(), "/run/drgnx/r2/master"), None);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (real files in a temp folder): a chunk that starts past the copy's end is refused with the copy's length,
+    /// typed, so the hub can attach there; a resent chunk keeps its own time in `log.at`, and the bytes are never doubled.
+    #[test]
+    fn a_gap_is_refused_with_the_copys_length_and_a_resend_keeps_its_time() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("log");
+            append_timed(b, &path, 0, 100, b"0123456789").unwrap();
+            let e = append_timed(b, &path, 20, 200, b"x").unwrap_err();
+            let gap = e
+                .get_ref()
+                .and_then(|g| g.downcast_ref::<LogGap>())
+                .expect("the refusal is a LogGap");
+            assert_eq!(gap.copy_len, 10);
+            // a chunk that overlaps the copy and goes past it adds only the new bytes, with the time it was first read
+            let got = append_timed(b, &path, 5, 100, b"56789ABCDE").unwrap();
+            assert_eq!((got.from, got.to), (10, 15));
+            let text = eitri::fs::read_to_string(b, &path).unwrap();
+            assert_eq!(text, "0123456789ABCDE");
+            let times = eitri::fs::read(b, times_file(&path)).unwrap();
+            assert_eq!(times.len(), 32, "two records");
+            assert_eq!(&times[16..24], &15u64.to_le_bytes());
+            assert_eq!(&times[24..32], &100u64.to_le_bytes());
+        })
+        .unwrap();
+    }
 
     /// A reader that holds a place in a runner's session budget until it is dropped, as a transport's session holds
     /// its process and permit.

@@ -27,6 +27,22 @@ impl Queue {
             self.apply(b, st, effects, now, &mut t.outcomes);
             Self::put_attempts(st, &job);
         }
+        // a running attempt silent past its wall maximum is asked once, then ended: the hub's own bound
+        let effects = st.attempts.step(now, AEvent::Tick);
+        let jobs: std::collections::BTreeSet<String> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ResumeLog { job, .. }
+                | Effect::Requeue { job, .. }
+                | Effect::Lost { job }
+                | Effect::Verdict { job, .. } => Some(job.clone()),
+                _ => None,
+            })
+            .collect();
+        self.apply(b, st, effects, now, &mut t.outcomes);
+        for job in jobs {
+            Self::put_attempts(st, &job);
+        }
         // what ended outside a tick (a release, a stop, a need's cascade at entry) is told now
         t.outcomes.append(&mut st.outbox);
         // the store's retention (the old ended jobs and every table that grows beside them), at the first tick and once a
@@ -1141,8 +1157,8 @@ impl Queue {
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
             let mut spec = attempt_spec(&job.spec, q.place.suite.as_ref(), st.rows.get(&id));
-            // the progress guard's wall: the job's time box, at most three times its p95 there
-            spec.timeout_s = st.timeout_on(&job.spec, name);
+            // the progress guard's wall is the job's time box (the pack's); its CPU limit comes from its history there
+            spec.derived.cpu_s = st.cpu_limit_on(&job.spec, name, rr.r.os);
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Offer {

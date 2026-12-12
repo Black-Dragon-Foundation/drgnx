@@ -330,6 +330,40 @@ pub fn wall_p95_s(rows: &[HistRow], other: &[HistRow], speed_ratio: f64) -> Opti
     Some((walls[rank - 1] * ratio).ceil() as u64)
 }
 
+/// The fewest cold passes a learned CPU limit is read from: fewer, and the pack's maximum stands.
+pub const CPU_LIMIT_MIN_RUNS: usize = 10;
+/// How many cold rows of a key and machine the prune keeps ([`crate::estimate::keep`]): the CPU limit needs more than
+/// the estimate's `cold-runs` window.
+pub const CPU_COLD_KEPT: usize = 20;
+/// The least a learned CPU limit is, in CPU seconds.
+pub const CPU_LIMIT_FLOOR_S: u64 = 120;
+
+/// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2
+/// times the largest `cpu_s` of the undisturbed cold passes of the runners SAME_CLASS names (the same CPU model and
+/// architecture), and [`CPU_LIMIT_FLOOR_S`]; none under [`CPU_LIMIT_MIN_RUNS`] such runs (the pack's maximum stands).
+/// A machine under load stretches a job's wall time, not its CPU time, so this limit does not end a correct job there.
+pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<u64> {
+    let mut cpu: Vec<f64> = rows
+        .iter()
+        .filter(|r| {
+            r.verdict == Verdict::Pass
+                && !r.disturbed
+                && (!r.warm || r.sz.reuse != Reuse::SameEpoch)
+                && same_class(r)
+        })
+        .map(|r| r.cpu_s)
+        .collect();
+    if cpu.len() < CPU_LIMIT_MIN_RUNS {
+        return None;
+    }
+    cpu.sort_by(f64::total_cmp);
+    let rank = (cpu.len() * 95).div_ceil(100).max(1);
+    let p95 = cpu[rank - 1];
+    let max = cpu[cpu.len() - 1];
+    let limit = (3.0 * p95).max(2.0 * max).ceil() as u64;
+    Some(limit.max(CPU_LIMIT_FLOOR_S))
+}
+
 /// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that
 /// measured it, else `declared` (the pack's or the starter's `disk_gib`). History replaces the declared value once
 /// it has a measurement.
@@ -477,6 +511,60 @@ mod tests {
         let rows = [row(2.0, 1.0, 1, 1, false), red(0.01, 2), red(0.01, 3)].map(cold);
         assert_eq!(wall_p95_s(&rows, &[], 1.0), Some(120));
         assert_eq!(wall_p95_s(&rows[1..], &[], 1.0), None);
+    }
+
+    /// A cold pass of MACHINE that used CPU_S CPU seconds, at time AT.
+    fn cpu_row(machine: &str, cpu_s: f64, at: u64) -> HistRow {
+        HistRow {
+            machine: machine.into(),
+            cpu_s,
+            ..cold(row(1.0, 1.0, 1, at, false))
+        }
+    }
+
+    /// [D] pure (proof run 9: an xtask job ended "it ran past its 255 s time box", a wall limit of 3 times a few quiet
+    /// wall times, on a loaded laptop): the limit is CPU time, none before 10 cold passes of the runner's class, and the
+    /// largest of 3 times the p95, 2 times the largest and the floor.
+    #[test]
+    fn the_cpu_limit_needs_ten_cold_passes_and_is_the_largest_of_three_bounds() {
+        let any = |_: &HistRow| true;
+        let nine: Vec<HistRow> = (1..=9).map(|i| cpu_row("m", 100.0, i)).collect();
+        assert_eq!(cpu_limit_s(&nine, &any), None, "nine runs are too few");
+        let ten: Vec<HistRow> = (1..=10).map(|i| cpu_row("m", 100.0, i)).collect();
+        assert_eq!(cpu_limit_s(&ten, &any), Some(300), "3 x the p95");
+        let small: Vec<HistRow> = (1..=10).map(|i| cpu_row("m", 20.0, i)).collect();
+        assert_eq!(
+            cpu_limit_s(&small, &any),
+            Some(CPU_LIMIT_FLOOR_S),
+            "the floor"
+        );
+        let mut spiked: Vec<HistRow> = (1..=19).map(|i| cpu_row("m", 100.0, i)).collect();
+        spiked.push(cpu_row("m", 1000.0, 20));
+        assert_eq!(cpu_limit_s(&spiked, &any), Some(2000), "2 x the largest");
+        // a warm run, a disturbed one and a red say nothing of a cold pass's CPU
+        let mut mixed = ten.clone();
+        mixed[0].warm = true;
+        mixed[0].sz.reuse = Reuse::SameEpoch;
+        mixed[1].disturbed = true;
+        mixed[2].verdict = Verdict::Red;
+        assert_eq!(
+            cpu_limit_s(&mixed, &any),
+            None,
+            "seven cold passes are too few"
+        );
+    }
+
+    /// [D] pure: the history is of one runner class: another class's CPU times (another CPU model or architecture) are
+    /// not this one's.
+    #[test]
+    fn the_cpu_limit_reads_the_runners_class_only() {
+        let mut rows: Vec<HistRow> = (1..=10).map(|i| cpu_row("fast", 100.0, i)).collect();
+        rows.extend((11..=20).map(|i| cpu_row("slow", 1000.0, i)));
+        let fast = |r: &HistRow| r.machine == "fast";
+        let slow = |r: &HistRow| r.machine == "slow";
+        assert_eq!(cpu_limit_s(&rows, &fast), Some(300));
+        assert_eq!(cpu_limit_s(&rows, &slow), Some(3000));
+        assert_eq!(cpu_limit_s(&rows, &|r: &HistRow| r.machine == "none"), None);
     }
 
     /// [D] pure (Task 32): the expected memory is the p95 of the last 10 undisturbed runs' peaks, a peak 8 runs back

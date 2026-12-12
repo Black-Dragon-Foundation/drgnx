@@ -25,6 +25,9 @@ pub struct GuardLimits {
     pub silent_s: u64,
     pub wall_s: u64,
     pub cpu_floor: f64,
+    /// The CPU time the job may use, in CPU seconds, from its history ([`forseti::history::cpu_limit_s`]); none: no such
+    /// limit (too little history, or a host that cannot read the CPU time of the job's processes).
+    pub cpu_s: Option<u64>,
 }
 
 /// The defaults (design §5.7): stall 20 min, silent 45 min, below 10 % of a core; the wall is the job's time box.
@@ -45,6 +48,7 @@ impl GuardLimits {
             silent_s: SILENT_S,
             wall_s,
             cpu_floor: CPU_FLOOR,
+            cpu_s: None,
         }
     }
 }
@@ -71,6 +75,8 @@ pub enum Rule {
     Silent,
     Wall,
     Thrash,
+    /// The job used more CPU time than its history allows ([`GuardLimits::cpu_s`]).
+    Cpu,
 }
 
 impl Rule {
@@ -80,6 +86,7 @@ impl Rule {
             Rule::Silent => "silent",
             Rule::Wall => "wall",
             Rule::Thrash => "thrash",
+            Rule::Cpu => "cpu",
         }
     }
 }
@@ -105,6 +112,8 @@ pub struct Tracker {
     thrash_since: Option<Duration>,
     /// The share of one core the job used over the last reading's window.
     cpu_share: f64,
+    /// The slice's `cpu.stat usage_usec` at the first reading: what the job used is read from it.
+    start_cpu: u64,
 }
 
 /// What `jobs --once` shows of a job under the guard: how long it has printed nothing, its CPU over the last window as
@@ -143,6 +152,7 @@ impl Tracker {
             active_at: start.at,
             thrash_since: None,
             cpu_share: 0.0,
+            start_cpu: start.cpu_usec,
         }
     }
 
@@ -190,6 +200,13 @@ impl Tracker {
             && since(t) >= secs(THRASH_S)
         {
             return stop(Rule::Thrash, since(t));
+        }
+        // the CPU the job used, not the time it took: a loaded machine stretches the wall, never the CPU time
+        if let Some(limit) = l.cpu_s
+            && r.cpu_usec > 0
+            && r.cpu_usec.saturating_sub(self.start_cpu) >= limit.saturating_mul(1_000_000)
+        {
+            return stop(Rule::Cpu, since(self.start));
         }
         if since(self.active_at) >= secs(l.stall_s) {
             return stop(Rule::Stall, since(self.active_at));
@@ -626,6 +643,47 @@ mod tests {
         assert_eq!(t.see(at(4990), &l), None);
         assert_eq!(t.see(at(6000), &l), None, "1.01 s without output");
         assert_eq!(t.see(at(6990), &l).map(|s| s.rule), Some(Rule::Stall));
+    }
+
+    /// [D] pure (proof run 9: an xtask job was stopped "past its 255 s time box", 3 times the quiet runs' wall, on a
+    /// loaded laptop): under a CPU limit a job that is slow on a loaded machine but has used little CPU is not stopped, a
+    /// job that spins past the limit is, and a host that reads no CPU time (`cpu_usec` stays 0: macOS) never stops one by
+    /// this rule.
+    #[test]
+    fn the_cpu_rule_stops_a_spinner_and_never_a_slow_job() {
+        let l = GuardLimits {
+            cpu_s: Some(300),
+            ..GuardLimits::defaults(3600)
+        };
+        let run_with = |cpu_per_minute: u64, minutes: u64| {
+            let mut t = Tracker::new(Reading::default());
+            for m in 1..=minutes {
+                let r = Reading {
+                    at: Duration::from_secs(m * 60),
+                    // output every minute: the stall and silent rules stay out of it
+                    log_bytes: m,
+                    cpu_usec: m * cpu_per_minute,
+                    ..Reading::default()
+                };
+                if let Some(s) = t.see(r, &l) {
+                    return Some((m, s.rule));
+                }
+            }
+            None
+        };
+        // a loaded machine: 20 minutes at a tenth of a core is 120 CPU seconds, under 300
+        assert_eq!(run_with(MINUTE_USEC / 10, 20), None, "slow, not stuck");
+        // a spinner: a whole core passes 300 CPU seconds in the fifth minute
+        assert_eq!(run_with(MINUTE_USEC, 10), Some((5, Rule::Cpu)));
+        // no CPU time read: no stop by this rule
+        assert_eq!(run_with(0, 59), None, "a host that reads none");
+        assert_eq!(
+            verdict_text(&Stop {
+                rule: Rule::Cpu,
+                minutes: 5
+            }),
+            "stuck (cpu)"
+        );
     }
 
     /// [D] With history the wall is three p95s, at most the pack's maximum; without, the pack's.

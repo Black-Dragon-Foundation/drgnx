@@ -2424,3 +2424,184 @@ fn an_admitted_attempt_is_lost_after_a_serve_restart() {
     })
     .unwrap();
 }
+
+/// A serve with attempt j1.1 admitted, started and running (its unit up, no result yet), its output taken.
+fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
+    let (mut s, out, calls, up) = serve(b, d);
+    hello(b, &mut s);
+    offer(b, &mut s);
+    s.handle(
+        b,
+        Frame::Start {
+            r: jr(),
+            image: Some("img".into()),
+            env: vec![],
+            net_hosts: vec![],
+            net: vec![],
+            pins: vec![],
+            parser: String::new(),
+        },
+    );
+    // the fake's job-exec wrote its result at launch; a running attempt has none yet
+    eitri::fs::remove_file(b, attempts::dir(&d.join("root"), "j1", 1).join(RESULT)).unwrap();
+    out.take();
+    (s, out, calls, up)
+}
+
+/// [D] (the restart story of a hold: the folder is the memory) A running attempt the hub's list does not name is held, and
+/// the hold is in its folder: a `serve` that starts again beside it holds it with the same deadline, and one the hub
+/// names again is held no more, after a restart either.
+#[test]
+fn a_hold_stands_across_a_serve_restart_with_its_deadline() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, _, up) = running_j1(b, d.path());
+        let key = ("j1".to_string(), 1u32);
+        s.handle(b, Frame::Named { attempts: vec![] });
+        let until = s
+            .held_until
+            .get(&key)
+            .map(|h| h.1)
+            .expect("the attempt the hub does not name is held");
+        drop(s);
+        let again = |up: Up| {
+            serve_up(
+                b,
+                d.path(),
+                Profile::Dedicated,
+                Shared::default(),
+                None,
+                None,
+                up,
+            )
+        };
+        let (mut s2, _, _, _) = again(up.clone());
+        assert_eq!(
+            s2.held_until.get(&key).map(|h| h.1),
+            Some(until),
+            "a restart reads the hold and its deadline from the folder"
+        );
+        hello(b, &mut s2);
+        s2.handle(
+            b,
+            Frame::Named {
+                attempts: vec![jr()],
+            },
+        );
+        assert!(s2.held_until.is_empty(), "the hub names it: not held");
+        drop(s2);
+        let (s3, _, _, _) = again(up);
+        assert!(
+            s3.held_until.is_empty(),
+            "a hold the hub ended stays ended after a restart"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (the attempt's end after its grace) A held attempt whose grace has ended is killed, and once its kill is done it
+/// is marked collected, so the disk guard may take its folder; it is held no more.
+#[test]
+fn a_held_attempt_past_its_grace_is_ended_and_then_collected() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _, calls, up) = running_j1(b, d.path());
+        let key = ("j1".to_string(), 1u32);
+        s.handle(b, Frame::Named { attempts: vec![] });
+        assert!(s.held_until.contains_key(&key), "held");
+        assert!(s.reap_held() == Next::Go);
+        assert!(
+            saman::lock(&calls).killed.is_empty(),
+            "its grace has not ended"
+        );
+        // the grace ran out
+        if let Some(h) = s.held_until.get_mut(&key) {
+            h.1 = 0;
+        }
+        assert!(s.reap_held() == Next::Go);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+        assert!(s.held_until.is_empty(), "reaped: not held");
+        // its unit is down: the kill is done, and the next look collects it
+        saman::lock(&up).clear();
+        assert!(s.reap_held() == Next::Go);
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        assert!(
+            eitri::fs::present(b, dir.join(attempts::COLLECTED)),
+            "marked collected"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] (proof 9: a flood of resent logs after a redial was the link loss) An attempt's log is sent only while what was
+/// sent past the hub's ack is under the credit window; a ping and a `ready` pass meanwhile at once, and the hub's `logged`
+/// frame opens the window by the bytes it acknowledges.
+#[test]
+fn the_credit_window_stops_log_frames_while_pings_and_events_pass() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = running_j1(b, d.path());
+        let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+        eitri::replace_file(
+            b,
+            std::path::Path::new(&dir.join(attempts::LOG)),
+            &vec![b'x'; 6 << 20],
+        )
+        .unwrap();
+        s.handle(
+            b,
+            Frame::Attach {
+                r: jr(),
+                log_offset: 0,
+            },
+        );
+        let logged = |frames: &[Frame]| -> u64 {
+            frames
+                .iter()
+                .map(|f| match f {
+                    Frame::Log { bytes, .. } => bytes.len() as u64,
+                    _ => 0,
+                })
+                .sum()
+        };
+        let mut sent = 0;
+        for _ in 0..40 {
+            s.pump(b, false);
+            sent += logged(&out.take());
+        }
+        assert_eq!(
+            sent,
+            outbox::CREDIT_WINDOW,
+            "the window ends the log until the hub acknowledges"
+        );
+        // a ping and a `ready` pass while the log waits
+        s.handle(b, Frame::Ping { at: 1, ms: 1000 });
+        s.ready(b);
+        let frames = out.take();
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Pong { .. })),
+            "{frames:?}"
+        );
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Ready { .. })),
+            "{frames:?}"
+        );
+        s.handle(
+            b,
+            Frame::Logged {
+                r: jr(),
+                upto: 1 << 20,
+            },
+        );
+        for _ in 0..40 {
+            s.pump(b, false);
+            sent += logged(&out.take());
+        }
+        assert_eq!(
+            sent,
+            outbox::CREDIT_WINDOW + (1 << 20),
+            "the ack opens the window by what it acknowledges"
+        );
+    })
+    .unwrap();
+}

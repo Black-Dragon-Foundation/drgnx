@@ -20,6 +20,34 @@ pub const META: &str = "attempt.json";
 pub const LOG: &str = "log";
 pub const COLLECTED: &str = "collected";
 pub const CANCELLED: &str = "cancelled";
+/// The `held` file: the second (unix time) until which a running attempt that no hub names is kept ([`write_held`]).
+pub const HELD: &str = "held";
+
+/// Writes the hold of the attempt in DIR: it is kept until UNTIL (seconds), by rename, so a reader sees the whole number.
+pub fn write_held(b: &saman::Blocking, dir: &Path, until: u64) -> io::Result<()> {
+    Ok(eitri::replace_file(
+        b,
+        Path::new(&dir.join(HELD)),
+        until.to_string().as_bytes(),
+    )?)
+}
+
+/// Ends the hold of the attempt in DIR (the hub names it again): the file goes; one that is not there is no fault.
+pub fn clear_held(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+    match eitri::fs::remove_file(b, dir.join(HELD)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
+/// The hold of the attempt in DIR: until when (seconds), none when it is not held (or its file is not a number).
+pub fn read_held(b: &saman::Blocking, dir: &Path) -> Option<u64> {
+    eitri::read_string(b, Path::new(&dir.join(HELD)), eitri::SMALL_FILE)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
 
 /// What `serve` records about an attempt when it admits it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +121,8 @@ pub struct Found {
     /// Seconds since its record was last written.
     pub age_s: u64,
     pub collected: bool,
+    /// The `held` file ([`HELD`]): until when (seconds) the attempt is kept though no hub names it.
+    pub held_until: Option<u64>,
 }
 
 impl Found {
@@ -162,6 +192,7 @@ pub fn scan_held(
                     .map(|m| m.len())
                     .unwrap_or(0),
                 collected: eitri::fs::present(b2, dir.join(COLLECTED)),
+                held_until: read_held(b2, &dir),
                 age_s,
                 dir,
                 meta,

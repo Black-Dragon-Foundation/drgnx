@@ -103,10 +103,11 @@ fn a_new_link_in_place_of_a_live_one_starts_the_health_check_again() {
     .unwrap();
 }
 
-// [D] pure (the stale attempts of 2026-12-08): a finished attempt its runner lists at `hello-ok` that the hub never gave
-// it is told `done` on the link, so the runner's folder goes
+// [D] pure (the stale attempts of 2026-12-08, and proof run 9's flood of `done` frames): an attempt its runner lists at
+// `hello-ok` that the hub never gave it is told nothing; the hub's `named` frame lists what it holds (here nothing), and
+// the runner holds or closes the rest itself
 #[test]
-fn a_runner_hears_done_for_a_listed_attempt_the_hub_never_gave() {
+fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -128,11 +129,47 @@ fn a_runner_hears_done_for_a_listed_attempt_the_hub_never_gave() {
                 }],
                 101,
             );
-            let done = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
-            assert!(
-                done.iter()
-                    .any(|f| f["r"]["job"] == "old1" && f["r"]["attempt"] == 2),
-                "{done:?}"
+            // no `done` for the old attempt
+            let told = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
+            assert!(told.is_empty(), "{told:?}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: the hub's `named` frame follows a `hello-ok` and lists the attempts the hub holds on that runner, and none it
+// merely heard listed
+#[test]
+fn the_named_frame_follows_the_hello_ok_and_lists_only_what_the_hub_holds() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            let stale = JobRef {
+                job: "old1".into(),
+                attempt: 2,
+                nonce: sleipnir::proto::Nonce([7; 16]),
+            };
+            hello_listing(
+                &q,
+                "r1",
+                vec![AttemptInfo {
+                    r: stale,
+                    state: AttemptState::Running,
+                    log_offset: 0,
+                }],
+                101,
+            );
+            // the hub holds nothing there: the frame is sent, with an empty list (whole references are
+            // `attempts::tests::a_listed_attempt_the_hub_never_gave_is_ignored_and_never_told_anything`)
+            let named = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "named").await;
+            let last = named.last().expect("a named frame");
+            assert_eq!(
+                last["attempts"].as_array().map(Vec::len),
+                Some(0),
+                "{named:?}"
             );
         })
     })

@@ -321,6 +321,13 @@ pub enum Frame {
         #[serde(default)]
         missing: Vec<Missing>,
     },
+    /// hub → runner, after its `hello-ok`: the attempts the hub holds on this runner (whole references, the nonce
+    /// included). A running attempt this list does not name is held for its grace and then ended, never at once: the
+    /// hub may only have lost its record (a restart), and the runner decides nothing about a result it may still send.
+    Named {
+        #[serde(default)]
+        attempts: Vec<JobRef>,
+    },
     /// hub → runner: read the host again.
     Probe,
     /// runner → hub.
@@ -545,6 +552,13 @@ pub enum Frame {
         at_ms: u64,
         #[serde(skip)]
         bytes: Vec<u8>,
+    },
+    /// hub → runner: the hub's copy of the attempt's log now ends at UPTO (the runner's offsets). The ack of the log's
+    /// flow control: the runner sends an attempt's log only while the bytes it sent past the last ack are under its
+    /// window ([`crate::serve::outbox::CREDIT_WINDOW`]), so a hub slow to read slows the logs and never its pings.
+    Logged {
+        r: JobRef,
+        upto: u64,
     },
     /// runner → hub, before `finished`: a piece of what the attempt gives back (`what`: `patch` or `outputs`, see
     /// `sync::returned`) at OFFSET of TOTAL bytes (its bytes follow), each with the whole's hash; the first piece also

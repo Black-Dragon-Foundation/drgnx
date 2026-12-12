@@ -206,6 +206,26 @@ pub fn workers_lines(rows: &[(String, i64, String, u128)]) -> String {
         .join("\n")
 }
 
+/// The thread list's lines: for each thread (kernel id, name, kernel state), and under one in the disk wait (state `D`) the
+/// blocking call it runs, from [`saman::blocking::calls`]: a thread that waits for the disk has no stack in the dump, so
+/// its call is the only name of what it waits in.
+pub fn threads_lines(rows: &[(i64, String, String)], calls: &[saman::blocking::Call]) -> String {
+    let mut out = format!("{} threads\n", rows.len());
+    for (tid, name, kernel) in rows {
+        out.push_str(&format!("{tid} {name}: {kernel}"));
+        if kernel.starts_with("state D")
+            && let Some(c) = calls.iter().find(|c| c.tid == *tid)
+        {
+            out.push_str(&format!(
+                ", in the `{}` blocking call `{}` for {} ms",
+                c.class, c.task, c.age_ms
+            ));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn threads_text(b: &saman::Blocking) -> String {
     if !cfg!(target_os = "linux") {
         return "the thread list is read from /proc: Linux only".into();
@@ -217,14 +237,16 @@ fn threads_text(b: &saman::Blocking) -> String {
         .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
         .collect();
     tids.sort_unstable();
-    let mut out = format!("{} threads\n", tids.len());
-    for tid in tids {
-        let name = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/comm"))
-            .map(|s| s.trim().to_owned())
-            .unwrap_or_default();
-        out.push_str(&format!("{tid} {name}: {}\n", eykt::stall::kernel(b, tid)));
-    }
-    out
+    let rows: Vec<(i64, String, String)> = tids
+        .into_iter()
+        .map(|tid| {
+            let name = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/comm"))
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default();
+            (tid, name, eykt::stall::kernel(b, tid))
+        })
+        .collect();
+    threads_lines(&rows, &saman::blocking::calls())
 }
 
 /// Set by the signal and by [`request`] (the user's asks); read and cleared by the dump thread, which makes every dump

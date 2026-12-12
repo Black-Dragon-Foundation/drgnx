@@ -312,6 +312,8 @@ impl Platform for DarwinPlatform {
             timeout_s: meta.spec.timeout_s,
             stall_s: None,
             silent_s: None,
+            // macOS reads no CPU time of a job's processes (item 13: a child tree's rusage may follow); its wall box stands
+            cpu_s: None,
             unit_from_argv: None,
             helper: net.as_ref().map(|n| HelperSpec {
                 hub_allow: Some(dir.join(proxy::ALLOW)),

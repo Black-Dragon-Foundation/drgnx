@@ -159,6 +159,25 @@ impl Run {
         })
     }
 
+    /// What the history holds and what the job's key is, for a failure's message: every key with its rows' machines and
+    /// verdicts, the job's own key, and the attempts the job layer was told of.
+    fn why_history(&self) -> String {
+        let held = self.q.core(|st| {
+            let own = forseti::history_key(&st.store.get("x1").unwrap().spec);
+            let rows: Vec<String> = st
+                .history
+                .iter()
+                .flat_map(|(k, m)| {
+                    m.iter().map(move |(machine, runs)| {
+                        format!("{k} on {machine}: {} rows", runs.len())
+                    })
+                })
+                .collect();
+            format!("the job's key {own}; held: {rows:?}")
+        });
+        format!("{held}; told: {:?}", self.done())
+    }
+
     /// The runs' machines.
     fn machines(&self) -> Vec<String> {
         self.q.core(|st| {
@@ -242,7 +261,13 @@ fn the_same_job_run_by_the_local_runner_and_by_another_ends_the_same() {
                 local.passes(),
                 vec![("u1".to_string(), true), ("u2".to_string(), true)]
             );
-            assert_eq!(local.history(), other.history());
+            assert_eq!(
+                local.history(),
+                other.history(),
+                "local: {}; other: {}",
+                local.why_history(),
+                other.why_history()
+            );
             assert_eq!(local.history().len(), 1);
             assert_eq!(local.machines(), vec![LOCAL.to_string()]);
             assert_eq!(other.machines(), vec!["r1".to_string()]);
