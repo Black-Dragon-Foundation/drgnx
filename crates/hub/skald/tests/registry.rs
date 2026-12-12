@@ -81,7 +81,11 @@ fn built(b: &saman::Blocking, root: &Path) -> (PathBuf, String) {
         tree_sha256: tree,
         src: "src".into(),
     };
-    let opts = Options::new(root.join("staging"), 14);
+    let opts = Options::new(
+        root.join("staging"),
+        14,
+        skald::job::plain_launch_for_tests(PathBuf::from(env!("CARGO_BIN_EXE_skald-load-check"))),
+    );
     let staged = run(b, &[unit], &[], &opts).unwrap();
     let s = &staged[0];
     let grammars = root.join("data/grammars");

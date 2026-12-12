@@ -4,12 +4,16 @@
 //! pack's queries against it. Everything happens in a work folder under the staging folder; only when every unit
 //! passed are the libraries moved into `grammars/NAME/COMMIT/`, so a failure leaves the staging folder as it was.
 //!
-//! The library is loaded here to check it (dlopen runs its constructors): the job runs inside the pack job's own
-//! process, which Task 2b hands to the sandbox. Sync (Task 2b) owns the lock, `active.eld` and the move out of staging.
+//! The library is loaded to check it (dlopen runs its constructors), and a fetched library is untrusted code: it is
+//! loaded only in a child that a launcher the caller gives ([`CheckLaunch`]) started, and no path of this crate loads it
+//! in the caller's own process. The launcher of the shipped commands runs the child in the sandbox (muninn's
+//! `Sandboxed`, the one policy for a fetched grammar's library). Sync (Task 2b) owns the lock, `active.eld` and the move
+//! out of staging.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -43,16 +47,76 @@ pub struct Query {
     pub text: String,
 }
 
+/// One library's load check, as a launcher needs to know it.
 #[derive(Clone, Debug)]
+pub struct CheckJob {
+    pub lib: PathBuf,
+    pub name: String,
+    pub min_abi: u32,
+    /// The queries to compile against it: the file's name for an error, and where the text is.
+    pub queries: Vec<(String, PathBuf)>,
+}
+
+impl CheckJob {
+    /// The arguments of the check's program, `packs load-check LIB NAME MIN_ABI [FILE=PATH]…` ([`load_check_main`] is
+    /// the program's body; the one place that says the command line).
+    pub fn args(&self) -> Vec<OsString> {
+        let mut args: Vec<OsString> = vec![
+            "packs".into(),
+            "load-check".into(),
+            self.lib.clone().into(),
+            self.name.clone().into(),
+            self.min_abi.to_string().into(),
+        ];
+        for (file, path) in &self.queries {
+            args.push(format!("{file}={}", path.display()).into());
+        }
+        args
+    }
+}
+
+/// The child a [`CheckLaunch`] made ready: the spec to run, and what must stay alive while it runs (a sandbox's status
+/// pipe).
+pub struct CheckStart {
+    pub spec: draugr::Spec,
+    pub hold: Option<Box<dyn std::any::Any + Send>>,
+}
+
+/// How the check's child is started, the caller's: the program, and the sandbox it runs in. Required: there is no way to
+/// load a fetched library without one. An `Err` is why this machine cannot run the check (no sandbox here).
+pub type CheckLaunch =
+    Arc<dyn Fn(&saman::Blocking, &CheckJob) -> Result<CheckStart, String> + Send + Sync>;
+
+/// A launcher that runs PROG as it is, with no sandbox. For skald's own tests and the callers' tests of the checks'
+/// answers, with a stand-in program: a shipped command never takes it (it has no sandbox, and so no business with a
+/// library it did not build itself).
+#[cfg(feature = "test-support")]
+pub fn plain_launch_for_tests(prog: PathBuf) -> CheckLaunch {
+    Arc::new(move |_, job| {
+        Ok(CheckStart {
+            spec: draugr::Spec {
+                program: prog.clone(),
+                args: job.args(),
+                env: draugr::env::build(&["PATH", "LANG"], &[], &[]),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            hold: None,
+        })
+    })
+}
+
+#[derive(Clone)]
 pub struct Options {
     /// Where results land: `STAGING/grammars/NAME/COMMIT/`. Work files live in a folder of it that is always removed.
     pub staging: PathBuf,
     /// The lowest tree-sitter ABI a grammar may report (the design's one ABI is 15).
     pub min_abi: u32,
-    /// A program to run as `CHECKER packs load-check LIB NAME MIN_ABI [QUERYFILE=PATH]…` (the same binary's
-    /// `check_library`), so loading a fetched grammar, which runs its initialisers, happens in a child that may crash
-    /// or loop without taking the caller down. `None` loads in this process.
-    pub checker: Option<PathBuf>,
+    /// Starts the child that loads a fetched grammar (which runs its initialisers) and compiles its queries, so that it
+    /// may crash, loop or misbehave without taking the caller down, and in the sandbox where the caller has one.
+    pub check_launch: CheckLaunch,
     /// How long the checker may take before it is killed.
     pub check_timeout: Duration,
     /// A folder of the grammars' sources, `SOURCES/NAME/COMMIT/` each (a checkout, its `.git` or none): read instead of
@@ -61,12 +125,23 @@ pub struct Options {
     pub sources: Option<PathBuf>,
 }
 
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("staging", &self.staging)
+            .field("min_abi", &self.min_abi)
+            .field("check_timeout", &self.check_timeout)
+            .field("sources", &self.sources)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Options {
-    pub fn new(staging: PathBuf, min_abi: u32) -> Options {
+    pub fn new(staging: PathBuf, min_abi: u32, check_launch: CheckLaunch) -> Options {
         Options {
             staging,
             min_abi,
-            checker: None,
+            check_launch,
             check_timeout: Duration::from_secs(60),
             sources: None,
         }
@@ -499,6 +574,33 @@ pub fn check_library(
     Ok(abi)
 }
 
+/// The body of `packs load-check LIB NAME MIN_ABI [FILE=PATH]…` ([`CheckJob::args`]): the check of [`check_library`] with
+/// the query files read. It gives the one line to print ([`check_answer`]) and the exit code the caller reads (0 loaded,
+/// 2 the ABI is too low, 3 a query is refused, 4 anything else). Run in the child [`CheckLaunch`] started.
+pub fn load_check_main(
+    b: &saman::Blocking,
+    lib: &Path,
+    name: &str,
+    min_abi: u32,
+    queries: &[(String, PathBuf)],
+) -> (String, i32) {
+    let mut texts = Vec::new();
+    for (file, path) in queries {
+        match eitri::fs::read_to_string(b, path) {
+            Ok(t) => texts.push((file.clone(), t)),
+            Err(e) => return (format!("load {file}: {e}"), 4),
+        }
+    }
+    let r = check_library(lib, name, min_abi, &texts);
+    let code = match r {
+        Ok(_) => 0,
+        Err(JobError::Abi { .. }) => 2,
+        Err(JobError::Query { .. }) => 3,
+        Err(_) => 4,
+    };
+    (check_answer(&r), code)
+}
+
 /// The child's answer on stdout, one line: `ok ABI`, `abi FOUND MIN`, `query FILE MESSAGE`, `load MESSAGE`.
 /// (`ratatoskr packs load-check` prints it and exits 0, or 2, 3, 4.)
 pub fn check_answer(r: &Result<u32, JobError>) -> String {
@@ -514,7 +616,6 @@ pub fn check_answer(r: &Result<u32, JobError>) -> String {
 
 fn child_check(
     b: &saman::Blocking,
-    prog: &Path,
     lib: &Path,
     name: &str,
     opts: &Options,
@@ -522,28 +623,24 @@ fn child_check(
     work: &Path,
 ) -> Result<u32, JobError> {
     let l = |m: String| JobError::Load(format!("{name}: {m}"));
-    let mut args: Vec<OsString> = vec![
-        "packs".into(),
-        "load-check".into(),
-        lib.into(),
-        name.into(),
-        opts.min_abi.to_string().into(),
-    ];
+    let mut files = Vec::new();
     for (i, (file, text)) in queries.iter().enumerate() {
         let path = work.join(format!("query-{name}-{i}.scm"));
         eitri::replace_file(b, &path, text.as_bytes()).map_err(|e| fs_err("query file", e))?;
-        args.push(format!("{file}={}", path.display()).into());
+        files.push((file.clone(), path));
     }
-    let spec = draugr::Spec {
-        program: prog.to_path_buf(),
-        args,
-        env: draugr::env::build(&["PATH", "LANG"], &[], &[]),
-        cwd: None,
-        stdin_null: true,
-        pass_fds: Vec::new(),
-        new_session: false,
+    let job = CheckJob {
+        lib: lib.to_path_buf(),
+        name: name.to_owned(),
+        min_abi: opts.min_abi,
+        queries: files,
     };
-    let run = draugr::run(b, spec, opts.check_timeout).map_err(|e| {
+    let start = (opts.check_launch)(b, &job)
+        .map_err(|why| l(format!("cannot run the load check: {why}")))?;
+    let prog = start.spec.program.clone();
+    let ran = draugr::run(b, start.spec, opts.check_timeout);
+    drop(start.hold);
+    let run = ran.map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             JobError::Late(format!(
                 "{name}: the load check did not finish in {} s and was killed",
@@ -584,10 +681,18 @@ fn child_check(
         return Err(l(m.into()));
     }
     use std::os::unix::process::ExitStatusExt;
+    // what the child said on stderr (the sandbox's helper says why it could not start the program there)
+    let said = run.stderr_text();
+    let said = said.trim();
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!(": {said}")
+    };
     match status.signal() {
-        Some(sig) => Err(l(format!("the load check crashed (signal {sig})"))),
+        Some(sig) => Err(l(format!("the load check crashed (signal {sig}){said}"))),
         None => Err(l(format!(
-            "the load check exited {} with no answer",
+            "the load check exited {} with no answer{said}",
             status.code().unwrap_or(-1)
         ))),
     }
@@ -683,10 +788,7 @@ fn run_in(
             .filter(|q| q.grammar == u.name)
             .map(|q| (q.file.clone(), q.text.clone()))
             .collect();
-        let abi = match &opts.checker {
-            None => check_library(&lib, &u.name, opts.min_abi, &unit_queries)?,
-            Some(prog) => child_check(b, prog, &lib, &u.name, opts, &unit_queries, work)?,
-        };
+        let abi = child_check(b, &lib, &u.name, opts, &unit_queries, work)?;
         if abi < opts.min_abi {
             return Err(JobError::Abi {
                 name: u.name.clone(),

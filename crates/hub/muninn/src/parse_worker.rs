@@ -1,7 +1,8 @@
 //! The sandboxed launcher of the `hrafn-parse` worker (language packs Task 6b-1): what puts a fetched pack's grammar under
 //! Gleipnir. The worker is this binary (`ratatoskr hrafn-parse`); its sandbox is the narrowest one a spec can say:
 //!
-//! - **reads** only its library and this binary (and the system's, which every spec gets);
+//! - **reads** only its library (and the system's, which every spec gets); this binary runs as the sandbox's helper,
+//!   bound inside by the sandbox itself (its folder is a closed directory, so no spec may read it);
 //! - **writes** nothing: no write root, no home, no session dir, no socket;
 //! - **no network**: `Net::None`, a network namespace with nothing in it and every TCP port denied;
 //! - **stdin and stdout** are the whole interface: the framed protocol of `hrafn::chunk::worker`; stderr is kept (its
@@ -64,10 +65,9 @@ impl Sandboxed {
         })
     }
 
-    /// The spec of one worker: see the module doc. `None` when this tier cannot hold it.
-    fn spec(&self, w: &WorkerSpec, target: gleipnir::Target) -> Result<gleipnir::Spec, String> {
-        // two files and nothing else: the library, and this binary (the helper and the worker)
-        let read = vec![w.lib.clone(), self.exe.clone()];
+    /// The spec of one child that loads a fetched grammar: see the module doc. READ is its library, this binary (the
+    /// helper and the program) and, for the load check, the query files.
+    fn spec(&self, read: Vec<PathBuf>, target: gleipnir::Target) -> Result<gleipnir::Spec, String> {
         let mut env = vec![
             ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
             ("LANG".to_owned(), "C.UTF-8".to_owned()),
@@ -94,8 +94,27 @@ impl Sandboxed {
     }
 }
 
-impl Launch for Sandboxed {
-    fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
+impl Sandboxed {
+    /// The one policy for running a fetched grammar's library, whoever loads it (the parse worker, the pack sync's
+    /// load check): only the full tier, with a backend; the spec of [`Sandboxed::spec`]; this binary with ARGS under
+    /// it. The spawn spec and the status pipe's read end (to hold while the child runs). The refusal is a reason a
+    /// person reads.
+    ///
+    /// On Linux the program is the helper, which bwrap binds at [`gleipnir::HELPER_INSIDE`] (this binary's own folder
+    /// is a closed directory, so a spec cannot also read it); elsewhere it is this binary, read through the spec.
+    fn prepared(
+        &self,
+        b: &saman::Blocking,
+        mut read: Vec<PathBuf>,
+        args: Vec<String>,
+    ) -> Result<(draugr::Spec, Option<OwnedFd>), String> {
+        let program = if cfg!(target_os = "linux") {
+            gleipnir::HELPER_INSIDE.to_owned()
+        } else {
+            read.push(self.exe.clone());
+            self.exe.to_string_lossy().into_owned()
+        };
+        let command: Vec<String> = std::iter::once(program).chain(args).collect();
         if self.sandbox.tier() != gleipnir::Tier::Full {
             return Err(
                 "the sandbox is on its reduced tier: a fetched pack's grammar does not run".into(),
@@ -105,19 +124,8 @@ impl Launch for Sandboxed {
             .sandbox
             .target()
             .ok_or("there is no sandbox backend here: a fetched pack's grammar does not run")?;
-        let spec = self.spec(w, target)?;
+        let spec = self.spec(read, target)?;
         let valid = gleipnir::validate(b, spec, &self.ctx, target).map_err(|r| r.message)?;
-        let command: Vec<String> = [
-            self.exe.to_string_lossy().into_owned(),
-            "hrafn-parse".into(),
-            "--lib".into(),
-            w.lib.to_string_lossy().into_owned(),
-            "--grammar".into(),
-            w.grammar.clone(),
-            "--sha256".into(),
-            w.sha256.clone(),
-        ]
-        .into();
         let prepared = self
             .sandbox
             .prepare(
@@ -129,10 +137,29 @@ impl Launch for Sandboxed {
                 gleipnir::TestHooks::default(),
             )
             .map_err(|r| r.message)?;
-        let mut dspec = crate::sandbox::to_draugr(prepared.invocation);
+        Ok((
+            crate::sandbox::to_draugr(prepared.invocation),
+            prepared.status,
+        ))
+    }
+}
+
+impl Launch for Sandboxed {
+    fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
+        // one file and nothing else: the library (the worker is this binary)
+        let read = vec![w.lib.clone()];
+        let args: Vec<String> = vec![
+            "hrafn-parse".into(),
+            "--lib".into(),
+            w.lib.to_string_lossy().into_owned(),
+            "--grammar".into(),
+            w.grammar.clone(),
+            "--sha256".into(),
+            w.sha256.clone(),
+        ];
+        let (mut dspec, status) = self.prepared(b, read, args)?;
         // the worker's stdin is the protocol's request end (a sandboxed one-shot reads /dev/null)
         dspec.stdin_null = false;
-        let status = prepared.status;
         runtime().drive(async move {
             let mut child = draugr::spawn_pinned(dspec)
                 .await
@@ -273,26 +300,58 @@ impl Launch for Unavailable {
     }
 }
 
+/// This binary's sandbox for a fetched pack's grammar (the full tier), or why there is none.
+fn sandboxed(b: &saman::Blocking, env: &runstav::paths::Env) -> Result<Sandboxed, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("no path for the hub's binary: {e}"))?;
+    let sb = gleipnir::Sandbox::detect(
+        b,
+        gleipnir::Tier::Full,
+        crate::sandbox::helper_at(&exe),
+        None,
+    )
+    .map_err(|r| {
+        format!(
+            "no full-tier sandbox for a fetched pack's grammar: {}",
+            r.message
+        )
+    })?;
+    Ok(Sandboxed::new(sb, crate::sandbox::context(b, env), exe))
+}
+
 /// The launcher of the hub's fetched packs' workers: under this binary's sandbox (the full tier) or, where there is
 /// none, one that says why (each pack then reads as text, with the reason in the doctor).
 fn launcher(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<dyn Launch> {
-    match std::env::current_exe() {
-        Err(e) => Arc::new(Unavailable(format!("no path for the hub's binary: {e}"))),
-        Ok(exe) => {
-            match gleipnir::Sandbox::detect(
-                b,
-                gleipnir::Tier::Full,
-                crate::sandbox::helper_at(&exe),
-                None,
-            ) {
-                Ok(sb) => Arc::new(Sandboxed::new(sb, crate::sandbox::context(b, env), exe)),
-                Err(r) => Arc::new(Unavailable(format!(
-                    "no full-tier sandbox for a fetched pack's grammar: {}",
-                    r.message
-                ))),
-            }
-        }
+    match sandboxed(b, env) {
+        Ok(s) => Arc::new(s),
+        Err(why) => Arc::new(Unavailable(why)),
     }
+}
+
+/// The launcher of the pack sync's load check: the same sandbox and the same refusals as the worker's (one policy,
+/// [`Sandboxed::prepared`]), running `THIS-BINARY packs load-check …` with the library and the query files readable.
+/// Where the worker would refuse, the check fails with the same reason, so a fetched grammar is never loaded outside
+/// the sandbox.
+pub fn check_launch(b: &saman::Blocking, env: &runstav::paths::Env) -> skald::job::CheckLaunch {
+    match sandboxed(b, env) {
+        Err(why) => Arc::new(move |_, _| Err(why.clone())),
+        Ok(sb) => check_launch_on(sb),
+    }
+}
+
+/// [`check_launch`] on a given sandbox (the tests give one on a tier they choose).
+pub fn check_launch_on(sb: Sandboxed) -> skald::job::CheckLaunch {
+    Arc::new(move |b, job| {
+        let mut read = vec![job.lib.clone()];
+        read.extend(job.queries.iter().map(|(_, p)| p.clone()));
+        let args = job
+            .args()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let (spec, status) = sb.prepared(b, read, args)?;
+        let hold = status.map(|fd| Box::new(fd) as Box<dyn std::any::Any + Send>);
+        Ok(skald::job::CheckStart { spec, hold })
+    })
 }
 
 /// The lock file and the `grammars/` folder the hub parses with: `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` when both

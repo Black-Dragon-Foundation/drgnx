@@ -153,6 +153,7 @@ quick-xml = { workspace = true }  # the heat view's XML reports (view::heat)
 notify.workspace = true  # the mirrors' OS watch on their folders (records::watch; already in the tree through hrafn)
 
 [dev-dependencies]
+skald = { path = "../skald", version = "0.1.0", features = ["test-support"] }  # `plain_launch_for_tests`: stages a fixture grammar without the sandbox
 tree-sitter.workspace = true  # tests/hrafn_parse.rs parses with Hrafn's grammars
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # eitri::fs::disk (a slow disk) and exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests

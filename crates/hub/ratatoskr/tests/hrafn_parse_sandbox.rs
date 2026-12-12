@@ -296,6 +296,69 @@ fn a_grammar_that_tries_to_write_read_secrets_or_connect_gets_nowhere() {
     .unwrap();
 }
 
+/// The pack sync's load check of a fetched library (`packs load-check`) runs under the same sandbox as the worker: the
+/// probe's initialiser runs when the check loads the library, and nothing it tries reaches the outside.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn the_load_check_of_a_fetched_library_runs_in_the_sandbox() {
+    saman::entry(|b2| {
+        let fx = Fx::new(b2);
+        let b = bait(b2, &fx);
+        let mut l = launcher(b2, &fx);
+        l.extra_env = b.env.clone();
+        let (lib, _) = lib_of(b2, "fixture:probe");
+        clean(b2, &lib);
+        let job = skald::job::CheckJob {
+            lib: lib.clone(),
+            name: "probe".into(),
+            min_abi: 14,
+            queries: Vec::new(),
+        };
+        let launch = ratatoskr::parse_worker::check_launch_on(l);
+        let start = launch(b2, &job).unwrap_or_else(|e| panic!("{e}"));
+        let out = draugr::run(b2, start.spec, Duration::from_secs(20)).unwrap();
+        drop(start.hold);
+        let said = out.stderr_text();
+        // the probe exits 77 when any attempt worked
+        assert_ne!(out.status.code(), Some(77), "the probe escaped: {said}");
+        assert!(!said.contains("PROBE ESCAPE"), "the probe escaped: {said}");
+        let left = leftovers(b2, &lib);
+        clean(b2, &lib);
+        assert!(left.is_empty(), "the load check wrote outside: {left:?}");
+    })
+    .unwrap();
+}
+
+/// The same refusal as the worker's, in the same words, where the sandbox is not the full tier: the library is not
+/// loaded at all.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let bin = PathBuf::from(BIN);
+        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
+        else {
+            annall::err_line("SKIP: no reduced tier here");
+            return;
+        };
+        let l = Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin);
+        let (lib, _) = lib_of(b, "c-sharp");
+        let job = skald::job::CheckJob {
+            lib,
+            name: "c-sharp".into(),
+            min_abi: 14,
+            queries: Vec::new(),
+        };
+        let launch = ratatoskr::parse_worker::check_launch_on(l);
+        match launch(b, &job) {
+            Ok(_) => panic!("a check started on the reduced tier"),
+            Err(e) => assert!(e.contains("reduced tier"), "{e}"),
+        }
+    })
+    .unwrap();
+}
+
 /// The reduced tier cannot keep a grammar out of the user's files and the network: nothing is started, the pack is text.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]

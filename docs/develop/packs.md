@@ -109,7 +109,12 @@ ratatoskr packs pin REPO COMMIT [--src DIR]
 - **Loading a grammar runs its code, so it never happens in the process that matters.** `sync` runs the load check, the
   ABI check and the query compile for each library in a child of the same binary (`load-check`, one answer line, a
   60 s deadline). A grammar that crashes or loops there fails the job with the signal or the deadline in the answer;
-  the hub, which runs `sync` as a separate process, is never involved.
+  the hub, which runs `sync` as a separate process, is never involved. The child runs in the same Gleipnir sandbox as
+  the parse worker (`muninn::parse_worker::check_launch`, one policy for a fetched library: full tier only, reads only
+  the library and the query files, runs this binary as the sandbox's helper, no write, no network, 1 GiB of address space, no core dump). Where the
+  worker refuses (the reduced tier, no backend), `sync` fails with the same reason; the library is never loaded in the
+  caller's own process. `skald::job::Options` requires the launcher (`check_launch`); only skald's tests give a plain
+  one (`plain_launch_for_tests`, feature `test-support`).
 - `pin` fetches a grammar at a commit and prints its `:grammars` entry with the tree hash, and the ABI its `parser.c`
   declares. A commit with no `src/parser.c` is refused (Swift's and SQL's `main` have none).
 
