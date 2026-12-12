@@ -200,6 +200,13 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   look: it keeps the type's default command and menu and shows its text fields in a column. Loaded, a Luau
   `ui.present` wins over the Rust presentation, so the stub is a real start for an edit. The app opens the source as a
   tab (`ui.show-markup`, `app/src/markup.rs`).
+- **The hover link.** A block that a Luau call built records the module and the line of that call (`Site`; the
+  `Tree` holds the call being served while `lua::api::call` runs, and `Tree::add` stamps it). `Documents::site_of(block)`
+  and `site_at(window, point)` name the line of a block and of the block under a point; `blocks_on(module, line)` names the
+  blocks of a line. `Documents::link(blocks)` lights blocks: the frame draws each with an accent ring. The app's
+  `hover_site(os, pointer)` and `link_source_line(module, line)` are the two directions for the markup tab: the tab
+  highlights the line that `hover_site` names, and a line the user points at links its blocks. A block that Rust code
+  built has no line.
 - **Why.** `Documents::why(e, block)` and `why_at(e, window, point)` answer with the chain of cells that drew a block: its
   own cell (`text`, `icon`, `rows`, …), then each cell that one read, down to model fields such as `File.name`. It
   reads `Engine::sources`, so it is the graph that drew the block, never a second record.

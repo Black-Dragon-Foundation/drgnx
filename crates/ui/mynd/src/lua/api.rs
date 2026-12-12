@@ -14,6 +14,7 @@ use super::proxy::{Ctx, Handle, StateH, message};
 use super::types::{Pred, Query};
 use crate::block::{Role, Size, Style};
 use crate::form::{Form, Level};
+use crate::link::Site;
 use crate::spatial::Pen;
 use crate::ui::{BlockRef, Ui};
 use crate::value::Icon;
@@ -380,8 +381,32 @@ fn form(v: Option<&Value>) -> mlua::Result<Form> {
     })
 }
 
-/// One `ui.NAME(ARGS)` of a build over UI.
+/// The Luau module and line that called the function running now: the first frame with a line that is not the `ui`
+/// table's own chunk (`MAKE_UI_SRC`, named `drgnx.ui`).
+fn caller_site(vm: &mlua::Lua) -> Option<Site> {
+    (1..16).find_map(|level| {
+        vm.inspect_stack(level, |d| {
+            let line = u32::try_from(d.current_line()?).ok()?;
+            let src = d.source().source?;
+            (src != "drgnx.ui").then(|| Site {
+                module: src.as_ref().into(),
+                line,
+            })
+        })
+        .flatten()
+    })
+}
+
+/// One `ui.NAME(ARGS)` of a build over UI: the blocks it adds record the line of the Luau call.
 fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Result<MultiValue> {
+    let before = std::mem::replace(&mut ui.tree.site, caller_site(&ctx.vm));
+    let r = dispatch(ctx, ui, name, args);
+    ui.tree.site = before;
+    r
+}
+
+/// One `ui.NAME(ARGS)` of a build over UI.
+fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Result<MultiValue> {
     let none = || Ok(MultiValue::new());
     match name {
         "text" | "heading" | "label" => {

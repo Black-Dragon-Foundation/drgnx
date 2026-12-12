@@ -260,6 +260,8 @@ pub(crate) struct Node {
     pub parent: Option<BlockId>,
     pub children: Vec<BlockId>,
     pub mods: Mods,
+    /// The Luau call that built the block (the hover link of show markup); none for a block that Rust code built.
+    pub site: Option<crate::link::Site>,
 }
 
 /// The arena of blocks.
@@ -271,6 +273,8 @@ pub(crate) struct Tree {
     /// The next part number of each instance.
     parts: Vec<u32>,
     pub live: usize,
+    /// The Luau call being served: a block added now records it (set around each `ui.NAME(...)` of a Luau build).
+    pub site: Option<crate::link::Site>,
 }
 
 impl Tree {
@@ -291,6 +295,7 @@ impl Tree {
             parent,
             children: Vec::new(),
             mods: Mods::default(),
+            site: self.site.clone(),
         };
         let idx = match self.free.pop() {
             Some(idx) => {
@@ -339,6 +344,17 @@ impl Tree {
         self.free.push(b.idx);
         self.live -= 1;
         Some(node)
+    }
+
+    /// Every block now in the arena, in the order the slots hold them.
+    pub fn ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.nodes.iter().enumerate().filter_map(|(i, n)| {
+            let idx = u32::try_from(i).ok()?;
+            n.as_ref().map(|_| BlockId {
+                idx,
+                round: self.rounds[i],
+            })
+        })
     }
 
     pub fn children(&self, b: BlockId) -> Vec<BlockId> {

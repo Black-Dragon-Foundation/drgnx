@@ -18,18 +18,28 @@ pub struct Site {
 
 impl Documents {
     /// The line of the Luau call that built block B; none for a block that Rust code built.
-    pub fn site_of(&self, _b: BlockId) -> Option<Site> {
-        None
+    pub fn site_of(&self, b: BlockId) -> Option<Site> {
+        self.tree.get(b)?.site.clone()
     }
 
     /// The site of the innermost block with one at AT in window WINDOW (the last frame's places).
-    pub fn site_at(&self, _window: u64, _at: (Lp, Lp)) -> Option<Site> {
-        None
+    pub fn site_at(&self, window: u64, at: (Lp, Lp)) -> Option<Site> {
+        self.hit(window, at)?
+            .blocks
+            .iter()
+            .find_map(|b| self.site_of(*b))
     }
 
-    /// The blocks that the calls on line LINE of module MODULE built, in document order.
-    pub fn blocks_on(&self, _module: &str, _line: u32) -> Vec<BlockId> {
-        Vec::new()
+    /// The blocks that the calls on line LINE of module MODULE built, in the order of the arena (the order they were
+    /// built in).
+    pub fn blocks_on(&self, module: &str, line: u32) -> Vec<BlockId> {
+        self.tree
+            .ids()
+            .filter(|b| {
+                self.site_of(*b)
+                    .is_some_and(|s| &*s.module == module && s.line == line)
+            })
+            .collect()
     }
 
     /// Link BLOCKS: the next frame draws each with a ring. An empty list ends the link.

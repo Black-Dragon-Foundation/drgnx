@@ -20,7 +20,7 @@ pub(crate) struct Active {
 
 impl App {
     /// The pointer's px in the window's units, as the documents' logical px.
-    fn lp_at(&self, os: u64, at: (f32, f32)) -> (Lp, Lp) {
+    pub(crate) fn lp_at(&self, os: u64, at: (f32, f32)) -> (Lp, Lp) {
         let k = self.pointer_per_lp(os);
         (Lp(at.0 / k), Lp(at.1 / k))
     }

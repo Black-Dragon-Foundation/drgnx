@@ -96,6 +96,40 @@ fn show_markup_opens_the_luau_source() {
     .unwrap();
 }
 
+/// The hover link (spec 9.9): a point over a block of the Luau chrome names the line that built it, and that line, given
+/// back, links the blocks it built.
+#[test]
+fn hover_names_the_source_line_and_the_line_links_its_blocks() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = shown(b, (1440, 900));
+        app.start_chrome(b, Mode::Overrides(dir.path().join("chrome")))
+            .unwrap();
+        // the chrome's blocks are placed by a frame
+        app.commit(b).expect("a frame of the chrome");
+        let site = (0..90)
+            .flat_map(|y| (0..144).map(move |x| (x as f32 * 10.0, y as f32 * 10.0)))
+            .find_map(|at| app.hover_site(W, at))
+            .expect("some block of the Luau chrome has a source line");
+        assert!(site.line > 0, "{site:?}");
+        assert_eq!(
+            app.link_source_line(&site.module, site.line),
+            Changed::Redraw
+        );
+        assert_eq!(
+            app.link_source_line(&site.module, site.line),
+            Changed::Nothing,
+            "the same link again changes nothing"
+        );
+        assert_eq!(
+            app.link_source_line(&site.module, 100_000),
+            Changed::Redraw,
+            "a line that built nothing ends the link"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_document_with_no_luau_source_is_one_notice() {
     saman::entry(|b| {

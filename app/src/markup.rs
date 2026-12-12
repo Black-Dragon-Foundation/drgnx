@@ -84,6 +84,25 @@ impl App {
         }
     }
 
+    /// The Luau module and line that built the block under the pointer AT (pointer px) in OS window OS: what the hover
+    /// link tells the markup tab to highlight. None over a block that Rust code built, or over nothing.
+    pub fn hover_site(&self, os: u64, at: (f32, f32)) -> Option<mynd::Site> {
+        self.docs.docs().site_at(os, self.lp_at(os, at))
+    }
+
+    /// Link the blocks that line LINE of module MODULE built (the markup tab's hover, the reverse of
+    /// [`App::hover_site`]): the next frame draws each with a ring. A line that built none ends the link. `Redraw`
+    /// when the link changed.
+    pub fn link_source_line(&mut self, module: &str, line: u32) -> Changed {
+        let docs = self.docs.documents();
+        let blocks = docs.blocks_on(module, line);
+        if blocks == docs.linked() {
+            return Changed::Nothing;
+        }
+        docs.link(blocks);
+        Changed::Redraw
+    }
+
     fn show_markup(&mut self, b: &saman::Blocking, os: u64, name: &str) -> villa::Result<Changed> {
         match self.docs.markup_source(b, name)? {
             MarkupSource::Rust(_) => {

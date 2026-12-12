@@ -42,6 +42,8 @@ pub(crate) struct Emit<'a> {
     pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
     /// The canvas shape being dragged, drawn again on a layer of its own.
     pub drag: Option<crate::drag::ShapeDrag>,
+    /// The blocks of the hover link (`Documents::link`): each is drawn with an accent ring.
+    pub linked: &'a [BlockId],
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -176,6 +178,16 @@ impl Emit<'_> {
                 radius,
                 width: hairline(s),
                 argb: t.colour(ring).to_argb(),
+            });
+        }
+        // the hover link's blocks lie under their content
+        if self.linked.contains(&b) {
+            self.push(Prim::Ring {
+                id: name.item(5),
+                rect: r,
+                radius,
+                width: hairline(s) * 2,
+                argb: t.colour(Token::Accent).to_argb(),
             });
         }
         match &n.kind {

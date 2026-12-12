@@ -145,6 +145,7 @@ impl Documents {
             text: &mut self.text,
             views: &views,
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),
+            linked: &self.inp.linked,
         };
         let mut full = Rect::default();
         for r in &mine {
