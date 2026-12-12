@@ -68,6 +68,8 @@ pub enum Style {
     Subtle,
     Code,
     Heading,
+    /// A page's title (the look's page `h1`).
+    Display,
     /// The UI font in italic (a preview tab's title).
     Italic,
 }

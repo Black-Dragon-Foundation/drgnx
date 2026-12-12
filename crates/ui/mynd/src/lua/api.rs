@@ -29,7 +29,7 @@ local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
-    "excerpts", "minimap", "icon", "switch", "field", "items", "embed" }) do
+    "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -248,6 +248,7 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     "subtle" => Style::Subtle,
                     "code" => Style::Code,
                     "heading" => Style::Heading,
+                    "display" => Style::Display,
                     "italic" => Style::Italic,
                     st => return Err(err(format!("there is no style `{st}`"))),
                 });
@@ -433,6 +434,15 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
                 None => return Err(err(format!("`ui.{name}` needs a function or a string"))),
             };
             apply(ctx, &mut b, o)?;
+            none()
+        }
+        "keycap" => {
+            let key = match args.first() {
+                Some(v) => text_of(v.clone())?,
+                None => return Err(err("`ui.keycap` needs the key's name")),
+            };
+            let mut b = ui.keycap(&key);
+            apply(ctx, &mut b, opts(&args, 1))?;
             none()
         }
         "input" => {

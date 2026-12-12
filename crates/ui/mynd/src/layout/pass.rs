@@ -88,6 +88,7 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Subtle => (TextRole::Caption, mot::Token::Subtle),
         Style::Code => (TextRole::Code, mot::Token::Fg),
         Style::Heading => (TextRole::Heading, mot::Token::Fg),
+        Style::Display => (TextRole::Display, mot::Token::Fg),
         Style::Italic => (TextRole::UiItalic, mot::Token::Fg),
     }
 }

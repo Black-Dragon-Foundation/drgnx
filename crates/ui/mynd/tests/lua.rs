@@ -87,6 +87,32 @@ fn a_view_that_is_not_there_shows_why_in_its_place() {
     .unwrap();
 }
 
+const KEYS: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("keys", function(ui)
+  ui.row(function(ui)
+    ui.text("Page", { style = "display" })
+    ui.keycap("Ctrl O")
+  end)
+end)
+"#;
+
+#[test]
+fn a_keycap_and_a_page_title_are_forms_of_the_kit() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "keys.luau", KEYS);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        let i = docs
+            .open(&mut e, "keys", Args::new(), at(400.0, 100.0))
+            .expect("open");
+        assert_eq!(text(&docs, &mut e, i), "Page Ctrl O");
+    })
+    .unwrap();
+}
+
 const HOST_WITH: &str = r#"
 local ui = require "drgnx.ui"
 ui.doc("host-with", function(ui, thing)

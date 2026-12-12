@@ -257,6 +257,24 @@ impl<'a> Ui<'a> {
         })
     }
 
+    /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, a hairline in `border-strong` around
+    /// it, the chip radius, 5 and 2 logical px of room).
+    pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {
+        let key = key.to_string();
+        let mut b = self.row(move |ui| {
+            ui.label(&key).style(Style::Subtle);
+        });
+        b.pad(crate::block::Pad {
+            left: 5.0,
+            top: 2.0,
+            right: 5.0,
+            bottom: 2.0,
+        })
+        .ring(mot::Token::BorderStrong)
+        .round(mot::Token::RChip);
+        b
+    }
+
     pub fn heading(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
         let v = self.formula(f);
         let mut b = self.add(Kind::Text { v, heading: true });

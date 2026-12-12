@@ -78,12 +78,13 @@ fn the_newest_root_is_first_once_and_the_list_has_a_most() {
 fn the_page_says_why_the_hub_is_away_and_says_nothing_when_it_answers() {
     saman::entry(|b| {
         let mut p = page(b, &["a"]);
-        assert!(p.w.sync(&mut p.e, false, "the socket refused the connection"));
+        // the note is the link's own words (`views::away_text`), then what needs the hub
+        assert!(p.w.sync(&mut p.e, false, "Hub not connected: no hub is running."));
         let t = p.text();
-        assert!(t.contains("Hub not connected"), "{t}");
-        assert!(t.contains("the socket refused the connection"), "{t}");
+        assert!(t.contains("Hub not connected: no hub is running."), "{t}");
+        assert!(t.contains("files open without it"), "{t}");
         assert!(p.w.sync(&mut p.e, false, ""));
-        assert!(!p.text().contains("Hub not connected"));
+        assert!(!p.text().contains("files open without it"));
     })
     .unwrap();
 }
