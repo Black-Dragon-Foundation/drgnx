@@ -978,11 +978,8 @@ impl App {
     }
 
     /// The Explorer's head now: what the card's title row, chips, filter field and notes show.
-    pub fn explorer_head(&mut self) -> Head {
-        self.explorer
-            .as_ref()
-            .map(|x| self.engine.pull(x.head_now))
-            .unwrap_or_default()
+    pub fn explorer_head(&mut self) -> Option<Head> {
+        self.explorer.as_ref().map(|x| self.engine.pull(x.head_now))
     }
 
     /// The user types QUERY to filter the Explorer (Esc is the empty text). The key routing is the focus's; this is what it
